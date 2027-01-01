@@ -26,7 +26,7 @@ import {
   readCodexSessionRecord,
 } from "../src/codex/codex-session-record"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
-import { transcriptReader } from "../src/codex/codex-transcript"
+import { type CodexTranscriptEvent, transcriptReader } from "../src/codex/codex-transcript"
 import { readForkedFrom, readSessionHandoff } from "../src/session-identity"
 import { recordedTakes } from "./codex-recorded-takes"
 import { buildPlugin } from "./plugin-build"
@@ -51,6 +51,9 @@ import {
 } from "./real-answers-harness"
 
 const readLine = transcriptReader()
+const takeOf = (event: CodexTranscriptEvent, body: string): boolean =>
+  (event.kind === "user" && event.text.includes(body)) ||
+  (event.kind === "event" && event.content?.includes(body) === true)
 const codex = process.env["LEGION_TEST_CODEX"]
 const onActions = process.env["GITHUB_ACTIONS"] === "true"
 const skipped = codex === undefined && !onActions
@@ -1081,7 +1084,7 @@ function codexTests(group: "exec" | "terminal"): void {
           (await readFile(transcript, "utf8"))
             .split("\n")
             .flatMap((line) => readLine(line))
-            .find((event) => event.kind === "user" && event.text.includes(idle.body)),
+            .find((event) => takeOf(event, idle.body)),
         )
         await relay.hold(swept).release()
         const sweptName = await waitingItem(setup.session, swept.id)
@@ -1095,7 +1098,7 @@ function codexTests(group: "exec" | "terminal"): void {
           (await readFile(transcript, "utf8"))
             .split("\n")
             .flatMap((line) => readLine(line))
-            .find((event) => event.kind === "user" && event.text.includes(swept.body)),
+            .find((event) => takeOf(event, swept.body)),
         )
         expect(await takenBy(codexInboxDirectory(pluginData, setup.session), sweptName)).toBe(
           "server",
@@ -1145,7 +1148,7 @@ function codexTests(group: "exec" | "terminal"): void {
           let sawFirst = false
           for (const line of (await readFile(transcript, "utf8")).split("\n")) {
             for (const event of readLine(line)) {
-              if (event.kind === "user" && event.text.includes(firstBody)) sawFirst = true
+              if (takeOf(event, firstBody)) sawFirst = true
               if (sawFirst && event.kind === "turn-ended") return true
             }
           }
@@ -1187,11 +1190,12 @@ function codexTests(group: "exec" | "terminal"): void {
         const type = typist(session)
         const source = setup.session
 
+        const drawnSince = (shown: number) => session.screen().slice(shown).replace(/\s/g, "")
         const forked = async (except?: string) => {
           const shown = session.screen().length
           return type("/fork", `the rollout of a /fork of ${source}`, async () => {
             const fork = await forkRollout(source, except)
-            return session.screen().slice(shown).includes("Fork created") ? fork : undefined
+            return drawnSince(shown).includes("Forkcreated") ? fork : undefined
           })
         }
         const handedOver = async ({ id, path, payload }: Awaited<ReturnType<typeof forked>>) => {
@@ -1215,10 +1219,13 @@ function codexTests(group: "exec" | "terminal"): void {
         expect(await handedOver(fork)).toEqual([source])
 
         const shown = session.screen().length
-        await type(`/resume ${source}`, "the source's own chat on the screen", async () => {
-          const [, ...chats] = session.screen().slice(shown).split("OpenAI Codex")
-          const chat = chats.at(-1)
-          return chat?.includes(words) && !/Thread\s*forked/.test(chat) ? true : undefined
+        await type(`/resume ${source}`, "the source's own view above an empty input", async () => {
+          const view = drawnSince(shown).split(">_OpenAICodex").slice(1).at(-1) ?? ""
+          const [, ...below] = view.split(words)
+          return below.join().includes("AskCodextodoanything") &&
+            !/Forkcreated|Threadforked/.test(view)
+            ? true
+            : undefined
         })
         expect(await handedOver(await forked(fork.id))).toEqual([])
       },
@@ -1317,9 +1324,7 @@ function codexTests(group: "exec" | "terminal"): void {
         const events = (await readFile(record.transcript_path as string, "utf8"))
           .split("\n")
           .flatMap((line) => readLine(line))
-        expect(
-          events.filter((event) => event.kind === "user" && event.text.includes(send.body)),
-        ).toEqual([])
+        expect(events.filter((event) => takeOf(event, send.body))).toEqual([])
         await running.stop()
         held.resolve(answer({ input: [] }))
         respond = undefined

@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -110,7 +110,7 @@ func TestAdvancesInheritance(t *testing.T) {
 		served.Key: {cutTheQueue + " own", shipTheDaemon + " inherited"},
 	})
 
-	// the deepest chain a write allows (refuseParentTooDeep), under a priority of its own.
+	// the deepest chain a write allows (RefuseParentTooDeep), under a priority of its own.
 	chain := make([]string, 0, refs.IssueDepthCap+1)
 	for depth := range refs.IssueDepthCap + 1 {
 		body := map[string]any{
@@ -399,6 +399,9 @@ func TestAStatusTheLifecycleDoesNotHoldIsNoRefusal(t *testing.T) {
 			t.Fatalf("?%s answers %d issues counting %d, want the empty list", query, len(page.Items), *page.Total)
 		}
 	}
+	if page := listedIssuePage(t, handler, "project=STAT&status=almost&limit=10"); len(page.Items) != 0 || *page.Total != 0 {
+		t.Fatalf("a paged unknown status answers %d rows counting %d, want an empty page counting none", len(page.Items), *page.Total)
+	}
 	for _, query := range []string{"project=STAT&status=almost&status=in_progress", "project=STAT&status=in_progress&status=Todo"} {
 		if got := apitest.ListedIssueKeys(t, handler, query); !slices.Equal(got, []string{working}) {
 			t.Fatalf("?%s answers %v, want the in_progress issue %s alone", query, got, working)
@@ -433,10 +436,10 @@ func TestAdvancesAnyIsTheComplementOfNone(t *testing.T) {
 	sorted := func(target string) []string {
 		return slices.Sorted(slices.Values(apitest.ListedIssueKeys(t, handler, target)))
 	}
-	if got := sorted("advances=" + core.AnyAdvancesFilterForTest); !slices.Equal(got, wantAny) {
+	if got := sorted("advances=" + issues.AnyAdvancesFilterForTest); !slices.Equal(got, wantAny) {
 		t.Fatalf("advances=any answers %v, want the issues that state the kept goal or sit below one that does: %v", got, wantAny)
 	}
-	if got := sorted("advances=" + core.NoAdvancesFilterForTest); !slices.Equal(got, wantNone) {
+	if got := sorted("advances=" + issues.NoAdvancesFilterForTest); !slices.Equal(got, wantNone) {
 		t.Fatalf("advances=none answers %v, want %v", got, wantNone)
 	}
 	every := apitest.ListedIssueKeys(t, handler, "")

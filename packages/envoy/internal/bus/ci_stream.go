@@ -26,7 +26,9 @@ type NotificationStreamState struct {
 	Epoch               int64
 	Now                 time.Time
 	MaxAge              time.Duration
+	Bytes, MaxBytes     int64
 	Replicas            int
+	FromLeader          bool
 }
 
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
@@ -122,6 +124,7 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		Now     time.Time `json:"ts"`
 		Config  struct {
 			MaxAge   time.Duration `json:"max_age"`
+			MaxBytes int64         `json:"max_bytes"`
 			Replicas int           `json:"num_replicas"`
 		} `json:"config"`
 		State struct {
@@ -129,8 +132,10 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 			FirstTime time.Time `json:"first_ts"`
 			LastSeq   uint64    `json:"last_seq"`
 			LastTime  time.Time `json:"last_ts"`
+			Bytes     int64     `json:"bytes"`
 		} `json:"state"`
-		Error *jetstream.APIError `json:"error"`
+		Cluster *jetstream.ClusterInfo `json:"cluster"`
+		Error   *jetstream.APIError    `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, err)
@@ -146,7 +151,8 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
-		Replicas: response.Config.Replicas,
+		Bytes: response.State.Bytes, MaxBytes: response.Config.MaxBytes,
+		Replicas: response.Config.Replicas, FromLeader: answeredByLeader(response.Cluster, response.Config.Replicas) == nil,
 	}, nil
 }
 
@@ -208,7 +214,7 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 			eventline.APIErrorCode("Client.FirstStoredAfter", "STREAM.MSG.GET", int(response.Error.ErrorCode))
 		}
 		switch {
-		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
+		case response.Error != nil && LeaderReturnedNoMessage(response.Error):
 		case response.Error != nil:
 			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, response.Error)
 		case response.Message == nil || response.Message.Time.IsZero():

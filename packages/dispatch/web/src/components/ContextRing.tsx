@@ -1,3 +1,4 @@
+import { TextButton } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
 
 import {
@@ -61,8 +62,9 @@ export function ContextRing({ onOpenChange, open, usage }: ContextRingProps): Re
       : `${count.format(reading.usage.tokens)} of ${count.format(reading.usage.contextWindow)} tokens`;
   const filled = reading === undefined ? 0 : (CIRCUMFERENCE * reading.share) / 100;
   return (
-    <span className="shrink-0">
-      <button
+    <span className="flex shrink-0">
+      <TextButton
+        aria-description={figures}
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={
@@ -70,45 +72,50 @@ export function ContextRing({ onOpenChange, open, usage }: ContextRingProps): Re
             ? "Context window, no reading"
             : `Context window, ${reading.share} percent used`
         }
-        className={`flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg px-1.5 text-xs font-medium tabular-nums ${shareText} ${surfaceMutedHoverBg}`}
+        corner="lg"
         data-testid="agent-context-ring"
         onClick={() => onOpenChange(!open)}
         ref={triggerRef}
         title={figures}
-        type="button"
+        tone="inherit"
+        wrap
       >
-        <svg aria-hidden="true" className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 16 16">
-          <circle
-            cx="8"
-            cy="8"
-            r={RADIUS}
-            stroke="currentColor"
-            strokeOpacity="0.25"
-            strokeWidth="2.5"
-          />
-          {reading === undefined ? null : (
+        <span
+          className={`flex min-h-8 items-center gap-1 rounded-lg px-1 text-xs font-medium tabular-nums ${shareText} ${surfaceMutedHoverBg}`}
+        >
+          <svg aria-hidden="true" className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 16 16">
             <circle
               cx="8"
               cy="8"
               r={RADIUS}
               stroke="currentColor"
-              strokeDasharray={`${filled.toFixed(2)} ${CIRCUMFERENCE.toFixed(2)}`}
-              strokeLinecap="round"
+              strokeOpacity="0.25"
               strokeWidth="2.5"
-              transform="rotate(-90 8 8)"
             />
-          )}
-        </svg>
-        <span className="whitespace-nowrap" data-testid="agent-context-share">
-          {reading === undefined ? (
-            "No reading"
-          ) : (
-            <>
-              {reading.share}%<span className="hidden sm:inline"> of the window</span>
-            </>
-          )}
+            {reading === undefined ? null : (
+              <circle
+                cx="8"
+                cy="8"
+                r={RADIUS}
+                stroke="currentColor"
+                strokeDasharray={`${filled.toFixed(2)} ${CIRCUMFERENCE.toFixed(2)}`}
+                strokeLinecap="round"
+                strokeWidth="2.5"
+                transform="rotate(-90 8 8)"
+              />
+            )}
+          </svg>
+          <span className="whitespace-nowrap" data-testid="agent-context-share">
+            {reading === undefined ? (
+              "No reading"
+            ) : (
+              <>
+                {reading.share}%<span className="hidden sm:inline"> of the window</span>
+              </>
+            )}
+          </span>
         </span>
-      </button>
+      </TextButton>
       <PanelPopover
         align="right"
         anchorRef={triggerRef}

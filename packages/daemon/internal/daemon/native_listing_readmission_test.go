@@ -84,7 +84,7 @@ func newNativeReadmitRig(t *testing.T, log []json.RawMessage, readErr error) *na
 	w := &workflowRuntime{pool: pool, records: records, admission: admission, engine: engine, handlers: handlers, repositories: repos,
 		defaultBranches: branches, dispatch: client, dispatchProject: "LEGION", projectID: "legion", bootID: "native-readmit",
 		log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, nil, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, nil, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

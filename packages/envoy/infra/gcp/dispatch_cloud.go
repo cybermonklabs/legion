@@ -262,13 +262,14 @@ func newDispatchExistingCluster(name string, vpc *dispatchNetwork, cluster *disp
 }
 
 func dispatchKubeconfig(dispatch string, cluster *container.Cluster) pulumi.StringOutput {
-	return pulumi.All(cluster.Endpoint, cluster.MasterAuth.ClusterCaCertificate(), cluster.Name).ApplyT(func(values []interface{}) (string, error) {
+	kubeconfig := pulumi.All(cluster.Endpoint, cluster.MasterAuth.ClusterCaCertificate(), cluster.Name).ApplyT(func(values []interface{}) (string, error) {
 		parts, err := outputStrings(dispatch, values, "the cluster's endpoint", "the cluster's CA certificate", "the cluster's name")
 		if err != nil {
 			return "", err
 		}
 		return renderKubeconfig(parts[0], parts[1], parts[2]), nil
-	}).(pulumi.StringOutput)
+	})
+	return pulumi.Unsecret(kubeconfig).(pulumi.StringOutput)
 }
 
 func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args *DispatchArgs, s dispatchSettings, vpc *dispatchNetwork, cloud *dispatchCluster) (*dispatchDatabase, error) {

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Where the NATS auth service cuts connections (`BROKER_NATS_SERVER_NAMES`), an agent that is started
+  again with another list of projects is back at the hub within 20 seconds, and no longer only when the
+  last login with its first list is over, up to 12 minutes later. The auth service lets the other list in
+  once each server of the hub has said two times that it holds no connection of the session, and no
+  sign-in took the first list meanwhile. It ends no connection for that. While a server gives no answer,
+  or a connection of the session stands, the other list waits as before.
+time: 2026-12-29T11:45:00Z
+custom:
+    Issue: INFRA-9351

@@ -1,7 +1,6 @@
 package asof
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -33,7 +32,7 @@ import (
 // list for an ask hit alone (SearchFields); the comment beside that list says why. A route
 // that the plan lists with no field states an empty list. A past-time answer names a member in
 // the Dispatch-As-Of-Absent header only when it leaves that member out, and it names only members
-// its route's list holds (WriteHeaders, which tests check with ValidAbsent).
+// its route's list holds (WriteHeaders).
 //
 // The members beside the plan's list include /pull_request for an issue read.
 // pull_request_heads keeps only the present state of each pull request (ReasonPullRequest).
@@ -49,13 +48,7 @@ const (
 	// ReasonPullRequest applies to the pull request attributed to an issue.
 	ReasonPullRequest   = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
 	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
-	// ReasonSessionPublication leaves out both items and total when the window contains a
-	// matching human-authored event whose published_destinations name the session's topic
-	// but whose published_at is unset or later than the cut. The outbox dates settlement,
-	// not publication to each topic (sessionanswers.ErrPublicationAtCutUnknown).
-	ReasonSessionPublication = "An event in the window names the session's topic, but the outbox did not settle it by the cut. " +
-		"No event records when the outbox reached that topic."
-	reasonReplyBlock = "Dispatch keeps no record of the blocks of a comment or a message at the cut: the block index rewrites them with no event. " +
+	reasonReplyBlock    = "Dispatch keeps no record of the blocks of a comment or a message at the cut: the block index rewrites them with no event. " +
 		ReasonParts
 	// ReasonAnchorBlock applies to the place of an anchored block.
 	ReasonAnchorBlock = "A stored document version records the id of a typed block only. " +
@@ -68,8 +61,8 @@ const (
 		"The block index gives the id of an untyped block only for a version that document_indexed_versions holds, " +
 		"and only where no other block of that version has the same text. It gives no id of a table row or a table cell."
 	// ReasonUndatedBlockIndex applies at every cut, even if the index now holds the version.
-	// A write can defer indexing to reconciliation when a version has more than 2,000 blocks
-	// (docs.deferBlockIndexBlocks) or its tree does not render as the saved Markdown.
+	// A write can defer indexing to reconciliation when the index of a version takes many rows
+	// (docs.indexPart), or when the version's tree does not render as the saved Markdown.
 	// Reconciliation re-indexes a version in place.
 	ReasonUndatedBlockIndex = "The block index can be written after a version is saved, and no record gives the time of that write. " +
 		"So at a cut no record gives a check's version, its digest, or whether its words moved after a result."
@@ -111,6 +104,20 @@ const (
 	ReasonThreadMarks  = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
 	ReasonPriorityRank = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
 )
+
+// StillRequiring is fields with why as the StillRequired of each member that pointers name. It panics
+// where fields hold no member of that pointer, so a row that names one stands for what it leaves out.
+func StillRequiring(why string, fields []AbsentField, pointers ...string) []AbsentField {
+	marked := slices.Clone(fields)
+	for _, pointer := range pointers {
+		at := slices.IndexFunc(marked, func(field AbsentField) bool { return field.Pointer == pointer })
+		if at < 0 {
+			panic("asof.StillRequiring: no member " + pointer + " is left out")
+		}
+		marked[at].StillRequired = why
+	}
+	return marked
+}
 
 // IssueListingFields are the fields of an issue in the listing, each issue at prefix.
 func IssueListingFields(prefix string) []AbsentField {
@@ -263,30 +270,10 @@ func SearchFields() []AbsentField {
 	}
 }
 
-// Absent reports whether fields, a route's list, holds pointer.
-func Absent(fields []AbsentField, pointer string) bool {
-	return slices.ContainsFunc(fields, func(field AbsentField) bool { return field.Pointer == pointer })
-}
-
 // HeaderValue is the value of the Dispatch-As-Of-Absent header (contracts.DispatchAsOfAbsentHeader)
 // that names pointers: each once, sorted, joined by commas.
 func HeaderValue(pointers []string) string {
 	names := slices.Clone(pointers)
 	slices.Sort(names)
 	return strings.Join(slices.Compact(names), ",")
-}
-
-// ValidAbsent refuses pointers that fields, the list the route named route declares, does not
-// hold, and names each one with the route.
-func ValidAbsent(route string, fields []AbsentField, pointers []string) error {
-	var unknown []string
-	for _, pointer := range pointers {
-		if !Absent(fields, pointer) {
-			unknown = append(unknown, pointer)
-		}
-	}
-	if len(unknown) == 0 {
-		return nil
-	}
-	return fmt.Errorf("asof: %s declares no absent field %s", route, strings.Join(unknown, ", "))
 }

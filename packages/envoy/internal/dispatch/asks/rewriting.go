@@ -68,6 +68,13 @@ func (r Rewriting) State(ctx context.Context, q store.Queryer) (string, error) {
 	return state, nil
 }
 
+// StartedAt names the accepted start of this exact run for its document write.
+func (r Rewriting) StartedAt(ctx context.Context, q store.Queryer) (time.Time, error) {
+	var at time.Time
+	err := q.QueryRow(ctx, `select started_at from ask_rewrites where ask_id = $1 and run = $2`, r.AskID, r.Run).Scan(&at)
+	return at, err
+}
+
 // Beat says that the run still goes on.
 func (r Rewriting) Beat(ctx context.Context, pool *store.Pool) error {
 	_, err := pool.Exec(ctx, `
@@ -176,13 +183,13 @@ func (r *Reads) WaitingQuestionUnchecked(ctx context.Context, askID string) (*Si
 	return &asked, nil
 }
 
-// DraftFor is the text that the ask's newest run wrote so far, for the person who asked for the run
-// and nil for anybody else, and whether the run still goes on.
-func (r *Reads) DraftFor(ctx context.Context, askID, login string) (draft *string, running bool, err error) {
+// DraftFor is the text of the ask's newest run, for the person who asked for it, and whether the
+// run still goes on. When started is given, the run must have started at that time.
+func (r *Reads) DraftFor(ctx context.Context, askID, login string, started *time.Time) (draft *string, running bool, err error) {
 	err = r.db.QueryRow(ctx, `
 		select case when running and r.asked_by->>'kind' = 'user' and r.asked_by->>'id' = $2 then r.draft end, running
 		from ask_rewrites r, lateral (select r.state = 'rewriting' and not `+rows.StoppedRewrite("r", rows.Interval(r.RewriteBound))+` as running) l
-		where r.ask_id = $1`, askID, login).Scan(&draft, &running)
+		where r.ask_id = $1 and ($3::timestamptz is null or r.started_at = $3)`, askID, login, started).Scan(&draft, &running)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}

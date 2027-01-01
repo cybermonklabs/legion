@@ -12,6 +12,7 @@ type RefusalScope struct {
 	Caller     ResolvedCaller `json:"-" dispatch:"private"`
 	Known      bool           `json:"-" dispatch:"private"`
 	Generation string         `json:"-" dispatch:"private"`
+	Passed     bool           `json:"-" dispatch:"private"`
 }
 
 func noteRefusalCaller(ctx context.Context, caller ResolvedCaller) {
@@ -20,7 +21,7 @@ func noteRefusalCaller(ctx context.Context, caller ResolvedCaller) {
 	}
 }
 
-func noteLimitedCaller(r *http.Request) {
+func NoteLimitedCaller(r *http.Request) {
 	if caller, ok := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); ok {
 		noteRefusalCaller(r.Context(), caller)
 	}

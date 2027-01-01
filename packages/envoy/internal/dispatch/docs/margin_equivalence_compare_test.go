@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -161,13 +162,17 @@ func observeWrite(write *liveWrite) *observedWrite {
 	if write == nil {
 		return nil
 	}
+	var stored renderedTree
+	if write.renderingStored {
+		stored = write.storedRendering()
+	}
 	observed := &observedWrite{
 		Cold:              write.cold,
 		Appended:          len(write.versions),
-		Markdown:          write.markdown,
-		Offsets:           write.offsets,
+		Markdown:          stored.markdown,
+		Offsets:           stored.offsets,
 		AnchorsTree:       write.anchorsTree != nil,
-		AnchorsTreeIsTree: write.anchorsTree != nil && write.anchorsTree == write.tree,
+		AnchorsTreeIsTree: write.anchorsTree != nil && write.anchorsTree == stored.tree,
 		Credits:           write.credits,
 		CreditedBy:        write.creditedBy,
 		Actor:             write.actor,
@@ -176,9 +181,9 @@ func observeWrite(write *liveWrite) *observedWrite {
 		Renamed:           write.renamedAskBlockIDs,
 		Carried:           write.carriedAskAuthors,
 	}
-	if write.tree != nil {
+	if stored.tree != nil {
 		var err error
-		if observed.TreeMarkdown, observed.TreeOffsets, err = documentMarkdownWithOffsets(write.tree); err != nil {
+		if observed.TreeMarkdown, observed.TreeOffsets, err = documentMarkdownWithOffsets(stored.tree); err != nil {
 			observed.TreeErr = err.Error()
 		}
 	}
@@ -328,8 +333,13 @@ func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocum
 			if effect.Markdown, err = documentMarkdown(tree); err != nil {
 				return err
 			}
-			effect.DocumentToken, effect.BlockTokens, err = encodedTokens(tree)
-			return err
+			valid, err := pmdoc.ValidateDocument(tree, "EncodeTokenJSON")
+			if err != nil {
+				return err
+			}
+			tokens := documentTokens(valid)
+			effect.DocumentToken, effect.BlockTokens = tokens.document, tokens.blocks
+			return cmp.Or(tokens.documentErr, tokens.blocksErr)
 		}(); err != nil {
 			effect.TreeErr = err.Error()
 		}

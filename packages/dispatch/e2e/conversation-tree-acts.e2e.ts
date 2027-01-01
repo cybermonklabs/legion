@@ -3,21 +3,27 @@
  *  option and send it, Ctrl+Z takes back the person's own post, Delete and Ctrl+Z open the
  *  person's own question and post again as they stood, no state word is cut seven levels down at
  *  800 and 390 px, a session's own title names its rows, the tree mode's views carry no margin,
- *  a tab pulled up the tab bar by an answer moves nothing under it, and a row's open menu is
- *  drawn whole and takes a real pointer */
+ *  a tab pulled up the tab bar by an answer moves nothing under it, a row's open menu is
+ *  drawn whole, takes a real pointer, is worked with the keys alone and closes under Search, and a
+ *  post whose mention failed says so with Retry, as does a reply in an open thread of the Threads
+ *  tab, on today's issue page and on the new one */
 
-import { setLiveSessions } from "./agents";
+import { boxSession, setLiveSessions, setSessionSendStatus } from "./agents";
 import {
   baseUrl,
+  createComment,
   createIssue,
   createProject,
   e2eAgentToken,
   requestApproval,
+  retryCommentDelivery,
   userHeaders,
 } from "./api";
+import { withIssuePage } from "./issue-page-option";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { FIELD_STATES, topOf, wordsPlace, writeUntilTwoLines } from "./tree-words-place";
+import { asUser } from "./users";
 
 const PROJECT = "ACTS";
 
@@ -42,6 +48,7 @@ interface ReadNode {
     readonly origin?: { readonly session_title?: string };
   }[];
   readonly answer?: { readonly selected?: readonly string[]; readonly text?: string } | null;
+  readonly failed_deliveries?: readonly { readonly target: string; readonly state: string }[];
 }
 
 let made = false;
@@ -143,6 +150,7 @@ function takeTops(page: Page): Promise<number[]> {
 interface TabWrap {
   readonly rows: readonly (readonly string[])[];
   readonly short: number;
+  readonly room: number;
   readonly pill: number;
   readonly secondTop: number;
   readonly secondHeight: number;
@@ -165,9 +173,10 @@ function tabWrap(bar: Locator): Promise<TabWrap> {
     const last = first.at(-1);
     const next = second[0];
     const gap = (first[1]?.box.left ?? 0) - (first[0]?.box.right ?? 0);
-    const style = getComputedStyle(list);
+    const holder = list.parentElement ?? list;
+    const style = getComputedStyle(holder);
     const right =
-      list.getBoundingClientRect().right -
+      holder.getBoundingClientRect().right -
       Number.parseFloat(style.paddingRight) -
       Number.parseFloat(style.borderRightWidth);
     const threads = tabs.find(({ name }) => /^Threads \d+$/.test(name))?.tab;
@@ -177,12 +186,15 @@ function tabWrap(bar: Locator): Promise<TabWrap> {
     return {
       pill: count?.getBoundingClientRect().width ?? 0,
       rows: rows.map((row) => row.map(({ name }) => name)),
+      room: last === undefined ? 0 : right - last.box.right,
       secondHeight: next?.box.height ?? 0,
       secondTop: (next?.box.top ?? 0) + window.scrollY,
       short:
-        last === undefined || next === undefined
+        last === undefined
           ? 0
-          : last.box.right + gap + next.box.width - right,
+          : next === undefined
+            ? last.box.right - right
+            : last.box.right + gap + next.box.width - right,
     };
   });
 }
@@ -392,7 +404,7 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       expect(await topOf(below), "the row below went down by one line").toBe(belowTop + line);
 
       await field.press("Control+Enter");
-      await expect(question.getByRole("alert")).toContainText("Could not save your answer.");
+      await expect(question.getByRole("alert")).toContainText("Dispatch refused the answer");
       await expect(field).toHaveValue(words);
       expect(await wordsPlace(field), "the refusal moved the words").toEqual(grown);
       expect(await topOf(above), "the refusal moved the row above").toBe(aboveTop);
@@ -436,15 +448,30 @@ test("tree-answer-tabs: an answer that takes the Threads count away pulls a tab 
   expect(loaded.rows[0], "the Threads tab stands in the tab bar's first row").toContain(
     "Threads 1"
   );
-  const width = 800 + Math.round(loaded.short - loaded.pill / 2);
-  await page.setViewportSize({ height: 600, width });
-  const set = await tabWrap(bar);
+  let width = 800;
+  let set = loaded;
+  for (
+    let step = 0;
+    step < 6 && !((set.rows[1]?.length ?? 0) > 1 && set.short > 0 && set.short < set.pill);
+    step += 1
+  ) {
+    width +=
+      (set.rows[1]?.length ?? 0) > 1
+        ? Math.round(set.short - set.pill / 2)
+        : -Math.round(set.room + set.pill / 2);
+    await page.setViewportSize({ height: 600, width });
+    set = await tabWrap(bar);
+  }
   const pulled = set.rows[1]?.[0] ?? "";
   expect(set.rows[0], `at ${width} px the Threads tab stands in the first row`).toContain(
     "Threads 1"
   );
   expect(set.short, `at ${width} px ${pulled} misses the first row`).toBeGreaterThan(0);
   expect(set.short, `by less than the count's width, ${set.pill} px`).toBeLessThan(set.pill);
+  expect(
+    set.rows[1]?.length ?? 0,
+    `at ${width} px a tab stands after ${pulled} in the second row, so the row stays`
+  ).toBeGreaterThan(1);
   const cut = Math.round(set.secondTop + set.secondHeight / 2);
   await page.evaluate((top) => window.scrollTo(0, top), cut);
   expect(
@@ -1093,6 +1120,95 @@ test("tree-menu-whole: a row's open menu is drawn whole over the rows below it, 
   await expect(page.locator("[data-tree-crumbs]"), "Zoom in, the last item, ran").toBeVisible();
 });
 
+// SLOW(>=2s): one page load; a row's menu opened seven times and worked with the keys.
+test("tree-menu-keys: in a row's open menu the arrows, Home, End and a first letter move the focus, Escape, Tab and Shift+Tab give it back to the row, a second press on the bullet closes it the same way, and an act keeps the focus where the act puts it", async ({
+  page,
+}) => {
+  const key = await newIssue("A menu worked with the keys");
+  const post = await comment(key, `dispatch://${key}`, "A post with a menu.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, `comment/${post}`);
+  const menu = page.locator("[data-tree-menu]");
+  const act = (name: string) => menu.locator(`[data-tree-menu-act="${name}"]`);
+  const items = menu.getByRole("menuitem");
+  const open = async () => {
+    await row.locator("[data-tree-bullet]").click();
+    await expect(items.first(), "the menu opens on its first act").toBeFocused();
+  };
+
+  await open();
+  await items.last().hover();
+  await expect(items.first(), "the pointer over an act moves no focus").toBeFocused();
+  await page.keyboard.press("End");
+  await expect(items.last(), "End").toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(items.first(), "ArrowDown on the last act").toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(items.last(), "ArrowUp on the first act").toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(items.first(), "Home").toBeFocused();
+  await page.keyboard.press("e");
+  await expect(act("edit"), "the first letter of Edit").toBeFocused();
+
+  for (const close of ["Escape", "Tab", "Shift+Tab"]) {
+    if ((await menu.count()) === 0) await open();
+    await page.keyboard.press(close);
+    await expect(menu, `${close} closes the menu`).toHaveCount(0);
+    await expect(row, `${close} gives the row the focus`).toBeFocused();
+  }
+
+  await open();
+  await row.locator("[data-tree-bullet]").click();
+  await expect(menu, "a second press on the bullet closes the menu").toHaveCount(0);
+  await expect(row, "a second press on the bullet gives the row the focus").toBeFocused();
+
+  for (const name of ["beside", "write"]) {
+    await open();
+    await act(name).focus();
+    await page.keyboard.press("Enter");
+    await expect(menu, `${name} closes the menu`).toHaveCount(0);
+    const field = page.locator("[data-tree-line]").getByRole("textbox", { name: "Row words" });
+    await expect(field, `${name} opens a row with the caret in it`).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-tree-line]")).toHaveCount(0);
+  }
+});
+
+// SLOW(>=2s): one page load; a row's menu opened three times, and Search opened over it.
+test("tree-menu-leaves: Search opened over a row's menu closes the menu, and Escape then closes Search and gives the row the focus; a press on another row's bullet opens that row's menu with the focus in it; a right click on the bullet closes its menu", async ({
+  page,
+}) => {
+  const key = await newIssue("A menu that other things open over");
+  const above = await comment(key, `dispatch://${key}`, "The post above it.");
+  const below = await comment(key, `dispatch://${key}`, "The post whose menu is open.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, `comment/${below}`);
+  const other = rowOf(page, `comment/${above}`);
+  const menus = page.locator("[data-tree-menu]");
+  const firstItem = menus.getByRole("menuitem").first();
+
+  await row.locator("[data-tree-bullet]").click();
+  await expect(firstItem).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+k");
+  const search = page.getByRole("dialog", { name: "Search" });
+  await expect(search.getByRole("combobox"), "Search has the focus").toBeFocused();
+  await expect(menus, "the menu closes under Search").toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(search, "one Escape closes Search").toHaveCount(0);
+  await expect(row, "the row has the focus again").toBeFocused();
+
+  await row.locator("[data-tree-bullet]").click();
+  await expect(firstItem).toBeFocused();
+  await other.locator("[data-tree-bullet]").click();
+  await expect(menus, "one menu is open").toHaveCount(1);
+  await expect(other.locator("[data-tree-bullet]")).toHaveAttribute("aria-expanded", "true");
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(firstItem, "the other row's menu keeps the focus").toBeFocused();
+
+  await other.locator("[data-tree-bullet]").click({ button: "right" });
+  await expect(menus, "a right click on the bullet closes its menu").toHaveCount(0);
+});
+
 const MANY = ["Waiting on me first", "Waiting on the reader", "Waiting on the build"] as const;
 
 async function brokenWords(line: Locator): Promise<readonly string[]> {
@@ -1170,4 +1286,104 @@ test("tree-answer-words: no word of an answer that chose three options and wrote
     if (words.length > 0) broken.push(`${width} px: ${words.join(" ")}`);
   }
   expect(broken, "widths where a word of the note is drawn in two pieces").toEqual([]);
+});
+
+// SLOW(>=2s): two page loads, at 1440 and 800 px, of a post whose mention the session refused, then its Retry.
+test("tree-failed-mention: a post whose mention failed says so on its row with Retry, at 1440 and 800 px, and Retry sends it again", async ({
+  page,
+}) => {
+  const marlin = boxSession("marlin-session", "Marlin", { capabilities: ["steer"] });
+  await setLiveSessions([marlin]);
+  await setSessionSendStatus(marlin.session_id, 404);
+  const key = await newIssue("A mention the session refused");
+  const post = await comment(
+    key,
+    `dispatch://${key}`,
+    `Is the rollout green? [@${marlin.title}](dispatch://agent/${marlin.session_id})`
+  );
+  await expect
+    .poll(async () => (await readNodes(key)).find((node) => node.id === post)?.failed_deliveries, {
+      message: "the tree read carries the failed mention",
+    })
+    .toEqual([
+      expect.objectContaining({ state: "failed", target: `session:${marlin.session_id}` }),
+    ]);
+  const row = rowOf(page, `comment/${post}`);
+  const line = row.getByRole("list", { name: "Mention deliveries" });
+  for (const width of [1440, 800]) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    await expect(line, `${width} px: the row names the failure`).toContainText(
+      `${marlin.title} · failed · `
+    );
+    await expect(line.getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(await cutWords(row), `${width} px: nothing in the row's lines is cut`).toEqual([]);
+    const hidden = await line.evaluate((element) =>
+      [element, ...element.querySelectorAll("*")].flatMap((each) => {
+        const style = getComputedStyle(each);
+        return style.textOverflow === "ellipsis" || each.scrollWidth > each.clientWidth + 1
+          ? [each.textContent ?? ""]
+          : [];
+      })
+    );
+    expect(hidden, `${width} px: no part of the failure is cut or hidden`).toEqual([]);
+    const ends = await line.evaluate((element) => {
+      const item = element.querySelector("li");
+      const retry = item?.querySelector("button");
+      if (item === null || item === undefined || retry === null || retry === undefined) return 999;
+      return Math.abs(item.getBoundingClientRect().bottom - retry.getBoundingClientRect().bottom);
+    });
+    expect(ends, `${width} px: Retry stands on the last line of the words`).toBeLessThanOrEqual(2);
+  }
+  await setSessionSendStatus(marlin.session_id, 200);
+  const retried = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === `/api/v1/comments/${post}/deliveries`
+  );
+  await line.getByRole("button", { name: "Retry" }).click();
+  await retried;
+  await expect(line, "the line goes once the session takes the mention").toHaveCount(0);
+});
+
+// SLOW(>=2s): two threads opened in the Threads tab of both issue pages, each with a reply whose mention the session refused.
+test("threads-failed-mention: a reply in an open thread says that its mention failed, on both issue pages, and the line goes when somebody else sends it again", async ({
+  browser,
+  page,
+}) => {
+  const marlin = boxSession("marlin-session", "Marlin", { capabilities: ["steer"] });
+  await setLiveSessions([marlin]);
+  const key = await newIssue("A reply whose mention the session refused");
+  const root = await comment(key, `dispatch://${key}`, "The canary is out.");
+  const question = await ask(key, `dispatch://${key}`, "Is the rollout green?", OPTIONS);
+  const body = `Can you look? [@${marlin.title}](dispatch://agent/${marlin.session_id})`;
+  const outline = await asUser(browser, "alice");
+  await withIssuePage(outline, "alice");
+  const newPage = await outline.newPage();
+  for (const shown of [page, newPage]) await shown.setViewportSize({ height: 900, width: 800 });
+  for (const [shown, thread, parent, turn] of [
+    [page, root, { reply_to: root }, "[data-inbox-thread-turn]"],
+    [page, question, { ask_id: question }, "[data-reply]"],
+    [newPage, root, { reply_to: root }, "[data-thread-entry]"],
+    [newPage, question, { ask_id: question }, "[data-thread-entry]"],
+  ] as const) {
+    await setSessionSendStatus(marlin.session_id, 404);
+    const reply = await createComment(key, { body, ...parent });
+    await shown.goto(`/issues/${key}/threads/${thread}?threads=1`);
+    const line = shown
+      .locator(turn, { hasText: "Can you look?" })
+      .getByRole("list", { name: "Mention deliveries" });
+    await expect(line, `the reply in the thread of ${thread}`).toContainText(
+      `${marlin.title} · failed · `
+    );
+    await expect(line.getByRole("button", { name: "Retry" })).toBeVisible();
+    await setSessionSendStatus(marlin.session_id, 200);
+    await retryCommentDelivery(
+      reply.id,
+      { delivery: "steer", target: `session:${marlin.session_id}` },
+      { login: "bob" }
+    );
+    await expect(line, `the thread of ${thread} after another person's Retry`).toHaveCount(0);
+  }
+  await outline.close();
 });

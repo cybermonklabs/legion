@@ -8,18 +8,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// The per-issue Legion facts (dispatch://INFRA-2915): one issue's work hours shared out by phase,
-// the work time they come out of, its review rounds, where it stands in its tree, how long it
-// held an admission slot, and when it opened, closed and was worked. factsOf is the one
-// computation of them, which ProjectFactsClosed runs for every issue it answers. A later slice
-// (dispatch://INFRA-5577) stores those answers as rows for every reader of these numbers to read,
-// so no reader keeps a rule of its own and no two views of one issue can answer different numbers.
+// The per-issue Legion facts: one issue's work hours shared out by phase, the work time they come
+// out of, its review rounds, where it stands in its tree, how long it held an admission slot, and
+// when it opened, closed and was worked. factsOf is the one computation of them, which
+// ProjectFactsClosed runs for every issue it answers.
 //
-// The hours are shared out part by part, each hour counted once (dispatch://INFRA-979). They are
-// the bars' hours (the work time less the queued time). An hour an ask held is waiting on a
-// person. An hour a root waited while a child worked is the child's work, which the child's own
-// facts count, so it is left out of the root's parts. Every other hour is its phase's. It reads
-// the observed timeline or the status-history fallback alike, so it needs no observation.
+// The hours are shared out part by part, each hour counted once. They are the bars' hours (the work
+// time less the queued time). An hour an ask held is waiting on a person. An hour a root waited
+// while a child worked is the child's work, which the child's own facts count, so it is left out of
+// the root's parts. Every other hour is its phase's. It reads the observed timeline or the
+// status-history fallback alike, so it needs no observation.
 
 // The two parts issueParts names outside the table below. breakdownPerson is the board's
 // awaiting-a-person column, which holds the hours an ask held as well as the hours of that
@@ -38,10 +36,9 @@ type breakdownPart struct {
 
 // breakdownParts are the parts an issue's hours are shared out over, each with the phases whose
 // hours it holds, read off legion.Columns (partsOf): each column that holds a phase, with the
-// phases the board places in it. So retro is a part of its own and
-// merging holds merging and awaiting merge alone (dispatch://INFRA-1077's b74df7a79b), as the
-// board's table has them: an issue's retro hours are under `retro` and on no merger figure, as
-// retro is on the implementer's bar of metric 2.
+// phases the board places in it. So retro is a part of its own and merging holds merging and
+// awaiting merge alone, as the board's table has them: an issue's retro hours are under `retro`
+// and on no merger figure, as retro is on the implementer's bar of metric 2.
 var breakdownParts = partsOf(legion.Columns)
 
 // partsOf is the parts of columns: each column that holds a phase, in the order columns lists
@@ -105,10 +102,10 @@ func (c *computation) issueParts(issue *Issue) map[string]time.Duration {
 // (the board's column ids), the work time those hours are shared out of, the review rounds,
 // whether the issue is its tree's root, which tree it is in and how deep in it, how long it held
 // an admission slot, and the first and last moment of its measured work. Beside them are the
-// per-issue parts every Legion measure folds (dispatch://INFRA-2916, R17): the work time with what
-// it took out (workedOf), the issue's part of each bar (barPartsOf), its rework (reworkOf), the
-// children metric 4 counts for a root, and the two rules of D3 (slotWaitHours and idleByRole).
-// One issue with Legion phase work, open or closed, has one of these, whatever its hours are.
+// issue's parts of the Legion measures: the work time with what it took out (workedOf), the issue's
+// part of each bar (barPartsOf), its rework (reworkOf), the children metric 4 counts for a root, and
+// the two rules of D3 (slotWaitHours and idleByRole). One issue with Legion phase work, open or
+// closed, has one of these, whatever its hours are.
 type IssueFacts struct {
 	// OpenedAt and ClosedAt are the issue's own row: when it was created, and when it closed or
 	// nil while it is open.
@@ -138,13 +135,10 @@ type IssueFacts struct {
 
 	// ParkedHours and QueuedHours are two of the three things the work time took out of the
 	// issue's life; the third, its hours out of the workflow before the close, is stored nowhere
-	// (workTimeRow). StartedAt and MergedAt are its first worker event and the earliest merge of
-	// the pull requests Dispatch holds for it. Both are nil for an issue with no work time, and
-	// MergedAt for one whose merge Dispatch holds none of.
+	// (workTimeRow). StartedAt is its first worker event, nil for an issue with no work time.
 	ParkedHours float64
 	QueuedHours float64
 	StartedAt   *time.Time
-	MergedAt    *time.Time
 
 	// Bars is the issue's part of each of its bars of metric 2, keyed by role: the seven, every
 	// one present, and one for each role an issue's plan defines whose step its timeline holds
@@ -197,9 +191,8 @@ func (p *Population) factsIssues(wanted map[string]bool) iter.Seq[*Issue] {
 
 // factsOf is one issue's facts at the population's end, counted as the metrics count them: an
 // open issue's hours run to the population's To. It is the one computation of the per-issue
-// facts, which ProjectFactsClosed runs for every issue factsIssues selects, and whose answers the
-// Legion day builders fold. A part with no hours is left out of PhaseHours, which is `{}` for an
-// issue whose work took no measured time.
+// facts, which ProjectFactsClosed runs for every issue factsIssues selects. A part with no hours is
+// left out of PhaseHours, which is `{}` for an issue whose work took no measured time.
 func (c *computation) factsOf(issue *Issue) IssueFacts {
 	population, key := c.population, issue.Key
 	spent := c.issueParts(issue)
@@ -234,7 +227,7 @@ func (c *computation) factsOf(issue *Issue) IssueFacts {
 	}
 	if work.ok {
 		started := work.started
-		facts.StartedAt, facts.MergedAt = &started, issue.MergedAt
+		facts.StartedAt = &started
 	}
 	if bars := normalize(c.barSpansOf(issue)); len(bars) > 0 {
 		first, last := bars[0].From, bars[len(bars)-1].To
@@ -243,23 +236,20 @@ func (c *computation) factsOf(issue *Issue) IssueFacts {
 	return facts
 }
 
-// IssueFiling is one issue a Legion session of the population's project filed, as the stored
-// filings hold it (dispatch://INFRA-2916, R17): the filing as metric 4 classes it (classify) and
-// the filed issue's tree root as it stands now, which is what the roots and children cuts read a
-// filing by (InCut). A filed issue the project does not hold is the root of a tree of its own
-// here, as metric 4 counts it.
+// IssueFiling is one issue a Legion session of the population's project filed: the filing as metric
+// 4 classes it (classify) and the filed issue's tree root as it stands now. A filed issue the
+// project does not hold is the root of a tree of its own here, as metric 4 counts it.
 type IssueFiling struct {
 	FiledIssue
 	Root string
 }
 
 // ProjectFilings is every filing the population read (Population.Filed), each classified by the
-// rule metric 4 classifies it by, one per filed issue, as the filing rows dispatch://INFRA-5577
-// stores hold one per filed issue: a filed issue that somehow carries two `issue.created` events
-// by Legion sessions keeps the first, in the order the population read them, so a second row of
-// one key in one write cannot fail the whole write. The class and the filer's phase read the
-// filer's own issue, so the population must hold that issue's timeline: ReadProject and
-// ReadIssues both read the filers of the filings they read.
+// rule metric 4 classifies it by, one per filed issue: a filed issue that somehow carries two
+// `issue.created` events by Legion sessions keeps the first, in the order the population read
+// them, so a second row of one key in one write cannot fail the whole write. The class and the
+// filer's phase read the filer's own issue, so the population must hold that issue's timeline:
+// ReadProject and ReadIssues both read the filers of the filings they read.
 func ProjectFilings(population *Population) []IssueFiling {
 	c := newComputation(population)
 	filings := make([]IssueFiling, 0, len(population.Filed))

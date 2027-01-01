@@ -101,6 +101,10 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 			_, err := client.PublishAckWithin(context.Background(), item)
 			return err
 		}},
+		{"PublishStoredEachWithin", func(item contracts.Envelope) error {
+			_, err := client.PublishStoredEachWithin(context.Background(), item, Stream, item.DedupeKey, nil)
+			return err
+		}},
 		{"PublishRetained", func(item contracts.Envelope) error {
 			_, err := client.PublishRetained(context.Background(), item.Topic, []byte(`{}`), item.DedupeKey)
 			return err

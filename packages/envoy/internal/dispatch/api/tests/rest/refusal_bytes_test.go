@@ -22,19 +22,23 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -56,7 +60,7 @@ type apiRefusalRows map[string]apiRefusalBytes
 func captureAPIRefusal(response *httptest.ResponseRecorder) apiRefusalBytes {
 	header := response.Result().Header
 	kept := make(http.Header)
-	for _, key := range []string{"Retry-After", "Allow", "Deprecation", "Link", "Sunset", "Idempotency-Replayed"} {
+	for _, key := range []string{"Retry-After", "Allow", "Deprecation", "Link", "Idempotency-Replayed"} {
 		if values, ok := header[http.CanonicalHeaderKey(key)]; ok {
 			kept[key] = values
 		}
@@ -341,7 +345,7 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 			 values ($1::uuid, $2, $3, $4, $5, 'doc', $6::jsonb)`,
 			documentID, parent, apitest.RuleProject, fmt.Sprintf("refusal-question-%d-md", i), fmt.Sprintf("refusal-question-%d.md", i), apitest.IdPrefixAuthor)
 		apitest.SeedAsk(t, database, parent, askID, fmt.Sprintf("Which path %d?", i))
-		apitest.SeedExec(t, database, "the ask's fixed question document",
+		facts.ExecItems(t, database.Pool,
 			`update asks set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1::uuid`,
 			askID, documentID)
 	}
@@ -564,22 +568,22 @@ func apiArchitectureSourceRefusalRows(t *testing.T, rows apiRefusalRows, databas
 	options.Store = database
 	architecture, _, _ := testserver.NewTestServer(t, options)
 	apitest.CreateTestProject(t, architecture, "CORE")
-	rows.Record(t, "v1/architecture-source-access", "SOURCE_ACCESS", http.StatusConflict,
+	rows.Record(t, "v2/architecture-source-access", "SOURCE_ACCESS", http.StatusConflict,
 		apitest.DispatchRequest(t, architecture, http.MethodPut, apitest.SourcePath("CORE", "legion/missing"), map[string]string{"branch": "main"}, "alice"))
 	testserver.PutSource(t, architecture, "CORE", "legion/arch", "main")
 	sources.Repos["legion/arch"].BranchMissing = true
 	rows.Record(t, "v1/architecture-source-sync-access", "SOURCE_ACCESS", http.StatusConflict,
-		apitest.DispatchRequest(t, architecture, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice"))
+		apitest.DispatchRequest(t, architecture, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice"))
 	syncKept := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, architecture, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice", "fixed-kept-source-sync")
+		return apitest.KeyedRequest(t, architecture, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice", "fixed-kept-source-sync")
 	}
 	first, again := syncKept(), syncKept()
 	if !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
 		t.Errorf("the kept SOURCE_ACCESS was answered %q, then %q", first.Body, again.Body)
 	}
 	rows.Record(t, "v1/kept-source-sync-access-replayed", "SOURCE_ACCESS", http.StatusConflict, again)
-	rows.Record(t, "v1/delivery-settings-access", "DELIVERY_SETTINGS_ACCESS", http.StatusConflict,
-		apitest.DispatchRequest(t, architecture, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
+	rows.Record(t, "v2/delivery-settings-access", "DELIVERY_SETTINGS_ACCESS", http.StatusConflict,
+		apitest.DispatchRequest(t, architecture, http.MethodPut, "/api/v2/settings/delivery", map[string]any{
 			"deploy_repo": "acme/widgets", "deploy_workflow_path": ".github/workflows/deploy.yml",
 			"production_job_names":    []string{"widgets-release / widgets-release"},
 			"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},
@@ -589,8 +593,8 @@ func apiArchitectureSourceRefusalRows(t *testing.T, rows apiRefusalRows, databas
 func apiCheckRunRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
 	rig := testserver.NewSpecResultsRigOn(t, testserver.TestServerOptions{Store: database})
-	rig.Github.CheckRunStatus = http.StatusNotFound
-	rows.Record(t, "v1/result-check-run-not-shown", "CHECK_RUN_NOT_SHOWN", http.StatusForbidden, rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(apitest.BuildCheck)))
+	unrecorded := rig.Token(func(answer *ciphertoken.Introspection) { answer.CI.CheckRunID = "98" })
+	rows.Record(t, "v1/result-check-run-unreadable", "CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable, rig.Post(t, apitest.SpecResultsProject, unrecorded, apitest.PassOf(apitest.BuildCheck)))
 }
 
 func refusalListenerOutage(w http.ResponseWriter) {
@@ -772,7 +776,7 @@ func apiOutsideSchemaRefusalRows(t *testing.T, rows apiRefusalRows, database *st
 	seeded := apitest.ReadPageWriteState(t, database, document.ID)
 	requireRefusalSetup(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/_test/outside-schema", nil, "alice"),
 		http.StatusNoContent)
-	apitest.PollUntil(t, 20*time.Second, "the write that put the document outside the schema stored", func() bool {
+	apitest.WaitUntil(t, "the write that put the document outside the schema stored", func() bool {
 		return apitest.ReadPageWriteState(t, database, document.ID).Updates > seeded.Updates
 	})
 	rows.Record(t, "v1/doc-schema", "DOC_SCHEMA", http.StatusConflict,
@@ -784,7 +788,7 @@ func apiAgentStopRefusalRows(t *testing.T, rows apiRefusalRows, database *store.
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentsTestOptions: testserver.AgentsTestOptions{AgentStream: agentstream.NewMemory()}, Store: database})
 	for _, version := range []string{"v1", "v2"} {
 		rows.Record(t, version+"/agent-no-answer", "AGENT_NO_ANSWER", http.StatusConflict,
-			apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+version+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "absent"}, "alice"))
+			apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+version+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "absent"}, "alice"))
 	}
 }
 
@@ -932,7 +936,7 @@ func apiINFRA979TokenRefusalRows(t *testing.T, rows apiRefusalRows, database *st
 
 type hookRefusalDocs struct{ *docs.Service }
 
-var _ core.DocumentTestHooks = hookRefusalDocs{}
+var _ documentkit.DocumentTestHooks = hookRefusalDocs{}
 
 func (hookRefusalDocs) AskBlockAttributes(context.Context, string) (map[string]pmdoc.BlockValues, error) {
 	return nil, errors.New("fixed document hook read failure")

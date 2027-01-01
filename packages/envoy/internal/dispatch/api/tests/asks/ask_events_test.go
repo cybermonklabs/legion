@@ -23,7 +23,7 @@ func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask event identity", "A spec")
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Ship it?",
 		"options":  []map[string]string{{"label": "Ship"}},
 		"actor":    apitest.SessionActor(),
@@ -32,8 +32,8 @@ func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
 		t.Fatalf("create ask: status=%d body=%s", created.Code, created.Body.String())
 	}
 	ask := apitest.DecodeBody[displaymodel.AskMentionResponse](t, created)
-	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
-		"selected": []string{"Ship"},
+	answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Ship"},
 	}, "alice")
 	if answered.Code != http.StatusOK {
 		t.Fatalf("answer ask: status=%d body=%s", answered.Code, answered.Body.String())
@@ -100,11 +100,11 @@ func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
 			t.Fatalf("list events beside one that does not decode as %s: status=%d body=%s", reader, events.Code, events.Body.String())
 		}
 		served := map[string]map[string]json.RawMessage{}
-		for _, row := range apitest.DecodeBody[[]struct {
+		raw := apitest.DecodeBody[[]struct {
 			Payload map[string]json.RawMessage `json:"payload"`
-			Type    string                     `json:"type"`
-		}](t, events) {
-			served[row.Type] = row.Payload
+		}](t, events)
+		for at, row := range apitest.DecodeBody[[]core.ScopedEvent](t, events) {
+			served[row.Type] = raw[at].Payload
 		}
 		if answered := served["ask.answered"]; string(answered["options"]) != "7" || !strings.Contains(string(served["ask.opened"]["options"]), "Ship") {
 			t.Errorf("%s was served %s, want the undecodable ask.answered as it is stored, beside the ask.opened", reader, events.Body.String())
@@ -121,7 +121,7 @@ func TestIssueAskEventsHydrateAnchorDocument(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask event document", "A quoted passage.")
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"anchor":   map[string]string{"artifact": "spec", "quote": "quoted passage"},
 		"question": "What does this mean?",
 		"actor":    apitest.SessionActor(),
@@ -188,7 +188,7 @@ func TestIssueAskEventsKeepDeletedAnchorDocumentReadable(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}](t, uploaded)
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"anchor":   map[string]string{"artifact": artifact.Artifact.ID, "quote": "quoted passage"},
 		"question": "What does this mean?",
 		"actor":    apitest.SessionActor(),

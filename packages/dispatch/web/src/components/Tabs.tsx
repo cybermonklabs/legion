@@ -1,5 +1,5 @@
 import { Tab, TabList, Tabs as TabRoot } from "@legion/design/ui";
-import { type KeyboardEvent, type ReactNode, useRef } from "react";
+import { type ReactNode, useRef } from "react";
 
 import { Pill } from "./Pill";
 
@@ -16,57 +16,23 @@ export function tabButtonId(idPrefix: string, id: string): string {
 export function Tabs<Id extends string>({
   activeTab,
   ariaLabel,
+  children,
   compact = false,
   idPrefix,
   onBeforeTabChange,
   onSelect,
   tabs,
-  trailing,
 }: {
   activeTab: Id;
   ariaLabel: string;
+  children?: ReactNode;
   compact?: boolean;
   idPrefix: string;
   onBeforeTabChange?: (current: Id) => void;
   onSelect: (tab: Id) => void;
-  trailing?: ReactNode;
   tabs: readonly TabDefinition<Id>[];
 }): ReactNode {
   const pointerCapturedScroll = useRef(false);
-
-  const selectTab = (tab: Id) => {
-    if (!pointerCapturedScroll.current) {
-      onBeforeTabChange?.(activeTab);
-    }
-    pointerCapturedScroll.current = false;
-    onSelect(tab);
-  };
-  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, current: Id) => {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
-      return;
-    }
-    const index = tabs.findIndex((tab) => tab.id === current);
-    let nextIndex: number | undefined;
-    if (event.key === "ArrowRight") {
-      nextIndex = (index + 1) % tabs.length;
-    } else if (event.key === "ArrowLeft") {
-      nextIndex = (index - 1 + tabs.length) % tabs.length;
-    } else if (event.key === "Home") {
-      nextIndex = 0;
-    } else if (event.key === "End") {
-      nextIndex = tabs.length - 1;
-    }
-    if (nextIndex === undefined) {
-      return;
-    }
-    event.preventDefault();
-    const next = tabs[nextIndex];
-    if (next === undefined) {
-      return;
-    }
-    selectTab(next.id);
-    document.getElementById(tabButtonId(idPrefix, next.id))?.focus();
-  };
 
   return (
     <TabRoot
@@ -80,13 +46,17 @@ export function Tabs<Id extends string>({
             aria-label={tab.count === undefined ? undefined : `${tab.label} ${tab.count}`}
             id={tabButtonId(idPrefix, tab.id)}
             key={tab.id}
-            onClick={() => selectTab(tab.id)}
-            onKeyDown={(event) => onTabKeyDown(event, tab.id)}
+            onClick={(event) => {
+              if (!pointerCapturedScroll.current || event.detail === 0) {
+                onBeforeTabChange?.(activeTab);
+              }
+              pointerCapturedScroll.current = false;
+              onSelect(tab.id);
+            }}
             onPointerDown={() => {
               onBeforeTabChange?.(activeTab);
               pointerCapturedScroll.current = true;
             }}
-            tabIndex={activeTab === tab.id ? 0 : -1}
             value={tab.id}
           >
             {tab.label}
@@ -99,7 +69,7 @@ export function Tabs<Id extends string>({
           </Tab>
         ))}
       </TabList>
-      {trailing}
+      {children}
     </TabRoot>
   );
 }

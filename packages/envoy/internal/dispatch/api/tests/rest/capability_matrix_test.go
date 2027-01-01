@@ -221,15 +221,15 @@ var matrixRowsHiddenAtTheGate = map[string]bool{
 
 func matrixTargetHiddenAtTheGate(each capabilityMatrixCase) bool {
 	switch each.tool {
-	case "dispatch_edit_ask", "dispatch_resolve_ask", "dispatch_follow", "dispatch_unfollow":
+	case "dispatch_edit_ask", "dispatch_resolve_ask":
 		return true
+	case "dispatch_follow", "dispatch_unfollow":
+		return each.targets["comment"] == ""
 	case "dispatch_comment", "dispatch_suggest":
 		return each.targets["issue"] != ""
 	}
 	return false
 }
-
-var matrixUnseenTarget = wantTargetNotReadable()
 
 const matrixRestrictedPerson = "matrix-restricted@example.com"
 

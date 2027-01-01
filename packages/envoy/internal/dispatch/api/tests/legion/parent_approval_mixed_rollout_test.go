@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -64,7 +64,7 @@ func TestOlderCheckSettlementCannotConsumeParentVerificationRepair(t *testing.T)
 
 	// While the issue is still an ungated root, compute the draft as the previous release does for an ungated child.
 	testserver.EachHeadResult(t, rig.Handler, rig.Issue, check, "tester", "fail", apitest.EachHeadH1)
-	liveDraft, err := api.CheckStatesSettlerComputeForTest(rig.Settler, ctx, rig.Issue)
+	liveDraft, err := delivery.CheckStatesSettlerComputeForTest(rig.Settler, ctx, rig.Issue)
 	if err != nil {
 		t.Fatalf("compute the live draft's result: %v", err)
 	}
@@ -79,12 +79,12 @@ func TestOlderCheckSettlementCannotConsumeParentVerificationRepair(t *testing.T)
 	if legacyOwed == nil || parentOwed == nil {
 		t.Fatal("the old publication needs an old repair stamp and a separate parent Verification repair stamp")
 	}
-	(*api.CheckStatesComputedBasisOwedForTest(&liveDraft)) = legacyOwed
-	marks, failures, err := api.DueMarksOfForTest(ctx, rig.Database.Pool, rig.Issue)
+	(*delivery.CheckStatesComputedBasisOwedForTest(&liveDraft)) = legacyOwed
+	marks, failures, err := delivery.DueMarksOfForTest(ctx, rig.Database.Pool, rig.Issue)
 	if err != nil || len(marks) == 0 {
 		t.Fatalf("read the previous release's marks: %v, err = %v", marks, err)
 	}
-	if _, err := api.CheckStatesSettlerPublishForTest(rig.Settler, ctx, rig.Issue, marks, failures, liveDraft); err != nil {
+	if _, err := delivery.CheckStatesSettlerPublishForTest(rig.Settler, ctx, rig.Issue, marks, failures, liveDraft); err != nil {
 		t.Fatalf("publish the previous release's settlement: %v", err)
 	}
 	assertPublished("after the previous release publishes", 2, "no", "fail")
@@ -97,7 +97,7 @@ func TestOlderCheckSettlementCannotConsumeParentVerificationRepair(t *testing.T)
 		t.Fatalf("the current settler must discover the repair without ordinary marks, got %d", marks)
 	}
 
-	api.CheckStatesSettlerPassForTest(rig.Settler, ctx)
+	delivery.CheckStatesSettlerPassForTest(rig.Settler, ctx)
 	assertPublished("after the current release repairs", 1, "yes", "")
 	repairedSerial, basisOwed, parentOwed := readPublication(0)
 	if basisOwed != nil || parentOwed != nil {
@@ -105,7 +105,7 @@ func TestOlderCheckSettlementCannotConsumeParentVerificationRepair(t *testing.T)
 	}
 
 	rig.Exec(t, `select check_states_owe($1)`, rig.Issue)
-	marks, _, err = api.DueMarksOfForTest(ctx, rig.Database.Pool, rig.Issue)
+	marks, _, err = delivery.DueMarksOfForTest(ctx, rig.Database.Pool, rig.Issue)
 	if err != nil || len(marks) != 1 {
 		t.Fatalf("read the later ordinary mark: %v, err = %v", marks, err)
 	}
@@ -121,17 +121,17 @@ func TestOlderCheckSettlementCannotConsumeParentVerificationRepair(t *testing.T)
 
 	after := apitest.LastEventID(t, rig.Database)
 	repairs := 0
-	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(issue string) {
+	(*core.CheckStatesHooksAfterComputeForTest(delivery.CheckStatesSettlerHooksForTest(rig.Settler))) = func(issue string) {
 		if issue == rig.Issue {
 			repairs++
 		}
 	}
-	api.CheckStatesSettlerPassForTest(rig.Settler, ctx)
+	delivery.CheckStatesSettlerPassForTest(rig.Settler, ctx)
 	assertPublished("after the current settler finds the serial mismatch", 1, "yes", "")
 	if serial, basisOwed, parentOwed := readPublication(0); serial != legacySerial+1 || basisOwed != nil || parentOwed != nil {
 		t.Fatalf("repair publication serial = %d, want %d with neither repair stamp", serial, legacySerial+1)
 	}
-	api.CheckStatesSettlerPassForTest(rig.Settler, ctx)
+	delivery.CheckStatesSettlerPassForTest(rig.Settler, ctx)
 	apitest.WantEvents(t, "the serial mismatch is repaired once", apitest.CheckStateEventsAfter(t, rig.Database, after),
 		apitest.StateWant{Check: check, Head: apitest.EachHeadH1, State: "yes", Reason: ""})
 	if repairs != 1 {
@@ -140,38 +140,38 @@ func TestOlderCheckSettlementCannotConsumeParentVerificationRepair(t *testing.T)
 }
 
 // The old writer can publish a changed result without replacing the check set.
-func publishLegacyCheckChange(t *testing.T, ctx context.Context, rig *testserver.CheckStatesRig, marks []int64, draft api.CheckStatesComputedForTest) {
+func publishLegacyCheckChange(t *testing.T, ctx context.Context, rig *testserver.CheckStatesRig, marks []int64, draft delivery.CheckStatesComputedForTest) {
 	t.Helper()
-	if len(api.CheckStatesComputedHeadsForTest(&draft)) != 1 || len((*api.HeadStatesStatesForTest(&api.CheckStatesComputedHeadsForTest(&draft)[0]))) != 1 || api.CheckStatesComputedRetryForTest(&draft) || !api.CheckStatesComputedExpiresAtForTest(&draft).IsZero() {
+	if len(delivery.CheckStatesComputedHeadsForTest(&draft)) != 1 || len((*delivery.HeadStatesStatesForTest(&delivery.CheckStatesComputedHeadsForTest(&draft)[0]))) != 1 || delivery.CheckStatesComputedRetryForTest(&draft) || !delivery.CheckStatesComputedExpiresAtForTest(&draft).IsZero() {
 		t.Fatal("legacy publication fixture needs one check change without a CI retry or expiry")
 	}
-	head := api.CheckStatesComputedHeadsForTest(&draft)[0]
-	state := (*api.HeadStatesStatesForTest(&head))[0]
+	head := delivery.CheckStatesComputedHeadsForTest(&draft)[0]
+	state := (*delivery.HeadStatesStatesForTest(&head))[0]
 	tx, err := rig.Database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
 	owner := core.IssueOwnerForTest(rig.Issue)
-	broker := api.CheckStatesSettlerEventsForTest(rig.Settler)
+	broker := delivery.CheckStatesSettlerEventsForTest(rig.Settler)
 	if err := broker.LockOwners(ctx, tx, core.OwnerEventForTest(owner, model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
 		t.Fatal(err)
 	}
-	serial, err := api.CheckStatesSerialForTest(ctx, tx, rig.Issue)
+	serial, err := delivery.CheckStatesSerialForTest(ctx, tx, rig.Issue)
 	if err != nil {
 		t.Fatal(err)
 	}
 	serial++
 	event, err := broker.Append(ctx, tx, core.OwnerEventForTest(owner, model.CheckStateChangedEventType, model.CheckStatesActor, model.CheckStateChangedEventPayload{
-		Issue: rig.Issue, CheckArtifactID: api.CheckStatesComputedArtifactForTest(&draft), Repo: api.HeadStatesRepoForTest(&head), Head: api.HeadStatesHeadForTest(&head), Serial: serial,
-		PullRequests: (*api.HeadStatesPullRequestsForTest(&head)), Checks: (*api.HeadStatesChecksForTest(&head)), Check: &(*api.CheckStateAtCheckForTest(&state)), CheckVersion: &(*api.CheckStateAtVersionForTest(&state)),
-		State: &(*api.CheckStateAtStateForTest(&state)), Reason: (*api.CheckStateAtReasonForTest(&state)), Roles: (*api.CheckStateAtRolesForTest(&state)), Results: api.CheckStateAtResultsForTest(&state), CICase: api.CheckStateAtCiCaseForTest(&state),
+		Issue: rig.Issue, CheckArtifactID: delivery.CheckStatesComputedArtifactForTest(&draft), Repo: delivery.HeadStatesRepoForTest(&head), Head: delivery.HeadStatesHeadForTest(&head), Serial: serial,
+		PullRequests: (*delivery.HeadStatesPullRequestsForTest(&head)), Checks: (*delivery.HeadStatesChecksForTest(&head)), Check: &(*delivery.CheckStateAtCheckForTest(&state)), CheckVersion: &(*delivery.CheckStateAtVersionForTest(&state)),
+		State: &(*delivery.CheckStateAtStateForTest(&state)), Reason: (*delivery.CheckStateAtReasonForTest(&state)), Roles: (*delivery.CheckStateAtRolesForTest(&state)), Results: delivery.CheckStateAtResultsForTest(&state), CICase: delivery.CheckStateAtCiCaseForTest(&state),
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := *api.NewCheckStateKeyForTest(api.CheckStateKeyFieldsForTest{Repo: api.HeadStatesRepoForTest(&head), Head: api.HeadStatesHeadForTest(&head), Check: (*api.CheckStateAtCheckForTest(&state))})
-	if err := api.UpsertCheckStateForTest(ctx, tx, rig.Issue, key, api.CheckStatesComputedArtifactForTest(&draft), state, int64(event.Seq)); err != nil {
+	key := *delivery.NewCheckStateKeyForTest(delivery.CheckStateKeyFieldsForTest{Repo: delivery.HeadStatesRepoForTest(&head), Head: delivery.HeadStatesHeadForTest(&head), Check: (*delivery.CheckStateAtCheckForTest(&state))})
+	if err := delivery.UpsertCheckStateForTest(ctx, tx, rig.Issue, key, delivery.CheckStatesComputedArtifactForTest(&draft), state, int64(event.Seq)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `

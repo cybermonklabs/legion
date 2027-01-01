@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -5,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,19 +28,25 @@ const (
 	shortReadBound = 2 * time.Second
 	bigReadBound   = 10 * time.Second
 
-	documentChecksName        = "document-checks"
-	documentChecksConnections = 3
+	documentChecksName = "document-checks"
 )
 
 type rowFetchGate struct {
 	mu      sync.Mutex
 	release chan struct{}
+	held    int
 }
 
 func (g *rowFetchGate) hold() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.release = make(chan struct{})
+	g.release, g.held = make(chan struct{}), 0
+}
+
+func (g *rowFetchGate) holds() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.held
 }
 
 func (g *rowFetchGate) open() {
@@ -55,6 +64,9 @@ func (g *rowFetchGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data
 	}
 	g.mu.Lock()
 	release := g.release
+	if release != nil {
+		g.held++
+	}
 	g.mu.Unlock()
 	if release != nil {
 		<-release
@@ -71,19 +83,12 @@ type shortRead struct {
 type shortReadFixture struct {
 	reader *Service
 	writer *PgVersioned
-	rooms  *pgxpool.Pool
+	rooms  store.SeparatePool
 	gate   *rowFetchGate
 	reads  []shortRead
 	big    []shortRead
 	held   chan error
 	letGo  func()
-}
-
-type acquireCounts struct{ acquired, empty, canceled int64 }
-
-func acquireCountsOf(pool *pgxpool.Pool) acquireCounts {
-	stat := pool.Stat()
-	return acquireCounts{acquired: stat.AcquireCount(), empty: stat.EmptyAcquireCount(), canceled: stat.CanceledAcquireCount()}
 }
 
 func newShortReadFixture(t *testing.T, bigRooms int) *shortReadFixture {
@@ -169,7 +174,11 @@ func (f *shortReadFixture) holdLoads(t *testing.T, database, readerStore *store.
 	released := make(chan struct{})
 	f.letGo = sync.OnceFunc(func() { close(released) })
 	testcleanup.Add(t, f.letGo)
-	loader.beforeFold = func(string) { <-released }
+	var folding atomic.Int64
+	loader.beforeFold = func(string) {
+		folding.Add(1)
+		<-released
+	}
 	for index := range store.RoomsPoolSize {
 		artifactID := createDocument(t, database, fmt.Sprintf("loading %d", index))
 		appendUpdates(t, f.writer, artifactID, newProofHistory(t, crdt.ClientID(300+index)).write("A document that loads.\n"))
@@ -179,7 +188,7 @@ func (f *shortReadFixture) holdLoads(t *testing.T, database, readerStore *store.
 		}()
 	}
 	testwait.Eventually(t, "loads to hold every connection of the rooms pool", func() bool {
-		return rooms.Stat().AcquiredConns() == store.RoomsPoolSize
+		return folding.Load() == store.RoomsPoolSize && rooms.Stat().AcquiredConns() == store.RoomsPoolSize
 	})
 }
 
@@ -226,13 +235,15 @@ func (f *shortReadFixture) requireRoomsUntouched(t *testing.T, before acquireCou
 	}
 }
 
-func (f *shortReadFixture) documentChecks() (*pgxpool.Stat, bool) {
+func (f *shortReadFixture) documentChecks(t *testing.T) *pgxpool.Stat {
+	t.Helper()
 	for _, pool := range f.reader.store.Pool.Stats() {
 		if pool.Name == documentChecksName {
-			return pool.Stat, true
+			return pool.Stat
 		}
 	}
-	return nil, false
+	t.Fatalf("the store has no pool named %s", documentChecksName)
+	return nil
 }
 
 //nolint:paralleltest // it holds each short read to two seconds, which the package's parallel tests would spend on its behalf.
@@ -274,11 +285,10 @@ func TestShortReadsAnswerBesideReadsOfRoomsBehind(t *testing.T) {
 
 	f.gate.hold()
 	beside := readBig()
-	testwait.Eventually(t, "reads of the big rooms to hold every document-checks connection", func() bool {
-		stat, open := f.documentChecks()
-		return open && stat.AcquiredConns() == documentChecksConnections
+	testwait.Eventually(t, "the row fetch of each big room to hold a document-checks connection", func() bool {
+		return f.gate.holds() == documentChecksConnections
 	})
-	full, _ := f.documentChecks()
+	full := f.documentChecks(t)
 	type started struct {
 		read shortRead
 		id   uint64
@@ -308,7 +318,7 @@ func TestShortReadsAnswerBesideReadsOfRoomsBehind(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if after, _ := f.documentChecks(); after.EmptyAcquireCount() == full.EmptyAcquireCount() {
+	if after := f.documentChecks(t); after.EmptyAcquireCount() == full.EmptyAcquireCount() {
 		t.Error("no read waited for a document-checks connection: the pool was never full, so this test shows nothing")
 	}
 	f.requireRoomsUntouched(t, before)

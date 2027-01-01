@@ -26,7 +26,7 @@ var sessionDoorCases = []sessionDoorCase{
 // status stands and the daemon queues no write to set it back and tells nobody it did.
 //
 // The refusal itself is Dispatch's, at the real write boundary, not here: the status rights in
-// packages/envoy/internal/dispatch/api/issue_status_rights.go answer a write they do not permit
+// packages/envoy/internal/dispatch/api/core/issue_status_rights.go answer a write they do not permit
 // 403 STATUS_WRITE_NOT_PERMITTED and leave the prior status unchanged, which that package's
 // issue_status_rights_test.go asserts.
 func TestASessionsBacklogIceboxOrTriageOfAMergedChildLeavesTheDaemonNoSetBack(t *testing.T) {

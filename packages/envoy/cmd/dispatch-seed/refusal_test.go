@@ -135,3 +135,17 @@ func TestRunRefusesAScaleBelowItsFloorBeforeWritingARow(t *testing.T) {
 		})
 	}
 }
+
+// --stored-questions writes no seed data set, so it refuses an explicit --application-name, also
+// an empty one, by the flag's name alone.
+func TestRunStoredQuestionsRefusesAnExplicitApplicationName(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"hidden-identity", ""} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"--stored-questions", "--application-name=" + value}, &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 ||
+			stderr.String() != "dispatch-seed: --application-name cannot be used with --stored-questions\n" {
+			t.Fatalf("run = %d, stdout %q, stderr %q; want a refusal naming only the flags", code, stdout.String(), stderr.String())
+		}
+	}
+}

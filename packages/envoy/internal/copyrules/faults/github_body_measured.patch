@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/copyrules/finished_body.go b/packages/envoy/internal/copyrules/finished_body.go
 --- a/packages/envoy/internal/copyrules/finished_body.go
 +++ b/packages/envoy/internal/copyrules/finished_body.go
-@@ -30,7 +30,6 @@
+@@ -28,7 +28,6 @@
  // counts for nothing. tooLarge says whether size is over MaxFinishedBody. An error is an envelope the
  // stream cannot store.
  func FinishedBody(message contracts.Envelope) (size int64, tooLarge bool, err error) {

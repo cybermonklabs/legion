@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/serverlog"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -89,7 +90,7 @@ type ReportDeps struct {
 // closed list and the SQLSTATE, and never the text of the database's error, which can quote a value.
 func RunReport(ctx context.Context, deps ReportDeps) {
 	deps.Clock = cmp.Or(deps.Clock, clock.Real())
-	duty.RunLeasedOn(ctx, deps.Clock, slog.New(slog.NewTextHandler(deps.Log, nil)), deps.Leases, ReportLease, deps.Interval, duty.TickAtStart, deps.round)
+	duty.RunLeasedOn(ctx, deps.Clock, slog.New(serverlog.NewHandler(deps.Log)), deps.Leases, ReportLease, deps.Interval, duty.TickAtStart, deps.round)
 }
 
 func (d ReportDeps) round(ctx context.Context) {
@@ -118,7 +119,7 @@ func checkRecounted(ctx context.Context, tx pgx.Tx) error {
 
 func (d ReportDeps) write(ctx context.Context, report model.SearchCoverage, err error) {
 	var lines bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&lines, nil))
+	log := slog.New(serverlog.NewHandler(&lines))
 	window := d.Window.seconds(report.Total.Items)
 	if err == nil {
 		err = logKinds(ctx, log, report, window)

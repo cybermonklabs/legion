@@ -3,21 +3,63 @@
 package legion_test
 
 import (
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+func TestAnExplicitPostMergeWorkersReportAndCheckPermitOneVerifiedClose(t *testing.T) {
+	t.Parallel()
+	f := deliverProductionInput(t, "")
+	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+	close.ApproveVerification(t, ownCheckAfterMerge)
+	merge := apitest.MergeCommit
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	f.SetPlan(t, map[string]any{"id": "input", "role": "implementer", "merges": true},
+		map[string]any{"id": "verify", "role": "design", "needs": []string{"input"}})
+	attempt := f.Take(t, "verify", f.Team)
+	worker := f.Worker(t, "session-explicit-post-merge-worker")
+	binding := f.ConfirmRevision(t, attempt, worker, merge)
+	facts := report.Facts{Summary: "Verified the protected delivery", Commit: merge, Verdict: "pass"}
+	receipt := f.ReportFor(t, attempt, binding, worker, facts)
+	row := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+	if !receipt.ForLaunch(f.Issue.Key, attempt, 1, worker.Token) || row.Report == nil || row.Report.ID != receipt.ID ||
+		!row.PassStands || row.Report.Commit != merge || row.LatestLaunch() == nil || row.LatestLaunch().Placement == nil ||
+		row.LatestLaunch().Placement.Revision != merge {
+		t.Fatalf("the explicit worker's report did not stand at its bound merge: %+v", row)
+	}
+	testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, "k1")
+	serveVerificationCommit(f, merge, func(w http.ResponseWriter, _ *http.Request) {
+		core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
+	})
+	result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the explicit worker's result at its merge",
+		f.Call(t, http.MethodPost, "/results", worker, apitest.ResultBody("k1", "pass", merge, map[string]any{"role": ""})), http.StatusCreated)).Result
+	if result.ID == "" || result.Session != worker.Token || result.CommitSHA != merge {
+		t.Fatalf("the check result lost the explicit worker or merge: %+v", result)
+	}
+	requireVerifiedCloseOnce(t, close)
+}
 
 func TestCustomTesterWaitsForTheCheckAtItsBoundRevisionNotCI(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "probe", "type": "testing"},
@@ -25,8 +67,8 @@ func TestCustomTesterWaitsForTheCheckAtItsBoundRevisionNotCI(t *testing.T) {
 	attempt := f.Take(t, "test", f.Team)
 	worker := f.Worker(t, "session-probe")
 	binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
-	proof := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
-	ci := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "no_result", CiCase: "not_completed", Version: 1})
+	proof := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+	ci := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "no_result", CiCase: "not_completed", Version: 1})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof, ci)
 
 	facts := report.Facts{Summary: "Functional evidence from the probe", Commit: apitest.LifecycleNextHead}
@@ -39,7 +81,7 @@ func TestCustomTesterWaitsForTheCheckAtItsBoundRevisionNotCI(t *testing.T) {
 	}
 
 	yes := proof
-	(*api.CheckStateAtStateForTest(&yes)), (*api.CheckStateAtReasonForTest(&yes)) = "yes", ""
+	(*apidelivery.CheckStateAtStateForTest(&yes)), (*apidelivery.CheckStateAtReasonForTest(&yes)) = "yes", ""
 	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.LifecycleNextHead, "open", f.Issue.Key)
 	publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull, proof, ci), taskTesterHead(apitest.LifecycleNextHead, apitest.SettlementPull, yes, ci))
 	f.RequireStoredDecision(t, first.ID, "waiting")
@@ -58,7 +100,7 @@ func TestTaskTesterReportRequiresAnApplicableCheckSet(t *testing.T) {
 	attempt := f.Take(t, "test", f.Team)
 	worker := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
-	pass := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
+	pass := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
 	const otherPull = 71
 	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, otherPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
 	publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, otherPull, pass))
@@ -69,6 +111,7 @@ func TestTaskTesterReportRequiresAnApplicableCheckSet(t *testing.T) {
 }
 
 func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer"},
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
@@ -98,28 +141,28 @@ func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
 		t.Fatalf("tester was not bound to the original work by revision and input: %+v", bound)
 	}
 
-	publish := func(original, other api.CheckStateAtForTest, includeOriginal bool) {
+	publish := func(original, other apidelivery.CheckStateAtForTest, includeOriginal bool) {
 		t.Helper()
-		set := *api.NewHeadStatesForTest(api.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: apitest.TaskWorkflowHead, VerificationVersion: 1,
-			PullRequests: []int{sibling}, Checks: []string{"sibling-proof"}, States: []api.CheckStateAtForTest{other},
+		set := *apidelivery.NewHeadStatesForTest(apidelivery.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: apitest.TaskWorkflowHead, VerificationVersion: 1,
+			PullRequests: []int{sibling}, Checks: []string{"sibling-proof"}, States: []apidelivery.CheckStateAtForTest{other},
 			PullChecks: []workflowstore.PullCheckScope{
 				{Repository: apitest.SettlementRepo, Number: sibling, Branch: "sibling", Checks: []string{"sibling-proof"}},
 			}})
 		if includeOriginal {
-			(*api.HeadStatesPullRequestsForTest(&set)) = append((*api.HeadStatesPullRequestsForTest(&set)), apitest.SettlementPull)
-			(*api.HeadStatesChecksForTest(&set)) = append((*api.HeadStatesChecksForTest(&set)), "original-proof")
-			(*api.HeadStatesStatesForTest(&set)) = append((*api.HeadStatesStatesForTest(&set)), original)
-			(*api.HeadStatesPullChecksForTest(&set)) = append((*api.HeadStatesPullChecksForTest(&set)), workflowstore.PullCheckScope{
+			(*apidelivery.HeadStatesPullRequestsForTest(&set)) = append((*apidelivery.HeadStatesPullRequestsForTest(&set)), apitest.SettlementPull)
+			(*apidelivery.HeadStatesChecksForTest(&set)) = append((*apidelivery.HeadStatesChecksForTest(&set)), "original-proof")
+			(*apidelivery.HeadStatesStatesForTest(&set)) = append((*apidelivery.HeadStatesStatesForTest(&set)), original)
+			(*apidelivery.HeadStatesPullChecksForTest(&set)) = append((*apidelivery.HeadStatesPullChecksForTest(&set)), workflowstore.PullCheckScope{
 				Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Branch: "original", Checks: []string{"original-proof"},
 			})
 		}
-		if _, err := api.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
-			*api.NewCheckStatesComputedForTest(api.CheckStatesComputedFieldsForTest{Artifact: &document.ID, PullScopeOwed: f.ScopeMarks(t), Heads: []api.HeadStatesForTest{set}})); err != nil {
+		if _, err := apidelivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
+			*apidelivery.NewCheckStatesComputedForTest(apidelivery.CheckStatesComputedFieldsForTest{Artifact: &document.ID, PullScopeOwed: f.ScopeMarks(t), Heads: []apidelivery.HeadStatesForTest{set}})); err != nil {
 			t.Fatal(err)
 		}
 	}
-	original := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "original-proof", Version: 1, State: "no", Reason: "no_result"})
-	other := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "sibling-proof", Version: 1, State: "no", Reason: "fail"})
+	original := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "original-proof", Version: 1, State: "no", Reason: "no_result"})
+	other := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "sibling-proof", Version: 1, State: "no", Reason: "fail"})
 	publish(original, other, false)
 	// A tester of a pull's merge names the head it tested, as a launched tester's report does.
 	receipt := f.ReportFor(t, test, binding, worker, report.Facts{Summary: "Reported the bound test", Verdict: "pass", Body: "{}", Commit: apitest.TaskWorkflowHead})
@@ -130,7 +173,7 @@ func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
 		t.Fatalf("the sibling's failure returned the original work: %+v", view)
 	}
 
-	(*api.CheckStateAtStateForTest(&original)), (*api.CheckStateAtReasonForTest(&original)) = "yes", ""
+	(*apidelivery.CheckStateAtStateForTest(&original)), (*apidelivery.CheckStateAtReasonForTest(&original)) = "yes", ""
 	publish(original, other, true)
 	f.RequireStoredDecision(t, receipt.ID, "pass")
 	if got := apitest.TaskAttemptIn(t, f.Workflow(t), test); got.Report == nil || got.Report.ID != receipt.ID ||
@@ -138,8 +181,8 @@ func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
 		t.Fatalf("the original check did not settle the bound tester's receipt: %+v", got)
 	}
 
-	(*api.CheckStateAtStateForTest(&original)), (*api.CheckStateAtReasonForTest(&original)) = "no", "fail"
-	(*api.CheckStateAtStateForTest(&other)), (*api.CheckStateAtReasonForTest(&other)) = "yes", ""
+	(*apidelivery.CheckStateAtStateForTest(&original)), (*apidelivery.CheckStateAtReasonForTest(&original)) = "no", "fail"
+	(*apidelivery.CheckStateAtStateForTest(&other)), (*apidelivery.CheckStateAtReasonForTest(&other)) = "yes", ""
 	publish(original, other, true)
 	f.RequireStoredDecision(t, receipt.ID, "fail")
 	after := f.Workflow(t)
@@ -168,7 +211,7 @@ func TestHistoricalTesterWithoutATestedHeadKeepsNoOtherHeadsPass(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester", "workspace": "issue"})
 	owner := f.Worker(t, "session-architect")
 	apitest.WantStatus(t, "register the architect for an inconclusive report", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 	attempt := f.Take(t, "test", f.Team)
 	worker := f.Worker(t, "session-headless-tester")
 	binding := uuid.NewString()
@@ -181,7 +224,7 @@ func TestHistoricalTesterWithoutATestedHeadKeepsNoOtherHeadsPass(t *testing.T) {
 		t.Fatalf("the launch has tested head %q, want none (%v)", head, err)
 	}
 	apitest.WantStatus(t, "retire the headless launch", f.Call(t, http.MethodDelete, "/runs/"+attempt+"/launches/1", f.Daemon, nil), http.StatusOK)
-	publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})))
+	publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})))
 	before := f.Workflow(t)
 	facts := report.Facts{Summary: "The finished launch supplied no tested revision", Verdict: "pass", Body: "{}"}
 	first := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "keep the report without borrowing the unrelated head", f.Submit(t, attempt, binding, worker, facts), http.StatusOK))
@@ -189,7 +232,7 @@ func TestHistoricalTesterWithoutATestedHeadKeepsNoOtherHeadsPass(t *testing.T) {
 		t.Fatalf("headless report receipt = %+v, want history", first)
 	}
 	replay := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "replay the headless report", f.Submit(t, attempt, binding, worker, facts), http.StatusOK))
-	publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})))
+	publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})))
 	after := f.Workflow(t)
 	if !reflect.DeepEqual(replay, first) || !reflect.DeepEqual(after.Attempts, before.Attempts) ||
 		len(after.Defects) != 0 || len(after.FailureRounds) != 0 {
@@ -201,9 +244,53 @@ func TestHistoricalTesterWithoutATestedHeadKeepsNoOtherHeadsPass(t *testing.T) {
 	}
 }
 
+// R7: a tester's report that waits on a check of a pull request that closes without a merge does
+// not stay in testing for ever: the report ends and the architect is told once. The test does not
+// run again on the same closed work, and if the pull request reopens its checks decide the report.
+// Control: keep the report waiting, and nothing changes.
+func TestTaskTesterReportEndsWhenItsPullClosesWithoutAMerge(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+	owner := f.Worker(t, "session-architect")
+	apitest.WantStatus(t, "register the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+	attempt := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-tester")
+	binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+	pending := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, pending)
+	receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Ran the checks", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "waiting")
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "closed", f.Issue.Key)
+	// The publisher reads no check set for a closed pull request, so the head's set is dropped.
+	for range 2 {
+		if _, err := apidelivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0, *apidelivery.NewCheckStatesComputedForTest(
+			apidelivery.CheckStatesComputedFieldsForTest{Artifact: &f.Issue.Document, PullScopeOwed: f.ScopeMarks(t)})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := f.Workflow(t)
+	if got := apitest.TaskAttemptIn(t, after, attempt); got.Decision == report.TaskWaiting || got.PassStands || apitest.TaskSlotIn(t, after, "test").Ready {
+		t.Fatalf("after its pull request closed unmerged the report decided %q (pass stands %t, slot ready %t), want it ended and the task not ready on the same inputs",
+			got.Decision, got.PassStands, apitest.TaskSlotIn(t, after, "test").Ready)
+	}
+	notices := taskNoticeDeliveries(t, f)
+	if len(notices) != 1 || notices[0].Target != "session:"+owner.Token || !strings.Contains(notices[0].Body, receipt.ID) {
+		t.Fatalf("notices = %+v, want one notice to %s naming receipt %s", notices, owner.Token, receipt.ID)
+	}
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 2}))
+	if got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !got.PassStands {
+		t.Fatalf("after the pull request reopened with its check passed the report decided %q, want its pass to stand", got.Decision)
+	}
+	if notices := taskNoticeDeliveries(t, f); len(notices) != 1 {
+		t.Fatalf("notices after the reopen = %+v, want still the one notice", notices)
+	}
+}
+
 // R34: the report of a retired launch is history only. A failure at a merged input records no
 // defect, the same as a failure at an unmerged one.
 func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                  string
 		state, reason, ci     string
@@ -219,12 +306,13 @@ func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
 		{name: "missing check set", merged: true, tell: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(),
 				map[string]any{"id": "late", "role": "tester", "attests": []string{"join"}},
 				map[string]any{"id": "current", "role": "tester"})
 			owner := f.Worker(t, "session-architect")
 			apitest.WantStatus(t, "register the issue architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-				map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+				map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 			producer := f.Take(t, "join", f.Team)
 			f.ReportJoin(t, producer, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
 			late := f.Take(t, "late", f.Team)
@@ -240,13 +328,13 @@ func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
 			if got := apitest.TaskAttemptIn(t, f.Workflow(t), producer).Delivered; got != tc.merged {
 				t.Fatalf("fixture delivery is %t, want %t", got, tc.merged)
 			}
-			otherHead := taskTesterHead(apitest.LifecycleNextHead, apitest.SettlementPull, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1}))
-			heads := []api.HeadStatesForTest{otherHead}
+			otherHead := taskTesterHead(apitest.LifecycleNextHead, apitest.SettlementPull, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1}))
+			heads := []apidelivery.HeadStatesForTest{otherHead}
 			if tc.state != "" {
 				tested := taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull,
-					*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: tc.state, Reason: tc.reason, CiCase: tc.ci, Version: 1}))
+					*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: tc.state, Reason: tc.reason, CiCase: tc.ci, Version: 1}))
 				if tc.missing {
-					(*api.HeadStatesChecksForTest(&tested)) = append((*api.HeadStatesChecksForTest(&tested)), "another-proof")
+					(*apidelivery.HeadStatesChecksForTest(&tested)) = append((*apidelivery.HeadStatesChecksForTest(&tested)), "another-proof")
 				}
 				heads = append(heads, tested)
 			}
@@ -291,7 +379,7 @@ func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
 			if !reflect.DeepEqual(first, read) {
 				t.Fatalf("historical reload changed the first receipt: %+v, want %+v", read, first)
 			}
-			publishTesterHeads(t, f, otherHead, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})))
+			publishTesterHeads(t, f, otherHead, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})))
 			check(false)
 		})
 	}
@@ -305,7 +393,7 @@ func TestTaskTesterHistoricalReportDoesNotSettleAnotherReportAtTheSameHead(t *te
 	lateBinding := f.ConfirmAt(t, late, worker, apitest.TaskWorkflowHead)
 	currentBinding := f.ConfirmAt(t, current, worker, apitest.TaskWorkflowHead)
 	apitest.WantStatus(t, "retire the late launch", f.Call(t, http.MethodDelete, "/runs/"+late+"/launches/1", f.Daemon, nil), http.StatusOK)
-	proof := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+	proof := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	facts := report.Facts{Summary: "Test evidence", Commit: apitest.TaskWorkflowHead, Body: "{}"}
 	standing := f.ReportFor(t, current, currentBinding, worker, facts)
@@ -322,7 +410,7 @@ func TestTaskTesterHistoricalReportDoesNotSettleAnotherReportAtTheSameHead(t *te
 		t.Fatalf("got %+v, want a separate historical receipt beside %s", result, standing.ID)
 	}
 	f.RequireStoredDecision(t, standing.ID, "waiting")
-	(*api.CheckStateAtStateForTest(&proof)), (*api.CheckStateAtReasonForTest(&proof)), (*api.CheckStateAtRolesForTest(&proof)) = "yes", "", []string{"tester"}
+	(*apidelivery.CheckStateAtStateForTest(&proof)), (*apidelivery.CheckStateAtReasonForTest(&proof)), (*apidelivery.CheckStateAtRolesForTest(&proof)) = "yes", "", []string{"tester"}
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	f.RequireStoredDecision(t, standing.ID, "pass")
 }
@@ -330,18 +418,19 @@ func TestTaskTesterHistoricalReportDoesNotSettleAnotherReportAtTheSameHead(t *te
 func TestTaskTesterMergedFailureSurvivesReload(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(),
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}})
+	architect := registerTaskArchitect(t, f)
 	producer := f.Take(t, "join", f.Team)
 	f.ReportJoin(t, producer, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
 	attempt := f.Take(t, "test", f.Team)
 	worker := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
-	proof := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+	proof := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	facts := report.Facts{Summary: "The tester's own findings", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"}
 	receipt := f.ReportFor(t, attempt, binding, worker, facts)
 	f.RequireStoredDecision(t, receipt.ID, "waiting")
 	testserver.RecordHistoricalDefectTestDelivery(t, f, apitest.TaskWorkflowHead)
-	(*api.CheckStateAtReasonForTest(&proof)) = "fail"
+	(*apidelivery.CheckStateAtReasonForTest(&proof)) = "fail"
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	replay := f.ReportFor(t, attempt, binding, worker, facts)
@@ -354,11 +443,12 @@ func TestTaskTesterMergedFailureSurvivesReload(t *testing.T) {
 		len(after.FailureRounds) != 0 || apitest.TaskSlotIn(t, after, "join").Attempt != producer {
 		t.Fatalf("failure on merged work did not leave one defect and the original standing attempts: %+v", after)
 	}
+	requireArchitectDefectNotices(t, f, architect, map[report.TaskDefect][]string{{Attempt: producer, Receipt: receipt.ID}: {"`join`"}})
 }
 
 func TestTaskTesterImportedSerialLessVerdictKeepsItsDisposition(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
-	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Settler: api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}
+	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Settler: apidelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}
 	worker := f.Worker(t, "session-imported-tester")
 	importID, planID, attempt, binding := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	facts := report.Facts{Summary: "A test that completed before cutover", Verdict: "pass", Commit: apitest.TaskWorkflowHead}
@@ -374,7 +464,7 @@ func TestTaskTesterImportedSerialLessVerdictKeepsItsDisposition(t *testing.T) {
 				"placement": report.Placement{Workspace: "issue", PlaceKey: "default/test", Repository: apitest.SettlementRepo, Revision: apitest.TaskWorkflowHead}}}}},
 	}
 	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 1)
-	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1}))
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1}))
 	requireImportedTaskReportReplay(t, f.TaskWorkflowRig, binding, worker, old)
 	current := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
 	if !current.PassStands || current.CheckSerial != 0 || current.Report == nil || current.Report.ID != old.ID {
@@ -382,11 +472,109 @@ func TestTaskTesterImportedSerialLessVerdictKeepsItsDisposition(t *testing.T) {
 	}
 }
 
-func TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure(t *testing.T) {
+// An earlier daemon's tester failed work that had already merged: the check at the tested commit
+// failed, and the workflow import decides that report from it. The import records one defect of the
+// merged work and tells the issue architect once. It also declares a wait on a person.
+func TestTaskTesterFailureDecidedByImportTellsTheArchitect(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Settler: apidelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}
+	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	const merge = "dddddddddddddddddddddddddddddddddddddddd"
+	f.ServeTaskPullIdentity(apitest.SettlementRepo, apitest.SettlementPull)
+	mergeTaskPull(t, f, apitest.SettlementPull, apitest.TaskWorkflowHead, merge)
+	architect := registerTaskArchitect(t, f)
+	implementer, tester := f.Worker(t, "session-imported-implementer"), f.Worker(t, "session-imported-tester")
+	importID, planID, team, work, test := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+	placement := func(task string) report.Placement {
+		return report.Placement{Workspace: "issue", PlaceKey: "default/" + task, Repository: apitest.SettlementRepo,
+			Revision: apitest.TaskWorkflowHead, PullRequest: apitest.SettlementPull, RepositoryID: repositoryID, PullID: pullID}
+	}
+	failure := report.Receipt{ID: uuid.NewString(), Issue: f.Issue.Key, Run: test, Launch: 1, Session: tester.Token, Status: report.Accepted,
+		Facts: report.Facts{Summary: "The merged work fails its tests", Verdict: "fail", Commit: apitest.TaskWorkflowHead, FailedTasks: []string{"work"}}}
+	asker := testserver.PeopleSession(t, rig.RouteTour, rig.Issue, apitest.TourSession)
+	ask := apitest.DecodeBody[displaymodel.AskCreatedV2](t, apitest.WantStatus(t, "ask a person before the import", rig.Call(t, http.MethodPost, "/asks", asker, map[string]any{
+		"question": "Which version ships?", "actor": map[string]string{"kind": "session", "id": apitest.TourSession},
+	}), http.StatusCreated))
+	body := map[string]any{
+		"import_id": importID,
+		"person_wait": map[string]any{"id": uuid.NewString(), "ask_id": ask.ID,
+			"ask_revision": testserver.ReadPeopleSnapshot(t, rig.RouteTour, rig.Issue, asker).People.Asks[0].Revision},
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
+			{"id": "work", "role": "implementer", "merges": false}, {"id": "test", "role": "tester", "attests": []string{"work"}}}},
+		"attempts": []map[string]any{
+			{"id": work, "task": "work", "team_run": team, "current": true, "decision": "pass",
+				"report": report.Receipt{ID: uuid.NewString(), Issue: f.Issue.Key, Run: work, Launch: 1, Session: implementer.Token, Status: report.Applied,
+					Facts: report.Facts{Summary: "Built", Commit: apitest.TaskWorkflowHead,
+						PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}}},
+				"launches": []map[string]any{{"number": 1, "session": implementer.Token, "binding_id": uuid.NewString(), "placement": placement("work")}}},
+			{"id": test, "task": "test", "team_run": team, "current": true, "report": failure,
+				"inputs":   []map[string]any{{"attempt": work, "attests": true}},
+				"launches": []map[string]any{{"number": 1, "session": tester.Token, "binding_id": uuid.NewString(), "placement": placement("test")}}},
+		},
+	}
+	publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull,
+		*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})))
+	tally, end := apitest.TallyEvents(t, api.ServerDepsForTest(rig.Served).Events, rig.Database)
+	defer end()
+	want := map[string]int64{"workflow.wait.declared": 1, report.TaskChangedEvent: 1, model.MessageCreated.Type(): 1}
+	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 3)
+	tally.Require(t, "after the import", want)
+	after := f.Workflow(t)
+	if !apitest.TaskAttemptIn(t, after, work).Delivered || !slices.Equal(after.Defects, []report.TaskDefect{{Attempt: work, Receipt: failure.ID}}) {
+		t.Fatalf("the imported failure of merged work recorded defects %+v, want one naming attempt %s and report %s: %+v",
+			after.Defects, work, failure.ID, after.Attempts)
+	}
+	requireArchitectDefectNotices(t, f, architect, map[report.TaskDefect][]string{{Attempt: work, Receipt: failure.ID}: {"`work`", merge}})
+	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 0)
+	tally.Require(t, "after the same import again", want)
+	requireArchitectDefectNotices(t, f, architect, map[report.TaskDefect][]string{{Attempt: work, Receipt: failure.ID}: {"`work`", merge}})
+}
+
+// A tester's pass, decided by the checks at the tested revision, stands when the work merges. A
+// failed result of that check published afterwards at the same revision turns the pass into a
+// failure of the merged work: Dispatch records one defect of it and tells the issue architect
+// directly, once, also when the result is published again.
+func TestTaskTesterPassFailedByALaterCheckAfterTheMergeTellsTheArchitect(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
+	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	architect := registerTaskArchitect(t, f)
+	work := publishTaskWork(t, f, f.Worker(t, "session-implementer"), "work", apitest.SettlementPull, apitest.TaskWorkflowHead)
+	test := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-tester")
+	binding := confirmTaskAt(t, f, test, tester, apitest.SettlementPull, apitest.TaskWorkflowHead)
+	proof := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
+	receipt := f.ReportFor(t, test, binding, tester, report.Facts{Summary: "Tests pass", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+	const merge = "dddddddddddddddddddddddddddddddddddddddd"
+	mergeTaskPull(t, f, apitest.SettlementPull, apitest.TaskWorkflowHead, merge)
+	if before := f.Workflow(t); !apitest.TaskAttemptIn(t, before, work).Delivered || !apitest.TaskAttemptIn(t, before, test).PassStands ||
+		len(before.Defects) != 0 {
+		t.Fatalf("UNKNOWN: setup wants the work delivered, the tester's pass standing and no defect: %+v", before)
+	}
+	(*apidelivery.CheckStateAtStateForTest(&proof)), (*apidelivery.CheckStateAtReasonForTest(&proof)) = "no", "fail"
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
+	after := f.Workflow(t)
+	if !slices.Equal(after.Defects, []report.TaskDefect{{Attempt: work, Receipt: receipt.ID}}) || len(after.FailureRounds) != 0 ||
+		apitest.TaskSlotIn(t, after, "work").Attempt != work {
+		t.Fatalf("the later failed check recorded defects %+v and rounds %+v, want one defect of merged work %s: %+v",
+			after.Defects, after.FailureRounds, work, after.Tasks)
+	}
+	requireArchitectDefectNotices(t, f, architect, map[report.TaskDefect][]string{{Attempt: work, Receipt: receipt.ID}: {"`work`", merge}})
+}
+
+func TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t)
+	f.SetPlan(t,
 		map[string]any{"id": "left", "role": "implementer", "merges": false},
 		map[string]any{"id": "right", "role": "implementer", "merges": false},
-		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}})
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}, "pull_request": apitest.SettlementPull})
 	producer := f.Worker(t, "session-implementer")
 	left := f.Take(t, "left", f.Team)
 	f.ReportFor(t, left, f.ConfirmAt(t, left, producer, apitest.TaskWorkflowHead), producer,
@@ -397,7 +585,7 @@ func TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure(t *testing.T) {
 	attempt := f.Take(t, "test", f.Team)
 	tester := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
-	proof := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+	proof := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	facts := report.Facts{Summary: "Named evidence for the left input", Commit: apitest.TaskWorkflowHead, Verdict: "pass",
 		FailedTasks: []string{"left"}, Body: "{}"}
@@ -406,7 +594,7 @@ func TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure(t *testing.T) {
 	if before := f.Workflow(t); apitest.TaskSlotIn(t, before, "left").Attempt != left || apitest.TaskSlotIn(t, before, "right").Attempt != right {
 		t.Fatalf("a pending test returned named work: %+v", before.Tasks)
 	}
-	(*api.CheckStateAtReasonForTest(&proof)) = "fail"
+	(*apidelivery.CheckStateAtReasonForTest(&proof)) = "fail"
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	f.RequireStoredDecision(t, first.ID, "fail")
 	after := f.Workflow(t)
@@ -420,18 +608,615 @@ func TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure(t *testing.T) {
 	}
 }
 
-func taskTesterHead(head string, pull int, states ...api.CheckStateAtForTest) api.HeadStatesForTest {
-	set := *api.NewHeadStatesForTest(api.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: head, PullRequests: []int{pull}, States: states})
+// R24: a test of several inputs whose report names no failed task fails the input whose own pull
+// request holds the failed check, also when the checks fail after the report. Control: require
+// failed_tasks at every failure of several targets, and the report stays undecided.
+func TestTaskTesterFailureReturnsTheInputWhosePullHoldsTheFailedCheck(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "left", "role": "implementer", "merges": false},
+		map[string]any{"id": "right", "role": "implementer", "merges": false},
+		map[string]any{"id": "join", "role": "joiner", "merges": false, "needs": []string{"left", "right"}},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}, "needs": []string{"join"}})
+	const leftPull, rightPull = apitest.SettlementPull, apitest.SettlementPull + 1
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, rightPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+	apitest.SeedExec(t, f.Database, "give each input's pull its own branch", `
+		update pull_request_heads set head_ref = case when number = $3 then 'left' else 'right' end
+		where repo = $1 and issue_key = $2`, apitest.SettlementRepo, f.Issue.Key, leftPull)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, leftPull)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, rightPull)
+	document := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
+		apitest.CheckStatesBlock("left-proof", apitest.CiCheckOrdinary+` branches="left"`, "Exercise the left work.")+"\n"+
+			apitest.CheckStatesBlock("right-proof", apitest.CiCheckOrdinary+` branches="right"`, "Exercise the right work."))
+	producer := f.Worker(t, "session-implementer")
+	inputs := map[string]string{}
+	for task, pull := range map[string]int{"left": leftPull, "right": rightPull} {
+		input := f.Take(t, task, f.Team)
+		binding := uuid.NewString()
+		apitest.WantStatus(t, "confirm the "+task+" input on its own pull request", f.Call(t, http.MethodPut, "/runs/"+input+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
+			"team_run": f.Team, "session": producer.Token, "binding_id": binding, "agent_key": producer.Token,
+			"repository": apitest.SettlementRepo, "pull_request": pull, "revision": apitest.TaskWorkflowHead, "readiness_revision": f.LaunchRevision(t, input),
+		}), http.StatusOK)
+		f.ReportFor(t, input, binding, producer, report.Facts{Summary: "Produced the " + task + " work", Commit: apitest.TaskWorkflowHead, Body: "{}",
+			PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: pull}})
+		inputs[task] = input
+	}
+	joined := f.Take(t, "join", f.Team)
+	joiner := f.Worker(t, "session-joiner")
+	f.ReportFor(t, joined, f.ConfirmRevision(t, joined, joiner, apitest.TaskWorkflowHead), joiner,
+		report.Facts{Summary: "Joined both inputs", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	test := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-tester")
+	binding := f.ConfirmRevision(t, test, tester, apitest.TaskWorkflowHead)
+	publish := func(left, right apidelivery.CheckStateAtForTest) {
+		t.Helper()
+		set := *apidelivery.NewHeadStatesForTest(apidelivery.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: apitest.TaskWorkflowHead, VerificationVersion: 1,
+			PullRequests: []int{leftPull, rightPull}, Checks: []string{"left-proof", "right-proof"}, States: []apidelivery.CheckStateAtForTest{left, right},
+			PullChecks: []workflowstore.PullCheckScope{
+				{Repository: apitest.SettlementRepo, Number: leftPull, Branch: "left", Checks: []string{"left-proof"}},
+				{Repository: apitest.SettlementRepo, Number: rightPull, Branch: "right", Checks: []string{"right-proof"}},
+			}})
+		if _, err := apidelivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
+			*apidelivery.NewCheckStatesComputedForTest(apidelivery.CheckStatesComputedFieldsForTest{Artifact: &document.ID, PullScopeOwed: f.ScopeMarks(t), Heads: []apidelivery.HeadStatesForTest{set}})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "left-proof", Version: 1, State: "no", Reason: "no_result"})
+	right := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "right-proof", Version: 1, State: "yes"})
+	publish(left, right)
+	receipt := f.ReportFor(t, test, binding, tester, report.Facts{Summary: "Ran both inputs", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "waiting")
+	(*apidelivery.CheckStateAtReasonForTest(&left)) = "fail"
+	publish(left, right)
+	f.RequireStoredDecision(t, receipt.ID, "fail")
+	after := f.Workflow(t)
+	next := apitest.TaskSlotIn(t, after, "left").Attempt
+	if next == inputs["left"] || apitest.TaskAttemptIn(t, after, next).Previous != inputs["left"] ||
+		apitest.TaskSlotIn(t, after, "right").Attempt != inputs["right"] {
+		t.Fatalf("the left check's failure did not return only the left input %s: %+v", inputs["left"], after.Tasks)
+	}
+}
+
+// R24: inputs that share one pull request share its checks, so a failed check there fails each of
+// them, and the report needs no failed_tasks. Control: trace a failure only to a pull request of
+// exactly one input, and the report is refused for want of failed_tasks.
+func TestTaskTesterFailureOnASharedPullFailsEachInputOnIt(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t)
+	f.SetPlan(t,
+		map[string]any{"id": "left", "role": "implementer", "merges": false},
+		map[string]any{"id": "right", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}, "pull_request": apitest.SettlementPull})
+	producer := f.Worker(t, "session-implementer")
+	inputs := map[string]string{}
+	for _, task := range []string{"left", "right"} {
+		input := f.Take(t, task, f.Team)
+		f.ReportFor(t, input, f.ConfirmAt(t, input, producer, apitest.TaskWorkflowHead), producer,
+			report.Facts{Summary: "Input " + task, Commit: apitest.TaskWorkflowHead, Body: "{}"})
+		inputs[task] = input
+	}
+	attempt := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-tester")
+	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{
+		Check: "proof", State: "no", Reason: "fail", Version: 1}))
+	receipt := f.ReportFor(t, attempt, binding, tester, report.Facts{Summary: "Ran the shared pull request", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "fail")
+	requireInputsReturned(t, f, inputs)
+}
+
+// R24: when the checks of a test of several inputs cannot show which input a failure belongs to,
+// Dispatch refuses a report that names no failed task while the checks fail, or while they wait
+// if the report states a failure, and asks for failed_tasks. Any other report sent while the
+// checks wait is accepted. A later failure that the checks do not trace returns no task, since
+// nothing shows which input failed: the task stays in testing with no standing pass, and the
+// architect is told once, with the failed check's name, however often the check fails. Control:
+// refuse the waiting report, fail every input on the untraced failure, or tell the architect at
+// each failure, and the test fails.
+func TestTaskTesterReportWithUntracedChecksMustNameItsFailedTasks(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t)
+	f.SetPlan(t,
+		map[string]any{"id": "left", "role": "implementer", "merges": false},
+		map[string]any{"id": "right", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}, "pull_request": apitest.SettlementPull})
+	producer := f.Worker(t, "session-implementer")
+	inputs := map[string]string{}
+	for task, pull := range map[string]int{"left": apitest.SettlementPull + 1, "right": apitest.SettlementPull + 2} {
+		apitest.WriteHead(t, f.Database, apitest.SettlementRepo, pull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+		apitest.SeedExec(t, f.Database, "give the "+task+" pull request its own branch",
+			`update pull_request_heads set head_ref = $4 where repo = $1 and issue_key = $2 and number = $3`, apitest.SettlementRepo, f.Issue.Key, pull, task)
+		apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, pull)
+		input := f.Take(t, task, f.Team)
+		binding := uuid.NewString()
+		apitest.WantStatus(t, "confirm the "+task+" input on its own pull request", f.Call(t, http.MethodPut, "/runs/"+input+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
+			"team_run": f.Team, "session": producer.Token, "binding_id": binding, "agent_key": producer.Token,
+			"repository": apitest.SettlementRepo, "pull_request": pull, "revision": apitest.TaskWorkflowHead, "readiness_revision": f.LaunchRevision(t, input),
+		}), http.StatusOK)
+		f.ReportFor(t, input, binding, producer, report.Facts{Summary: "Produced the " + task + " work", Commit: apitest.TaskWorkflowHead, Body: "{}",
+			PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: pull}})
+		inputs[task] = input
+	}
+	architect := registerTaskArchitect(t, f)
+	attempt := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-tester")
+	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
+	proof := func(state, reason string) apidelivery.CheckStateAtForTest {
+		return *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: state, Reason: reason, Version: 1})
+	}
+	facts := report.Facts{Summary: "Ran the test's own pull request", Commit: apitest.TaskWorkflowHead, Body: "{}"}
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("no", "fail"))
+	apitest.RequireRefusedNaming(t, "a report with the check failed and no failed_tasks", f.Submit(t, attempt, binding, tester, facts),
+		http.StatusBadRequest, "RUN_REPORT_INPUT", "failed_tasks")
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("no", "no_result"))
+	stated := facts
+	stated.Verdict = "fail"
+	apitest.RequireRefusedNaming(t, "a waiting report that states a failure and names no failed_tasks", f.Submit(t, attempt, binding, tester, stated),
+		http.StatusBadRequest, "RUN_REPORT_INPUT", "failed_tasks")
+	receipt := f.ReportFor(t, attempt, binding, tester, facts)
+	f.RequireStoredDecision(t, receipt.ID, "waiting")
+	requireUntracedFailureWaits := func(stage string) {
+		t.Helper()
+		after := f.Workflow(t)
+		a := apitest.TaskAttemptIn(t, after, attempt)
+		if apitest.TaskSlotIn(t, after, "test").Attempt != attempt || !a.Current || a.Decision == report.TaskFail || a.PassStands {
+			t.Fatalf("%s: the untraced failure decided the test: %+v, want it in testing with no standing pass", stage, a)
+		}
+		for task, input := range inputs {
+			if apitest.TaskSlotIn(t, after, task).Attempt != input {
+				t.Fatalf("%s: the untraced failure returned the %s input %s: %+v", stage, task, input, after.Tasks)
+			}
+		}
+		var told []taskNoticeDelivery
+		for _, notice := range taskNoticeDeliveries(t, f) {
+			if strings.Contains(notice.Body, receipt.ID) {
+				told = append(told, notice)
+			}
+		}
+		if len(told) != 1 || told[0].Target != "session:"+architect.Token || !strings.Contains(told[0].Body, "`proof`") || !strings.Contains(told[0].Body, attempt) {
+			t.Fatalf("%s: the messages about report %s are %+v, want one to the architect naming attempt %s and the failed check proof", stage, receipt.ID, told, attempt)
+		}
+	}
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("no", "fail"))
+	requireUntracedFailureWaits("the waiting report's check failed")
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("yes", ""))
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("no", "fail"))
+	requireUntracedFailureWaits("the passed report's check failed")
+}
+
+func requireInputsReturned(t *testing.T, f testserver.TaskSettlementFixture, inputs map[string]string) {
+	t.Helper()
+	after := f.Workflow(t)
+	for task, input := range inputs {
+		if next := apitest.TaskSlotIn(t, after, task).Attempt; next == input || apitest.TaskAttemptIn(t, after, next).Previous != input {
+			t.Fatalf("the failure did not return the %s input %s: %+v", task, input, after.Tasks)
+		}
+	}
+}
+
+// R7 and v-testing-no-single-verdict: the recorded checks decide a tester's report whatever verdict it
+// states, and the answer to a report that states one tells the tester that Dispatch did not use it.
+// Control: obey a tester's fail without reading the checks, and the fail against passing checks fails
+// the task; drop the sentence from the answer, and the tester is not told.
+func TestTaskTesterVerdictDoesNotDecideAgainstTheChecks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, verdict, state, reason, want string
+	}{
+		{name: "fail against passing checks", verdict: "fail", state: "yes", want: "pass"},
+		{name: "pass against failing checks", verdict: "pass", state: "no", reason: "fail", want: "fail"},
+		{name: "no verdict", state: "yes", want: "pass"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"},
+				map[string]any{"id": "next", "role": "reviewer", "needs": []string{"test"}})
+			attempt := f.Take(t, "test", f.Team)
+			worker := f.Worker(t, "session-tester")
+			binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+			f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{
+				Check: "proof", State: tc.state, Reason: tc.reason, Version: 1}))
+			facts := report.Facts{Summary: "Ran the checks", Verdict: tc.verdict, Body: "{}"}
+			first := apitest.WantStatus(t, "record the tester's report", f.Submit(t, attempt, binding, worker, facts), http.StatusOK)
+			receipt := apitest.DecodeBody[report.Receipt](t, first)
+			f.RequireStoredDecision(t, receipt.ID, tc.want)
+			after := f.Workflow(t)
+			if ready := apitest.TaskSlotIn(t, after, "next").Ready; ready != (tc.want == "pass") {
+				t.Fatalf("the dependent is ready=%t after a %s decision: %+v", ready, tc.want, after.Tasks)
+			}
+			if returned := apitest.TaskSlotIn(t, after, "test").Attempt != attempt; returned != (tc.want == "fail") {
+				t.Fatalf("the tester's task returned=%t after a %s decision: %+v", returned, tc.want, after.Tasks)
+			}
+			want := ""
+			if tc.verdict != "" {
+				want = "Dispatch did not use your verdict; the recorded checks decide."
+			}
+			replay := apitest.WantStatus(t, "send the same report again", f.Submit(t, attempt, binding, worker, facts), http.StatusOK)
+			read := apitest.WantStatus(t, "read the receipt", f.Call(t, http.MethodGet, "/runs/"+attempt+"/reports/"+receipt.ID, worker, nil), http.StatusOK)
+			for _, answer := range []*httptest.ResponseRecorder{first, replay, read} {
+				if got, _ := apitest.DecodeBody[map[string]any](t, answer)["notice"].(string); got != want {
+					t.Fatalf("the answer %s tells the tester %q, want %q", answer.Body, got, want)
+				}
+			}
+		})
+	}
+}
+
+// R7 and v-testing-all-applicable: a report that omits the commit is judged at the head of the task's own
+// pull request when the tester reports completion, and a later push does not move it; a report that
+// names the authorized commit stays at that commit. Control: judge an omitted commit at the launch
+// revision, or at the head after a later push, and the decision follows the wrong head's checks.
+func TestTaskTesterReportIsJudgedAtTheCommitItNamesOrThePullHeadAtCompletion(t *testing.T) {
+	t.Parallel()
+	const later = apitest.NewHeadCommit
+	for _, tc := range []struct {
+		name, commit, want, tested string
+	}{
+		{name: "omitted commit", want: "pass", tested: apitest.LifecycleNextHead},
+		{name: "authorized launch commit", commit: apitest.TaskWorkflowHead, want: "fail", tested: apitest.TaskWorkflowHead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"},
+				map[string]any{"id": "next", "role": "reviewer", "needs": []string{"test"}})
+			attempt := f.Take(t, "test", f.Team)
+			worker := f.Worker(t, "session-tester")
+			binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+			pass := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
+			fail := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})
+			apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.LifecycleNextHead, "open", f.Issue.Key)
+			publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull, fail),
+				taskTesterHead(apitest.LifecycleNextHead, apitest.SettlementPull, pass))
+			receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Ran the checks", Commit: tc.commit, Body: "{}"})
+			f.RequireStoredDecision(t, receipt.ID, tc.want)
+			if got := testerAttemptView(t, f, attempt).TestedCommit; got != tc.tested {
+				t.Fatalf("the attempt shows tested commit %q, want %q", got, tc.tested)
+			}
+
+			apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, later, "open", f.Issue.Key)
+			publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull, fail),
+				taskTesterHead(apitest.LifecycleNextHead, apitest.SettlementPull, pass),
+				taskTesterHead(later, apitest.SettlementPull, fail))
+			f.RequireStoredDecision(t, receipt.ID, tc.want)
+			if ready := apitest.TaskSlotIn(t, f.Workflow(t), "next").Ready; ready != (tc.want == "pass") {
+				t.Fatalf("after a later push the dependent is ready=%t, want the %s decision kept", ready, tc.want)
+			}
+		})
+	}
+}
+
+// R7: a tester's pass that names no commit stands on the commit Dispatch tested, so the merge of
+// that work can count it. Control: require the commit named in the report, and the pass of a
+// separately merged input's test never stands.
+func TestTaskTesterPassWithoutACommitStandsOnTheTestedCommit(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(),
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}})
+	source := f.Take(t, "join", f.Team)
+	f.ReportJoin(t, source, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+	attempt := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-tester")
+	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "yes", Version: 1}))
+	receipt := f.ReportFor(t, attempt, binding, tester, report.Facts{Summary: "Ran the checks", Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+	if a := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !a.PassStands || a.TestedCommit != apitest.TaskWorkflowHead {
+		t.Fatalf("the pass of a report without a commit does not stand on the tested commit: %+v", a)
+	}
+}
+
+// R7 and v-testing-all-applicable: while an applicable check has no decisive state the task stays in
+// testing, even though other checks failed; once the states decide, the failure names every applicable
+// non-CI check that did not pass at the tested commit, and no other check. Control: fail at the first
+// failed check, or name only it, or include the passing or CI check.
+func TestTaskTesterFailureNamesEveryApplicableCheckThatDidNotPass(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+	attempt := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-tester")
+	binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+	states := []apidelivery.CheckStateAtForTest{
+		*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "a-proof", State: "no", Reason: "fail", Version: 1}),
+		*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "b-proof", State: "yes", Version: 1}),
+		*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "c-proof", State: "no", Reason: "fail", Version: 1}),
+		*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "d-proof", State: "no", Reason: "no_result", Version: 1}),
+		*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1}),
+	}
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, states...)
+	receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Ran the checks", Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "waiting")
+	(*apidelivery.CheckStateAtStateForTest(&states[3])), (*apidelivery.CheckStateAtReasonForTest(&states[3])) = "yes", ""
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, states...)
+	f.RequireStoredDecision(t, receipt.ID, "fail")
+	if got := testerAttemptView(t, f, attempt).ChecksNotPassed; !slices.Equal(got, []string{"a-proof", "c-proof"}) {
+		t.Fatalf("the failure names checks %v, want a-proof and c-proof", got)
+	}
+}
+
+// R24 and v-testing-all-applicable: Dispatch refuses a failed_tasks entry that names no attested input,
+// also while the checks have not decided, and a positional return. Control: validate the names only at a
+// failure, and a report accepted while the checks wait names a task outside the attestation.
+func TestTaskTesterReportRefusesAFailedTaskOutsideItsAttestation(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "left", "role": "implementer", "merges": false},
+		map[string]any{"id": "other", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"left"}, "needs": []string{"other"}})
+	producer := f.Worker(t, "session-implementer")
+	for _, task := range []string{"left", "other"} {
+		input := f.Take(t, task, f.Team)
+		f.ReportFor(t, input, f.ConfirmAt(t, input, producer, apitest.TaskWorkflowHead), producer,
+			report.Facts{Summary: "Input " + task, Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	}
+	attempt := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-tester")
+	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{
+		Check: "proof", State: "no", Reason: "no_result", Version: 1}))
+	returnTo := 1
+	for _, facts := range []report.Facts{
+		{Summary: "Names a task it does not attest", FailedTasks: []string{"other"}, Body: "{}"},
+		{Summary: "Fails a task it does not attest", Verdict: "fail", FailedTasks: []string{"other"}, Body: "{}"},
+		{Summary: "Returns by position", Verdict: "fail", ReturnTo: &returnTo, Body: "{}"},
+	} {
+		apitest.RequireRefused(t, f.Submit(t, attempt, binding, tester, facts), http.StatusBadRequest, "RUN_REPORT_INPUT")
+	}
+	if got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); got.Report != nil {
+		t.Fatalf("a refused report left receipt %+v", got.Report)
+	}
+}
+
+type testerAttempt struct {
+	ID              string   `json:"id"`
+	TestedCommit    string   `json:"tested_commit"`
+	ChecksNotPassed []string `json:"checks_not_passed"`
+}
+
+func testerAttemptView(t *testing.T, f testserver.TaskSettlementFixture, attempt string) testerAttempt {
+	t.Helper()
+	view := apitest.DecodeBody[struct {
+		Attempts []testerAttempt `json:"attempts"`
+	}](t, apitest.WantStatus(t, "read the task workflow", f.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	for _, a := range view.Attempts {
+		if a.ID == attempt {
+			return a
+		}
+	}
+	t.Fatalf("the workflow holds no attempt %s", attempt)
+	return testerAttempt{}
+}
+
+// The check fails at the tested commit, and one failed tester report names merged inputs a and b and
+// unmerged input c and gives no commit. Dispatch records one defect for each merged input, whose own
+// protected merge stays on main, and returns c alone to its implementer.
+func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t)
+	// The tester is bound to c's pull request, whose head repository Dispatch reads before the plan binds it.
+	f.ServeTaskPullIdentity(apitest.SettlementRepo, apitest.SettlementPull+2)
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull+2, strings.Repeat("c", 40), "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull+2)
+	f.SetPlan(t,
+		map[string]any{"id": "a", "role": "implementer", "merges": false},
+		map[string]any{"id": "b", "role": "implementer", "merges": false},
+		map[string]any{"id": "c", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"a", "b", "c"}, "pull_request": apitest.SettlementPull + 2})
+	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	architect := registerTaskArchitect(t, f)
+	type input struct {
+		task, head, merge string
+		pull              int
+	}
+	inputs := []input{
+		{"a", apitest.TaskWorkflowHead, strings.Repeat("a", 40), apitest.SettlementPull},
+		{"b", apitest.LifecycleNextHead, strings.Repeat("e", 40), apitest.SettlementPull + 1},
+		{"c", strings.Repeat("c", 40), "", apitest.SettlementPull + 2},
+	}
+	implementer := f.Worker(t, "session-implementer")
+	attempts := make(map[string]string, len(inputs))
+	for _, in := range inputs {
+		attempts[in.task] = publishTaskWork(t, f, implementer, in.task, in.pull, in.head)
+	}
+	for _, in := range inputs[:2] {
+		apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, in.pull, in.head, f.Issue.Key, "main", in.merge)
+		apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, in.pull)
+	}
+	before := f.Workflow(t)
+	for _, in := range inputs {
+		if got := apitest.TaskAttemptIn(t, before, attempts[in.task]).Delivered; got != (in.merge != "") {
+			t.Fatalf("UNKNOWN: setup left %s delivered %t, want %t", in.task, got, in.merge != "")
+		}
+	}
+	unmerged := inputs[2]
+	attempt := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-tester")
+	binding := confirmTaskAt(t, f, attempt, tester, unmerged.pull, unmerged.head)
+	publishTesterHeads(t, f, taskTesterHead(unmerged.head, unmerged.pull,
+		*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})))
+	receipt := f.ReportFor(t, attempt, binding, tester,
+		report.Facts{Summary: "Tests fail on all three inputs", Verdict: "fail", FailedTasks: []string{"a", "b", "c"}, Body: "{}"})
+	if decision := apitest.TaskAttemptIn(t, f.Workflow(t), attempt).Decision; decision != report.TaskFail {
+		t.Fatalf("the tester's failure against unmerged c is decided %q, want fail", decision)
+	}
+
+	after := f.Workflow(t)
+	wantDefects := []report.TaskDefect{{Attempt: attempts["a"], Receipt: receipt.ID}, {Attempt: attempts["b"], Receipt: receipt.ID}}
+	slices.SortFunc(wantDefects, func(x, y report.TaskDefect) int { return strings.Compare(x.Attempt, y.Attempt) })
+	if !slices.Equal(after.Defects, wantDefects) {
+		t.Fatalf("the failure recorded defects %+v, want exactly one for a and one for b: %+v", after.Defects, wantDefects)
+	}
+	for _, in := range inputs[:2] {
+		pull := slices.IndexFunc(after.PullRequests, func(p workflowstore.TaskPull) bool { return p.Number == in.pull })
+		if pull < 0 || after.PullRequests[pull].Merge != in.merge || !apitest.TaskAttemptIn(t, after, attempts[in.task]).Delivered ||
+			apitest.TaskSlotIn(t, after, in.task).Attempt != attempts[in.task] {
+			t.Fatalf("merged input %s must keep its delivery at merge %s and its attempt %s: %+v", in.task, in.merge, attempts[in.task], after)
+		}
+	}
+	requireArchitectDefectNotices(t, f, architect, map[report.TaskDefect][]string{
+		{Attempt: attempts["a"], Receipt: receipt.ID}: {"`a`", inputs[0].merge},
+		{Attempt: attempts["b"], Receipt: receipt.ID}: {"`b`", inputs[1].merge},
+	})
+	returned := apitest.TaskSlotIn(t, after, "c").Attempt
+	again := apitest.TaskAttemptIn(t, after, returned)
+	if returned == attempts["c"] || again.Previous != attempts["c"] || again.Definition.Role != "implementer" || len(after.FailureRounds) != 0 {
+		t.Fatalf("c did not return to its implementer as the one new attempt after %s: %+v", attempts["c"], after)
+	}
+	for _, slot := range after.Tasks {
+		if slot.ID != "c" && slot.Attempt != "" && apitest.TaskAttemptIn(t, after, slot.Attempt).Previous != "" {
+			t.Fatalf("the failure also returned %s: %+v", slot.ID, slot)
+		}
+	}
+}
+
+// K has no merge task and merges outside the plan, on its protected base. F's tester then fails: the
+// check fails at F's tested commit, and the report names only K. Dispatch keeps the failed report as
+// one defect of K and tells the architect; K does not return, the tester's pass of F stands, and F's
+// own merge task completes its protected merge.
+func TestTaskTesterFailureOfAnOutsideMergeLeavesItAndTheTestedWorkMerges(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t)
+	f.SetPlan(t,
+		map[string]any{"id": "k", "role": "implementer", "merges": false},
+		map[string]any{"id": "f", "role": "implementer", "merges": true},
+		map[string]any{"id": "f-test", "role": "tester", "attests": []string{"k", "f"}, "pull_request": apitest.SettlementPull})
+	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	architect := registerTaskArchitect(t, f)
+	implementer := f.Worker(t, "session-implementer")
+	const kPull, kMerge, fMerge = apitest.SettlementPull + 1, "dddddddddddddddddddddddddddddddddddddddd", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	k := publishTaskWork(t, f, implementer, "k", kPull, apitest.LifecycleNextHead)
+	mergeTaskPull(t, f, kPull, apitest.LifecycleNextHead, kMerge)
+	work := publishTaskWork(t, f, implementer, "f", apitest.SettlementPull, apitest.TaskWorkflowHead)
+	if before := f.Workflow(t); !apitest.TaskAttemptIn(t, before, k).Delivered || apitest.TaskAttemptIn(t, before, work).Delivered {
+		t.Fatalf("UNKNOWN: setup wants K delivered by its outside merge and F open: %+v", before.Attempts)
+	}
+
+	test := f.Take(t, "f-test", f.Team)
+	tester := f.Worker(t, "session-tester")
+	failure := report.Facts{Summary: "K's integrated work fails F's tests", Verdict: "fail", Commit: apitest.TaskWorkflowHead,
+		FailedTasks: []string{"k"}, Body: "{}"}
+	publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull,
+		*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})))
+	receipt := f.ReportFor(t, test, confirmTaskAt(t, f, test, tester, apitest.SettlementPull, apitest.TaskWorkflowHead), tester, failure)
+	after := f.Workflow(t)
+	if !slices.Equal(after.Defects, []report.TaskDefect{{Attempt: k, Receipt: receipt.ID}}) {
+		t.Fatalf("the failure against integrated K recorded defects %+v, want one naming K and report %s", after.Defects, receipt.ID)
+	}
+	if slot := apitest.TaskSlotIn(t, after, "k"); slot.Attempt != k || slot.Ready || len(after.FailureRounds) != 0 {
+		t.Fatalf("integrated K returned after the failure: slot %+v, rounds %+v", slot, after.FailureRounds)
+	}
+	if kept := apitest.TaskAttemptIn(t, after, test); kept.Report == nil || kept.Report.ID != receipt.ID || !kept.Report.Facts.SameAs(failure) || !kept.PassStands {
+		t.Fatalf("Dispatch did not keep F's failed report with its pass of F standing: %+v", kept)
+	}
+	requireArchitectDefectNotices(t, f, architect, map[report.TaskDefect][]string{{Attempt: k, Receipt: receipt.ID}: {"`k`", kMerge}})
+
+	slots := generatedRoleSlots(after, "k", "f", "f-test")
+	index := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
+	if index < 0 || !slots[index].Ready || *slots[index].Serves != apitest.TaskSlotIn(t, after, "f").Key {
+		t.Fatalf("F's merge task is not ready after the failure against integrated K: %+v", slots)
+	}
+	merger := testserver.TakeGeneratedRolesTask(t, f, slots[index])
+	worker := f.Worker(t, "session-merger")
+	binding := f.ConfirmAt(t, merger, worker, apitest.TaskWorkflowHead)
+	mergeTaskPull(t, f, apitest.SettlementPull, apitest.TaskWorkflowHead, fMerge)
+	merged := f.ReportFor(t, merger, binding, worker, report.Facts{Summary: "GitHub merged F.", Commit: apitest.TaskWorkflowHead,
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, MergeCommit: fMerge}})
+	final := f.Workflow(t)
+	if kept := apitest.TaskAttemptIn(t, final, merger); !apitest.TaskAttemptIn(t, final, work).Delivered || kept.Report == nil ||
+		kept.Report.ID != merged.ID || !kept.PassStands {
+		t.Fatalf("F's merge task did not complete its protected merge: merger %+v, workflow %+v", kept, final)
+	}
+	if !apitest.TaskAttemptIn(t, final, k).Delivered || apitest.TaskSlotIn(t, final, "k").Attempt != k ||
+		!slices.Equal(final.Defects, after.Defects) {
+		t.Fatalf("F's merge changed K's kept delivery or its defect: K %+v, defects %+v, want %+v",
+			apitest.TaskAttemptIn(t, final, k), final.Defects, after.Defects)
+	}
+	requireArchitectDefectNotices(t, f, architect, map[report.TaskDefect][]string{{Attempt: k, Receipt: receipt.ID}: {"`k`", kMerge}})
+}
+
+func publishTaskWork(t *testing.T, f testserver.TaskSettlementFixture, worker testserver.TourCaller, task string, pull int, head string) string {
+	t.Helper()
+	f.ServeTaskPullIdentity(apitest.SettlementRepo, pull)
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, pull, head, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, pull)
+	apitest.SeedExec(t, f.Database, "the pull's complete issue attribution",
+		`update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`, apitest.SettlementRepo, pull)
+	attempt := f.Take(t, task, f.Team)
+	f.ReportFor(t, attempt, confirmTaskAt(t, f, attempt, worker, pull, head), worker, report.Facts{
+		Summary: "Work published", Commit: head, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: pull},
+	})
+	return attempt
+}
+
+func confirmTaskAt(t *testing.T, f testserver.TaskSettlementFixture, attempt string, worker testserver.TourCaller, pull int, head string) string {
+	t.Helper()
+	binding := uuid.NewString()
+	apitest.WantStatus(t, "confirm at the pull request", f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
+		"team_run": f.Team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
+		"repository": apitest.SettlementRepo, "pull_request": pull, "revision": head, "readiness_revision": f.LaunchRevision(t, attempt),
+	}), http.StatusOK)
+	return binding
+}
+
+func mergeTaskPull(t *testing.T, f testserver.TaskSettlementFixture, pull int, head, merge string) {
+	t.Helper()
+	now := time.Now()
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events, apitest.WithTestPullIDs(delivery.PullRequestHead{
+		Repo: apitest.SettlementRepo, Number: pull, HeadSHA: head, HeadRef: "legion/" + f.Issue.Key,
+		BaseRef: "main", IssueKey: &f.Issue.Key, AttributionSource: "branch", AttributionComplete: true,
+		State: "merged", MergeCommitSHA: merge, MergedAt: &now, EventAt: &now, CheckedAt: &now,
+		VerifiedHeadRepository: apitest.SettlementRepo,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, pull)
+}
+
+func registerTaskArchitect(t *testing.T, f testserver.TaskSettlementFixture) testserver.TourCaller {
+	t.Helper()
+	architect := f.Worker(t, "session-architect")
+	apitest.WantStatus(t, "register the issue architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+	return architect
+}
+
+func requireArchitectDefectNotices(t *testing.T, f testserver.TaskSettlementFixture, architect testserver.TourCaller, want map[report.TaskDefect][]string) {
+	t.Helper()
+	var told []taskNoticeDelivery
+	for _, notice := range taskNoticeDeliveries(t, f) {
+		if notice.Target == "session:"+architect.Token && slices.ContainsFunc(slices.Collect(maps.Keys(want)), func(defect report.TaskDefect) bool {
+			return strings.Contains(notice.Body, defect.Receipt)
+		}) {
+			told = append(told, notice)
+		}
+	}
+	if len(told) != len(want) {
+		t.Fatalf("the architect holds defect messages %+v, want one for each of %v", told, want)
+	}
+	for defect, parts := range want {
+		matched := slices.IndexFunc(told, func(n taskNoticeDelivery) bool {
+			return !slices.ContainsFunc(append([]string{defect.Attempt, defect.Receipt}, parts...), func(part string) bool {
+				return !strings.Contains(n.Body, part)
+			})
+		})
+		if matched < 0 {
+			t.Fatalf("no architect message names defect %+v with %v: %+v", defect, parts, told)
+		}
+		told = slices.Delete(told, matched, matched+1)
+	}
+}
+
+func taskTesterHead(head string, pull int, states ...apidelivery.CheckStateAtForTest) apidelivery.HeadStatesForTest {
+	set := *apidelivery.NewHeadStatesForTest(apidelivery.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: head, PullRequests: []int{pull}, States: states})
 	for _, state := range states {
-		(*api.HeadStatesChecksForTest(&set)) = append((*api.HeadStatesChecksForTest(&set)), (*api.CheckStateAtCheckForTest(&state)))
+		(*apidelivery.HeadStatesChecksForTest(&set)) = append((*apidelivery.HeadStatesChecksForTest(&set)), (*apidelivery.CheckStateAtCheckForTest(&state)))
 	}
 	return set
 }
 
-func publishTesterHeads(t *testing.T, f testserver.TaskSettlementFixture, heads ...api.HeadStatesForTest) {
+func publishTesterHeads(t *testing.T, f testserver.TaskSettlementFixture, heads ...apidelivery.HeadStatesForTest) {
 	t.Helper()
-	if _, err := api.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
-		*api.NewCheckStatesComputedForTest(api.CheckStatesComputedFieldsForTest{Artifact: &f.Issue.Document, PullScopeOwed: f.ScopeMarks(t), Heads: heads})); err != nil {
+	if _, err := apidelivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
+		*apidelivery.NewCheckStatesComputedForTest(apidelivery.CheckStatesComputedFieldsForTest{Artifact: &f.Issue.Document, PullScopeOwed: f.ScopeMarks(t), Heads: heads})); err != nil {
 		t.Fatal(err)
 	}
 }

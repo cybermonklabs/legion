@@ -26,7 +26,7 @@ func TestOnlyASessionAndDispatchReachTheACPRelay(t *testing.T) {
 		switch kind {
 		case "Dispatch":
 			publish, subscribe = []string{"envoy.acp.*.open", "envoy.acp.*.down.*"}, []string{"envoy.acp.*.up.*"}
-		case "Session":
+		case "Session", "NativeSession":
 			publish, subscribe = []string{"envoy.acp.ses_a.up.*"}, []string{"envoy.acp.ses_a.open", "envoy.acp.ses_a.down.*"}
 		}
 		require.Equal(t, publish, reachingEntries(grant.Publish, "envoy.acp.>"), "%s publishes", name)
@@ -34,7 +34,8 @@ func TestOnlyASessionAndDispatchReachTheACPRelay(t *testing.T) {
 	}
 	require.NotZero(t, seen["Dispatch"])
 	require.NotZero(t, seen["Session"])
-	require.Greater(t, len(seen), 2, "no other grant was read")
+	require.NotZero(t, seen["NativeSession"])
+	require.Greater(t, len(seen), 3, "no other grant was read")
 }
 
 func TestAViewerReachesAnAgentWithTheLoginsOfDispatchAndTheSession(t *testing.T) {

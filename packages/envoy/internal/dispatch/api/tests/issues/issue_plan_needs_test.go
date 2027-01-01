@@ -390,4 +390,35 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 			t.Fatalf("GET %s as alice, who sees %s, does not name it: %s", path, waiter.Issue.Key, body)
 		}
 	})
+	t.Run("the reverse reads keep a visible direct issue need", func(t *testing.T) {
+		waiter, target, original := storedQualifiedNeed(t, tour)
+		reference := "dispatch://" + target.Issue.Key
+		restore := pmdoc.CreateStagedForTest()
+		t.Cleanup(restore)
+		apitest.WantStatus(t, "select the waiter's plan with a direct issue need", tour.Serve(waiter.Selection(t, uuid.NewString(), 3,
+			apitest.GraphTask("work", reference))), http.StatusOK)
+		restore()
+		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(waiter.Issue.Key))
+		v1 := "/api/v1/issues/" + target.Issue.Key
+		v2 := "/api/v2/issues/" + target.Issue.Key + "?exclude=artifacts&include="
+		want := servedPlanNeed{Issue: waiter.Issue.Key, Task: original.Task, Reference: reference}
+		for _, path := range []string{v1, v2 + "blocks"} {
+			wantPlanNeeds(t, "authorized reverse read "+path, readPlanNeeds(t, tour, path, "alice").PlanNeededBy, want)
+			hidden, body := readPlanNeedsBody(t, tour, path, "bob")
+			wantPlanNeeds(t, "limited reverse read "+path, hidden.PlanNeededBy)
+			if namesIssue(body, waiter.Issue.Key) {
+				t.Errorf("GET %s as bob names the private waiter %s: %s", path, waiter.Issue.Key, body)
+			}
+		}
+		path := v2 + "blocker_evidence"
+		visible := planNeedDependents(readPlanNeeds(t, tour, path, "alice"))
+		if len(visible) != 1 || visible[0].Key != want.Issue || visible[0].Task != want.Task ||
+			visible[0].Reference != want.Reference || visible[0].LinkedAt == "" {
+			t.Fatalf("GET %s as alice: dependents = %+v, want %+v with linked_at", path, visible, want)
+		}
+		hidden, body := readPlanNeedsBody(t, tour, path, "bob")
+		if hidden.BlockerEvidence == nil || len(hidden.BlockerEvidence.Dependents) != 0 || namesIssue(body, waiter.Issue.Key) {
+			t.Errorf("GET %s as bob exposed the private waiter or lost blocker evidence: %s", path, body)
+		}
+	})
 }

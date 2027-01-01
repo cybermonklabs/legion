@@ -1,0 +1,10 @@
+# nats-mailrules-fanout-gap-uses-log-number: fan-out compares a log number to mailbox ranges.
+# package: ./internal/catchup/mailrules/
+# must fail: TestPersistedLossEvidencePreventsAnotherGapAfterRestart/fanout_mailbox_number
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -238,3 +238,3 @@
+ 	if fanout != nil {
+-		return NumberRange{fanout.Seq, fanout.Seq}
++		return NumberRange{fanout.LogSeq, fanout.LogSeq}
+ 	}

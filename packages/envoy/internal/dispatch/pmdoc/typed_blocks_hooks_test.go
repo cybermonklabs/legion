@@ -317,9 +317,6 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 				tree, err := read()
 				holds(name+" of "+markdown, tree, err)
 			}
-			if outline, err := RenderingOutline(markdown); err != nil || len(outline.TypedBlocks) != 1 {
-				t.Errorf("RenderingOutline of %q = %+v, %v; want its one typed block", markdown, outline, err)
-			}
 			listed, err := VersionSource(markdown)
 			if err != nil || len(listed) == 0 || listed[0].Typed == nil || len(listed[0].Typed.Attributes) != 1 {
 				t.Fatalf("VersionSource of %q = %+v, %v; want the typed block and its one attribute", markdown, listed, err)
@@ -392,7 +389,7 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 						_, _, err := ParseWrittenAsReplacement(markdown)
 						return err
 					},
-					"ParseFragment": func() error { _, err := ParseFragment(markdown, true, NewWriteBudget()); return err },
+					"ParseFragment": func() error { _, err := ParseFragmentHolding(markdown, true, NewWriteBudget(), nil); return err },
 					"ParseFragmentHolding": func() error {
 						_, err := ParseFragmentHolding(markdown, false, NewWriteBudget(), live)
 						return err
@@ -410,7 +407,7 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 			}
 			_, err = ParseForWrite(rendering, nil)
 			refused(t, "the write of "+rendering+" over no document", err)
-			_, err = ParseFragment(rendering, true, NewWriteBudget())
+			_, err = ParseFragmentHolding(rendering, true, NewWriteBudget(), nil)
 			refused(t, "the fragment "+rendering, err)
 			other, err := Parse(block("45", "Body."))
 			if err != nil {

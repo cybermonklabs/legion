@@ -133,6 +133,64 @@ func TestTheGatewayClassReadIsTheRecordsStartsNow(t *testing.T) {
 	}
 }
 
+func TestTheGatewayClassesOfReadIsTheNamedIssuesOfTheProjectAlone(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	makeIssue := func(key, project string, own record.Priority) record.Issue {
+		return record.Issue{
+			Key: key, Tree: key, Project: project, Title: key, Phase: phase.Implementing, Generation: 1,
+			Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Priority: own, Resolved: record.Resolved{Priority: own, Known: true},
+		}
+	}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for _, issue := range []record.Issue{
+			makeIssue("LEGION-1", "LEGION", record.P0),
+			makeIssue("LEGION-2", "LEGION", record.P2),
+			makeIssue("LEGION-3", "LEGION", record.P0),
+			makeIssue("OTHER-1", "OTHER", record.P0),
+			makeIssue("LEGION-888", "OTHER", record.P0),
+		} {
+			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed issues: %v", err)
+	}
+
+	want := map[string]runtime.GatewayClass{}
+	for _, key := range []string{"LEGION-1", "LEGION-2"} {
+		one, err := st.GatewayClass(ctx, "legion", key)
+		if err != nil || !one.Recorded {
+			t.Fatalf("GatewayClass(%s) = %+v, %v; want the seeded issue's class", key, one, err)
+		}
+		want[key] = one
+	}
+	if want["LEGION-1"].High == want["LEGION-2"].High {
+		t.Fatalf("the seeded P0 and P2 issues read %+v and %+v, want one high and one normal", want["LEGION-1"], want["LEGION-2"])
+	}
+	got, err := st.GatewayClassesOf(ctx, "legion", []string{"LEGION-2", "LEGION-1", "OTHER-1", "LEGION-888", "LEGION-999"})
+	if err != nil {
+		t.Fatalf("GatewayClassesOf(legion): %v", err)
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("GatewayClassesOf(legion, named) = %+v, want the named issues of the project alone, %+v", got, want)
+	}
+	if got, err := st.GatewayClassesOf(ctx, "LEGION", []string{"LEGION-1"}); err != nil || !maps.Equal(got, map[string]runtime.GatewayClass{"LEGION-1": want["LEGION-1"]}) {
+		t.Errorf("GatewayClassesOf(LEGION, LEGION-1) = %+v, %v; want LEGION-1 alone, whatever the case of the project", got, err)
+	}
+	for _, issues := range [][]string{{"LEGION-999"}, nil} {
+		if got, err := st.GatewayClassesOf(ctx, "legion", issues); err != nil || len(got) != 0 {
+			t.Errorf("GatewayClassesOf(legion, %v) = %+v, %v; want nothing and no error", issues, got, err)
+		}
+	}
+}
+
 func TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -4,7 +4,6 @@ package documents_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -107,7 +106,7 @@ func testAWriteRefusesABlockPointerToADisallowedType(t *testing.T) {
 
 	apitest.ExpectRefusal(t, "a replacement pointing at a paragraph", uploadChecks(t, handler, issue.Key, claimMarkdown("c1", spec+"#b-"+paragraph)), http.StatusBadRequest,
 		"INVALID_MARKDOWN", `"serves"`, `"paragraph"`, "requirement")
-	inserted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+saved.ID+"/edits", map[string]any{
+	inserted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+saved.ID+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": claimMarkdown("c2", spec+"#b-k1")}},
 	}, "alice")
 	apitest.ExpectRefusal(t, "an inserted claim pointing at a callout", inserted, http.StatusBadRequest, "INVALID_OP", `field "attributes"`, `"serves"`, `"callout"`, "requirement")
@@ -175,7 +174,7 @@ func testARebuildFromMarkdownRefusesABlockPointerToADisallowedType(t *testing.T)
 	saved := readChecks(t, database, issue.Key)
 	rebuild := func(markdown string) *httptest.ResponseRecorder {
 		broken.FailNextLoad(saved.ID)
-		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+saved.ID+"/rebuild", map[string]any{"markdown": markdown}, "alice")
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+saved.ID+"/rebuilds", map[string]any{"markdown": markdown}, "alice")
 	}
 
 	k1 := "dispatch://" + issue.Key + "/spec#b-k1"
@@ -225,12 +224,12 @@ func testAWriteRefusesABlockPointerOutsideItsIssueOrDocument(t *testing.T) {
 	handbook := testserver.CreateProjectDocument(t, handler, "CORE", "handbook.md", requirement)
 	notes := testserver.CreateProjectDocument(t, handler, "CORE", "notes.md", "Before.\n")
 	handbookR1 := "dispatch://CORE/artifact/" + handbook.Slug + "#b-r1"
-	outside := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/edits", map[string]any{
+	outside := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": claimMarkdown("c1", handbookR1)}},
 	}, "alice")
 	apitest.ExpectRefusal(t, "a project document pointing at another document", outside, http.StatusBadRequest,
 		"INVALID_OP", `field "attributes"`, `"serves"`, handbookR1, "a block of itself")
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+handbook.ID+"/edits", map[string]any{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+handbook.ID+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": claimMarkdown("c1", handbookR1)}},
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("a project document pointing at a requirement of its own: status=%d body=%s, want 200", response.Code, response.Body.String())
@@ -322,7 +321,7 @@ func testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) 
 		t.Fatal("checks.md owes no settlement, want the upload's still owed")
 	}
 	settleIssueDocumentsOn(t, documents, issue.Key, settles)
-	if version := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+checks.ID+"/versions/2", nil, "alice"); version.Code != http.StatusOK {
+	if version := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+checks.ID+"/versions/2", nil, "alice"); version.Code != http.StatusOK {
 		t.Fatalf("checks.md version 2 once settled: status=%d body=%s, want 200", version.Code, version.Body.String())
 	}
 
@@ -547,24 +546,7 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 	apitest.ExpectRefusal(t, "the reader introduces no qualified need", insertNeed(root, rootNeeds),
 		http.StatusBadRequest, "INVALID_OP", "cannot introduce")
 
-	var shipped pmdoc.BlockSchema
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &shipped); err != nil {
-		t.Fatal(err)
-	}
-	creates := 0
-	for _, typ := range shipped.Types {
-		if needs, declared := typ.Attributes.Lookup("needs"); typ.Name == "plan_task" && declared {
-			creates = needs.IssueTreeCreatableSince
-		}
-	}
-	if creates <= pmdoc.BuiltSchemaVersion() {
-		t.Fatalf("plan_task.needs creates issue-tree needs from %d, want a version above this build's %d", creates, pmdoc.BuiltSchemaVersion())
-	}
-	var writer pmdoc.BlockSchema
-	if err := json.Unmarshal(apitest.ManifestAsOf(t, creates), &writer); err != nil {
-		t.Fatal(err)
-	}
-	restore, err := pmdoc.SetBlockSchemaForTest(writer)
+	restore, err := pmdoc.SetBlockSchemaForTest(apitest.IssueTreeNeedsSchema(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -580,7 +562,7 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 		update artifact_deletions set deleted_at = null, deleted_by = null
 		where artifact_id = (select id from artifacts where ref_key = $1)
 	`, sibling.Key+"/plan-md")
-	deletes[sibling.Key] = 1 // The restore retains the deletion count.
+	deletes[sibling.Key] = 1
 	childVersion := writeNeed(child, childNeeds)
 	apitest.ExpectRefusal(t, "a need into a separate tree", insertNeed(sibling, taskRef(other, "build")), http.StatusBadRequest, "INVALID_OP", "this issue tree")
 	apitest.ExpectRefusal(t, "a need into a requirement", insertNeed(sibling, taskRef(child, "rule")), http.StatusBadRequest, "INVALID_OP", `"requirement"`)

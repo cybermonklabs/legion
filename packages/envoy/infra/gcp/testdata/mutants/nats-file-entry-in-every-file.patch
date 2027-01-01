@@ -4,12 +4,12 @@
 # must fail: TestLoginLevelClusteredHubReachesEachRender
 --- a/packages/envoy/infra/gcp/clusteredhub.go
 +++ b/packages/envoy/infra/gcp/clusteredhub.go
-@@ -448,7 +448,7 @@
- 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
- 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
+@@ -561,7 +561,7 @@
+ 			return clusteredHubSettings{}, err
+ 		}
  	}
 -	if auth.LoginLevel != nil || auth.Layout != natslayout.StepNone {
 +	{
- 		named, err := natslayout.WithFileEntry(clusteredHubConfigMap(s.name), []byte(s.authConf))
+ 		named, err := natslayout.WithFileEntry(s.fileHolder(), []byte(s.authConf))
  		if err != nil {
  			return clusteredHubSettings{}, err

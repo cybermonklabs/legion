@@ -43,12 +43,12 @@ func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {
 
 func TestTheFunctionListIsTheMigratedDatabases(t *testing.T) {
 	t.Parallel()
-	var parser errgroup.Group
-	parser.Go(func() error { return eventidtest.Walk("select 1", eventidtest.Visitor{}) })
-	t.Cleanup(func() { _ = parser.Wait() })
+	var parserCompile errgroup.Group
+	parserCompile.Go(func() error { return eventidtest.Walk("select 1", eventidtest.Visitor{}) })
+	t.Cleanup(func() { _ = parserCompile.Wait() })
 	db := openMigratedTestStore(t, latestVersion)
 	list := migrationFunctions(t, "")
-	if err := parser.Wait(); err != nil {
+	if err := parserCompile.Wait(); err != nil {
 		t.Fatal(err)
 	}
 	for _, difference := range functionListDifferences(t, db.Pool, list) {
@@ -87,7 +87,7 @@ func TestAFunctionMadeByAnExecuteDiffersFromTheList(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(t.Context())
-			if _, err := tx.Exec(t.Context(), fixture); err != nil {
+			if _, err := pgxConnOf(tx).Exec(t.Context(), fixture); err != nil {
 				t.Fatal(err)
 			}
 			if got := functionListDifferences(t, tx, migrationFunctions(t, fixture), row.function); !slices.Equal(got, []string{row.want}) {
@@ -159,7 +159,7 @@ type nestedClass struct {
 func definitionClass(definition string, list map[string]Class, nested *sync.Map) (Class, error) {
 	class := Read
 	err := eventidtest.Walk(definition, eventidtest.Visitor{
-		SQLNode: func(kind string, body json.RawMessage, _ string, _ int) error {
+		SQLNode: func(kind string, body json.RawMessage, _ string) error {
 			switch kind {
 			case "FuncCall":
 				fields, _ := eventidtest.ObjectFields(body)

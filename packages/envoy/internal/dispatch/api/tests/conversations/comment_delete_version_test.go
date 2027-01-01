@@ -93,7 +93,7 @@ func acceptSuggestionNamed(t *testing.T, handler http.Handler, issueKey, quote, 
 		"body": "Say this instead, " + phrase + ".", "anchor": map[string]any{"artifact": "spec", "quote": quote},
 		"suggestion": map[string]string{"replace_with": "slow"},
 	}, "alice")
-	if accepted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice"); accepted.Code != http.StatusOK {
+	if accepted := apitest.PutCommentState(t, handler, comment.ID, "accepted", "alice"); accepted.Code != http.StatusOK {
 		t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
 	return comment

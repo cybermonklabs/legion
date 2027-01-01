@@ -77,14 +77,6 @@ func (s Segments) total() float64 {
 	return s.WaitingOnPerson + s.InATurn + s.CIWait + s.WaitingOnChildren + s.Idle
 }
 
-func (s *Segments) addSegments(other Segments) {
-	s.WaitingOnPerson += other.WaitingOnPerson
-	s.InATurn += other.InATurn
-	s.CIWait += other.CIWait
-	s.WaitingOnChildren += other.WaitingOnChildren
-	s.Idle += other.Idle
-}
-
 type issueView struct {
 	population  *Population
 	issue       *Issue

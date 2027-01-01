@@ -1,0 +1,239 @@
+package main
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+var (
+	mayChangeRevokes = regexp.MustCompile(`(?i)^(?:revoke|drop|alter|do)\b`)
+	mayDropInBlock   = regexp.MustCompile(`(?i)\b(?:drop|rename|set\s+schema)\b`)
+	wordsOfBlock     = regexp.MustCompile(`[\w$]+`)
+)
+
+var kindsWithRights = []pg_query.ObjectType{
+	pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_VIEW, pg_query.ObjectType_OBJECT_MATVIEW,
+	pg_query.ObjectType_OBJECT_FOREIGN_TABLE, pg_query.ObjectType_OBJECT_SEQUENCE,
+	pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE,
+	pg_query.ObjectType_OBJECT_AGGREGATE,
+}
+
+func decidedRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles []string) ([]string, error) {
+	unknown := refuseUnknownKinds(source, cut, declared, roles)
+	revokes, err := plainRevokes(source, cut, declared, roles)
+	switch {
+	case unknown == nil:
+		return revokes, err
+	case errors.As(err, new(undecided)):
+		return nil, undecided{fmt.Errorf("%w\n%w", unknown, err)}
+	}
+	return nil, unknown
+}
+
+func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles []string) ([]string, error) {
+	var kept []*pg_query.Node
+	files := map[*pg_query.Node]string{}
+	var asked []string
+	for _, m := range source {
+		if m.Baseline != nil || m.Version > cut {
+			continue
+		}
+		for _, statement := range pgmigrate.Statements(m.SQL) {
+			if !mayChangeRevokes.MatchString(statement) || isDeclared(declared, m.Name, statement) {
+				continue
+			}
+			parsed, err := pgquery.Parse(statement)
+			if err != nil {
+				if carriedUnread.MatchString(statement) {
+					continue
+				}
+				return nil, fmt.Errorf("%s: parse %q: %w", m.Name, statement, err)
+			}
+			node := parsed.Stmts[0].Stmt
+			switch s := node.Node.(type) {
+			case *pg_query.Node_GrantStmt:
+				if carried(node, roles) && !s.GrantStmt.IsGrant && keepsForTheRoles(s.GrantStmt) {
+					for _, revoke := range oneForEachTable(node) {
+						kept = append(kept, revoke)
+						files[revoke] = m.Name
+					}
+				}
+			case *pg_query.Node_DropStmt:
+				if !slices.Contains(kindsWithRights, s.DropStmt.RemoveType) {
+					continue
+				}
+				for _, revoke := range kept {
+					grant := revoke.GetGrantStmt()
+					grant.Objects = slices.DeleteFunc(grant.Objects, func(object *pg_query.Node) bool {
+						return slices.ContainsFunc(s.DropStmt.Objects, func(dropped *pg_query.Node) bool { return sameObject(object, dropped) })
+					})
+				}
+			case *pg_query.Node_AlterTableStmt:
+				dropColumnsIn(kept, s.AlterTableStmt)
+			case *pg_query.Node_DoStmt:
+				if !mayDropInBlock.MatchString(statement) {
+					continue
+				}
+				words := wordsOfBlock.FindAllString(statement, -1)
+				for _, revoke := range kept {
+					for _, object := range revoke.GetGrantStmt().Objects {
+						name, _, _ := objectOf(object)
+						if slices.ContainsFunc(words, func(word string) bool { return strings.EqualFold(word, name[strings.LastIndex(name, ".")+1:]) }) {
+							asked = append(asked, fmt.Sprintf("%s takes a right on %s, and a block of %s can drop, rename or move it", files[revoke], name, m.Name))
+						}
+					}
+				}
+			case *pg_query.Node_RenameStmt:
+				renameIn(kept, s.RenameStmt)
+			}
+		}
+	}
+	if len(asked) > 0 {
+		slices.Sort(asked)
+		return nil, undecided{errors.New(strings.Join(slices.Compact(asked), "; "))}
+	}
+	var statements []string
+	for _, revoke := range kept {
+		if len(revoke.GetGrantStmt().Objects) == 0 {
+			continue
+		}
+		statement, err := pgquery.Deparse(&pg_query.ParseResult{Stmts: []*pg_query.RawStmt{{Stmt: revoke}}})
+		if err != nil {
+			return nil, fmt.Errorf("write a revoke again: %w", err)
+		}
+		if !slices.Contains(statements, statement) {
+			statements = append(statements, statement)
+		}
+	}
+	return statements, nil
+}
+
+func isPublic(grantee *pg_query.Node) bool {
+	return grantee.GetRoleSpec().GetRoletype() == pg_query.RoleSpecType_ROLESPEC_PUBLIC
+}
+
+func keepsForTheRoles(revoke *pg_query.GrantStmt) bool {
+	if revoke.Objtype == pg_query.ObjectType_OBJECT_FUNCTION {
+		revoke.Grantees = slices.DeleteFunc(revoke.Grantees, isPublic)
+	}
+	return len(revoke.Grantees) > 0
+}
+
+func oneForEachTable(revoke *pg_query.Node) []*pg_query.Node {
+	grant := revoke.GetGrantStmt()
+	if !slices.ContainsFunc(grant.Privileges, func(right *pg_query.Node) bool { return len(right.GetAccessPriv().Cols) > 0 }) {
+		return []*pg_query.Node{revoke}
+	}
+	var each []*pg_query.Node
+	for i := range grant.Objects {
+		one := proto.Clone(revoke).(*pg_query.Node)
+		one.GetGrantStmt().Objects = one.GetGrantStmt().Objects[i : i+1]
+		each = append(each, one)
+	}
+	return each
+}
+
+func dropColumnsIn(revokes []*pg_query.Node, alter *pg_query.AlterTableStmt) {
+	table := &pg_query.Node{Node: &pg_query.Node_RangeVar{RangeVar: alter.Relation}}
+	for _, command := range alter.Cmds {
+		change := command.GetAlterTableCmd()
+		if change.GetSubtype() != pg_query.AlterTableType_AT_DropColumn {
+			continue
+		}
+		for _, revoke := range revokes {
+			grant := revoke.GetGrantStmt()
+			if len(grant.Privileges) == 0 || len(grant.Objects) == 0 || !sameObject(grant.Objects[0], table) {
+				continue
+			}
+			grant.Privileges = slices.DeleteFunc(grant.Privileges, func(right *pg_query.Node) bool {
+				access := right.GetAccessPriv()
+				ofColumns := len(access.Cols) > 0
+				access.Cols = slices.DeleteFunc(access.Cols, func(column *pg_query.Node) bool { return column.GetString_().GetSval() == change.Name })
+				return ofColumns && len(access.Cols) == 0
+			})
+			if len(grant.Privileges) == 0 {
+				grant.Objects = nil
+			}
+		}
+	}
+}
+
+func renameIn(revokes []*pg_query.Node, rename *pg_query.RenameStmt) {
+	if !slices.Contains(kindsWithRights, rename.RenameType) && rename.Relation == nil {
+		return
+	}
+	renamed := rename.Object
+	if rename.Relation != nil {
+		renamed = &pg_query.Node{Node: &pg_query.Node_RangeVar{RangeVar: rename.Relation}}
+	}
+	to := &pg_query.Node{Node: &pg_query.Node_String_{String_: &pg_query.String{Sval: rename.Newname}}}
+	for _, revoke := range revokes {
+		grant := revoke.GetGrantStmt()
+		for _, object := range grant.Objects {
+			switch table := object.GetRangeVar(); {
+			case !sameObject(object, renamed):
+			case rename.RenameType == pg_query.ObjectType_OBJECT_COLUMN:
+				for _, right := range grant.Privileges {
+					for i, column := range right.GetAccessPriv().Cols {
+						if column.GetString_().GetSval() == rename.Subname {
+							right.GetAccessPriv().Cols[i] = to
+						}
+					}
+				}
+			case table != nil && rename.Subname == "":
+				table.Relname = rename.Newname
+			case table == nil:
+				names := object.GetObjectWithArgs().Objname
+				names[len(names)-1] = to
+			}
+		}
+	}
+}
+
+func sameObject(a, b *pg_query.Node) bool {
+	aName, aTypes, aAny := objectOf(a)
+	bName, bTypes, bAny := objectOf(b)
+	ofOneKind := (a.GetObjectWithArgs() == nil) == (b.GetObjectWithArgs() == nil)
+	return ofOneKind && aName == bName && (aAny || bAny || slices.Equal(aTypes, bTypes))
+}
+
+func objectOf(object *pg_query.Node) (name string, types []string, anyTypes bool) {
+	if table := object.GetRangeVar(); table != nil {
+		return cmp.Or(table.Schemaname, "public") + "." + table.Relname, nil, false
+	}
+	names := object.GetList().GetItems()
+	if function := object.GetObjectWithArgs(); function != nil {
+		names, anyTypes = function.Objname, function.ArgsUnspecified
+		for _, argument := range function.Objargs {
+			named := argument.GetTypeName()
+			ofType := strings.TrimPrefix(strings.TrimPrefix(dotted(named.GetNames()), "pg_catalog."), "public.")
+			if len(named.GetArrayBounds()) > 0 {
+				ofType += "[]"
+			}
+			types = append(types, ofType)
+		}
+		types = append(types, "()")
+	}
+	if name = dotted(names); len(names) == 1 {
+		name = "public." + name
+	}
+	return name, types, anyTypes
+}
+
+func dotted(names []*pg_query.Node) string {
+	var parts []string
+	for _, name := range names {
+		parts = append(parts, name.GetString_().GetSval())
+	}
+	return strings.Join(parts, ".")
+}

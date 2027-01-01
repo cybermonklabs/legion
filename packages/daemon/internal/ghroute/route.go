@@ -18,38 +18,50 @@ import (
 )
 
 type Target struct {
-	Dir                 string
-	Owner               string
-	Repo                string
-	Command             []string
-	Sent                *leakguard.GhSent
-	WritesNothing       bool
-	PrivateNames        bool
-	PrivateNamesGraphQL bool
-	FileArguments       []leakguard.GhFileArgument
-	RewrittenArgs       []string
-	PrintsOnly          bool
-	Watches             bool
-}
-
-type TargetOptions struct {
-	PrivateNames bool
-	ReadBranch   func() (string, error)
+	Dir           string
+	Owner         string
+	Repo          string
+	Command       []string
+	WritesNothing bool
+	FileArguments []leakguard.GhFileArgument
+	RewrittenArgs []string
+	PrintsOnly    bool
+	Watches       bool
 }
 
 func printsOnly(command []string) Target {
-	return Target{Command: command, Sent: &leakguard.GhSent{}, PrintsOnly: true}
+	return Target{Command: command, PrintsOnly: true}
 }
 
-var sentFileOptions = map[string]leakguard.StdinUse{
-	"body-file":  leakguard.StdinText,
-	"notes-file": leakguard.StdinText,
-	"input":      leakguard.StdinRequestBody,
-	"from-file":  leakguard.StdinText,
-	"field":      leakguard.StdinField,
+// fileOptions are the options whose value names a file gh reads and sends: the value itself, or
+// for --field the path after name=@. The shared check reads the file at that path too.
+var fileOptions = map[string]bool{
+	"body-file": true, "notes-file": true, "input": true, "from-file": true, "field": true,
+	"env-file": true, "recover": true,
 }
 
-var readFileOptions = map[string]bool{"env-file": true, "recover": true}
+func fileOptionPath(name, value string) string {
+	if name != "field" {
+		return value
+	}
+	_, path, ok := strings.Cut(value, "=")
+	if !ok {
+		return ""
+	}
+	if path, ok = strings.CutPrefix(path, "@"); !ok {
+		return ""
+	}
+	return path
+}
+
+func (p *ghArgs) recordFileOption(name, value string, index int) {
+	if !fileOptions[name] {
+		return
+	}
+	if path := fileOptionPath(name, value); path != "" && path != "-" {
+		p.files = append(p.files, leakguard.GhFileArgument{Index: index, Path: path, Option: "--" + name})
+	}
+}
 
 var releaseAssetCommands = map[string]bool{"release create": true, "release new": true, "release upload": true}
 
@@ -61,42 +73,6 @@ func releaseAsset(word string, index int) leakguard.GhFileArgument {
 	return leakguard.GhFileArgument{Index: index, Path: path, Asset: true}
 }
 
-func sentFiles(command []string, parsed ghArgs, privateNames bool) *leakguard.GhSent {
-	sent := &leakguard.GhSent{}
-	for _, name := range slices.Sorted(maps.Keys(sentFileOptions)) {
-		use, option := sentFileOptions[name], "--"+name
-		for _, value := range parsed.values[name] {
-			path, field := sentFileValue(value, use)
-			if privateNames && path != "" && path != "-" {
-				file := leakguard.GhFile{Option: option, Path: path, Field: field}
-				if !slices.Contains(sent.Files, file) {
-					sent.Files = append(sent.Files, file)
-				}
-			} else {
-				sent.Names(option, path, field, use)
-			}
-		}
-	}
-	if parsed.booleans["json"] && slices.Equal(command, []string{"workflow", "run"}) {
-		sent.UsesStdin(leakguard.StdinRequestBody)
-	}
-	return sent
-}
-
-func sentFileValue(value string, use leakguard.StdinUse) (path, field string) {
-	if use != leakguard.StdinField {
-		return value, ""
-	}
-	field, path, ok := strings.Cut(value, "=")
-	if !ok {
-		return "", ""
-	}
-	if path, ok = strings.CutPrefix(path, "@"); !ok {
-		return "", ""
-	}
-	return path, field
-}
-
 func CallerToken(env map[string]string) string {
 	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
 		if env[name] != "" {
@@ -106,7 +82,7 @@ func CallerToken(env map[string]string) string {
 	return ""
 }
 
-func TargetOf(argv []string, env map[string]string, help func(path []string) (string, error), remotes func() ([]Remote, error), dirFor func(owner, name string) (string, error), options ...TargetOptions) (Target, error) {
+func TargetOf(argv []string, env map[string]string, help func(path []string) (string, error), remotes func() ([]Remote, error), dirFor func(owner, name string) (string, error)) (Target, error) {
 	if host := env["GH_HOST"]; host != "" && !strings.EqualFold(host, "github.com") {
 		return Target{}, fmt.Errorf("GH_HOST names %s, so it sends no token; unset GH_HOST", Shown(host, "another host than github.com"))
 	}
@@ -188,10 +164,13 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if err := refusedCommand(cmd.path); err != nil {
 		return Target{}, err
 	}
+	if err := generatedText(cmd.path, parsed); err != nil {
+		return Target{}, err
+	}
 	watches := slices.Equal(cmd.path, []string{"run", "watch"}) || parsed.booleans["watch"] && !parsed.booleans["web"]
 	unrouted := func(err error) (Target, error) {
 		if watches {
-			return Target{Command: cmd.path, Sent: &leakguard.GhSent{}, Watches: true}, nil
+			return Target{Command: cmd.path, Watches: true}, nil
 		}
 		return Target{}, err
 	}
@@ -212,39 +191,6 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if err != nil {
 		return unrouted(err)
 	}
-	var privateNames, graphQL bool
-	var content leakguard.GhAPIContent
-	var expandedEndpoint string
-	if len(options) != 0 && options[0].PrivateNames {
-		if cmd.isAPI() && env["GH_REPO"] == "" {
-			expandedEndpoint, err = privateNamesBranchEndpoint(parsed, options[0].ReadBranch)
-			if err != nil {
-				return Target{}, err
-			}
-			if expandedEndpoint != "" {
-				parsed.positionals[0] = expandedEndpoint
-			}
-		}
-		privateNames, content, err = privateNamesWrite(cmd, parsed, sel.named)
-		if err != nil {
-			return Target{}, err
-		}
-		graphQL = privateNamesGraphQLCandidate(cmd, parsed, graphQLRead)
-	}
-	sent := sentFiles(cmd.path, parsed, privateNames || graphQL)
-	if cmd.isAPI() && (graphQL || content != "") {
-		sent.API = &leakguard.GhAPIRequest{
-			Endpoint:    parsed.positionals[0],
-			Input:       lastOption(parsed, "input"),
-			Method:      privateNamesAPIMethod(parsed),
-			Content:     content,
-			RawFields:   parsed.values["raw-field"],
-			TypedFields: parsed.values["field"],
-		}
-	}
-	if privateNames || graphQL {
-		sent.AttachedText = parsed.attachedText
-	}
 	if releaseAssetCommands[strings.Join(cmd.path, " ")] {
 		for k := 1; k < len(parsed.positionals); k++ {
 			parsed.files = append(parsed.files, releaseAsset(parsed.positionals[k], parsed.positionalAt[k]))
@@ -259,15 +205,9 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	for i := range parsed.files {
 		parsed.files[i].Index += len(argv) - len(rest)
 	}
-	var rewritten []string
-	if expandedEndpoint != "" {
-		rewritten = slices.Clone(argv)
-		rewritten[parsed.firstPositional+len(argv)-len(rest)] = expandedEndpoint
-	}
 	return Target{
-		Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path,
-		Sent: sent, WritesNothing: reads, PrivateNames: privateNames, PrivateNamesGraphQL: graphQL, FileArguments: parsed.files,
-		RewrittenArgs: rewritten, Watches: watches,
+		Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path, WritesNothing: reads,
+		FileArguments: parsed.files, Watches: watches,
 	}, nil
 }
 
@@ -323,21 +263,18 @@ func (c *ghCommand) findsSubcommand(args []string) bool {
 }
 
 type ghArgs struct {
-	positionals     []string
-	positionalAt    []int
-	firstPositional int
-	values          map[string][]string
-	files           []leakguard.GhFileArgument
-	attachedText    []string
-	booleans        map[string]bool
-	help            bool
+	positionals  []string
+	positionalAt []int
+	values       map[string][]string
+	files        []leakguard.GhFileArgument
+	booleans     map[string]bool
+	help         bool
 }
 
 func (c *ghCommand) parse(args []string) (ghArgs, error) {
 	api, leaf := c.isAPI(), c.quoted()
 	parsed := ghArgs{values: map[string][]string{}, booleans: map[string]bool{}}
 	for i := 0; i < len(args); i++ {
-		at := i
 		arg := args[i]
 		switch {
 		case arg == "--":
@@ -351,9 +288,6 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 				rest = nil
 			} else if c.passthrough && len(rest) > 1 {
 				rest = rest[:1]
-			}
-			if len(parsed.positionals) == 0 && len(rest) > 0 {
-				parsed.firstPositional = i + 1
 			}
 			for k := range rest {
 				parsed.positionalAt = append(parsed.positionalAt, i+1+k)
@@ -385,7 +319,7 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 				if err := parsed.set(name, flag, value, arg, api); err != nil {
 					return ghArgs{}, err
 				}
-				parsed.recordContentOption(name, value, i, i == at)
+				parsed.recordFileOption(name, value, i)
 			}
 		case strings.HasPrefix(arg, "-") && arg != "-":
 			for shorts := arg[1:]; shorts != ""; {
@@ -422,14 +356,11 @@ func (c *ghCommand) parse(args []string) (ghArgs, error) {
 					if err := parsed.set(name, flag, value, arg, api); err != nil {
 						return ghArgs{}, err
 					}
-					parsed.recordContentOption(name, value, i, i == at)
+					parsed.recordFileOption(name, value, i)
 				}
 				shorts = rest
 			}
 		default:
-			if len(parsed.positionals) == 0 {
-				parsed.firstPositional = i
-			}
 			parsed.positionalAt = append(parsed.positionalAt, i)
 			parsed.positionals = append(parsed.positionals, arg)
 		}
@@ -508,6 +439,39 @@ var refusedOptions = map[string]string{
 	"editor":             "runs an editor program after the leak guard has read the call and posts the text that program wrote, which the guard never read; write the text in --body or --body-file, which it reads",
 	"attach":             "uploads the file it names to GitHub, which the leak guard does not read; write the text in --body or --body-file, which the guard reads",
 	"recurse-submodules": "runs `git submodule update --init --recursive`, which fetches each submodule with the submodule's own git configuration, which `legion gh` does not read; check out without it, then run `git submodule update` yourself",
+}
+
+var autofillOptions = []string{"fill", "fill-first", "fill-verbose"}
+
+// generatedText refuses a call whose text gh writes itself from the clone's commits or tags. The
+// shared leak check reads the text a call names, never the text gh writes (pr create's autofill,
+// release create's --notes-from-tag), and no other check reads that text before gh sends it.
+// Under --web, gh puts --title and --body in the browser's address for --fill-verbose, but the text
+// it wrote from the commits for --fill and --fill-first, whatever --title and --body say.
+func generatedText(command []string, parsed ghArgs) error {
+	switch strings.Join(command, " ") {
+	case "pr create":
+		web := parsed.booleans["web"]
+		bodyFiles := parsed.values["body-file"]
+		explicit := len(parsed.values["title"]) != 0 && (len(parsed.values["body"]) != 0 || len(bodyFiles) != 0 && bodyFiles[len(bodyFiles)-1] != "")
+		for _, name := range autofillOptions {
+			switch {
+			case !parsed.booleans[name]:
+			case web && name != "fill-verbose":
+				return fmt.Errorf("%q with --web has gh put the title and body it writes from the clone's commits in the browser's address, in place of --title and --body, which the leak guard never reads, so it sends nothing; "+
+					"drop %q and pass the text explicitly with --title and --body or --body-file, so the guard reads it", "--"+name, "--"+name)
+			case !web && !explicit:
+				return fmt.Errorf("%q has gh write the pull request's title and body from the clone's commits, which the leak guard never reads, so it sends nothing; "+
+					"pass the text explicitly with --title and --body or --body-file, so the guard reads it", "--"+name)
+			}
+		}
+	case "release create":
+		if parsed.booleans["notes-from-tag"] {
+			return errors.New(`"--notes-from-tag" has gh write the release notes from the clone's tag annotation or commit message, which the leak guard never reads, so it sends nothing; ` +
+				"pass the notes explicitly with --notes or --notes-file, so the guard reads them")
+		}
+	}
+	return nil
 }
 
 var helpTimeout = 30 * time.Second

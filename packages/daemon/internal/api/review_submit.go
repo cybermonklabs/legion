@@ -535,11 +535,11 @@ func (s *server) checkReviewText(ctx context.Context, submitted record.Submitted
 		}}
 	}
 	keeps := leakguard.TokenChildKeeps(base, leakguard.DirectoryToken, "")
-	env := make([]string, 0, len(base)+2)
+	env := make([]string, 0, len(base)+1)
 	for _, pair := range base {
 		name, value, _ := strings.Cut(pair, "=")
 		switch name {
-		case "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", leakguard.PrivateNamesConfigVar:
+		case "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME":
 			env = append(env, pair)
 		default:
 			if keeps(name, value) {
@@ -547,25 +547,15 @@ func (s *server) checkReviewText(ctx context.Context, submitted record.Submitted
 			}
 		}
 	}
-	if s.privateNameRulesFile != "" {
-		env = append(env, leakguard.RulesFileVar+"="+s.privateNameRulesFile)
-	}
 	if s.leakCheck.Configured() {
 		env = append(env, leakguard.CheckerVar+"="+s.leakCheck.ManifestSHA256)
 	}
-	guard := leakguard.New(leakguard.Options{Check: checker, Env: env, FreshVisibility: true, Visibility: func(ctx context.Context, _ string) (leakguard.Visibility, error) {
-		if s.repositoryVisibilityRead == nil {
-			return "", errors.New("repository visibility is unavailable")
-		}
-		visibility, _, err := s.repositoryVisibilityRead(ctx, repository)
-		return leakguard.Visibility(visibility), err
-	}})
+	guard := leakguard.New(leakguard.Options{Check: checker, Env: env})
 	check := func(field, text string) error {
-		_, err := guard.GhCall(ctx, leakguard.GhRequest{
+		answer, err := guard.GhCall(ctx, leakguard.GhRequest{
 			Args: []string{"pr", "review", strconv.Itoa(submitted.Number), "--repo", repository.String(), "--comment", "--body", text},
-			Repo: repository.String(), PrivateNames: ghrepo.IsLegion(repository.Owner(), repository.Name()),
-			Sent: &leakguard.GhSent{},
 		})
+		answer.Close()
 		if err != nil {
 			return &reviewTextFailure{field: field, err: err}
 		}

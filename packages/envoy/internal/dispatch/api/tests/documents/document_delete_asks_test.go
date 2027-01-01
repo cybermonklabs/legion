@@ -67,17 +67,9 @@ func withdrawByHand(t *testing.T, database *store.Store, askID, issue string) {
 		Actor:  model.Actor{Kind: "user", ID: "alice"},
 		At:     time.Now().UTC(),
 	}
-	if _, err := database.Pool.Exec(context.Background(), `
-		update asks set state = 'resolved', answer = null, resolution = jsonb_build_object(
-			'kind', 'withdrawn', 'reason', $2::text,
-			'actor', jsonb_build_object('kind', 'user', 'id', 'alice'), 'at', to_jsonb($3::timestamptz))
-		where id = $1
-	`, askID, resolution.Reason, resolution.At); err != nil {
-		t.Fatalf("leave ask %s withdrawn: %v", askID, err)
-	}
 	change := asks.Recorded(asks.StateResolved, nil, &resolution)
 	change.Who, change.At, change.Event = resolution.Actor, resolution.At, graphstore.NoEvent
-	apitest.SettleAskAsTheCatchUp(t, database, askID, change)
+	apitest.SettleAskAsRecorded(t, database, askID, change)
 }
 
 func TestAnAnswerToAnAskOfADeletedDocumentIsRefused(t *testing.T) {

@@ -283,6 +283,24 @@ func TestOKLineCarriesTheMarksAndTheContract(t *testing.T) {
 	}
 }
 
+func TestOKLineEscapesControlCharactersInThePath(t *testing.T) {
+	const path = "/opt/omp (wrapper)\r\nmore\t\x1b"
+	got := OKLine(path, 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp 18.18.6", OmpFlagTaken, OmpFlagTaken, VwsdRunnableMark)
+	const want = `probe-image: OK ("/opt/omp (wrapper)\r\nmore\t\x1b") session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp_18.18.6 omp-session-id=taken omp-resume-in-cwd=taken vwsd=runnable daemon-api-version=3`
+	if got != want {
+		t.Fatalf("OKLine = %q, want one record %q", got, want)
+	}
+	result, err := ParseResult("probe-image: nats-nkey-user=UDAEMONSUSERPUBLICKEY\n" + got + "\n")
+	expected := Result{
+		OmpPath: path, Contract: 3, SessionStorage: "skipped", ExtensionsDiscovered: true,
+		AgentModels: "resolved", Capabilities: "checked", ModelFallback: "off", OmpVersion: "omp_18.18.6",
+		SessionID: "taken", ResumeInCWD: "taken", VwsdRunnable: true, NATSUser: "UDAEMONSUSERPUBLICKEY",
+	}
+	if err != nil || result != expected {
+		t.Fatalf("ParseResult = %+v, %v, want %+v", result, err, expected)
+	}
+}
+
 func TestOKLineKeepsTheOmpVersionOneToken(t *testing.T) {
 	for _, testCase := range []struct{ name, version, want string }{
 		{"spaces and a tab", " omp 18.18.6 \t(sami build) ", "omp_18.18.6_(sami_build)"},
@@ -291,13 +309,17 @@ func TestOKLineKeepsTheOmpVersionOneToken(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			line := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, testCase.version, OmpFlagTaken, OmpFlagAbsent)
-			if got := OmpVersion(line); got != testCase.want {
+			result, err := ParseResult(line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := result.OmpVersion; got != testCase.want {
 				t.Errorf("OmpVersion(%q) = %q, want %q", line, got, testCase.want)
 			}
-			if got := SessionIDFlag(line); got != OmpFlagTaken {
+			if got := result.SessionID; got != OmpFlagTaken {
 				t.Errorf("SessionIDFlag(%q) = %q, want the mark after the version read whole: %q", line, got, OmpFlagTaken)
 			}
-			if got := ResumeInCWDFlag(line); got != OmpFlagAbsent {
+			if got := result.ResumeInCWD; got != OmpFlagAbsent {
 				t.Errorf("ResumeInCWDFlag(%q) = %q, want the mark after the version read whole: %q", line, got, OmpFlagAbsent)
 			}
 		})
@@ -321,7 +343,8 @@ func TestExtensionsDiscoveredReadsTheMarkOnAnOKLine(t *testing.T) {
 		{"nothing", "", false},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			if got := ExtensionsDiscovered(testCase.output); got != testCase.want {
+			result, _ := ParseResult(testCase.output)
+			if got := result.ExtensionsDiscovered; got != testCase.want {
 				t.Fatalf("ExtensionsDiscovered = %t, want %t", got, testCase.want)
 			}
 		})
@@ -341,7 +364,8 @@ func TestAgentModelsReadsTheMarkOnAnOKLine(t *testing.T) {
 		{"nothing", "", ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			if got := AgentModels(testCase.output); got != testCase.want {
+			result, _ := ParseResult(testCase.output)
+			if got := result.AgentModels; got != testCase.want {
 				t.Fatalf("AgentModels = %q, want %q", got, testCase.want)
 			}
 		})
@@ -365,10 +389,11 @@ func TestCapabilityMarksAreReadFromTheOKLine(t *testing.T) {
 		{"nothing", "", "", ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			if got := Capabilities(testCase.output); got != testCase.capabilities {
+			result, _ := ParseResult(testCase.output)
+			if got := result.Capabilities; got != testCase.capabilities {
 				t.Errorf("Capabilities = %q, want %q", got, testCase.capabilities)
 			}
-			if got := ModelFallback(testCase.output); got != testCase.fallback {
+			if got := result.ModelFallback; got != testCase.fallback {
 				t.Errorf("ModelFallback = %q, want %q", got, testCase.fallback)
 			}
 		})
@@ -396,13 +421,14 @@ func TestOmpMarksAreReadFromTheOKLine(t *testing.T) {
 		{"nothing", "", "", "", ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			if got := OmpVersion(testCase.output); got != testCase.version {
+			result, _ := ParseResult(testCase.output)
+			if got := result.OmpVersion; got != testCase.version {
 				t.Errorf("OmpVersion = %q, want %q", got, testCase.version)
 			}
-			if got := SessionIDFlag(testCase.output); got != testCase.sessionID {
+			if got := result.SessionID; got != testCase.sessionID {
 				t.Errorf("SessionIDFlag = %q, want %q", got, testCase.sessionID)
 			}
-			if got := ResumeInCWDFlag(testCase.output); got != testCase.resumeCWD {
+			if got := result.ResumeInCWD; got != testCase.resumeCWD {
 				t.Errorf("ResumeInCWDFlag = %q, want %q", got, testCase.resumeCWD)
 			}
 		})
@@ -429,9 +455,9 @@ func TestConfirmedContractReadsOnlyTheContractTokenOnAnOKLine(t *testing.T) {
 		{"nothing", "", 0, false},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			contract, ok := ConfirmedContract(testCase.output)
-			if contract != testCase.contract || ok != testCase.ok {
-				t.Fatalf("ConfirmedContract = (%d, %t), want (%d, %t)", contract, ok, testCase.contract, testCase.ok)
+			result, err := ParseResult(testCase.output)
+			if result.Contract != testCase.contract || (err == nil) != testCase.ok {
+				t.Fatalf("ParseResult = %+v, %v, want contract %d and success %t", result, err, testCase.contract, testCase.ok)
 			}
 		})
 	}

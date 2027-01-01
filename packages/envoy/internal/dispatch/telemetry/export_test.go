@@ -12,10 +12,6 @@ import (
 // repository_ci_test.go).
 var SchemaFiles = schemaFiles
 
-// EmbeddedSchema is the migrations as the runner loads them, in version order
-// (later_migrations_test.go).
-var EmbeddedSchema = embeddedSchema
-
 // Apply sends one migration's file and records its version, as the runner does for a version that
 // the store has not recorded (later_migrations_test.go).
 func Apply(ctx context.Context, client *Client, migration pgmigrate.Migration) error {

@@ -2,11 +2,9 @@ package specgraph
 
 import (
 	"cmp"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -64,28 +62,6 @@ func ReadApproved(r io.Reader) (Approved, error) {
 		return Approved{}, fmt.Errorf("specgraph: approved spec: %w", err)
 	}
 	return file.approved()
-}
-
-func WriteApproved(w io.Writer, a Approved) error {
-	nodes := make([]ApprovedNode, 0, len(a.Nodes))
-	file := approvedFile{Nodes: make([]approvedFileNode, 0, len(a.Nodes))}
-	for _, id := range slices.Sorted(maps.Keys(a.Nodes)) {
-		n := a.Nodes[id]
-		if err := n.keyFault(id); err != nil {
-			return err
-		}
-		nodes = append(nodes, n)
-		file.Nodes = append(file.Nodes, approvedFileNode{ID: n.ID, Removed: &n.Removed, PartlyChecked: &n.PartlyChecked, Versions: n.Versions})
-	}
-	if err := approvedFault(nodes, nil); err != nil {
-		return err
-	}
-	data, err := json.Marshal(file)
-	if err != nil {
-		return fmt.Errorf("specgraph: approved spec: %w", err)
-	}
-	_, err = w.Write(append(data, '\n'))
-	return err
 }
 
 func (f approvedFile) approved() (Approved, error) {

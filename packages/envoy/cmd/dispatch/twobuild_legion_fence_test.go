@@ -18,7 +18,7 @@ func fenceOf(t *testing.T, p *dispatchProcess, project string) int64 {
 	var fence struct {
 		Epoch int64 `json:"epoch"`
 	}
-	getJSON(t, p, "/api/v1/projects/"+project+"/legion/fence", &fence)
+	getJSON(t, p, "/api/v2/projects/"+project+"/legion/fence", &fence)
 	return fence.Epoch
 }
 
@@ -50,7 +50,7 @@ func TestAnEarlierBuildNeverServesBesideAFence(t *testing.T) {
 	current.createProject(t, servedFenceA, "The fence beside an earlier build")
 	raise := func(t *testing.T) httpAnswer {
 		t.Helper()
-		return fence.daemonWrite(t, servedFenceA, http.MethodPut, "/api/v1/projects/"+servedFenceA+"/legion/fence", "", nil, `{"epoch":1}`)
+		return fence.daemonWrite(t, servedFenceA, http.MethodPut, "/api/v2/projects/"+servedFenceA+"/legion/fence", "", nil, `{"epoch":1}`)
 	}
 	raised := func(t *testing.T, what string, answer httpAnswer) {
 		t.Helper()

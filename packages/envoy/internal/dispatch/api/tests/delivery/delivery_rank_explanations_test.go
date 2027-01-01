@@ -9,9 +9,10 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
@@ -30,7 +31,7 @@ func TestDeliveryRankOrderExplainsLinkRemovalAndDoneReopening(t *testing.T) {
 			for key, rank := range map[string]string{h: "a", u: "m", m: "x", n: "z"} {
 				apitest.SetBoardRank(t, rig.Database, key, rank)
 			}
-			request := api.DeliveryRankOrderRequestForTest{Issues: []string{n, u, m, h}}
+			request := issues.DeliveryRankOrderRequestForTest{Issues: []string{n, u, m, h}}
 			path := "/api/" + version + "/delivery-rank"
 			read := func(want []deliveryrank.OrderEntry) {
 				t.Helper()
@@ -79,7 +80,7 @@ func TestDeliveryRankOrderHidesPrivateDoneBoundaries(t *testing.T) {
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 			n := rig.Issue(t, apitest.BrokerTestProject, "Readable prerequisite", nil)
 			path := "/api/" + version + "/delivery-rank"
-			request := api.DeliveryRankOrderRequestForTest{Issues: []string{n}}
+			request := issues.DeliveryRankOrderRequestForTest{Issues: []string{n}}
 			body := func() map[string]any {
 				t.Helper()
 				response := rig.Send(t, apitest.ScopedToken, http.MethodPost, path, request)
@@ -113,13 +114,13 @@ func TestDeliveryRankOrderHidesPrivateDoneBoundaries(t *testing.T) {
 					t.Fatalf("%s: order = %+v, want %+v", name, got.Order, want)
 				}
 			}
-			unread := func(key string) deliveryrank.Unread {
+			unread := func(key string) issueswire.RankUnread {
 				t.Helper()
-				response := rig.Send(t, apitest.ScopedToken, http.MethodPost, path, api.DeliveryRankOrderRequestForTest{Issues: []string{key}})
+				response := rig.Send(t, apitest.ScopedToken, http.MethodPost, path, issues.DeliveryRankOrderRequestForTest{Issues: []string{key}})
 				if response.Code != http.StatusOK {
 					t.Fatalf("unread: %d %s", response.Code, response.Body.String())
 				}
-				return apitest.DecodeStrict[api.DeliveryRankOrderUnreadForTest](t, response).Unread
+				return apitest.DecodeStrict[issues.DeliveryRankOrderUnreadForTest](t, response).Unread
 			}
 			if hidden, missing := unread(q), unread(apitest.MissingIssue); hidden.Code != deliveryrank.RankInputMissing || !reflect.DeepEqual(hidden, missing) {
 				t.Fatalf("private done key = %+v, missing = %+v", hidden, missing)

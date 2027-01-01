@@ -1,0 +1,10 @@
+# nats-mailrules-finished-ignores-open-gap: a confirmed place hides an open gap.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAReplacedMailboxIsFinishedOnlyPastEveryLink/open_gap
+--- a/packages/envoy/internal/catchup/mailrules/handover.go
++++ b/packages/envoy/internal/catchup/mailrules/handover.go
+@@ -129,3 +129,3 @@
+-	if f.GapsOpen || f.LateOpen || f.ReplayOpen || f.MustAskOpen {
++	if f.LateOpen || f.ReplayOpen || f.MustAskOpen {
+ 		return false
+ 	}
