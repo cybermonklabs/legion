@@ -94,7 +94,7 @@ const GateReadAtHeadForTest = gateReadAtHead
 
 var GateReaderAcceptanceAtForTest = (*GateReader).acceptanceAt
 
-func GateReaderFaultsForTest(v *GateReader) *map[string]error { return &v.faults }
+func GateReaderFaultsForTest(v *GateReader) *map[string]error { return &v.testHooks.faults }
 
 var GateReaderResultsOfChecksForTest = (*GateReader).resultsOfChecks
 

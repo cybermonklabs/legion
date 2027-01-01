@@ -264,8 +264,8 @@ func TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 		body    any
 		meaning bool
 	}{
-		{"v1 related by keywords", http.MethodGet,
-			"/api/v1" + related + "/related?" + url.Values{"title": {title}, "text": {text}}.Encode(), nil, false},
+		{"v1 related by keywords", http.MethodPost,
+			"/api/v1" + related + "/related", map[string]any{"title": title, "text": text}, false},
 		{"v2 related searches by meaning", http.MethodPost,
 			"/api/v2" + related + "/related-searches", map[string]any{"title": title, "text": text}, true},
 	} {
