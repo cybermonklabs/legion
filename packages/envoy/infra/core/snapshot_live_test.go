@@ -351,13 +351,18 @@ func judgeSnapshotStack(t *testing.T, stack snapshotStack) {
 		t.Helper()
 		for _, r := range requests {
 			t.Run(r.subject, func(t *testing.T) {
-				if r.verb != "STREAM.MSG.DELETE." {
+				switch r.verb {
+				case "STREAM.MSG.DELETE.":
+					held, err := rigJetStream(t, store.Conn).Stream(rigContext(t), r.stream)
+					require.NoError(t, err)
+					requireDeletesOne(t, c.Conn, r.subject, store.Conn, held, "$KV."+strings.TrimPrefix(r.stream, "KV_")+".delete-fixture")
+				case "CONSUMER.DELETE.":
 					requireSucceeded(t, c.Conn, r)
-					return
+					// The next identity's requests name the same consumer, so the store makes it again.
+					requireSucceeded(t, store.Conn, apiRequest{subject: "$JS.API.CONSUMER.CREATE." + r.stream + "." + r.consumer, verb: "CONSUMER.CREATE.", stream: r.stream, consumer: r.consumer})
+				default:
+					requireSucceeded(t, c.Conn, r)
 				}
-				held, err := rigJetStream(t, store.Conn).Stream(rigContext(t), r.stream)
-				require.NoError(t, err)
-				requireDeletesOne(t, c.Conn, r.subject, store.Conn, held, "$KV."+strings.TrimPrefix(r.stream, "KV_")+".delete-fixture")
 			})
 		}
 	}
