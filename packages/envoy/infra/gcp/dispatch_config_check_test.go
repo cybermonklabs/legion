@@ -73,7 +73,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.TerminationGracePeriodSeconds = pulumi.IntRef(60)
 			a.AppPdbMinAvailable = pulumi.IntRef(1)
 			a.ConsumerNames = "fresh"
-			a.RoleDelivery = "service"
+			a.NativeNatsUrls = []string{"nats://one.example:4222", "nats://two.example:4222"}
 			a.MergeBotRunnerGoogleServiceAccount = dispatchMergeBotRunnerGoogleAccount
 		}), nil},
 		{"IAP", dispatchIAPArgs, nil},
@@ -115,6 +115,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 		{"forward-merge manual results", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.ForwardMergeManualResults = true
 		}), []string{"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS"}},
+		{"role delivery", dispatchArgsWith(func(a *gcp.DispatchArgs) { a.RoleDelivery = "service" }), []string{"DISPATCH_ROLE_DELIVERY"}},
 		{"merge window lists", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}

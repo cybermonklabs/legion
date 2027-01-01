@@ -66,6 +66,10 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 		return legacyWindowView(in.CheckRuns, mergeWindowAppRuns(nil, windowAppRuns(in), true), in.Generation, in.Snapshot, in.Failed.Checks, in.Cancelled.Checks,
 			mergeWindowStatuses(nil, in.Statuses, false))
 	}
+	if in.Generation == held.Generation {
+		saved, read := statusesBothGive(*held, in)
+		held, in = &saved, read
+	}
 	known := windowCheckRuns(*held)
 	var higher, lower bool
 	for _, ref := range in.CheckRuns {
@@ -91,6 +95,26 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 	}
 	view.CheckRunsByApp = appRuns
 	return view
+}
+
+func statusesBothGive(held, in cistore.Summary) (cistore.Summary, cistore.Summary) {
+	type run struct {
+		name string
+		id   uint64
+	}
+	without := map[run]bool{}
+	for _, ref := range slices.Concat(held.CheckRuns, held.CheckRunsByApp, in.CheckRuns, in.CheckRunsByApp) {
+		without[run{ref.Name, ref.ID}] = without[run{ref.Name, ref.ID}] || ref.Status == ""
+	}
+	for _, refs := range []*[]cistore.CheckRunRef{&held.CheckRuns, &held.CheckRunsByApp, &in.CheckRuns, &in.CheckRunsByApp} {
+		*refs = slices.Clone(*refs)
+		for i, ref := range *refs {
+			if without[run{ref.Name, ref.ID}] {
+				(*refs)[i].Status = ""
+			}
+		}
+	}
+	return held, in
 }
 
 func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []string) {

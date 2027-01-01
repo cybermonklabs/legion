@@ -5,6 +5,7 @@ package asks_test
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -23,25 +24,21 @@ import (
 // The gate reads the evidence of a carry in one transaction (readIssueWorkflow) and records the
 // carry in another, under the issue lock (recordTaskCarry). A task plan's plan.recorded event has
 // no owner, so a plan write between the two leaves the issue's last_seq, the workflow's Revision,
-// where it was. Each plan row writes the plan between the read and the carry: the carry must
-// refuse with RUN_REPORT_CONFLICT and record no carried head. The row without a plan write records
-// the carry, so each refusal comes from the plan write.
-//
-// Red controls, in workflowstore/task_merge_evidence.go:
-//   - SameSelectedTaskPlan compares only the plan's id, generation and document, the check before
-//     this test: the row "a production check role set at the selected version" records a carry.
-//   - SameSelectedTaskPlan answers true, which leaves the Revision compare alone: both plan rows
-//     record a carry.
+// where it was. A different plan selected between the read and the carry must refuse with
+// RUN_REPORT_CONFLICT and record no carried head. The carry still works with no write or with an
+// older client's unchanged write that includes the retired production_check_role member.
 func TestTaskCarryRefusesAPlanWrittenAfterItsEvidence(t *testing.T) {
 	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, row := range []struct {
 		name  string
 		write func(t *testing.T, f testserver.TaskSettlementFixture, selected *workflowstore.Plan)
 		check func(t *testing.T, prior, after *workflowstore.Plan)
+		stale bool
 	}{
 		{name: "no plan write"},
 		{
-			name: "a newer plan selected",
+			name:  "a newer plan selected",
+			stale: true,
 			write: func(t *testing.T, f testserver.TaskSettlementFixture, _ *workflowstore.Plan) {
 				apitest.WantStatus(t, "select generation 2 of the same work", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon,
 					map[string]any{"source": "default", "generation": 2, "tasks": []map[string]any{apitest.JoinedTask()}}), http.StatusOK)
@@ -53,17 +50,18 @@ func TestTaskCarryRefusesAPlanWrittenAfterItsEvidence(t *testing.T) {
 			},
 		},
 		{
-			name: "a production check role set at the selected version",
+			name: "an older client writes the selected plan with its retired tester role",
 			write: func(t *testing.T, f testserver.TaskSettlementFixture, selected *workflowstore.Plan) {
-				apitest.WantStatus(t, "set the production check role of the selected plan", f.Call(t, http.MethodPut, "/plans/"+selected.ID, f.Daemon,
+				response := apitest.WantStatus(t, "accept the older client's unchanged plan", f.Call(t, http.MethodPut, "/plans/"+selected.ID, f.Daemon,
 					map[string]any{"source": "default", "generation": selected.Generation, "production_check_role": "tester",
 						"tasks": []map[string]any{apitest.JoinedTask()}}), http.StatusOK)
+				if strings.Contains(response.Body.String(), "production_check_role") {
+					t.Fatalf("the selected plan echoed the retired role: %s", response.Body)
+				}
 			},
 			check: func(t *testing.T, prior, after *workflowstore.Plan) {
-				if after == nil || after.ID != prior.ID || after.Generation != prior.Generation || after.Document != nil || prior.Document != nil ||
-					prior.ProductionCheckRole != "" || after.ProductionCheckRole != "tester" {
-					t.Fatalf("the selected plan after the write = %+v, before it %+v; want the same id, generation and no document, "+
-						"with the production check role tester set", after, prior)
+				if after == nil || !workflowstore.SameSelectedTaskPlan(prior, after) {
+					t.Fatalf("the older client's write changed the selected plan: before %+v, after %+v", prior, after)
 				}
 			},
 		},
@@ -105,9 +103,9 @@ func TestTaskCarryRefusesAPlanWrittenAfterItsEvidence(t *testing.T) {
 				from workflow_task_carried_heads where issue_key = $1`, f.Issue.Key, receipt.ID, head).Scan(&exact, &all); err != nil {
 				t.Fatal(err)
 			}
-			if row.write == nil {
+			if !row.stale {
 				if err != nil || exact != 1 || all != 1 {
-					t.Fatalf("the carry of %s at %s without a plan write: err=%v, rows %d of %d, want no error and the one carried head",
+					t.Fatalf("the carry of %s at %s with the selected plan unchanged: err=%v, rows %d of %d, want no error and the one carried head",
 						receipt.ID, head, err, exact, all)
 				}
 				return

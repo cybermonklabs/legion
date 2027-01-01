@@ -9,7 +9,7 @@ import (
 )
 
 func TestOnlyAFewErrorsEndTheReading(t *testing.T) {
-	for _, err := range []error{jetstream.ErrStreamNotFound, nats.ErrPermissionViolation, nats.ErrConnectionClosed, errStoredHeader} {
+	for _, err := range []error{jetstream.ErrStreamNotFound, nats.ErrPermissionViolation, nats.ErrConnectionClosed} {
 		if !oneOf(err, endings) {
 			t.Errorf("the reading goes on after %v", err)
 		}

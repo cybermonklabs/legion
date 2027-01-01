@@ -56,8 +56,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Delegation: core.DelegationMessageReplyForAPI,
 		Scope:      core.ScopeSessionForAPI,
 		IDs:        &core.IdRoute{Kind: "message", NotFound: apicode.MessageNotFound, OrDefinition: true},
-		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
-			(&Server{Server: apiMoveServer}).rereadMessageReply(arg0, arg1, arg2, arg3, arg4)
+		Reread: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+			(&Server{Server: s}).rereadMessageReply(arg0, arg1, arg2, arg3, arg4)
 		},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversationkit.MessageMissingRefusal, laterPostRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,

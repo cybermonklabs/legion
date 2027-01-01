@@ -485,6 +485,7 @@ test("an upload whose progress events stop lands while Dispatch reports more of 
     for (const ask of asks) {
       expect(ask.init?.method ?? "GET").toBe("GET");
       expect(ask.init?.credentials).toBe("same-origin");
+      expect(new Headers(ask.init?.headers).get("Dispatch-Web-Read")).toBe("write");
     }
   });
 });
@@ -1599,6 +1600,12 @@ test("API client reads a project's architecture and a person's nodes from their 
   ]);
 });
 
+function headersBesideThePages(init: RequestInit | undefined): [string, string][] {
+  return [...((init?.headers ?? []) as [string, string][])].filter(
+    ([name]) => !/^Dispatch-Web-(?:Browser|Tab|Read)$/.test(name)
+  );
+}
+
 test("API client sends inline artifacts as JSON", async () => {
   const stub = stubFetch(() => Response.json({ artifact: {}, version: {} }));
   const api = createApiClient(stub.fetch);
@@ -1616,7 +1623,7 @@ test("API client sends inline artifacts as JSON", async () => {
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
     ["POST", "/api/v1/issues/CORE-1/artifacts"],
   ]);
-  expect(stub.requests[0]?.init?.headers).toEqual([
+  expect(headersBesideThePages(stub.requests[0]?.init)).toEqual([
     ["Idempotency-Key", "upload-1"],
     ["Content-Type", "application/json"],
     ["Dispatch-Trees", "1"],
@@ -1647,7 +1654,7 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
     ["Dispatch-Trees", "1"],
     capabilities,
   ];
-  expect(stub.requests.map(({ init, path }) => [path, init?.headers])).toEqual([
+  expect(stub.requests.map(({ init, path }) => [path, headersBesideThePages(init)])).toEqual([
     ["/api/v1/artifacts/artifact-1/text", readsAsks],
     ["/api/v1/issues/CORE-1/artifacts/spec/text", readsAsks],
     ["/api/v1/projects/CORE/artifacts/guide-md/text", readsAsks],
@@ -2244,18 +2251,6 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.whoAmI();
   await api.logout();
   await api.githubRest("repos/acme/dispatch");
-  await api.getDeliverySettings();
-  await api.putDeliverySettings(
-    {
-      deploy_repo: "acme/widgets",
-      deploy_workflow_path: ".github/workflows/deploy.yml",
-      excluded_repos: [],
-      population_authors: ["octocat"],
-      pr_checks_workflow_path: ".github/workflows/pr-checks.yml",
-      production_job_names: ["widgets-release"],
-    },
-    keyed("put-4")
-  );
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/projects"],
@@ -2304,8 +2299,6 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/auth/whoami"],
     ["POST", "/auth/logout"],
     ["GET", "/api/github/rest/repos/acme/dispatch"],
-    ["GET", "/api/v2/settings/delivery"],
-    ["PUT", "/api/v2/settings/delivery"],
   ]);
 });
 
