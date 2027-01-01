@@ -18,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		VariesOnAsks: true,
 		Description: "Read one artifact, of any owner and any kind. " +
 			ArtifactRowText + " " + ArtifactIncludeText + " " + artifactRetiredText + " " +
-			"version=<number> reads one version: selected_version holds what Dispatch recorded of it (its number, name, authors, time, size, type and hash, " +
+			"version=<number> reads one version: selected_version holds what Dispatch recorded of it (its number, whether it is a named one, its summary, authors, time, size, type and hash, " +
 			"and a file's token), include=text the Markdown that it stores, with no token, asks and delete_count, which belong to the live document, and include=blocks the blocks of that version, " +
 			"with ranges into the Markdown as this build renders it, which include=text,blocks answers. A version that stores a file or an image has neither. A number that names no version of it is 404 VERSION_NOT_FOUND. " +
 			"include=task_identities, beside include=blocks and version=, adds block_id to plan_task blocks only: the graph address plus @ and " +

@@ -241,21 +241,11 @@ func ScanArtifactOrNotFound(row pgx.Row, extra ...any) (model.Artifact, error) {
 }
 
 func LoadArtifactRowByID(ctx context.Context, q Queryer, id string) (model.Artifact, error) {
-	return LoadArtifactRowByIDWith(ctx, q, id, "")
-}
-
-func LoadArtifactRowByIDWith(ctx context.Context, q Queryer, id, columns string, targets ...any) (model.Artifact, error) {
 	parsed, err := SeenArtifactID(ctx, id)
 	if err != nil {
 		return model.Artifact{}, err
 	}
-	if columns == "" {
-		return ScanArtifactOrNotFound(q.QueryRow(ctx, ArtifactByIDStatement, parsed))
-	}
-	return ScanArtifactOrNotFound(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+`, `+columns+`
-		from artifacts`+docs.ArtifactDeletionJoin+` where id = $1
-	`, parsed), targets...)
+	return ScanArtifactOrNotFound(q.QueryRow(ctx, ArtifactByIDStatement, parsed))
 }
 
 func SeenArtifactID(ctx context.Context, id string) (string, error) {
