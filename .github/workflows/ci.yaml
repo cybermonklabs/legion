@@ -212,20 +212,15 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Reserve the merge checkout directory
+      - name: Check out the pull request merge commit
         if: &pull-request github.event_name == 'pull_request'
         working-directory: .
-        run: mkdir .worktrees
-
-      - name: Check out the pull request merge commit
-        if: *pull-request
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env: *checkout-stall
-        with:
-          path: .worktrees/source
-          # The full worktree needs the head's blobs before it can run CI.
-          fetch-depth: 1
-          persist-credentials: false
+        # The root's commit is the fetch's have, so GitHub sends only what the merge changes.
+        run: |
+          for i in 1 2 3; do git fetch --no-tags --depth=1 --negotiation-tip=HEAD origin "$GITHUB_SHA" && break; sleep 15; done
+          helper=$(git show "$GITHUB_SHA:.github/scripts/ci-merge-checkout.sh")
+          bash -c "$helper"
 
       - name: Find the comparison base
         env:

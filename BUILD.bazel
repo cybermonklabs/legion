@@ -352,6 +352,7 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/ci-trusted-helpers.test.sh",
     data = [
+        ".github/scripts/ci-merge-checkout.sh",
         ".github/scripts/ci-merge.py",
         ".github/workflows/ci.yaml",
         "REPO.bazel",

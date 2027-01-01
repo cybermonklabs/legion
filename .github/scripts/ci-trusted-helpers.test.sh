@@ -45,7 +45,7 @@ done
 chmod +x "$origin/.github/scripts/ci-oom-kills.sh"
 # A job with package tests checks the inventory only when the planner says this job checks it.
 printf 'import sys\nsys.exit(0 if sys.argv[1:] == ["inventory"] else 1)\n' > "$origin/.github/scripts/ci-package-parts.py"
-cp "$script_dir/ci-merge.py" "$origin/.github/scripts/ci-merge.py"
+cp "$script_dir/ci-merge.py" "$script_dir/ci-merge-checkout.sh" "$origin/.github/scripts/"
 printf '1.0.0\n' > "$origin/.bazelversion"
 printf 'package()\n' > "$origin/bazel/BUILD.bazel"
 old_base=$(commit 'before the inventory helper')
@@ -106,12 +106,13 @@ def named_step(name):
 
 
 checkout = named_step("Check out the pull request merge commit")
-reserve = named_step("Reserve the merge checkout directory")
-if (steps.index(reserve) >= steps.index(checkout) or reserve.get("working-directory") != "." or
-        reserve.get("if") != checkout["if"] or checkout["if"] != "github.event_name == 'pull_request'"):
+helper = workflow.parent.parent / "scripts/ci-merge-checkout.sh"
+if (checkout.get("working-directory") != "." or checkout["if"] != "github.event_name == 'pull_request'" or
+        ".github/scripts/ci-merge-checkout.sh" not in checkout["run"] or
+        "\nmkdir -- .worktrees\n" not in helper.read_text()):
     sys.exit("Reserve the PR checkout in the workspace root before checking out the merge")
-path = checkout["with"]["path"]
-if (path != ".worktrees/source" or
+path = ".worktrees/source"
+if (f"\nsource={path}\n" not in helper.read_text() or
         job["defaults"]["run"]["working-directory"] != "${{ github.event_name == 'pull_request' && '.worktrees/source' || '.' }}"):
     sys.exit("Keep the proposed checkout under .worktrees so base queries do not scan it")
 ignored = [ast.literal_eval(call.args[0]) for call in ast.walk(ast.parse(repo.read_text()))
@@ -119,7 +120,7 @@ ignored = [ast.literal_eval(call.args[0]) for call in ast.walk(ast.parse(repo.re
 if len(ignored) != 1 or Path(path).parts[0] not in ignored[0]:
     sys.exit("REPO.bazel must list the merge checkout's parent in ignore_directories")
 
-(work / "reserve.sh").write_text(reserve["run"])
+(work / "merge-checkout.sh").write_text(checkout["run"])
 for index, name in enumerate(sys.argv[4:]):
     (work / f"step-{index}.sh").write_text(named_step(name)["run"])
 
@@ -171,16 +172,56 @@ checkout() {
   git -C "$directory" checkout -q --detach FETCH_HEAD
 }
 
+# The root as actions/checkout leaves it: the event's base, one commit deep, with every blob.
+# root_filter=--filter=blob:none makes a partial root.
+root_filter=
+checkout_root() {
+  local directory=$1 want=$2
+  git init -q "$directory"
+  git -C "$directory" remote add origin "file://$origin"
+  git -C "$directory" fetch -q --no-tags --depth=1 ${root_filter:+"$root_filter"} origin "$want"
+  git -C "$directory" checkout -q --detach FETCH_HEAD
+}
+
+# object_files <objects directory>: its pack indexes and loose objects, sorted.
+object_files() { find "$1" -type f \( -name 'pack-*.idx' -o -path "$1/[0-9a-f][0-9a-f]/*" \) | sort; }
+# objects_in <file>...: the objects in these pack indexes and loose object files.
+objects_in() {
+  local count=0 file
+  for file in "$@"; do
+    if [[ $file == *.idx ]]; then
+      count=$((count + $(git show-index < "$file" | wc -l)))
+    else
+      count=$((count + 1))
+    fi
+  done
+  echo "$count"
+}
+
+# merge_checkout <root> <case directory> <tested> <number>: runs the workflow's merge checkout step.
+merge_checkout() {
+  (cd "$1" && GITHUB_SHA=$3 GITHUB_REF="refs/pull/$4/merge" bash -e "$work/merge-checkout.sh") >> "$2/output" 2>&1
+}
+
 cases=()
 run_job() {
-  local case=$1 number=$2 event_base=$3 tested=$4 root="$work/$1/root" proposed i name line status=0
+  local case=$1 number=$2 event_base=$3 tested=$4 root="$work/$1/root" proposed i name line status=0 added
   local given=("${@:5}")
   cases+=("$case")
   proposed=$(git -C "$origin" rev-parse "$tested^2")
   mkdir -p "$work/$case/temp"
-  checkout "$root" "$event_base"
-  (cd "$root" && bash -e "$work/reserve.sh")
-  checkout "$root/.worktrees/source" "refs/pull/$number/merge"
+  checkout_root "$root" "$event_base"
+  object_files "$root/.git/objects" > "$work/$case/root-objects"
+  if ! merge_checkout "$root" "$work/$case" "$tested" "$number"; then
+    cat "$work/$case/output"
+    exit 1
+  fi
+  # The object files the merge checkout shares with the root, by hard link.
+  find "$root/.worktrees/source/.git/objects" -type f -links +1 | wc -l > "$work/$case/shared"
+  # What the step's fetch sent: the objects of the root's new files.
+  mapfile -t added < <(comm -13 "$work/$case/root-objects" <(object_files "$root/.git/objects"))
+  objects_in "${added[@]}" > "$work/$case/fetched"
+  git -C "$root/.worktrees/source" config remote.origin.promisor > "$work/$case/promisor" || true
   : > "$work/$case/env"
   for i in "${!job_steps[@]}"; do
     name=${job_steps[i]}
@@ -240,6 +281,48 @@ check "the job passes" "$(is "$(<"$work/current/status")" 0)"
 check "the tested base's helpers run on the proposed source" "$(contains "$(<"$work/current/output")" "$ran")"
 check "the root holds the tested base" "$(is "$(root_commit current)" "$new_base")"
 in_foreground current
+# A new depth-1 fetch of the merge, as actions/checkout made it, sends every object of the merge.
+git init -q "$work/current/fresh"
+git -C "$work/current/fresh" fetch -q --no-tags --depth=1 "file://$origin" "$merge"
+mapfile -t fresh_files < <(object_files "$work/current/fresh/.git/objects")
+fresh=$(objects_in "${fresh_files[@]}")
+check "the merge checkout shares the root's objects" "$(is "$(( $(<"$work/current/shared") > 0 ))" 1)"
+check "its fetch sends fewer objects than a new depth-1 fetch ($(<"$work/current/fetched") of $fresh)" \
+  "$(is "$(( $(<"$work/current/fetched") < fresh ))" 1)"
+tested_tree_kept current
+
+echo "case: the root is a partial checkout"
+root_filter=--filter=blob:none run_job partial-root 7 "$new_base" "$merge"
+check "the job passes" "$(is "$(<"$work/partial-root/status")" 0)"
+check "the merge checkout fetches the blobs the root lacks from its remote" \
+  "$(is "$(<"$work/partial-root/promisor")" true)"
+tested_tree_kept partial-root
+
+echo "case: the merge checkout's fetch fails once"
+retry="$work/retry"
+mkdir -p "$retry/bin"
+cat > "$retry/bin/git" <<SH
+#!/usr/bin/env bash
+if [[ " \$* " == *" fetch "* && ! -e "$retry/failed" ]]; then
+  : > "$retry/failed"
+  echo 'fatal: the remote end hung up unexpectedly' >&2
+  exit 128
+fi
+exec "$(command -v git)" "\$@"
+SH
+chmod +x "$retry/bin/git"
+checkout_root "$retry/root" "$new_base"
+retried=passed
+(
+  sleep() { printf 'slept %s\n' "$*"; }
+  export -f sleep
+  PATH="$retry/bin:$PATH" merge_checkout "$retry/root" "$retry" "$merge" 7
+) || retried=failed
+check "the first fetch failed" "$(is "$([[ -e $retry/failed ]] && echo failed)" failed)"
+check "the step waits and fetches again" "$(contains "$(<"$retry/output")" '^slept ')"
+check "the step passes" "$(is "$retried" passed)"
+check "the retried checkout holds the merge commit" "$(is "$(git -C "$retry/root/.worktrees/source" rev-parse HEAD)" "$merge")"
+check "the retried checkout has no changes" "$(is "$(git -C "$retry/root/.worktrees/source" status --porcelain --ignored)" '')"
 
 echo "case: Build and test runs on the build service"
 run_job beside 7 "$new_base" "$merge" LEGION_PACKAGE_TESTS=required LEGION_BUILD_SERVICE=true \
@@ -323,7 +406,8 @@ refused both-lack "::error::The tested base $old_base does not have the CI helpe
 
 check_reservation_refused() {
   local result=accepted
-  (cd "$work/$1" && bash -e "$work/reserve.sh") 2>/dev/null || result=refused
+  (cd "$work/$1" && GITHUB_SHA=$merge GITHUB_REF=refs/pull/7/merge bash "$script_dir/ci-merge-checkout.sh") 2>/dev/null ||
+    result=refused
   check "$2" "$(is "$result" refused)"
 }
 
@@ -331,6 +415,7 @@ echo "case: the event's base already owns the checkout path"
 checkout "$work/occupied" "$source_base"
 check_reservation_refused occupied "the reservation refuses an existing directory"
 check "the tracked file survives" "$(is "$(<"$work/occupied/.worktrees/source/proposed.txt")" 'tracked file')"
+check "no repository is made in it" "$(is "$([[ -e $work/occupied/.worktrees/source/.git ]] && echo made)" '')"
 mkdir "$work/linked"
 ln -s "$work/occupied" "$work/linked/.worktrees"
 check_reservation_refused linked "the reservation refuses a symlink to a directory"
