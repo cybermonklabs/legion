@@ -103,10 +103,11 @@ func (p *Passkeys) end(ctx context.Context, email string) error {
 
 // SweepDueAge is how old a passkey confirmation is when a sweep that passes every interval checks
 // it again. It leaves three intervals before MembershipMaxAge, so a pass that runs late still
-// checks the account before its hour ends. An account whose invitation went is then ended within
-// that hour, and with its generation every session, command-bar grant and push subscription it
-// signed in, whatever another sign-in method of the same address confirms. An interval too long to
-// keep that bound checks accounts half an hour old.
+// renews an invited account before requests find its confirmation lapsed and wait on a recheck
+// (Membership.confirm), and ends an uninvited one that has no request to end it. The hour itself
+// does not rest on the sweep: every confirmation of the address refuses once the passkey's has
+// lapsed, until a recheck renews it. An interval too long to keep that margin checks accounts half
+// an hour old.
 func SweepDueAge(interval time.Duration) time.Duration {
 	return MembershipMaxAge - min(3*interval, MembershipMaxAge/2)
 }

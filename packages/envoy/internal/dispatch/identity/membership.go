@@ -39,7 +39,9 @@ type Membership struct {
 // Confirm answers how much longer email's membership stands, and asks the issuer again where its
 // confirmation is MembershipMaxAge old. Where the same account's newer sign-in or another process's
 // confirmation replaced the sign-in it asked about, it answers for what the row holds now: the
-// issuer may give a new refresh token with each refresh, after which it refuses the old one.
+// issuer may give a new refresh token with each refresh, after which it refuses the old one. Where the
+// address also holds a passkey account, the membership stands no longer than that passkey's own
+// confirmation (confirm).
 func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, error) {
 	return m.confirm(ctx, email, false, false)
 }
@@ -67,10 +69,31 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait, pass
 	if !found || (passkey && (!membership.PasskeyConfirmed || m.Passkeys == nil)) {
 		return 0, ErrNoIdentity
 	}
-	left := m.timeLeft(membership)
 	if passkey {
-		left = MembershipMaxAge - membership.PasskeyConfirmedAge
+		return m.confirmOnce(ctx, email, cancelWait, true, passkeyLeft(membership))
 	}
+	// A Google confirmation says nothing of the same address's passkey invitation. While the address
+	// holds a passkey account, each of its sign-ins, with the command-bar grants and push subscriptions
+	// the sign-ins made, stands only while the passkey's confirmation does, and a lapsed one is rechecked
+	// here first: an invitation that went ends the account, and with its generation every sign-in of the
+	// address, within the hour whether or not the sweep (Passkeys.SweepUninvited) kept up, and a recheck
+	// that fails refuses.
+	stands := MembershipMaxAge
+	if m.holdsPasskey(membership) {
+		if stands, err = m.confirmOnce(ctx, email, cancelWait, true, passkeyLeft(membership)); err != nil {
+			return 0, err
+		}
+	}
+	left, err := m.confirmOnce(ctx, email, cancelWait, false, m.timeLeft(membership))
+	if err != nil {
+		return 0, err
+	}
+	return min(stands, left), nil
+}
+
+// confirmOnce answers left where it is positive, and otherwise confirms again in a refresh that the
+// requests for the same address and method share.
+func (m *Membership) confirmOnce(ctx context.Context, email string, cancelWait, passkey bool, left time.Duration) (time.Duration, error) {
 	if left > 0 {
 		return left, nil
 	}
@@ -90,6 +113,7 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait, pass
 		return m.refresh(refreshCtx, email, passkey)
 	}
 	var stands any
+	var err error
 	if cancelWait {
 		select {
 		case result := <-m.refreshes.DoChan(flight, refresh):
@@ -106,12 +130,17 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait, pass
 	return stands.(time.Duration), nil
 }
 
+// ConfirmCurrent answers from read alone, with no refresh. A lapsed passkey confirmation of an address
+// that Google also confirms answers ErrSignInUnavailable, as a lapsed Google confirmation does: only a
+// recheck (confirm) can renew it.
 func (m *Membership) ConfirmCurrent(ctx context.Context, email string, read func(context.Context, string) (auth.PersonMembership, bool, error)) error {
 	membership, found, err := read(ctx, email)
 	if err != nil {
 		return err
 	}
 	switch {
+	case found && membership.RefreshToken != "" && m.holdsPasskey(membership) && passkeyLeft(membership) <= 0:
+		return ErrSignInUnavailable
 	case found && m.timeLeft(membership) > 0:
 		return nil
 	case !found || membership.RefreshToken == "":
@@ -179,7 +208,7 @@ func (m *Membership) confirmPasskey(ctx context.Context, email string, membershi
 	if !membership.PasskeyConfirmed || m.Passkeys == nil {
 		return 0, ErrNoIdentity
 	}
-	if left := MembershipMaxAge - membership.PasskeyConfirmedAge; left > 0 {
+	if left := passkeyLeft(membership); left > 0 {
 		return left, nil
 	}
 	if err := m.Passkeys.Confirm(ctx, email); err != nil {
@@ -215,11 +244,20 @@ func (m *Membership) end(ctx context.Context, email string, judged auth.PersonMe
 }
 
 func (m *Membership) timeLeft(membership auth.PersonMembership) time.Duration {
-	if membership.RefreshToken == "" && membership.PasskeyConfirmed && m.Passkeys != nil {
-		return MembershipMaxAge - membership.PasskeyConfirmedAge
+	if membership.RefreshToken == "" && m.holdsPasskey(membership) {
+		return passkeyLeft(membership)
 	}
 	if membership.Confirmed {
 		return MembershipMaxAge - membership.ConfirmedAge
 	}
 	return 0
+}
+
+// holdsPasskey reports whether membership's address holds a passkey account this process can recheck.
+func (m *Membership) holdsPasskey(membership auth.PersonMembership) bool {
+	return membership.PasskeyConfirmed && m.Passkeys != nil
+}
+
+func passkeyLeft(membership auth.PersonMembership) time.Duration {
+	return MembershipMaxAge - membership.PasskeyConfirmedAge
 }
