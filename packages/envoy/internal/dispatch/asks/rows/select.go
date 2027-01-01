@@ -224,6 +224,10 @@ func documentLookup(alias, id string) string {
 const (
 	ownerProject    = `coalesce(i.project_key, oa.project_key)`
 	documentSession = `oa.session_id`
+
+	// The key is computed before projects is searched: a request's role searches the index by no key that is built in the test.
+	ownerAssignee = `(select (select p.default_assignee from projects p where p.key = named_owner.project_key)
+		from (select ` + ownerProject + ` as project_key offset 0) named_owner)`
 )
 
 var owner = []lookup{issue, document}
@@ -274,7 +278,7 @@ var definitions = map[Column]definition{
 	Open:                {sql: OpenOf(`a`)},
 	IssueOpen:           {sql: IssueIsOpen, reads: []lookup{issue}},
 	ProjectKey:          {sql: ownerProject, reads: owner},
-	Person:              {sql: askedOfPerson(`(select p.default_assignee from projects p where p.key = ` + ownerProject + `)`), reads: owner},
+	Person:              {sql: askedOfPerson(ownerAssignee), reads: owner},
 	Turn:                {sql: WhoseTurn, reads: []lookup{reply}},
 	Moved:               {sql: moved},
 	Type: {sql: `case when a.block_id is not null and a.block_artifact_id is not null then 'decision'

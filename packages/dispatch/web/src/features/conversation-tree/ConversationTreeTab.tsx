@@ -1437,6 +1437,7 @@ function ReadersTree({
                               )}
                               line={line}
                               live={lines.live === item.id}
+                              maySettle={maySettle}
                               parent={parentNode}
                               pickRows={pickRows}
                               position={position}
