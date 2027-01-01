@@ -635,11 +635,14 @@ impl Files {
     /// and the times that Lake, or an earlier version of this program, left beside them go too: no compile here writes
     /// them any more, so they would describe another compile.
     fn clear(&self) -> Result<()> {
-        self.clear_but(&[])
+        self.clear_but(&[])?;
+        gone(&self.part("qtimes"))?;
+        gone(&self.setup)
     }
 
     /// The same, where a result with these outputs comes back: their files stay, as the engine puts back those that are not as
-    /// the result has them.
+    /// the result has them. So do the setup file and the times: no result names them, nothing reads them, and what lies there
+    /// can be a person's.
     pub(crate) fn clear_but(&self, outputs: &[&str]) -> Result<()> {
         let goes = |part: &str| !outputs.contains(&part);
         gone(&self.part("trace"))?;
@@ -652,10 +655,9 @@ impl Files {
             gone(Path::new(&format!("{}.hash", self.part(part).display())))?;
         }
         gone(Path::new(&format!("{}.commit", self.part("ltar").display())))?;
-        for part in ["qkeys", "qtrace", "qtimes"].into_iter().filter(|part| goes(part)) {
+        for part in ["qkeys", "qtrace"].into_iter().filter(|part| goes(part)) {
             gone(&self.part(part))?;
         }
-        gone(&self.setup)?;
         Ok(())
     }
 }
