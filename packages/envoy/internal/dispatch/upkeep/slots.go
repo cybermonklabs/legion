@@ -153,7 +153,27 @@ func TakeItems(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]int, erro
 	if err != nil {
 		return nil, err
 	}
+	if len(taken) != len(kinds) {
+		probeHolders(ctx, tx, ids, kept, pick(kept, taken))
+	}
 	return pick(kept, taken), nil
+}
+
+func probeHolders(ctx context.Context, tx pgx.Tx, ids []string, owned, taken []int) {
+	rows, err := tx.Query(ctx, `select concat_ws(' | ', a.pid, a.backend_type, a.application_name, a.state, now() - a.xact_start, l.locks, left(regexp_replace(a.query, '\s+', ' ', 'g'), 300))
+		from pg_stat_activity a
+		left join lateral (select string_agg(concat_ws('/', locktype, mode, classid, objid, relation::regclass), ',') as locks
+			from pg_locks l where l.pid = a.pid and l.granted and l.locktype in ('advisory', 'tuple', 'transactionid', 'extend')) l on true
+		where a.datname = current_database() and a.pid <> pg_backend_pid()`)
+	if err != nil {
+		fmt.Printf("PROBE error %v\n", err)
+		return
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	fmt.Printf("PROBE ids=%v owned=%v taken=%v err=%v\n", ids, owned, taken, err)
+	for _, line := range lines {
+		fmt.Printf("PROBE   ids0=%s %s\n", ids[0], line)
+	}
 }
 
 func pick[T any](values []T, indices []int) []T {

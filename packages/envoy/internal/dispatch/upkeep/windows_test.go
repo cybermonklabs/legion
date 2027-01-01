@@ -461,8 +461,9 @@ func TestAMixedEmbeddingUpdateTouchesOnlyChangedKeys(t *testing.T) {
 // leaves a held one to the recount, which repairs every window whose age is missing.
 func TestTheAgeFillLeavesAHeldWindow(t *testing.T) {
 	t.Parallel()
-	for _, held := range []string{"owner", "slot"} {
-		t.Run(held+" held", func(t *testing.T) {
+	for run := range 240 {
+		held := []string{"owner", "slot"}[run%2]
+		t.Run(fmt.Sprintf("%s held %d", held, run), func(t *testing.T) {
 			t.Parallel()
 			ageFillBesideAHeldWindow(t, held == "owner")
 		})
@@ -499,6 +500,10 @@ func ageFillBesideAHeldWindow(t *testing.T, owner bool) {
 		return number(t, f, `select count(*) from search_upkeep_window_ages where kind = 'document_block' and id = $1`, window)
 	}
 	if aged(freeWindow) != 1 || aged(heldWindow) != 0 {
+		t.Logf("PROBE FAILED free=%s held=%s rows=%d queued=%d slots=%d", freeWindow, heldWindow,
+			number(t, f, `select count(*) from embeddings where kind = 'document_block' and id = $1 and embedded_hash = content_hash`, freeWindow),
+			number(t, f, `select count(*) from embedding_queue where id = $1`, freeWindow),
+			number(t, f, `select count(*) from search_upkeep_window_slots`))
 		t.Fatalf("after the activation the free window has %d age rows and the held one %d, want 1 and 0: the fill leaves the held window",
 			aged(freeWindow), aged(heldWindow))
 	}
