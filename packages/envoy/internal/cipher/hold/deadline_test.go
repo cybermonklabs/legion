@@ -112,6 +112,41 @@ func TestHoldGateReadsAnUnavailableAnswerByDispatchsTimes(t *testing.T) {
 	wantServedUntil(t, until, err, ada, ahead, "from a not-held answer whose deadline is 24 hours after its as_of, the broker's clock behind")
 }
 
+func TestHoldGateKeepsALegacyDeadlineWithoutReplacingStanding(t *testing.T) {
+	asOf := rigStart
+	deadline := asOf.Add(time.Second)
+	answer := func(until time.Time) string {
+		return `{"person":"` + ada + `","member_kind":"full","held":false,"as_of":"` + asOf.Format(time.RFC3339Nano) +
+			`","not_held_until":"` + until.Format(time.RFC3339Nano) + `"}`
+	}
+	t.Run("an expired answer without saved standing", func(t *testing.T) {
+		st := storetest.Open(t)
+		r := newRig(answering(t, http.StatusOK, answer(asOf)), projectaccesstest.StaticAccount("token"), st)
+		until, err := r.gate.CheckUntil(t.Context(), ada)
+		wantUncheckable(t, until, err, ada, lapsedReason, "from a legacy answer that expired at its read")
+	})
+	t.Run("a live answer without saved standing", func(t *testing.T) {
+		st := storetest.Open(t)
+		r := newRig(answering(t, http.StatusOK, answer(deadline)), projectaccesstest.StaticAccount("token"), st)
+		until, err := r.gate.CheckUntil(t.Context(), ada)
+		wantServedUntil(t, until, err, ada, deadline, "from a legacy answer with a live deadline")
+		if _, _, _, found := standingUntil(t, st, ada); found {
+			t.Fatal("the legacy answer wrote a standing row")
+		}
+	})
+	t.Run("a live answer with a saved hold", func(t *testing.T) {
+		st := storetest.Open(t)
+		before := asOf.Add(-time.Second)
+		if _, err := st.KeepPersonAnswer(t.Context(), ada, projectaccess.MemberFull, before, new(true), before, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		r := newRig(answering(t, http.StatusOK, answer(deadline)), projectaccesstest.StaticAccount("token"), st)
+		if until, err := r.gate.CheckUntil(t.Context(), ada); !isHeld(err) || !until.IsZero() {
+			t.Fatalf("a legacy answer against a saved hold returned until=%v and %v; want held with no deadline", until, err)
+		}
+	})
+}
+
 func TestHoldGateKeepsAHeldAnswerPastItsDeadline(t *testing.T) {
 	ctx := t.Context()
 	st := storetest.Open(t)

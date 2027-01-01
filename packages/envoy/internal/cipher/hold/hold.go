@@ -142,7 +142,15 @@ func (g *Gate) checkUntil(ctx context.Context, person string, mode checkMode, pe
 	case errors.Is(err, projectaccess.ErrNoHeldField):
 		g.logNoHeld(person, err)
 	}
-	return g.unasked(ctx, person, err, mode, pendingUntil)
+	until, err := g.unasked(ctx, person, err, mode, pendingUntil)
+	if err != nil || answer.NotHeldUntil.IsZero() {
+		return until, err
+	}
+	legacy, err := g.notHeld(person, answer.NotHeldUntil, answer.AsOf)
+	if err != nil || until.IsZero() || legacy.Before(until) {
+		return legacy, err
+	}
+	return until, nil
 }
 
 func (g *Gate) notHeld(person string, until, asOf time.Time) (time.Time, error) {

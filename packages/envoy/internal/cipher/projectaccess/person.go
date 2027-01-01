@@ -166,7 +166,11 @@ func (c *Client) person(ctx context.Context, person string, budget *personFlight
 	case err != nil:
 		return PersonAnswer{}, err
 	case answer.kindAsOf.IsZero():
-		return PersonAnswer{}, fmt.Errorf("%w: %w: %s", ErrNoHeldField, ErrNoMemberKindTime, person)
+		var legacy PersonAnswer
+		if answer.held != nil && !*answer.held && !answer.asOf.IsZero() {
+			legacy.AsOf, legacy.NotHeldUntil = answer.asOf, answer.until
+		}
+		return legacy, fmt.Errorf("%w: %w: %s", ErrNoHeldField, ErrNoMemberKindTime, person)
 	case answer.held == nil:
 		return PersonAnswer{}, fmt.Errorf("%w: %s", ErrNoHeldField, person)
 	case answer.asOf.IsZero():
