@@ -1040,7 +1040,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			c.Pending.TaskLaunch != nil || launch.Launch <= 1 || launch.EndedAt != nil {
 			if !noDelivery && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch() &&
 				(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && w.agentProgramRole != nil && w.agentProgramRole(c.Role) {
-				return m.StartTaskProcess(ctx, "", nil)
+				err := m.StartTaskProcess(ctx, "", nil)
+				if w.waitsForFailedPod(snapshot, err) {
+					return nil
+				}
+				return err
 			}
 			if noDelivery {
 				m.TaskMessageBlocked("the held message is not the recovery notice of this unbound launch")
@@ -1475,10 +1479,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		return nil
 	}
-	if errors.Is(err, runtime.ErrPodFailed) || errors.Is(err, errPodTriesStopped) {
-		if w.taskIssues != nil {
-			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
-		}
+	if w.waitsForFailedPod(snapshot, err) {
 		return nil
 	}
 	if errors.Is(err, runtime.ErrProgramMissing) && w.taskIssues != nil {

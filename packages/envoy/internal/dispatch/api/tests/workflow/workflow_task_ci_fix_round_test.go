@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -265,7 +264,7 @@ func TestRemovingTheImplementationDuringItsCIFixNeedsADisposition(t *testing.T) 
 	before := r.Workflow(t)
 	events := len(apitest.PlanEventsOf(t, f.Database, f.Issue.Key))
 	answer := selectPlan(2, map[string]any{"id": "gate", "role": "reviewer"})
-	if answer.Code != http.StatusBadRequest || apitest.DecodeBody[core.ErrorBodyForTest](t, answer).Code != apicode.PlanInput.Name() ||
+	if answer.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code != apicode.PlanInput.Name() ||
 		!strings.Contains(answer.Body.String(), "needs an explicit disposition") {
 		t.Fatalf("removing work during its CI fix without a cancellation: HTTP %d %s, want PLAN_INPUT that asks for a disposition", answer.Code, answer.Body)
 	}

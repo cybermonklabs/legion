@@ -240,8 +240,6 @@ var EncodeLiveEventForTest = EncodeLiveEvent
 
 var ErrReportStaleForTest = ErrReportStale
 
-type ErrorBodyForTest = ErrorBody
-
 var EventDisplayTreesForTest = eventDisplayTrees
 
 const EventSelectForTest = EventSelect

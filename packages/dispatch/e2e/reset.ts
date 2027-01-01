@@ -279,6 +279,7 @@ const tablesIfPresent = [
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
   "merge_bot_build_journal",
+  "merge_bot_first_readiness",
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_marks",
