@@ -172,7 +172,7 @@ function PanelBody({
             typed: taking.words,
           };
           keepRun(kept);
-          askOpenRun(made.id, "panel");
+          askOpenRun(made.id, "panel", true);
         },
         (error: unknown) => {
           setFailed(errorWords(error, START_FAILED));

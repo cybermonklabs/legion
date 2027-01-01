@@ -115,8 +115,8 @@ test("a closing row edits its reason, and a row with no reason cannot be moved t
   expect(rowEditors(update, {})[0]?.choices).toContain("needs_review");
 });
 
-test("a list argument shows as its items and goes back as a list", () => {
-  expect(kinds(labelled)).toEqual(["labels_add:list:sextant"]);
+test("labels to add open the label picker's kind, and go back as a list", () => {
+  expect(kinds(labelled)).toEqual(["labels_add:labels:sextant"]);
   expect(rowEditors(labelled, {})[0]?.label).toBe("Labels to add");
   expect(editedArguments(labelled, { labels_add: "sextant, rota " })).toEqual({
     labels_add: ["sextant", "rota"],
