@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Set an issue's state, recording an optional reason in the same write as the state " +
 			"and any option moves, a bearer naming its session in actor. state: backlog puts it on the " +
 			"backlog; state: done closes it, withdrawing open asks and releasing its claim; every state " +
-			"the Legion lifecycle holds is taken. reason is posted as an ordinary comment on the issue in the " +
+			"the Legion lifecycle holds is taken. reason is posted as an ordinary issue message in the " +
 			"same transaction; omitted or null posts none. " +
 			core.RouteDescriptionNumbers.Sprintf("A reason longer than the %d-unit event body limit, measured in UTF-16 units, is 400 CAP_EXCEEDED. ",
 				contracts.DispatchEventBodyMax) +
@@ -33,7 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers the issue and changed. 400 STATE_INVALID for an unrecognized state, 409 PARENT_STATUS_CONFLICT " +
 			"when a close would leave open issues below, 409 ISSUE_CHANGED when expected_sequence is " +
 			"stale, 404 ISSUE_NOT_FOUND.",
-		Handler:  (&Server{Server: s}).putIssueStateV2,
+		Recovery: core.RecoverableWrite[core.IssueStateRecovery]{Write: (&Server{Server: s}).putIssueStateV2, Replay: (&Server{Server: s}).replayIssueState}.On(s),
 		Resource: "state", Kind: routing.KindState,
 		Body: routing.RequestBody{Kind: routing.BodyStateUnion, Arms: requestkit.IssueStateArms()},
 		Shape: core.RouteShape{
@@ -41,7 +41,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}}},
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		Replay: core.ReplayRecovered(s, (&Server{Server: s}).replayIssueState),
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal, ParentLoopRefusal,
 			core.IssueStatusInvalidRefusal, ParentStatusConflictRefusal, GraphMovedRefusal,
 			conversationkit.MessageInvalidRefusal, conversationkit.MessageInputRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal,

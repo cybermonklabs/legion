@@ -50,7 +50,6 @@ go_library(
         "relay_comment_intent.go",
         "relay_intent.go",
         "reply_blocks.go",
-        "request_keys.go",
         "role_route_reply.go",
         "role_send.go",
         "route_api_v1_agents_{session_id}_answers+get.go",

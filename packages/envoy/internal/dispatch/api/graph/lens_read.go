@@ -720,7 +720,7 @@ func (s *Server) answerLenses(w http.ResponseWriter, r *http.Request, address st
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer, err := readLenses(r.Context(), s.Deps.Store.Pool, who.Reader(), address, wholeChain)
+	answer, err := readLenses(r.Context(), s.Deps.Store.Pool, who, address, wholeChain)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

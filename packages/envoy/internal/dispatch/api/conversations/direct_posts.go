@@ -43,15 +43,15 @@ type directPostInput struct {
 	ConnectedOnly bool    `json:"connected_only"`
 }
 
-func (s *Server) createDirectPost(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createDirectPost(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.CommentRecovery]) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	s.writeDirectPost(w, r, actor, core.V2Body[directPostInput](r))
+	s.writeDirectPost(w, r, actor, core.V2Body[directPostInput](r), recovery)
 }
 
-func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor model.Actor, input directPostInput) {
+func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor model.Actor, input directPostInput, recovery core.RecoveryHandle[core.CommentRecovery]) {
 	session, err := core.RequestSessionID(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -78,11 +78,11 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
 		direct.SendRequestKey = &claim.Logical
 	}
-	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, core.SessionOwner(session), input.Comment(), direct)
+	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, core.SessionOwner(session), input.Comment(), direct, recovery)
 }
 
-func (s *Server) replayDirectPost(w http.ResponseWriter, r *http.Request, point core.MessageRecovery, stored []byte) {
-	comment, unseen, ok := s.repeatedDirectPost(w, r, point)
+func (s *Server) replayDirectPost(w http.ResponseWriter, r *http.Request, point core.CommentRecovery, stored []byte) {
+	comment, unseen, ok := s.repeatedDirectPost(w, r, core.MessageRecovery{CommentID: point.CommentID, LiveView: point.LiveView})
 	if !ok {
 		return
 	}

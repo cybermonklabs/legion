@@ -211,7 +211,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	for _, sessionID := range requested {
 		targets = append(targets, *conversations.NewBroadcastTargetForTest(conversations.BroadcastTargetFieldsForTest{SessionID: sessionID, Title: sessionID}))
 	}
-	written, _, _, err := api.ServerWriteBroadcastForTest(direct, ctx, actor, body, "btw", targets, []core.BroadcastExclusionForTest{})
+	written, _, _, err := api.ServerWriteBroadcastForTest(direct, ctx, actor, body, "btw", targets, []core.BroadcastExclusionForTest{}, core.RecoveryHandle[core.BroadcastRecoveryForTest]{})
 	if err != nil {
 		t.Fatalf("write the broadcast whose process stopped mid-delivery: %v", err)
 	}

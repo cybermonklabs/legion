@@ -565,12 +565,12 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createIssueCommentV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.CommentRecovery]) {
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, core.IssueOwner(key), core.V2Body[core.CommentInput](r), nil)
+	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, core.IssueOwner(key), core.V2Body[core.CommentInput](r), nil, recovery)
 }
 
 func (s *Server) getMessageV2(w http.ResponseWriter, r *http.Request) {
@@ -711,7 +711,7 @@ func (s *Server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, core.NewPage(items, listed.Total, query))
 }
 
-func (s *Server) createIssueMessageV2(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createIssueMessageV2(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.MessageRecovery]) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
@@ -743,7 +743,7 @@ func (s *Server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query.PageQuery))
 }
 
-func (s *Server) createAgentMessageV2(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createAgentMessageV2(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.MessageRecovery]) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
@@ -769,13 +769,13 @@ func (s *Server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, core.NewPage(summaries, total, query))
 }
 
-func (s *Server) createBroadcastV2(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createBroadcastV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.BroadcastRecovery]) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
 	input := core.V2Body[createBroadcastV2Input](r)
-	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs)
+	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs, recovery)
 }
 
 func MessageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {

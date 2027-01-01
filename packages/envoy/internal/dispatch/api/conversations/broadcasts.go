@@ -84,7 +84,7 @@ type CreateBroadcastInput struct {
 	IdempotencyKey json.RawMessage `json:"idempotency_key"`
 }
 
-func (s *Server) CreateBroadcast(w http.ResponseWriter, r *http.Request) {
+func (s *Server) CreateBroadcast(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.BroadcastRecovery]) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
@@ -99,12 +99,12 @@ func (s *Server) CreateBroadcast(w http.ResponseWriter, r *http.Request) {
 			"idempotency_key is the Idempotency-Key header, not a body member")
 		return
 	}
-	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs)
+	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs, recovery)
 }
 
-func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
+func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string, recovery core.RecoveryHandle[core.BroadcastRecovery]) {
 	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.sendBroadcast(w, r, actor, body, delivery, sessionIDs)
+		s.sendBroadcast(w, r, actor, body, delivery, sessionIDs, recovery)
 	}) {
 		return
 	}
@@ -162,7 +162,7 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 
-	created, events, committed, err := s.WriteBroadcast(r.Context(), actor, body, delivery, recipients, excluded)
+	created, events, committed, err := s.WriteBroadcast(r.Context(), actor, body, delivery, recipients, excluded, recovery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -316,6 +316,7 @@ func (s *Server) WriteBroadcast(
 	body, delivery string,
 	recipients []BroadcastTarget,
 	excluded []core.BroadcastExclusion,
+	recovery core.RecoveryHandle[core.BroadcastRecovery],
 ) (BroadcastRead, []model.Event, time.Time, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
@@ -326,7 +327,7 @@ func (s *Server) WriteBroadcast(
 		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := HoldRequestKeyUntilBound(ctx, tx); err != nil {
+	if err := recovery.HoldUntilBound(ctx, tx); err != nil {
 		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	sent := BroadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}
@@ -354,7 +355,7 @@ func (s *Server) WriteBroadcast(
 		}
 	}
 	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
-		return core.QueueRequestKeyRecovery(ctx, b, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded})
+		return recovery.Queue(ctx, b, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded})
 	}); err != nil {
 		return BroadcastRead{}, nil, time.Time{}, err
 	}
