@@ -125,6 +125,9 @@ This package has no `AGENTS.md`.
 
 - Transport selection (`src/host/transport-path.ts`): a session gives each connection path-filtered broker token functions.
   A token reaches a connection only when its answer selects that path, with authority on native.
+  One decision picks the path and its servers together (`choiceOf`), and a factory dials the `servers` of its input, so path and address cannot differ.
+  Neither list stands in for the other, since a NATS client may use any server of its list.
+  Without a server for the native path the token request names only the relay, and an answer that names native all the same starts no transport and is told as an unavailable path.
   A selectable path change closes the old transport before a new factory starts, and the newest answer after that close decides which one; ordinary drops stay inside nats.js or the native library.
   Every answer that reaches a connection, also one read from the broker client's cache, counts as the newest one, so no later decision follows an older one.
   A connection that stands keeps its token while an incomplete renewal is held back, and a relay that stands is kept until native delivery modes are known; a relay that still dials or has dropped is closed.

@@ -200,14 +200,27 @@ func (r *runner) personStopped() bool {
 	return last.Reason == launcherwire.EndReasonStopped
 }
 
-func (r *runner) before(t *turn) []acp.ContentBlock {
+func (r *runner) unheard() []*item {
+	r.mu.Lock()
+	notes := slices.DeleteFunc(slices.Clone(r.items), func(it *item) bool {
+		return !it.quiet || it.tried == nil || it.tried.answered()
+	})
+	r.mu.Unlock()
+	return slices.DeleteFunc(notes, func(it *item) bool {
+		_, shown, _ := r.shows(it.id, it.tried.conversation, []string{it.tried.id})
+		return shown
+	})
+}
+
+func (r *runner) before(t *turn, unheard []*item) []acp.ContentBlock {
 	if len(t.blocks) > 0 && t.blocks[0].Text != nil && strings.HasPrefix(strings.TrimSpace(t.blocks[0].Text.Text), "/") {
 		return nil
 	}
 	var items []*item
 	var lines []string
 	for _, it := range r.items {
-		if !it.sought && (it.quiet || it.lost && r.journal.Message(it.id).State == journal.MessageUnknown) {
+		if it.quiet && (it.tried == nil || slices.Contains(unheard, it)) ||
+			it.lost && !it.sought && r.journal.Message(it.id).State == journal.MessageUnknown {
 			items, lines = append(items, it), append(lines, it.blocks[0].Text.Text)
 		}
 	}
@@ -218,6 +231,7 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 	for _, it := range items {
 		if it.quiet {
 			t.notes = append(t.notes, it)
+			it.tried = t
 		}
 		r.given(it, t, t.id, true)
 	}
