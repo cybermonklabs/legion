@@ -1,9 +1,11 @@
+import datetime as dt
 import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
+import github_probe_live
 from github_probe_live import Live
 
 
@@ -61,7 +63,9 @@ class AuthorizationTest(unittest.TestCase):
                    'the queue holds 1 entry and its cap is 2\n'
                    'merge groups being built, front first: none\n')
         with tempfile.NamedTemporaryFile('w', encoding='utf-8') as file:
-            with patch.dict(os.environ, {'GITHUB_PROBE_QUEUE_TAIL_FILE': file.name}):
+            read_at = int(dt.datetime(2026, 12, 31, 10, tzinfo=dt.timezone.utc).timestamp())
+            with (patch.dict(os.environ, {'GITHUB_PROBE_QUEUE_TAIL_FILE': file.name}),
+                  patch.object(github_probe_live, 'epoch', return_value=read_at + 15 * 60) as now):
                 def read(text):
                     file.seek(0)
                     file.truncate()
@@ -76,3 +80,8 @@ class AuthorizationTest(unittest.TestCase):
                     with self.subTest(text=text):
                         with self.assertRaisesRegex(ValueError, 'GITHUB_PROBE_QUEUE_TAIL_FILE'):
                             read(text)
+                for late in (read_at + 15 * 60 + 1, read_at - 15 * 60 - 1):
+                    now.return_value = late
+                    with self.subTest(late=late):
+                        with self.assertRaisesRegex(ValueError, 'more than 15 minutes from this capture'):
+                            read(printed)

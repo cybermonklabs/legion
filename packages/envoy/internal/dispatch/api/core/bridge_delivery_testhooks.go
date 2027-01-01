@@ -99,7 +99,6 @@ func NewLegionBoardPopulationForTest(f LegionBoardPopulationFieldsForTest) *legi
 	return &legionBoardPopulation{cards: f.Cards, project: f.Project, telemetry: f.Telemetry}
 }
 
-
 func RuleCallerActorForTest(v *RuleCaller) model.Actor { return v.Actor }
 
 func RuleCallerBrokerForTest(v *RuleCaller) bool { return v.Broker }

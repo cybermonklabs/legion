@@ -1344,9 +1344,9 @@ test(`a page of ${builds.a} against the server of ${builds.b} reads its referenc
   }
 });
 
-// SLOW(>=2s): an issue written through A with a document removed, restores tried and a check's
+// SLOW(>=2s): an issue written through A with a document removed and a check's state settled.
 // If this test fails because it is brittle, delete it.
-test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, the Pinned and the History of an issue whose documents ${builds.a} removed, whose restores it was asked for and whose check state it settled, with no failed region`, async ({
+test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, the Pinned and the History of an issue whose documents ${builds.a} removed and whose check state it settled, with no failed region`, async ({
   browser,
 }) => {
   if (noRollbackBuild !== undefined) console.log(noRollbackBuild);
