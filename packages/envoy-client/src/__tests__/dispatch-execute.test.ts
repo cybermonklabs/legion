@@ -8860,6 +8860,33 @@ describe("executeDispatchTool", () => {
       );
     });
 
+    test("a block that only a saved version's text holds shows that text and says nothing of a removal", async () => {
+      const pinned = `${blockRef}@v2`;
+      const { result } = readBlock(pinned, () =>
+        response({
+          node: {
+            ...blockNode,
+            pin: { version: 2, ref: pinned, text: "We ship on Friday.", state: "saved" },
+          },
+          edges: [],
+        })
+      );
+
+      expect((await result).text).toBe(
+        [
+          "Block: décision:1",
+          "Document: dispatch://CORE-1/spec",
+          "Pinned to version: 2",
+          "Text at version 2:",
+          "We ship on Friday.",
+          "Referenced by:",
+          "- none",
+          "Links:",
+          "- none",
+        ].join("\n")
+      );
+    });
+
     // If this test fails because it is brittle, delete it.
     test("a block read prints the Node line, pinned and removed too", async () => {
       const facts = {

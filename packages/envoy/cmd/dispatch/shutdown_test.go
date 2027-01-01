@@ -118,7 +118,7 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 	deadline, err := serveUntilStopped(ctx, stop, startServing(t.Context(), stop, server, listener), nil, arm, shutdownPlan{
 		progress: stopProgressOn(t, clock.Real()),
 		server:   server, documents: service, pool: database.Pool, stopAdmission: func() {},
-		running: noneRunning, deregister: func() {}, grace: shutdownGrace(bootConfig{StopGrace: grace}), probes: shutdownProbes(0),
+		running: noneRunning, deregister: func() {}, grace: grace, probes: shutdownProbes(0),
 	})
 	ended := time.Now()
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
@@ -1712,6 +1712,15 @@ func environmentList(environment map[string]string) []string {
 	return list
 }
 
+func environmentMap(list []string) map[string]string {
+	environment := make(map[string]string, len(list))
+	for _, entry := range list {
+		name, value, _ := strings.Cut(entry, "=")
+		environment[name] = value
+	}
+	return environment
+}
+
 var defaultHookSettings = map[string]string{
 	"DISPATCH_TEST_HORIZON_STALL_AFTER": horizontest.StallWarning.String(),
 	"DISPATCH_TEST_HORIZON_WARN_EVERY":  horizontest.StallWarning.String(),
@@ -2539,14 +2548,15 @@ func TestHealthyReadsListeningLineInEveryFormWithoutEarlierBuildMark(t *testing.
 	}
 }
 
-// A deployment sets no stop grace, so its shutdown fits the runtime's 30 s grace (shutdownGrace)
+// A deployment sets no stop grace, so its shutdown fits the runtime's 30 s grace
 // and leaves the HTTP drain what the document service's budget and the exit reserve leave of it.
 func TestADeploymentsShutdownFitsTheRuntimesThirtySecondGrace(t *testing.T) {
 	t.Parallel()
-	if got := shutdownGrace(bootConfig{}); got != 30*time.Second {
+	plan := shutdownPlan{}.withTimingDefaults()
+	if got := plan.grace; got != 30*time.Second {
 		t.Errorf("with no stop grace set, the stop grace = %s, want a deployment's 30s", got)
 	}
-	if got := httpDrainWithin(30 * time.Second); got != 11*time.Second {
+	if got := plan.httpDrain; got != 11*time.Second {
 		t.Errorf("a deployment's HTTP drain = %s, want 11s: 30s less the document service's 14s and the 5s reserve", got)
 	}
 }
