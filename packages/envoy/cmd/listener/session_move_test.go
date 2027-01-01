@@ -1150,7 +1150,7 @@ func TestARestartWhoseCreateGotNoAnswerAsksAgain(t *testing.T) {
 
 			records.reads.fail.Store(c.fails)
 			if c.moves {
-				records.put(t, session, moveEnded(native.SideNative, false))
+				records.put(t, session, moveOpen)
 			}
 			if pulls := restart(); pulls == c.moves {
 				t.Fatalf("the next restart pulls: %t, want %t", pulls, !c.moves)
