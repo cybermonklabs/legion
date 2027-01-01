@@ -2053,6 +2053,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         toBox={toBox}
       />
     );
+  const letGo = () => {
+    if (!ticket.moved) return draft;
+    ticket.cancelled = true;
+    const waiting = ticket.waiting ?? "";
+    if (waiting.trim() === "") return draft;
+    return draft.trim() === "" ? waiting : `${waiting}\n${draft}`;
+  };
   return {
     ask: askFromOutside,
     askBelow: undefined,
@@ -2079,7 +2086,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             const login = input.login as string;
             keepRun({
               ...(keptRun(id) ?? { id, login, place: shown.place, typed: ticket.typed }),
-              draft,
+              draft: letGo(),
               earlier: above,
               facts: cardNow.current.facts,
             });
@@ -2101,7 +2108,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             };
             setShown(undefined);
             setDraft("");
-            return { ...given, draft, earlier: above, facts: cardNow.current.facts };
+            return { ...given, draft: letGo(), earlier: above, facts: cardNow.current.facts };
           },
     kept: undefined,
     controls,

@@ -765,6 +765,48 @@ test("Continue pressed while the stop is still in flight waits for it", async ()
   }
 });
 
+function holdStop(bar: Bar, run: string): { readonly resolve: () => void } {
+  const stopping = Promise.withResolvers<void>();
+  bar.answers.set(`PUT /api/v2/going-runs/${run}/state`, async () => {
+    await stopping.promise;
+    const ended = {
+      ...runOf(bar, run),
+      state: "stopped" as const,
+      stop_reason: "SUPERSEDED: its person's next message replaced it",
+    };
+    bar.runs.set(run, ended);
+    return ended;
+  });
+  return stopping;
+}
+
+test("New while a correction waits for its plan's stop starts nothing later, and the correction waits in the old conversation's box", async () => {
+  const bar = openBar();
+  const stopping = holdStop(bar, "run-1");
+  try {
+    await planSeen(bar);
+    await typeWords(bar, "only DEMO-16, not the others");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state")).toHaveLength(1);
+    await bar.user.click(screen.getByRole("button", { name: "New conversation" }));
+    await flush();
+    await act(async () => stopping.resolve());
+    await flush();
+    await tick(300, 50);
+    expect(writes(bar, "POST", "/api/v2/going-runs")).toHaveLength(1);
+    expect(screen.queryByTestId("plan-run")).toBeNull();
+    await bar.user.click(
+      within(screen.getByTestId("kept-run")).getByRole("button", { name: "Open" })
+    );
+    await flush();
+    expect(box().value).toBe("only DEMO-16, not the others");
+  } finally {
+    stopping.resolve();
+    bar.restore();
+  }
+});
+
 test("a run that failed is drawn as a failure", async () => {
   const bar = openBar();
   try {
