@@ -884,6 +884,7 @@ async function theConstruction(
       view.focus();
     },
     focusMark(markId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
+      if (view.isDestroyed) return false;
       const escaped = cssEscapeAttrValue(markId);
       const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
       if (elements.length === 0) return false;
