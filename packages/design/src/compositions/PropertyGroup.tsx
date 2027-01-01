@@ -22,7 +22,7 @@ export interface PropertyProps {
 }
 
 const ROW =
-  "grid min-h-9 min-w-0 grid-cols-1 content-center items-baseline gap-2 py-1 md:min-h-7 any-pointer-coarse:min-h-11 @2xs/property-group:grid-cols-[9rem_minmax(0,1fr)]";
+  "grid min-h-9 min-w-0 grid-cols-1 content-center items-baseline gap-2 py-1 md:min-h-7 any-pointer-coarse:min-h-11 @2xs/property-group:grid-cols-[7.8125rem_minmax(0,1fr)]";
 
 const LONE_ROW =
   "flex min-h-9 min-w-0 flex-col justify-center py-1 md:min-h-7 any-pointer-coarse:min-h-11";
@@ -49,7 +49,7 @@ export function PropertyGroup({ children, fold, id, marks, title }: PropertyGrou
             label={title}
             onOpenChange={fold.onOpenChange}
             open={fold.open}
-            variant="heading"
+            variant="property"
           />
         )}
       </h2>

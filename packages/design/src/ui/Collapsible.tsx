@@ -1,5 +1,5 @@
 import { type ComponentPropsWithRef, type ReactNode, useId, useState } from "react";
-import { buttonLook, HEADING_LOOK } from "./button-look";
+import { buttonLook, HEADING_LOOK, PROPERTY_HEADING_LOOK } from "./button-look";
 import { CONTROL_GAP } from "./control-size";
 import { Icon } from "./Icon";
 import { usePaletteMark } from "./PaletteScope";
@@ -26,14 +26,18 @@ export interface CollapsibleTriggerProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
   readonly triggerLabel?: string | undefined;
-  readonly variant: "default" | "heading" | "navigation";
+  readonly variant: "default" | "heading" | "navigation" | "property";
 }
 
 const TRIGGER_LOOK: Readonly<Record<CollapsibleTriggerProps["variant"], string>> = {
   default: buttonLook("ghost", false),
   heading: HEADING_LOOK,
   navigation: HEADING_LOOK,
+  property: PROPERTY_HEADING_LOOK,
 };
+
+const QUIET_MARK =
+  "inline-flex -rotate-90 text-text-muted group-data-[panel-open]:rotate-0 group-data-[panel-open]:opacity-0 group-data-[panel-open]:group-hover:opacity-100 group-data-[panel-open]:group-focus-visible:opacity-100 any-pointer-coarse:group-data-[panel-open]:opacity-100";
 
 export function CollapsibleTrigger({
   controls,
@@ -59,10 +63,21 @@ export function CollapsibleTrigger({
       tabIndex={0}
       type="button"
     >
-      <span className="inline-flex -rotate-90 group-data-[panel-open]:rotate-0">
-        <Icon name="chevron-down" />
-      </span>
-      {variant === "heading" ? <span className="font-semibold">{label}</span> : label}
+      {variant === "property" ? (
+        <>
+          <span className="font-semibold">{label}</span>
+          <span className={QUIET_MARK}>
+            <Icon name="chevron-down" />
+          </span>
+        </>
+      ) : (
+        <>
+          <span className="inline-flex -rotate-90 group-data-[panel-open]:rotate-0">
+            <Icon name="chevron-down" />
+          </span>
+          {variant === "heading" ? <span className="font-semibold">{label}</span> : label}
+        </>
+      )}
     </button>
   );
 }

@@ -38,6 +38,7 @@ function BlockedByRow(): ReactNode {
       issue={issue}
       onDraft={setDraft}
       onEditing={setEditing}
+      statusOf={() => undefined}
       titleOf={() => undefined}
       write={write}
     />

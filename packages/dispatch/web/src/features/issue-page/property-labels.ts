@@ -15,7 +15,7 @@ export const PROPERTY_LABELS = Object.freeze({
   opened_by: "Opened by",
   parent: "Parent",
   priority: "Priority",
-  pull_request: "Pull request",
+  pull_request: "Pull requests",
   referenced_by: "Referenced by",
   repository: "Repository",
   route: "Messages go to",

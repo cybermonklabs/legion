@@ -1,70 +1,40 @@
-import { PaletteScope, TextButton } from "@legion/design/ui";
-import {
-  type FocusEvent,
-  memo,
-  type ReactNode,
-  type Ref,
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useDelayedFocus } from "../../components/reader-acts";
-import { ListMoreControl } from "../../components/ShowMore";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
-import { pageRowBorder } from "../../theme/classes";
-import { pageInkText } from "../../theme/shell-classes";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { stateForIssue } from "../issue/pins";
-import { SubscribedAgents, subscriberProperty } from "../issue/SubscribedAgents";
-import { UNSUBSCRIBE_SENDING, unsubscribeFailure } from "../issue/unsubscribe-words";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
-import { focusIsLoose, isPageMainFocus } from "../shell/roving";
+import { isPageMainFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/ViewportAnchor";
-import { pressStillReaders } from "../writes/write-store";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
-import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
-import { useListPages } from "./details-leaves";
-import { DETAILS_ROW_ATTRIBUTE, type DetailsRow, useOpenDetailsAt } from "./details-rows";
+import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "./details-rows";
 import { FocusedNodeFacts } from "./FocusedNodeFacts";
 import { type FocusedNode, useFocusedNode } from "./focused-node";
 import { useHandoffFold } from "./HistoryHandoff";
+import { HistoryNewest } from "./HistoryNewest";
 import {
   type AddressedHistory,
   type AddressedTurn,
   HISTORY_HEADING_LANDED_EVENT,
 } from "./history-landing";
-import { IssueCollaboratorList } from "./IssueCollaboratorList";
 import { IssueHistory } from "./IssueHistory";
 import { type IssueAddress, issueAddress } from "./issue-address";
 import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
-import { authorText, pageChrome } from "./page-structure";
-import { CONTROL_LABELS, STATE_LINES } from "./page-words";
-import { PROPERTY_LABELS } from "./property-labels";
+import { CONTROL_LABELS } from "./page-words";
 import { detailsDialogOpeningFocus, useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
 import { useFollowing } from "./slots/following";
-import { useIssueSubscribers } from "./useIssueSubscribers";
 
 export interface DetailsMoreProps {
   readonly issue: IssueDetails;
   readonly state: UserState | undefined;
-}
-
-interface DrawnUnsubscribe {
-  readonly control: HTMLButtonElement;
-  readonly subscriber: string | undefined;
 }
 
 const HISTORY = '[data-testid="issue-history"]';
@@ -197,6 +167,14 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     visitMark.current = { issue: issue.key, seq: lastReadSeq };
   }
   const fold = useHandoffFold(issue.key, handoff);
+  const [shownWhole, setShownWhole] = useState<string | undefined>(undefined);
+  const showAll = shownWhole === issue.key;
+  const showWholeHistory = () => {
+    setShownWhole(issue.key);
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>(`${HISTORY_IN_DETAILS} h2`)?.focus()
+    );
+  };
   useKeymap("issue", [
     {
       effect: "moves the reader",
@@ -240,7 +218,9 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
           search={search}
         />
       ) : null}
-      {drawsHistory ? (
+      {drawsHistory && !opensHistory && !showAll ? (
+        <HistoryNewest fold={fold} issue={issue} onShowAll={showWholeHistory} state={state} />
+      ) : drawsHistory ? (
         <>
           {open ? (
             <>

@@ -560,7 +560,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   unfold: "Unfold",
   unpin_issue: "Unpin issue",
   unpin: "Unpin",
-  whole_tree: "All issues under it",
+  whole_tree: "All under it",
   write: "Write to the conversation",
   write_placeholder: "Write at the top of the conversation…",
   reply_placeholder: "Your reply, under the row it answers…",

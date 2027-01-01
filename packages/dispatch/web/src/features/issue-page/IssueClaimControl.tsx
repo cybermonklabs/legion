@@ -1,3 +1,4 @@
+import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import { apiErrorMessage } from "../../api/client";
@@ -11,7 +12,6 @@ import { endedWithoutVerdict } from "../writes/keyed-write";
 import { stoppedNote, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { openEndingBound } from "../writes/write-store";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
-import { PageButton } from "./PageButton";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
@@ -79,17 +79,20 @@ export function IssueClaimControl({
   return (
     <div className="contents" ref={claimLeft}>
       <ClaimChip author claim={issue.claim} inRow liveness={issue} />
-      <PageButton
-        aria-label={`Release the claim on ${issue.key}`}
-        onClick={(event) => {
-          armHeldClick(event);
-          release();
-        }}
-        pending={releaseClaim.isPending}
-        ref={releaseControl}
-      >
-        {releaseClaim.isPending ? ANSWER_LINES.saving_release : CONTROL_LABELS.release_claim}
-      </PageButton>
+      <PaletteScope name="page">
+        <TextButton
+          aria-label={`Release the claim on ${issue.key}`}
+          onClick={(event) => {
+            armHeldClick(event);
+            release();
+          }}
+          pending={releaseClaim.isPending}
+          ref={releaseControl}
+          {...pageChrome}
+        >
+          {releaseClaim.isPending ? ANSWER_LINES.saving_release : CONTROL_LABELS.release_claim}
+        </TextButton>
+      </PaletteScope>
       {failure === null ? null : (
         <DetailsErrorLine
           failure={failure.count}
