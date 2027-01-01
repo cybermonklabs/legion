@@ -43,11 +43,12 @@ func RefusedOn[T any](ctx context.Context, conn *nats.Conn, subjects []string, s
 // subscriptions that call returns, also where the connection is lost after it, and a refusal of the
 // reply subject of an AskDefinitely or PullDefinitely of call's that the server sent before ctx ended,
 // also where call has not returned. ctx bounds every wait, RequestTimeout where ctx has no deadline,
-// and DefiniteOn returns when ctx ends even where call has not. The connection begins to close when
-// call ends, and DefiniteOn does not wait for the close. Where the connection answers nothing, or is
-// lost before call's answer, the outcome matches ErrNoDefiniteAnswer. The settings that dial applies
-// last hear each refusal of one of the connection's subscriptions, so AskDefinitely and PullDefinitely
-// return a refusal of their reply subject through any dial.
+// and DefiniteOn returns when ctx ends even where call has not, with no definite answer also where an
+// AskDefinitely or PullDefinitely of call's holds a reply that call has not returned. The connection
+// begins to close when call ends, and DefiniteOn does not wait for the close. Where the connection
+// answers nothing, or is lost before call's answer, the outcome matches ErrNoDefiniteAnswer. The
+// settings that dial applies last hear each refusal of one of the connection's subscriptions, so
+// AskDefinitely and PullDefinitely return a refusal of their reply subject through any dial.
 func DefiniteOn[T any](ctx context.Context, dial DefiniteDial, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	if err := ctx.Err(); err != nil {
 		var none T
