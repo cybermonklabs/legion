@@ -10,6 +10,10 @@ body: |-
     commit's files. Before, it named `FILES_UNREADABLE` or `WORKFLOW_UNREADABLE`.
   - `dispatch results` of more than 200 results exits 1 and says so if the list changes during each
     of three readings.
+
+  A CI job writes its result through the secrets broker. Before a job takes this release, the
+  `allow` list of the broker's profile `DISPATCH_RESULTS_TOKEN` must allow `POST` under
+  `/api/v2/projects/`. Otherwise the broker refuses the write.
 time: 2027-01-01T21:10:00Z
 custom:
   Issue: INFRA-10471
