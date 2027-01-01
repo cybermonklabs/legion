@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -292,6 +293,39 @@ func projectEventCopy(t *testing.T, rig *roleRig, role string) model.Event {
 		t.Fatalf("keep event %d's copy for role %s: %v", event.ID, role, err)
 	}
 	return event
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestAnEndThatIsNotStoredSaysNothingInTheLog(t *testing.T) {
+	logs := &storetest.LockedLog{}
+	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	rig := newRoleRig(t)
+	writer := rig.withIssueMessages(t, rig.deps()).Undelivered
+	const gone = 987655
+	for _, row := range []struct {
+		last error
+		says bool
+	}{{last: errIntentFenced}, {says: true}} {
+		err := writer.UnderSchema(t.Context(), func(ctx context.Context) error {
+			tx, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			commit, err := writer.Queue(ctx, tx, rolesend.End{Role: "end-not-stored", Known: rolesend.TellExpiry("", false), EventID: gone})
+			if err != nil {
+				return err
+			}
+			_, err = commit(ctx, func(context.Context, pgx.Tx) error { return row.last })
+			return err
+		})
+		if !errors.Is(err, row.last) {
+			t.Fatalf("the end of the copy answered %v, want %v", err, row.last)
+		}
+		if line := logs.Lines("no comment tells of it"); (line != "") != row.says {
+			t.Errorf("after an end whose last statement answered %v the log says %q", row.last, line)
+		}
+	}
 }
 
 //nolint:paralleltest // each row swaps the default logger (logtest.SetDefault).

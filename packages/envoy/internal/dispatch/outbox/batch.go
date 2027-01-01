@@ -47,6 +47,9 @@ type destination struct {
 	// and records nothing.
 	postIntentComment string
 	postIntentTargets []string
+	// postIntentLost are the ids of those of these intents whose answer was lost before the batch
+	// read them (eventIntent.answerLost).
+	postIntentLost []string
 	// followsThread is whether this copy of a comment event goes to a session because it follows
 	// the comment's thread, which the copy says (followerFrame).
 	followsThread bool
@@ -395,6 +398,9 @@ type chain struct {
 func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender bus.Sender, chains []*chain, settled func(owner string)) {
 	if hold != nil {
 		deps.holdDeadline = hold.Deadline
+	}
+	if deps.RoleSender != nil {
+		deps.copyHolders = map[string]roleResolution{}
 	}
 	handed := newKeptHandovers()
 	stopped := false
