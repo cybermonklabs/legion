@@ -462,7 +462,7 @@ Neither changes a search at a past time: it compares every embedded text of `emb
 The related-item check does not read the header.
 Each arm then reads only the vectors of the projects that the reader may read, so a row that the reader may not read changes no result by meaning.
 The vectors of a private project stand in the default partition, beside those of other projects: no arm walks a graph there, and each read of it names the projects' keys.
-Where the fill's record cannot be read, a search leaves its meaning half out and does not turn to the graphs of `embeddings`, because they hold every project's vectors.
+Where the fill's record cannot be read, a search of the present leaves its meaning half out and does not turn to the graphs of `embeddings`, because they hold every project's vectors.
 
 A search filtered by status, author or a written time reads the issues, asks and messages of a large project from the items that the filter keeps, and not from the project's vectors.
 It lists those items first and then ranks exactly their vectors, because a walk tests every near vector that the filter drops, and where it ends short of its depth the arm reads every vector of the project after it.
@@ -628,12 +628,12 @@ Such a search shares its reads with a second connection when the pool has one th
 The second connection opens in the snapshot of the first, as the same reader, and each takes the next read that the other has not taken.
 The connection that finds none left plans the page's statement while the other still reads, and runs it (`Pool.PlanTxStatement`).
 Without a free connection the search reads on its own, with the same answer.
-It waits at most 10 ms for one (`SearchBesideWait`), because it holds a connection meanwhile, and searches that wait longer for each other's connections could stop every search of a full pool.
+It waits at most 10 ms for one (`searchBesideWait`), because it holds a connection meanwhile, and searches that wait longer for each other's connections could stop every search of a full pool.
 A search whose second connection cannot open its transaction reads on its own too, and logs a warning.
 So does one that cannot export its snapshot: it begins its transaction again, and asks for no second connection.
 The step `second_connection` of the search's record says which it was: `ok`, `timed_out` where none was free, or `failed` where the transaction did not open.
 With a second connection the step `words_read` leaves out the ranking of the documents, which has no step of its own, so a shorter `words_read` there is no gain by itself.
-A statement planned ahead holds its known arguments in its text, which PostgreSQL logs when the statement fails, so the arguments with the search's words come with the late ones (`SearchTypedParams`).
+A statement planned ahead holds its known arguments in its text, which PostgreSQL logs when the statement fails, so the arguments with the search's words come with the late ones (`searchTypedParams`).
 So that text, and with it PostgreSQL's log, can hold the caller's login, the keys of the projects that the caller may read, the project that the search names and the time that it asks for, but none of the search's words.
 A search by status, author or written time plans no statement ahead.
 At most four searches by meaning run in a process at a time (`MeaningSearchLimit`), so they take at most four connections more.
