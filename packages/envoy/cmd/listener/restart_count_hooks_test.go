@@ -1036,10 +1036,11 @@ func TestAnAdoptedConsumerThatKeepsItsOldFilterLosesNoMessage(t *testing.T) {
 	}
 }
 
-// The session's row is missing for a moment, and the restart's read of it is answered only after the
-// restart's time. The relay starts all the same: where it restarts once more, another listener's relay can
-// have taken a message from the new consumer meanwhile, and that message comes again. Control: a read of
-// the row that gets time of its own finds it missing and holds the start.
+// The session's row is missing for a moment, and the restart's time ends while its read of the row is
+// open. The relay starts all the same: where it restarts once more, another listener's relay can have
+// taken a message from the new consumer meanwhile, and that message comes again. The read stays without
+// an answer: one sent after the restart's time can still win in the client against the ended time.
+// Control: a read of the row that gets time of its own, and the restart does not end.
 func TestARowFoundMissingAfterTheRestartsTimeHoldsNoStart(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
@@ -1067,11 +1068,8 @@ func TestARowFoundMissingAfterTheRestartsTimeHoldsNoStart(t *testing.T) {
 				start, pull, outcome := r.relays.restart(testwait.Context(t), r.run)
 				restarted <- landedRestart{start: start, pull: pull, outcome: outcome}
 			}()
-			withheld := testwait.Next(t, "the restart to read the session's row again", &r.landedCreateRig.reads.dropped, func(sent droppedRequest) bool { return strings.HasPrefix(sent.subject, read) })
+			testwait.Next(t, "the restart to read the session's row again", &r.landedCreateRig.reads.dropped, func(sent droppedRequest) bool { return strings.HasPrefix(sent.subject, read) })
 			r.fake.Set(r.fake.Now().Add(left))
-			if err := r.admin.PublishRequest(withheld.subject, withheld.reply, nil); err != nil {
-				t.Fatalf("send the read on to the server: %v", err)
-			}
 			made := testwait.Receive(t, "the restart to end", restarted)
 			if made.pull == nil || !made.start.Created {
 				t.Fatalf("the restart = %+v, want a pull on the consumer that it made", made)
