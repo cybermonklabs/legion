@@ -15,6 +15,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "prepare-m1-failed",
     "prepare-m1-life",
     "prepare-copy-stops",
+    "prepare-ready-tier",
     "prepare-visibility-stops",
     "prepare-mark-stops",
     "prepare-sql-stops",
