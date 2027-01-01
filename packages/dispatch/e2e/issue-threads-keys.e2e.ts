@@ -29,7 +29,9 @@ import {
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
-import { asUser } from "./users";
+import { signIn } from "./users";
+
+test.use({ conversation: "rule" });
 
 const ISSUE_TITLE = "Mirror catch-up after a restart";
 
@@ -773,7 +775,8 @@ async function walkOn(
   stopAtMiss: boolean
 ): Promise<Walked> {
   const { seeded, surface } = route;
-  const alice = await asUser(browser, "alice");
+  const alice = await browser.newContext();
+  await signIn(alice, "alice", { conversation: "rule" });
   await patchIssue(seeded.key, { priority: PRIORITY });
   try {
     const page = await alice.newPage();
@@ -794,7 +797,7 @@ async function walkOn(
 }
 
 function threadsAt(key: string, record?: string): string {
-  return `${buildIssuePath({ key, kind: "threads", record })}?threads=1`;
+  return buildIssuePath({ key, kind: "threads", record });
 }
 
 async function compareWalks(
@@ -869,7 +872,7 @@ test("arriving on the Threads tab by a click shows the first thread beside the l
   page,
 }) => {
   const seeded = await seed({ more: true });
-  const conversation = `${buildIssuePath({ key: seeded.key, kind: "conversation" })}?threads=1`;
+  const conversation = buildIssuePath({ key: seeded.key, kind: "conversation" });
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(conversation);
   await page
@@ -942,7 +945,7 @@ test("arriving on the Threads tab by a click shows the first thread beside the l
     }
   });
   const origin = await page.evaluate(() => performance.timeOrigin);
-  const searched = `${threadsAt(seeded.key, seeded.ids.clock)}&q=checkpoints`;
+  const searched = `${threadsAt(seeded.key, seeded.ids.clock)}?q=checkpoints`;
   await expectAt(page, searched);
   const steps = await page.evaluate(() => history.length);
   await page.keyboard.press("o");
@@ -985,7 +988,7 @@ test("arriving on the Threads tab by a click shows the first thread beside the l
     .toEqual([seeded.rows.question]);
   await page.keyboard.press("Escape");
   await expect(threadsRow(page, seeded.rows.question)).toBeFocused();
-  const atClock = `${threadsAt(seeded.key, seeded.ids.clock)}&q=atomic`;
+  const atClock = `${threadsAt(seeded.key, seeded.ids.clock)}?q=atomic`;
   await expectAt(page, atClock);
   await page.keyboard.press("o");
   await nextFrames(page);
@@ -996,7 +999,7 @@ test("arriving on the Threads tab by a click shows the first thread beside the l
     "o on a question in no document beside another open thread moved the focus off its row"
   ).toBeFocused();
   await page.keyboard.press("Enter");
-  await expectAt(page, `${threadsAt(seeded.key, seeded.ids.question)}&q=atomic`);
+  await expectAt(page, `${threadsAt(seeded.key, seeded.ids.question)}?q=atomic`);
   await expect(threadsPane(page).locator("[data-ask-answer]").first()).toBeVisible();
   await nextFrames(page);
   await page.keyboard.press("Enter");
