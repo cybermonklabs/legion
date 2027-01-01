@@ -18,8 +18,8 @@ module notice_delivery {
   /// publish again after a failure, paced to the next unit, still has time left to ask for.
   pure val KEEP = 2
   /// How far ahead of the listener's clock the stream's clock may stamp a stored copy: Envoy
-  /// counts a copy's window from the stream's store time (keptCopyDeadline) and judges its end on
-  /// the listener's clock (keptCopyExpired).
+  /// counts a copy's window from the stream's store time (bus.KeptCopyDeadline) and judges its end on
+  /// the listener's clock (bus.KeptCopyExpired).
   pure val MAX_SKEW = 1
   /// Envoy's longest expiry lag: a copy past its window is dropped by a walk within SWEEP, and a
   /// dead letter or a receipt reaches the daemon within LETTER while both are up and not slow.
@@ -233,7 +233,7 @@ module notice_delivery {
 
   def laneLive(lane: str): bool = if (lane == ROLE) role.live else ctrl.live
 
-  /// A copy is past its window on the listener's clock (keptCopyExpired).
+  /// A copy is past its window on the listener's clock (bus.KeptCopyExpired).
   def expired(c: Copy): bool = now > c.until
 
 
