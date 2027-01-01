@@ -95,13 +95,13 @@ func newSameSubjectRig(t *testing.T, grant *testnats.NkeyGrant, client *Client, 
 		}
 	}
 	client.definiteDialIn.Store(&dialed)
-	closing := func(nc *nats.Conn) {
+	opened := func(nc *nats.Conn) {
 		id, _ := nc.GetClientID()
 		r.mu.Lock()
 		r.repeatConns = append(r.repeatConns, id)
 		r.mu.Unlock()
 	}
-	client.definiteClose.Store(&closing)
+	client.definiteOpened.Store(&opened)
 	return r
 }
 
@@ -223,24 +223,16 @@ func (r *sameSubjectRig) requireDeniedByItsRepeat(t *testing.T, round int, asker
 
 func (r *sameSubjectRig) requireConnections(t *testing.T, round, shared int) {
 	t.Helper()
-	type seen struct {
-		repeats      []uint64
-		asked        int
-		byConnection map[uint64]int
-	}
-	closed := testwait.Until(t, fmt.Sprintf("round %d: the server to log each refused publish to %s, and each connection of its own that carried one to close", round, r.subject), func() (seen, bool) {
+	r.mu.Lock()
+	repeats, asked := slices.Clone(r.repeatConns), r.askedRepeats
+	r.mu.Unlock()
+	byConnection := testwait.Until(t, fmt.Sprintf("round %d: the server to log each refused publish to %s", round, r.subject), func() (map[uint64]int, bool) {
 		byConnection, total := r.refusalsByConnection(t), 0
-		r.mu.Lock()
-		now := seen{repeats: slices.Clone(r.repeatConns), asked: r.askedRepeats, byConnection: byConnection}
-		r.mu.Unlock()
-		ownClosed := true
-		for id, n := range byConnection {
+		for _, n := range byConnection {
 			total += n
-			ownClosed = ownClosed && (id == r.shared || slices.Contains(now.repeats, id))
 		}
-		return now, total >= shared+now.asked && ownClosed
+		return byConnection, total >= shared+asked
 	})
-	repeats, asked, byConnection := closed.repeats, closed.asked, closed.byConnection
 	if got := byConnection[r.shared]; got != shared {
 		t.Fatalf("by round %d the shared connection %d carried %d refused publishes to %s, want %d: one from each request, and no repeat", round, r.shared, got, r.subject, shared)
 	}

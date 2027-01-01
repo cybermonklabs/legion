@@ -110,13 +110,17 @@ func TestACreateOfAConsumerNeverUpdatesItAndTheGrantsRefusalOfItIsDefinite(t *te
 		bodies [][]byte
 		stats  nats.Statistics
 	}
-	var opened, dials int
+	var opened, opens int
 	var own []ownConnection
 	dialed := func(context.Context) {
 		sends.Lock()
 		defer sends.Unlock()
 		opened = len(bodies)
-		dials++
+	}
+	openedConn := func(*nats.Conn) {
+		sends.Lock()
+		defer sends.Unlock()
+		opens++
 	}
 	closing := func(nc *nats.Conn) {
 		sends.Lock()
@@ -124,6 +128,7 @@ func TestACreateOfAConsumerNeverUpdatesItAndTheGrantsRefusalOfItIsDefinite(t *te
 		own = append(own, ownConnection{bodies: slices.Clone(bodies[opened:]), stats: nc.Stats()})
 	}
 	client.definiteDialIn.Store(&dialed)
+	client.definiteOpened.Store(&openedConn)
 	client.definiteClose.Store(&closing)
 
 	refusedConfig := configOf(refused)
@@ -152,7 +157,7 @@ func TestACreateOfAConsumerNeverUpdatesItAndTheGrantsRefusalOfItIsDefinite(t *te
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			sends.Lock()
-			bodies, own, dials = nil, nil, 0
+			bodies, own, opens = nil, nil, 0
 			sends.Unlock()
 			err := path.create(t.Context())
 			if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
@@ -167,7 +172,7 @@ func TestACreateOfAConsumerNeverUpdatesItAndTheGrantsRefusalOfItIsDefinite(t *te
 			opens := testwait.Until(t, "each connection of the refused create's own to close", func() ([]ownConnection, bool) {
 				sends.Lock()
 				defer sends.Unlock()
-				return slices.Clone(own), len(own) == dials
+				return slices.Clone(own), len(own) == opens
 			})
 			sends.Lock()
 			sent := slices.Clone(bodies)
@@ -187,6 +192,7 @@ func TestACreateOfAConsumerNeverUpdatesItAndTheGrantsRefusalOfItIsDefinite(t *te
 		})
 	}
 	client.definiteDialIn.Store(nil)
+	client.definiteOpened.Store(nil)
 	client.definiteClose.Store(nil)
 
 	config := configOf(created)

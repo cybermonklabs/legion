@@ -150,6 +150,7 @@ type clientTestHooks struct {
 	afterCoreSubscription  atomic.Pointer[func(*nats.Subscription)]
 	beforeDefiniteDial     atomic.Pointer[func()]
 	definiteDialIn         atomic.Pointer[func(context.Context)]
+	definiteOpened         atomic.Pointer[func(*nats.Conn)]
 	definiteClose          atomic.Pointer[func(*nats.Conn)]
 	definiteFlush          atomic.Pointer[func(*nats.Conn)]
 	definiteStatus         atomic.Pointer[func(*nats.Conn)]
@@ -313,6 +314,12 @@ func (h *clientTestHooks) beforeDefiniteFlushForTest(nc *nats.Conn) {
 
 func (h *clientTestHooks) beforeDefiniteStatusForTest(nc *nats.Conn) {
 	if hook := h.definiteStatus.Load(); hook != nil {
+		(*hook)(nc)
+	}
+}
+
+func (h *clientTestHooks) openedDefiniteForTest(nc *nats.Conn) {
+	if hook := h.definiteOpened.Load(); hook != nil {
 		(*hook)(nc)
 	}
 }
