@@ -44,6 +44,7 @@ func (a *requiredSetAudit) bind(root evidence.Value) error {
 	a.target = requiredSetTarget{
 		RulesetID: t.Field("ruleset_id").Positive(), Branch: t.Field("branch").Text(),
 		CIAppID: t.Field("ci_app_id").Positive(), CICheck: t.Field("ci_check").Text(), MergeBotAppID: t.Field("merge_bot_app_id").Positive(),
+		WindowAppID: t.Field("window_app_id").Positive(), WindowCheck: t.Field("window_check").Text(),
 	}
 	if err := a.target.checkInputs(); err != nil {
 		return err
@@ -180,7 +181,9 @@ func (a requiredSetAudit) check() result {
 	beforeChecks, beforeRead := readAuditChecks(&out, "the --before record", a.before["required_status_checks"])
 	applied := a.checkBranchRules(&out)
 	branchChecks, branchRead := readAuditChecks(&out, target.Branch, applied["required_status_checks"])
-	out.summary = append(out.summary, fmt.Sprintf("expected Apps: --ci-app-id=%d --merge-bot-app-id=%d", target.CIAppID, target.MergeBotAppID))
+	out.summary = append(out.summary,
+		fmt.Sprintf("expected Apps: --ci-app-id=%d --merge-bot-app-id=%d --window-app-id=%d", target.CIAppID, target.MergeBotAppID, target.WindowAppID),
+		"window check: "+target.WindowCheck)
 	ci := a.ciChecks(&out)
 	if beforeRead {
 		a.checkBeforeChecks(&out, beforeChecks, checks, checksRead)
@@ -232,14 +235,15 @@ func (a requiredSetAudit) ciChecks(out *result) []requiredCheck {
 }
 
 // wants names the checks the profile requires after the write: ci from --ci-app-id, and
-// Dispatch's checks from --merge-bot-app-id under cutover or none of them under its rollback.
+// Dispatch's checks, each from its App, under cutover or none of them under its rollback.
 func (a requiredSetAudit) wants(ci []requiredCheck) map[string]cutoverCheck {
-	wants := make(map[string]cutoverCheck, len(ci)+len(dispatchChecks))
+	dispatch := a.target.dispatchChecks()
+	wants := make(map[string]cutoverCheck, len(ci)+len(dispatch))
 	for _, check := range ci {
 		wants[check.Context] = cutoverCheck{app: a.target.CIAppID, required: true}
 	}
-	for _, name := range dispatchChecks {
-		wants[name] = cutoverCheck{app: a.target.MergeBotAppID, required: a.profile.addsDispatchChecks, removed: !a.profile.addsDispatchChecks}
+	for _, check := range dispatch {
+		wants[check.Context] = cutoverCheck{app: *check.IntegrationID, required: a.profile.addsDispatchChecks, removed: !a.profile.addsDispatchChecks}
 	}
 	return wants
 }
@@ -247,30 +251,28 @@ func (a requiredSetAudit) wants(ci []requiredCheck) map[string]cutoverCheck {
 // checkBeforeChecks judges the --before record as the start of the profile's write, and the
 // ruleset's required checks as that record's with only the write's change.
 func (a requiredSetAudit) checkBeforeChecks(out *result, recorded, current []requiredCheck, currentRead bool) {
-	app := a.target.MergeBotAppID
+	dispatch, names := a.target.dispatchChecks(), a.target.dispatchCheckNames()
 	// The write changes only Dispatch's checks, so the --before record already requires ci from
 	// --ci-app-id under either profile.
 	wants := map[string]cutoverCheck{a.target.CICheck: {app: a.target.CIAppID, required: true}}
 	if a.profile.addsDispatchChecks {
-		for _, name := range dispatchChecks {
+		for _, name := range names {
 			if slices.ContainsFunc(recorded, func(check requiredCheck) bool { return check.Context == name }) {
 				out.fail("the --before record already requires %s, so it is not the ruleset before the profile %s adds it", name, a.profileName)
 			}
 		}
 	} else {
-		for _, name := range dispatchChecks {
-			wants[name] = cutoverCheck{app: app, required: true}
+		for _, check := range dispatch {
+			wants[check.Context] = cutoverCheck{app: *check.IntegrationID, required: true}
 		}
 	}
 	checkCutoverSet(out, "the --before record", a.profileName, recorded, wants)
 	if !currentRead {
 		return
 	}
-	expected := slices.DeleteFunc(slices.Clone(recorded), func(check requiredCheck) bool { return slices.Contains(dispatchChecks, check.Context) })
+	expected := slices.DeleteFunc(slices.Clone(recorded), func(check requiredCheck) bool { return slices.Contains(names, check.Context) })
 	if a.profile.addsDispatchChecks {
-		for _, name := range dispatchChecks {
-			expected = append(expected, requiredCheck{Context: name, IntegrationID: &app})
-		}
+		expected = append(expected, dispatch...)
 	}
 	if checkList(current) != checkList(expected) {
 		out.fail("ruleset %d requires %s; from the --before record's %s, the profile %s allows exactly %s", a.target.RulesetID, checkList(current), checkList(recorded), a.profileName, checkList(expected))
@@ -348,7 +350,7 @@ func (a requiredSetAudit) checkBranchRules(out *result) map[string][]evidence.Va
 }
 
 func (a requiredSetAudit) checkSnapshots(out *result) {
-	target, profile, change := a.target, a.profileName, intendedChange(a.profile)
+	target, profile, change := a.target, a.profileName, intendedChange(a.profile, a.target.dispatchCheckNames())
 	now, before := a.root.Field("ruleset"), a.root.Field("before")
 	for _, field := range []string{"name", "enforcement"} {
 		judgeEvidence(out, func() {
@@ -463,6 +465,7 @@ func (a requiredSetAudit) checkReplayFlags(fs *flag.FlagSet) error {
 	for _, flag := range []struct{ name, recorded string }{
 		{"ruleset-id", strconv.FormatInt(t.RulesetID, 10)}, {"branch", t.Branch},
 		{"ci-app-id", strconv.FormatInt(t.CIAppID, 10)}, {"ci-check", t.CICheck}, {"merge-bot-app-id", strconv.FormatInt(t.MergeBotAppID, 10)},
+		{"window-app-id", strconv.FormatInt(t.WindowAppID, 10)}, {"window-check", t.WindowCheck},
 	} {
 		if suppliedFlag(fs, flag.name) {
 			if value := fs.Lookup(flag.name).Value.String(); value != flag.recorded {

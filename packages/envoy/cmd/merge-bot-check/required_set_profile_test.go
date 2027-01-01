@@ -502,9 +502,10 @@ func legionRequiredSetServer(t *testing.T, fixture requiredSetRecord, refuse str
 	return server
 }
 
-// The run line of c-required-set in Verification v155 passes --repo, --profile, --before,
-// --merge-bot-app-id and --ci-app-id alone: the ruleset comes from the --before record and the
-// branch from GitHub's default branch. A read GitHub refuses is UNKNOWN, live and in replay.
+// The run line of c-required-set in Verification v177 passes --repo, --profile, --before,
+// --merge-bot-app-id, --window-app-id and --ci-app-id alone: the ruleset comes from the --before
+// record, the branch from GitHub's default branch and the window's check is merge-window by
+// default. A read GitHub refuses is UNKNOWN, live and in replay.
 func TestRequiredSetV155RunLine(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -530,7 +531,7 @@ func TestRequiredSetV155RunLine(t *testing.T) {
 			}
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{"required-set", "--repo", "cybermonklabs/legion", "--profile", tc.profile, "--before", before,
-				"--merge-bot-app-id", "5341240", "--ci-app-id", "15368", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+				"--merge-bot-app-id", "5341240", "--window-app-id", "5341240", "--ci-app-id", "15368", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
 			checkResult(t, fixtureCase{"live", tc.code, tc.want}, code, stdout.String()+stderr.String())
 			stdout.Reset()
 			stderr.Reset()
@@ -553,7 +554,7 @@ func TestRequiredSetReadsNoDispatchApp(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"required-set", "--repo", "cybermonklabs/legion", "--profile", "cutover", "--before", before,
-		"--merge-bot-app-id", "5341240", "--ci-app-id", "15368", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+		"--merge-bot-app-id", "5341240", "--window-app-id", "5341240", "--ci-app-id", "15368", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
 	checkResult(t, fixtureCase{"DISPATCH_APP_ID=Dispatch", 0, "PASS: required-set"}, code, stdout.String()+stderr.String())
 	data, err := os.ReadFile(record)
 	if err != nil {

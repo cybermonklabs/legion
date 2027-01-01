@@ -6,7 +6,8 @@ Run from `packages/envoy`.
 go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json --run "$run" --sha "$staged_sha" \
   --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID"
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
-  --before ruleset-before.json --ci-app-id "$CI_APP_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID"
+  --before ruleset-before.json --ci-app-id "$CI_APP_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID" \
+  --window-app-id "$WINDOW_APP_ID" --window-check merge-window
 git fetch origin && go run ./cmd/merge-bot-check writer --repo OWNER/REPO --day "$day"
 go run ./cmd/merge-bot-check private-names --repo OWNER/REPO --day "$day" --check-name "$check" --record private-names.json
 go run ./cmd/merge-bot-check goal --repo OWNER/REPO --from "$window_start" --days 7 \
@@ -118,7 +119,7 @@ Every command supports `--record path.json` and `--from-file path.json`:
 ```sh
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
   --before before.json --ci-app-id "$CI_APP_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID" \
-  --record ruleset.json
+  --window-app-id "$WINDOW_APP_ID" --record ruleset.json
 go run ./cmd/merge-bot-check required-set --from-file ruleset.json
 ```
 

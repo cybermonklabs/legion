@@ -28,12 +28,13 @@ type requiredSetRecord struct {
 const githubActionsAppID int64 = 15368
 
 func legionRequiredSetFlags() []string {
-	return []string{"--ruleset-id", "12331919", "--branch", "main", "--ci-app-id", "15368", "--merge-bot-app-id", "5341240"}
+	return []string{"--ruleset-id", "12331919", "--branch", "main", "--ci-app-id", "15368", "--merge-bot-app-id", "5341240", "--window-app-id", "5341240"}
 }
 
 func runRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any)) (int, string) {
 	t.Helper()
-	r.Target = &requiredSetTarget{RulesetID: 12331919, Branch: "main", CIAppID: githubActionsAppID, CICheck: "ci", MergeBotAppID: legionAppID}
+	r.Target = &requiredSetTarget{RulesetID: 12331919, Branch: "main", CIAppID: githubActionsAppID, CICheck: "ci", MergeBotAppID: legionAppID,
+		WindowAppID: legionAppID, WindowCheck: "merge-window"}
 	return replayRequiredSet(t, r, raw)
 }
 
@@ -587,7 +588,8 @@ func operatorRequiredSetRecord(t *testing.T) requiredSetRecord {
 	const rulesetID, ciApp, mergeBotApp = 7462, int64(902), int64(903)
 	fixture := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
 	fixture.Repo = "acme/widgets"
-	fixture.Target = &requiredSetTarget{RulesetID: rulesetID, Branch: "release/stable", CIAppID: ciApp, CICheck: "ci", MergeBotAppID: mergeBotApp}
+	fixture.Target = &requiredSetTarget{RulesetID: rulesetID, Branch: "release/stable", CIAppID: ciApp, CICheck: "ci", MergeBotAppID: mergeBotApp,
+		WindowAppID: mergeBotApp, WindowCheck: "merge-window"}
 	fixture.Ruleset.ID = rulesetID
 	fixture.Ruleset.Source = fixture.Repo
 	for i := range *fixture.MainRules {
@@ -711,7 +713,7 @@ func TestRequiredSetUsesRepositoryDefaults(t *testing.T) {
 			}
 			var stdout, stderr bytes.Buffer
 			args := []string{"required-set", "--repo", tc.repo, "--github-api", server.URL,
-				"--profile", "cutover", "--before", before, "--record", record, "--ci-app-id", "902", "--merge-bot-app-id", "903"}
+				"--profile", "cutover", "--before", before, "--record", record, "--ci-app-id", "902", "--merge-bot-app-id", "903", "--window-app-id", "903"}
 			code := run(t.Context(), append(args, tc.flags...), &stdout, &stderr)
 			want := "ruleset: 7462 on " + tc.branch + " (acme/widgets)"
 			checkResult(t, fixtureCase{"live operator repository", 0, want}, code, stdout.String()+stderr.String())
@@ -739,7 +741,7 @@ func TestRequiredSetReplayReportsTheAppIDs(t *testing.T) {
 		"--branch", "release/stable", "--ci-app-id", "902", "--merge-bot-app-id", "903")
 	t.Logf("matching target exit=%d\n%s", code, text)
 	checkResult(t, fixtureCase{"matching replay", 0, "PASS: required-set"}, code, text)
-	for _, want := range []string{"--ci-app-id=902", "--merge-bot-app-id=903"} {
+	for _, want := range []string{"--ci-app-id=902", "--merge-bot-app-id=903", "--window-app-id=903", "window check: merge-window"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("passing summary does not name %q", want)
 		}
@@ -760,6 +762,8 @@ func TestRequiredSetReplayRejectsDifferentRecordedInputs(t *testing.T) {
 		{"--branch", "refs/topic", "release/stable"},
 		{"--ci-app-id", "901", "902"},
 		{"--merge-bot-app-id", "904", "903"},
+		{"--window-app-id", "904", "903"},
+		{"--window-check", "Legion merge order", "merge-window"},
 	} {
 		t.Run(tc.flag+"="+tc.supplied, func(t *testing.T) {
 			want := fmt.Sprintf("UNKNOWN: %s=%q differs from recorded %q", tc.flag, tc.supplied, tc.recorded)
@@ -774,7 +778,7 @@ func TestRequiredSetReplayInvalidSelectors(t *testing.T) {
 	t.Parallel()
 	fixture := operatorRequiredSetRecord(t)
 	for _, arg := range []string{
-		"--branch=", "--ruleset-id=0", "--ci-app-id=0", "--merge-bot-app-id=0",
+		"--branch=", "--ruleset-id=0", "--ci-app-id=0", "--merge-bot-app-id=0", "--window-app-id=0", "--window-check=",
 	} {
 		t.Run(arg, func(t *testing.T) {
 			name, _, _ := strings.Cut(arg, "=")
@@ -806,7 +810,8 @@ func TestRequiredSetReplayNamesMissingInputs(t *testing.T) {
 
 	code, text := replayRequiredSet(t, fixture, nil, flags...)
 	checkResult(t, fixtureCase{"complete audit inputs", 0, "ruleset: 7462 on release/stable (acme/widgets)"}, code, text)
-	for _, field := range []string{"repo", "profile", "target", "target.ruleset_id", "target.branch", "target.ci_app_id", "target.ci_check", "target.merge_bot_app_id"} {
+	for _, field := range []string{"repo", "profile", "target", "target.ruleset_id", "target.branch", "target.ci_app_id", "target.ci_check", "target.merge_bot_app_id",
+		"target.window_app_id", "target.window_check"} {
 		t.Run(field, func(t *testing.T) {
 			remove := func(record map[string]any) {
 				if key, nested := strings.CutPrefix(field, "target."); nested {
@@ -866,7 +871,7 @@ func TestRequiredSetReplayBindsIdentityBeforeVerdict(t *testing.T) {
 	withMember := func(data []byte, member string) []byte {
 		return []byte(strings.TrimSuffix(strings.TrimSpace(string(data)), "}") + "," + member + "}")
 	}
-	fixture = withMember(fixture, `"target":{"ruleset_id":12331919,"branch":"main","ci_app_id":15368,"ci_check":"ci","merge_bot_app_id":5341240}`)
+	fixture = withMember(fixture, `"target":{"ruleset_id":12331919,"branch":"main","ci_app_id":15368,"ci_check":"ci","merge_bot_app_id":5341240,"window_app_id":5341240,"window_check":"merge-window"}`)
 
 	code, output := replayRequiredSetJSON(t, fixture)
 	t.Logf("intact: exit=%d\n%s", code, output)
