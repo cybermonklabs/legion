@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+  Envoy's read service answers the call `read`: a session of the native path gets the stored messages of a
+  topic without following it, page by page, or one CI event by its number. A page takes 15 seconds at most
+  and says up to which number of the log it has looked. It brings only what the session's rights reach now.
+  Only messages that the page gives or names count toward its limit; hidden and forged messages take no place.
+  The first page keeps only the number and subject of passed messages, not their hidden texts.
+  At most twelve searches run at once over all replicas, with the readers `catchup-topic-1` to
+  `catchup-topic-12` of `ENVOY_NOTIFICATIONS`. The login `catchup-store` may create, pull from and delete
+  these twelve, and may read `ENVOY_CI_COPIES` by number. Every other login is denied the twelve names, and
+  login level 8 lets this one login through to them. So the auth service takes this release before the read
+  service does, and the hub stands at that level before a session sends the call. Where the copy that names a
+  CI event is old mail, only the replica that reads old mail can answer. Every other one answers
+  `unavailable`, and the session asks again. A replica that renews its logins now answers what the old ones
+  took within 23 seconds, before 10. `ENVOY_GITHUB_REPOSITORY_RENAMES` takes the same list as the listeners' setting.
+  A message on the subject of a team, a role or an agent whose text names another topic or a role does not come. With
+  `ENVOY_CATCHUP_SOURCE_CHECK=true`, off by default, neither does one whose stated source may not stand on its subject.
+  A message of which nobody can get a copy stands in `unreadable`, for a session that may see it. A page of `mail`
+  or `read` whose connection was made anew before it could go out is now answered with `unavailable`, where the
+  session heard nothing before.
+  The metrics `envoy_catchup_stored_left_out_total` and `envoy_catchup_text_seconds` and the alert
+  `envoy_catchup_reads_failed` are new. No released program sends this call yet.
+time: 2026-12-31T03:00:00Z
+custom:
+  Issue: INFRA-8632
