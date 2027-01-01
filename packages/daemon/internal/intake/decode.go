@@ -224,7 +224,10 @@ func decodeDelivery(subject string, headers nats.Header, data []byte, project st
 	if strings.HasPrefix(subject, keptNoticePrefix) {
 		return decodeKeptNotice(subject, project, headers.Get(jetstream.MsgIDHeader), data)
 	}
-	if subject == reportPrefix+project+reportSuffix {
+	if strings.HasPrefix(subject, reportPrefix) && strings.HasSuffix(subject, reportSuffix) {
+		if subject != reportPrefix+project+reportSuffix {
+			return decodedMessage{}, nil
+		}
 		return decodeReport(subject, data)
 	}
 	return decodeMessage(subject, project, data, rankWatch)
