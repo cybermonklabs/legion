@@ -138,11 +138,22 @@ This package has no `AGENTS.md`.
   It adds none to a notice that the path is unknown or unavailable while that notice stands.
   Delivery modes are read from a function for current presence, never used to restart a running native library.
   A pending mode update retains the last known list, since removing a capability from presence makes the library refuse queued mail in that mode.
-  No plugin has the native path yet, so none names it in a token request.
+  While a session has no path, a tool that needs one names the reason of the last failed trade (`noPathYet`).
+
+- A signed-in session of the released Oh My Pi or Claude Code plugin without a server for the native path runs no controller: it starts its relay itself (`relayAlone` in `src/host/transport-path.ts`).
+  It names only the relay in its token request, and its listener, NATS and Dispatch clients share that one trade.
+  Where the answer names native all the same, it starts no relay, tells its agent that once and asks again after 30 seconds.
+  A connection that stands goes on, and nothing is told while its token lives.
+  An answer with the problem `try_again` is a token that the hub refuses, so the session trades once more without a word on paths, once for each such answer, and its relay takes that token.
+  It does not where its own record says that it was on native (`wasNative`), or after the hub has refused that second token while it was alive: then it waits for an answer that names its path.
+  A session without a broker sign-in, one whose token comes from a file, and a session of Codex name no path.
+
+- The released plugins pass the native library to their sessions as `releasedNative` (`src/host/native-build.ts`).
+  Its modules load at the first step on the native path, so a session on the relay loads none of them but the clock.
 
 - Session transport (`openSessionTransport` in `src/host/session-transport.ts`): the one owner of a session's way to Envoy where the plugin has the native path.
   It joins the path controller, the session mail host and the library, and the plugin supplies its harness, its records, its sign-in and the start of its relay.
-  A plugin without the native path opens none and starts its relay itself, so its token request names no path.
+  A session without a server for the native path opens none and starts its relay itself.
   The mail host stays open until the library has stopped, since the library's last receipts need the host's answers.
   Where another session takes this one's place, that session's record names this one before this one ends: a stop in between then loses no mail.
   An end that Envoy did not take is not sent again, since the new session names the old one at each start until Envoy has answered for it.
@@ -307,6 +318,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Only the first process on a session's records writes the batch; a second one ends in its memory only what the records no longer follow.
   Each save of the follows and each such batch go through one queue (`createFollowWriter`), and a list that was made before the batch is saved without the topics that the batch took out.
   So no list that waited brings a topic back, and a follow made after the batch stays.
+  On the native path `createNativeRemovals` (`src/host/native-removals.ts`) gives that owner the session's native records, and the batch also holds the unfollow for Envoy.
+  Dispatch hears there that the request is carried out once no unfollow of its topics waits for Envoy's answer.
+  The session reads Dispatch's open requests at each opening of the native path, after a gap in its mail, and at a reconnect after three days.
   The second process also takes those topics, and no others, out of the follows that it compares its next list with, so its next save ends no follow of the first one.
   The writer answers with the list that it saved where it is another one, and the delivery ledger keeps that one as saved, so a follow made again is not taken for a saved one.
   The host ends its follows and asks the listener only once the batch is saved, and the notice stays unanswered until then, so no restart undoes what the listener or Dispatch was told.
@@ -369,7 +383,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The older build then keeps the record's bytes and knows nothing of it: it can show that message again.
   The kinds `native-session`, `notice-shown` and `operator-replay` always say `required: false`, and the projection refuses them otherwise: an older build then keeps their bytes and goes on.
   A `notice-shown` whose notice no readable record holds counts as shown and changes nothing else, since a later build can have saved that notice in a record of which this build keeps only the bytes.
-  On the native path a session takes its mail straight from Envoy, without the listener's relay; no session is on it yet.
+  On the native path a session takes its mail straight from Envoy, without the listener's relay.
   What the native path saves in one step is one record, since a file adapter cuts a torn tail at the last newline: a crash can keep the first records of a batch and lose the later ones.
   So a step that changes what the session follows is inside its `follow-change` record.
   The projection refuses a record that names another session, whatever its kind.

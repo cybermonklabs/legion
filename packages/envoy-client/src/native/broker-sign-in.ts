@@ -117,12 +117,12 @@ export function brokerSignIn(
         connection = await open(
           credential,
           signal,
-          () => isOver() || otherPath() !== undefined
+          () => isReplaced() || otherPath() !== undefined
         );
       } catch (error) {
         const path = otherPath();
         if (signal?.aborted !== true && path !== undefined) throw new OtherPathError(path);
-        if (signal?.aborted !== true && isOver()) continue;
+        if (signal?.aborted !== true && isReplaced()) continue;
         throw error;
       }
       isOpen = true;

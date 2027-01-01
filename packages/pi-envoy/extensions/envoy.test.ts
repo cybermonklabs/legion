@@ -2597,6 +2597,9 @@ function sessionSignedAs(
   return (token === undefined ? undefined : minted.get(token)) ?? `unminted: ${authorization}`;
 }
 
+const heldRelayToken = (session: string) =>
+  heldTokenFor(process.env, session, { paths: ["legacy"] });
+
 function stubBroker(label: string) {
   const secrets = mkdtempSync(join(tmpdir(), `envoy-${label}-broker-`));
   const identityFile = join(secrets, "projected-token");
@@ -19923,7 +19926,7 @@ describe("envoy OMP extension", () => {
           agent.push(directDispatchEnvelope("steer", "shell-command-broker-left-while-running"));
           await loopRunning(started);
           await moveHost(fixture, other);
-          expect(heldTokenFor(process.env, "ses_delivery")?.session).toBe("ses_delivery");
+          expect(heldRelayToken("ses_delivery")?.session).toBe("ses_delivery");
           writeFileSync(go, "");
           await settled("the reply to the command", replied(1));
 
@@ -19942,7 +19945,7 @@ describe("envoy OMP extension", () => {
             { reason: "new" },
             { ...sessionContext("ses_later"), cwd: other }
           );
-          expect(heldTokenFor(process.env, "ses_delivery")).toBeUndefined();
+          expect(heldRelayToken("ses_delivery")).toBeUndefined();
         } finally {
           broker.stop();
         }
@@ -19960,7 +19963,7 @@ describe("envoy OMP extension", () => {
               accept: async (count) => {
                 if (count > 1) return { accepted: true, body: "!printf hi" };
                 await move.fire?.();
-                heldInAccept.push(heldTokenFor(process.env, "ses_delivery")?.session);
+                heldInAccept.push(heldRelayToken("ses_delivery")?.session);
                 return { status: 503 };
               },
               dispatch: broker.trade,
@@ -20411,7 +20414,7 @@ describe("envoy OMP extension", () => {
             {
               accept: async () => {
                 await move.fire?.();
-                heldInAccept.push(heldTokenFor(process.env, "ses_delivery")?.session);
+                heldInAccept.push(heldRelayToken("ses_delivery")?.session);
                 return { accepted: true };
               },
               dispatch: broker.trade,
