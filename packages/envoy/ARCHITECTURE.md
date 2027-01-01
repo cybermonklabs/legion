@@ -4143,6 +4143,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   All marks end together, since each session without one costs a list of the held roles, and marks that end one by one would have the service list them without a pause.
   A release that uses its five seconds up is the last one in that round, because a silent service would cost as much for each of the others.
 
+  A session on the native path does not register at a listener.
+  Its own client claims its roles again after a sign-in with other rights, and gives a role back once the role service answers `not_allowed`.
+  A client that has stopped gives nothing back: another session gets the role by a soft claim once the holder no longer counts as live, and by a hard claim at any time.
+
 - The worker reads the lease and then the session's entry, both at their leaders, just before the release: a process that claims the role in between has a later epoch than the one that is released.
   Where the entry names the project by then, it releases nothing.
   An edge listener also releases nothing where the session has registered at another listener by then, since an ordinary listener can give the session roles of a public project that its token does not list.
