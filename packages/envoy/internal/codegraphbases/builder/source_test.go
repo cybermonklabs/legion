@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -317,6 +318,47 @@ func TestRequestRequiresExactStagedBundleIdentity(t *testing.T) {
 				t.Fatalf("staged bundle validation returned %v, want accepted = %v", err, tc.valid)
 			}
 		})
+	}
+}
+
+// Ruling 213 items 2 and 3: on the direct route the builder Job's own fetch decides the target,
+// so a full or update request with no commit is valid. The bundle route keeps the scheduler's
+// commit: a staged bundle with no commit is refused. A commit that is present must be a full
+// commit on both routes, and the fetch probe still needs its commit.
+func TestRequestNeedsACommitOnlyOnTheBundleRoute(t *testing.T) {
+	short := sourceBuildRequest().Commit[:12]
+	for _, kind := range []jobspec.Kind{jobspec.Full, jobspec.Update} {
+		t.Run(string(kind), func(t *testing.T) {
+			direct := sourceBuildRequest()
+			direct.Commit = ""
+			if err := direct.Validate(kind); err != nil {
+				t.Fatalf("direct-route request with no commit: %v", err)
+			}
+			direct.Commit = short
+			if err := direct.Validate(kind); err == nil {
+				t.Fatalf("direct-route request with commit %q accepted", short)
+			}
+			bundle := sourceBuildRequest()
+			bundle.Test, bundle.Buckets = true, bundle.TestBuckets
+			bundle.Bundle = &SourceBundle{
+				Bucket: "example-staged", RepositoryID: fixtureRepoID,
+				Object: "acceptance/" + bundle.Run + "/v1/" + fixtureRepo + "/repositories/" + strconv.FormatInt(fixtureRepoID, 10) + "/source.bundle",
+			}
+			if err := bundle.Validate(kind); err != nil {
+				t.Fatalf("bundle-route request with its commit: %v", err)
+			}
+			for _, commit := range []string{"", short} {
+				bundle.Commit = commit
+				if err := bundle.Validate(kind); err == nil {
+					t.Errorf("bundle-route request with commit %q accepted", commit)
+				}
+			}
+		})
+	}
+	probe := sourceBuildRequest()
+	probe.Test, probe.Buckets, probe.DefaultBranch, probe.Commit = true, probe.TestBuckets, "", ""
+	if err := probe.Validate(jobspec.FetchProbe); err == nil {
+		t.Error("fetch probe with no commit accepted")
 	}
 }
 

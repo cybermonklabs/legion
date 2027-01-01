@@ -73,6 +73,7 @@ go_test(
         "retention_test.go",
         "run_test.go",
         "source_bundle_test.go",
+        "source_target_test.go",
         "source_test.go",
         "trace_receipt_test.go",
     ],
@@ -86,6 +87,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/codegraphbases",
         "//packages/envoy/internal/codegraphbases/jobspec",
+        "//packages/envoy/internal/codegraphbases/sourcetarget",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_google_cloud_go_compute_metadata//:metadata",
         "@com_google_cloud_go_storage//:storage",
