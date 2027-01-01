@@ -1104,6 +1104,7 @@ go_test(
         "edge_server_written_test.go",
         "edge_withheld_log_test.go",
         "envoy_command_client_test.go",
+        "envoy_command_credentials_test.go",
         "envoy_command_reply_test.go",
         "event_lines_live_drive_test.go",
         "event_lines_live_run_test.go",
