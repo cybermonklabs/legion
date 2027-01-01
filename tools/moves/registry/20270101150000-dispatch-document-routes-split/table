@@ -58,6 +58,7 @@ artifact_versions.go CreateVersionInput
 artifact_versions.go Server.CreateNamedVersion
 artifact_versions.go Server.NameVersion
 artifact_edits.go EditArtifactResponse
+artifact_edits.go editAnswer
 artifact_edits.go Server.EditArtifact
 artifact_edits.go Server.ApplyEdits
 artifact_edits.go tokenlessPreconditionRefusal
