@@ -217,6 +217,19 @@ func TestSideBySideServe(t *testing.T) {
 		t.Fatalf("open the database of %s: %v", serve.World.Name, err)
 	}
 	testcleanup.Add(t, opened.Pool.Close)
+	if _, err := opened.Pool.Exec(context.Background(), `
+		create function public.planted_left_to_the_worker() returns trigger language plpgsql as $$
+		begin
+			if pg_trigger_depth() > 1 then
+				insert into public.search_items_queue (kind, item_id) values (old.kind, old.id);
+				return null;
+			end if;
+			return new;
+		end $$;
+		create trigger zzz_planted before update on public.search_items for each row
+			when (old.* is distinct from new.*) execute function public.planted_left_to_the_worker()`); err != nil {
+		t.Fatal(err)
+	}
 	ids := &sidebyside.LineIDs{}
 	uuid.SetRand(ids)
 	pmdoc.SetBlockIDGenerator(func() string { return uuid.Must(uuid.NewRandomFromReader(ids)).String() })
