@@ -120,6 +120,11 @@ const diagnosisCleanupTimeout = 1 * time.Second
 // runner's background builds and drops may hold a key of GiveWayKeys under that application_name: the watch
 // cancels whatever such a session runs.
 //
+// Under GiveWayTo, which every Dispatch store's run sets, a reading the stop finds in flight runs to
+// its row within deadlineCancelTimeout, or within the bound a test sets in its place, so that it
+// logs each session it cancelled, so no verdict puts an upper bound on the wall-clock span around a
+// cut of the run's budget.
+//
 // The watch reads 25 times in the statement's lock_timeout, and at least once each WatchInterval
 // where that is set, so a statement that may wait for days is still read. OnWait, where it is set,
 // takes each wait the watch reads, on the watch's goroutine and before the statement returns.
