@@ -326,7 +326,10 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 // the question stays listed. EnvelopeID and Duplicate are the listener's answer to the send; Deadline
 // is the question's deadline, its creation plus its intent day. DedupeKey is the dedupe key under which an
 // earlier listener stores the copy of a question this run sent, agent.<writer>.definition:<id>; it is set
-// before the send, so a question whose reply was lost names the copy the listener may have stored.
+// before the send, so a question whose reply was lost names the copy the listener may have stored. The key
+// names the question, not its publisher: the earlier release's API sends the same key, so a 200 answer
+// marked duplicate that names no copy this carrier stored is unproven; the carrier records the event id of
+// each copy a send of its own stored, the link a role handover keeps when it replaces the key.
 type CarriedSideQuestion struct {
 	Definition, Session, Answer, Error, Rule, Route string
 	EnvelopeID, DedupeKey                           string
@@ -337,6 +340,7 @@ type CarriedSideQuestion struct {
 type carriedState struct {
 	unproven, kept, expired bool
 	deadline, keptAt        time.Time
+	copyEvent               string
 }
 
 const earlierListenerSeenMargin = 15 * time.Minute
@@ -422,6 +426,14 @@ func (s *Server) leaveSideQuestionKept(claim SideQuestionClaim) error {
 	return err
 }
 
+func (s *Server) recordSideQuestionCopy(claim SideQuestionClaim, event string) error {
+	ctx, cancel := context.WithTimeout(s.PostContext(), dispatchenvoy.CallWindow)
+	defer cancel()
+	_, err := s.Deps.Store.Pool.Exec(ctx, `update definitions set side_question_copy_event_id = $3
+		where id = $1::uuid and side_question_claimed_at = $2`, claim.id, claim.at, event)
+	return err
+}
+
 func (s *Server) leaveSideQuestionUnproven(claim SideQuestionClaim) error {
 	ctx, cancel := context.WithTimeout(s.PostContext(), dispatchenvoy.CallWindow)
 	defer cancel()
@@ -490,9 +502,9 @@ func (s *Server) carrySideQuestion(ctx context.Context, id string) (CarriedSideQ
 		returning coalesce(writer, ''), coalesce(agent_question, ''), side_question_claimed_at,
 			coalesce(artifact_id::text, (select a.artifact_id::text from asks a where a.id = definitions.ask_id), ''),
 			coalesce((select a.issue_key from asks a where a.id = definitions.ask_id), ''), side_question_sent_at is not null,
-			side_question_kept_at, `+carriedExpired+`, created_at + `+sideQuestionIntentDay,
+			side_question_kept_at, `+carriedExpired+`, created_at + `+sideQuestionIntentDay+`, coalesce(side_question_copy_event_id, '')`,
 		id, IntervalOf(SideQuestionClaimBound)).Scan(&claim.writer, &claim.question, &claim.at, &route.artifact, &route.issue,
-		&state.unproven, &keptAt, &state.expired, &state.deadline)
+		&state.unproven, &keptAt, &state.expired, &state.deadline, &state.copyEvent)
 	if keptAt != nil {
 		state.kept, state.keptAt = true, *keptAt
 	}
@@ -572,6 +584,19 @@ func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestio
 	}
 	carried.EnvelopeID, carried.Duplicate = sent.EnvelopeID, sent.Duplicate
 	keptCopy := sent.Kept || state.kept
+	if !keptCopy && sent.Duplicate && (state.copyEvent == "" || sent.EnvelopeID != state.copyEvent) {
+		carried.Answer = "unproven"
+		carried.Error = fmt.Sprintf("the listener answered 200 as a duplicate of copy %s stored under this key before this send; the earlier release's API sends the same key %s, and nothing ties that copy to this carrier",
+			sent.EnvelopeID, sideQuestionFrame(claim.id, claim.writer, "").key)
+		slog.Warn("dispatch: a carried side question's copy cannot be tied to this carrier", "definition", claim.id,
+			"session", carried.Session, "envelope", sent.EnvelopeID, "error", carried.Error)
+		return carried, s.leaveSideQuestionUnproven(claim)
+	}
+	if !sent.Duplicate {
+		if err := s.recordSideQuestionCopy(claim, sent.EnvelopeID); err != nil {
+			return carried, err
+		}
+	}
 	carried.Answer = "delivered"
 	if keptCopy {
 		carried.Answer = "kept"

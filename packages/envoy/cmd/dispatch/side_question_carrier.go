@@ -41,10 +41,12 @@ its deadline with no such proof, which stays unproven in every later run); or ow
 send, whatever the earlier release's listener answered, or no answer route; the question stays
 owed). A line "definition <id>: answer route: <route>" follows each question that has a route, and a
 line "definition <id>: envelope <id>, duplicate <true|false>" follows each listener answer that names
-an envelope, and a line "definition <id>: dedupe key agent.<writer>.definition:<id>" follows each
-question it sent, whether or not the listener's answer arrived: the earlier listener stores its copy
-under that dedupe key, so the delivered copy carries it. Any other unsent settle is counted as
-unsent. Exit 0: every question it found was delivered, gone, controller or expired. Exit 3: a
+an envelope. A line "definition <id>: dedupe key agent.<writer>.definition:<id>" follows each
+question it sent, whether or not the listener's answer arrived. That key names the question, not the
+publisher: the earlier release's API sends the same key, and a role handover replaces it with a
+takeover key. Only an envelope line from an answer with duplicate false names this carrier's copy,
+and only that envelope id survives a handover. An answer with duplicate true that names no copy this
+carrier stored is unproven. Any other unsent settle is counted as unsent. Exit 0: every question it found was delivered, gone, controller or expired. Exit 3: a
 question was kept, unproven, stays owed or was settled unsent otherwise; run it again.
 Exit 1: the database could not be read or written. Exit 2: usage.
 `
