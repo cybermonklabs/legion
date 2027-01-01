@@ -256,26 +256,6 @@ func TestALimitedMembersWriteLeavesThePrioritiesAsTheyAre(t *testing.T) {
 	}
 }
 
-func TestALimitedMembersNewIssueHasNoPriorityOfItsOwn(t *testing.T) {
-	t.Parallel()
-	issues := newIssuesUnderAGoal(t)
-	for name, goal := range map[string]string{"a priority": otherUnreadGoal, "a priority that nobody made": unreadGoal + "-unmade"} {
-		for where, want := range map[string][]string{"": {}, issues.under: {unreadGoal + " inherited"}} {
-			body := map[string]any{"project": apitest.BrokerTestProject, "title": "New work", "force": true, "advances": []string{goal}}
-			if where != "" {
-				body["parent"] = where
-			}
-			answer := apitest.DispatchRequest(t, issues.Handler, http.MethodPost, "/api/v2/issues", body, apitest.AccessRestricted)
-			created := apitest.CreatedIssue(t, "create naming "+name, answer)
-			requireNoPriorityTold(t, "the create that names "+name, answer.Body.String())
-			held := apitest.DecodeAnswer[model.Issue](t, []byte(issues.send(t, apitest.BrokerTestPerson, http.MethodGet, "/api/v2/issues/"+created.Key, nil)))
-			if after := apitest.AdvanceEntries(held.Advances); !slices.Equal(after, want) || held.AdvancesRevision != 0 {
-				t.Errorf("the create below %q that names %s leaves the priorities %v at revision %d, want %v at 0", where, name, after, held.AdvancesRevision, want)
-			}
-		}
-	}
-}
-
 func TestALimitedMembersStatusChangeTellsNoPriority(t *testing.T) {
 	t.Parallel()
 	issues := newIssuesUnderAGoal(t)

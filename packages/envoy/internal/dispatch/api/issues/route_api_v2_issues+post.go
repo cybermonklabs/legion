@@ -33,7 +33,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"is 403 ISSUE_CREATE_SCOPE_REQUIRED naming issue-create, before any issue, parent link, graph node or event "+
 			"is written. The setting is off by default. This applies to external imports too and changes no other "+
 			"access, P0 or parent rule. "+
-			issuekit.LimitedCreatePrioritiesDescription+
 			"due_date sets an optional calendar day (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null; a day "+
 			"in the past is taken; any other value is 400 DUE_DATE_INPUT). A title over %d "+
 			"characters is 400 CAP_EXCEEDED. An unforced create, not an import, that is a near copy of an issue "+

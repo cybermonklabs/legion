@@ -44,9 +44,6 @@ func (s *Server) ReadIssueCreate(ctx context.Context, q core.Queryer, caller cor
 	if create.Advances, err = normalizeIssueAdvances(input.Advances); err != nil {
 		return IssueCreate{}, err
 	}
-	if _, limited := core.RestrictedPersonViewer(ctx); limited {
-		create.Advances = nil
-	}
 	if input.Unassigned {
 		if create.assignee, _, err = parseIssueAssignee(ctx, q, input.Assignee, ""); err != nil {
 			return IssueCreate{}, err

@@ -2082,7 +2082,6 @@ The four share one module, which pins their dependency versions, and one image; 
   No copy of an issue's event that goes to the hub holds the two members, whoever gets it (`outbox.unpublishedFields`), so an agent that wants an issue's priorities reads the issue with its own login.
   The `/api/v2` issue list filters by what its reader reads, so `advances=none` keeps every issue for a limited member and any other value keeps none.
   A limited member's write of an issue leaves the issue's own priorities as they are, whatever it names, and so does their undo of a command run.
-  An issue that a limited member creates has no priority of its own, whatever the create names.
   The priorities that an issue takes from its parent follow the parent, also when a limited member moves the issue.
   A plan stored while its person was a full member goes out without the priorities in what it shows once they are a limited member (`PlanBackend.ReleaseRow`, `PlanBackend.TellKeptForAPI`).
   The ids that the plan's own arguments name stay.
