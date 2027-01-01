@@ -101,6 +101,7 @@ func TestCreatesGoOnBesideTheBoardMovesOfTheirProject(t *testing.T) {
 		{name: "both in the previous build", oldCreates: true, oldMoves: true, moveWriters: rankLoadWriters},
 		{name: "creates in this build and moves in the previous one", oldMoves: true, moveWriters: rankLoadWriters},
 		{name: "creates in this build and two moves in the previous one", oldMoves: true, moveWriters: 2},
+		{name: "creates in the previous build and moves in this one", oldCreates: true, moveWriters: rankLoadWriters},
 		{name: "both in this build", moveWriters: rankLoadWriters},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -125,6 +126,8 @@ func TestCreatesGoOnBesideTheBoardMovesOfTheirProject(t *testing.T) {
 				baseline = created.answered
 			case row.oldMoves:
 				created.requireShareOfTheLine(t, all, row.moveWriters)
+			case row.oldCreates:
+				moved.requireShareOfTheLine(t, all, rankLoadWriters)
 			case 2*created.answered < baseline:
 				t.Errorf("%d creates were answered, want at least half of the %d with the previous build on both sides", created.answered, baseline)
 			}
