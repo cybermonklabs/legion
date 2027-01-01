@@ -151,7 +151,7 @@ const ORDERS = [
       service.restore({ records }, { records: "records-2" });
       service.noteGap(SESSION);
       expect(await program.known()).toMatchObject({ gaps: true, replaces_wanted: true });
-      expect(await program.stored({ base })).toMatchObject({
+      expect(await program.stored({ base, replaces: [] })).toMatchObject({
         list: { topics: [A] },
       });
       expect((await program.known()).replaces_wanted).toBe(false);

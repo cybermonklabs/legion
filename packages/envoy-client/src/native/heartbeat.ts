@@ -13,7 +13,7 @@ const STANDS = { silent: false, refused: false, unfit: undefined } as const;
 
 export type HeartbeatEvent =
   | { readonly kind: "up" | "down" | "no-rights" | "time" }
-  | { readonly kind: "end" }
+  | { readonly kind: "end"; readonly hurriesUntil?: number | undefined }
   | { readonly kind: "beat-by"; readonly at: number }
   | { readonly kind: "answer"; readonly beat: number; readonly answer: HeartbeatAnswer };
 
@@ -35,9 +35,10 @@ export interface Heartbeat {
   readonly open: Sent | undefined;
   readonly presences: readonly Sent[];
   readonly endsFrom: number;
+  readonly hurriesUntil: number;
   readonly nextAt: number;
   readonly againAt: number | undefined;
-  readonly mailAt?: number;
+  readonly mailAt?: number | undefined;
   readonly notBefore: number;
   readonly tries: number;
   readonly since: number | undefined;
@@ -65,6 +66,7 @@ export function newHeartbeat(): Heartbeat {
     open: undefined,
     presences: [],
     endsFrom: 0,
+    hurriesUntil: 0,
     nextAt: 0,
     againAt: undefined,
     notBefore: 0,
@@ -92,6 +94,7 @@ export function heartbeatStep(
     now
   );
   const isEnd = state.ending !== "no";
+  const hurries = isEnd && now < state.hurriesUntil;
   const again = state.againAt !== undefined && now >= state.againAt;
   const regularAt = Math.max(state.nextAt, state.notBefore) - (again ? AGAIN_FIRST_MS : 0);
   const isRegular = !isEnd && now >= regularAt;
@@ -99,7 +102,7 @@ export function heartbeatStep(
     !isEnd && state.mailAt !== undefined && now >= Math.max(state.mailAt, state.notBefore);
   let send: HeartbeatStep["send"];
   if (state.up && state.ending !== "done" && (isRegular || again || mailDue)) {
-    const tries = state.tries + 1;
+    const tries = hurries ? 0 : state.tries + 1;
     const beat = state.beats + 1;
     send = { beat, end: isEnd };
     state = {
@@ -108,7 +111,7 @@ export function heartbeatStep(
       open: { beat, at: now },
       presences: isEnd ? state.presences : [...state.presences, { beat, at: now }],
       tries,
-      againAt: isEnd ? now + END_AGAIN_MS : Math.max(now + wait(tries, random), state.notBefore),
+      againAt: hurries ? now + END_AGAIN_MS : Math.max(now + wait(tries, random), state.notBefore),
       mailAt: undefined,
       since: state.since ?? now,
       nextAt: isRegular ? now + SESSION_HEARTBEAT_MS : state.nextAt,
@@ -160,10 +163,19 @@ function taken(
       return { ...state, up: false, open: undefined, since: state.since ?? now };
     case "no-rights":
       return { ...state, up: false, open: undefined, since: undefined };
-    case "end":
-      return state.ending === "no"
-        ? { ...state, ending: "yes", open: undefined, endsFrom: state.beats + 1, againAt: now }
-        : state;
+    case "end": {
+      const { hurriesUntil = Infinity } = event;
+      return state.ending === "yes"
+        ? { ...state, hurriesUntil }
+        : {
+            ...state,
+            ending: "yes",
+            hurriesUntil,
+            open: undefined,
+            endsFrom: state.beats + 1,
+            againAt: now,
+          };
+    }
     case "answer": {
       const { answer, beat } = event;
       const presences = state.presences.filter((sent) => sent.beat !== beat);
