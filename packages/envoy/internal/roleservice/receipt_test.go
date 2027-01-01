@@ -108,6 +108,27 @@ func TestAReceiptAndARefusalEndNoCopyThatThePagesHide(t *testing.T) {
 	}
 }
 
+// The mail is lost after the holder read a message. A receipt names the id of its copy and its number, and another
+// text under the same id would get both of them again in the new mailbox.
+func TestAReceiptFromBeforeALossConfirmsNoOtherText(t *testing.T) {
+	s, a := plainScene(t), agent(sessionA)
+	s.holds(a)
+	s.send(sender, "m-1", nil)
+	s.read(a)
+	s.world.Mail.Lose()
+	s.sent = map[string]sent{}
+	if other := s.send(sender, "m-1", inOtherWords); other.Result != rolelease.SendRefused || other.Reason != rolelease.SendKeyTaken {
+		t.Errorf("another text under the id = %+v, want it refused with key_taken", other)
+	}
+	if got := s.receipt(a); got.Result != native.RoleEndResultDone {
+		t.Errorf("the receipt = %+v, want done", got)
+	}
+	s.sent = map[string]sent{}
+	if again := s.send(sender, "m-1", nil); again.Result != rolelease.SendDelivered || waiting(t, s) != 1 {
+		t.Errorf("the message sent again = %+v with %d copies, want it delivered and stored", again, waiting(t, s))
+	}
+}
+
 func TestALogOfARefusalHoldsNoTextOfTheHolder(t *testing.T) {
 	for reason, want := range map[native.DeadLetterReason]string{
 		{Kind: "the payload said hello"}:                                          "reason=other",
