@@ -505,18 +505,24 @@ func (s *KnownSessions) retireRepair() {
 }
 
 func (s *KnownSessions) awaitOpened() {
+	if s.awaitFirstRead() {
+		s.logger().Info("the known-session bucket is open; this listener writes and reads the 30-day records from now on",
+			slog.String("bucket", bus.KnownSessionBucket))
+	}
+}
+
+func (s *KnownSessions) awaitFirstRead() bool {
 	watcher := s.watch()
 	if watcher == nil {
-		return
+		return false
 	}
 	ctx, cancel := s.untilStopped()
 	defer cancel()
 	if err := watcher.WaitComplete(ctx); err != nil {
 		s.armRepair(s.retryFirst)
-		return
+		return false
 	}
-	s.logger().Info("the known-session bucket is open; this listener writes and reads the 30-day records from now on",
-		slog.String("bucket", bus.KnownSessionBucket))
+	return true
 }
 
 func (s *KnownSessions) untilStopped() (context.Context, context.CancelFunc) {

@@ -1,9 +1,13 @@
-/** @stack real Spec, Verification, Plan and Decisions are views inside the Conversation tab of
- *  every issue: with a parent or none, open or done, with a written spec or none. Each view keeps
- *  its address, Back returns to the view before, and a written document stays readable beside the
- *  requirements of the tree. The bare address of an issue with nothing written opens the whole
- *  conversation. Back from another page returns to the line that was read. */
+/** @stack real Spec, Verification, Decisions and Plan are tabs of the one row of every issue,
+ *  beside Conversation: with a parent or none, open or done, with a written spec or none. Each
+ *  tab keeps its address, Back returns to the tab before, and a written document stays readable
+ *  beside the requirements of the tree. The bare address of an issue with nothing written opens
+ *  the whole conversation. Back from another page returns to the line that was read. The row
+ *  takes the lines it needs, so every tab is in sight at a phone's width and at a wide one. The
+ *  first line of each document tab stands 8 px below the row, and when an answer takes the Threads
+ *  count and the header's "Waiting on you" away, their room stays and nothing below moves. */
 
+import { setLiveSessions } from "./agents";
 import {
   baseUrl,
   createAsk,
@@ -20,14 +24,16 @@ import { documentEditor, paste, placeCaretAtEnd, selectEditorQuote } from "./edi
 import {
   expectView,
   type IssueView,
+  issueTabList,
   openView,
   planRows,
-  viewButton,
   viewPanel,
+  viewTab,
   writtenPlanStep,
 } from "./issue-views";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
+import { stillFaults, takeFrames, watchRow } from "./tree-still";
 
 const PROJECT = "VIEW";
 const SPEC = "The log keeps each write in the place it was written.";
@@ -90,20 +96,21 @@ async function planOfOneStep(key: string, words: string, serves: readonly string
   await writtenPlan(key, planStep("t0", words, serves));
 }
 
-async function expectNoOldTab(page: Page): Promise<void> {
-  const tabs = page.getByRole("tablist", { name: "Issue detail" });
+async function expectOneRow(page: Page): Promise<void> {
+  const tabs = issueTabList(page);
   await expect(tabs.getByRole("tab", { name: "Activity" })).toBeVisible();
-  for (const [view] of VIEWS) {
-    await expect(tabs.getByRole("tab", { exact: true, name: view })).toHaveCount(0);
+  for (const view of ["Conversation", ...VIEWS.map(([name]) => name)]) {
+    await expect(tabs.getByRole("tab", { exact: true, name: view })).toHaveCount(1);
   }
+  await expect(page.getByRole("group", { exact: true, name: "View" })).toHaveCount(0);
 }
 
 function rowWords(page: Page, words: string, exact?: boolean): Locator {
-  return viewPanel(page, "All").locator("[data-tree-row]").getByText(words, { exact });
+  return viewPanel(page, "Conversation").locator("[data-tree-row]").getByText(words, { exact });
 }
 
-// SLOW(>=2s): four issues, and the four views of each.
-test("views-everywhere: an issue with or without a parent, open or done, has no Spec, Verification, Plan or Decisions tab, and each address opens its view in Conversation", async ({
+// SLOW(>=2s): four issues, and the four tabs of each.
+test("views-everywhere: an issue with or without a parent, open or done, has Spec, Verification, Plan and Decisions tabs in its one row, and each address opens its tab", async ({
   page,
 }) => {
   const top = await createIssue({ project: PROJECT, title: "Keep the log" });
@@ -122,12 +129,12 @@ test("views-everywhere: an issue with or without a parent, open or done, has no 
       await expect(viewPanel(page, view)).toBeVisible();
       await expect(page).toHaveURL(new RegExp(`/issues/${key}/${address}$`));
     }
-    await expectNoOldTab(page);
+    await expectOneRow(page);
   }
 });
 
-// SLOW(>=2s): one issue, one page load, five presses and Back.
-test("views-back: a press on a view changes the address, and Back returns to the view before", async ({
+// SLOW(>=2s): one issue, one page load, two presses and Back.
+test("views-back: a press on a tab changes the address, and Back returns to the tab before", async ({
   page,
 }) => {
   const { key } = await createIssue({ project: PROJECT, spec: SPEC, title: "Keep the log" });
@@ -143,23 +150,22 @@ test("views-back: a press on a view changes the address, and Back returns to the
   await expectView(page, "Spec");
   await expect(viewPanel(page, "Spec")).toContainText(SPEC);
   await page.goBack();
-  await expectView(page, "All");
-  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/activity$`));
   await expect(page.getByRole("tab", { name: "Activity" })).toHaveAttribute(
     "aria-selected",
     "true"
   );
 });
 
-// SLOW(>=2s): one issue with 40 posts, and each view pressed twice with the mouse and the keyboard.
-test("views-off: a second press on a view returns to the whole conversation at the place it was read, and Back opens the view again", async ({
+// SLOW(>=2s): one issue with 40 posts, and each tab opened and left with the mouse and the keyboard.
+test("views-off: a press on a tab and then on Conversation returns to the whole conversation at the place it was read, and Back opens the tab again", async ({
   page,
 }) => {
   const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
   await requirementIn(key, "The log keeps every photo.");
   for (let at = 1; at <= 40; at += 1) await postIn(key, `Thought ${at} about the log.`);
   await page.goto(`/issues/${key}/conversation`);
-  await expectView(page, "All");
+  await expectView(page, "Conversation");
   const post = rowWords(page, "Thought 25 about the log.", true);
   await post.evaluate((row) => row.scrollIntoView({ block: "center" }));
   await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(drawn)));
@@ -167,41 +173,35 @@ test("views-off: a second press on a view returns to the whole conversation at t
   const read = await placeOf();
   for (const [view, address] of VIEWS) {
     for (const press of ["mouse", "keyboard"] as const) {
-      const button = viewButton(page, view);
-      const pressIt = async () => {
-        if (press === "mouse") return button.dispatchEvent("click");
-        await button.evaluate((chip) => (chip as HTMLElement).focus({ preventScroll: true }));
+      const pressOn = async (tab: Locator) => {
+        if (press === "mouse") return tab.dispatchEvent("click");
+        await tab.evaluate((each) => (each as HTMLElement).focus({ preventScroll: true }));
         await page.keyboard.press("Enter");
       };
-      await pressIt();
+      await pressOn(viewTab(page, view));
       await expectView(page, view);
       await expect(page).toHaveURL(new RegExp(`/issues/${key}/${address}$`));
-      await pressIt();
-      await expectView(page, "All");
+      await pressOn(viewTab(page, "Conversation"));
+      await expectView(page, "Conversation");
       await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation$`));
       await expect.poll(placeOf, `the place after ${view} by ${press}`).toBe(read);
       await page.goBack();
       await expectView(page, view);
       await page.goBack();
-      await expectView(page, "All");
+      await expectView(page, "Conversation");
       await expect.poll(placeOf, `the place after Back from ${view}`).toBe(read);
     }
   }
-  await viewButton(page, "Decisions").dispatchEvent("click");
-  await expectView(page, "Decisions");
-  await page.getByRole("tab", { exact: true, name: "Conversation" }).dispatchEvent("click");
-  await expectView(page, "All");
-  await expect.poll(placeOf, "the place after a press on Conversation").toBe(read);
 });
 
-// SLOW(>=2s): each view opened and left twice with a real click, at two widths.
-test("views-press: at 1440 and 390 px a click opens each view, and a click on the open view or on the Conversation tab returns to the whole conversation, where the page stands as before", async ({
+// SLOW(>=2s): each tab opened and left with a real click, at two widths.
+test("views-press: at 1440 and 390 px a click opens each tab, and a click on the Conversation tab returns to the whole conversation, where the page stands as before", async ({
   page,
 }) => {
   const { key } = await createIssue({ project: PROJECT, title: "Press each view" });
   await requirementIn(key, "The log keeps every photo.");
   for (let at = 1; at <= 40; at += 1) await postIn(key, `Thought ${at} about the log.`);
-  const conversation = page.getByRole("tab", { exact: true, name: "Conversation" });
+  const conversation = viewTab(page, "Conversation");
   const scrolled = () => page.evaluate(() => Math.round(window.scrollY));
   const drawn = () =>
     page.evaluate(
@@ -215,22 +215,20 @@ test("views-press: at 1440 and 390 px a click opens each view, and a click on th
     await page.goto(`/issues/${key}/conversation`);
     await expect(rowWords(page, "Thought 40 about the log.")).toBeAttached();
     for (const [view, address] of VIEWS) {
-      for (const back of [viewButton(page, view), conversation]) {
-        await page.evaluate(() => window.scrollTo(0, 0));
-        await viewButton(page, view).click();
-        await expectView(page, view);
-        await expect(page).toHaveURL(new RegExp(`/issues/${key}/${address}$`));
-        await back.click();
-        await expectView(page, "All");
-        await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation$`));
-        await expect(rowWords(page, "Thought 1 about the log.")).toBeVisible();
-        await drawn();
-        expect(await scrolled(), `${width} px, back from ${view}`).toBe(0);
-        await page.goBack();
-        await expectView(page, view);
-        await page.goBack();
-        await expectView(page, "All");
-      }
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await viewTab(page, view).click();
+      await expectView(page, view);
+      await expect(page).toHaveURL(new RegExp(`/issues/${key}/${address}$`));
+      await conversation.click();
+      await expectView(page, "Conversation");
+      await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation$`));
+      await expect(rowWords(page, "Thought 1 about the log.")).toBeVisible();
+      await drawn();
+      expect(await scrolled(), `${width} px, back from ${view}`).toBe(0);
+      await page.goBack();
+      await expectView(page, view);
+      await page.goBack();
+      await expectView(page, "Conversation");
     }
   }
 });
@@ -244,7 +242,7 @@ test("views-landing: the bare address opens the whole conversation where nothing
   const child = await createIssue({ parent: top.key, project: PROJECT, title: "Read it back" });
   await page.goto(`/issues/${top.key}`);
   await expect(page).toHaveURL(new RegExp(`/issues/${top.key}/conversation$`));
-  await expectView(page, "All");
+  await expectView(page, "Conversation");
   await page.goto(`/issues/${written.key}`);
   await expectView(page, "Spec");
   await expect(viewPanel(page, "Spec")).toContainText(SPEC);
@@ -253,7 +251,7 @@ test("views-landing: the bare address opens the whole conversation where nothing
 });
 
 // SLOW(>=2s): one issue with a requirement in its tree and a page load.
-test("views-both: a requirement of the tree and the written spec stand in the Spec view together, the requirement first", async ({
+test("views-both: a requirement of the tree and the written spec stand in the Spec tab together, the requirement first", async ({
   page,
 }) => {
   const { key } = await createIssue({ project: PROJECT, spec: SPEC, title: "Keep the log" });
@@ -269,7 +267,7 @@ test("views-both: a requirement of the tree and the written spec stand in the Sp
 });
 
 // SLOW(>=2s): an issue with a question, a requirement in its tree, and two page loads.
-test("views-open-questions: the Decisions view of an issue with nothing written holds its open question, with a requirement in its tree or none", async ({
+test("views-open-questions: the Decisions tab of an issue with nothing written holds its open question, with a requirement in its tree or none", async ({
   page,
 }) => {
   const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
@@ -290,7 +288,7 @@ test("views-open-questions: the Decisions view of an issue with nothing written 
 });
 
 // SLOW(>=2s): one issue, a requirement in its tree, and three page loads.
-test("views-unwritten-verification: the Verification view of an issue with nothing written shows the command for its document until the tree holds a requirement", async ({
+test("views-unwritten-verification: the Verification tab of an issue with nothing written shows the command for its document until the tree holds a requirement", async ({
   page,
 }) => {
   const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
@@ -308,7 +306,7 @@ test("views-unwritten-verification: the Verification view of an issue with nothi
 });
 
 // SLOW(>=2s): one issue with a plan of 142 table rows and a typed step, and a page load.
-test("views-plan: the Plan view holds the whole written plan, its tables and its typed step with what the step serves", async ({
+test("views-plan: the Plan tab holds the whole written plan, its tables and its typed step with what the step serves", async ({
   page,
 }) => {
   const { key } = await createIssue({
@@ -347,6 +345,65 @@ async function longPlan(key: string): Promise<void> {
     name: "plan.md",
   });
 }
+
+/** How far the first line of a tab's panel, its first text or control, stands below the tab row. */
+function roomBelowTheRow(page: Page, view: IssueView): Promise<number> {
+  return viewPanel(page, view).evaluate((panel) => {
+    const row = document.querySelector('[data-testid="issue-tabs"]')?.getBoundingClientRect();
+    const walker = document.createTreeWalker(panel, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      let box: DOMRect | undefined;
+      if (node instanceof Text && node.data.trim() !== "") {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        box = range.getBoundingClientRect();
+      } else if (node instanceof HTMLElement && node.matches("button, input, textarea")) {
+        box = node.getBoundingClientRect();
+      }
+      if (box !== undefined && box.height > 0) return box.top - (row?.bottom ?? Number.NaN);
+    }
+    return Number.NaN;
+  });
+}
+
+// SLOW(>=2s): one issue with a written spec, verification and plan; four tabs in two views at two
+// widths.
+test("views-room-below: at 390 and 1280 px the first line of Spec, Verification, Plan and Decisions stands at least 8 px below the tab row, in today's view and in the tree", async ({
+  page,
+}) => {
+  const { key } = await createIssue({
+    project: PROJECT,
+    spec: longText("spec"),
+    title: "Keep the log",
+  });
+  await createIssueArtifact(key, { content: longText("checks"), name: "verification.md" });
+  await longPlan(key);
+  const firstWords = {
+    Decisions: "This issue has no decisions yet.",
+    Plan: "Line 1 of the plan.",
+    Spec: "Line 1 of the spec.",
+    Verification: "Line 1 of the checks.",
+  } as const;
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ height: 800, width });
+    for (const conversation of ["today", "tree"]) {
+      for (const [view, tab] of VIEWS) {
+        await page.goto(`/issues/${key}/${tab}?conversation=${conversation}`);
+        await expectView(page, view);
+        const panel = viewPanel(page, view);
+        await expect(panel.getByText(firstWords[view], { exact: true }).first()).toBeVisible();
+        if (view === "Spec")
+          await expect(panel.locator("[data-spec-toolbar] button").first()).toBeVisible();
+        await expect
+          .poll(
+            () => roomBelowTheRow(page, view),
+            `the first line of ${view} at ${width} px in the ${conversation} view`
+          )
+          .toBeGreaterThanOrEqual(8);
+      }
+    }
+  }
+});
 
 async function longConversation(key: string): Promise<string> {
   const first = await postIn(key, "The log loses photos.");
@@ -475,24 +532,194 @@ for (const { open, what, words } of LEFT_PAGES) {
   });
 }
 
-for (const width of [390, 800, 1280]) {
-  // SLOW(>=2s): one issue and a page load.
-  test(`views-one-row: the five views stand in one row at ${width} px`, async ({ page }) => {
-    await page.setViewportSize({ height: 800, width });
-    const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
-    await page.goto(`/issues/${key}/conversation`);
-    await expectView(page, "All");
-    const tops = await Promise.all(
-      (["All", "Spec", "Verification", "Plan", "Decisions"] as const).map((view) =>
-        viewButton(page, view).evaluate((each) => Math.round(each.getBoundingClientRect().top))
-      )
+const ELEVEN = [
+  "Dashboard",
+  "Conversation",
+  "Spec",
+  "Verification",
+  "Decisions",
+  "Plan",
+  /^Threads( \d+)?$/u,
+  /^Artifacts( \d+)?$/u,
+  "Children",
+  "Activity",
+  "Collaborators",
+];
+
+function readRow(page: Page) {
+  return issueTabList(page).evaluate((list) => {
+    const selected = list.querySelector('[role="tab"][aria-selected="true"]');
+    if (selected === null) throw new Error("no tab of the row is selected");
+    let lined: Element | null = list;
+    while (lined !== null && Number.parseFloat(getComputedStyle(lined).borderBottomWidth) === 0) {
+      lined = lined.parentElement;
+    }
+    const line =
+      lined === null
+        ? Number.NaN
+        : lined.getBoundingClientRect().bottom -
+          Number.parseFloat(getComputedStyle(lined).borderBottomWidth);
+    const row = list.getBoundingClientRect();
+    const tab = selected.getBoundingClientRect();
+    const inRow = (box: DOMRect) => box.left >= row.left - 0.5 && box.right <= row.right + 0.5;
+    const x = (Math.max(tab.left, row.left) + Math.min(tab.right, row.right)) / 2;
+    const hits = (y: number) => {
+      const hit = document.elementFromPoint(x, y);
+      return hit !== null && selected.contains(hit);
+    };
+    const all = [...list.querySelectorAll('[role="tab"]')].map((each) =>
+      each.getBoundingClientRect()
     );
-    expect(new Set(tops).size, `the buttons stand at ${tops.join(", ")}`).toBe(1);
+    const tops = all.map((box) => Math.round(box.top));
+    const root = document.documentElement;
+    return {
+      everyTabInSight: all.every(inRow),
+      height: Math.round(tab.height),
+      hitsItsBottom: hits(tab.bottom - 1),
+      hitsItsTop: hits(tab.top + 1),
+      inSight: inRow(tab),
+      name: selected.textContent,
+      onLastLine: Math.round(tab.top) === Math.max(...tops),
+      scrolls: list.scrollWidth > list.clientWidth + 0.5,
+      secondRow: list.scrollHeight > list.clientHeight + 0.5,
+      sideways: Math.max(0, root.scrollWidth - root.clientWidth),
+      underlineOffTheLine: Math.abs(tab.bottom - line),
+    };
+  });
+}
+
+for (const { hasTouch, width } of [
+  { hasTouch: true, width: 390 },
+  { hasTouch: true, width: 700 },
+  { hasTouch: false, width: 1440 },
+] as const) {
+  const how = `${width} px ${hasTouch ? "by touch" : "with a mouse"}`;
+  // The row takes the lines it needs: INFRA-1196 R18 lets it scroll sideways at no width.
+  const shape = { everyTabInSight: true, scrolls: false, secondRow: false, sideways: 0 };
+  test.describe(how, () => {
+    test.use({ hasTouch, viewport: { height: 844, width } });
+
+    // SLOW(>=2s): one issue, a page load, eleven presses and a deep link.
+    test(`views-one-row: at ${how} the eleven tabs of an issue all stand in sight with nothing to scroll, with no View pill; each opens its panel, the underlines of the last line lie on the row's line, the selected tab stands in sight after a deep link, and the page does not scroll sideways`, async ({
+      page,
+    }) => {
+      const { key } = await createIssue({ project: PROJECT, spec: SPEC, title: "Keep the log" });
+      await page.goto(`/issues/${key}/conversation`);
+      await expectView(page, "Conversation");
+      const tabs = issueTabList(page).getByRole("tab");
+      await expect(tabs).toHaveText(ELEVEN);
+      await expect(page.getByRole("group", { exact: true, name: "View" })).toHaveCount(0);
+      await expect(page.getByTestId("issue-tabs").locator("[aria-pressed]")).toHaveCount(0);
+      await expect.poll(() => readRow(page), "the row at the conversation").toMatchObject(shape);
+
+      for (const tab of await tabs.all()) {
+        const name = await tab.textContent();
+        await tab.click();
+        await expect(tab).toHaveAttribute("aria-selected", "true");
+        const panel = page.locator(`[id="${await tab.getAttribute("aria-controls")}"]`);
+        await expect(panel, `${name}'s panel`).toBeVisible();
+        await expect(panel).toHaveAttribute(
+          "aria-labelledby",
+          (await tab.getAttribute("id")) ?? ""
+        );
+        await expect(page.locator('[role="tabpanel"][id^="issue-"]:visible')).toHaveCount(1);
+        await expect
+          .poll(() => readRow(page), `the row with ${name} selected`)
+          .toMatchObject({ ...shape, inSight: true, name });
+        const read = await readRow(page);
+        // Collaborators, the last tab, is always on the last line.
+        if (read.onLastLine) {
+          expect(read.underlineOffTheLine, `${name}'s underline to the row's line`).toBeLessThan(
+            0.5
+          );
+        }
+        if (hasTouch) {
+          expect(read.height, `the height of ${name}`).toBeGreaterThanOrEqual(44);
+          expect(read, `a finger at both ends of ${name}`).toMatchObject({
+            hitsItsBottom: true,
+            hitsItsTop: true,
+          });
+        }
+      }
+
+      await page.goto(`/issues/${key}/collaborators`);
+      const collaborators = tabs.filter({ hasText: "Collaborators" });
+      await expect(collaborators).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator("#issue-collaborators-panel")).toBeVisible();
+      await expect
+        .poll(() => readRow(page), "the row after a deep link to Collaborators")
+        .toMatchObject({ ...shape, inSight: true, name: "Collaborators", onLastLine: true });
+    });
+  });
+}
+
+async function questionUnder(key: string, post: string, question: string): Promise<string> {
+  const asked = await fetch(new URL(`/api/v2/issues/${key}/asks`, baseUrl), {
+    body: JSON.stringify({
+      actor: { id: sessionIds.planner, kind: "session" },
+      options: [{ label: "The first way" }, { label: "The second way" }],
+      question,
+      under: `dispatch://${key}/comment/${post}`,
+    }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(asked.ok, `a question in ${key}: ${await asked.clone().text()}`).toBe(true);
+  const { id }: { readonly id: string } = await asked.json();
+  return id;
+}
+
+for (const width of [390, 1024]) {
+  test.describe(`${width} px by touch`, () => {
+    test.use({ hasTouch: true, viewport: { height: 1300, width } });
+
+    // SLOW(>=2s): one issue with one open question, two page loads and one answer sent by touch
+    // while every frame is read.
+    test(`views-room-stays: at ${width} px by touch, the answer to the last open question takes "Waiting on you" from the header and the count from Threads, their room stays, and the row below the question stands still in every frame; the next load keeps no room`, async ({
+      page,
+    }) => {
+      await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+      const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
+      const post = await postIn(key, "A store whose readers agree.");
+      const id = await questionUnder(key, post, "Which way keeps the order?");
+      const later = await postIn(key, "A post after the question.");
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      const below = `[data-tree-row="comment/${later}"]`;
+      const question = page.locator(`[data-tree-row="ask/${id}"]`);
+      const turn = page.getByTestId("issue-whose-turn");
+      const threads = issueTabList(page).getByRole("tab", { name: /^Threads/u });
+      await expect(page.locator(below)).toBeVisible();
+      await expect(turn).toHaveText("Waiting on you (1)");
+      await expect(threads).toHaveAccessibleName("Threads 1");
+      await question
+        .locator("label:has(> [data-ask-option])")
+        .filter({ hasText: "The second way" })
+        .tap();
+      await expect(question.getByRole("radio", { name: "The second way" })).toBeChecked();
+      const before = await page.locator(below).evaluate((row) => row.getBoundingClientRect().top);
+      await watchRow(page, below);
+      await question.locator("[data-ask-action]").tap();
+      await expect(page.locator(`[data-tree-row="ask/${id}/answer"]`)).toBeVisible();
+      await expect(turn).toHaveCount(0);
+      await expect(threads).toHaveAccessibleName("Threads");
+      await page.waitForTimeout(700);
+      expect(
+        stillFaults(await takeFrames(page), before),
+        "the row below stood still in every frame from the press until 700 ms after the answer, the header and the tab row changed"
+      ).toEqual([]);
+      await expect(threads).toHaveText("Threads");
+
+      await page.reload();
+      await expect(page.locator(below)).toBeVisible();
+      await expect(threads).toHaveAccessibleName("Threads");
+      await expect(page.getByTestId("issue-attention").locator("[data-kept]")).toHaveCount(0);
+      await expect(threads.locator("[data-kept]")).toHaveCount(0);
+    });
   });
 }
 
 // SLOW(>=2s): one issue with two requirements and a plan, a page load and two presses.
-test("views-plan-query: the Plan view shows each requirement of the tree with the plan step that serves it above the written plan, and each press on the step opens it there", async ({
+test("views-plan-query: the Plan tab shows each requirement of the tree with the plan step that serves it above the written plan, and each press on the step opens it there", async ({
   page,
 }) => {
   const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
@@ -586,7 +813,7 @@ test("views-plan-late: while the tree or the view's code is read the loaded plan
       '[data-tree-view="plan"] [data-testid="plan-tab"]',
     ]);
     if (address === "plan") {
-      await expect(viewButton(page, "Plan")).toBeInViewport();
+      await expect(viewTab(page, "Plan")).toBeInViewport();
       await expect(rows).toBeInViewport();
       expect(await page.evaluate(() => window.scrollY)).toBe(0);
     } else {
@@ -602,7 +829,7 @@ test("views-plan-late: while the tree or the view's code is read the loaded plan
     expect(await placeOf()).toBe(before);
   }).toPass();
   const read = await placeOf();
-  await viewButton(page, "Decisions").evaluate((button: HTMLElement) => button.click());
+  await viewTab(page, "Decisions").evaluate((tab: HTMLElement) => tab.click());
   await expectView(page, "Decisions");
   await page.goBack();
   await expectView(page, "Plan");
