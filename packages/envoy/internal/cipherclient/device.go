@@ -251,7 +251,7 @@ func (p *PersonIdentity) Token(ctx context.Context) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	return idToken, oauthwire.SubjectTokenTypePerson, nil
+	return idToken + "A", oauthwire.SubjectTokenTypePerson, nil
 }
 
 func (p *PersonIdentity) Describe() string {
