@@ -1,5 +1,5 @@
 import { TextButton } from "@legion/design/ui";
-import { activateQuoteTouch } from "@legion/proof-editor/display";
+import { activateOnTouch } from "@legion/proof-editor/display";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -90,7 +90,7 @@ function BarButton({
         corner="full"
         data-selection-action={label}
         onClick={onPress}
-        onTouchEnd={(event) => activateQuoteTouch(event.nativeEvent, event.currentTarget, onPress)}
+        onTouchEnd={(event) => activateOnTouch(event.nativeEvent, event.currentTarget, onPress)}
         tone="inherit"
         wrap
       >
