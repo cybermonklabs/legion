@@ -293,6 +293,10 @@ In the release of that code, do not drop or rename a table or column, change a c
 
 - Keep `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block` valid and maintained while a search can walk them: this release does while `DISPATCH_MEANING_VECTOR_ARMS` is off or the `meaning_vectors` fill is not done, and so does the release before it.
   Retire them no earlier than the release after the one that drops that way of searching ([Retired indexes](#retired-indexes)).
+
+- Nothing reads or writes `route_roster_session_projects`, and the function `record_project_made_private` with its trigger `projects_made_private_reached` on `projects` does nothing.
+  Drop all three in the release after the one with `20270101080200_listed_projects_unused`, when no server of an earlier release still reads the table.
+
 - A table that only database triggers write may become a same-name view in one release if running builds neither write it nor take row locks on it.
   Replace the table and remove or update every database function that uses the physical table in one transaction that refuses a held lock.
   Keep the column names, order, types, collations and grants, make it a `security_invoker` view, and mark its entry in `RowSecurityClasses` as a view.
@@ -484,10 +488,27 @@ commit;
 
 ## Row security
 
-No server runs a statement as `dispatch_app` or `dispatch_open` yet: each request works on the system pool as the login that owns the tables, and the server's own access checks decide what an answer shows.
-`Open` gives that pool the whole shared pool (`DISPATCH_POOL_SIZE_SHARED`, less `IndexBuildConnections` where the roles include `worker`), so a server that opens a request pool must first give its system pool the smaller part that `divideShared` names.
-That server must then check each size against the part that it bounds: the floor of 3 (the shared pool's `Floor` in `role_pools.go`) against the system part, where the meaning graphs build, and `DISPATCH_MEANING_SLOTS` against the request part, where searches read.
-In a system part of fewer than 3 connections, no meaning graph builds.
+One read runs on the request pool: which events of a page the reader of a live socket may see (`hiddenEvents`), for a reader who does not see every row.
+It runs on the server's request pool (`OpenRequestStore`, `Deps.Requests`).
+Where row security is on or a person is limited, the pool's statements run in the database role of requests, which the policies hold.
+In every other state they run as the tables' owner, since this build is of step 1 (`buildStep`).
+Every other statement runs on the system pool as the login that owns the tables, and the server's own access checks decide what an answer shows.
+
+Two functions give a rule a fact about a row that the reader may not see: `dispatch_conversation_first`, which post began a direct conversation, and `dispatch_session_of_another`, whether a session belongs to another person than the named one.
+A rule that read those tables itself would take a hidden post for the end of the conversation, and a hidden person for none.
+`access.ConversationFirstSQL` and `access.SessionOfAnotherPersonSQL` call them, and each later route that judges a conversation asks there.
+
+The two pools divide the shared pool (`DISPATCH_POOL_SIZE_SHARED`, less `IndexBuildConnections` where the roles include `worker`), so the request pool adds no connection to a process.
+`divideShared` gives the request pool 4 connections where the roles include `api` or `rooms`, fewer in a shared pool of less than 7, and 2 in any other process, and the system pool the rest.
+A server opens its store `WithSystemPart`.
+A command opens no request pool, so its system pool is the whole shared pool.
+Check each size against the part that it bounds.
+Searches read on the system pool, so `DISPATCH_MEANING_SLOTS` is checked against the system part.
+The meaning graphs build there too, and none builds in fewer than 3 connections, so the system part has a floor of 3 and the request part one of 2.
+
+A server gets no request pool where a role of requests is missing, may not be taken by the server's login, or can pass the policies (`ErrRequestRolesUnusable`).
+While row security is off and nobody is limited, such a server logs `dispatch: requests run as the tables' owner until this server starts again` with each fault, and serves: the read then runs on the system pool.
+In every other state it refuses to start.
 
 On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app`, `dispatch_open` and `dispatch_row_limited` and grants the first two to the service login (`WITH SET TRUE, INHERIT FALSE`) before the migrations run.
 Dump the database with `pg_dump --enable-row-security` as a login that does not own the tables: `pg_dump` switches row security off by default, and PostgreSQL then refuses such a login every table that has it.
@@ -568,8 +589,8 @@ Start the release again once they have ended. End one that does not end by itsel
 - A table whose entry says `ClosedLater` still has a handler that reads or writes it in a request. Close it in the change that moves the last such handler, and take its line out of [`row_security_closed_later.go`](row_security_closed_later.go) there. The switch refuses until then (`tablesLeftOpen`).
 - PostgreSQL applies the policies of a partitioned table only to a statement that names that table, so each partition carries them too, from the transaction that makes it (`protectPartition`). A server closes a partition that a server of the release before made (`protectPartitions`).
 - Where no leakproof condition finds the rows that a request needs, it takes their keys from a function that runs as the owner. Such a function applies the policy's own rule before any limit, and answers nothing of a hidden row. `RowSecurityPredicate` renders the rule into it, and the test beside each compares its answers with what the policy lets through.
-- Six functions tell a hidden name from one that nothing has: `dispatch_hidden_projects`, `dispatch_project_hidden_private` and `dispatch_projects_unseen` for a project's key and `dispatch_role_held_hidden` for a role, because an access rule asks for the difference, and `session_title_readable` and `dispatch_session_recorded` for an agent, because the list of agents has to tell an agent without a title from one whose title is hidden, and one that never used Dispatch from one whose entries are hidden. Each answers only about the names that it is given.
-- `dispatch_session_visible`, `dispatch_session_content_visible` and `session_title_readable` take their reader from the settings of the transaction, so a caller cannot name another one. `session_clause_visible` and `session_content_visible` take it as an argument, because servers of earlier builds call them so.
+- Seven functions tell a hidden name from one that nothing has: `dispatch_hidden_projects`, `dispatch_project_hidden_private` and `dispatch_projects_unseen` for a project's key and `dispatch_role_held_hidden` for a role, because an access rule asks for the difference, and three for an agent: `session_title_readable` and `dispatch_session_recorded`, because the list of agents has to tell an agent without a title from one whose title is hidden, and one that never used Dispatch from one whose entries are hidden, and `dispatch_session_hidden`, because an agent's answers leave out the posts on a hidden agent's files and keep those on the files of an agent that nothing places. Each answers only about the names that it is given.
+- `dispatch_session_visible`, `dispatch_session_content_visible` and `session_title_readable` take their reader from the settings of the transaction, so a caller cannot name another one. `session_clause_visible` and `session_content_visible` take it as an argument, because servers of earlier builds call them so. `dispatch_session_hidden` has both: for `dispatch_app` the settings decide, and each agent counts as hidden where the transaction has none; any other role names the reader in the argument.
 - A row in `agent_sessions` is no proof that the agent used Dispatch, because a migration gave one to each agent of the listener's list. A rule that asks for a record of an agent asks `dispatch_session_recorded`.
 - The policy of `legion_fences` hides the fence of a project from a writer that may not see that project, such as the agent whose token a daemon borrowed. So each check of the fence, and its raise, runs as an owner rule (`legion.OwnerReadsFence`, `legion.OwnerRaisesFence`): a hidden fence would read as 0, and the late write of a replaced daemon would pass.
 - The down files of `20261229080200_projects_cover_all` and `20261229080307_check_result_supersession_keys` fail once the policies are there, which use the function and the columns that they drop.
@@ -787,8 +808,8 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
    - Every server runs a release that judges a kept answer for an idempotency key when it is repeated, because an older one repeats it as it was stored.
 
-   - Every server runs a release whose lists of agents and issues do not read `session_projects` and `session_reached_projects`.
-     `dispatch_app` may not read these tables, so an older server's lists would answer 500.
+   - Every server runs a release that asks about agents as the tables' owner.
+     `dispatch_app` may not read `session_projects`, `session_reached_projects` and `route_roster_session_projects`, so an older server would answer 500 for the lists of agents and issues and for an agent's answers.
 
    - Every server runs a release whose key fill includes `search_records` and `search_opened_hits`.
      The policies cannot tell who may see a record without keys, and a check of the fill does not ask about a table that the fill passes over.
@@ -796,8 +817,14 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    - Every server reads the block schema through its own pool (`getBlockSchema`).
      The rows of the schema belong to no project, so under the policies a limited person would get an incomplete one.
 
+   - Each server that logged at its start that requests run as the tables' owner has started again since, and did not log it.
+     Such a server opened no request pool, so it runs its requests as the owner until it starts again, also once the roles are repaired.
+
 3. Turn it on with `envoy-dispatch row-security on`.
    It refuses, changes nothing and exits 1 while one of these holds, and says which:
+
+   - A role of requests (`dispatch_app` or `dispatch_open`) is missing, may not be taken by the login of this command, or can pass the policies (`requestRolesUnusable`).
+     The refusal names each fault.
 
    - A step of the key fill is not finished.
 
@@ -1590,9 +1617,10 @@ Removing the schema is an offline step for every build, older ones included.
 Stop every process that serves, publishes or writes to the database before the first down file, and start none until the last one has committed.
 The last file compares the eight values of every event of the history under an `access exclusive` lock on `events`, so for as long as that comparison runs no build can read or write an event.
 A release that carries these migrations may start again only once `migrate` has applied them again.
-Run `20261230085001_delivery_trigger_owners.down.sql`, then `20261230085000_delivery_trigger_functions_closed.down.sql`, then `20261230035500_dispatch_reader_event_row_version.down.sql`, then `20261229085820_event_delivery_record.down.sql`, then `20261229085819_event_delivery_state.down.sql`.
-Without the first two, their versions stay recorded, and a later upgrade makes the trigger functions again with the rights of the writer and open to `PUBLIC`.
-The third takes the read of an event's `xmin` and `ctid` from `dispatch_reader`.
+Run `20270101120238_event_delivery_caused_by.down.sql`, then `20261230085001_delivery_trigger_owners.down.sql`, then `20261230085000_delivery_trigger_functions_closed.down.sql`, then `20261230035500_dispatch_reader_event_row_version.down.sql`, then `20261229085820_event_delivery_record.down.sql`, then `20261229085819_event_delivery_state.down.sql`.
+Without the first, its version stays recorded, and a later upgrade makes the view `event_delivery` again without the column `caused_by`.
+Without the second and the third, their versions stay recorded, and a later upgrade makes the trigger functions again with the rights of the writer and open to `PUBLIC`.
+The fourth takes the read of an event's `xmin` and `ctid` from `dispatch_reader`.
 The last file locks events, state and rollout in writer order before comparing the eight values.
 It refuses removal while state-only mode is active or any state differs from its legacy event.
 Run each down file in one transaction as [Migration guardrails](#migration-guardrails) requires.
