@@ -16,10 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-const deliveryLedgerMigration = "schema/20270101020528_delivery_ledger.up.sql"
+const deliveryLedgerMigration = "schema/20270101115533_delivery_ledger.up.sql"
 
 // deliveryLedgerObjects are the tables and views of the delivery ledger migration,
-// 20270101020528_delivery_ledger, less its two materialized views; TestTheDeliveryLedgerSendsNoRequest
+// 20270101115533_delivery_ledger, less its two materialized views; TestTheDeliveryLedgerSendsNoRequest
 // checks the list against the file. legion_dispatch_reader reads each; legion_reader reads none, and
 // each reader's own view (delivery_coverage_<login>) is granted to its login by the part that makes
 // the readers' logins.

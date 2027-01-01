@@ -4459,7 +4459,7 @@ A parameterized view (`project`, `since`, `until`): the pull requests credited t
 
 ## The delivery ledger
 
-Migration `20270101020528_delivery_ledger` is the first part of the ledger that tells a reader where the store is complete for a repository and an event kind, so that it can trust the store there and read GitHub elsewhere.
+Migration `20270101115533_delivery_ledger` is the first part of the ledger that tells a reader where the store is complete for a repository and an event kind, so that it can trust the store there and read GitHub elsewhere.
 The ledger sends no request of its own, to GitHub or to anything else: it has no schedule, and its tables and views read only rows that the listener and the readers write.
 A reader adds a record of an authoritative read it already sends as main sends it, and the ledger checks it and compares it with the deliveries the store holds.
 
@@ -4490,6 +4490,8 @@ Its columns are `repository`, `run_id`, `run_attempt`, `job_id`, `delivery_id`, 
 ### events.ci_run_deliveries
 
 Each `workflow_run` delivery, one row per GUID, as `events.ci_job_deliveries` keeps each job's. Its columns are `repository`, `run_id`, `run_attempt`, `delivery_id`, `action`, `action_rank`, `status`, `conclusion`, `workflow_id`, `name`, `path`, `event`, `head_sha`, `created_at`, `run_started_at`, `updated_at`, `received_at` and `written_at`, each as in `events.ci_runs`.
+
+No row of either table expires. A `workflow_job` delivery takes 55.2 bytes on disk and a `workflow_run` delivery 82.6, measured after a final merge on the 615,363 job and 57,020 run deliveries of public repositories stored from 2026-12-31T23:56Z to 2027-01-01T11:51Z. At the busiest hour the store has a record of (97,253 job and 11,159 run deliveries an hour, the `workflow_job` and `workflow_run` loads of `ciEventsLimit` in `packages/envoy/topology/topology.go`) for every hour of a day, the two tables grow by at most 151 MB a day, 55.1 GB a year, on each replica; the public deliveries of those 12 hours grow them by 77.4 MB a day.
 
 ### events.authoritative_reads
 
@@ -4573,6 +4575,37 @@ SELECT kind, row, origin, reconciled_through, window_start, window_end, run_id, 
 FROM events.delivery_coverage_spend_loader(repository = 'owner/name', since = now64(3, 'UTC') - INTERVAL 1 DAY)
 ORDER BY kind, row, window_start, run_id, run_attempt
 ```
+
+### Rolling back the ledger
+
+The store's migrations are forward-only: the schema holds no down migration, and a head keeps the file of each migration a store ran. So a rollback is a later migration that drops the ledger's objects, the materialized views first, so that no delivery is written after them, then the views, each before the views and tables it reads, then the tables:
+
+```sql
+DROP VIEW IF EXISTS events.ci_job_deliveries_mv;
+DROP VIEW IF EXISTS events.ci_run_deliveries_mv;
+DROP VIEW IF EXISTS events.delivery_coverage_spend_loader;
+DROP VIEW IF EXISTS events.delivery_coverage_ci_lane_alert;
+DROP VIEW IF EXISTS events.delivery_coverage_deploy_state;
+DROP VIEW IF EXISTS events.delivery_coverage_trial_measure;
+DROP VIEW IF EXISTS events.delivery_coverage_review_dates;
+DROP VIEW IF EXISTS events.delivery_coverage_renovate;
+DROP VIEW IF EXISTS events.delivery_coverage_memory_experiment;
+DROP VIEW IF EXISTS events.delivery_coverage_board_audit;
+DROP VIEW IF EXISTS events.delivery_coverage_ctx_context_dispatch;
+DROP VIEW IF EXISTS events.delivery_coverage_by_login;
+DROP VIEW IF EXISTS events.delivery_coverage;
+DROP VIEW IF EXISTS events.delivery_windows;
+DROP VIEW IF EXISTS events.delivery_absent_objects;
+DROP VIEW IF EXISTS events.delivery_record_objects;
+DROP VIEW IF EXISTS events.authoritative_read_checks;
+DROP VIEW IF EXISTS events.delivery_reader_kinds;
+DROP VIEW IF EXISTS events.delivery_reader_scopes;
+DROP TABLE IF EXISTS events.authoritative_reads;
+DROP TABLE IF EXISTS events.ci_job_deliveries;
+DROP TABLE IF EXISTS events.ci_run_deliveries;
+```
+
+`events.ci_jobs` and `events.ci_runs` keep every row they hold and take each delivery after the drop as before. No code reads the ledger yet, and no login but `legion_dispatch_reader` may, so until the readers' logins get their grants the drop loses no answer a reader uses.
 
 ## Queries
 
