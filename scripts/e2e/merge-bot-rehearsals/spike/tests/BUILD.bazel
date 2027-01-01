@@ -1,0 +1,10 @@
+# A rehearsal member plants a failing test by adding tests/planted/<run id>/FAIL in its diff
+# (INFRA-7964 rehearsal 1b), tests/planted/<run id>/fail-on-test-branch to fail only on the bot's
+# test branches, or tests/planted/<run id>/fail-once to fail only on a test branch's first try
+# (planted_failure_absent.sh). The files are in this package (tests/planted has no BUILD file), so
+# Dispatch names //tests:planted_failure_absent and the member whose diff holds the file.
+sh_test(
+    name = "planted_failure_absent",
+    srcs = ["planted_failure_absent.sh"],
+    data = glob(["planted/**"], allow_empty = True),
+)
