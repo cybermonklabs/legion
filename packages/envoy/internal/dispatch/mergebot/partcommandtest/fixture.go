@@ -65,7 +65,7 @@ query)
 	*'//pkg:other_test'*'source file'*) printf '%s\n' '//pkg:BUILD.bazel' '//pkg:other.txt'; exit 0 ;;
 	*) echo "unexpected query: $expr" >&2; exit 2 ;;
 	esac ;;
-cquery) printf '@@%s\n' "${labels[@]}" ;;
+cquery) printf 'compatible <target @@%s>\n' "${labels[@]}" ;;
 info)
 	case ${*: -1} in
 	bazel-testlogs|output_base) printf '%s\n' "$SPECIMEN_LOGS" ;;

@@ -151,7 +151,7 @@ query)
 		*) echo 'sh_test rule //:sample_test' ;;
 	esac
 	;;
-cquery) echo '//:sample_test' ;;
+cquery) echo 'compatible <target //:sample_test>' ;;
 info) exit 1 ;;
 test)
 	bep='' commit='' base=''
