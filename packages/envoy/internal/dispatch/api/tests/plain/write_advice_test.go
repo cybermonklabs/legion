@@ -781,7 +781,7 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 			if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
 				return fmt.Errorf("lift statement_timeout for the count: %w", err)
 			}
-			probe.next.Store(tx.Conn())
+			probe.next.Store(store.ConnForTest(tx))
 		case "your_open_asks":
 			statement := probe.count.Load()
 			if statement == nil {

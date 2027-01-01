@@ -252,7 +252,7 @@ func (s *DecisionStep) RunByHand(ctx context.Context, project string, convert, d
 	if err != nil {
 		return DecisionPass{}, err
 	}
-	defer conn.release(s.logger)
+	defer conn.release(ctx, s.logger)
 	if _, err := conn.lock(ctx, &stepPhasesLock, true); err != nil {
 		return DecisionPass{}, fmt.Errorf("take the decision step's lock: %w", err)
 	}
