@@ -84,8 +84,8 @@ func connect(servers []string, clk clock.Clock, login nats.Option) (*Hub, error)
 	return h, nil
 }
 
-// Close ends the connection and every call on a connection of its own. A call after Close, or after
-// nats.go closed the connection for good, fails with nats.ErrConnectionClosed.
+// Close ends the connection and every call on a connection of its own. A call after Close fails with
+// nats.ErrConnectionClosed.
 func (h *Hub) Close() {
 	h.end()
 	h.stop()
@@ -93,7 +93,7 @@ func (h *Hub) Close() {
 }
 
 func (h *Hub) definite(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	if h.life.Err() != nil || h.conn.IsClosed() {
+	if h.life.Err() != nil {
 		return nil, nats.ErrConnectionClosed
 	}
 	ctx, cancel := context.WithCancel(ctx)
