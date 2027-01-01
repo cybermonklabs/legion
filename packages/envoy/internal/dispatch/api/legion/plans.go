@@ -65,8 +65,8 @@ type finishedIssuesRead struct {
 // snapshot, so an answer holds no issue written after the moment its access was checked.
 func (s *Server) readProjectFinished(ctx context.Context, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
 	var read finishedIssuesRead
-	err := legionkit.Of(s.Server).InReadSnapshot(ctx, func(tx pgx.Tx) error {
-		ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -76,9 +76,7 @@ func (s *Server) readProjectFinished(ctx context.Context, project string, window
 		if _, err := s.LoadProject(ctx, tx, project); err != nil {
 			return err
 		}
-		if core.ViewerHidesRows(ctx) {
-			filter.VisibleProjects = append([]string{}, viewer.Sees...)
-		}
+		filter.VisibleProjects = core.SeenProjects(ctx, nil)
 		read, err = projectFinishedIssues(ctx, tx, project, window, filter)
 		return err
 	})
@@ -90,20 +88,8 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 	if err != nil {
 		return finishedIssuesRead{}, err
 	}
-	var tasks []*workflowstore.PlanTask
-	for _, issue := range finished.Issues {
-		if issue.Plan != nil {
-			for i := range issue.Plan.Tasks {
-				tasks = append(tasks, &issue.Plan.Tasks[i])
-			}
-		}
-		for _, selection := range issue.Plans {
-			for i := range selection.Tasks {
-				tasks = append(tasks, &selection.Tasks[i])
-			}
-		}
-	}
-	if _, err := core.RedactVisiblePlanReferences(ctx, q, tasks); err != nil {
+	facts, err := legionkit.PlanFactsOf(ctx, q, finished.Issues)
+	if err != nil {
 		return finishedIssuesRead{}, err
 	}
 	read := finishedIssuesRead{
@@ -113,27 +99,11 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 	}
 	for index, issue := range finished.Issues {
 		listed := model.FinishedIssue{
-			Issue: issue.Issue, Title: issue.Title, ClosedAt: issue.ClosedAt,
-			Plans:     make([]model.PlanRecord, len(issue.Plans)),
-			Ratings:   make([]model.PlanRating, len(issue.Ratings)),
-			StartedAt: issue.StartedAt, EndedAt: issue.EndedAt, FailedSteps: issue.FailedSteps,
-			Attempts: issue.Attempts, Failures: issue.Failures,
-			SetModelSteps: model.SetModelSteps(issue.SetModelSteps),
-			Fixes:         issue.Fixes,
+			Issue: issue.Issue, Title: issue.Title, ClosedAt: issue.ClosedAt, FailedSteps: issue.FailedSteps,
+			PlanFacts: facts[index],
 		}
-		if issue.Plan != nil {
-			plan := core.PlanRecord(*issue.Plan)
-			listed.Plan = &plan
-		}
-		for place, selection := range issue.Plans {
-			listed.Plans[place] = core.PlanRecord(selection)
-		}
-		if issue.Experiment != nil {
-			drawn := *issue.Experiment
-			listed.Experiment, listed.Variant = &drawn.Experiment, &drawn.Variant
-		}
-		for place, rating := range issue.Ratings {
-			listed.Ratings[place] = model.PlanRating(rating)
+		if len(listed.Plans) != 0 {
+			listed.Plan = &listed.Plans[0]
 		}
 		if issue.StartedAt != nil && issue.EndedAt != nil && !issue.EndedAt.Before(*issue.StartedAt) {
 			seconds := int64(issue.EndedAt.Sub(*issue.StartedAt) / time.Second)
