@@ -1058,8 +1058,8 @@ async function resetDatabaseOnce(): Promise<void> {
         -- Unlike TRUNCATE, a DELETE fires the row triggers, and some write another table: the
         -- delivery tables log their own deletions into delivery_changes, a delete of a text's
         -- references or blocks owes refs_forms_owed its source, and a delete of an issue, a
-        -- text or a document queues search_items_queue and search_term_queue. So a pass that
-        -- emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes again.
+        -- text or a document queues search_items_queue. So a pass that emptied a table whose
+        -- deletion fires one (pg_trigger's tgtype bit 8) probes again.
         -- refs_forms_owed is such a table too (refs_forms_owed_decisions_relay, migration
         -- 20261126040100, refs_forms_owed_store_relay, migration 20261206140100, and
         -- refs_forms_owed_result_relay, migration 20261211023100): each relay writes its queue

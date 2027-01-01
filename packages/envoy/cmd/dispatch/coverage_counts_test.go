@@ -445,7 +445,6 @@ func requireCoverageWriterLocks(t *testing.T, database *store.Store, upkeep, blo
 	tables := []string{
 		"artifact_version_forms", "artifact_versions", "artifacts", "check_results", "components",
 		"embeddings", "handoffs", "issues", "route_roster", "search_upkeep_state",
-		"server_process_excerpts_owed_by_document", "server_process_keyword_spec_vectors",
 		"server_process_search_upkeep", "server_processes",
 	}
 	if upkeep {

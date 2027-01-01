@@ -27,11 +27,7 @@ package legionfacts
 // Three statements of the rest are not 6fe28d84's: the file holds legionProjects' read (scope.go's
 // legionProjectsQuery), the server registry's read (processes.Live) and ReadRepos' read (facts.go's
 // reposStatement) as this head sends them, each in the place of 6fe28d84's text, which a recording
-// writes and which is replaced again after it. The registry reads keyword registration from
-// server_process_keyword_spec_vectors (missing reads as 0), whether it registered a row in
-// server_process_excerpts_owed_by_document, and the version form it reads from
-// server_process_version_forms (missing reads as 0). These registrations have their own tables so
-// their migrations take no lock on server_processes.
+// writes and which is replaced again after it.
 // None of the three is one of the nine rewritten reads, so the comparison counts each among the
 // rest.
 
