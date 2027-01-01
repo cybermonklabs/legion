@@ -1099,7 +1099,7 @@ In one row each of these steps goes at once one time: the sign-in for another lo
 Every further list of the row goes after 5, 10, 20 and every 30 seconds, and the one that follows on the answer to a list which has waited so goes at once if it is another step.
 A list counts as one that has waited only where the row's pause has held it, and not where a slow save has.
 The repeat after `changed` stays free behind the sign-in that the same answer asked for (`owesRepeat`).
-A question has nothing to repeat, so a `changed` to it makes no later list free.
+A question has nothing to repeat, so a `changed` to it can free the next list, and no later one.
 The row ends when an answer leaves no list due and nothing to save, also where a list was too long for its one change.
 New rights begin a row of their own.
 A sign-in that a heartbeat, a live copy or a read has begun goes without the row's pause (`ownStart`).
@@ -1617,7 +1617,8 @@ A frame or a reply that cannot go out now is dropped and its call says so, since
 Each pair of things that can be open at once is open in one of those starts.
 From each new state all faults but one are healed, without a new connection where one stands, and then all mail has to come and the place has to reach the end.
 Its judge (`test/native/session-judge/`) sees the calls, the answers, the host's words, the clock and that service, and nothing of the state of the library.
-It counts the row of the lists by the answers and the calls alone: from the third answer of a row on, the next list may wait for the row's pause, and at most a quarter longer.
+It counts the row of the lists by the calls and the answers, and the open saves and the host's wishes say when that row ends.
+From the third answer of a row on, the next list may wait for the row's pause, and at most a quarter longer.
 By itself the test plays single events, and `bun_test_native_session_events` does so in shares with each change.
 `LEGION_TEST_SESSION_DEPTH=2` plays every order of two.
 The target `bun_test_native_session_orders` does that in shares, together with `bun_test_native_session`, `bun_test_native_session_long` and `bun_test_native_session_search`.
