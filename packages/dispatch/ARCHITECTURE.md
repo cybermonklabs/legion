@@ -287,6 +287,7 @@ Each concern goes through one module (paths under `web/src/`):
   A lost live connection and an event that names a change of access are no refusal, so neither takes a drawn page away.
   After such an event, and when Dispatch cannot say that the replay after a lost connection is complete, the reads of `accessSensitiveReads` that nothing observes lose their answers at once; the others keep theirs until they are answered or refused.
   The issue query that a document draws is the exception (`discardData`): its rows go at once, drawn or not, since an access change can take single rows out of it.
+  At a change of access and after an incomplete replay, the references of an issue and their counts go at once for the same reason (`accessChangeReads`).
   A read that loses its answer so forgets that it failed, but not that it was refused.
   A refusal outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
   The thread open beside the list follows the read that lists it, also under a filter that asks for no threads.
@@ -308,7 +309,7 @@ Each concern goes through one module (paths under `web/src/`):
   The Legion block, Referenced by, an issue's activity, the Conversation, the Reviews dialog and the check of a lost token's projects say a failed read in a line beside what they keep.
   So does an opened, paged list of an issue's references in Artifacts; the counts above it keep what they have without a line.
   The default assignees in Settings keep what they have under the line of the projects, and have a line of their own where Dispatch refuses the read or a listed project has none in it.
-  The lists of the old issue page's Threads tab keep what they have loaded at any failed read, a refusal too, but for the handoffs, which a 403 or 404 takes out, under one line with Retry: a reader who loses the issue loses the page at the issue's own read.
+  The lists of the old issue page's Threads tab keep what they have loaded at any failed read, a refusal too, but for the handoffs, which a 403 or 404 takes out, under one line, with Retry unless Dispatch refused the read: a reader who loses the issue loses the page at the issue's own read.
 
 - The conversation tree and its views (`features/conversation-tree/`) are drawn from one read, which counts among the issue page's reads while one of them is shown (`IssueRefreshFailed`), so an outage of the issue and its tree draws one line with one Retry; a refusal gives the tree's place alone to its error.
   While Plan is shown, that line also answers for the read of the plan's blocks, and for the tree only where a step of the plan serves a requirement, since Plan draws no tree otherwise.
@@ -321,7 +322,7 @@ Each concern goes through one module (paths under `web/src/`):
   That error's Retry reads every failed read that the view draws, and its words say where the threads on the page are old too, so no second line stands beside it.
   While that read is out, outside Done, the loaded rows that the new choice holds too stand, or a skeleton where no question does, and the Filter panel shows no counts.
   `inboxDraws` (`features/inbox/inbox-draws.ts`) says once what the page draws from these reads.
-  A press that chooses another list, or that starts the read of the threads, stays the reader's press until that read ends (`usePressOfRead` in `hooks/read-button.ts`), so after a refusal the error's Retry gets the focus that the pressed control had.
+  A press that chooses another list, or that starts the read of the threads, stays the reader's press until that read ends (`usePressOfRead` in `hooks/read-button.ts`), so the error of that read gets the focus that the pressed control had.
   A refusal passed on between the Inbox's reads ends with the answer of any of them, and one of the number's own with a list's answer, which carries the number.
 
 - Approve and Request changes send nothing while the document they act on may be old, and say why in sight, because the reader would judge a text that may not be the newest; the Inbox's Approve answers a request that names a version, so it is free only once the pane has drawn the text of its version, which `VersionView` tells the pane (`VersionTextState`), and where the request names no newer version than that, whatever the state of the read.
@@ -351,10 +352,12 @@ Each concern goes through one module (paths under `web/src/`):
 - A page's error is `components/PageError.tsx`, or the issue page's `IssueLoadError.tsx`; Collaborators, Plan tasks, Verification checks, delivery settings, margin comments, agent exchanges, broadcasts, document reviews, deleted documents and subscribed agents draw `components/SectionError.tsx`, with every read of the part.
   The Pinned tab's `QueryError` uses the same focus rule through `useErrorControl`.
   Its Retry or way back takes the focus that went with the page while the reader's press lasts (`takeFocusOfReplaced` in `components/focus-place.ts`).
-  Beyond the press, such an error takes the focus after a save of the reader's own, also one that armed no press: a menu's, a number key's, or one of a box that saves as the reader leaves it (`pressOfSave`).
+  A refusal has no Retry, so an error with no way back either hands that focus to its own link, else to the nearest idle control in sight before it in its part of the page, else to that part (`landAtError`).
+
+- Beyond the press, a page's error takes the focus after a save of the reader's own, also one that armed no press: a menu's, a number key's, or one of a box that saves as the reader leaves it (`pressOfSave`).
   The page does not keep which control a save was made from, only its saves: how many are out, and when the reads of the last one that was or may have been made had their answer (`pressSaveOut`); a quiet write and one that the page makes (`writtenByThePage`) are none.
   The shell ends them as the reader goes to another page (`endSavesOfPage` in `app.tsx`): an issue with its tabs, threads and documents is one page, a project with its tabs is one, and each document of a project is one of its own.
-  While one is out, and for `ACTION_BOUND_MS` after its reads, the error's button takes the focus if the control that has it goes with the place, also where the reader has gone on to another control since, or went while the save was out.
+  While one is out, and for `ACTION_BOUND_MS` after its reads, the error takes the focus if the control that has it goes with the place, also where the reader has gone on to another control since, or went while the save was out.
   A reader who is in a text box and has typed there since their last save is not moved, since the next Enter would press that button (`typedSinceSave`); a typed key counts too, since a date box reports nothing before its date is whole.
   Where the control that goes had been scrolled out of sight, the button takes the focus without a scroll, so what the reader reads stays in place.
   Enter in the box ends that at the next save, and so does a save in the task in which the reader presses a key, clicks or leaves the box, or one that the box makes by itself after a pause; a save that had waited and starts while they type does not.
@@ -408,6 +411,7 @@ Each concern goes through one module (paths under `web/src/`):
   The button hears of its read only after the click, so the press waits `FRAME_WAIT_MS` for the read to begin; behind another read of the list, such as its refresh, that wait starts once the other read has ended.
   It ends when the button's place goes, so that another person's removal later is not taken for the reader's.
   A cached destination does not end a pager's press: its page-change read can still refuse it and replace the focused control; a later background read starts no press and makes neither step busy.
+  A press of Done's tab, sort, page size or filter in the Issues list lasts until Done has answered, also while the page still asks which build serves (`features/project/done-issues-data.ts`).
   A landing after a press, after a save, on the control of the error that took a page's place, or handed on from a landing before it is on record (`focusGiven` in `components/focus-place.ts`) until the reader moves the focus or leaves the page: a read button, or an error's control, that has the focus so hands it on in turn as it goes, once its own reads have answered, with one limit of time from the first landing on (`giveFocusBack`).
   A switch to another window is no move of the focus and leaves the record.
   Whether they have answered is asked at that moment (`stateNow`), since React takes the button away without drawing it again; a read that carries only a flag counts as answered where it was out until then, so an error of an item that another person can remove, such as a card or a comment, needs the read's own state.
