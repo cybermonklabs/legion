@@ -62,6 +62,37 @@ it calls the daemon's routes with grants minted for its registered session: `han
 
 The driver compiles there, and A2 needs only the `spec` step, which a daemon from before the change records too.
 
+## `automatic-upgrade-kind.sh`
+
+It builds the driver with cgo, since the test binary's SQL check parses statements with PostgreSQL's parser; the driver runs in the worker image, so that image's C library must be as new as the host's.
+
+|step|what it holds|
+|:---|:---|
+|`no-controller-took-a-turn`|the project's controller sent no model request and the cluster lists no controller pod; a request without a system prompt, as Oh My Pi's thinking probe sends, is no role's turn|
+
+## `check-states.sh`
+
+The project and its issues are made through Dispatch's routes, and the daemon's record of each issue is seeded on its open pull request, with its spec's design gate opened: in testing, or, for the tester pane's issue, admitted, so that the daemon starts the tester from the issue's task plan.
+A case may also file issues while it runs, without the label `legion`; the driver is then the team of their tasks.
+The project's default repository is the first selected case's.
+The driver first names every selected case's repository as the default once, because Dispatch reads a repository's GitHub id then, and otherwise only in a later pass.
+
+### The `applicability` group
+
+The tester is a real Oh My Pi process under `legion worker-shim`, with a scripted model stand-in (the tester pane).
+The daemon starts that tester from a plan of one implementation, which the driver reports, and one test.
+The tester's model request waits for the driver to release that call.
+Oh My Pi ends a request after five minutes and sends it again, so the stand-in gives each repeat the same call.
+The driver records results and a test handoff with the real `dispatch` command under that pane's registered session, then releases its `handoff_complete` call.
+The daemon's record holds each seeded issue's spec step of the design gate opened, as an issue in testing has it, since the merge bot reads that gate before it stages or lands a pull request.
+`one-function` and `unnamed-gates` file their issues when they run, without the label `legion`: the driver opens their design gate through Dispatch and reports one implementation and one review for each pull request.
+The reports name the pull requests, because a plan can name one only in the issue's own repository.
+`unnamed-gates` first waits until a real group holds each unnamed pull request, because missing task evidence leaves one out for the same reason as a failed check.
+
+| Row | Input | Assertions |
+| :--- | :--- | :--- |
+| `unnamed-gates` | Pass both named checks, and pass `k1` on two unnamed branches, one in each repository, until real groups hold both; then retract those two passes and fail `k1` there; run the real bot in land mode. | Both named pull requests actually merge into their real git origins; after those merges, both unnamed pull requests remain unmerged and real groups leave them out for `issue_results_not_passed`. |
+
 ## `claude-backend-tmux.sh`
 
 The rig is scratch Postgres, NATS, Envoy listener and native Dispatch from `lib/rig.sh`, the workflow's vocabulary from `lib/workflow.sh`, the transcript checks from `lib/claude-transcript.sh` over the transcript's file on the devbox, `admission_cap: 1`, and the design gate off, so planning starts with no approval.
