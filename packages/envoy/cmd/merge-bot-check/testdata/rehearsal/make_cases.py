@@ -508,7 +508,7 @@ def render(**v):
         attempts.append(("12:30:00", "12:34:00", "success"))
     if v.get("second_run_third_attempt_same_second"):
         attempts.append(("10:48:30", "10:48:50", "failure"))
-    s2a = staging("s2a", "g2", base2, g2, "10:40:00", push(9201, "10:40:05", "10:40:10"), verdict="splits", ended="10:48:30")
+    s2a = staging("s2a", "g2", base2, g2, "10:40:00", push(9201, "10:40:05", "10:40:10"), verdict="splits", ended="10:44:20" if v.get("second_run_other_commit") else "10:48:30")
     run(9201, s2a["sha"], attempts)
     first_test = "success" if v.get("second_run_first_passed") else "failure"
     jobs[(9201, 1)] = [job(92011, "test", 1, first_test, "10:40:30", "10:43:50"), job(92012, "lint", 1, "success", "10:40:30", "10:41:30")]
@@ -530,10 +530,10 @@ def render(**v):
         run(9211, s2r["sha"], [("10:44:50", "10:48:00", "failure")])
         split_of = "s2r"
     h201_left = head(201, "-other") if v.get("planted_other_head") else head(201)
-    on_pull = v.get("planted_reason_on_pull") or v.get("planted_reason_on_pull_and_issue") or v.get("planted_pull_comments_repeat")
+    on_pull = v.get("planted_reason_on_pull") or v.get("planted_reason_on_pull_and_issue")
     told_late = v.get("planted_told_after_window")
     left201 = [departure("s2b", 201, h201_left, "failed_alone", 9202, "//tests:planted (fail-on-test-branch is present)", "12:05:01" if told_late else "10:57:31",
-                         tell=not (v.get("planted_no_reason") or v.get("planted_reason_on_pull") or v.get("planted_pull_comments_repeat")),
+                         tell=not (v.get("planted_no_reason") or v.get("planted_reason_on_pull")),
                          reason_text=planted_reason_text(v))]
     if v.get("planted_pull_header_late"):
         pull_comments[201] = [{"id": 7001202, "user": {"login": "someone", "type": "User"}, "body": told_body[0].split("\n")[0] + "\n",
@@ -543,8 +543,9 @@ def render(**v):
     if on_pull:
         pull_comments[201] = [{"id": 7001201, "user": {"login": "merge-bot[bot]", "type": "Bot"}, "body": told_body[0],
                                "created_at": at("10:57:32"), "updated_at": at("10:57:32"), "author_association": "NONE"}]
-        if v.get("planted_pull_comments_repeat"):
-            pull_comments[201] = pull_comments[201] * 2
+    if v.get("planted_pull_comments_repeat"):
+        pull_comments[201] = [{"id": 7001201, "user": {"login": "sjawhar", "type": "User"}, "body": "A note on #201.\n",
+                               "created_at": at("10:30:00"), "updated_at": at("10:30:00"), "author_association": "OWNER"}] * 2
     if v.get("planted_comment_missing"):
         comments[issue(201)] = [c for c in comments[issue(201)] if c["author"]["kind"] != "system"]
     if v.get("planted_two_comments"):
@@ -670,7 +671,7 @@ def render(**v):
         elif v.get("silent_warn_before_pass"):
             warn_since, waited = "11:13:00", "11m20s"
         elif v.get("silent_since_fraction"):
-            warn_since, waited = "11:14:19.500", "10m0.5s"
+            warn_since, waited = "11:14:19.500", "10m1s"
         else:
             warn_since, waited = "11:14:20", "20m0s" if stayed else "10m0s"
         line(leave, "WARNING", STANDSTILL, repo=REPO, staging=s3["id"], group=s3["group_id"],
@@ -686,6 +687,10 @@ def render(**v):
         line("11:24:30", "WARNING", STANDSTILL, repo=REPO, staging=s3["id"], group=s3["group_id"],
              reason="a step of the landing fails each time, with an error that the merge bot's log holds", member=0,
              since=at("11:14:00"), waited="10m30s")
+    if v.get("silent_page_late_other_line"):
+        line("11:34:00", "WARNING", STANDSTILL, repo=REPO, staging=s3["id"], group=s3["group_id"],
+             reason="a step of the landing fails each time, with an error that the merge bot's log holds", member=0,
+             since=at("11:24:00"), waited="10m0s")
     if v.get("silent_member_merged"):
         before = tip[0]
         m301 = merge(301)
@@ -877,6 +882,14 @@ def render(**v):
         put("log", {"entries": None})
     else:
         entries = sorted(log, key=lambda e: e["timestamp"])
+        if v.get("restart_replica_unseen"):
+            entries = [e for e in entries if e["resource"]["labels"]["pod_name"] != old_pods[1]]
+        if v.get("log_foreign_container_copy"):
+            i = next(i for i, e in enumerate(entries) if e.get("jsonPayload", {}).get("message") == STANDSTILL and e.get("jsonPayload", {}).get("member") == 301)
+            copy = json.loads(json.dumps(entries[i]))
+            copy["insertId"] = sha("foreign copy")[:16]
+            copy["resource"]["labels"].update(container_name="envoy-other", pod_name="other-0")
+            entries.insert(i, copy)
         if v.get("log_entry_unparseable"):
             entries.insert(1, {"logName": "projects/%s/logs/stdout" % PROJECT, "timestamp": at("10:07:01"), "insertId": "unparseable",
                                "resource": entries[0]["resource"], "textPayload": "dispatch: starting"})
@@ -988,6 +1001,9 @@ CASES = {
     "silent-survivor-found-done": ({"silent_survivor_found_done": True}, "As good, and #303's only journal row is found_done, intended at 11:24:46 with no status post: the bot found #303 merged at 11:24:44, and the journal holds no call that merged it, so whether the bot merged #303 is unknown."),
     "planted-survivor-found-done": ({"planted_survivor_found_done": True}, "As good, and #202's only journal row in the staging where it ran again is found_done, intended at 11:02:06 with no status post: the bot found #202 merged at 11:02:04, and the journal holds no call that merged it, so whether the bot merged #202 is unknown."),
     "repo-mixed-case": ({"repo": "CyberMonkLabs/merge-queue-spike"}, "As good, and the record names the repository as CyberMonkLabs/merge-queue-spike: GitHub and Dispatch read repository names without case, and the bot writes them in lower case."),
+    "silent-page-late-alert-other-line": ({"silent_page_alert_too_late": True, "silent_page_late_other_line": True}, "As silent-page-alert-too-late, and the bot logs another stand-still WARN line from the same pod for the repository at 11:34:00, 30 seconds before the alert opens: the alert can be the page of either line, so whether #301's line paged is unknown."),
+    "log-foreign-container-copy": ({"log_foreign_container_copy": True}, "As good, and the log record also holds a copy of #301's WARN line at the same time from pod other-0 of container envoy-other: the live read asks only for the bot's container, so a replay reads the record as good."),
+    "restart-replica-unseen": ({"restart_replica_unseen": True}, "As good, and the bot's log holds no line of the old pod dispatch-2: two new pods start during the landing, and the log shows one pod that ran when it began, so a pod that ran the landing may be missing from the log."),
     "merge405-call-posted-after-window": ({"merge405_call_posted_after_window": True}, "As merge405-later-call-after-window, and the bot's intent of that call is at 11:59:59, in the window: its status post, and so its call, comes after the window."),
     "merge405-later-call-after-window": ({"merge405_later_call_after_window": True}, "As good, and #401's staging has not ended: a refused call comes after the window."),
     "planted-reason-on-pull": ({"planted_reason_on_pull": True}, "#201's departure is told only in a GitHub App's comment on its pull request: no merge bot code writes one, so whether the bot told it is unknown."),
@@ -1034,7 +1050,7 @@ CASES = {
     "planted-comment-missing-reason-on-pull": ({"planted_comment_missing": True, "planted_reason_on_pull_and_issue": True}, "#201's departure names a Dispatch comment its issue does not hold, and a GitHub App's comment on its pull request tells it."),
     "planted-two-comments": ({"planted_two_comments": True}, "#201's issue holds two departure comments for it."),
     "planted-reason-on-pull-and-issue": ({"planted_reason_on_pull_and_issue": True}, "#201's departure is told on its Dispatch issue and again in a GitHub App's comment on its pull request: whether that is the bot's second comment is unknown."),
-    "planted-pull-comments-repeat": ({"planted_pull_comments_repeat": True}, "The record of #201's pull request comments holds one comment twice, with one id."),
+    "planted-pull-comments-repeat": ({"planted_pull_comments_repeat": True}, "As good, and the record of #201's pull request comments holds a person's note twice, with one id."),
     "planted-merged-before-window": ({"planted_merged_before_window": True}, "GitHub merged #201 before the window."),
     "planted-comment-pages-repeat": ({"planted_comment_pages_repeat": True}, "The record of #201's Dispatch comments holds its departure comment twice, with one id."),
     "planted-nested-file": ({"planted_nested_file": True}, "#201 adds tests/fail-on-test-branch, not the file at the repository root."),
@@ -1058,7 +1074,7 @@ CASES = {
     "second-run-started-after-split-jobs-unreadable": ({"second_run_started_after_split": True, "second_run_jobs_unreadable": True}, "As second-run-started-after-split, and GitHub answers 502 for attempt 2's jobs: the attempt's start after the split still fails."),
     "second-run-third-attempt-same-second": ({"second_run_third_attempt_same_second": True}, "The failed run runs a third time at 10:48:30, the second the group splits in: GitHub gives whole seconds, so whether it ran before the split is unknown."),
     "no-second-run": ({"no_second_run": True}, "The planted group's failed run has no second attempt."),
-    "second-run-other-commit": ({"second_run_other_commit": True}, "The bot runs the planted group again at another staging commit, not the failed job at the same one."),
+    "second-run-other-commit": ({"second_run_other_commit": True}, "The first staging of the planted group ends when its run fails, and the bot stages the group again at another staging commit: it does not run the failed job again at the same one."),
     "second-run-started-after-split": ({"second_run_started_after_split": True}, "Attempt 2 started after the group split."),
     "second-run-ended-after-split": ({"second_run_ended_after_split": True}, "Attempt 2 started before the group split and ended after it."),
     "second-run-ended-before-child": ({"second_run_ended_before_child": True}, "Attempt 2 ended after the group split and before its first half started."),
@@ -1102,7 +1118,7 @@ CASES = {
     "silent-page-policy-changed": ({"silent_page_policy_changed": True}, "The stand-still alert is of a policy whose condition is now of another line: whether it was the page of #301's WARN line is unknown."),
     "silent-page-alert-too-late": ({"silent_page_alert_too_late": True}, "Cloud Monitoring opens the stand-still alert 10 minutes and 10 seconds after the WARN line, from its pod and for its repository: the check text gives a page no time limit, so whether the alert is the line's late page is unknown."),
     "silent-page-read-before-late": ({"silent_page_read_before_late": True}, "No stand-still alert opened, and the check read the alerts 6 minutes and 40 seconds after the WARN line, before a late page could still open."),
-    "silent-since-fraction": ({"silent_since_fraction": True}, "The WARN line's since is 11:14:19.500, and a failed attempt of group 3's run started at 11:14:19, which GitHub gives to the second: which attempt governs the wait is unknown."),
+    "silent-since-fraction": ({"silent_since_fraction": True}, "The WARN line's since is 11:14:19.500 (the bot gives the wait rounded to the second, 10m1s), and a failed attempt of group 3's run started at 11:14:19, which GitHub gives to the second: which attempt governs the wait is unknown."),
     "silent-page-repo-label-empty": ({"silent_page_repo_label_empty": True}, "The stand-still alert's extracted repository label is empty: whether it was the page of the line's repository is unknown."),
     "silent-page-policy-changed-late": ({"silent_page_policy_changed": True, "silent_page_alert_late": True}, "As silent-page-policy-changed, and the alert opens 5 minutes and 10 seconds after the WARN line."),
     "silent-page-no-policy-read-before-late": ({"silent_page_filter_excludes_bot": True, "silent_page_read_before_late": True}, "No policy's condition matches the WARN line now, no alert opened, and the check read the alerts before a late page could still open."),
@@ -1111,7 +1127,7 @@ CASES = {
     "silent-page-policy-changed-open-at-warn": ({"silent_page_policy_changed": True, "silent_page_alert_before_warn": True}, "The only stand-still alert of the repository is of a policy whose condition is now of another line, and it opened before #301's WARN line and was open at it."),
     "silent-page-alert-no-pod": ({"silent_page_alert_no_pod": True}, "The stand-still alert names no pod: whether the WARN line's pod opened it is unknown."),
     "silent-page-alert-late": ({"silent_page_alert_late": True}, "Cloud Monitoring opens the stand-still alert 5 minutes and 10 seconds after the WARN line: whether it is the line's page is unknown."),
-    "silent-page-after-until": ({"until": DAY + "T11:24:40Z"}, "The window ends 20 seconds after the WARN line, and the alert opens after it: the bot's lines after the window, which could have opened it, are unread."),
+    "silent-page-after-until": ({"until": DAY + "T11:24:48Z"}, "The window ends 28 seconds after the WARN line, after #303's merge, and the alert opens after it: the bot's lines after the window, which could have opened it, are unread."),
     "silent-others-not-merged": ({"silent_others_not_merged": True}, "#303 does not merge after #301 leaves."),
     "silent-others-new-staging": ({"silent_others_new_staging": True}, "#303 merges only from a new staging."),
     "silent-others-unanswered": ({"silent_others_unanswered": True}, "The bot's log says that GitHub did not answer #303's read either, over a wait that overlaps #301's: the bot logs the landing's wait, not each member's silence, so whether GitHub left both unanswered at once is unknown."),

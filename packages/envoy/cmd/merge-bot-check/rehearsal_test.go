@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -170,7 +171,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"silent-page-no-policy-read-before-late", 3, []string{"UNKNOWN: silent:", "read at 2027-01-02T11:31:00Z"}},
 		{"silent-since-fraction", 3, []string{"UNKNOWN: silent:", "attempt 2", "same second"}},
 		{"silent-page-alert-late", 3, []string{"UNKNOWN: silent:", "0.standstill301", "after the line"}},
-		{"silent-page-after-until", 1, []string{"UNKNOWN: silent:", "0.standstill301", "outside the window"}},
+		{"silent-page-after-until", 3, []string{"UNKNOWN: silent:", "0.standstill301", "outside the window"}},
 		{"silent-page-other-line", 3, []string{"UNKNOWN: silent:", "alert 0.standstill301", "2027-01-02T11:24:30Z", "which line opened it"}},
 		{"silent-page-read-too-soon", 3, []string{"UNKNOWN: silent:", "read at 2027-01-02T11:26:00Z"}},
 		{"silent-others-not-merged", 1, []string{"FAIL: silent:", "#303 did not merge"}},
@@ -208,6 +209,9 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"silent-survivor-found-done", 3, []string{"UNKNOWN: silent:", "#303", "journal row 9", "found the merge done"}},
 		{"planted-survivor-found-done", 3, []string{"UNKNOWN: planted:", "#202", "journal row 7", "found the merge done"}},
 		{"repo-mixed-case", 3, nil},
+		{"silent-page-late-alert-other-line", 3, []string{"UNKNOWN: silent:", "0.standstill301", "the bot's line at 2027-01-02T11:34:00Z"}},
+		{"log-foreign-container-copy", 3, nil},
+		{"restart-replica-unseen", 3, []string{"UNKNOWN: restart:", "pods of the bot that started during the landing", ": 2 (dispatch-1, dispatch-3)", "ran when it began: 1 (dispatch-0)", "missing from the log"}},
 		{"planted-merged-in-until-second", 3, []string{"UNKNOWN: planted:", "#201", "holds only part of that second"}},
 		{"staging-started-day-before", 3, []string{"UNKNOWN: merge-405:", "started on 2027-01-01, before 2027-01-02"}},
 		{"planted-reason-of-other-departure", 1, []string{"FAIL: planted:", "#201", "gives the bot's reason for not_ready"}},
@@ -1118,10 +1122,12 @@ func TestRehearsalReplayReadsOnlyTheLinesTheLiveReadKeeps(t *testing.T) {
 	if err := json.Unmarshal(log["entries"], &entries); err != nil || len(entries) == 0 {
 		t.Fatalf("case good holds no log entries (%v)", err)
 	}
-	for _, e := range []struct{ pod, severity, message, lease string }{
-		{"dispatch-7", "ERROR", "dispatch duty: take the lease", "merge-window"},
-		{"dispatch-8", "ERROR", "dispatch duty: take the lease", "another-loop"},
-		{"dispatch-9", "ERROR", "dispatch: merge window: journal Dispatch's recorded changes", ""},
+	for _, e := range []struct{ pod, severity, message, lease, project, container string }{
+		{"dispatch-7", "ERROR", "dispatch duty: take the lease", "merge-window", "", ""},
+		{"dispatch-8", "ERROR", "dispatch duty: take the lease", "another-loop", "", ""},
+		{"dispatch-9", "ERROR", "dispatch: merge window: journal Dispatch's recorded changes", "", "", ""},
+		{"dispatch-10", "ERROR", "dispatch duty: take the lease", "merge-window", "", "envoy-other"},
+		{"dispatch-11", "ERROR", "dispatch duty: take the lease", "merge-window", "another-project", ""},
 	} {
 		payload := map[string]string{"message": e.message}
 		if e.lease != "" {
@@ -1129,8 +1135,8 @@ func TestRehearsalReplayReadsOnlyTheLinesTheLiveReadKeeps(t *testing.T) {
 		}
 		entry, err := json.Marshal(map[string]any{"logName": "projects/" + r.Log.Project + "/logs/stdout", "timestamp": "2027-01-02T10:30:00Z", "severity": e.severity,
 			"insertId": e.pod, "labels": map[string]string{"k8s-pod/app": r.Log.App}, "jsonPayload": payload,
-			"resource": map[string]any{"type": "k8s_container", "labels": map[string]string{"project_id": r.Log.Project, "cluster_name": r.Log.Cluster,
-				"namespace_name": r.Log.Namespace, "container_name": r.Log.Container, "pod_name": e.pod}}})
+			"resource": map[string]any{"type": "k8s_container", "labels": map[string]string{"project_id": cmp.Or(e.project, r.Log.Project), "cluster_name": r.Log.Cluster,
+				"namespace_name": r.Log.Namespace, "container_name": cmp.Or(e.container, r.Log.Container), "pod_name": e.pod}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1152,7 +1158,7 @@ func TestRehearsalReplayReadsOnlyTheLinesTheLiveReadKeeps(t *testing.T) {
 	if !pods["dispatch-7"] {
 		t.Error("the replay drops a failed try of the merge window's lease, which the live read keeps")
 	}
-	for _, pod := range []string{"dispatch-8", "dispatch-9"} {
+	for _, pod := range []string{"dispatch-8", "dispatch-9", "dispatch-10", "dispatch-11"} {
 		if pods[pod] {
 			t.Errorf("the replay keeps the line of %s, which the live read does not return", pod)
 		}
