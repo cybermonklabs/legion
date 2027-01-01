@@ -255,7 +255,7 @@ export class CodexHost {
   }
   private namedServers: NativeServers | undefined;
   private native(): NativeServers {
-    this.namedServers ??= nativeServersFor(this.dir);
+    this.namedServers ??= nativeServersFor(this.dir, this.rig.accessBroker);
     return this.namedServers;
   }
   private writeEnvoyConfig(dispatch: string, listener = this.rig.listener): void {

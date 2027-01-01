@@ -302,7 +302,7 @@ export class Host {
   }
   private namedServers: NativeServers | undefined;
   protected native(): NativeServers {
-    this.namedServers ??= nativeServersFor(this.dir);
+    this.namedServers ??= nativeServersFor(this.dir, this.rig.accessBroker);
     return this.namedServers;
   }
   launch(resume: boolean, plugin = this.rig.plugin): Json {

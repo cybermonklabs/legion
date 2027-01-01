@@ -1,18 +1,25 @@
-import { appendFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 export interface NativeServers {
   readonly environment: Readonly<Record<string, string>>;
-  readonly file: Readonly<Record<string, readonly string[]>>;
+  readonly file: Readonly<Record<string, string | readonly string[]>>;
 }
 
 const SWITCH = "HOST_RECORDS_NATIVE_SERVERS";
 const LOOK_EVERY_MS = 2_000;
-const WAYS: Readonly<Record<string, (url: string) => NativeServers>> = {
+type Way = (url: string, signIn: () => Readonly<Record<string, string>>) => NativeServers;
+const WAYS: Readonly<Record<string, Way>> = {
   variable: (url) => ({ environment: { ENVOY_NATIVE_NATS_URL: url }, file: {} }),
   file: (url) => ({ environment: {}, file: { nativeNatsUrls: [url] } }),
   /** The control: the relay's own setting names the server, so the host must connect to it. */
   "as-the-relay": (url) => ({ environment: { ENVOY_NATS_URL: url }, file: {} }),
+  /** envoy.json alone asks for the broker's sign-in, so the host may use only the servers that the file names. */
+  "broker-in-the-file": (_url, signIn) => ({ environment: signIn(), file: { natsAuth: "broker" } }),
+  "broker-in-the-file-and-variable": (url, signIn) => ({
+    environment: { ...signIn(), ENVOY_NATIVE_NATS_URL: url },
+    file: { natsAuth: "broker" },
+  }),
 };
 
 /**
@@ -20,7 +27,7 @@ const WAYS: Readonly<Record<string, (url: string) => NativeServers>> = {
  * as NATS does, and writes each connection and the client's name to native-servers.jsonl in `directory`. Its own first
  * connection, `self-check`, shows that it hears a client. The file also names each process that has the server in its environment.
  */
-export function nativeServersFor(directory: string): NativeServers {
+export function nativeServersFor(directory: string, broker?: string): NativeServers {
   const way = process.env[SWITCH];
   if (way === undefined || way === "") return { environment: {}, file: {} };
   const named = WAYS[way];
@@ -73,5 +80,15 @@ export function nativeServersFor(directory: string): NativeServers {
       } catch {}
     }
   }, LOOK_EVERY_MS).unref();
-  return named(url);
+  return named(url, () => {
+    if (broker === undefined) throw new Error(`${SWITCH}=${way} needs the stack's secrets broker, which this host's stack does not start`);
+    const tokenFile = join(directory, "machine-token");
+    writeFileSync(tokenFile, "host-records-proof-placeholder", { mode: 0o600 });
+    return {
+      AGENT_SECRETS_URL: broker,
+      AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+      AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+      PERSON_SIGNIN_TRADE: "off",
+    };
+  });
 }
