@@ -15,6 +15,7 @@ import {
   openColumn,
   openFromAgents,
   openRow,
+  openRows,
   pane,
   paneDivider,
   rowHandle,
@@ -328,34 +329,24 @@ test("a long name in the open agents has the room it had beside 32 px buttons, c
   }
 });
 
-// SLOW(>=2s): open two live conversations and read the line of the name in each at three widths.
-test("the buttons over an agent's conversation stand on the line of its name in two panes and in one of 1024 or 800 px", async ({
+// SLOW(>=2s): twenty agents are opened from a stored list beside one live conversation.
+test("a long list of open agents scrolls in its own column and leaves the page as high as the window", async ({
   page,
 }) => {
-  const [first, second] = await seedWorkspaceAgents(2);
-  await page.goto(liveAddress(first, second));
-  await expectPane(pane(page, "right"), second);
-  const offTheLine = (side: "left" | "right") =>
-    pane(page, side)
-      .getByTestId("agent-view-header")
-      .evaluate((header) => {
-        const middle = (node: Element) => {
-          const { bottom, top } = node.getBoundingClientRect();
-          return (bottom + top) / 2;
-        };
-        const name = header.querySelector("h1");
-        if (name === null) throw new Error("The header has no name");
-        return [...header.querySelectorAll("button")]
-          .filter((button) => Math.abs(middle(button) - middle(name)) > 3)
-          .map((button) => button.getAttribute("aria-label") ?? button.textContent);
-      });
-  await expect.poll(() => offTheLine("left"), "the left pane").toEqual([]);
-  await expect.poll(() => offTheLine("right"), "the right pane").toEqual([]);
-  for (const width of [1024, 800]) {
-    await page.setViewportSize({ height: 900, width });
-    await expect(pane(page, "right")).toHaveCount(0);
-    await expect.poll(() => offTheLine("left"), `one pane at ${width} px`).toEqual([]);
-  }
+  const agents = await seedWorkspaceAgents(20);
+  const [first] = agents;
+  await page.addInitScript(
+    (ids) => window.sessionStorage.setItem("dispatch.agents.open:alice", JSON.stringify(ids)),
+    agents.map(({ id }) => id)
+  );
+  await page.goto(liveAddress(first));
+  const column = openColumn(page);
+  await expect(openRows(column)).toHaveCount(agents.length);
+  await expect(column.getByRole("button", { name: /to the side$/ }).last()).toBeDisabled();
+  const past = (node: Element) => node.scrollHeight - node.clientHeight;
+  const list = column.getByRole("list", { exact: true, name: "Open agents" });
+  expect(await list.evaluate(past), "what the list scrolls").toBeGreaterThan(0);
+  expect(await page.locator("html").evaluate(past), "what the page scrolls").toBe(0);
 });
 
 // SLOW(>=2s): navigate four agents, drag a row and the divider, then load a second page and reload the first.

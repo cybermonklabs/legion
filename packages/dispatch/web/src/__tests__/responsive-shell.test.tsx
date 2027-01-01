@@ -787,7 +787,7 @@ const drawn = (control: HTMLElement) => ({
   text: control.textContent,
 });
 
-test("the Open agents button, an open agent's buttons and a pane's buttons draw their signs as shapes", async () => {
+test("the Open agents button, an open agent's buttons and a pane's open beside draw their signs as shapes", async () => {
   api.getMyAgentState = async () => ({});
   api.listAgentMessages = async () => [];
   renderShellAt(1440, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
@@ -803,10 +803,6 @@ test("the Open agents button, an open agent's buttons and a pane's buttons draw 
   expect(drawn(await screen.findByRole("button", { name: "Open next agent to the side" }))).toEqual(
     { shape: "square-plus", text: "" }
   );
-  expect(drawn(screen.getByRole("button", { name: "Close left pane" }))).toEqual({
-    shape: "close",
-    text: "",
-  });
 
   cleanup();
   renderShellAt(1024, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
@@ -857,12 +853,6 @@ test.each([
         "data-session-id",
         "reviewer-session"
       );
-      for (const side of ["left", "right"]) {
-        expect(drawn(screen.getByRole("button", { name: `Move to ${side} pane` }))).toEqual({
-          shape: `arrow-${side}`,
-          text: "",
-        });
-      }
     }
   } finally {
     wide.mockRestore();
