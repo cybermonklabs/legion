@@ -1767,14 +1767,14 @@ The push sender, the embedding queue and the search upkeep each use two for thei
 
 ## HNSW heap freezing
 
-Dispatch freezes HNSW-indexed heaps before wraparound autovacuum is due, with index cleanup disabled.
+Dispatch freezes HNSW-indexed heaps before wraparound autovacuum is due, with index cleanup disabled except on the partitions of `meaning_vectors`.
 The HNSW freeze (`packages/envoy/internal/dispatch/hnswfreeze`) runs independently of NATS and the embedder.
 
 Its fixed hourly ticker starts at boot in a process with `worker`, under the normal `hnsw-freeze` duty lease.
 Each pass rediscovers every distinct heap with an HNSW index from `pg_index`, the index's `pg_class` row and `pg_am`, in every schema: each table, partition or materialized view, never a partitioned parent or a temporary table.
 A partitioned parent holds no rows and has no frozen transaction ID of its own, and VACUUM skips another session's temporary table.
 It freezes only heaps with a transaction-ID age strictly greater than `autovacuum_freeze_max_age - 50000000`.
-It runs `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)` outside an explicit transaction.
+It runs `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)` outside an explicit transaction, except on the partitions of `meaning_vectors`, which it freezes together with their indexes (below).
 The login must own the table or have `MAINTAIN` on it.
 
 The direct per-pass connection comes from a copy of the store's connection configuration, names itself `dispatch-hnsw-freeze <process id>` and holds no shared request connection.
@@ -1793,7 +1793,7 @@ Cancellation and errors close it without sending an unlock.
 The dial and cleanup each have a five-second bound.
 A running VACUUM has no statement deadline.
 
-Each qualifying heap gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `lock_timeout` and `verbose` with the raw heap VERBOSE summary.
+Each qualifying heap that is no partition of `meaning_vectors` gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `lock_timeout` and `verbose` with the raw heap VERBOSE summary.
 `lock_timeout` is the value the pass's own session reported for its `lock_timeout` when it set it for the VACUUM (`set_config`'s own result), in the server's own rendering: `30s` in a deployment.
 It is empty only where the pass failed before or at the statement that sets that timeout.
 A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
@@ -1803,11 +1803,22 @@ The actual catalog value is still read and logged.
 The notice handler matches the exact heap, never its separate TOAST summary.
 When the server's shutdown cuts a pass short, each remaining qualifying heap still gets its line, with `outcome` set to `error` and the shutdown's `context canceled`, and the inventory below still follows them.
 
-The first successfully read pass also logs one INFO `dispatch: HNSW freeze inventory` after its table attempts.
+The first successfully read pass also logs one INFO `dispatch: HNSW freeze inventory` after these table attempts.
 It includes `threshold` and `tables`.
 `tables` is a JSON string of `{"table":"schema.table","age":N}` entries sampled before vacuum.
-That inventory includes below-threshold heaps, deduplicates multiple indexes and is `[]` when empty.
+That inventory includes below-threshold heaps and the partitions of `meaning_vectors`, deduplicates multiple indexes and is `[]` when empty.
 Below-threshold heaps get no run line.
+
+After the freezes, the same pass vacuums partitions of `meaning_vectors` with their indexes, on the same connection and one after the other.
+It takes each partition that holds 150 dead rows or more and on which no VACUUM has ended for 20 hours.
+It also takes each partition for which the statistics hold no VACUUM at all, because a crash of the database takes the count of dead rows away with them.
+It freezes each of these partitions whose age is above the threshold, by adding `FREEZE` to the command below.
+A freeze without the indexes would leave the dead entries in the graphs, and PostgreSQL's statistics would no longer count them.
+It begins with the partition that PostgreSQL's catalog (`pg_class.relpages`) holds as the smallest, so a deploy that cuts a long vacuum off costs no other partition its own.
+The largest partition does not depend on this step, because its `autovacuum_vacuum_scale_factor` of 5% starts PostgreSQL's own autovacuum.
+The command is `VACUUM (INDEX_CLEANUP ON, SKIP_LOCKED, PARALLEL 0, PROCESS_TOAST FALSE, VERBOSE)`, with the cost settings of an autovacuum.
+A partition that another session holds locked waits for a later pass.
+Each vacuum gets a `dispatch: meaning graph vacuum` line with `table`, `dead_rows`, `freeze`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `verbose` and, when it is done, `index_scans`.
 
 `DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age.
 `DISPATCH_TEST_HNSW_FREEZE_INTERVAL` sets a positive interval no longer than one hour.
@@ -1859,8 +1870,8 @@ It is a new-table migration: the release before it neither reads nor writes the 
 
 **Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
-The last of them, step 5, runs `legion-envoy-v80.1.0`.
-Any other database that `legion-envoy-v80.1.0` or a later release has not migrated yet, or that still owes an index build, takes only that step 5.
+The last of them, step 5, runs `legion-envoy-v90.0.0`.
+Any other database that neither that release nor a later one has migrated yet, or on which a query of step 5 still shows work, takes only that step 5.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
@@ -2031,7 +2042,7 @@ This version does none of the work that they finish, and reads what that work wr
    Without this work, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
    A read of a plan's task identities can also answer `409` with the code `DOC_SCHEMA`, and then Legion cannot register that plan.
 
-5. Run `legion-envoy-v80.1.0`, or a later release before this one, until the database owes no index build, which is once this query answers no row:
+5. Run `legion-envoy-v90.0.0` until the database owes no index build, which is once this query answers no row:
 
    ```sql
    select d.version, d.schema, d.index_name from index_build_declarations d
@@ -2041,8 +2052,19 @@ This version does none of the work that they finish, and reads what that work wr
          and i.indisvalid and i.indisready and i.indislive and (i.indisunique or not d.unique_build));
    ```
 
-   A server of that release whose roles include `worker` builds the indexes.
+   and until it has copied how far the delivery of each older event is, which is once this query answers true:
+
+   ```sql
+   select seeded from event_delivery_rollout;
+   ```
+
+   A server of that release whose roles include `worker` does both.
    Then upgrade to this version, or start the auto-deployer's service again, which does it for you.
+
+This version reads how far the delivery of an event is from `event_delivery_state` alone, and copies nothing there from older events.
+Where that copy has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing.
+Going back to an earlier release that has the table `event_delivery_rollout` needs no step.
+Going back further needs the steps under [Event delivery state](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#event-delivery-state) first, or the outbox of that release can record nothing.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 Before you restore a dump of a Dispatch database, look for the four roles that its migrations make on the target server:
@@ -2461,19 +2483,16 @@ To undo it, run `alter database <database> reset max_parallel_maintenance_worker
 
 Leave the row of either migration in `schema_migrations`: no later run sets the default again while it stands, and this version refuses a database without it.
 
-Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving.
+Every server whose roles include `worker` starts two background repairs, and a step-on one a third; none of them holds up serving.
 The leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
 The overdue check starts earlier, while a step-on server waits for release prerequisites.
-Two repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens` and `seed-event-delivery-state`.
+`retire-plain-refresh-tokens` runs on a lease-pool reservation, under a lease of its own.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
 doubles up to 64 minutes, and each adds up to a tenth more at random.
-An attempt of `seed-event-delivery-state` in which a page returns without an error, or which gets past an event that another transaction held, makes the next wait the first wait again, so a large history is copied in attempts of up to 30 seconds with about a minute between them.
-What a repair committed stays written (tokens, event delivery state in batches of 500), so a server that takes over after another dies starts from what is left.
-The delivery-state seed persists its cursor below the safe event horizon and keeps reads available through legacy fallback views until it finishes.
-`event_delivery_rollout` reports `cursor_id`, the migration's fixed `through_id` watermark, `seeded` and `legacy_writes`; this release keeps legacy writes enabled.
+What a repair committed stays written (tokens in batches of 500), so a server that takes over after another dies starts from what is left.
 
 - The token repair revokes each refresh token still stored in plain text at the sign-in issuer,
   then clears it, and logs `dispatch: retired the refresh tokens stored in plain text` with the
@@ -2520,7 +2539,7 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v90.0.0` (`175e90fbc9c3`), the rollback floor.
+Do not roll Dispatch back past `legion-envoy-v90.0.0` (`175e90fbc9c3`), the rollback floor: this version keeps the delivery of an event in `event_delivery_state` alone, and the migrated database refuses an earlier build's record of a send.
 A build before `legion-envoy-v80.1.0` reads and writes tables and columns that this version removes
 ([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
 A server of a release before `legion-envoy-v66.1.0` stores words joined by a `/` in a name as one word, so a search by one of them can miss the item until the item next changes under this version.

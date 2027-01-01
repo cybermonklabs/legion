@@ -35,6 +35,7 @@ import {
   userHeaders,
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
+import { issueCheckIn, moveCheckInClock, recordReminder, turnOnCheckIn } from "./check-ins";
 import { codeSamples } from "./code-samples";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -49,6 +50,8 @@ import {
   responseAttributionHeader,
   webDistOf,
 } from "./harness-processes";
+import { inboxPane, inboxRow, openCardMore, selectRow } from "./inbox-pane";
+import { replyRowId, seedCommentThread } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
@@ -476,6 +479,53 @@ const agentImagesChunk = /^\/assets\/agent-images-[A-Za-z0-9_-]+\.js$/;
 
 const membersChunk = /^\/assets\/MembersSection-[A-Za-z0-9_-]+\.js$/;
 
+async function seedCheckInVisit(issue: string): Promise<Visit> {
+  const thread = await seedCommentThread(
+    issue,
+    "Is the canary ready?",
+    "The canary checks have passed.",
+    session
+  );
+  const destination = await seedCommentThread(
+    issue,
+    "When will the rollout end?",
+    "We will post the final status here.",
+    session
+  );
+  const process = "a";
+  await turnOnCheckIn("alice", issue, thread, session.session_id, process);
+  const { check_in: checkIn } = await issueCheckIn(issue, "alice", process);
+  if (checkIn === null) throw new Error(`No check-in for ${issue}`);
+  await moveCheckInClock(checkIn.interval_hours * 3600 + 60, process);
+  try {
+    expect(await recordReminder(issue, session.session_id, checkIn.id, process)).toMatchObject({
+      status: 201,
+    });
+  } finally {
+    await moveCheckInClock(0, process);
+  }
+  const currentRow = replyRowId(thread);
+  const destinationRow = replyRowId(destination);
+  return {
+    after: async (page) => {
+      const pane = inboxPane(page);
+      await selectRow(page, currentRow);
+      const card = pane.locator(`[data-inbox-thread-card="${thread}"]`);
+      await expect(card.locator("[data-check-in-foot-line]").getByRole("button")).toBeVisible();
+      const reminder = card.locator("[data-check-in-line]");
+      await reminder.getByRole("button").click();
+      await expect(reminder.locator("[data-check-in-reminder]")).toBeVisible();
+
+      await selectRow(page, destinationRow);
+      const menu = await openCardMore(pane.locator(`[data-inbox-thread-card="${destination}"]`));
+      await expect(menu.getByRole("menuitem", { exact: true, name: "Move it here" })).toBeVisible();
+    },
+    route: "/replies",
+    shows: (page) => [inboxRow(page, currentRow), inboxRow(page, destinationRow)],
+    url: "/replies",
+  };
+}
+
 async function asAdministrator(context: BrowserContext): Promise<void> {
   await context.route("**/api/v2/me", (route) =>
     route.fulfill({
@@ -499,7 +549,7 @@ async function asAdministrator(context: BrowserContext): Promise<void> {
   );
 }
 
-function visits(seed: Seeded, dist: Dist): readonly Visit[] {
+function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
@@ -592,6 +642,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       shows: (page) => [heading(page, "Inbox")],
       url: "/replies",
     },
+    ...(checkIn === undefined ? [] : [checkIn]),
     { route: "/agents", shows: (page) => [heading(page, "Agents")], url: "/agents" },
     {
       addsNoAsset: true,
@@ -1151,8 +1202,8 @@ async function expectInboxRum(
   ).toBe(true);
 }
 
-function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
-  const planned = visits(seed, dist);
+function walkOf(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
+  const planned = visits(seed, dist, checkIn);
   expect(
     walkRoutes.filter((route) => !planned.some((visit) => visit.route === route.path)),
     "every route of e2e/two-builds-routes.ts has a visit"
@@ -1206,9 +1257,13 @@ async function walk(
   answerAgent: AnswerAgentStream
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(answerAgent), dist).filter(
-    (visit) => partOf(visit) === part
-  );
+  const seed = await seedEveryRoute(answerAgent);
+  const checkIn =
+    part === "the visits that load every asset" &&
+    ["CheckInDivider", "CheckInFoot", "CheckInMoreSection"].some((name) => hasChunk(dist, name))
+      ? await seedCheckInVisit(seed.issue)
+      : undefined;
+  const planned = walkOf(seed, dist, checkIn).filter((visit) => partOf(visit) === part);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();

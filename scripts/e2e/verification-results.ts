@@ -1321,12 +1321,16 @@ async function deliverProof(
 }
 
 async function refreshProof(number: number, pull: FakePullRequest): Promise<void> {
-  await seedRepositories({ [number]: pull });
-  await sql(
-    `update pull_request_heads set checked_at = null where repo = ${sqlText(repo)} and number = ${number}`
-  );
+  const updatedAt = proofTime();
+  await withoutDeliveryReconcile(async () => {
+    await seedRepositories({ [number]: { ...pull, updated_at: updatedAt } });
+    await sql(
+      `update pull_request_heads set checked_at = null where repo = ${sqlText(repo)} and number = ${number}`
+    );
+  });
   await awaitSQL(
-    `select checked_at is not null from pull_request_heads where repo = ${sqlText(repo)} and number = ${number}`,
+    `select checked_at is not null and event_at = ${sqlText(updatedAt)}::timestamptz
+     from pull_request_heads where repo = ${sqlText(repo)} and number = ${number}`,
     (value) => value === "t"
   );
   const reads = await githubReads();

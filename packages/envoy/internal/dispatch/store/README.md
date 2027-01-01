@@ -606,7 +606,7 @@ Start the release again once they have ended. End one that does not end by itsel
 - PostgreSQL applies the policies of a partitioned table only to a statement that names that table, so each partition carries them too, from the transaction that makes it (`protectPartition`). A server closes a partition that a server of the release before made (`protectPartitions`).
 - Where no leakproof condition finds the rows that a request needs, it takes their keys from a function that runs as the owner. Such a function applies the policy's own rule before any limit, and answers nothing of a hidden row. `RowSecurityPredicate` renders the rule into it, and the test beside each compares its answers with what the policy lets through.
 - Seven functions tell a hidden name from one that nothing has: `dispatch_hidden_projects`, `dispatch_project_hidden_private` and `dispatch_projects_unseen` for a project's key and `dispatch_role_held_hidden` for a role, because an access rule asks for the difference, and three for an agent: `session_title_readable` and `dispatch_session_recorded`, because the list of agents has to tell an agent without a title from one whose title is hidden, and one that never used Dispatch from one whose entries are hidden, and `dispatch_session_hidden`, because an agent's answers leave out the posts on a hidden agent's files and keep those on the files of an agent that nothing places. Each answers only about the names that it is given.
-- `dispatch_meaning_owners_queued` answers for each item whose copies in `meaning_vectors` wait for a repair, hidden ones too, and so it answers a hash of the name and not the name, which for an issue is its key. `search_texts_copied` compares the hashes with those of the copies and then reads the full vector of a text, so what it learns reaches no answer. An issue's key can be guessed, so a caller can test a guess against the hashes: that tells it no more than `meaning_vectors` does, whose rows name their items to a request as long as the table is in [`row_security_closed_later.go`](row_security_closed_later.go).
+- `dispatch_meaning_owners_queued` answers for each item whose copies in `meaning_vectors` wait for a repair, hidden ones too, and so it answers a hash of the name and not the name, which for an issue is its key. `search_texts_copied` compares the hashes with those of the copies and then reads the full vector of a text, so what it learns reaches no answer. An issue's key can be guessed, so a caller can test a guess against the hashes. A match tells it that the item waits for a repair, and so that the item exists, hidden or not.
 - `dispatch_session_visible`, `dispatch_session_content_visible` and `session_title_readable` take their reader from the settings of the transaction, so a caller cannot name another one. `session_clause_visible` and `session_content_visible` take it as an argument, because servers of earlier builds call them so. `dispatch_session_hidden` has both: for `dispatch_app` the settings decide, and each agent counts as hidden where the transaction has none; any other role names the reader in the argument.
 - A row in `agent_sessions` is no proof that the agent used Dispatch, because a migration gave one to each agent of the listener's list. A rule that asks for a record of an agent asks `dispatch_session_recorded`.
 - The policy of `legion_fences` hides the fence of a project from a writer that may not see that project, such as the agent whose token a daemon borrowed. So each check of the fence, and its raise, runs as an owner rule (`legion.OwnerReadsFence`, `legion.OwnerRaisesFence`): a hidden fence would read as 0, and the late write of a replaced daemon would pass.
@@ -1234,10 +1234,16 @@ Before you drop the message tables:
 Deleting, moving or re-embedding a vector can leave dead HNSW entries until vacuum index cleanup; PostgreSQL filters dead rows, but stale candidates can still reduce recall.
 In one measurement with `hnsw.ef_search = 10` and no iterative scan, a walk gave no row at all once the 10 nearest rows were deleted, until a vacuum.
 A dense group of dead entries with no live one among them traps the walk, because their neighbour lists point at each other.
-On a seeded partition of 149,457 windows, whose graph was built at `m = 48`, 110 deleted copies near the queries left the top-100 recall at 0.99 or more, 150 left it at 0.01 or less, and four deletes of 50 near one topic did the same.
+On a seeded partition of 149,457 windows, whose graph was built at `m = 48`, 110 deleted copies near the queries left the top-100 recall at 0.99 or more, 150 left it at 0.01 or less, and four deletes of 50 near one topic did the same (`dispatch://INFRA-8556/artifact/dead-graph-entries-recall-2026-12-19-md`, "measure8").
 Raising `hnsw.max_scan_tuples` to 200,000 and `hnsw.scan_mem_multiplier` to 20 did not help; re-embeds that left each dead entry beside its live successor cost no recall.
 So each partition sets `vacuum_index_cleanup = on`, because by default a vacuum skips a table's indexes where dead rows stand on fewer than 2% of its pages.
-The partition pass sets it on each partition that lacks it, so a value that someone else sets does not last.
+Each also sets `autovacuum_vacuum_scale_factor = 0.05`, because at PostgreSQL's default of 20% dead rows the vacuums of the largest partition can come more than a day apart (`dispatch://INFRA-8556/artifact/meaning-vector-vacuum-test-md`).
+The partition pass sets both on each partition that lacks one of them, so a value that someone else sets does not last.
+In a smaller partition 5% of the rows can take weeks to die, and 150 of them are enough for a trap.
+So the hourly HNSW freeze pass also vacuums each partition that holds 150 dead rows or more and has had no vacuum for 20 hours, and it freezes a partition only together with its graphs (`hnswfreeze/clean.go`).
+It also vacuums a partition for which the statistics hold no vacuum, because a crash of the database takes the count of dead rows away too.
+The reads that wait for the open transactions of all clients pass over a VACUUM and a concurrent index build (`store.WritingClientBackend`), so one that runs for an hour holds back no search at a past time.
+PostgreSQL does not cancel that VACUUM for another session's lock: a step of the partition pass that meets it gives up, and a later pass goes on.
 Until a vacuum's index pass, such a group of deletes costs every reader alike the meaning hits near its topic, because no part of the server rebuilds a valid graph.
 
 A row hidden from a reader must change no count and no rank that reader sees.
@@ -1631,7 +1637,8 @@ Its primary key is the event id, and no other index depends on those changing va
 What each table holds, and why the nearest other table cannot hold it:
 
 - `event_delivery_state`: how far the outbox is with one event.
-  It replaces the eight columns of `events` with these names, which are dropped once no running build reads them.
+  It replaces the eight columns of `events` with these names, which no statement of this release writes and a later release drops.
+  Beside the bridge, only the function `dispatch_person_words_event_keys` reads one of them, `published_destinations`, so it finds no event that is sent once `legacy_writes` is off.
 
 - `event_delivery_queue`: the events still to be sent, in the order of sending.
   `event_delivery_state` has neither the event's owner nor its time, and an index there on the time of the next try would end the update of its rows in place.
@@ -1639,84 +1646,88 @@ What each table holds, and why the nearest other table cannot hold it:
 - `event_delivery_publications`: when an event with a person's words went out, for a session to resume its answers by.
   `event_delivery_state` has neither the event's type nor its author, so an index there would hold every event, and a resume would read through all of them.
 
-- `event_delivery_rollout`: one row that says how far the seed is and whether the old columns are still written.
+- `event_delivery_rollout`: one row that says whether every older event has its state (`seeded`) and whether a change is mirrored into the old columns (`legacy_writes`).
+  The release before reads it, and so does the bridge.
   It is dropped with the old columns.
 
-The three `event_delivery*` views expose legacy rows without state during seeding.
-They select by state-row presence, since a null `owed_keys` means that no snapshot is known.
+The three `event_delivery*` views take every delivery value from those tables.
+A null `owed_keys` means that no snapshot is known.
 
 The outbox's two owed reads, of the oldest owed event and of the count by destination, list their events from `event_delivery_outstanding`, then look each one up by its id in `event_delivery` (`outbox/owed.go`).
 
-Migration `20261229085819` creates the tables and keyed bridge, without rewriting event history.
-The leased boot repair `seed-event-delivery-state` calls `events.SeedDeliveryState` in pages of 500, each transaction below a proven event horizon; `event_delivery_rollout.cursor_id` resumes it.
-The migration's trigger lock waits out earlier event writers and records their highest id as `event_delivery_rollout.through_id`; every later insert gets state through the bridge.
-Seeding completes only after the safe horizon reaches that watermark and every page through it has committed, so its completion check reads no continuously growing tail.
-A page reads the ids of its own events and of one more, which says whether anything is left, and looks up the state of each of its own ids alone.
-A complete reset of the log, by a truncate or by a delete that leaves no event, sets `cursor_id` and `through_id` to 0 while the seed is unfinished, so that restarted ids cannot leave the seed waiting for the old end.
-No event from before the bridge is left then, and `legacy_writes` keeps its value.
-Where somebody deletes only the newest events during the seed, which no path of the product does, the safe horizon stays below `through_id`, so the seed stays unfinished until the next events pass that id.
-A page locks the table `events` before the rollout row, in the order of such a reset.
-Each pass runs for at most 30 seconds and pauses 10 milliseconds between pages.
-A page waits for no event that another transaction holds, since an older publisher locks the events of one batch in an order of its own and a wait could end in a deadlock.
-It copies the free events, keeps the cursor in front of the held one and tries again after 250 milliseconds.
-At the 40th try for one event the pass logs `dispatch: seed event delivery state` with that event's id at ERROR and ends, and a later pass tries again.
-An unfinished pass in which a page returned without an error, or whose cursor passed an event that was held before, is followed by the boot repairs' first wait again: one minute, and up to a tenth more at random.
-So a large history is copied in many passes of up to 30 seconds with about a minute between them.
-After a pass that met only errors, or waited for one held event the whole time, the wait doubles, up to 64 minutes.
-An append writes its event's state row in its own statement, and an older build's append gets it from the bridge.
-The bridge queues either event from the inserted row, and runs `event_delivery_schedule`, which reads the event and its state back, only for a pending or a published event, or where a state or queue row of that id stood before and says something else.
-The bridge copies an older build's delivery changes atomically only when at least one of the eight values changes.
-Metadata updates insert missing state, lock the authoritative state row and refresh the pending-payload and owner schedule without replacing newer delivery values.
+Migration `20261229085819` creates the tables and the bridge, the triggers on `events` that give an event its state row.
+The release that first carries it copies the older events' values into the state while it serves, in its boot repair `seed-event-delivery-state`, and sets `seeded` once every event at or below `event_delivery_rollout.through_id` has its row.
+
+Migration `20270101185000` sets `legacy_writes = false`.
+Where `seeded` is true it asks nothing more.
+Otherwise it looks for an event at or below `through_id` without a state row, and refuses with SQLSTATE `55000` where it finds one: run `legion-envoy-v90.0.0`, wait until `seeded` is true, and migrate again.
+Where there is none, as in a new database, it sets `seeded` itself.
+Beside an open transaction that wrote an event or read `legacy_writes` it gives up at once, and the migration runner tries again.
+
+An append writes its event's state row in its own statement.
+An event that the database writes itself, such as a controller feed of `append_controller_feed`, gets its row from the bridge.
+The bridge queues both from the inserted row, and runs `event_delivery_schedule`, which reads the event and its state back, only for a pending or a published event, or where a state or queue row of that id stood before and says something else.
+While `legacy_writes` is off, the bridge refuses a change of one of the eight old columns with SQLSTATE `55000`.
+A change of another column of an event locks its state row and refreshes the schedule, which depends on the event's payload, owner and time, and replaces no delivery value.
 The four trigger functions of the delivery state run as their owner, so a write by a role from which a row policy hides the event still schedules it.
 The publisher's `event_delivery_record` function keeps settlement, recipients and graph rows atomic, locks event ids in order and writes no unchanged delivery state.
-The outbox adds a late copy's session to an event that is published already, so it takes the same locks through `event_delivery_lock`, which also makes a missing state row, and writes the destinations itself.
+The outbox adds a late copy's session to an event that is published already, so it locks the state rows through `event_delivery_lock`, in the same order, and writes the destinations itself.
 
-The rollout has three release gates:
+The old columns go in three releases:
 
-1. This release keeps `event_delivery_rollout.legacy_writes = true`, seeds and reads state while mirroring changes into the legacy event columns.
-   Old publishers and image rollback remain valid.
+1. The release before this one reads the state and, while `legacy_writes` is on, mirrors each change into the old columns.
+   It also runs while `legacy_writes` is off, beside this release or after a return to it: it asks the flag before it writes an old column, and it reads the same views and calls the same functions.
 
-2. A release after the last legacy reader may set `legacy_writes = false` once `seeded` is true and every old writer and old rollback target is gone.
-   Settlement, late copies and controller wakes then change state alone.
-   An attempted legacy delivery change fails with SQLSTATE `55000`.
+2. This release reads and writes the state alone, and its migration turns `legacy_writes` off.
+   A build from before the state tables cannot publish beside it, since the bridge refuses what that build records.
 
-3. At least one release later, remove the old columns, compatibility bridge and fallback view arms, and retire their indexes through `retired_indexes.go`.
-   This change does not perform that removal or activate state-only mode.
+3. A later release drops the old columns, the bridge and `event_delivery_rollout`, and retires the columns' indexes through `retired_indexes.go`.
+   Its migration may run beside this release, and not beside the release before, whose statements name what it drops.
+   It needs two triggers in place of the bridge: one that gives an event that the database writes itself its state row, and one that refreshes the schedule after a change of an event's payload, owner or time.
+   It also replaces or drops `dispatch_person_words_event_keys`: PostgreSQL drops a column that only the text of an SQL function names, and from then on each call of that function fails.
 
-Before an image rollback from state-only mode to an old build, stop publishers and controller wakes, set `legacy_writes = true`, then copy the eight state fields into `events` in bounded event-id pages, updating only rows whose values differ.
-The bridge rejects changed legacy fields with `55000` until that flag is restored.
-Compare every state's eight values with the legacy row before starting the old build.
-Keep the state-aware build available until that reconciliation finishes.
+A return to the release before needs no step.
 
-Rolling the image back needs no schema step: these migrations only add tables, views, functions and triggers, an older build finds the columns that it reads and writes in place, and the bridge keeps both forms equal while `legacy_writes` is on.
+A return to a build from before the state tables needs the old columns to hold what the state holds:
+
+1. Stop every process that serves, publishes or writes to the database.
+
+2. Set `legacy_writes = true`, because the bridge refuses a change of the old columns until then.
+
+3. Copy the eight values of `event_delivery_state` into `events`, in pages by event id, and update only the rows whose values differ.
+
+4. Run `20270101185000_event_delivery_state_only.down.sql`.
+   It compares the eight values of every event under an `access exclusive` lock, refuses with SQLSTATE `55000` while an event and its state differ, and puts back the functions and views that mirror.
+
+5. Start the older build.
+   It finds the columns that it reads and writes in place, and the bridge copies its changes into the state.
 
 Removing the schema is an offline step for every build, older ones included.
 Stop every process that serves, publishes or writes to the database before the first down file, and start none until the last one has committed.
 The last file compares the eight values of every event of the history under an `access exclusive` lock on `events`, so for as long as that comparison runs no build can read or write an event.
 A release that carries these migrations may start again only once `migrate` has applied them again.
-Run `20270101120238_event_delivery_caused_by.down.sql`, then `20261230085001_delivery_trigger_owners.down.sql`, then `20261230085000_delivery_trigger_functions_closed.down.sql`, then `20261230035500_dispatch_reader_event_row_version.down.sql`, then `20261229085820_event_delivery_record.down.sql`, then `20261229085819_event_delivery_state.down.sql`.
-Without the first, its version stays recorded, and a later upgrade makes the view `event_delivery` again without the column `caused_by`.
+Do the first four steps above, then run `20270101120238_event_delivery_caused_by.down.sql`, then `20261230085001_delivery_trigger_owners.down.sql`, then `20261230085000_delivery_trigger_functions_closed.down.sql`, then `20261230035500_dispatch_reader_event_row_version.down.sql`, then `20261229085820_event_delivery_record.down.sql`, then `20261229085819_event_delivery_state.down.sql`.
+Without the first of these, its version stays recorded, and a later upgrade makes the view `event_delivery` again without the column `caused_by`.
 Without the second and the third, their versions stay recorded, and a later upgrade makes the trigger functions again with the rights of the writer and open to `PUBLIC`.
 The fourth takes the read of an event's `xmin` and `ctid` from `dispatch_reader`.
 The last file locks events, state and rollout in writer order before comparing the eight values.
-It refuses removal while state-only mode is active or any state differs from its legacy event.
+It refuses removal while `legacy_writes` is off or any state differs from its event.
 Run each down file in one transaction as [Migration guardrails](#migration-guardrails) requires.
 Each down file deletes its `schema_migrations` row so a later upgrade applies it again.
 The last file also clears `20261229191607`, so an upgrade reinstalls the insert-schedule function bodies.
 
 The physical-write harness in `outbox/delivery_write_cost_test.go` runs the actual product entry points with 1,000 and 10,000 completed history events, twenty owners and forty foreground events.
-It runs in compatibility and state-only modes.
-Compare the logged workload digest across storage modes before comparing their costs.
+Compare the logged workload digests of two runs before comparing their costs.
 The history sizes describe this fixture's populations, not a production population or a shared ten-times load run.
 The history type distribution is skewed: all completed person messages belong to T-10 and T-20, while T-1's holder query sees no completed person-message history.
-All modes use that same distribution; this fixture does not claim balanced person-message history across owners.
+This fixture does not claim balanced person-message history across owners.
 
 `outbox_delivery_cost_current_test` and `outbox_delivery_cost_ten_times_test` each run one history size serially with their own PostgreSQL service.
 Run the two with `bazel test` on their labels in `//packages/envoy/internal/dispatch/outbox`.
 Each root keeps the default 60-second case cap, and each part has a 60-second deadline.
 
 Each physical interval records every public table's inserts, updates, deletes, HOT and new-page updates, live/dead estimates, heap/index/total bytes and maintenance counters, with aggregate totals.
-It separates history import, bounded seed/activation, broker append/insert bridge, deterministic timestamp setup, catch-up writes and each settlement phase.
+It separates history import, broker append/insert bridge, deterministic timestamp setup, catch-up writes and each settlement phase.
 It preserves table reloptions and reports the settings that affect WAL, insert-LSN distance, `pg_stat_wal`, checkpoint counts, autovacuum workers and other active or uninspectable clients.
 Before the initial physical check, a bounded wait lets other clients, including a previous fixture's asynchronous database drop, become idle.
 Each Before snapshot is read inside that bounded wait until the accepted snapshot sees no active or uninspectable client.
@@ -1736,19 +1747,20 @@ Plans include ordinary fresh, future and due retry/owner-window claims, next ret
 Nested function and trigger statements are charged to physical intervals but do not receive independent plans from this tracer.
 An entry point outside these families needs a measurement of its own.
 
-`TestTheOwedReadsLookUpTheirOwnEventsAsHistoryGrows` holds both owed reads to one keyed lookup in `events` and in `event_delivery_state` for each owed event, over 1,000 and 10,000 published events, in both modes and under custom and generic plans.
+`TestTheOwedReadsLookUpTheirOwnEventsAsHistoryGrows` holds both owed reads to one keyed lookup in `events` and in `event_delivery_state` for each owed event, over 1,000 and 10,000 published events, under custom and generic plans.
 `TestTheOwedCursorsAvoidPublishedHistoryScans` checks the plans of the two cursors that the reads declare.
 Both run in `//packages/envoy/internal/dispatch/outbox:outbox_owed_test`.
 
-State-only settlement checks committed events' `xmin`, `ctid` and full row values, and all-table counters reject any update to `events` in a settlement phase.
-Compatibility mode directly compares all eight raw `events` mirror fields with state using `IS NOT DISTINCT FROM` after partial, release and completion settlement.
-Unchanged release and owed snapshots must leave all tables write-free and authoritative row versions unchanged in both modes.
-Repeating a completed outcome writes no row in every mode.
-The state-only idle fixture asserts no claim scan and no delivery-table write during twelve seconds at rest, counts the five-second oldest-unsent reader separately, and proves its counters with a later commit/settlement.
+Each settlement phase checks committed events' `xmin`, `ctid` and full row values, and all-table counters reject any update to `events` in it.
+Unchanged release and owed snapshots must leave all tables write-free and authoritative row versions unchanged.
+Repeating a completed outcome writes no row.
+The idle fixture asserts no claim scan and no delivery-table write during twelve seconds at rest, counts the five-second oldest-unsent reader separately, and proves its counters with a later commit/settlement.
 It registers no metrics, so the count by destination does not run there.
 Expiry passes keep their thirty-second cadence; intent adoption is not wired by that fixture and remains a separate production periodic path.
 The idle fixture never advances its fake hold clock, so lease renewal activity and cost are unmeasured.
-`outbox/fault_resend_test.go` loses a send, its answer or the record of a batch on a real NATS server, in both modes.
+`outbox/fault_resend_test.go` loses a send, its answer or the record of a batch on a real NATS server.
 It proves that a retry stores a lost copy once and in order, that a resend after the stream's duplicate window keeps its event id and sequence, and that an event past the dead-letter threshold is still published.
-In compatibility mode it compares the eight fields of `events` with state after each fault; in state-only mode it requires each committed event row unchanged.
-`outbox/delivery_state_faults_test.go` covers failed records, takeovers and a death between acknowledgement and record in state-only mode.
+It requires each committed event row unchanged after each fault.
+`outbox/delivery_state_faults_test.go` covers failed records, takeovers and a death between acknowledgement and record.
+`outbox/delivery_state_release_before_test.go` runs the statements of the release before that ask `legacy_writes`, and holds each to a change of the state alone.
+`store/delivery_state_only_migration_test.go` holds migration `20270101185000` to its refusal of an event without state.

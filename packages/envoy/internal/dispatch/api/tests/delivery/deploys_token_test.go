@@ -116,7 +116,7 @@ func deploysLimitedToken() testserver.LimitedToken {
 func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) {
 	t.Parallel()
 	var declared []string
-	for _, route := range apptest.ReadOnlyTable() {
+	for _, route := range core.RoutesAndEntries(apptest.ReadOnlyTable()) {
 		if route.DeploysScope {
 			declared = append(declared, route.Method+" "+route.Pattern)
 		}
