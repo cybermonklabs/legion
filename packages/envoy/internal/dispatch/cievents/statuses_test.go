@@ -1127,6 +1127,64 @@ func TestALearnedStatusVersionReopensADebtAnEarlierAnswerCovered(t *testing.T) {
 	}
 }
 
+// An answer that holds the status a delivery's row later learns, with its ID, proved that version
+// already: the retry that names the version fills the row's version and leaves its answer, so the
+// context stays whole and the row owes no read.
+// Mutant: every learned version reopens the row (ci/x reads ci_copy_not_applied; fails).
+func TestALearnedStatusVersionTheAnswerProvedLeavesTheDebtSettled(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("d", 40)
+	insertPullRequest(t, pool, 1, sha, "open")
+	lost := testStatus{sha, "ci/x", "failure", 602, stamp(50), botA}
+	copyEpoch := testEpoch + 5
+	receipt := func(rawSequence, receiptSeq uint64, version bool) Raw {
+		t.Helper()
+		payload := fmt.Sprintf(`{"repository":{"full_name":%q,"id":1},"head_sha":%q,"kind":"status","context":"ci/x","raw_stream":%q,"raw_sequence":%d,"raw_epoch":%d,"receipt_first":true`,
+			testRepo, sha, cievidence.CopiesStream, rawSequence, copyEpoch)
+		if version {
+			payload += fmt.Sprintf(`,"status_created_at":%q,"status_id":%d`, lost.created.UTC().Format(time.RFC3339), lost.id)
+		}
+		raw := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: "proved-first",
+			Topic: cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.status.failure", Payload: payload + "}",
+			DedupeKey: contracts.GitHubCIReceiptDedupeKey("proved-first")}, testEpoch+1, receiptSeq)
+		raw.Stream = cievidence.ReceiptsStream
+		return raw
+	}
+	apply := func(raw Raw, registry *Registry) {
+		t.Helper()
+		if r := applyCommitted(t, pool, registry, raw)[0]; r.Refused != "" || r.Parked != "" {
+			t.Fatalf("apply %s at %d: %+v", raw.Stream, raw.StreamSeq, r)
+		}
+	}
+	apply(receipt(6, 1, false), NewRegistry())
+	answer := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
+		Reason: contracts.RepairColdStart, Boundary: 6, BoundaryEpoch: copyEpoch, ReadAt: stamp(60),
+		BackfillStartedAt: stamp(60), Status: 200, Phase: contracts.RepairPhaseObject,
+		Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{lost.rest()}),
+	}), testEpoch+100, seq.take())
+	answer.Stream = bus.Stream
+	apply(answer, NewRegistry(StatusHandler()))
+	if _, ok := readHead(t, pool, testRepo, sha).Touched("ci/x"); ok {
+		t.Fatalf("control: the answer did not settle the unversioned receipt")
+	}
+	apply(receipt(7, 2, true), NewRegistry())
+	if gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/x"); ok {
+		t.Errorf("after a receipt naming status 602, which the answer held, ci/x reads %+v, want it whole", gap)
+	}
+	var answered int64
+	var id *int64
+	if err := pool.QueryRow(ctx, `select answered_through, status_id from ci_receipt_debts where delivery_guid = 'proved-first'`).
+		Scan(&answered, &id); err != nil {
+		t.Fatal(err)
+	}
+	if answered != 6 || id == nil || *id != lost.id {
+		t.Errorf("the row holds answer %d and status %v, want the answer 6 kept and status %d learned", answered, id, lost.id)
+	}
+}
+
 // The merge window's view of a head is current only while the lane gap end it was read at still
 // stands: a view read before a covered loss range cleared the gap no longer is, so a delayed write
 // of it cannot replace the view read after the clear, which is current. A view that shows ci/x as

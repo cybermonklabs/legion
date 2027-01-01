@@ -593,6 +593,59 @@ func TestALearnedStatusVersionOpensTheDebtToTheLossScanAgain(t *testing.T) {
 	}
 }
 
+// A second receipt of a delivery that names the status version its row lacked costs no GitHub read
+// when the row's answer came from that version's own second: a read of the context answers from that
+// second again, without the status ID that would prove the version, so it could settle nothing. The
+// row learns the version and is owed again, as it would be had its first receipt named the version,
+// and keeps the claim of the read that answered it, so the passes after it send what they send without
+// the second receipt.
+// Mutant: the claim given back with the answer (the next pass reads ci/x again, one request more;
+// fails).
+func TestASameEpochReceiptNamingTheAnsweredStatusVersionReadsNothingMore(t *testing.T) {
+	t.Parallel()
+	tie := stamp(50)
+	passes := func(t *testing.T, learn bool) (*versionRig, int32) {
+		t.Helper()
+		rig := newVersionRig(t)
+		rig.graphQLAt = func(context string) string { return statusContextAt(context, "failure", tie) }
+		rig.receipt("learned", "ci/x", 5, time.Time{}, 0, false)
+		rig.cover()
+		rig.pass()
+		rig.intake()
+		if r := rig.row("learned"); r.answered < r.raw {
+			t.Fatalf("control: the first pass left the unversioned receipt of ci/x unanswered (%+v), so nothing is learned below", r)
+		}
+		if learn {
+			rig.receipt("learned", "ci/x", 5, tie, 102, true)
+		}
+		for range 3 {
+			rig.pass()
+			rig.intake()
+		}
+		return rig, rig.githubRequests.Load()
+	}
+	_, without := passes(t, false)
+	if without == 0 {
+		t.Fatalf("control: the passes without the second receipt sent no GitHub request")
+	}
+	rig, with := passes(t, true)
+	if with != without {
+		t.Errorf("the passes after a receipt naming status 102 of the answer's second sent %d GitHub requests, want %d as without it", with, without)
+	}
+	if r := rig.row("learned"); r.answered >= r.raw || r.claimed < r.raw {
+		t.Errorf("the row that learned status 102 holds %+v, want it unanswered under the claim of the read that answered it", r)
+	}
+	var created *time.Time
+	var id *int64
+	if err := rig.pool.QueryRow(t.Context(), `select status_created_at, status_id from ci_receipt_debts where delivery_guid = 'learned'`).
+		Scan(&created, &id); err != nil {
+		t.Fatal(err)
+	}
+	if created == nil || !created.Equal(tie) || id == nil || *id != 102 {
+		t.Errorf("the row names status %v at %v, want 102 at %s", id, created, tie)
+	}
+}
+
 // A loss page reads a receipt row as one to skip by the state it saw, as when a sibling receipt of
 // the same object and status version holds a claim through the row's copy (claimed). A receipt that names the
 // row's status version after that page opens the row's debt again, so the page's skip must not mark

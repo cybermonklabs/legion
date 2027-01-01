@@ -153,15 +153,36 @@ const receiptStoreGuards = `not exists (
 					and o.context = $6 and o.attempt = $7 and o.delivery_guid = $8 and o.stream_epoch <> $9
 					and o.raw_seq <= o.answered_through and (o.status_created_at is not null or $14::timestamptz is null))`
 
-// receiptReopens is true where a second receipt of a row's delivery names the status version that the
-// row did not name: the row's answer and claim were of no known version, so the row is owed again.
-// $12 is the second receipt's status_created_at in learnReceipt's statement.
-const receiptReopens = `(d.status_created_at is null and $12::timestamptz is not null)`
+// receiptLearnsVersion is true where a second receipt of a row's delivery names the status version
+// that the row did not name. $12 and $13 are the second receipt's status_created_at and status_id in
+// learnReceipt's statement.
+const receiptLearnsVersion = `(d.status_created_at is null and $12::timestamptz is not null)`
+
+// receiptAnswerProvesVersion is true where the row's answer (finishReceipt's answered_status_*)
+// already holds the learned status version or a newer one, as finishReceipt's version rule reads an
+// answer: a newer second, or the same second with a status ID at or above the learned one.
+const receiptAnswerProvesVersion = `(d.answered_through >= d.raw_seq and d.answered_status_created_at is not null
+	and (d.answered_status_created_at > $12::timestamptz or (d.answered_status_created_at = $12::timestamptz
+		and d.answered_status_id is not null and coalesce($13::bigint, 0) <= d.answered_status_id)))`
+
+// receiptReopens is true where the learned version leaves the row owed: its answer was of no known
+// version, or of an older one, or of the version's own second without the status ID that proves it.
+const receiptReopens = `(` + receiptLearnsVersion + ` and not ` + receiptAnswerProvesVersion + `)`
+
+// receiptReleasesClaim is true where a reopened row's claim goes back too, so a later read can prove
+// the version. An answer from the version's own second that lacks the status ID keeps its claim: a
+// read of the context answers from that second again, and finishReceipt's rule refuses that answer
+// as it refused this one, so a read could prove nothing more and the row stays unanswered, as it
+// would had its first receipt named the version.
+const receiptReleasesClaim = `(` + receiptReopens + ` and not (d.answered_through >= d.raw_seq
+	and d.answered_status_created_at = $12::timestamptz))`
 
 // learnReceipt applies a second receipt of a copy-stream delivery whose row applyReceipt's insert did
 // not store, under the object's lock, as the claims of the loss pass take it: the copy's lower bound
 // moves down (raw_seq), the copy's own sequence fills in (copy_seq), the status version is learned,
-// and a row that learns its version is owed again (receiptReopens). The guards are applyReceipt's.
+// and a row whose answer does not prove the learned version is owed again (receiptReopens), giving
+// back its claim unless a read could prove nothing more (receiptReleasesClaim). The guards are
+// applyReceipt's.
 func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64, object lanerepair.Object, r *contracts.GitHubCIReceipt,
 	statusCreated *time.Time, statusID, copySeq *int64, receiptSeq uint64) (Applied, error) {
 	if err := lockReceiptObject(ctx, tx, receiptLockKey(rawStream, epoch, object)); err != nil {
@@ -177,12 +198,12 @@ func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64,
 			status_created_at = coalesce(d.status_created_at, $12::timestamptz),
 			status_id = coalesce(d.status_id, $13::bigint),
 			answered_through = case when `+receiptReopens+` then 0 else d.answered_through end,
-			claimed_through = case when `+receiptReopens+` then 0 else d.claimed_through end,
-			claimed_at = case when `+receiptReopens+` then null else d.claimed_at end,
-			lease_through = case when `+receiptReopens+` then null else d.lease_through end,
-			answer_after = case when `+receiptReopens+` then null else d.answer_after end,
-			claim_versioned = d.claim_versioned and not `+receiptReopens+`,
-			recovery_checked = d.recovery_checked and not `+receiptReopens+`
+			claimed_through = case when `+receiptReleasesClaim+` then 0 else d.claimed_through end,
+			claimed_at = case when `+receiptReleasesClaim+` then null else d.claimed_at end,
+			lease_through = case when `+receiptReleasesClaim+` then null else d.lease_through end,
+			answer_after = case when `+receiptReleasesClaim+` then null else d.answer_after end,
+			claim_versioned = d.claim_versioned and not `+receiptReleasesClaim+`,
+			recovery_checked = d.recovery_checked and not `+receiptReleasesClaim+`
 				and not (coalesce(d.copy_seq, -1) = 0 and ci_receipt_exact_copy_seq($14::bigint, $9) is not null)
 		where (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid) =
 				($1, $2, $3, $4, $5, $6, $8, $7)
@@ -194,7 +215,7 @@ func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64,
 				select 1 from ci_receipt_debts o where o.repo = $1 and o.head_sha = $2 and o.kind = $3 and o.object_id = $4
 					and o.context = $5 and o.attempt = $6 and o.delivery_guid = $7 and o.stream_epoch <> $8
 					and o.raw_seq <= o.answered_through and (o.status_created_at is not null or $12::timestamptz is null))
-			and ($9 < d.raw_seq or `+receiptReopens+`
+			and ($9 < d.raw_seq or `+receiptLearnsVersion+`
 				or (coalesce($14::bigint, 0) > 0 and d.copy_seq is distinct from $14::bigint)
 				or (coalesce(d.copy_seq, -1) = 0 and ci_receipt_exact_copy_seq($14::bigint, $9) is not null))`,
 		object.Repo, object.HeadSHA, object.Kind, object.ID, object.Name, int32(object.Attempt), r.DeliveryGUID, epoch,
