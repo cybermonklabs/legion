@@ -36,7 +36,7 @@ go_test(
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
     race = "on",  # keep
-    services = ["postgres_dispatch"],  # keep
+    services = ["postgres_pg_stat"],  # keep
     shards = 2,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
@@ -93,6 +93,7 @@ go_test(
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
