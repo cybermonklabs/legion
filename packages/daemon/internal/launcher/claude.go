@@ -481,13 +481,43 @@ func (k *claudeKeeper) files() [4]*keptFile {
 	return [...]*keptFile{k.transcript, k.record, k.hostRecords, k.sources}
 }
 
+type keeperInnerProbeKey struct{}
+
+type keeperInnerProbeSample struct {
+	calls   int
+	elapsed time.Duration
+}
+
+type keeperInnerProbe map[string]keeperInnerProbeSample
+
+func keeperInnerProbeStart(ctx context.Context, phase string) func() {
+	fields, _ := ctx.Value(keeperInnerProbeKey{}).(keeperInnerProbe)
+	if fields == nil {
+		return func() {}
+	}
+	start := time.Now()
+	return func() {
+		if start.IsZero() {
+			return
+		}
+		sample := fields[phase]
+		sample.calls++
+		sample.elapsed += time.Since(start)
+		fields[phase] = sample
+		start = time.Time{}
+	}
+}
+
 func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) error {
 	if k == nil {
 		closeSessions(conn)
 		return nil
 	}
 	ordered := k.ordered && k.transcript.path != ""
-	if err := k.readLocals(); err != nil {
+	localDone := keeperInnerProbeStart(parent, "open_locals")
+	localErr := k.readLocals()
+	localDone()
+	if err := localErr; err != nil {
 		closeSessions(conn)
 		return fmt.Errorf("keep Claude Code session %s: %w", k.session, err)
 	}
@@ -495,10 +525,15 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 	defer cancel()
 	var refused error
 	ready := func(ctx context.Context, conn *ompsessions.Conn) error {
-		if err := k.ensureTables(ctx, conn); err != nil {
+		tablesDone := keeperInnerProbeStart(parent, "open_tables")
+		tablesErr := k.ensureTables(ctx, conn)
+		tablesDone()
+		if err := tablesErr; err != nil {
 			return err
 		}
+		acquireDone := keeperInnerProbeStart(parent, "open_acquire")
 		err := k.acquire(ctx, conn)
+		acquireDone()
 		if errors.Is(err, ompsessions.ErrStaleKeeper) || errors.Is(err, ompsessions.ErrKeeperFiles) {
 			refused = err
 			return nil
@@ -536,7 +571,10 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 		if f.path == "" {
 			continue
 		}
-		if err := k.restore(ctx, f); err != nil {
+		restoreDone := keeperInnerProbeStart(parent, "open_restore")
+		restoreErr := k.restore(ctx, f)
+		restoreDone()
+		if err := restoreErr; err != nil {
 			return fmt.Errorf("keep Claude Code session %s: restore %s: %w", k.session, f.path, err)
 		}
 	}
@@ -548,6 +586,8 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 		k.logf("the database holds no copy of %s", k.transcript.path)
 		return nil
 	}
+	markerDone := keeperInnerProbeStart(parent, "open_marker")
+	defer markerDone()
 	return writeMarker(k.transcript.path)
 }
 

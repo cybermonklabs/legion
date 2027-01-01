@@ -92,6 +92,7 @@ type keeperOrderPhase struct {
 	startPrepare, startOpen, startObserve    time.Duration
 	requestSave, requestBuild, requestAnswer time.Duration
 	answerCalls                              int
+	inner                                    keeperInnerProbe
 
 	actions [5]struct {
 		steps int
@@ -576,7 +577,7 @@ func (r *keeperOrderRig) ask(s *keeperOrderState, file string) string {
 	}
 	r.phase.answerCalls++
 	defer func() { r.phase.requestAnswer += time.Since(answering) }()
-	if reply := r.k.answer(ctx, request); reply.Kind != keeperCommitted {
+	if reply := r.k.answer(context.WithValue(ctx, keeperInnerProbeKey{}, r.phase.inner), request); reply.Kind != keeperCommitted {
 		return "a save that was asked for is refused, and nobody else writes"
 	}
 	s.answered = asked
@@ -604,7 +605,7 @@ func (r *keeperOrderRig) start(s *keeperOrderState, file keeperOrderFile, disk [
 	before := r.contents()
 	opening := time.Now()
 	r.phase.startPrepare += opening.Sub(preparing)
-	err := r.k.open(context.Background(), r.conn)
+	err := r.k.open(context.WithValue(context.Background(), keeperInnerProbeKey{}, r.phase.inner), r.conn)
 	observing := time.Now()
 	r.phase.startOpen += observing.Sub(opening)
 	defer func() { r.phase.startObserve += time.Since(observing) }()
@@ -814,7 +815,7 @@ func walkKeeperOrders(t *testing.T, row keeperOrderRow, most int) *keeperOrderWa
 	seen := map[string]struct{}{w.nodes[0].state.key(rigs[0].main()): {}}
 	setup := time.Since(setupBegan)
 	for _, r := range rigs {
-		r.phase = keeperOrderPhase{}
+		r.phase = keeperOrderPhase{inner: make(keeperInnerProbe)}
 	}
 	var dispatch, reduce time.Duration
 	defer t.Cleanup(func() { cleanupBegan = time.Now() })
@@ -826,6 +827,10 @@ func walkKeeperOrders(t *testing.T, row keeperOrderRow, most int) *keeperOrderWa
 			t.Logf("keeper action split %s id=%d start_prepare=%s start_open=%s start_observe=%s request_save=%s request_build=%s request_answer=%s answer_calls=%d",
 				t.Name(), i, r.phase.startPrepare, r.phase.startOpen, r.phase.startObserve,
 				r.phase.requestSave, r.phase.requestBuild, r.phase.requestAnswer, r.phase.answerCalls)
+			for _, name := range [...]string{"open_locals", "open_tables", "open_acquire", "open_restore", "open_marker", "confirm_prepare", "confirm_ranges", "confirm_recheck"} {
+				sample := r.phase.inner[name]
+				t.Logf("keeper inner phase %s id=%d phase=%s calls=%d elapsed=%s", t.Name(), i, name, sample.calls, sample.elapsed)
+			}
 			for kind, action := range r.phase.actions {
 				t.Logf("keeper worker action %s id=%d kind=%d steps=%d action=%s", t.Name(), i, kind, action.steps, action.time)
 			}

@@ -383,6 +383,8 @@ func (k *claudeKeeper) confirm(ctx context.Context, rows []keeperRow, records *k
 }
 
 func (k *claudeKeeper) confirmSaved(ctx context.Context, rows []keeperRow, records *keeperPrefix) error {
+	prepareDone := keeperInnerProbeStart(ctx, "confirm_prepare")
+	defer prepareDone()
 	var ranges []ompsessions.KeeperRange
 	var local [][]byte
 	expect := func(f *keptFile, start int64, body []byte) error {
@@ -429,10 +431,15 @@ func (k *claudeKeeper) confirmSaved(ctx context.Context, rows []keeperRow, recor
 			return err
 		}
 	}
+	prepareDone()
+	rangeDone := keeperInnerProbeStart(ctx, "confirm_ranges")
 	held, err := ompsessions.ReadKeeperRanges(ctx, k.conn, *k.fence, k.sources.saved, ranges)
+	rangeDone()
 	if err != nil {
 		return err
 	}
+	recheckDone := keeperInnerProbeStart(ctx, "confirm_recheck")
+	defer recheckDone()
 	for i, body := range held {
 		if !bytes.Equal(body, local[i]) {
 			return fmt.Errorf("the table's bytes of %s from %d to %d are not the ones the reference names", ranges[i].Path, ranges[i].Start, ranges[i].End)
