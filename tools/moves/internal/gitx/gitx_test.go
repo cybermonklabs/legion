@@ -145,16 +145,82 @@ func TestEditTreeAnswersWhatAnIndexDoes(t *testing.T) {
 	}
 }
 
-func TestEditTreeRefusesAPathNoTreeHolds(t *testing.T) {
+func TestEditTreeRefusesAPathThatAnIndexLeavesOut(t *testing.T) {
 	t.Parallel()
 	ctx := testrepo.Context(context.Background())
 	dir := testrepo.Init(t, map[string]string{"a/x.txt": "x\n"})
 	r := open(t, dir)
 	x := testrepo.Git(t, dir, "rev-parse", "HEAD:a/x.txt")
-	for _, p := range []string{"", "/a", "a/", "a//b", "./a", "a/../b", ".git/config", "a/.GIT/config"} {
-		if got, err := r.EditTree(ctx, "HEAD^{tree}", []gitx.Edit{{Path: p, Mode: "100644", OID: x}}); err == nil {
-			t.Errorf("EditTree put a file at %q and answered %s, want a refusal", p, got)
+	const file, link = "100644", "120000"
+	for _, tc := range []struct {
+		mode, path string
+		held       bool
+	}{
+		{file, "", false}, {file, "/a", false}, {file, "a/", false}, {file, "a//b", false}, {file, "./a", false}, {file, "a/../b", false},
+		{file, "a\x00b", false}, {file, ".git/config", false}, {file, "a/.GIT/config", false}, {file, ".git . /config", false},
+		{file, ".git::$INDEX", false}, {file, "git~1/config", false}, {file, "a/GIT~1", false}, {file, `a\.git`, false}, {link, ".gitmodules", false},
+		{link, "a/gitmod~1", false}, {link, `a\.GITMODULES .`, false}, {link, ".gitmodules::$DATA", false}, {link, `.gitmodules\a`, true}, {file, "gitmod~1", true},
+		{file, ".gitmodules", true}, {link, ".gitignore", true}, {file, ".github/git~2", true}, {file, "...", true}, {file, `a\b:c`, true},
+	} {
+		got, err := r.EditTree(ctx, "HEAD^{tree}", []gitx.Edit{{Path: tc.path, Mode: tc.mode, OID: x}})
+		if (err == nil) != tc.held {
+			t.Errorf("EditTree with mode %s at %q answers %q, %v; want it held: %t", tc.mode, tc.path, got, err, tc.held)
 		}
+		_, err = testrepo.Try(dir, "git", "update-index", "--add", "--cacheinfo", tc.mode+","+x+","+tc.path)
+		if (err == nil) != tc.held {
+			t.Errorf("an index with mode %s at %q answers %v; want it held: %t", tc.mode, tc.path, err, tc.held)
+		}
+	}
+}
+
+func TestAScratchIndexIsWholeWhereTheRepositorySplitsItsIndex(t *testing.T) {
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
+	dir := testrepo.Init(t, map[string]string{"docs/a.txt": "a\n", "b.txt": "b\n"})
+	testrepo.Write(t, dir, map[string]string{"b.txt": "patched\n"})
+	patch := testrepo.Git(t, dir, "diff", "--full-index", "--binary") + "\n"
+	testrepo.Git(t, dir, "config", "core.splitIndex", "true")
+	r := open(t, dir)
+
+	got, err := r.ApplyPatch(ctx, "HEAD^{tree}", []byte(patch))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paths := testrepo.Paths(t, dir, got.Tree); !got.Clean || !slices.Equal(paths, []string{"b.txt", "docs/a.txt"}) {
+		t.Errorf("ApplyPatch = %+v with the files %q, want a clean tree of b.txt and docs/a.txt", got, paths)
+	} else if patched := testrepo.Git(t, dir, "cat-file", "blob", got.Tree+":b.txt"); patched != "patched" {
+		t.Errorf("the patched b.txt holds %q", patched)
+	}
+	selected, err := r.SelectPaths(ctx, []string{"docs"}, []string{"docs/a.txt", "b.txt"})
+	if err != nil || len(selected) != 1 || !selected["docs/a.txt"] {
+		t.Errorf("SelectPaths = %v, %v; want docs/a.txt alone", selected, err)
+	}
+	out := t.TempDir()
+	if err := r.CheckoutTree(ctx, "HEAD^{tree}", out); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := os.ReadFile(filepath.Join(out, "docs/a.txt")); err != nil || string(a) != "a\n" {
+		t.Errorf("CheckoutTree wrote docs/a.txt as %q, %v", a, err)
+	}
+}
+
+func TestApplyPatchRefusesATreeWithNoFile(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			ctx := testrepo.Context(context.Background())
+			dir := t.TempDir()
+			testrepo.Git(t, dir, "init", "-q", "-b", "main", "--object-format="+format)
+			testrepo.Commit(t, dir, map[string]string{"only.txt": "only\n"}, nil, "base")
+			if err := os.Remove(filepath.Join(dir, "only.txt")); err != nil {
+				t.Fatal(err)
+			}
+			patch := testrepo.Git(t, dir, "diff", "--full-index", "--binary") + "\n"
+			if got, err := open(t, dir).ApplyPatch(ctx, "HEAD^{tree}", []byte(patch)); err == nil || !strings.Contains(err.Error(), "no file") {
+				t.Fatalf("ApplyPatch = %+v, %v; want a refusal of a tree with no file", got, err)
+			}
+		})
 	}
 }
 
