@@ -20,19 +20,20 @@ func passedStagingCommit() ([]mergebot.StagingCheck, []mergewindow.CommitStatus)
 		[]mergewindow.CommitStatus{{Context: "legion-verdict", State: "success"}}
 }
 
-// checksAfterThePass puts the passed checks at the staging commit while the newest staging has no
-// verdict, and after's checks once it has one: the staging's verdict reads the first, and the
-// landing's proof, which reads the checks again, the second.
+// checksAfterThePass answers, at each read of the staging commit's checks, the passed checks while
+// the newest staging has no verdict, and after's checks once it has one: the staging's verdict
+// reads the first, and the landing's proof, which reads the checks again in the same step, the
+// second. A nil after answers the passed checks alone.
 func (r *stagingRig) checksAfterThePass(t *testing.T, g *landingGitHub, after func() ([]mergebot.StagingCheck, []mergewindow.CommitStatus)) {
 	t.Helper()
-	runs, statuses := passedStagingCommit()
-	if all := r.all(t); len(all) > 0 && all[len(all)-1].Verdict != "" && after != nil {
-		runs, statuses = after()
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.stagingChecks = map[string][]mergebot.StagingCheck{"sha": runs}
-	g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
+	g.checksHook = func(string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus) {
+		if all := r.all(t); after != nil && len(all) > 0 && all[len(all)-1].Verdict != "" {
+			return after()
+		}
+		return passedStagingCommit()
+	}
 }
 
 // A group that the GitHub tester passed in land mode merges when each required check of the rules

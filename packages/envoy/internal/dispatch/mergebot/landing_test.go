@@ -62,11 +62,13 @@ type landingGitHub struct {
 	messages      []string
 	runs          map[postedRun]int64
 	// stagingChecks and stagingStatuses are what GitHub holds at a commit (ChecksAt) where the test
-	// sets them, for the staging's verdict and the landing's proof alike; where it sets none, the
-	// stand-in's own checks answer (stagingReads.ChecksAt). checksReadAt lists the commits ChecksAt
-	// read.
+	// sets them, for the staging's verdict and the landing's proof alike; checksHook, where set,
+	// answers in their place at each read, so that a test can change the checks between the
+	// verdict and the proof of one step. Where the test sets none, the stand-in's own checks
+	// answer (stagingReads.ChecksAt). checksReadAt lists the commits ChecksAt read.
 	stagingChecks   map[string][]mergebot.StagingCheck
 	stagingStatuses map[string][]mergewindow.CommitStatus
+	checksHook      func(sha string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus)
 	checksReadAt    []string
 }
 
@@ -251,19 +253,22 @@ func (g *landingGitHub) MergeBotCheck(_ context.Context, _ string, head string) 
 	return g.checks[head], nil
 }
 
-// ChecksAt answers the check runs of names the test put at sha, and the statuses there; where the
-// test put none at any commit, the stand-in's own (stagingReads.ChecksAt).
+// ChecksAt answers the check runs of names the test put at sha (checksHook, else stagingChecks),
+// and the statuses there; where the test put none at any commit, the stand-in's own
+// (stagingReads.ChecksAt).
 func (g *landingGitHub) ChecksAt(ctx context.Context, repo string, sha string, names []string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus, error) {
 	g.mu.Lock()
 	g.checksReadAt = append(g.checksReadAt, sha)
-	set := g.stagingChecks != nil || g.stagingStatuses != nil
-	runs := slices.DeleteFunc(slices.Clone(g.stagingChecks[sha]), func(run mergebot.StagingCheck) bool { return !slices.Contains(names, run.Name) })
-	statuses := slices.Clone(g.stagingStatuses[sha])
+	set, hook := g.stagingChecks != nil || g.stagingStatuses != nil, g.checksHook
+	runs, statuses := slices.Clone(g.stagingChecks[sha]), slices.Clone(g.stagingStatuses[sha])
 	g.mu.Unlock()
-	if !set {
+	switch {
+	case hook != nil:
+		runs, statuses = hook(sha)
+	case !set:
 		return g.stagingReads.ChecksAt(ctx, repo, sha, names)
 	}
-	return runs, statuses, nil
+	return slices.DeleteFunc(runs, func(run mergebot.StagingCheck) bool { return !slices.Contains(names, run.Name) }), statuses, nil
 }
 
 func (g *landingGitHub) checksRead() []string {
