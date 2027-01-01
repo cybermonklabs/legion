@@ -23,6 +23,7 @@ go_library(
         "neighbour.go",
         "record.go",
         "result.go",
+        "slow.go",
         "stop.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/fanouttest/pace",
@@ -46,6 +47,7 @@ go_test(
         "play_live_test.go",
         "record_test.go",
         "result_test.go",
+        "sets_live_test.go",
         "stop_live_test.go",
         "stop_test.go",
     ],
@@ -58,9 +60,12 @@ go_test(
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/testexec",
         "@com_github_klauspost_compress//zstd",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 
@@ -84,6 +89,7 @@ go_test(
         "play_live_test.go",
         "record_test.go",
         "result_test.go",
+        "sets_live_test.go",
         "stop_live_test.go",
     ],
     data = ["//bazel/tools:nats_server_2_15_4"],
@@ -99,7 +105,9 @@ go_test(
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/testexec",
         "@com_github_klauspost_compress//zstd",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -147,6 +155,7 @@ go_test(
         test = ":pace_live_control_test",
     )
     for fault, library, case, message in [
+        ("log-on-the-mailboxes-servers", "//packages/envoy/internal/fanout/fanouttest", "TestTheLogAndTheMailboxesStandOnServersOfTheirOwn", "log-n1 holds the day's message in [], want in [ENVOY_NOTIFICATIONS]"),
         ("mailboxes-with-a-copy-are-empty", "//packages/envoy/internal/fanout/fanouttest", "TestARunPlaysNothingOnMailboxesThatHoldACopy", "played nothing: false; want no play"),
         ("signal-takes-no-slices", ":pace", "TestARunThatASignalStopsKeepsItsWholeRecord", "want those of the 5 s before the signal"),
     ]
@@ -163,6 +172,7 @@ control_run_inventory_test(
         ":control_burst_without_its_reads_passes",
         ":control_control_with_fast_answers_is_shown",
         ":control_late_storing_is_noted_only_alone",
+        ":control_log_on_the_mailboxes_servers",
         ":control_mailboxes_with_a_copy_are_empty",
         ":control_missing_disks_give_a_result",
         ":control_moved_lead_excuses_a_missed_bar",
