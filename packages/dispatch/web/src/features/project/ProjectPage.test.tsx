@@ -2398,7 +2398,7 @@ function heldFinishedPage(
 ) {
   let reads = 0;
   const again = Promise.withResolvers<void>();
-  const failed = () => Response.json({ code: "BAD_REQUEST" }, { status: 400 });
+  const failed = () => Response.json({ code: "UNAVAILABLE" }, { status: 503 });
   answerRequests(
     http.get("/api/v2/projects/CORE/plans", async () => {
       const answer = earlier[reads];
@@ -2409,7 +2409,9 @@ function heldFinishedPage(
       return later === null ? failed() : finishedAnswer(later);
     })
   );
-  const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { ...APP_QUERY_DEFAULTS, retry: false } },
+  });
   const page = renderPage(
     "/projects/CORE/finished",
     undefined,

@@ -284,10 +284,10 @@ const answers: readonly (readonly [what: string, error: unknown, offered: boolea
   ["no answer", new NetworkError("/api/v1/issues/CORE-1", new Error("lost")), true],
   ["a failure the caller does not name", undefined, true],
   ["the 404 of a route that a release still brings", notOfferedYetError(), true],
-  ...[408, 429, 500, 502, 503, 504].map(
+  ...[401, 408, 429, 500, 502, 503, 504].map(
     (status) => [`a ${status}`, new ApiError(status, { error: "no" }), true] as const
   ),
-  ...[400, 401, 403, 404, 409, 410, 422].map(
+  ...[400, 403, 404, 409, 410, 422].map(
     (status) => [`a ${status}`, new ApiError(status, { error: "no" }), false] as const
   ),
 ];
