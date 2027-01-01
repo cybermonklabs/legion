@@ -12182,7 +12182,7 @@ cmd_down() {
 
 end_run_ids() {
   local got name names=()
-  if [ -n "${2:-}" ]; then
+  if false; then
     got=$(kube get "$COPY_KINDS" -l "$RUN_LABEL=$2,dispatch-loadtest/role!=recall-evidence" -o name) || return 1
     [ -z "$got" ] || printf '%s\n' "$2"
     return 0
@@ -12752,7 +12752,6 @@ reuse_copy_run() {
   github_fake_start
   [ "$CMD" != shape ] || shape_targets_check # after the pull request heads that github_fake_start writes, which the mix reads
   start_copy
-  [ -z "$(state '.from_snapshot // empty')" ] || snapshot_probe_projects "$file"
   note "start --reuse-copy: finishing the seed on copy $file_copy_id (loadgen seed-finish)"
   copy_detached reuse-seed-finish "$COPY_SEED_FINISH_SECONDS" "loadgen seed-finish" "$(seed_finish_script reuse-seed-finish)"
   copy_migrate_stage
