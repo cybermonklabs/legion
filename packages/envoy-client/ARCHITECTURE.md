@@ -401,7 +401,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   `native.list` keeps that list as Envoy gave it, and the follow fields of the same record hold it with the changes that have no answer yet: an older build, or a return to the relay, reads only those fields, and would otherwise follow a topic again that the agent has ended.
   The place of that list (`at`) is kept whole, also with fields that this build does not know, so the library can add one without a change here.
   Only a `bigint` needs one, since JSON has none: `listSeq` and `cameBy` are saved as digits (`session-mail-news.ts`).
-  Nothing here compares it: only the library can judge by it whether the list still counts.
+  Nothing here compares it, since only the library can judge by it whether the list still counts; the host reads `untold` there, the topics of the list of which the agent has not heard yet.
   `projectRecord` is the library's own record of its projects: it is kept whole too, and nothing here acts on it.
   The changes that the library made itself (`libraryChanges`) stand in front of every open change of the host, although they are saved later: the last change of a topic counts, and an end that the agent made while the list was on its way has to stay the last.
   A change that is saved again while it waits replaces the earlier copy whole and keeps its place, also in `libraryChanges`, since the last change of a topic counts.
@@ -1025,7 +1025,10 @@ A `changed` that needs the host is taken in only once the host has answered, so 
 Until then it settles only the question about another list number, and takes back an end of the mark that is not yet being written: that end goes behind the `save` of the list, since the host's answer rests on the mark.
 The wait of a topic in `later` belongs to the topic: whichever follow of it is the newest keeps it, and an end goes at once and ends it.
 The first list after a move can put off or refuse a topic of the old path that no call of the library named: the one is saved as a follow without an answer, and the other is told.
-A topic in `added` is told only where the saved list lacks it, and `saved` does not name it for that.
+A topic in `added` is told only where the saved list lacks it or has it without a word to the agent, and `saved` does not name it for that.
+Where the agent has ended such a topic, the end goes out in `remove` behind that word.
+An answer that was lost is made up for by a `changed` first, which does not say what came from the old path.
+So the topics that a list brings without a word are saved with its place (`untold` in `at`), and the next `stored` to a `start` that has the word of the move ends that: what its `added` names of them is told.
 A removal that a newer answer has named outlasts such an answer: the topic is not told as added, its list is saved without it, and `saved` names the removal.
 
 A list is known by its log, its number and its `write`, since a log that lost its end gives the same number to another list.
@@ -1319,11 +1322,11 @@ This is what a host does with the words about its list and the losses of it:
 
 | Word | What the host does with it |
 | --- | --- |
-| `list` | Saves it whole and gives it back unchanged as `savedList` at a start. Its `at` has four parts, `logId`, `listSeq`, `write` and, for a session that has moved, `cameBy`; a list that comes back without one of them is another list |
+| `list` | Saves it whole and gives it back unchanged as `savedList` at a start. Its `at` has four parts, `logId`, `listSeq`, `write` and, for a session that has moved, `cameBy`; a list that comes back without one of them is another list. Where it has `untold`, the agent has not heard of those topics yet: a later `takenOn` names them, though they are in the saved list |
 | `gap` | Saves it in the write of its list and always tells the agent. With `followsSlept` it names the topics of the `list` beside the gap, and the same write ends `listWasAsked`; no `listAskIsOver` comes for that recovery |
 | `listWasAsked`, `listAskIsOver` | Sets the mark, or ends it, and gives it back at a start |
 | `changes`, `answered` | Adds the changes that the library made, and strikes those that are answered; no `save` does both to one change |
-| `takenOn`, `takenOff`, `refused` | Tells the agent, and brings its record of the topics in line. `takenOn` with the reason `move` names only topics that the saved list lacks |
+| `takenOn`, `takenOff`, `refused` | Tells the agent, and brings its record of the topics in line. `takenOn` with the reason `move` names topics that the saved list lacks, and those that it has in `untold` |
 | `followsGone` | Empties its record of the topics |
 | `replaced` | Saves each answer with its name, gives both back at a start, and tells the agent where that mail may not come |
 | `leftOut` | Tells the agent once for each count and time that it has not told before, since a later run brings it again |
@@ -1455,6 +1458,17 @@ A host with token functions of its own therefore hands on the client's token its
 A request without an answer ends after 20 seconds and goes again: where the host selects the path, none comes while the broker names no path.
 A token with the same rights leaves the connection as it is, and one with other rights replaces it before the caller hears of it.
 A connection that is lost while its replacement is being dialled brings no dial of its own.
+
+Session mail needs the new path, and role mail runs on both, so `openSessionMail` alone has the sign-in look at the path of a token (`need` in `mail-connection.ts`, `mail-path.ts`).
+A token that names neither a path nor a reason names the old one, and one with a reason alone names none that is known.
+Neither opens a connection, and neither is handed to a connection that stands: with the same rights the connection goes on until it ends.
+Other rights count at once, as with any other token, since mail that waits under the old ones can be of a project that the session has lost.
+Once it is down, such a token closes the client, which would else dial by itself with the token of before (`#closeOnOtherPath` in `mail-links.ts`).
+Where the path is not known, that token is dropped, and another is asked for after 5, 10, 20 and every 30 seconds.
+The host hears each reason once until a connection stands, and after two minutes that its mail stands still.
+On the old path the session is over for this object: it asks for nothing more, tells no standstill, and lets each `save` that waits go on.
+`old-path` names the changes without an answer in the order in which the host said them (`session-unanswered.ts`), and none whose answer is being saved.
+Across topics that order can differ for words that the library made itself, since a word of a topic never comes before an older one of the same topic.
 
 `handledBefore` can be a promise, so that a session that takes the place of another in one program opens before that one has ended.
 The session is present and claims its roles meanwhile, and its first list waits, so no message comes before the ids of those that the earlier session has handled.
