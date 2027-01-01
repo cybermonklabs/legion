@@ -105,6 +105,15 @@ fi
 started=$(now_us)
 printf '%s %s\n' "$server" "$started" >"$data.started"
 
+if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ] && [ -n "${PG_SNAPSHOT_ARCHIVE:-}" ]; then
+  set -- "$@" \
+    -c shared_preload_libraries=pg_textsearch,auto_explain \
+    -c "log_line_prefix=%m [%p] db=%d " \
+    -c log_parameter_max_length=0 -c auto_explain.log_parameter_max_length=0 \
+    -c auto_explain.log_min_duration=100 -c auto_explain.log_analyze=on \
+    -c auto_explain.log_triggers=on -c auto_explain.log_format=json
+fi
+
 exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \

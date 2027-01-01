@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -227,6 +229,14 @@ type TestServerOptions struct {
 func NewTestHandler(t *testing.T) http.Handler {
 	t.Helper()
 	handler, _, _ := NewTestServer(t, TestServerOptions{})
+	if fixture, ok := strings.CutPrefix(t.Name(), "TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold/"); ok {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			route := path.Base(r.URL.Path)
+			pprof.Do(r.Context(), pprof.Labels("fixture", fixture, "request", r.Method+" "+route), func(ctx context.Context) {
+				handler.ServeHTTP(w, r.WithContext(ctx))
+			})
+		})
+	}
 	return handler
 }
 
