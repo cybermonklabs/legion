@@ -1,16 +1,17 @@
-package api
+package checkins
 
 import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/check-ins", Caller: core.CallerRule{Kind: core.CallerNamedSessionForAPI, NativeSessionID: true}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOwnForAPI, Read: core.ReadNoHistory,
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/check-ins", Caller: routing.Caller{Kind: routing.CallerNamedSession, NativeSessionID: true}, Versions: routing.OnlyV2,
+		Sight: routing.SightOwn, Read: core.ReadNoHistory,
 		Description: "The check-ins that name the session the path names and are not removed, the oldest first: each one's " +
 			"issue_key, thread_id and thread_url (dispatch://<issue_key>/comment/<thread_id>), state (active or paused), " +
 			"issue_open, interval_hours, the check-in's prompt and next_due_at, which is null while the check-in is paused or " +
@@ -24,8 +25,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session last for the caller's own person. Where the credential proves the " +
 			"session, a session= that names another is 403 ACTOR_SESSION_MISMATCH. A session_id that is no session id " +
 			"is 400 INVALID_SESSION_ID.",
-		Handler:  (&server{Server: s}).listSessionCheckIns,
-		Resource: "check-ins", Kind: core.KindReportForAPI,
+		Handler:  (&Server{Server: s}).listSessionCheckIns,
+		Resource: "check-ins", Kind: routing.KindReport,
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: sessionCheckInsView{}},
 		NoCommand: "program-only:check-ins",
 		Refusals:  []apicode.Refusal{core.UndeclaredKeyRefusal, core.SessionIDMalformedRefusal, checkInsOfAnotherSession, core.ActingSessionMismatchRefusal},
