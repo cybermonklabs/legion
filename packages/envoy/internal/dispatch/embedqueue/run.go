@@ -113,7 +113,7 @@ func (d Deps) watchActive(ctx context.Context) error {
 		switch {
 		case err == nil:
 			passed = d.clock().Now()
-		case inactive(err) || errors.Is(err, duty.ErrHoldLost) || ctx.Err() != nil:
+		case errors.Is(err, duty.ErrHoldLost) || ctx.Err() != nil:
 			return err
 		case d.clock().Now().Sub(passed) >= holdTTL:
 			return fmt.Errorf("no gate check under the hold passed for %s: %w", holdTTL, err)
