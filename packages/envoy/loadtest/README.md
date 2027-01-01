@@ -961,6 +961,7 @@ With `-cluster-file` the servers and the load are those of a run of `cluster.sh`
 It is started by the runner of tests outside the pod: `FROM` names the stored dump, and `BUILDS` each build as `<build>=<commit>`, in the order in which the copy meets them.
 `MIX` names a file of *testdata/mix* with the mix of a day: then the program measures beside the load of that mix, at `RATE` and `SESSIONS` times the day, and each hour is judged.
 Without a load nothing measures the times of the routes, so part 2 does not pass.
+`OLDER_DAYS` moves the questions and their answers, and the events of both, so many days back before the run, as if the dump were older.
 `GIVE_UP=1` gives the first half up before the run, as somebody does whose first copy was lost: then the second half measures both builds.
 `KILL_AT` holds texts of the program's own log, with a semicolon between them: at the first line that holds the text the program is killed, and then it starts again.
 `JUDGE_AGAIN`, such as `1=original 2=fill`, judges the hours of two builds once more after the run, each by the half in which it ran.
@@ -1006,6 +1007,10 @@ Where the program can send under nine tenths of a family alone, as with websocke
 The result names each statement that got dearer, that runs another plan or that only one build sends, and the time of the whole request beside the sum.
 
 A list that returns over a tenth fewer rows on the second copy, whose data are older, has to pass for each row too.
+
+The list of an agent's answers begins 72 hours before the newest answer of the copy, but at most 5 days and 18 hours before the first half, since the server refuses a start over 7 days ago.
+The second half takes the start that the first one stored.
+With fewer than 12 hours of answers after it, or once the server is about to refuse it, nobody can compare this list: the run goes on without it, names it with the reason, and ends with 4 at best.
 `-answers` is a directory with what people decide about the copies, such as a mounted ConfigMap, and the run reads it again every ten minutes while it waits for an answer.
 Each answer is a file of it, and none of them has to be there:
 

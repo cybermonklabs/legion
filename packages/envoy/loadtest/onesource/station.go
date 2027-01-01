@@ -32,7 +32,6 @@ type Station struct {
 	Deferred time.Duration
 	Now      func() time.Time
 	Family   func(method, path string) Route
-	Ready    time.Time
 	Unknown  []int64
 	People   *signin.People
 
@@ -61,7 +60,7 @@ func (s *Station) choice(ctx context.Context, db *pgx.Conn, client *Client) (err
 		s.chosen, err = s.stored.chosen(ctx, db)
 		return err
 	}
-	if s.chosen, err = choose(ctx, db, client, s.Now(), s.Ready); err != nil {
+	if s.chosen, err = choose(ctx, db, client, s.Now()); err != nil {
 		return err
 	}
 	s.stored, err = s.chosen.picks()
@@ -279,7 +278,7 @@ func (s *Station) open(ctx context.Context, build Build) (_ *opened, err error) 
 	return o, err
 }
 
-func choose(ctx context.Context, db *pgx.Conn, client *Client, now, ready time.Time) (*Chosen, error) {
+func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time) (*Chosen, error) {
 	readers, err := column(ctx, db, `select who from (`+ofPeople+`) x order by rows desc, who limit 1`)
 	if err != nil {
 		return nil, Fail("the person who reads", err)
@@ -288,11 +287,11 @@ func choose(ctx context.Context, db *pgx.Conn, client *Client, now, ready time.T
 		return nil, Refuse("nobody on this copy has signed in and written a comment")
 	}
 	chosen, taken := &Chosen{Reader: readers[0]}, []string{}
-	if chosen.Times, err = ReadTimes(ctx, db, now, ready); err != nil {
+	if chosen.Times, err = ReadTimes(ctx, db, now); err != nil {
 		return nil, err
 	}
 	for _, list := range Lists(chosen.Reader) {
-		if list.Ranked == ofRuns {
+		if list.Ranked == ofRuns || list.Without(chosen.Times, now) != "" {
 			continue
 		}
 		targets, err := list.Pick(ctx, db, client, chosen.Times)
@@ -345,6 +344,20 @@ func (o *opened) direct(ctx context.Context, chosen *Chosen) (*Direct, error) {
 	return o.Tap.Direct(ctx, o.like)
 }
 
+func (s *Station) comparable() (asked []Asked, without []Item) {
+	if s.chosen == nil {
+		return nil, nil
+	}
+	asked = slices.Clone(s.chosen.Asked)
+	for _, list := range Lists(s.chosen.Reader) {
+		if why := list.Without(s.chosen.Times, s.Now()); why != "" {
+			without = append(without, Item{Subject: string(list.Name), None: why})
+			asked = slices.DeleteFunc(asked, func(one Asked) bool { return one.List.Name == list.Name })
+		}
+	}
+	return asked, without
+}
+
 func statementOf(name Word) string {
 	for _, list := range Lists("") {
 		if list.Name == name {
@@ -362,7 +375,8 @@ func (s *Station) Alone(ctx context.Context, build Build, only ...Word) (items [
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, o.close(ctx)) }()
-	asked, err := o.withRuns(ctx, s.chosen.Asked)
+	can, without := s.comparable()
+	asked, err := o.withRuns(ctx, can)
 	if err != nil {
 		return nil, err
 	}
@@ -383,6 +397,7 @@ func (s *Station) Alone(ctx context.Context, build Build, only ...Word) (items [
 	if len(only) > 0 {
 		return items, nil
 	}
+	items = append(items, without...)
 	inner, err := s.inner(ctx, build, o)
 	if err != nil {
 		return nil, err
@@ -471,9 +486,10 @@ type Newer struct {
 	run  string
 }
 
-// NewerIn finds the statement among those that a server sent again and again for this run.
-func NewerIn(sent []Sent, run string) (Newer, error) {
-	sent = slices.DeleteFunc(slices.Clone(sent), func(one Sent) bool { return !one.names(run) })
+// NewerIn finds the statement that a server sent so often for this run. Another short answer that still
+// goes on asks with the same text.
+func NewerIn(sent []Sent, run string, often int) (Newer, error) {
+	sent = overRuns(slices.DeleteFunc(slices.Clone(sent), func(one Sent) bool { return !one.names(run) }), often)
 	if len(sent) != 1 {
 		return Newer{}, Refuse("the server asks in another way for a newer short answer than the program knows")
 	}
@@ -504,7 +520,7 @@ func (s *Station) innerSent(ctx context.Context, build Build, o *opened) (newer 
 		}
 	})
 	if err == nil {
-		newer, err = NewerIn(overRuns(running, oftenInARun), run)
+		newer, err = NewerIn(running, run, oftenInARun)
 	}
 	if err != nil {
 		return newer, nil, Fail(newerAnswer, err)

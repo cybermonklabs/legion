@@ -30,7 +30,6 @@ type Cost struct {
 	WorkMs float64 `json:"work_ms"`
 }
 
-// together is the one request that these make, each as often as its weight says.
 func together(all []Taken, weights []float64) Taken {
 	sum, alone := Taken{Calls: map[string]float64{}, Alone: map[string]Cost{}}, map[string]float64{}
 	for i, one := range all {
@@ -108,10 +107,8 @@ const (
 
 	wholeDatabase Word = "every statement of the database"
 
-	// tooLittle is the share of all statements under which one statement is not asked by itself.
 	tooLittle = 0.001
 
-	// nearlyAll is the share of a family's requests that the program has to send to speak for it.
 	nearlyAll  = 0.9
 	atRounding = 1e-9
 )
@@ -128,9 +125,6 @@ func byFamily(name string, taken Taken) string { return cmp.Or(taken.Route.Famil
 
 func byRoute(name string, taken Taken) string { return cmp.Or(taken.Route.Name, name) }
 
-// commonOf are the statements whose mean over an hour says nothing about one of those that send them:
-// each commit, and each that the requests of two families send, or of two routes where one of these is
-// judged. A list that no route reads is a family and a route of its own.
 func commonOf(of func(string, Taken) string, hours ...Hour) map[string]bool {
 	common, first := map[string]bool{}, map[string]string{}
 	for _, hour := range hours {
@@ -150,7 +144,6 @@ func commonOf(of func(string, Taken) string, hours ...Hour) map[string]bool {
 	return common
 }
 
-// sendsOf gives each statement the pages and the time of one call.
 func sendsOf(hours []Hour, taken Taken, common map[string]bool, plans func(Hour, string) []string) map[string]Sends {
 	each := map[string]Sends{}
 	for id, often := range taken.Calls {
@@ -229,7 +222,6 @@ func differ(original, head Sends, there, here bool) Word {
 	return ""
 }
 
-// weighed is the request that the parts make together, each as often as its weight says.
 func weighed(hours []Hour, weights map[string]float64, common map[string]bool) sent {
 	var parts []Taken
 	var often []float64
@@ -247,9 +239,6 @@ func weighed(hours []Hour, weights map[string]float64, common map[string]bool) s
 	})}
 }
 
-// partsOf are the requests of a family or of a route that the program sends itself, each with its share
-// of what the load sends there, and the share of all of them. Several lists of one route share what the
-// route has.
 func partsOf(hour Hour, subject string) (weights map[string]float64, share float64) {
 	many, all := map[string]float64{}, 0.0
 	for _, taken := range hour.Requests {
@@ -273,11 +262,6 @@ func partsOf(hour Hour, subject string) (weights map[string]float64, share float
 	return weights, share
 }
 
-// requestsOf are the requests by which a number is judged that the original build misses. For a list
-// or a write it is its own request. For a route it is the one that its lists make together, and for a
-// family the one that the routes which the program sends itself make together, each by its share of the
-// load. Where these are less than nine tenths of the family, each statement that the database counted
-// speaks for the rest.
 func requestsOf(original, head []Hour, subject string) []Request {
 	before, after := original[len(original)-1], head[len(head)-1]
 	if _, own := after.Requests[subject]; own {
@@ -308,9 +292,6 @@ func requestsOf(original, head []Hour, subject string) []Request {
 	return append(all, everyRequest(original, head))
 }
 
-// everyRequest holds each statement that the database counted to the rule for one request: its calls
-// for each request of the load, with their pages and their time. Those that only one build sends
-// count together as one. What takes less than a trace of what all take is not asked.
 func everyRequest(original, head []Hour) Request {
 	counted := func(hours []Hour) map[string]Sends {
 		each, requests := map[string]float64{}, 0.0

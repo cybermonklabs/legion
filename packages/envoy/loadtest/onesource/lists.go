@@ -60,16 +60,18 @@ type Times struct {
 }
 
 const (
-	answersBack = 72 * time.Hour
-	answersMost = 5 * 24 * time.Hour
-	beforeReady = 12 * time.Hour
-	shares      = "0,0.01,0.1,0.5"
+	answersBack   = 72 * time.Hour
+	answersMost   = (5*24 + 18) * time.Hour
+	answersLeast  = 12 * time.Hour
+	answersOldest = (7*24 - 1) * time.Hour
+	shares        = "0,0.01,0.1,0.5"
 )
 
 // ReadTimes counts back from the newest answer: made-up rows end on a fixed day, and a copy of
-// production ends at its own hour. ready is when that copy was ready, where it is known: each clone is
-// then asked for the answers from the same moment on, however old its copy is by then.
-func ReadTimes(ctx context.Context, db *pgx.Conn, now, ready time.Time) (Times, error) {
+// production ends at its own hour, a day or more before that copy was ready. The second half takes the
+// times that the first half stored, so the start of the answers leaves it hours until the server
+// refuses an older one.
+func ReadTimes(ctx context.Context, db *pgx.Conn, now time.Time) (Times, error) {
 	var newest time.Time
 	if err := db.QueryRow(ctx, `select coalesce(max((answer->>'at')::timestamptz), max(created_at), now()) from asks`).Scan(&newest); err != nil {
 		return Times{}, Fail("the newest answer", err)
@@ -81,10 +83,25 @@ func ReadTimes(ctx context.Context, db *pgx.Conn, now, ready time.Time) (Times, 
 	if earliest := now.Add(-answersMost); since.Before(earliest) {
 		since = earliest
 	}
-	if !ready.IsZero() {
-		since = ready.Add(-beforeReady)
-	}
 	return Times{Newest: newest, Since: since}, nil
+}
+
+const (
+	fewAnswers Word = "fewer than 12 hours of the copy's answers lie after its start"
+	oldAnswers Word = "its start is so long ago that the server refuses it"
+)
+
+// Without says why nobody can compare the list at this moment. The server gives an agent's answers of
+// the last seven days alone.
+func (l List) Without(times Times, now time.Time) Word {
+	switch {
+	case l.Ranked != delivered:
+	case times.Newest.Sub(times.Since) < answersLeast:
+		return fewAnswers
+	case now.Sub(times.Since) > answersOldest:
+		return oldAnswers
+	}
+	return ""
 }
 
 const inFrames = "frames"

@@ -14,8 +14,6 @@ import (
 // InConfigMap keeps the record of a run in ConfigMaps, one for each half.
 type InConfigMap struct{ *There }
 
-// A ConfigMap holds at most one MiB, so a longer record stands in parts, which its own ConfigMap names
-// only once they are all there. Two sets of parts take turns.
 type parts struct {
 	Set  int    `json:"set"`
 	Many int    `json:"many"`

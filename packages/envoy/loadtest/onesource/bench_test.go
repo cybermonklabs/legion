@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -284,6 +285,41 @@ func TestAListThatIsNoRouteIsReadAsTheServerReads(t *testing.T) {
 		if rows, _, err := direct.Ask(ctx, turn.sent); err != nil || rows == 0 || rows > turn.most || turn.most > 2 && rows < 9999 {
 			t.Errorf("two statements in turn on one connection: %d rows, %v; want at most %d", rows, err, turn.most)
 		}
+	}
+}
+
+func TestAStatementThatTheServerSendsByItselfFindsTheSettingsOfItsTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	bench, server := opened(t, 0)
+	const many = 6
+	turns := func(whole bool) error {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		return pgx.BeginFunc(ctx, server.conn, func(tx pgx.Tx) error {
+			for n := range many {
+				if _, err := tx.Exec(ctx, fmt.Sprintf(`select set_config('measured.before_%d', current_setting('statement_timeout'), true)`, n)); err != nil {
+					return err
+				}
+				if !whole {
+					break
+				}
+				if _, err := tx.Exec(ctx, fmt.Sprintf(`select set_config('statement_timeout', current_setting('measured.before_%d'), true)`, n)); err != nil {
+					return err
+				}
+			}
+			_, err := tx.Exec(ctx, `select count(*) from notes where id < 7`)
+			return err
+		})
+	}
+	sent := make(chan error, 1)
+	time.AfterFunc(50*time.Millisecond, func() { sent <- errors.Join(turns(true), turns(false)) })
+	if err := errors.Join(bench.Listen(ctx, 500*time.Millisecond), <-sent); err != nil {
+		t.Fatal(err)
+	}
+	quiet, err := onesource.QuietOf(ctx, bench)
+	if err != nil || len(quiet) != 1 {
+		t.Errorf("%d plans, %v; want the one of the count", len(quiet), err)
 	}
 }
 

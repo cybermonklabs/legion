@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -87,10 +88,14 @@ func (s *Station) Changed(ctx context.Context, client *Client, before Before) (c
 		return nil, err
 	}
 	now := map[ItemOf]int64{}
+	_, without := s.comparable()
 	for _, one := range after {
 		now[one.ItemOf] = one.Rows
 	}
 	for _, one := range before.Rows {
+		if slices.ContainsFunc(without, func(list Item) bool { return list.Subject == one.Subject }) {
+			continue
+		}
 		if rows, known := now[one.ItemOf]; !known || rows != one.Rows {
 			changed = append(changed, one.ItemOf)
 			s.Log.Say("the rows of an item changed beside a migration, so it is left out for both builds", Name("subject", Word(one.Subject)), Placed("item", one.Item), Count("before", one.Rows), Count("after", rows))
@@ -170,7 +175,8 @@ func (s *Station) rowsOfItems(ctx context.Context, client *Client) (rows []RowsO
 	if s.chosen == nil {
 		return nil, nil
 	}
-	for _, one := range s.chosen.Asked {
+	asked, _ := s.comparable()
+	for _, one := range asked {
 		if one.List.Ranked == ofRuns || one.List.Ranked == ofUnseen || one.List.Statement != "" {
 			continue
 		}

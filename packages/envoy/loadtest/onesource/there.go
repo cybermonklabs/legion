@@ -555,7 +555,7 @@ func (t *There) attend(ctx context.Context) error {
 		return Fail("starting the measuring", err)
 	}
 	t.distant = &Distant{Files: inPod{t, path.Join(work, "asks"), path.Join(work, "attendant.pid")}, Out: t.Out}
-	_, err := t.distant.Ask(ctx, Asking{Do: DoClone, Database: t.config.ConnString(), Ready: t.clone.ready, Picks: t.picks}, nil)
+	_, err := t.distant.Ask(ctx, Asking{Do: DoClone, Database: t.config.ConnString(), Picks: t.picks}, nil)
 	return err
 }
 

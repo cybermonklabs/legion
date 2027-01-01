@@ -54,7 +54,6 @@ func (c *Chosen) picks() (*Picks, error) {
 
 const everybody = `select email from people union select author ->> 'id' from comments where author ->> 'kind' = 'user' and author ->> 'id' is not null`
 
-// chosen finds the same items on a clone of the same copy.
 func (p *Picks) chosen(ctx context.Context, db *pgx.Conn) (*Chosen, error) {
 	logins, err := column(ctx, db, everybody)
 	if err != nil {

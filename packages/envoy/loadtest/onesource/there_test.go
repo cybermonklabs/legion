@@ -297,7 +297,7 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 	if want := []string{"clone", "learn original", "alone original", "hour original", "held", "beside", "changed"}; !slices.Equal(deeds, want) {
 		t.Errorf("asked for %q; want %q", deeds, want)
 	}
-	if at := c.asked[3]; at.Window != "/steps/one/meta.json" || at.Server != "http://servers" || !strings.Contains(c.asked[0].Database, c.password+"@") || c.asked[0].Ready.Format(time.RFC3339) != readyAt {
+	if at := c.asked[3]; at.Window != "/steps/one/meta.json" || at.Server != "http://servers" || !strings.Contains(c.asked[0].Database, c.password+"@") {
 		t.Errorf("the hour asks with %+v, and the clone is %+v", at, c.asked[0])
 	}
 	if at := c.asked[6]; at.Server != "http://servers" || at.Held == nil || at.Held.Queues["embedding_queue"] != 3 {

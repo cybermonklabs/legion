@@ -169,6 +169,45 @@ func TestAnItemWhoseRowsChangeBesideAMigrationIsNamed(t *testing.T) {
 	}
 }
 
+func TestAListWhoseStartGetsTooOldIsNotReadAnyMore(t *testing.T) {
+	t.Parallel()
+	s, station, client, log := besideAMigration(t)
+	now := time.Date(2027, 1, 13, 12, 0, 0, 0, time.UTC)
+	station.Now = func() time.Time { return now }
+	old := answersList(t)
+	old.Request = func(onesource.Target, onesource.Times) onesource.Call {
+		return onesource.Call{Method: http.MethodGet, Path: "/rows/one", Person: "reader@example.invalid"}
+	}
+	asked := []onesource.Asked{{List: old, Target: onesource.Target{Place: "#1", ID: "one"}}}
+	old.Rows, asked[0].List.Rows = "", ""
+	onesource.ChooseAt(station, "reader@example.invalid", onesource.Times{Newest: now.Add(-30 * time.Hour), Since: now.Add(-102 * time.Hour)}, asked)
+	reads := func() int { return s.times(func(one string) bool { return one == "GET /rows/one" }) }
+	held, err := station.Held(t.Context(), client)
+	if err != nil || len(held.Rows) != 1 || reads() != 1 {
+		t.Fatalf("held %+v, %v, after %d reads; want the rows of the one item", held.Rows, err, reads())
+	}
+	pace := func() error {
+		_, err := onesource.PaceOf(station, old.Name, client).Ready(t.Context())
+		return err
+	}
+	if err := pace(); err != nil {
+		t.Errorf("the hour asks for the list with %v", err)
+	}
+	now = now.Add(66 * time.Hour)
+	changed, err := station.Changed(t.Context(), client, held)
+	if err != nil || len(changed) != 0 || reads() != 1 {
+		t.Errorf("changed %+v, %v, after %d reads; want no read and no changed item\n%s", changed, err, reads(), log.String())
+	}
+	if err := pace(); !errors.Is(err, onesource.ErrLeftOut) {
+		t.Errorf("the hour asks for a list that the server refuses: %v", err)
+	}
+	now = now.Add(-66 * time.Hour)
+	onesource.ChooseAt(station, "reader@example.invalid", onesource.Times{Newest: now.Add(-30 * time.Hour), Since: now.Add(-102 * time.Hour)}, nil)
+	if err := pace(); !errors.Is(err, onesource.ErrLeftOut) {
+		t.Errorf("the hour asks for a list without an item: %v", err)
+	}
+}
+
 func TestAMigrationThatFailsEndsTheWritesBesideIt(t *testing.T) {
 	t.Parallel()
 	_, station, client, _ := besideAMigration(t)

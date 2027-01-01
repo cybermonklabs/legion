@@ -2,6 +2,7 @@ package onesource
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,6 +24,20 @@ var DrainedWithin = drainedWithin
 func Choose(s *Station, reader string, asked []Asked) {
 	s.chosen = &Chosen{Reader: reader, Asked: asked}
 }
+
+// ChooseAt gives a station the items that it measures, and the moments that their lists take.
+func ChooseAt(s *Station, reader string, times Times, asked []Asked) {
+	s.chosen = &Chosen{Reader: reader, Times: times, Asked: asked}
+}
+
+// PaceOf is how often and with what an hour asks for this list.
+func PaceOf(s *Station, name Word, client *Client) Pace {
+	all := s.paces(&known{asked: s.chosen.Asked}, client, nil, nil, nil, Pacing{})
+	return all[slices.IndexFunc(all, func(p Pace) bool { return p.Name == name })]
+}
+
+// QuietOf gives the plans of what the server sends by itself.
+func QuietOf(ctx context.Context, b *Bench) (map[string]Plan, error) { return b.quiet(ctx) }
 
 // PicksOf gives the form in which a record keeps the items, and ChosenBy the items of a record.
 func PicksOf(c *Chosen) (*Picks, error) { return c.picks() }

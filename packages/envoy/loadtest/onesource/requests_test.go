@@ -15,8 +15,6 @@ type sends struct {
 	plan                           string
 }
 
-// threeRuns are three hours in which one request of the subject sends these statements. The load
-// calls each of them a thousand times an hour.
 func threeRuns(value float64, statements map[string]sends) []onesource.Hour {
 	hour := onesource.Hour{
 		Numbers: []onesource.Number{{Name: number, Subject: subject, Limit: 300, Value: value}}, Every: map[string]onesource.Statement{},

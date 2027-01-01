@@ -25,10 +25,9 @@ type Asking struct {
 	Window   string `json:"window,omitempty"`
 	Runs     int    `json:"runs,omitempty"`
 
-	Ready time.Time `json:"ready,omitzero"`
-	Picks *Picks    `json:"picks,omitempty"`
-	Only  []Word    `json:"only,omitempty"`
-	Held  *Before   `json:"held,omitempty"`
+	Picks *Picks  `json:"picks,omitempty"`
+	Only  []Word  `json:"only,omitempty"`
+	Held  *Before `json:"held,omitempty"`
 }
 
 // Deed is what an asking wants.
@@ -126,7 +125,6 @@ func (a *Attendant) answer(ctx context.Context, asking Asking, n int, ended <-ch
 	switch asking.Do {
 	case DoClone:
 		a.Use(asking.Picks)
-		a.Station.Ready = asking.Ready
 		if a.Database, err = pgx.ParseConfig(asking.Database); err != nil {
 			err = Refuse("the clone has no address")
 		}

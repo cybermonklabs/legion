@@ -376,7 +376,8 @@ type Met struct {
 	Largest int64 `json:"largest"`
 }
 
-// Item is one list or write alone, for one of its items.
+// Item is one list or write alone, for one of its items. None says why nobody can compare the list, which
+// then has no other item and no measurement.
 type Item struct {
 	Subject string          `json:"subject"`
 	Item    string          `json:"item"`
@@ -391,6 +392,7 @@ type Item struct {
 	Limit   float64         `json:"limit_ms"`
 	Planned int             `json:"planned,omitempty"`
 	Plans   map[string]Plan `json:"plans,omitempty"`
+	None    Word            `json:"none,omitempty"`
 }
 
 // Loss is an item that is slower or reads more with the later build.

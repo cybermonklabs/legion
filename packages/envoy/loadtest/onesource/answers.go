@@ -28,7 +28,6 @@ const (
 	BesideIt  Word = "beside"
 )
 
-// unanswered is a fault that another answer can end.
 type unanswered struct{ error }
 
 func (u unanswered) Unwrap() error { return u.error }
@@ -85,10 +84,6 @@ func (r *run) answers() (Answers, error) {
 	return r.options.Answers()
 }
 
-// sound repairs the clone by the files of the answers, in their order, and then compares its rows with
-// the graph, before the first server starts. Where a file stops itself, or rows still differ after one,
-// it reads the answers again every ten minutes for two hours. Each clone of the copy has such a fault,
-// so it ends the whole run.
 func (r *run) sound(ctx context.Context, h *Half) error {
 	if h.Served {
 		return nil
@@ -112,8 +107,6 @@ func (r *run) sound(ctx context.Context, h *Half) error {
 	}
 }
 
-// repaired runs each file that has not run on this clone. A pod that dies between a file and its record
-// runs it again, and then it finds nothing to repair.
 func (r *run) repaired(ctx context.Context, h *Half) error {
 	answers, err := r.answers()
 	if err != nil {
@@ -145,8 +138,6 @@ func (r *run) repaired(ctx context.Context, h *Half) error {
 
 const ofTheClone = "the copy"
 
-// ofTheCopy counts what would stop our migrations, before the first server starts. Each clone of the
-// copy has it, so a fault ends the whole run, or after a file that repairs rows needs another file.
 func (r *run) ofTheCopy(ctx context.Context, h *Half) error {
 	if h.Going == nil {
 		going, err := r.rig.Going(ctx)
@@ -176,10 +167,6 @@ func (r *run) ofTheCopy(ctx context.Context, h *Half) error {
 	return r.save(ctx)
 }
 
-// behind names the tables whose rows wait for a build's own work, before its first measurement. Only
-// the tables of what it does once for its release hold that up: where nobody has answered for one, or
-// where the answer is to wait for its end, it looks again every ten minutes for two hours. Then the
-// build is measured beside that work, and the record says so.
 func (r *run) behind(ctx context.Context, n int, h *Half, letter Word, build Build) error {
 	return r.step(ctx, n, h, letter, "once "+string(build), func() error {
 		if err := r.serving(ctx, h); err != nil {

@@ -244,13 +244,20 @@ func TestANewerShortAnswerIsAskedForWhileTheAnswerGoesOn(t *testing.T) {
 		sent := tap.During(func() {
 			mustExec(t, server, `select count(*) from going_requests where code <> $1`, "x")
 			mustExec(t, server, statement, first)
+			mustExec(t, server, statement, first)
+			mustExec(t, server, statement, uuid.NewString())
 		})
-		newer, err := onesource.NewerIn(sent, first)
+		newer, err := onesource.NewerIn(sent, first, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for name, other := range map[string][]onesource.Sent{"no statement names the run": sent[:1], "two statements name it": append(slices.Clone(sent), sent...)} {
-			if _, err := onesource.NewerIn(other, first); err == nil {
+		two := tap.During(func() {
+			for range 2 {
+				mustExec(t, server, `select count(*) from going_requests where id = $1`, first)
+			}
+		})
+		for name, other := range map[string][]onesource.Sent{"no statement names the run": sent[:1], "it came once": sent[:2], "two statements name it": slices.Concat(sent, two)} {
+			if _, err := onesource.NewerIn(other, first, 2); err == nil {
 				t.Errorf("%s, and the program takes one", name)
 			}
 		}

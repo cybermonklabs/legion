@@ -196,20 +196,74 @@ func TestTheTimesCountBackFromTheNewestAnswer(t *testing.T) {
 	}{
 		{"a copy of yesterday", now.Add(-24 * time.Hour), now.Add(-24 * time.Hour), now.Add(-96 * time.Hour)},
 		{"an answer of tomorrow", now.Add(24 * time.Hour), now, now.Add(-72 * time.Hour)},
-		{"a copy of last week", now.Add(-7 * 24 * time.Hour), now.Add(-7 * 24 * time.Hour), now.Add(-5 * 24 * time.Hour)},
+		{"a copy of last week", now.Add(-7 * 24 * time.Hour), now.Add(-7 * 24 * time.Hour), now.Add(-138 * time.Hour)},
 	} {
 		mustExec(t, conn, `truncate pg_temp.asks`)
 		mustExec(t, conn, `insert into pg_temp.asks values (jsonb_build_object('at', $1::timestamptz), $1::timestamptz - interval '9 days'), (null, $1::timestamptz - interval '8 days')`, c.answered)
-		times, err := onesource.ReadTimes(context.Background(), conn, now, time.Time{})
+		times, err := onesource.ReadTimes(context.Background(), conn, now)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !times.Newest.Equal(c.newest) || !times.Since.Equal(c.since) {
 			t.Errorf("%s: %v and %v; want %v and %v", c.name, times.Newest, times.Since, c.newest, c.since)
 		}
-		ready := now.Add(-5 * time.Hour)
-		if times, err = onesource.ReadTimes(context.Background(), conn, now, ready); err != nil || !times.Newest.Equal(c.newest) || !times.Since.Equal(ready.Add(-12*time.Hour)) {
-			t.Errorf("%s that was ready at %v: %v and %v, %v; want the answers from 12 hours before", c.name, ready, times.Newest, times.Since, err)
+	}
+}
+
+func answersList(t *testing.T) onesource.List {
+	t.Helper()
+	lists := onesource.Lists("somebody")
+	return lists[slices.IndexFunc(lists, func(l onesource.List) bool { return l.Name == "an agent's answers" })]
+}
+
+func TestACopyThatWasReadyLongAfterItsNewestAnswerStillGivesAnswers(t *testing.T) {
+	t.Parallel()
+	ctx, conn := context.Background(), connected(t)
+	ready := time.Date(2027, 1, 13, 12, 0, 0, 0, time.UTC)
+	newest, begins := ready.Add(-30*time.Hour), ready.Add(3*time.Hour)
+	mustExec(t, conn, `create temp table asks (answer jsonb, created_at timestamptz)`)
+	mustExec(t, conn, `insert into pg_temp.asks values (jsonb_build_object('at', $1::timestamptz), $1)`, newest)
+	mustExec(t, conn, `create temp table events (type text, actor jsonb, payload jsonb, created_at timestamptz, published_destinations text[])`)
+	mustExec(t, conn, `insert into pg_temp.events values ('ask.answered', '{"kind": "user"}', '{"id": "1"}', $1, '{notifications.agent.one}')`, newest)
+	times, err := onesource.ReadTimes(ctx, conn, begins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := answersList(t)
+	if why := list.Without(times, begins); why != "" {
+		t.Errorf("the list has no comparison: %s", why)
+	}
+	if targets, err := list.Pick(ctx, conn, nil, times); err != nil || len(targets) != 1 || targets[0].ID != "one" {
+		t.Errorf("found %+v, %v; want the agent that had the newest answer", targets, err)
+	}
+	if why := list.Without(times, begins.Add(60*time.Hour)); why != "" {
+		t.Errorf("60 hours later the list has no comparison: %s", why)
+	}
+}
+
+func TestAListWithoutEnoughAnswersOrWithTooOldAStartHasNoComparison(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2027, 1, 13, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name          string
+		newest, since time.Duration
+		want          onesource.Word
+	}{
+		{"enough", 30 * time.Hour, 102 * time.Hour, ""},
+		{"just enough", 30 * time.Hour, 42 * time.Hour, ""},
+		{"a minute too few", 30 * time.Hour, 42*time.Hour - time.Minute, "fewer than 12 hours of the copy's answers lie after its start"},
+		{"made-up rows of last month", 720 * time.Hour, 138 * time.Hour, "fewer than 12 hours of the copy's answers lie after its start"},
+		{"a start that the server still takes", 60 * time.Hour, 167 * time.Hour, ""},
+		{"a start that it soon refuses", 60 * time.Hour, 167*time.Hour + time.Minute, "its start is so long ago that the server refuses it"},
+	} {
+		times := onesource.Times{Newest: now.Add(-c.newest), Since: now.Add(-c.since)}
+		if got := answersList(t).Without(times, now); got != c.want {
+			t.Errorf("%s: %q; want %q", c.name, got, c.want)
+		}
+		for _, list := range onesource.Lists("somebody") {
+			if why := list.Without(times, now); why != "" && list.Name != "an agent's answers" {
+				t.Errorf("%s: %s has no comparison: %s", c.name, list.Name, why)
+			}
 		}
 	}
 }

@@ -760,6 +760,10 @@ func (r *run) alone(ctx context.Context, n int, h *Half, letter Word, build Buil
 			h.Picks = r.rig.Picks()
 		}
 		for _, item := range items {
+			if item.None != "" {
+				r.log.Say("a list has no comparison", Name("build", Word(build)), Name("subject", Word(item.Subject)), Name("why", item.None))
+				continue
+			}
 			r.log.Say("alone", Name("build", Word(build)), Name("subject", Word(item.Subject)), Placed("item", item.Item), Yes("largest", item.Largest), Count("runs", item.Runs), Count("writes_only_planned", item.Planned),
 				Count("rows", item.Rows), Count("pages", item.Pages), Count("median_ms", item.Median), Count("request_ms", item.Request))
 		}

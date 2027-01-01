@@ -44,7 +44,7 @@ func (h *Here) on(ctx context.Context, do func(*pgx.Conn) error) error {
 // Clone takes the database of the half, which nobody has to make first.
 func (h *Here) Clone(_ context.Context, half int, _ string) (Cloned, error) {
 	clone := h.Clones[half-1]
-	h.Database, h.Station.Ready, h.build, h.dropped = clone.Config, clone.Ready, "", nil
+	h.Database, h.build, h.dropped = clone.Config, "", nil
 	if load, is := h.Load.(*Commands); is {
 		load.Clone, load.Copy = clone.Name, clone.Copy
 	}

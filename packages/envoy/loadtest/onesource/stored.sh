@@ -65,6 +65,15 @@ PGSERVICEFILE="$W/services.conf" pg_restore -j "$JOBS" --exit-on-error --no-owne
 rm -rf "$W/dump"
 sql first -f "$W/after-restore.sql"
 sql first -c "delete from going_requests" -c "create extension if not exists pg_stat_statements"
+if [ -n "${OLDER_DAYS:-}" ]; then
+  step "older"
+  sql first -v days="$OLDER_DAYS" <<'END'
+set session_replication_role = replica;
+update asks set created_at = created_at - make_interval(days => :days),
+  answer = case when answer ? 'at' then jsonb_set(answer, '{at}', to_jsonb((answer ->> 'at')::timestamptz - make_interval(days => :days))) else answer end;
+update events set created_at = created_at - make_interval(days => :days) where type in ('ask.answered', 'ask.resolved', 'comment.created');
+END
+fi
 if [ -n "${MIX:-}" ]; then
   step "the record and the credentials of the load"
   cp "$root/packages/envoy/loadtest/testdata/mix/$MIX" "$W/mix.json"

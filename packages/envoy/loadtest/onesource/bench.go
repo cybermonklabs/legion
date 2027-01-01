@@ -21,7 +21,8 @@ type Bench struct {
 	Runs    int
 	Restart func(context.Context) error
 
-	idle   map[string]Sent
+	idle   map[string]bool
+	still  []Sent
 	others map[string]bool
 }
 
@@ -33,13 +34,21 @@ const (
 	keptInMemory = "the server answered from its memory after each restart"
 )
 
-// Listen watches what the server sends while nobody asks it for anything.
+// Listen watches what the server sends while nobody asks it for anything. It keeps the last transaction
+// with each statement whole and in its order, since a statement can read a setting that an earlier one of
+// its transaction made.
 func (b *Bench) Listen(ctx context.Context, window time.Duration) error {
-	b.idle, b.others = map[string]Sent{}, nil
+	type turn struct{ line, turn int }
 	var err error
-	for _, sent := range b.Tap.During(func() { err = pause(ctx, window) }) {
-		b.idle[sent.text] = sent
+	sent, last, kept := b.Tap.During(func() { err = pause(ctx, window) }), map[string]turn{}, map[turn]bool{}
+	for _, one := range sent {
+		last[one.text] = turn{one.line, one.turn}
 	}
+	b.idle, b.others = map[string]bool{}, nil
+	for text, of := range last {
+		b.idle[text], kept[of] = true, true
+	}
+	b.still = slices.DeleteFunc(sent, func(one Sent) bool { return !kept[turn{one.line, one.turn}] })
 	return err
 }
 
@@ -153,7 +162,7 @@ func callsIn(explained []Explained) map[string]float64 {
 }
 
 func (b *Bench) own(sent []Sent) []Sent {
-	return slices.DeleteFunc(sent, func(s Sent) bool { _, idle := b.idle[s.text]; return idle })
+	return slices.DeleteFunc(sent, func(s Sent) bool { return b.idle[s.text] })
 }
 
 func (n Node) mostRows(table string) (most float64) {
@@ -253,7 +262,7 @@ func (s Seen) takes() Taken {
 }
 
 func (b *Bench) quiet(ctx context.Context) (map[string]Plan, error) {
-	quiet, err := b.Tap.Explain(ctx, slices.Collect(maps.Values(b.idle)))
+	quiet, err := b.Tap.Explain(ctx, b.still)
 	if err != nil {
 		return nil, Fail("the plans of what the server sends without a request", err)
 	}

@@ -15,14 +15,15 @@ type Result struct {
 	Warm          map[Build][]Over `json:"over_while_it_warmed,omitempty"`
 	Broke         []string         `json:"broke,omitempty"`
 
-	PartThree       string   `json:"part_three"`
-	PartThreePassed bool     `json:"part_three_passed"`
-	Losses          []Loss   `json:"losses,omitempty"`
-	LeftOut         []Loss   `json:"left_out,omitempty"`
-	Changed         []ItemOf `json:"changed_beside_a_migration,omitempty"`
-	Uncompared      []string `json:"without_a_compared_item,omitempty"`
-	GoneIndexes     []string `json:"gone_indexes,omitempty"`
-	GoneInPlans     []string `json:"gone_in_plans,omitempty"`
+	PartThree       string          `json:"part_three"`
+	PartThreePassed bool            `json:"part_three_passed"`
+	Losses          []Loss          `json:"losses,omitempty"`
+	LeftOut         []Loss          `json:"left_out,omitempty"`
+	Changed         []ItemOf        `json:"changed_beside_a_migration,omitempty"`
+	Uncompared      []string        `json:"without_a_compared_item,omitempty"`
+	Without         map[string]Word `json:"without_a_comparison,omitempty"`
+	GoneIndexes     []string        `json:"gone_indexes,omitempty"`
+	GoneInPlans     []string        `json:"gone_in_plans,omitempty"`
 
 	Control       string   `json:"control"`
 	ControlPassed bool     `json:"control_passed"`
@@ -91,6 +92,9 @@ func (r *Result) judge(options Options) {
 		add(NotJudged, "part 3 did not name a list without its indexes, so it does not count")
 		r.PartThreePassed = false
 	}
+	if len(r.Without) > 0 {
+		add(NotJudged, "a list has no comparison, and the result names it")
+	}
 	if r.Runs < runsLeast {
 		add(NotJudged, "an item ran fewer than 30 times")
 	}
@@ -104,7 +108,30 @@ func (r *Result) end() error {
 }
 
 func (r *Result) same(items []Item) []Item {
-	return slices.DeleteFunc(slices.Clone(items), func(item Item) bool { return slices.Contains(r.Changed, ItemOf{item.Subject, item.Item}) })
+	return slices.DeleteFunc(slices.Clone(items), func(item Item) bool {
+		return r.Without[item.Subject] != "" || slices.Contains(r.Changed, ItemOf{item.Subject, item.Item})
+	})
+}
+
+func (r *Result) lacks(all ...[]Item) {
+	for _, item := range slices.Concat(all...) {
+		if item.None == "" {
+			continue
+		}
+		if r.Without == nil {
+			r.Without = map[string]Word{}
+		}
+		r.Without[item.Subject] = item.None
+	}
+	for i, v := range r.PartTwo {
+		for subject := range r.Without {
+			r.PartTwo[i].Beside = r.PartTwo[i].Beside || strings.HasSuffix(v.Number, " of "+subject)
+		}
+	}
+}
+
+func (r *Result) uncompared(all []Item, left []Loss) []string {
+	return slices.DeleteFunc(uncompared(all, r.same(all), left), func(subject string) bool { return r.Without[subject] != "" })
 }
 
 func (r *Result) holds(all ...[]Item) {
@@ -114,6 +141,9 @@ func (r *Result) holds(all ...[]Item) {
 			r.Runs = 0
 		}
 		for _, item := range items {
+			if item.None != "" {
+				continue
+			}
 			if r.Runs = min(r.Runs, item.Runs); item.Smaller == nil {
 				continue
 			}
@@ -146,8 +176,9 @@ func (r *run) judgeTwo(h *Half) {
 		}
 	}
 	before, after := first.Items[aloneOf(Original)], h.Items[aloneOf(head)]
+	result.lacks(before, after)
 	result.PartTwo = append(result.PartTwo, r.byAge(h, result, original, ours, before, after)...)
-	result.Uncompared = uncompared(before, result.same(before), nil)
+	result.Uncompared = result.uncompared(before, nil)
 	result.holds(before, after)
 	for build, hours := range map[Build][]Hour{Original: original, head: ours} {
 		result.Middles[build] = mediansOf(hours, func(hour Hour) map[string]float64 { return hour.Middle })
@@ -162,10 +193,6 @@ func (r *run) judgeTwo(h *Half) {
 	r.sayPartTwo(result)
 }
 
-// byAge judges each list that returns over a tenth fewer rows on the second clone, whose data are older:
-// it gets faster by itself, so it has to pass by what it takes for each row, also where it keeps its
-// limit. The fixed part of a request is spread over fewer rows then. So where a list misses only
-// here, the same list on the same clone decides, with the release before the head's pull requests.
 func (r *run) byAge(h *Half, result *Result, original, head []Hour, before, after []Item) (out []Verdict) {
 	if len(original) == 0 || len(head) == 0 {
 		return nil
@@ -270,12 +297,13 @@ func (r *run) indexed(ctx context.Context, h *Half, letter Word, build Build) er
 func (r *run) judgeThree(h *Half) {
 	head, result := r.head(), h.Result
 	before, after := h.Items["alone "+again], h.Items[aloneOf(Deletes)]
+	result.lacks(before, after)
 	result.Changed = append(result.Changed, h.Waits[Deletes].Changed...)
 	result.GoneIndexes = lacking(h.Indexes[string(head)], h.Indexes[string(Deletes)])
 	result.GoneInPlans = usedIndexes(result.GoneIndexes, h.counted(head), slices.Concat(h.Items[aloneOf(head)], before))
 	var compared int
 	result.Losses, result.LeftOut, compared = Compare(result.same(before), result.same(after))
-	alone := uncompared(before, result.same(before), result.LeftOut)
+	alone := result.uncompared(before, result.LeftOut)
 	result.Uncompared = slices.Compact(slices.Sorted(slices.Values(append(result.Uncompared, alone...))))
 	result.PartThree = partMeasured
 	runs := result.Runs
@@ -301,8 +329,6 @@ const (
 	withoutAlone = "alone without the two"
 )
 
-// control drops two indexes, and the list that needs them has to fail. It first runs without load, and
-// with ten minutes of it only where it kept its limit so.
 func (r *run) control(ctx context.Context, h *Half) error {
 	serving := h.Serving
 	if err := r.step(ctx, 2, h, stepControl, "indexes "+withIndexes, func() (err error) {
@@ -477,7 +503,6 @@ type Used struct {
 	Fixed   float64 `json:"fixed_calculations"`
 }
 
-// workedIn is the median of the hours, if each of them has its time and that of the calculation.
 func workedIn(hours []Hour) (used Used, known bool) {
 	var seconds, fixed []float64
 	for _, hour := range hours {
@@ -500,6 +525,9 @@ func (r *run) sayEnd(h *Half) {
 	result := h.Result
 	for _, subject := range result.Uncompared {
 		r.log.Say("no item of a list or a write was compared", Name("subject", Word(subject)))
+	}
+	for _, subject := range slices.Sorted(maps.Keys(result.Without)) {
+		r.log.Say("a list has no comparison, which is no fault of a build and no pass", Name("subject", Word(subject)), Name("why", result.Without[subject]))
 	}
 	for _, subject := range slices.Sorted(maps.Keys(result.Smaller)) {
 		met := result.Smaller[subject]

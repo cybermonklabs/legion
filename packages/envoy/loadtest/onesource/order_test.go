@@ -60,6 +60,7 @@ type world struct {
 	half                                        int
 	picks                                       *onesource.Picks
 	exit                                        int
+	lacks                                       map[onesource.Build]bool
 }
 
 func newWorld() *world {
@@ -184,6 +185,13 @@ func (w *world) Alone(_ context.Context, build onesource.Build, only ...onesourc
 		}
 	}
 	items := append([]onesource.Item{item}, w.more...)
+	if old, known := w.lacks[build]; known {
+		answers := onesource.Item{Subject: "an agent's answers", Item: "#1 one", Runs: 30, Rows: 40, Pages: 9, Median: 1, Request: 1, Limit: 300}
+		if old {
+			answers = onesource.Item{Subject: answers.Subject, None: "its start is so long ago that the server refuses it"}
+		}
+		items = append(items, answers)
+	}
 	for i := range items {
 		if w.dropped && !w.blunt && items[i].Subject == onesource.ControlSubject {
 			items[i].Pages, items[i].Median, items[i].Request = item.Pages, item.Median, item.Request
@@ -216,6 +224,9 @@ func (w *world) Hour(_ context.Context, build onesource.Build, name string) (one
 	}
 	if w.strange {
 		hour.Requests = nil
+	}
+	if w.lacks[build] {
+		hour.Unread = []string{"p95 of an agent's answers", "p99 of an agent's answers"}
 	}
 	if build == onesource.Graph {
 		hour.Indexes = w.uses
@@ -1096,6 +1107,40 @@ func TestAnItemWhoseRowsChangeBesideAMigrationIsLeftOutForBothBuilds(t *testing.
 		}
 		if said := strings.Contains(out, `"what":"no item of a list or a write was compared","subject":"the questions that a session follows"`); said != (c.uncounts != nil) {
 			t.Errorf("%s: the log names a list without an item: %v", name, said)
+		}
+	}
+}
+
+func TestAListWithoutAComparisonIsNamedAndNoFaultOfABuild(t *testing.T) {
+	t.Parallel()
+	named := []string{"a list has no comparison, and the result names it"}
+	for name, c := range map[string]struct {
+		original, head, deletes bool
+		because                 []string
+	}{
+		"each build has it":                {false, false, false, nil},
+		"no build has it":                  {true, true, true, named},
+		"the second half comes too late":   {false, true, true, named},
+		"the last build alone is too late": {false, false, true, named},
+	} {
+		w := newWorld()
+		w.lacks = map[onesource.Build]bool{onesource.Original: c.original, "graph": c.head, onesource.Deletes: c.deletes}
+		out := w.passes(t, usual())
+		result := w.result()
+		if want := map[bool]int{true: onesource.NotJudged}[c.because != nil]; w.exit != want || !slices.Equal(result.NotPassed, c.because) || len(result.Losses) != 0 {
+			t.Errorf("%s: the run ends with %d because of %q, and part 3 names %+v; want %d because of %q", name, w.exit, result.NotPassed, result.Losses, want, c.because)
+		}
+		for _, line := range []string{`"what":"a list has no comparison","build":"deletes","subject":"an agent's answers","why":"its start is so long ago that the server refuses it"`,
+			`"what":"a list has no comparison, which is no fault of a build and no pass","subject":"an agent's answers","why":"its start is so long ago that the server refuses it"`} {
+			if strings.Contains(out, line) != c.deletes {
+				t.Errorf("%s: the log has %s: %v", name, line, !c.deletes)
+			}
+		}
+		if i := slices.IndexFunc(result.PartTwo, func(v onesource.Verdict) bool { return v.Number == "p95 of an agent's answers" }); (i >= 0) != c.head || i >= 0 && (result.PartTwo[i].Pass || !result.PartTwo[i].Beside) {
+			t.Errorf("%s: part 2 judges the list: %+v", name, result.PartTwo)
+		}
+		if !result.PartTwoPassed || !result.PartThreePassed || (len(result.Without) > 0) != c.deletes {
+			t.Errorf("%s: part 2 passed %v, part 3 %v, without a comparison %q", name, result.PartTwoPassed, result.PartThreePassed, result.Without)
 		}
 	}
 }

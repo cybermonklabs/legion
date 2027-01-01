@@ -69,7 +69,6 @@ func Others(reader string) []List {
 	return lists
 }
 
-// worded gives each item the words that its request needs and that no log and no record may hold.
 func worded(ctx context.Context, db *pgx.Conn, asked []Asked) error {
 	for i, one := range asked {
 		if one.List.Word == "" {

@@ -66,7 +66,7 @@ func (s *Station) learn(ctx context.Context, build Build) (_ *known, err error) 
 		parts[string(one.List.Name)] = append(parts[string(one.List.Name)], taken)
 		return nil
 	}
-	k.asked = slices.Clone(s.chosen.Asked)
+	k.asked, _ = s.comparable()
 	withRuns, err := o.withRuns(ctx, k.asked)
 	if err != nil {
 		return nil, err
@@ -329,6 +329,9 @@ func (s *Station) paces(k *known, client *Client, shop *Shop, direct lending, st
 		paces = append(paces, Pace{Name: list.Name, Limits: readLimits, Every: pacing.List, Ready: func(context.Context) (Timed, error) {
 			if list.Ranked == ofRuns {
 				return request(list.Request(streams.last(), s.chosen.Times)), nil
+			}
+			if len(items) == 0 || list.Without(s.chosen.Times, s.Now()) != "" {
+				return nil, ErrLeftOut
 			}
 			one := items[turns[turn%len(turns)]]
 			turn++
