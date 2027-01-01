@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "listenerwire",
     srcs = [
+        "check_wait.go",
         "delegation_only_token_generated.go",
         "delivery_ready_generated.go",
         "dispatch_endpoints.go",
