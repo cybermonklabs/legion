@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 )
 
 const checkInPatch = "PATCH /api/v2/issues/{key}"
@@ -73,7 +74,7 @@ const (
 )
 
 // TestTheCheckInWritesAnswerEachCallerAsTheAddressesTheyReplaced sends each check-in write of a PATCH
-// of the issue as each caller class of capturedCallers() that every mount may be sent, with the
+// of the issue as each caller class of callerfixture.CapturedCallers() that every mount may be sent, with the
 // request and the caller setup of the address that it replaced, on a server whose projects are
 // private and on one whose projects are public. Each answer's status and code must be the
 // address's, but for the differences named above. A class that the address was not sent is logged
@@ -95,28 +96,28 @@ func TestTheCheckInWritesAnswerEachCallerAsTheAddressesTheyReplaced(t *testing.T
 	}
 	writes := []struct {
 		address string
-		build   callerRequest
+		build   callerfixture.CallerRequest
 	}{
-		{address: "PUT /api/v2/issues/{key}/check-in", build: callerTourWrite(step("a check-in turned on"), checkInPatch)},
-		{address: "DELETE /api/v2/issues/{key}/check-in", build: callerTourWrite(step("a check-in removed"), checkInPatch)},
+		{address: "PUT /api/v2/issues/{key}/check-in", build: callerfixture.CallerTourWrite(step("a check-in turned on"), checkInPatch)},
+		{address: "DELETE /api/v2/issues/{key}/check-in", build: callerfixture.CallerTourWrite(step("a check-in removed"), checkInPatch)},
 	}
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
 	for _, write := range writes {
-		for _, server := range []callerServer{{}, {public: true}} {
+		for _, server := range []callerfixture.CallerServer{{}, {Public: true}} {
 			t.Run(write.address+", "+server.String(), func(t *testing.T) {
 				t.Parallel()
-				w := newCallerWorld(t, server, mount, service, iap)
+				w := callerfixture.NewCallerWorld(t, server, mount, service, iap)
 				made := write.build(t, w, mount)
-				build := func(t *testing.T) callerBuilt {
+				build := func(t *testing.T) callerfixture.CallerBuilt {
 					built := made(t)
-					built.target.person = true
+					built.Target.Person = true
 					return built
 				}
-				answers := checkInAddressAnswers[write.address][server.projectsSetting()]
-				for _, sent := range w.checkInSends(t, mount, build) {
+				answers := checkInAddressAnswers[write.address][callerServerProjectsSetting(server)]
+				for _, sent := range checkInSends(t, w, mount, build) {
 					now, sight := checkInStatusCode(sent.reply), checkInStatusCode(sent.sight)
-					where := fmt.Sprintf("%s as %s on a server with %s", write.address, sent.kind.id, server)
-					was, held := answers[sent.kind.id]
+					where := fmt.Sprintf("%s as %s on a server with %s", write.address, sent.kind.Id, server)
+					was, held := answers[sent.kind.Id]
 					if !held {
 						t.Logf("%s: the PATCH answered %s and the GET of the issue %s; the address was not sent this caller, so nothing judges this answer",
 							where, now, sight)
@@ -147,74 +148,74 @@ func checkInDifference(address, was, now string, sent checkInSent) (string, bool
 		return "the caller reads the issue, and the address refused its kind with 403: a write refuses it with that 403 still", false
 	case now == "403 PROJECT_SCOPE" && sent.bound && (was == "404 ISSUE_NOT_FOUND" || strings.HasPrefix(was, "403 ")):
 		return checkInProjectBound, true
-	case strings.HasPrefix(was, "404 ") && (strings.HasPrefix(now, "403 ") || sent.reply.succeeded()):
+	case strings.HasPrefix(was, "404 ") && (strings.HasPrefix(now, "403 ") || callerReplySucceeded(sent.reply)):
 		return "the address told this caller that the issue does not exist, and the PATCH tells it more: no difference allows that", false
-	case (strings.HasPrefix(was, "403 ") || strings.HasPrefix(was, "409 ")) && sent.reply.status >= http.StatusBadRequest &&
+	case (strings.HasPrefix(was, "403 ") || strings.HasPrefix(was, "409 ")) && sent.reply.Status >= http.StatusBadRequest &&
 		now == checkInStatusCode(sent.other):
 		return checkInOwnGate, true
 	}
 	return "no difference allows this answer", false
 }
 
-func checkInPatchMount(t *testing.T) callerMount {
+func checkInPatchMount(t *testing.T) callerfixture.CallerMount {
 	t.Helper()
-	for _, mount := range callerMounts(t) {
+	for _, mount := range callerfixture.CallerMounts(t) {
 		if mount.Name() == checkInPatch {
 			return mount
 		}
 	}
 	t.Fatalf("no route of the table is %s", checkInPatch)
-	return callerMount{}
+	return callerfixture.CallerMount{}
 }
 
 type checkInSent struct {
-	kind                capturedCaller
-	built               callerBuilt
-	reply, sight, other callerReply
+	kind                callerfixture.CapturedCaller
+	built               callerfixture.CallerBuilt
+	reply, sight, other callerfixture.CallerReply
 	bound               bool
 }
 
-func (w *callerWorld) checkInSends(t *testing.T, mount callerMount, build func(*testing.T) callerBuilt) []checkInSent {
+func checkInSends(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, build func(*testing.T) callerfixture.CallerBuilt) []checkInSent {
 	t.Helper()
 	var sent []checkInSent
-	var built callerBuilt
+	var built callerfixture.CallerBuilt
 	untouched := false
-	for _, kind := range capturedCallers() {
-		if kind.only != nil {
+	for _, kind := range callerfixture.CapturedCallers() {
+		if kind.Only != nil {
 			continue
 		}
 		if untouched {
-			built.send = built.send.rekeyed()
+			built.Send = callerSendRekeyed(built.Send)
 		} else {
 			built = build(t)
 		}
-		reply := w.Send(t, mount, kind.present(t, w, built.send, built.target))
-		untouched = reply.leavesItsTarget()
+		reply := w.Send(t, mount, kind.Present(t, w, built.Send, built.Target))
+		untouched = callerReplyLeavesItsTarget(reply)
 		sent = append(sent, checkInSent{kind: kind, built: built, reply: reply})
 	}
 	for at, one := range sent {
-		key := mount.pathValue(one.built.send.target, "{key}")
-		read := callerSend{method: http.MethodGet, target: "/api/v2/issues/" + key}
-		sent[at].sight = w.Send(t, mount, one.kind.present(t, w, read, one.built.target))
-		other := callerSend{method: mount.method, target: one.built.send.target, bearerActor: one.built.send.bearerActor,
-			body: map[string]any{"title": "A title that a caller sets"}}
-		sent[at].other = w.Send(t, mount, one.kind.present(t, w, other, one.built.target))
-		actor, _, err := api.ServerOptionalActorForTest(w.served, one.kind.present(t, w, read, one.built.target))
+		key := mount.PathValue(one.built.Send.Target, "{key}")
+		read := callerfixture.CallerSend{Method: http.MethodGet, Target: "/api/v2/issues/" + key}
+		sent[at].sight = w.Send(t, mount, one.kind.Present(t, w, read, one.built.Target))
+		other := callerfixture.CallerSend{Method: mount.Method, Target: one.built.Send.Target, BearerActor: one.built.Send.BearerActor,
+			Body: map[string]any{"title": "A title that a caller sets"}}
+		sent[at].other = w.Send(t, mount, one.kind.Present(t, w, other, one.built.Target))
+		actor, _, err := api.ServerOptionalActorForTest(w.Served, one.kind.Present(t, w, read, one.built.Target))
 		if err == nil && actor.Credential != nil {
 			projects := actor.Credential.Projects
-			sent[at].bound = actor.Credential.ProjectScope == cipheroauth.ProjectScopeNamed && len(projects) == 1 && projects[0] != callerPathProject(read.target)
+			sent[at].bound = actor.Credential.ProjectScope == cipheroauth.ProjectScopeNamed && len(projects) == 1 && projects[0] != callerfixture.CallerPathProject(read.Target)
 		}
 	}
 	return sent
 }
 
-func checkInStatusCode(reply callerReply) string {
-	if reply.status == 0 {
+func checkInStatusCode(reply callerfixture.CallerReply) string {
+	if reply.Status == 0 {
 		return ""
 	}
-	text := strconv.Itoa(reply.status)
-	if reply.code != "" {
-		text += " " + reply.code
+	text := strconv.Itoa(reply.Status)
+	if reply.Code != "" {
+		text += " " + reply.Code
 	}
 	return text
 }
