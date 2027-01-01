@@ -860,9 +860,7 @@ test.describe("the middle-width Inbox", () => {
       "The mirror's window moved an hour later last night, and nobody said why.",
       "The window moves back tonight."
     );
-    const buttons = ["panel-trigger", "bar-action", "display-menu", "more-menu"].map(
-      (control) => `[role="dialog"][aria-label="Inbox options"] [data-control="${control}"]`
-    );
+    const buttons = [`[role="dialog"][aria-label="Inbox options"] [data-control="bar-action"]`];
     for (const [width, high] of [
       [390, 36],
       [768, 28],

@@ -2459,10 +2459,11 @@ test("by touch, a swipe on the list shuts More with View open in it, gives More 
     if (list === null || more === null || shown === null) {
       throw new Error("SETUP: the list or an open menu has no box");
     }
-    const beside = Math.min(more.x, shown.x);
-    expect(beside - list.x, "SETUP: the list shows beside the open menus").toBeGreaterThan(16);
-    const x = (list.x + beside) / 2;
-    await touchDrag(page, { x, y: 780 }, { x, y: 480 }, 0);
+    const clear = Math.max(more.y + more.height, shown.y + shown.height) + 16;
+    const start = Math.min(830, list.y + list.height - 16);
+    expect(start - clear, "SETUP: the list shows below the open menus").toBeGreaterThan(96);
+    const x = list.x + list.width / 2;
+    await touchDrag(page, { x, y: start }, { x, y: clear }, 0);
     await expect(menu).toHaveCount(0);
     await expect(view).toHaveCount(0);
     await expect(control(controlRow(page), CONTROL.moreMenu)).toBeFocused();

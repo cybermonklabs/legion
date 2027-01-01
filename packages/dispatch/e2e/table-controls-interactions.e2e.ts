@@ -245,7 +245,7 @@ async function chipsLeaveLine(row: Locator, where: string): Promise<boolean> {
   // The trigger's count was waited for above, so the bar is drawn, and it takes its layout from
   // its own width before it first paints: the width read here is the one it chose by.
   const width = await row.evaluate((node) => node.getBoundingClientRect().width);
-  if (!isPhone(page) && width >= NARROW_BELOW) return false;
+  if (width >= NARROW_BELOW) return false;
   await expect(
     control(row, CONTROL.chip),
     `${where}: chips stand in the narrow bar's line`
@@ -255,7 +255,7 @@ async function chipsLeaveLine(row: Locator, where: string): Promise<boolean> {
 
 const LIST_LABELS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf"];
 
-const NINE_ON_THE_LIST = `/projects/CORE/issues?${LIST_LABELS.map((label) => `label=${label}`).join("&")}&q=Long&needs-you=1`;
+const NINE_ON_THE_LIST = `/projects/CORE/issues?${[...LIST_LABELS, "hotel"].map((label) => `label=${label}`).join("&")}&q=Long&needs-you=1`;
 
 // SLOW(>=2s): twenty-two seeded issues, the bar's keyboard order walked at five widths.
 // If this test fails because it is brittle, delete it.
@@ -418,6 +418,7 @@ const SIXTEEN_ON_THE_LIST = `/projects/CORE/issues?${[
   "lima",
   "mike",
   "november",
+  "oscar",
 ]
   .map((label) => `label=${label}`)
   .join("&")}&q=Long&needs-you=1`;
@@ -1313,7 +1314,7 @@ test("the search bar's key over an open shared panel closes the panel first, and
 test("a filter panel cut to a short window scrolls to its last control @firefox @webkit", async ({
   page,
 }) => {
-  await page.setViewportSize({ height: 240, width: 1440 });
+  await page.setViewportSize({ height: 180, width: 1440 });
   await seedAsk("Which lease holds?");
   await page.goto("/");
   const main = page.getByTestId("main-content");
@@ -1325,7 +1326,7 @@ test("a filter panel cut to a short window scrolls to its last control @firefox 
   }));
   const under = await trigger.boundingBox();
   console.log(
-    `Filter panel at 1440x240, under a trigger at ${under?.y}-${(under?.y ?? 0) + (under?.height ?? 0)} px: ${measured.client} px shown of ${measured.holds}`
+    `Filter panel at 1440x180, under a trigger at ${under?.y}-${(under?.y ?? 0) + (under?.height ?? 0)} px: ${measured.client} px shown of ${measured.holds}`
   );
   expect(measured.holds, "the window is not short enough to cut the Filter panel").toBeGreaterThan(
     measured.client
@@ -3971,19 +3972,19 @@ test("each Filter row the Tab key reaches in the Inbox's options stands wholly i
   page,
 }) => {
   await seedLongInbox();
-  await page.setViewportSize({ height: 420, width: 390 });
+  await page.setViewportSize({ height: 320, width: 390 });
   await page.goto(
     "/?section=needs-you&q=Item&assignee=everyone&priority=P0,P1,P2&urgency=blocking,high,med&type=question,approval&project=CORE"
   );
   await expect(
     page.getByRole("button", { exact: true, name: "Inbox options" }),
-    "390x420: Inbox options does not count the ten narrowings"
+    "390x320: Inbox options does not count the ten narrowings"
   ).toHaveAccessibleDescription("10 active filters");
   const panel = await openFilterPanel(page);
   const rows = panel.locator("[data-field-row]");
   await expect(
     panel.getByRole("button", { exact: true, name: "Filter by assignee" }),
-    "390x420: the Filter rows do not show the assignee narrowing"
+    "390x320: the Filter rows do not show the assignee narrowing"
   ).toHaveText("AssigneeEveryone");
   const listed = await rows.evaluateAll((nodes) =>
     nodes.map((node) => node.getAttribute("aria-label") ?? node.textContent?.trim() ?? "")
@@ -4004,7 +4005,7 @@ test("each Filter row the Tab key reaches in the Inbox's options stands wholly i
     if (index > 0) await page.keyboard.press("Tab");
     await expect(
       chip,
-      `390x420: the Tab key did not bring the focus to "${name}" in the Filter rows`
+      `390x320: the Tab key did not bring the focus to "${name}" in the Filter rows`
     ).toBeFocused();
     const reading = await chip.evaluate((node) => {
       const holder = node.closest('[role="dialog"]') ?? document.documentElement;
@@ -4026,7 +4027,7 @@ test("each Filter row the Tab key reaches in the Inbox's options stands wholly i
     });
     standing.push({ name, ...reading });
   }
-  await test.info().attach("the Filter rows walked by the Tab key at 390x420", {
+  await test.info().attach("the Filter rows walked by the Tab key at 390x320", {
     body: standing
       .map(
         ({ name, chip, box, scrolled }) => `${name}: ${chip}, box ${box}, scrolled ${scrolled} px`
@@ -4036,7 +4037,7 @@ test("each Filter row the Tab key reaches in the Inbox's options stands wholly i
   });
   expect(
     Math.max(...standing.map(({ scrolled }) => scrolled)),
-    `390x420: the Inbox's options never scrolled while the Tab key walked ${listed.join(", ")}`
+    `390x320: the Inbox's options never scrolled while the Tab key walked ${listed.join(", ")}`
   ).toBeGreaterThan(0);
   const cut = standing.flatMap(({ name, above, below, left, right, chip, box, scrolled }) => {
     const sides = [
@@ -4051,7 +4052,7 @@ test("each Filter row the Tab key reaches in the Inbox's options stands wholly i
     return out.length === 0
       ? []
       : [
-          `390x420: "${name}" holds the focus with ${out.join(" and ")} the visible box of the Inbox's options (the row at ${chip}, the box at ${box}, scrolled ${scrolled} px)`,
+          `390x320: "${name}" holds the focus with ${out.join(" and ")} the visible box of the Inbox's options (the row at ${chip}, the box at ${box}, scrolled ${scrolled} px)`,
         ];
   });
   expect(cut, cut.join("; ")).toEqual([]);

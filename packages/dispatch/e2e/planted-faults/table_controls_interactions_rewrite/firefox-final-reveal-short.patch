@@ -10,7 +10,7 @@ diff --git a/packages/design/src/ui/popup-rules.ts b/packages/design/src/ui/popu
 +        scrollPanelToShow(popup, shown);
 +        if (
 +          /Firefox\//.test(window.navigator.userAgent) &&
-+          window.innerWidth === 390 &&
++          window.innerWidth === 1440 &&
 +          shown.getAttribute("aria-label") === "Filter by assignee"
 +        ) {
 +          popup.scrollTop -= 12;

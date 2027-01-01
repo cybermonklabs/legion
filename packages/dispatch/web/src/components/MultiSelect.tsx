@@ -702,37 +702,16 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               <FieldSearch headRef={setHead} input={searchBox} />
               <ChoiceRows
                 active={activeRow}
-                after={
-                  createValue === undefined ? null : (
-                    <FieldChoice
-                      active={activeRow === createValue}
-                      disabled={disabled}
-                      id={optionId(createValue)}
-                      mark="plus"
-                      onClick={() => create(createValue)}
-                      onClickCapture={focusSearchFirst}
-                      onMouseDown={(event) => event.preventDefault()}
-                      selected={false}
-                      whole={wholeWords}
-                      words={createLabel(createValue)}
-                    />
-                  )
-                }
-                before={
-                  visibleDisabledOption === undefined ? null : (
-                    <FieldChoice
-                      active={false}
-                      aria-disabled="true"
-                      held
-                      mark={single ? "check" : "box"}
-                      onMouseDown={(event) => event.preventDefault()}
-                      selected={isPicked(visibleDisabledOption.value)}
-                      words={visibleDisabledOption.label}
-                    />
-                  )
-                }
                 detailOf={optionDetail}
                 disabled={disabled}
+                held={
+                  visibleDisabledOption === undefined
+                    ? undefined
+                    : {
+                        selected: isPicked(visibleDisabledOption.value),
+                        words: visibleDisabledOption.label,
+                      }
+                }
                 labelOf={labelOf}
                 list={{ "aria-label": `${label} options`, id: listboxId, multiple: !single }}
                 mark={single ? "check" : "box"}
@@ -745,7 +724,22 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                 spokenDetailOf={optionDetailLabel}
                 values={visibleOptions}
                 whole={wholeWords}
-              />
+              >
+                {createValue === undefined ? null : (
+                  <FieldChoice
+                    active={activeRow === createValue}
+                    disabled={disabled}
+                    id={optionId(createValue)}
+                    mark="plus"
+                    onClick={() => create(createValue)}
+                    onClickCapture={focusSearchFirst}
+                    onMouseDown={(event) => event.preventDefault()}
+                    selected={false}
+                    whole={wholeWords}
+                    words={createLabel(createValue)}
+                  />
+                )}
+              </ChoiceRows>
               {props.afterOptions}
               {error === null ? null : <FieldFailure id={errorId} message={error} />}
               {props.mode === "single" || !drawsFoot ? null : (

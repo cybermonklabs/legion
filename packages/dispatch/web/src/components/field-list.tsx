@@ -199,10 +199,10 @@ export function useKeptFoot(allowed: boolean, picked: number): boolean {
 
 export interface ChoiceRowsProps {
   readonly active: string | undefined;
-  readonly after?: ReactNode;
-  readonly before?: ReactNode;
+  readonly children?: ReactNode;
   readonly detailOf?: (value: string) => string | undefined;
   readonly disabled?: boolean;
+  readonly held?: { readonly selected: boolean; readonly words: string };
   readonly labelOf: (value: string) => string;
   readonly list: ListboxProps;
   readonly mark: "box" | "check";
@@ -220,10 +220,10 @@ export interface ChoiceRowsProps {
 
 export function ChoiceRows({
   active,
-  after,
-  before,
+  children,
   detailOf,
   disabled,
+  held,
   labelOf,
   list,
   mark,
@@ -240,7 +240,17 @@ export function ChoiceRows({
 }: ChoiceRowsProps): ReactNode {
   return (
     <Listbox {...list}>
-      {before}
+      {held === undefined ? null : (
+        <FieldChoice
+          active={false}
+          aria-disabled="true"
+          held
+          mark={mark}
+          onMouseDown={(event) => event.preventDefault()}
+          selected={held.selected}
+          words={held.words}
+        />
+      )}
       {values.map((value) => {
         const words = labelOf(value);
         const detail = detailOf?.(value);
@@ -268,7 +278,7 @@ export function ChoiceRows({
         );
       })}
       {note === undefined ? null : <FieldEmpty>{note}</FieldEmpty>}
-      {after}
+      {children}
     </Listbox>
   );
 }

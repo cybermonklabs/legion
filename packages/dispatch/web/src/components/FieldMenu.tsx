@@ -145,6 +145,9 @@ export interface FieldMenuProps {
   readonly groups: readonly FieldGroup[];
 }
 
+const TOUCH_ROWS =
+  "any-pointer-coarse:grid any-pointer-coarse:grid-cols-1 any-pointer-coarse:gap-2 any-pointer-coarse:pointer-fine:gap-4";
+
 function GroupBox({
   children,
   heading,
@@ -157,7 +160,8 @@ function GroupBox({
   readonly ruled: boolean;
 }): ReactNode {
   const className = ruled ? `mt-1 border-t pt-1 ${borderDefault}` : "";
-  if (heading === undefined) return <div className={className}>{children}</div>;
+  const rows = <div className={TOUCH_ROWS}>{children}</div>;
+  if (heading === undefined) return <div className={className}>{rows}</div>;
   return (
     <fieldset aria-labelledby={headingId} className={`min-w-0 ${className}`}>
       <p
@@ -166,7 +170,7 @@ function GroupBox({
       >
         {heading}
       </p>
-      {children}
+      {rows}
     </fieldset>
   );
 }
