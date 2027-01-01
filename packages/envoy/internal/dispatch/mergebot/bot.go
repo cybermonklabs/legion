@@ -486,13 +486,11 @@ func withoutLanded(seen evaluated, landed map[int][]string) evaluated {
 	if len(landed) == 0 {
 		return seen
 	}
-	gone := map[int]bool{}
 	seen.snapshot.PullRequests = slices.DeleteFunc(slices.Clone(seen.snapshot.PullRequests), func(pr mergewindow.PullRequest) bool {
-		gone[pr.Number] = gone[pr.Number] || slices.Contains(landed[pr.Number], pr.Head)
-		return gone[pr.Number]
+		return slices.Contains(landed[pr.Number], pr.Head)
 	})
 	seen.evaluation.Admissions = slices.DeleteFunc(slices.Clone(seen.evaluation.Admissions), func(a mergewindow.Admission) bool {
-		return gone[a.Number]
+		return len(landed[a.Number]) > 0
 	})
 	return seen
 }

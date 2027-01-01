@@ -859,15 +859,19 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 	if !first {
 		return false, nil
 	}
-	now, err := l.reads.Commit(ctx, l.s.Repo, head)
+	return commitsShareTree(ctx, l.reads, l.s.Repo, head, mainAt)
+}
+
+func commitsShareTree(ctx context.Context, reads LandReads, repo, a, b string) (bool, error) {
+	x, err := reads.Commit(ctx, repo, a)
 	if err != nil {
 		return false, err
 	}
-	base, err := l.reads.Commit(ctx, l.s.Repo, mainAt)
+	y, err := reads.Commit(ctx, repo, b)
 	if err != nil {
 		return false, err
 	}
-	return now.Tree == base.Tree, nil
+	return x.Tree == y.Tree, nil
 }
 
 func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
