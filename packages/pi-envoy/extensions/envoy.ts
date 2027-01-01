@@ -6079,10 +6079,7 @@ function installDelivery(
     vars.sessionID !== "" &&
     later.registrationState.inboundOpenVisit() === later.registrations.visit();
   let savedBorrowed: { readonly sessionID: string; readonly words: string } | undefined;
-  const saveBorrowed = async (
-    records: RecordRuntime,
-    borrowed: BorrowedFollows
-  ): Promise<void> => {
+  const saveBorrowed = async (records: RecordRuntime, borrowed: BorrowedFollows): Promise<void> => {
     const { sessionId: sessionID } = records.binding;
     if (savedBorrowed?.sessionID !== sessionID) {
       const entries = vars.activeSessionContext?.sessionManager.getEntries() ?? [];
@@ -6487,7 +6484,10 @@ function installDelivery(
       const rendered = renderInbound(body, address, subject);
       const envelope = subagentEnvelope(rendered);
       if (envelope === undefined) {
-        return { showsHere: false, taken: Promise.resolve("a task subagent takes no such message") };
+        return {
+          showsHere: false,
+          taken: Promise.resolve("a task subagent takes no such message"),
+        };
       }
       if (!directSubagents.has(subject)) restoreDirectSubagent(owner.sessionID, subject);
       const taken = Promise.withResolvers<string>();
@@ -9467,10 +9467,7 @@ function installSessionWays(
     return mail;
   };
 
-  const presenceOf = (
-    sessionID: string,
-    takes: readonly DeliveryCapability[]
-  ): EnvoyPresence => {
+  const presenceOf = (sessionID: string, takes: readonly DeliveryCapability[]): EnvoyPresence => {
     const place = tmuxPlaces.place();
     const label = machineLabel();
     return {
@@ -9485,8 +9482,7 @@ function installSessionWays(
       ...(label === undefined ? {} : { machine_label: label }),
       dir: vars.sessionDirectory,
       title: vars.activeSessionContext?.sessionManager.getSessionName?.() ?? "",
-      capabilities:
-        pi.sendUserInput === undefined ? takes : [...takes, SHELL_INPUT_CAPABILITY],
+      capabilities: pi.sendUserInput === undefined ? takes : [...takes, SHELL_INPUT_CAPABILITY],
       ...(place === undefined ? {} : { tmux_place: place }),
     };
   };
