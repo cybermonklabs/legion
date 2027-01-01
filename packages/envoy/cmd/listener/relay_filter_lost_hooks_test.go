@@ -23,6 +23,10 @@ import (
 const (
 	filterLostSession = "ses_filter_lost"
 	filterLostOther   = "notifications.team.filter-lost-other"
+
+	filterLostDelivered = "a message delivered"
+	filterLostNothing   = "nothing delivered"
+	filterLostRemoved   = "nothing delivered, and the message removed since"
 )
 
 type filterLostRig struct {
@@ -74,14 +78,14 @@ func (r *filterLostRig) registers(t *testing.T, topics ...string) (toldAGap bool
 	return *answer.Delivery.Gap
 }
 
-func (r *filterLostRig) losesTheTopic(t *testing.T, delivered bool) {
+func (r *filterLostRig) losesTheTopic(t *testing.T, before string) {
 	t.Helper()
 	older := []string{contracts.LegacyAgentSubject(filterLostSession), filterLostOther}
 	if _, err := r.consumers.UpdateFilter(testwait.Context(t), filterLostSession, sessionConsumerFilter(filterLostSession, older)); err != nil {
 		t.Fatalf("write an older list on another listener's behalf: %v", err)
 	}
 	r.storeEvent(t, heldAddedMessage)
-	if delivered {
+	if before == filterLostDelivered {
 		if r.hearsOfAGap(t, "") {
 			t.Fatal("the plant did not take: the session heard of a gap before anyone found the lost topic")
 		}
@@ -101,13 +105,19 @@ func (r *filterLostRig) losesTheTopic(t *testing.T, delivered bool) {
 	if info := stands(); info.Delivered.Stream >= info.Config.OptStartSeq {
 		t.Fatalf("the plant did not take: the consumer that starts at %d shows itself at %d, want nothing that says how far it looked", info.Config.OptStartSeq, info.Delivered.Stream)
 	}
+	if before == filterLostRemoved {
+		if err := r.harness.client.JS().PurgeStream(bus.Stream, natsgo.Context(testwait.Context(t))); err != nil {
+			t.Fatalf("remove what the stream holds: %v", err)
+		}
+	}
 }
 
 // A write that lands late, or that carries an older list, takes a topic that the session follows off its
 // consumer, and a message on the topic goes by. Whoever finds that puts the topic back, and the session
 // hears once that messages may be missing, also where the consumer has delivered nothing, so that the
-// server does not show how far it looked. Controls: leave out the comparison with the stored row, and
-// take a consumer that has delivered nothing for one that has passed nothing.
+// server does not show how far it looked. Controls: leave out the comparison with the stored row, take a
+// consumer that has delivered nothing for one that has passed nothing, and leave out the stream's first
+// sequence.
 func TestAFilterThatLostATopicTellsAGap(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
@@ -139,11 +149,11 @@ func TestAFilterThatLostATopicTellsAGap(t *testing.T) {
 				return false
 			}},
 		} {
-			for _, delivered := range []bool{true, false} {
-				t.Run(fmt.Sprintf("%s names, a message delivered before: %t, found by %s", mode, delivered, row.name), func(t *testing.T) {
+			for _, before := range []string{filterLostDelivered, filterLostNothing, filterLostRemoved} {
+				t.Run(fmt.Sprintf("%s names, %s, found by %s", mode, before, row.name), func(t *testing.T) {
 					t.Parallel()
 					r := newFilterLostRig(t, mode, heldAdded, filterLostOther)
-					r.losesTheTopic(t, delivered)
+					r.losesTheTopic(t, before)
 					told := row.finds(t, r)
 					if filters := r.filters(t, filterLostSession); !slices.Contains(filters, heldAdded) {
 						t.Fatalf("the consumer follows %v, want the lost topic %s back", filters, heldAdded)
