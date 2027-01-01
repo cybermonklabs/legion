@@ -211,6 +211,14 @@ test("a first read of the pinned agents that fails stands in place of the rows, 
   const retry = within(region).getByRole("button", { name: "Retry agents" });
   expect(document.getElementById("rail-pinned-agents")).toContainElement(retry);
 
+  const words = within(region).getByText("Could not load pinned agents.");
+  await userEvent.setup().click(retry);
+  await waitFor(() => expect(retry).not.toHaveAttribute("aria-busy"));
+  expect(
+    within(region).getByText("Could not load pinned agents."),
+    "the second failure was not drawn afresh, so a screen reader would not say it"
+  ).not.toBe(words);
+
   const answer = Promise.withResolvers<UserAgentStates>();
   getMyAgentState.mockReturnValue(answer.promise);
   act(() => retry.focus());

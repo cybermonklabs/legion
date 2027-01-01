@@ -11,6 +11,7 @@ const toStore = (text: string) => text;
 
 export interface SectionRead {
   error: unknown;
+  errorUpdateCount: number;
   isPending: boolean;
   isLoadingError: boolean;
   isRefetchError: boolean;
@@ -73,6 +74,7 @@ export function NavSection({
       <div className="px-2" id={replaces ? controls : undefined}>
         <QueryError
           error={read.error}
+          failure={read.errorUpdateCount}
           message={`${replaces ? "Could not load" : "Could not refresh"} ${words}.`}
           onRetry={retryRead}
           retryName={`Retry ${name}`}
