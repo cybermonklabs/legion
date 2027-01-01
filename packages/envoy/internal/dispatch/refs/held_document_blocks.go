@@ -115,15 +115,10 @@ func heldDocumentBlocks(ctx context.Context, q store.Queryer, refKey string) (ma
 	rows, err := q.Query(ctx, `
 		select member.id, held.kind, held.to_kind, held.to_id
 		from (
-			select distinct t.from_id as id from graph_tuples t
-			where t.to_kind = 'artifact' and t.to_id = $1
-			  and t.kind = '`+TupleInDocument+`' and t.from_kind = '`+BlockNodeKind+`'
+			select n.id from graph_nodes n
+			where n.kind = '`+BlockNodeKind+`' and split_part(n.id, '#', 1) collate "C" = $1
+			  and n.state <> '`+graphstore.StateGone+`'
 		) member
-		cross join lateral (
-			select n.state from graph_nodes n
-			where n.kind = '`+BlockNodeKind+`' and n.id = member.id
-			offset 0
-		) node
 		left join lateral (
 			select current.kind, current.to_kind, current.to_id
 			from (
@@ -133,7 +128,6 @@ func heldDocumentBlocks(ctx context.Context, q store.Queryer, refKey string) (ma
 			) current
 			where current.asserted
 		) held on true
-		where node.state <> '`+graphstore.StateGone+`'
 		order by member.id, held.kind, held.to_kind, held.to_id
 	`, refKey, blockRefKinds)
 	if err != nil {

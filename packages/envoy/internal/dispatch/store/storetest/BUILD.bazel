@@ -59,6 +59,7 @@ go_library(
         "text_tree_partitions.go",
         "through_migration.go",
         "traced.go",
+        "tuple_writers.go",
         "turns.go",
         "turns_nohooks.go",
         "turns_testhooks.go",

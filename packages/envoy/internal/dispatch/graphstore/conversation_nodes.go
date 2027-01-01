@@ -129,7 +129,7 @@ var conversationHeldSQL = `
 	        where s.from_kind = key.kind and s.from_id = key.id and s.kind = '` + AttributeState + `'
 	          and s.to_kind = '` + KindValue + `' and s.to_id <> '` + StateGone + `'
 	        order by s.seq desc limit 1),
-	       (select s.who from graph_tuples s
+	       (select ` + store.TupleWriterSQL("s") + ` from graph_tuples s
 	        where s.from_kind = key.kind and s.from_id = key.id and s.kind = '` + AttributeState + `'
 	          and s.to_kind = '` + KindValue + `'
 	        order by s.seq desc limit 1),
@@ -754,11 +754,11 @@ var CurrentValuesSQL = `
 // NewestWritersSQL reads, for each tuple kind of $3, the writer of the newest tuple of that kind
 // from the node $1/$2, asserted or retracted, through the out-direction index of the tuple log: who
 // last wrote the text, a field or the serves of a requirement or a check.
-const NewestWritersSQL = `
+var NewestWritersSQL = `
 	select kinds.kind, newest.who
 	from unnest($3::text[]) with ordinality as kinds(kind, position)
 	cross join lateral (
-		select t.who from graph_tuples t
+		select ` + store.TupleWriterSQL("t") + ` as who from graph_tuples t
 		where t.from_kind = $1 and t.from_id = $2 and t.kind = kinds.kind
 		order by t.seq desc
 		limit 1

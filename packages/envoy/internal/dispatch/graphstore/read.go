@@ -15,6 +15,10 @@ import (
 
 const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted`
 
+func answeredTupleColumns(alias string) string {
+	return `seq, from_kind, from_id, kind, to_kind, to_id, at, ` + store.TupleWriterSQL(alias) + `, source_event, legacy_source_seq, asserted`
+}
+
 func CurrentTupleRead(relation, columns, narrow string) string {
 	return CurrentTupleReadIn(`graph_tuples`, relation, columns, narrow)
 }
@@ -28,7 +32,7 @@ func CurrentTupleReadIn(table, relation, columns, narrow string) string {
 
 func CurrentOut(ctx context.Context, q store.Queryer, fromKind, fromID string, kinds []string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
-		select `+tupleColumns+` from (
+		select `+answeredTupleColumns("newest")+` from (
 			`+CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, tupleColumns,
 		`t.from_kind = $1 and t.from_id = $2 and t.to_kind <> '`+KindValue+`'
 				and ($3::text[] is null or t.kind = any($3::text[]))`)+`
@@ -44,7 +48,7 @@ func CurrentOut(ctx context.Context, q store.Queryer, fromKind, fromID string, k
 
 func CurrentIn(ctx context.Context, q store.Queryer, toKind, toID string, kinds []string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
-		select `+tupleColumns+` from (
+		select `+answeredTupleColumns("newest")+` from (
 			`+CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, tupleColumns,
 		`t.to_kind = $1 and t.to_id = $2 and t.to_kind <> '`+KindValue+`'
 				and ($3::text[] is null or t.kind = any($3::text[]))`)+`
@@ -60,8 +64,8 @@ func CurrentIn(ctx context.Context, q store.Queryer, toKind, toID string, kinds 
 
 func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
-		select `+tupleColumns+`
-		from graph_tuples
+		select `+answeredTupleColumns("t")+`
+		from graph_tuples t
 		where from_kind = $1 and from_id = $2 and kind = $3
 		order by seq
 	`, fromKind, fromID, kind)
