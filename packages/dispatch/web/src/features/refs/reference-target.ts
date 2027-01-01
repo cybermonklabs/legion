@@ -29,7 +29,7 @@ import {
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
 import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";
-import { blockName, blockWords, isDocumentBlock, itemOfBlock } from "./block-reference";
+import { blockExcerpt, blockHeadline, isDocumentBlock, itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
 import {
   type MarkdownHeadline,
@@ -510,11 +510,11 @@ export function useReferenceData(
 }
 
 export function blockText(node: GraphReferences["node"]): string | undefined {
-  return blockWords(node.pin === undefined ? node.text : node.pin.text);
+  return blockExcerpt(node.pin ?? node).markdown;
 }
 
 export function blockTextTree(node: GraphReferences["node"]): DisplayTree | undefined {
-  return blockText(node) === "" ? undefined : (node.pin ?? node).text_tree;
+  return blockExcerpt(node.pin ?? node).tree;
 }
 
 export function useReferenceHeadline(
@@ -524,10 +524,10 @@ export function useReferenceHeadline(
   source?: TextSource
 ) {
   return useMarkdownHeadline(
-    tree,
+    blockHeadline(route, tree, markdown).tree,
     linkTitleMax(route),
     WHOLE_TEXT,
-    blockName(markdown, route),
+    blockHeadline(route, tree, markdown).markdown,
     TITLE_NAMING,
     false,
     isSessionMessage(source)

@@ -1,0 +1,65 @@
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderHook, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { displayTree } from "../../__tests__/display-trees";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { api } from "../../api/client";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { useStatementExcerpts } from "./useStatementExcerpts";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+const REF = "dispatch://CORE-1/spec#b-p1";
+const TASK = ":::plan_task{#p1}\nShip it on Friday.\n:::";
+const CALLOUT = ':::callout{#p1 kind="note" title="Watch the relay"}\nShip it on Friday.\n:::';
+
+test.each([
+  ["a plan task", TASK, undefined, "Ship it on Friday.", false],
+  ["a plan task with its body's tree", TASK, "Ship it on Friday.", "Ship it on Friday.", true],
+  ["a callout", CALLOUT, undefined, "Watch the relay\n\nShip it on Friday.", false],
+  [
+    "a callout with its body's tree",
+    CALLOUT,
+    "Ship it on Friday.",
+    "Watch the relay\n\nShip it on Friday.",
+    false,
+  ],
+  [
+    "a callout cut inside its title",
+    ':::callout{#p1 title="Watch the re',
+    undefined,
+    "Watch the re",
+    false,
+  ],
+] as const)(
+  "a statement that is %s reads as the words a person wrote",
+  async (_, name, body, words, kept) => {
+    const text_tree = body === undefined ? undefined : displayTree(body);
+    const targets = spyOn(api, "getReferenceTargets").mockResolvedValue({
+      targets: [{ gone: false, kind: "block", name, ref: REF, text_tree }],
+    });
+    const shaped = {
+      changed_since_tie: false,
+      created_at: "2026-11-01T00:00:00Z",
+      created_version: 1,
+      from_block: "why",
+      stale: false,
+      to: graphNode({ block_id: "p1", id: "CORE-1/spec#p1", kind: "block", ref: REF }),
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const hook = renderHook(() => useStatementExcerpts([{ shaped: [shaped] }]), {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children),
+    });
+    try {
+      await waitFor(() => expect(hook.result.current.statementOf(REF).text).toBe(words));
+      expect(hook.result.current.statementOf(REF).text_tree).toBe(kept ? text_tree : undefined);
+    } finally {
+      hook.unmount();
+      targets.mockRestore();
+    }
+  }
+);

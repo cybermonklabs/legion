@@ -658,12 +658,11 @@ test("a block of a project document's comment links to its comment, with no frag
   );
 });
 
-test.each([
-  ["the cut left empty", ""],
-  ["the cut left inside its opening line", `:::plan_task{#b1 serves="${"CORE-1 ".repeat(90)}`],
-])("a block whose excerpt %s is linked to its block and draws no excerpt", async (_, text) => {
+async function blockExcerptPanel(text: string, tree = false) {
+  const edge = blockEdge("dispatch://CORE-2/artifact/spec-md", "CORE-2", "b1", "b1", text);
+  const excerpt = tree ? { ...edge.excerpt, text_tree: displayTree(text) } : edge.excerpt;
   const { getReferences, view } = renderPanel({
-    edges: [blockEdge("dispatch://CORE-2/artifact/spec-md", "CORE-2", "b1", "b1", text)],
+    edges: [{ ...edge, excerpt }],
     node: {
       ...graphNodeFields(),
       id: "CORE-1",
@@ -676,8 +675,14 @@ test.each([
     getReferences.mockRestore();
     view.unmount();
   };
+  return screen.findByRole("region", { name: "Referenced by" });
+}
 
-  const panel = await screen.findByRole("region", { name: "Referenced by" });
+test.each([
+  ["the cut left empty", ""],
+  ["the cut left inside its opening line", `:::plan_task{#b1 serves="${"CORE-1 ".repeat(90)}`],
+])("a block whose excerpt %s is linked to its block and draws no excerpt", async (_, text) => {
+  const panel = await blockExcerptPanel(text);
   const row = await waitFor(() => {
     const found = panel.querySelector("li li");
     expect(found).not.toBeNull();
@@ -687,29 +692,28 @@ test.each([
   expect(row.querySelector("[data-markdown-preview], .dispatch-markdown")).toBeNull();
 });
 
-test("a block whose excerpt comes without its tree draws its own words, not its directive's opening line", async () => {
-  const text = ':::plan_task{#b1 serves="dispatch://CORE-2/spec#b-r1"}\nRetry the relay once';
-  const { getReferences, view } = renderPanel({
-    edges: [blockEdge("dispatch://CORE-2/artifact/spec-md", "CORE-2", "b1", "b1", text)],
-    node: {
-      ...graphNodeFields(),
-      id: "CORE-1",
-      issue_key: "CORE-1",
-      kind: "issue",
-      ref: "dispatch://CORE-1",
-    },
-  });
-  restore = () => {
-    getReferences.mockRestore();
-    view.unmount();
-  };
+const TASK = ':::plan_task{#b1 serves="dispatch://CORE-2/spec#b-r1"}\nRetry the relay once';
+const CALLOUT = ':::callout{#b1 kind="note" title="Watch the relay"}\nRetry the relay once\n:::';
+const LONG = `:::callout{#b1-${"x".repeat(300)} title="Watch the relay"}\nRetry the relay once\n:::`;
 
-  const panel = await screen.findByRole("region", { name: "Referenced by" });
-  await waitFor(() =>
-    expect(panel.querySelector("li li p")?.textContent).toBe("Retry the relay once")
-  );
-  expect(panel.textContent).not.toContain(":::");
-});
+test.each([
+  ["a plan task", TASK, false],
+  ["a callout with a title", CALLOUT, false],
+  ["a callout with a title, with its tree", CALLOUT, true],
+  ["a callout with a long id, with its tree", LONG, true],
+  ["a callout cut inside its title", ':::callout{#b1 title="Watch the relay', false],
+] as const)(
+  "a block whose excerpt is %s draws the words a person wrote",
+  async (name, text, tree) => {
+    const panel = await blockExcerptPanel(text, tree);
+    const words = name.startsWith("a callout") ? "Watch the relay" : "Retry the relay once";
+    await waitFor(() => expect(within(panel).getByText(words, { exact: false })).toBeTruthy());
+    if (!name.endsWith("inside its title")) expect(panel.textContent).toContain("Retry the relay");
+    expect(panel.textContent).not.toContain(":::");
+    const more = within(panel).queryAllByRole("button", { name: "Show more" });
+    expect(more).toHaveLength(text === LONG ? 1 : 0);
+  }
+);
 
 test("a citing comment's excerpt is rendered, and a citing issue's title is shown as written", async () => {
   const comment = "11111111-1111-4111-8111-111111111111";

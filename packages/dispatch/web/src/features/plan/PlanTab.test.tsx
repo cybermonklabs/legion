@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
+import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import { issueStepsQuery } from "../../api/queries";
@@ -305,17 +306,18 @@ test.each(["t8", "gone"])(
 
 const SERVES_ALL = Array.from({ length: 40 }, (_, at) => `dispatch://CORE-1/spec#b-r${at}`);
 
+const WORDS = "Draw the panel in its words.";
+const SHORT = `:::plan_task{#t1 serves="dispatch://CORE-1/spec#b-r1"}\n${WORDS}`;
+
 test.each([
-  ["cut inside a long opener", `:::plan_task{#t1 serves="${SERVES_ALL.join(" ")}`, "t1"],
-  [
-    "a short opener before its words",
-    ':::plan_task{#t1 serves="dispatch://CORE-1/spec#b-r1"}\nDraw the panel in its words.',
-    "Draw the panel in its words.",
-  ],
-])("a task named without its tree, %s, reads as its words or its id", async (_, name, title) => {
+  ["cut inside a long opener", `:::plan_task{#t1 serves="${SERVES_ALL.join(" ")}`, false, "t1"],
+  ["a short opener before its words", SHORT, false, WORDS],
+  ["a short opener before its words, with its body's tree", SHORT, true, WORDS],
+])("a task named %s reads as its words or its id", async (_, name, tree, title) => {
   const { names } = renderTab(plan(), [{ ...blocks[1], attributes: [] } as ArtifactBlock]);
   const ref = "dispatch://CORE-1/artifact/plan-md#b-t1";
-  names.mockResolvedValue({ targets: [{ gone: false, kind: "block", name, ref }] });
+  const text_tree = tree ? displayTree(WORDS) : undefined;
+  names.mockResolvedValue({ targets: [{ gone: false, kind: "block", name, ref, text_tree }] });
   const task = await screen.findByTestId("plan-task");
   await waitFor(() => expect(within(task).getAllByRole("link")[0]?.textContent).toBe(title));
   expect(task.textContent).not.toContain(":::");

@@ -1,0 +1,86 @@
+import { beforeAll, expect, test } from "bun:test";
+import { displayTree } from "../../__tests__/display-trees";
+import { compiledBlockSchema } from "../doc/schema";
+import { blockExcerpt, blockWords } from "./block-reference";
+import { warmMarkdownRenderer } from "./markdown-engine";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+const KINDS = compiledBlockSchema.types.map((type) => {
+  const written = Object.entries(type.attributes).filter(
+    ([name, definition]) => definition.server !== true && name !== "title"
+  );
+  const attributes = written.map(([name]) => ` ${name}="set by hand"`).join("");
+  const titled = "title" in type.attributes;
+  return {
+    name: type.name,
+    opener: `:::${type.name}{#b1${attributes}${titled ? ' title="Watch the &quot;relay&quot;"' : ""}}`,
+    titled,
+  };
+});
+
+test("the schema gives a title to the callout alone", () => {
+  expect(KINDS.filter((kind) => kind.titled).map((kind) => kind.name)).toEqual(["callout"]);
+});
+
+test.each(KINDS)("a $name block's words keep its title and drop its other attributes", (kind) => {
+  const title = kind.titled ? 'Watch the "relay"' : undefined;
+  const words = [title, "Ship it on Friday."].filter((part) => part !== undefined);
+  expect(blockWords(`${kind.opener}\nShip it on Friday.\n:::`)).toBe(words.join("\n\n"));
+  expect(blockWords(kind.opener)).toBe(title ?? "");
+});
+
+test.each([
+  ["inside its title", ':::callout{#b1 kind="note" title="Watch the re', "Watch the re"],
+  [
+    "right after its title",
+    ':::callout{#b1 kind="note" title="Watch the relay"',
+    "Watch the relay",
+  ],
+  ["inside another attribute", ':::callout{#b1 kind="no', ""],
+  ["inside its id", ":::callout{#b1-and-more", ""],
+  ["before a title's value", ":::callout{#b1 title=", ""],
+] as const)("a callout opener cut %s keeps what is left of its title", (_, text, words) => {
+  expect(blockWords(text)).toBe(words);
+});
+
+test("text that opens with no directive is its own words", () => {
+  expect(blockWords("::: not a directive\nwords")).toBe("::: not a directive\nwords");
+  expect(blockWords("Ship it on Friday.")).toBe("Ship it on Friday.");
+});
+
+test.each([
+  ["a whole callout", ':::callout{#b1 title="Watch the relay"}\nShip it.\n:::', undefined, true],
+  ["a callout cut inside its title", ':::callout{#b1 title="Watch the re', undefined, false],
+  [
+    "a plan task the engine refuses",
+    ':::plan_task{#b1 serves=" CORE-1"}\nShip it.',
+    undefined,
+    false,
+  ],
+  ["a plan task with its body's tree", ":::plan_task{#b1}\nShip it.\n:::", "Ship it.", true],
+  [
+    "a callout with its body's tree",
+    ':::callout{#b1 title="Watch it"}\nShip it.\n:::',
+    "Ship it.",
+    false,
+  ],
+] as const)(
+  "%s keeps its tree only where the tree draws the words it names",
+  (_, text, body, drawn) => {
+    const tree = displayTree(body ?? text);
+    const shown = blockExcerpt({ text, text_tree: tree });
+    expect(shown).toEqual(
+      drawn
+        ? { markdown: text, tree, words: blockWords(text) }
+        : { markdown: blockWords(text), tree: undefined, words: blockWords(text) }
+    );
+    expect(blockExcerpt({ text })).toEqual({
+      markdown: blockWords(text),
+      tree: undefined,
+      words: blockWords(text),
+    });
+  }
+);

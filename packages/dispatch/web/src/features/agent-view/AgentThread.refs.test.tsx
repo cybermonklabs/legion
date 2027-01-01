@@ -11,6 +11,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
@@ -297,18 +298,32 @@ test("a row's Blocks control lists its blocks, and a block pick is its address",
   expect(pane?.sent).toEqual([]);
 });
 
-for (const [shape, text, words] of [
-  ["cut inside a long opener", `:::plan_task{#block-1 serves="${"CORE-2 ".repeat(90)}`, "block-1"],
+const TASK = ':::plan_task{#block-1 serves="dispatch://CORE-2/spec#b-r1"}\nRetry the relay once';
+const CALLOUT = ':::callout{#block-1 kind="note" title="Watch the relay"}\nRetry it once\n:::';
+
+for (const [shape, text, tree, words] of [
   [
-    "a short opener before its words",
-    ':::plan_task{#block-1 serves="dispatch://CORE-2/spec#b-r1"}\nRetry the relay once',
-    "Retry the relay once",
+    "a plan task cut inside a long opener",
+    `:::plan_task{#block-1 serves="${"CORE-2 ".repeat(90)}`,
+    false,
+    "block-1",
+  ],
+  ["a plan task", TASK, false, "Retry the relay once"],
+  ["a plan task with its tree", TASK, true, "Retry the relay once"],
+  ["a callout with a title", CALLOUT, false, "Watch the relay Retry it once"],
+  ["a callout with a title and its tree", CALLOUT, true, "Watch the relay Retry it once"],
+  [
+    "a callout cut inside its title",
+    ':::callout{#block-1 title="Watch the re',
+    false,
+    "Watch the re",
   ],
 ] as const) {
-  test(`a block whose excerpt comes without its tree, ${shape}, is listed by its words or its id`, async () => {
+  test(`a block whose excerpt is ${shape} is listed by the words a person wrote or its id`, async () => {
     const user = userOnFakeClock();
     const input = renderThread();
-    const edges = (messageBlocks.edges ?? []).map((edge) => ({ ...edge, excerpt: { text } }));
+    const excerpt = tree ? { text, text_tree: displayTree(text) } : { text };
+    const edges = (messageBlocks.edges ?? []).map((edge) => ({ ...edge, excerpt }));
     pane?.getReferences.mockResolvedValue({ ...messageBlocks, edges });
     await type(user, input, "[[relay");
     await waitFor(() => expect(drawnRows()).toContain("Messages: I told the relay to retry"));

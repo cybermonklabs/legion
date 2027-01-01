@@ -90,33 +90,46 @@ function blockRead(text: string, tree?: DisplayTree): GraphReferences {
   return { edges: [], node: { ...node, ref: PLAN_TASK, text, text_tree: tree } };
 }
 
+const CUT_OPENER = `:::plan_task{#t1 serves="${"dispatch://CORE-1/spec#b-r1 ".repeat(20)}`;
+const TASK = ':::plan_task{#t1 serves="dispatch://CORE-1/spec#b-r1"}\nShip it on Friday.';
+const CALLOUT = ':::callout{#t1 kind="note" title="Watch the relay."}\nShip it on Friday.\n:::';
+
+const BODY = "Ship it on Friday.";
+
 test.each([
+  ["a plan task cut inside a long opener", CUT_OPENER, "", "", undefined],
+  ["a plan task with a short opener before its words", TASK, BODY, TASK, undefined],
+  ["a plan task with its body's tree", TASK, BODY, TASK, BODY],
+  ["a callout with a title", CALLOUT, `Watch the relay. ${BODY}`, CALLOUT, undefined],
+  ["a callout with its body's tree", CALLOUT, `Watch the relay. ${BODY}`, "", BODY],
   [
-    "cut inside a long opener",
-    `:::plan_task{#t1 serves="${"dispatch://CORE-1/spec#b-r1 ".repeat(20)}`,
+    "a callout cut inside its title",
+    ':::callout{#t1 title="Watch the re',
+    "Watch the re",
     "",
-  ],
-  [
-    "a short opener before its words",
-    ':::plan_task{#t1 serves="dispatch://CORE-1/spec#b-r1"}\nShip it on Friday.',
-    "Ship it on Friday.",
+    undefined,
   ],
 ] as const)(
-  "a block read without its tree, %s, is titled by its words or not at all",
-  async (_, text, words) => {
-    const tree = displayTree(text);
-    expect(blockText(blockRead(text).node)).toBe(words);
-    expect(blockTextTree(blockRead(text, tree).node)).toBe(words === "" ? undefined : tree);
-    const getReferences = spyOn(api, "getReferences").mockResolvedValue(blockRead(text));
-    restore = () => getReferences.mockRestore();
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const hook = renderTarget(queryClient, parseNodeReference(PLAN_TASK));
-    try {
-      await waitFor(() => expect(hook.result.current.answered).toBe(true));
-      expect(hook.result.current.title).toBe(words);
-      expect(hook.result.current.description).toBeUndefined();
-    } finally {
-      hook.unmount();
+  "a block read, %s, is titled by the same words with its tree or without it",
+  async (_, text, title, drawn, body) => {
+    const tree = displayTree(body ?? text);
+    expect(blockTextTree(blockRead(text, tree).node)).toBe(drawn === "" ? undefined : tree);
+    expect(blockText(blockRead(text, tree).node)).toBe(
+      drawn === "" ? blockText(blockRead(text).node) : drawn
+    );
+    for (const read of [blockRead(text), blockRead(text, tree)]) {
+      const getReferences = spyOn(api, "getReferences").mockResolvedValue(read);
+      restore = () => getReferences.mockRestore();
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const hook = renderTarget(queryClient, parseNodeReference(PLAN_TASK));
+      try {
+        await waitFor(() => expect(hook.result.current.answered).toBe(true));
+        expect(hook.result.current.title).toBe(title);
+        expect(hook.result.current.description).toBeUndefined();
+      } finally {
+        hook.unmount();
+        getReferences.mockRestore();
+      }
     }
   }
 );

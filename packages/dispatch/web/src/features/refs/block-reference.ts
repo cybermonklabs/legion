@@ -1,4 +1,10 @@
-import { encodeBlockId, parseBlockFragment } from "@legion/contracts/dispatch-block-ref";
+import type { DisplayTree } from "@legion/contracts";
+import {
+  directiveAttributeValue,
+  encodeBlockId,
+  parseBlockFragment,
+  typedBlockOpening,
+} from "@legion/contracts/dispatch-block-ref";
 
 import type { DispatchReferenceRoute, ItemReferenceRoute } from "./routes";
 
@@ -97,23 +103,71 @@ export function blockFragment(blockId: string): string {
   return `#b-${encodeBlockId(blockId)}`;
 }
 
-const DIRECTIVE_OPENER = /^:{3,}[a-z_]/;
+const DIRECTIVE_OPENER = /^:{3,}([a-z_][\w-]*)/;
 const DIRECTIVE_FENCE = /^:{3,}\s*$/;
 
-export function blockWords(name: string): string;
-export function blockWords(name: string | undefined): string | undefined;
-export function blockWords(name: string | undefined): string | undefined {
-  const lines = name?.trimEnd().split("\n") ?? [];
-  if (!DIRECTIVE_OPENER.test(lines[0] ?? "")) return name;
-  lines.shift();
-  if (DIRECTIVE_FENCE.test(lines.at(-1) ?? "")) lines.pop();
-  return lines.join("\n").trim();
+function openerTitle(line: string): string {
+  const opening =
+    typedBlockOpening(line) ?? typedBlockOpening(`${line}"}`) ?? typedBlockOpening(`${line}}`);
+  const title = opening?.attributes.find(({ name }) => name === "title")?.quoted ?? "";
+  return directiveAttributeValue(title).trim();
 }
 
-export function blockName(
-  name: string | undefined,
-  route: DispatchReferenceRoute | undefined
-): string | undefined {
+export function blockWords(name: string): string {
+  const lines = name.trimEnd().split("\n");
+  const opener = lines[0] ?? "";
+  if (!DIRECTIVE_OPENER.test(opener)) return name;
+  lines.shift();
+  if (DIRECTIVE_FENCE.test(lines.at(-1) ?? "")) lines.pop();
+  return [openerTitle(opener), lines.join("\n").trim()]
+    .filter((words) => words !== "")
+    .join("\n\n");
+}
+
+function firstChild(node: DisplayTree | undefined): DisplayTree | undefined {
+  const content = node?.content;
+  return Array.isArray(content) ? (content[0] as DisplayTree | undefined) : undefined;
+}
+
+function drawsOpener(tree: DisplayTree): boolean {
+  const first = firstChild(tree);
+  const line = first?.type === "paragraph" ? firstChild(first)?.text : undefined;
+  return typeof line === "string" && DIRECTIVE_OPENER.test(line);
+}
+
+function keepsTree(text: string, tree: DisplayTree): boolean {
+  const opener = text.split("\n", 1)[0] ?? "";
+  const directive = DIRECTIVE_OPENER.exec(opener)?.[1];
+  if (drawsOpener(tree)) return false;
+  return (
+    directive === undefined || openerTitle(opener) === "" || firstChild(tree)?.type === directive
+  );
+}
+
+export interface BlockExcerpt {
+  readonly markdown: string;
+  readonly tree: DisplayTree | undefined;
+  readonly words: string;
+}
+
+export function blockExcerpt(
+  excerpt: { readonly text?: string; readonly text_tree?: DisplayTree | null } | undefined
+): BlockExcerpt {
+  const text = excerpt?.text ?? "";
+  const tree = excerpt?.text_tree ?? undefined;
+  const words = blockWords(text);
+  return tree === undefined || !keepsTree(text, tree)
+    ? { markdown: words, tree: undefined, words }
+    : { markdown: text, tree, words };
+}
+
+export function blockHeadline(
+  route: DispatchReferenceRoute | undefined,
+  tree: DisplayTree | undefined,
+  markdown: string | undefined
+): { readonly markdown: string | undefined; readonly tree: DisplayTree | undefined } {
   const id = route !== undefined && "block" in route ? route.block?.id : undefined;
-  return name && id !== undefined ? blockWords(name) || id : name;
+  if (id === undefined) return { markdown, tree };
+  const shown = blockExcerpt({ text: markdown, text_tree: tree });
+  return { markdown: markdown && (shown.markdown || id), tree: shown.tree };
 }
