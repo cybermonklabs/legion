@@ -2049,6 +2049,10 @@ This version does none of the work that they finish, and reads what that work wr
    A server of that release whose roles include `worker` builds the indexes.
    Then upgrade to this version, or start the auto-deployer's service again, which does it for you.
 
+A backup made with Dispatch's backup command restores with Dispatch's restore command.
+The restore removes everything that Dispatch's login owns in the target database first, so a backup must hold all it needs.
+Both commands are tasks that the AWS component makes; the `pg_restore` and `psql` commands below restore a dump by hand.
+
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 Before you restore a dump of a Dispatch database, look for the four roles that its migrations make on the target server:
 
