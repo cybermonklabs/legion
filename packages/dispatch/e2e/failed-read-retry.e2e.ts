@@ -73,7 +73,6 @@ for (const drawn of ["the new", "today's"]) {
     await expect(line).toBeVisible();
     await expect(retry).toHaveCount(0);
     await page.unrouteAll();
-    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
     await expect(page, "the return to the tab reads the refused issue again").toHaveTitle(title);
   });
 }
