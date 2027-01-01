@@ -13,7 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -400,7 +401,7 @@ func TestAPrivateProjectsDaemonRepeatsItsQuestionAndAnAgentItsIssueByItsPerson(t
 		rig.Broker.Says(daemon.token, answer)
 	}
 	agent := apitest.LiveNamedToken(rig.Caller.Jkt)
-	agent.Person, agent.Projects, agent.Scope = apitest.ListedPerson, []string{apitest.PrivateTestProject}, ciphertoken.ScopeIssueCreate
+	agent.Person, agent.Projects, agent.Scope = apitest.ListedPerson, []string{apitest.PrivateTestProject}, cipheroauth.ScopeIssueCreate
 	rig.Broker.Says(listed, agent)
 	send := func(token, path, key string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
