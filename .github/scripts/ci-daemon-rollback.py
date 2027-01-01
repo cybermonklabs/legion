@@ -44,7 +44,9 @@ CI = ".github/workflows/ci.yaml"
 CI_JOB = "ci"
 WAIT_STEP = "Wait for the daemon rollback check"
 REGULAR_FILE = (b"100644", b"100755")
-# The plan job's outputs, in the order plan returns them. Each gates the jobs whose if: reads it.
+# The plan job's outputs, in the order plan returns them. Each gates the jobs whose if: reads it. ci's wait
+# runs the base's copy, which refuses a job gated by a key it does not give: a new key takes two pull
+# requests, the first adding it here and to plan, the second gating a job on it.
 OUTPUTS = ("migrations", "templates")
 # The run-name the wait can read: a ready pull request's run title of its number and head, and a draft's
 # with a suffix, so that the wait cannot take a draft's run, whose jobs are all skipped.
@@ -52,6 +54,12 @@ RUN_NAME = re.compile(
     r"\s*\$\{\{\s*format\(\s*'((?:[^']|'')*)'\s*,\s*github\.event\.pull_request\.number\s*,\s*"
     r"github\.event\.pull_request\.head\.sha\s*,\s*github\.event\.pull_request\.draft\s*&&\s*'((?:[^']|'')*)'"
     r"\s*\|\|\s*''\s*\)\s*\}\}\s*")
+# The title's fields: the number, the head and the draft suffix, each needed, and no other brace.
+TITLE_FIELDS = {"{0}", "{1}", "{2}"}
+# ci's wait runs the base's copy, which reads the merge's WORKFLOW_PATH and waits for that file's runs.
+WORKFLOW_MOVE = (f"ci's wait runs the base's copy of .github/scripts/ci-daemon-rollback.py, which reads {WORKFLOW_PATH} "
+                 "at the merge and waits for its runs: move it in three pull requests. Add the new file and keep this "
+                 "one; then set WORKFLOW to the new file; then delete this one.")
 # The if: of a job that a plan output gates.
 GATE = re.compile(r"\s*(?:\$\{\{\s*)?needs\.plan\.outputs\.(\w+)\s*==\s*'true'\s*(?:\}\}\s*)?")
 
@@ -122,14 +130,20 @@ def blobs(commit, paths):
 
 
 def wait_steps(source):
-    """The steps named WAIT_STEP of ci.yaml's CI_JOB in source, or None when source has no such job."""
+    """The steps named WAIT_STEP of ci.yaml's CI_JOB in source. Raise ValueError, saying why, when source
+    does not parse or has no such job with steps."""
     import yaml
 
     try:
-        steps = yaml.safe_load(source)["jobs"][CI_JOB]["steps"]
-        return [step for step in steps if isinstance(step, dict) and step.get("name") == WAIT_STEP]
-    except (yaml.YAMLError, KeyError, TypeError):
-        return None
+        document = yaml.safe_load(source)
+    except yaml.YAMLError as error:
+        raise ValueError(f"does not parse ({error})") from None
+    jobs = document.get("jobs") if isinstance(document, dict) else None
+    job = jobs.get(CI_JOB) if isinstance(jobs, dict) else None
+    steps = job.get("steps") if isinstance(job, dict) else None
+    if not isinstance(steps, list):
+        raise ValueError(f"has no job {CI_JOB!r} with steps")
+    return [step for step in steps if isinstance(step, dict) and step.get("name") == WAIT_STEP]
 
 
 def plan(base, merge):
@@ -146,10 +160,14 @@ def plan(base, merge):
         # A blob:none clone, as the plan job's, fetches each file it reads by itself: a diff that counts
         # lines fetches ci.yaml at both commits in one request first.
         git("--literal-pathspecs", "diff", "--numstat", "--no-renames", "--no-textconv", base, merge, "--", CI)
-        before, after = (wait_steps(blobs(commit, [CI]).get(CI, b"")) for commit in (base, merge))
         # A step that is missing, doubled or renamed on either side counts as changed: the plan job, which
         # runs the merge's copy, refuses it at the merge, and ci's wait, which runs the base's, needs that job.
-        if before is None or after is None or len(before) != 1 or before != after:
+        try:
+            before, after = [wait_steps(blobs(commit, [CI]).get(CI, b"")) for commit in (base, merge)]
+            changed = len(before) != 1 or before != after
+        except ValueError:
+            changed = True
+        if changed:
             check.append(f"{CI}'s step {WAIT_STEP!r}")
     if check:
         reasons.append("the rollback check changes: " + ", ".join(check))
@@ -190,19 +208,22 @@ def list_faults(merge):
         if there == want:
             continue
         held = f" ({'an' if there[0] in 'aeiou' else 'a'} {there} is there)" if there else ""
+        remedy = WORKFLOW_MOVE if path == WORKFLOW_PATH else "name where it moved."
         faults.append(f"{name} in .github/scripts/ci-daemon-rollback.py names {path}, but the merge has no {want} "
-                      f"there{held}: name where it moved.")
+                      f"there{held}: {remedy}")
     if found.get(CI) == "file":
         # A blob:none clone, as the plan job's, holds no file the merge does not change, and blobs reads
         # with fetching off: a diff from the empty tree that counts lines fetches the file first.
         empty = git("hash-object", "-t", "tree", "--stdin", data=b"").decode().strip()
         git("--literal-pathspecs", "diff", "--numstat", "--no-renames", "--no-textconv", empty, merge, "--", CI)
-        steps = wait_steps(blobs(merge, [CI]).get(CI, b""))
-        if steps is None or len(steps) != 1:
-            count = "no job" if steps is None else f"{len(steps)} steps"
-            faults.append(f"{CI} has {count} where its job {CI_JOB!r} should have one step named {WAIT_STEP!r}, "
-                          "which the daemon rollback check reads: name that step WAIT_STEP in "
-                          ".github/scripts/ci-daemon-rollback.py.")
+        try:
+            steps = wait_steps(blobs(merge, [CI]).get(CI, b""))
+            problem = None if len(steps) == 1 else f"has {len(steps)} steps named {WAIT_STEP!r} in its job {CI_JOB!r}"
+        except ValueError as error:
+            problem = str(error)
+        if problem:
+            faults.append(f"{CI} {problem}; its job {CI_JOB!r} must have one step named {WAIT_STEP!r}, which the "
+                          "daemon rollback check reads: name that step WAIT_STEP in .github/scripts/ci-daemon-rollback.py.")
     return faults
 
 
@@ -288,9 +309,8 @@ class WorkflowError(Exception):
 
 
 def github_format(template, *args):
-    """GitHub's format(): {N} is argument N, and {{ and }} are braces."""
-    return re.sub(r"\{\{|\}\}|\{(\d+)\}", lambda match: match[0][0] if match[1] is None else str(args[int(match[1])]),
-                  template)
+    """GitHub's format() of a template whose only braces are {N} fields: {N} is argument N."""
+    return re.sub(r"\{(\d+)\}", lambda match: str(args[int(match[1])]), template)
 
 
 def parse_workflow(text, where):
@@ -310,10 +330,12 @@ def parse_workflow(text, where):
         raise WorkflowError(f"{where}: run-name is not ${{{{ format('<title>', github.event.pull_request.number, "
                             "github.event.pull_request.head.sha, github.event.pull_request.draft && '<suffix>' || '') }}")
     template, suffix = (part.replace("''", "'") for part in form.groups())
-    try:
-        ready, draft = (github_format(template, 5, "a" * 40, tail) for tail in ("", suffix))
-    except IndexError:
-        raise WorkflowError(f"{where}: run-name's title names an argument that format() is not given") from None
+    # The title names the pull request and its head: without the number, two pull requests at one head would
+    # share a title, and the wait could take the other's run. Braces other than the fields are not read.
+    if set(re.findall(r"\{\d*\}|[{}]", template)) != TITLE_FIELDS or re.search(r"[{}]", suffix):
+        raise WorkflowError(f"{where}: run-name's title must hold {{0}}, {{1}} and {{2}}, the pull request's "
+                            "number, head and draft suffix, and no other brace")
+    ready, draft = (github_format(template, 5, "a" * 40, tail) for tail in ("", suffix))
     if ready == draft:
         raise WorkflowError(f"{where}: run-name gives a draft's run the title of a ready pull request's run")
     jobs = []
@@ -321,6 +343,8 @@ def parse_workflow(text, where):
         name = job.get("name") if isinstance(job, dict) else None
         if not isinstance(name, str) or not name:
             raise WorkflowError(f"{where}: job {key} has no name")
+        if "${{" in name:
+            raise WorkflowError(f"{where}: job {key}'s name is an expression, which the wait cannot read")
         condition = job.get("if")
         if key == "plan" or condition is None:
             jobs.append((name, None))
@@ -340,7 +364,7 @@ def read_workflow(merge):
     try:
         text = git("show", f"{merge}:{WORKFLOW_PATH}")
     except subprocess.CalledProcessError as error:
-        raise WorkflowError(f"cannot read {where}: {error}") from None
+        raise WorkflowError(f"cannot read {where}: {error}. {WORKFLOW_MOVE}") from None
     return parse_workflow(text, where)
 
 

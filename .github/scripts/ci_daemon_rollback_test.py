@@ -20,7 +20,6 @@ rollback = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rollback)
 
 MIGRATION = "packages/daemon/internal/store/migrations/20261230195906_claims_boot_relaunch_owed.up.sql"
-STORE_MAIN = "packages/daemon/internal/store/main_test.go"
 STORE_TEST = "packages/daemon/internal/store/claims_test.go"
 TEMPLATE = "packages/daemon/internal/testpg/testdb/template.go"
 CHECKER = "packages/daemon/cmd/migration-rollback-check/sql.go"
@@ -81,7 +80,6 @@ class InRepository(unittest.TestCase):
         self.base = self.repo.commit({
             "README.md": "readme\n",
             MIGRATION: "alter table claims add column boot_relaunch_owed boolean not null default false;\n",
-            STORE_MAIN: "package store\n\nvar migratedStoreTemplate testdb.Template\n",
             STORE_TEST: "package store\n",
             TEMPLATE: "package testdb\n",
             CHECKER: "package main\n",
@@ -389,8 +387,13 @@ class WaitTest(InRepository):
             "a run-name of another form": (edited("github.event.pull_request.number,", "github.run_id,"), "run-name is not"),
             "a draft's title like a ready one": (edited("' (draft)'", "''"), "gives a draft's run the title"),
             "two jobs with one name": (edited(f"name: {TEMPLATE_JOB}", f"name: {STATIC_JOB}"), "two jobs have one name"),
-            "a title that names an argument format() is not given": (edited("at {1}{2}", "at {1}{3}"),
-                                                                     "names an argument that format() is not given"),
+            "a title that names an argument format() is not given": (edited("at {1}{2}", "at {1}{3}"), "must hold {0}, {1} and {2}"),
+            # Without the number, two pull requests at one head share a title.
+            "a title without the number": (edited("for #{0} at", "at"), "must hold {0}, {1} and {2}"),
+            "a title with another brace": (edited("at {1}{2}", "at {1}{{x}}{2}"), "and no other brace"),
+            "a draft suffix with a brace": (edited("' (draft)'", "' {draft}'"), "and no other brace"),
+            "a job name that is an expression": (edited(f"name: {STATIC_JOB}", "name: ${{ 'static check' }}"),
+                                                 "job static's name is an expression"),
         }
 
         def refuse(path):
@@ -414,6 +417,7 @@ class WaitTest(InRepository):
         with contextlib.redirect_stdout(printed):
             self.assertEqual(1, rollback.run_wait(self.env(merge), call=refuse, sleep=refuse))
         self.assertIn(f"::error::cannot read {WORKFLOW_PATH} at {merge}", printed.getvalue())
+        self.assertIn("move it in three pull requests", printed.getvalue())
 
     def test_a_job_with_no_if_is_needed_and_a_renamed_job_is_read(self):
         # A job that no plan output gates runs on every merge that needs the check, so the wait needs it.
@@ -476,12 +480,14 @@ class PlanJobListsTest(PlanJobCase):
         self.assertIn(WORKFLOW_PATH, rollback.CHECK)
         named = [("MIGRATIONS", rollback.MIGRATIONS), *(("CHECK", path) for path in rollback.CHECK), ("CI", CI)]
         for name, path in named:
+            # ci's wait reads the workflow at the merge: a move of it is staged, not named in one step.
+            remedy = "ci's wait runs the base's copy .* move it in three pull requests" if path == WORKFLOW_PATH else "name where it moved"
             with self.subTest(path=path):
                 self.repo.git("reset", "-q", "--hard", self.base)
                 self.repo.git("rm", "-r", "-q", path.rstrip("/"))
                 merge = self.repo.commit({})
                 with self.assertRaisesRegex(SystemExit, f"{name} in \\S+ names {re.escape(path)}, but the merge has no "
-                                            "\\w+ there: name where it moved"):
+                                            f"\\w+ there: {remedy}"):
                     self.run_plan(merge, script=rollback)
 
     def test_a_file_where_a_list_names_a_directory_fails_the_plan(self):
@@ -528,16 +534,16 @@ class PlanJobListsTest(PlanJobCase):
         # removes or doubles the step would leave a later change to it unchecked.
         step = f"      - name: {WAIT_STEP}\n"
         self.assertIn(step, CI_TEXT)
-        cases = {"renamed": (CI_TEXT.replace(step, "      - name: Wait for the rollback check\n"), "0 steps"),
-                 "doubled": (CI_TEXT + step + "        run: true\n", "2 steps"),
-                 "no ci job": ("jobs:\n  build:\n    steps: []\n", "no job"),
-                 "not yaml": ("jobs: [\n", "no job")}
-        for case, (text, count) in cases.items():
+        cases = {"renamed": (CI_TEXT.replace(step, "      - name: Wait for the rollback check\n"), "has 0 steps named"),
+                 "doubled": (CI_TEXT + step + "        run: true\n", "has 2 steps named"),
+                 "no ci job": ("jobs:\n  build:\n    steps: []\n", "has no job 'ci' with steps"),
+                 "not yaml": ("jobs: [\n", "does not parse")}
+        for case, (text, problem) in cases.items():
             with self.subTest(case=case):
                 self.repo.git("reset", "-q", "--hard", self.base)
                 merge = self.repo.commit({CI: text})
-                with self.assertRaisesRegex(SystemExit, f"{re.escape(CI)} has {count} where its job 'ci' should have "
-                                            f"one step named {re.escape(repr(WAIT_STEP))}"):
+                with self.assertRaisesRegex(SystemExit, f"(?s){re.escape(CI)} {problem}.*; its job 'ci' must have one "
+                                            f"step named {re.escape(repr(WAIT_STEP))}"):
                     self.run_plan(merge, script=rollback)
         self.repo.git("reset", "-q", "--hard", self.base)
         merge = self.repo.commit({CI: CI_TEXT.replace("bazel test //...", "bazel test //... --keep_going")})
@@ -550,7 +556,7 @@ class PlanJobListsTest(PlanJobCase):
         renamed = "Wait for the rollback check"
         ci_text = CI_TEXT.replace(WAIT_STEP, renamed)
         alone = self.repo.commit({CI: ci_text})
-        with self.assertRaisesRegex(SystemExit, "has 0 steps where its job 'ci' should have one step"):
+        with self.assertRaisesRegex(SystemExit, "has 0 steps named .*; its job 'ci' must have one step"):
             self.run_plan(alone)
         title = f"Daemon rollback for #5 at {'h' * 40}"
         result, printed = self.wait_once(alone, title, {PLAN_JOB: "failure"})
@@ -587,10 +593,75 @@ class PlanJobListsTest(PlanJobCase):
         self.assertEqual(1, len(fetches), "fetched ci.yaml more than once")
 
 
+class WorkflowMoveTest(PlanJobCase):
+    """ci's wait runs the base's copy, which reads the merge's daemon-rollback.yaml and waits for that file's
+    runs: a move of the file passes in three pull requests, each past the wait of the one before."""
+
+    NEW = "rollback-check.yaml"
+
+    def stage(self, files, delete=()):
+        """Commit files on the current head, less delete, with one more migration; return the commit."""
+        for path in delete:
+            self.repo.git("rm", "-q", path)
+        stamp = 20261231000000 + len(self.repo.git("rev-list", "HEAD").split())
+        return self.repo.commit(dict(files, **{f"{rollback.MIGRATIONS}{stamp}_x.up.sql": "select 1;\n"}))
+
+    def moved(self):
+        """The script, with WORKFLOW naming NEW."""
+        script = SCRIPT.read_text()
+        moved = script.replace(f'WORKFLOW = "{rollback.WORKFLOW}"', f'WORKFLOW = "{self.NEW}"')
+        self.assertNotEqual(script, moved)
+        return moved
+
+    def wait(self, script, base, merge):
+        """Run script's wait on merge against base, with a run that passed; return its result, calls and output."""
+        title = f"Daemon rollback for #5 at {'h' * 40}"
+        call, calls = self.fake([{"workflow_runs": [dict(run(), display_title=title)]}, {"jobs": jobs(**PASSED)},
+                                 dict(run(), display_title=title)])
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            result = script.run_wait(dict(self.env(merge), LEGION_BASE_SHA=base), call=call, sleep=self.fail)
+        return result, calls, printed.getvalue()
+
+    def test_a_move_in_three_pull_requests_passes_each_wait(self):
+        new_path = f".github/workflows/{self.NEW}"
+        # 1. Add the new file and keep the old one: the base's wait reads the old one.
+        first = self.stage({new_path: WORKFLOW_TEXT})
+        result, calls, printed = self.wait(rollback, self.base, first)
+        self.assertEqual(0, result, printed)
+        self.assertIn(f"/workflows/{rollback.WORKFLOW}/runs?", calls[0])
+        # 2. Set WORKFLOW to the new file: the base's wait still reads the old one, which the merge keeps.
+        self.base, second = first, self.stage({COPY: self.moved()})
+        self.assertEqual(["migrations=true", "templates=true"], self.run_plan(second))
+        result, calls, printed = self.wait(rollback, first, second)
+        self.assertEqual(0, result, printed)
+        self.assertIn(f"/workflows/{rollback.WORKFLOW}/runs?", calls[0])
+        # 3. Delete the old file: the base's copy now names the new one.
+        self.base, third = second, self.stage({}, delete=[WORKFLOW_PATH])
+        self.assertEqual(["migrations=true", "templates=true"], self.run_plan(third))
+        result, calls, printed = self.wait(self.merge_copy(second), second, third)
+        self.assertEqual(0, result, printed)
+        self.assertIn(f"/workflows/{self.NEW}/runs?", calls[0])
+
+    def test_a_move_in_one_pull_request_fails_the_wait_with_the_staged_remedy(self):
+        merge = self.stage({f".github/workflows/{self.NEW}": WORKFLOW_TEXT, COPY: self.moved()}, delete=[WORKFLOW_PATH])
+        # The plan job runs the merge's copy, which names the new file: only ci's wait can refuse the move.
+        self.assertEqual(["migrations=true", "templates=true"], self.run_plan(merge))
+
+        def refuse(path):
+            raise AssertionError(f"read {path}")
+
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertEqual(1, rollback.run_wait(self.env(merge), call=refuse, sleep=refuse))
+        self.assertIn(f"::error::cannot read {WORKFLOW_PATH} at {merge}", printed.getvalue())
+        self.assertIn("move it in three pull requests", printed.getvalue())
+
+
 
 class WaitAPITest(unittest.TestCase):
     def setUp(self):
-        selector = patch.object(rollback, "plan", return_value=(False, True, ["test-database template setup changes"]))
+        selector = patch.object(rollback, "plan", return_value=(False, True, ["the test's plan needs the template replay alone"]))
         selector.start()
         self.addCleanup(selector.stop)
         # TESTED_SHA is no commit here: the wait reads the real daemon-rollback.yaml.
@@ -855,10 +926,24 @@ class WorkflowTest(unittest.TestCase):
         # A draft's run skips every job: the wait must not take it for the ready pull request's run.
         self.assertNotEqual(wanted(5, "a" * 40), title(True))
 
-    def test_the_title_reads_braces_as_github_format_does(self):
-        # GitHub's example: format('{{Hello {0} {1} {2}!}}', 'Mona', 'the', 'Octocat') is '{Hello Mona the Octocat!}'.
-        self.assertEqual("{Hello Mona the Octocat!}", rollback.github_format("{{Hello {0} {1} {2}!}}", "Mona", "the", "Octocat"))
-        self.assertEqual("{0} 7", rollback.github_format("{{0}} {0}", 7))
+    def test_the_wait_runs_on_each_ready_pull_request(self):
+        # The wait step's if: reads the ci job's env, and the job has an if: of its own. plan compares the
+        # step alone, so a change to either that turns the wait off must fail here.
+        model = expressions()
+        job = yaml.safe_load((WORKFLOWS / "ci.yaml").read_text())["jobs"]["ci"]
+        step = wait_step()
+        read = sorted(set(re.findall(r"\benv\.(\w+)", step["if"])))
+        self.assertEqual(["LEGION_PACKAGE_TESTS"], read)
+        for fork in (False, True):
+            with self.subTest(fork=fork):
+                pull_request = {"number": 5, "draft": False, "user": {"login": "someone"},
+                                "head": {"sha": "a" * 40, "repo": {"full_name": "fork/r" if fork else "o/r"}}}
+                context = {"github": {"event_name": "pull_request", "event": {"pull_request": pull_request},
+                                      "repository": "o/r", "job": "ci"},
+                           "inputs": {}, "vars": {}, "needs": {name: {"result": "success"} for name in job["needs"]}}
+                self.assertTrue(model.truthy(model.Expression(job["if"], context).evaluate()), job["if"])
+                context["env"] = {name: model.interpolate(job["env"][name], context) for name in read}
+                self.assertTrue(model.truthy(model.Expression(step["if"], context).evaluate()), context["env"])
 
     def test_the_plan_reads_the_step_that_runs_the_wait(self):
         self.assertEqual(WORKFLOWS / "ci.yaml", SCRIPT.parents[2] / CI)

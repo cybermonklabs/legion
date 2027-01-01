@@ -1114,10 +1114,10 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-      # A pull request that changes daemon migrations, test-database template setup or the rollback
-      # check passes only with the Daemon rollback run for the same pull request and head. The wait
-      # comes last, after the test reports are uploaded, so a slow run cannot cost them.
-      # Any other pull request waits for nothing here.
+      # A pull request that changes daemon migrations or the rollback check (CHECK in
+      # .github/scripts/ci-daemon-rollback.py, or this step) passes only with the Daemon rollback run
+      # for the same pull request and head. The wait comes last, after the test reports are uploaded,
+      # so a slow run cannot cost them. Any other pull request waits for nothing here.
       - name: Wait for the daemon rollback check
         if: github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'
         timeout-minutes: 80
