@@ -186,7 +186,8 @@ func TestAReleasedReviewersNextAttemptEndsTheRound(t *testing.T) {
 				t.Fatalf("UNKNOWN: the reviewer's next attempt %s does not attest the repair %s: %+v", next, fix, inputs)
 			}
 			reviewer := m.Worker(t, "session-round-next-reviewer")
-			m.ReportReview(t, next, m.ConfirmAt(t, next, reviewer, head), reviewer, "pass")
+			m.ReportFor(t, next, m.ConfirmAt(t, next, reviewer, head), reviewer,
+				report.Facts{Summary: "Review pass", Verdict: "pass", Commit: head, Body: "{}"})
 			m.publishHead(head, "yes", "", "success")
 			if w := m.Workflow(t); slices.ContainsFunc(w.FailureRounds, func(round workflowstore.TaskFailureRound) bool {
 				return slices.Contains(round.Failed, m.work) || slices.Contains(round.Members, fix) || slices.Contains(round.Members, next)
@@ -234,7 +235,9 @@ func TestTheOpenOfARenamedTaskThatStartsItsFixGivesOneEvent(t *testing.T) {
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "block_id": block, "role": "implementer", "merges": true})
 			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
 			m := checkedSettlement(t, f)
-			m.work = f.Take(t, "work", f.Team)
+			m.work = apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the work by its block",
+				f.Call(t, http.MethodPost, "/tasks/"+block+"/take", f.Daemon, apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, "work"))),
+				http.StatusOK)).Attempt
 			implementer := f.Worker(t, "session-renamed-implementer")
 			m.workBinding = f.ConfirmAt(t, m.work, implementer, apitest.TaskWorkflowHead)
 			f.ReportFor(t, m.work, m.workBinding, implementer,
