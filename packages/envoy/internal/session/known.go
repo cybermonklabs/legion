@@ -64,6 +64,7 @@ type KnownSession struct {
 	ProofHash              string                   `json:"proof_hash,omitempty"`
 	PendingMove            *pendingRegistrationMove `json:"pending_registration_move,omitempty"`
 	Expiry                 *KnownExpiry             `json:"expiry,omitempty"`
+	Returned               *KnownReturn             `json:"returned,omitempty"`
 }
 
 type KnownScope struct {
@@ -730,7 +731,7 @@ func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admiss
 		if written.Stored {
 			return nil
 		}
-		if attempt == knownKeepAttempts {
+		if attempt == knownRegistrationAttempts {
 			return admission.writtenSince(record.SessionID)
 		}
 	}
@@ -890,7 +891,10 @@ func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watche
 	return written, nil
 }
 
-const knownKeepAttempts = 3
+const (
+	knownKeepAttempts         = 3
+	knownRegistrationAttempts = 8
+)
 
 func knownBucketGone(ctx context.Context, kv bus.KeyValue) bool {
 	_, err := kv.ReadStreamState(ctx)

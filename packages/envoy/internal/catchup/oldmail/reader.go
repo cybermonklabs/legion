@@ -17,6 +17,7 @@ package oldmail
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 
@@ -36,6 +37,8 @@ const ReaderSilent lists.Case = "reader_silent"
 
 // CopyBytes is what one held copy takes of the memory on average.
 const CopyBytes = 7567
+
+const besideBody = 512
 
 type Settings struct {
 	Clock  clock.Clock
@@ -132,6 +135,17 @@ func (r *Reader) standing() (*hold, error) {
 		return nil, chains.ErrElsewhere
 	}
 	return r.stand, nil
+}
+
+// ConsumerSilent says whether the declared consumer gives no answer now or is not there. That is not known where another
+// replica reads, where this one has no free place to ask, or where ctx ends before the answer.
+func (r *Reader) ConsumerSilent(ctx context.Context) (silent, known bool) {
+	h, err := r.standing()
+	if err != nil {
+		return false, false
+	}
+	_, err = h.finder.wire.leads(ctx)
+	return err != nil, err == nil || ctx.Err() == nil && !errors.Is(err, stores.ErrNoPlace)
 }
 
 // Run answers what a session lacks of one mailbox.

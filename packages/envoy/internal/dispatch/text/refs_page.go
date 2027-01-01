@@ -101,14 +101,14 @@ func documentPage(document Ref, query url.Values, versionParam string, page *url
 }
 
 // pageBlock is what a dashboard page showing ref - a document, or an ask, a comment or a message
-// - names: the block its `#b-<block id>` fragment names (DecodeBlockID; a raw `@` is no pin here, since
+// - names: the block its `#b-<block id>` fragment names (blockID; a raw `@` is no pin here, since
 // pins are written only as `dispatch://` references), else ref itself.
 func pageBlock(ref Ref, page *url.URL) Ref {
 	encoded, found := strings.CutPrefix(page.EscapedFragment(), "b-")
 	if !found {
 		return ref
 	}
-	id, ok := DecodeBlockID(encoded)
+	id, ok := blockID(encoded)
 	if !ok {
 		return ref
 	}
