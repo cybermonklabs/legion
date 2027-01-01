@@ -1137,7 +1137,11 @@ func TestLinkReadsPastTheCapFromOneWakeEndBeforeThePeriodicPass(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	ctx := t.Context()
-	seedPublicWindowRead(t, ctx, r.pool, "acme/widgets")
+	// The boot's first read turns the check public and owes #7, the rig's open pull request, a
+	// read (hiddenCreditReadsOwed), which the links' refreshes answer beside theirs.
+	fake.mu.Lock()
+	fake.rest[7] = linkTestPull(7, "the work")
+	fake.mu.Unlock()
 	run, boot, readAt := startWokenWindowRun(t, r)
 
 	numbers := make([]int, windowHeadReads+1)

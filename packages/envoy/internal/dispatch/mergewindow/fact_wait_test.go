@@ -265,11 +265,6 @@ func TestRepositoryReadGapPublishesActionRequiredUntilRecovery(t *testing.T) {
 			unread := requireUnreadPublication(t, r.h, head, "GitHub not read since "+staleAt.Format(time.RFC3339))
 
 			r.h.Reconcile()
-			if tc.neverRead {
-				// The first read turns the check public, so it owes every open pull request a
-				// read, which the refresh the read wakes answers.
-				r.h.Refresh()
-			}
 			var readAt time.Time
 			if err := r.h.Store.Pool.QueryRow(t.Context(), `select read_at from merge_window_repositories where repo = $1`, mergewindowtest.Repo).Scan(&readAt); err != nil {
 				t.Fatal(err)
@@ -278,6 +273,11 @@ func TestRepositoryReadGapPublishesActionRequiredUntilRecovery(t *testing.T) {
 				t.Fatalf("recovery recorded read_at %s, want a read after %s", readAt, staleAt)
 			}
 			r.h.Clock.Set(time.Now().UTC().Truncate(time.Microsecond))
+			if tc.neverRead {
+				// The first read turns the check public, so it owes every open pull request a
+				// read, due at the read's end, which the refresh the read wakes answers.
+				r.h.Refresh()
+			}
 			r.h.Pass()
 			cleared := r.requireRun(t, "after a complete read", head, "success", freeTitle(1))
 			if cleared.Head != unread.Head || cleared.Status != "completed" || cleared.ID <= unread.ID {
