@@ -13,7 +13,9 @@ After each of the last four the slice needs a new claim and a new `Start`.
 The package needs inputs of the session records.
 `records` gives `Entries`, `ListOrigin` and `Wakes.Records` in the program.
 `Start.Lists` has to hold each name of another slice whose replacement chain can lead into this one, because the loop does not look such a name up.
-For the same reason it has to hold each name to which a handover of the slice's own sessions leads, since a chain that leads nowhere leaves the mail with the session that handed over.
+It also has to hold each name to which a handover of the slice's own sessions leads, since a chain that leads nowhere leaves the mail with the session that handed over.
+A handover that the loop itself reads can lead to a name whose list lies below the start.
+The loop then asks `History` for that name before it routes the next message, and waits at that message while the lists cannot be read.
 The old-log pass hears of each mark through `Dependencies.Marked` and gives the owed copies through `Owed` and `CaughtUp`.
 The pass decides its own order and pace.
 `Dependencies.Renew` is the owning process's own renewal of the claim.
