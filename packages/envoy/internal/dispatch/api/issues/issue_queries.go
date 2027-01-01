@@ -1148,7 +1148,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			return IssueRead{}, err
 		}
 	}
-	if err := s.Deps.Store.Pool.SendBatch(ctx, first).Close(); err != nil {
+	if err := s.Deps.Store.Pool.SendBatchInOneTrip(ctx, first).Close(); err != nil {
 		return IssueRead{}, err
 	}
 	if missing {
