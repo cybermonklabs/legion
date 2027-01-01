@@ -37,13 +37,14 @@ type sightSeeds struct {
 }
 
 type sightSeeded struct {
-	ID        string `json:"id"`
-	Key       string `json:"key"`
-	Document  string `json:"primary_artifact_id"`
-	Address   string `json:"address"`
-	Token     string `json:"token"`
-	CreatedAt string `json:"created_at"`
-	Artifact  struct {
+	ID            string `json:"id"`
+	Key           string `json:"key"`
+	Document      string `json:"primary_artifact_id"`
+	Address       string `json:"address"`
+	Token         string `json:"token"`
+	CreatedAt     string `json:"created_at"`
+	OpenedEventID int64  `json:"opened_event_id"`
+	Artifact      struct {
 		ID   string `json:"id"`
 		Slug string `json:"slug"`
 	} `json:"artifact"`
