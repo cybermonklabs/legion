@@ -813,7 +813,7 @@ func consumerCreateOnly(data []byte) bool {
 	var body struct {
 		Action string `json:"action"`
 	}
-	return json.Unmarshal(data, &body) == nil && body.Action == "create"
+	return json.Unmarshal(data, &body) == nil && body.Action == "never"
 }
 
 func sendsSafelyTwice(msg *nats.Msg) bool {
