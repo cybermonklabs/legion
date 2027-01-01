@@ -362,36 +362,30 @@ mod tests {
         dir
     }
 
-    /// The unit writes its output and the plug-in waits for the clock. A change right after the line, in the same tick, has
-    /// the time of the line; one later has a later time. Only a waited write has an earlier one.
+    /// The unit writes its output and the plug-in waits for the clock. A change right after the line, in the same tick, has the time of the
+    /// line or a later one, and one later has a later time. Only a waited write has an earlier one. Whether the first of these has the very
+    /// time of the line is luck, so [`a_line_in_the_tick_of_the_last_write_makes_the_output_doubtful`] has that.
     #[test]
     fn a_change_right_after_the_line_has_its_time_or_a_later_one() {
         let dir = scratch("tick");
+        let out = dir.join("out");
         let clock = Clock::new(dir.join("store"), Places::new(dir.clone()));
         let output = Output::Path(Below::from("out"));
-        let mut seen = BTreeMap::new();
-        for number in 0..200 {
-            fs::write(dir.join("out"), "made").unwrap();
-            settle(&[dir.join("out")]);
+        for number in 0..40 {
+            fs::write(&out, "made").unwrap();
+            settle(std::slice::from_ref(&out));
             let said = clock.take([&output]);
-            let waited = said.changed(&dir.join("out"));
-            if number % 2 == 1 {
+            let waited = said.changed(&out);
+            let is_later = number % 2 == 1;
+            if is_later {
                 std::thread::sleep(Duration::from_millis(20)); // a tick can be 10 ms long
             }
-            fs::write(dir.join("out"), "edited").unwrap();
-            let edited = said.changed(&dir.join("out")).map(|doubt| doubt.why).unwrap_or_default();
-            let same = edited == UNWAITED;
-            assert!(waited.is_none(), "{waited:?}");
-            seen.insert(same, edited);
-            if seen.len() == 2 && number >= 40 {
-                break;
-            }
+            fs::write(&out, "edited").unwrap();
+            let edited = said.changed(&out).map(|doubt| doubt.kind);
+            assert_eq!(waited, None);
+            assert!(edited == Some(Kind::Changed) || edited == Some(Kind::Unsure) && !is_later, "{number}: {edited:?}");
         }
         fs::remove_dir_all(&dir).unwrap();
-        // Both cases came: an edit in the tick of the line, and one in a later tick.
-        assert!(seen.contains_key(&true), "no edit came in the tick of the line, in half of 200 tries: {seen:?}");
-        assert!(seen.contains_key(&false), "no edit came after the tick of the line, though 100 waited: {seen:?}");
-        assert!(seen.values().all(|edited| !edited.is_empty()), "{seen:?}");
     }
 
     /// A file that nobody may write and that has another name gets one more after the line, by the store as it keeps it or by
@@ -431,23 +425,23 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The plug-in does not wait, and writes the line in the tick of its last write: that is no keep.
+    /// The plug-in does not wait, and writes the line in the tick of its last write: that is no keep. The test gives the line that time
+    /// itself. Since Linux 6.13 each file that is asked for its time and then written moves the clock of all others, so beside other work
+    /// two writes get the same time only by luck.
     #[test]
     fn a_line_in_the_tick_of_the_last_write_makes_the_output_doubtful() {
         let dir = scratch("unwaited");
         let clock = Clock::new(dir.join("store"), Places::new(dir.clone()));
-        let output = Output::Path(Below::from("out"));
-        let mut is_seen = false;
-        for _ in 0..200 {
-            fs::write(dir.join("out"), "made").unwrap();
-            let said = clock.take([&output]);
-            if let Some(doubt) = said.changed(&dir.join("out")) {
-                is_seen = doubt.why == UNWAITED;
-                break;
-            }
-        }
+        let out = dir.join("out");
+        fs::write(&out, "made").unwrap();
+        settle(std::slice::from_ref(&out));
+        let mut said = clock.take([&Output::Path(Below::from("out"))]);
+        let waited = said.changed(&out);
+        let there = fs::metadata(&out).unwrap();
+        said.0.insert(there.dev(), Ok(changed(&there)));
+        let unwaited = said.changed(&out).map(|doubt| doubt.why);
         fs::remove_dir_all(&dir).unwrap();
-        assert!(is_seen, "no line came in the tick of the last write, in 200 tries");
+        assert_eq!((waited, unwaited), (None, Some(UNWAITED.to_owned())));
     }
 
     /// An output on another file system than the store is compared with the time of that one, and one on a file system that
