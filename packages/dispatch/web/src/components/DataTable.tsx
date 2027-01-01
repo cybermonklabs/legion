@@ -90,6 +90,7 @@ export interface DataTableOptions<Row> {
   };
   readonly search?: { readonly column: string; readonly filterFn: FilterFn<Row> };
   readonly groupOrder?: GroupOrder<Row>;
+  readonly serverPage?: { readonly rowCount: number };
 }
 
 export interface DisplayRow<Row> {
@@ -144,6 +145,7 @@ export function useDataTable<Row>({
   rows,
   search,
   selection,
+  serverPage,
   state,
   viewKey,
 }: DataTableOptions<Row>): DataTableModel<Row> {
@@ -180,6 +182,9 @@ export function useDataTable<Row>({
     getColumnCanGlobalFilter: (column) => column.id === search?.column,
     enableRowSelection: selection === undefined ? false : (row) => !row.getIsGrouped(),
     autoResetPageIndex: false,
+    manualFiltering: serverPage !== undefined,
+    manualPagination: serverPage !== undefined,
+    rowCount: serverPage?.rowCount,
     paginateExpandedRows: true,
     autoResetExpanded: false,
     groupedColumnMode: false,

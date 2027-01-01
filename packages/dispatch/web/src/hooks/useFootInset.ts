@@ -67,9 +67,6 @@ export const DOCUMENT_SCROLL_ATTRIBUTE = "data-document-scroll";
 
 export const FOOT_COMPOSER_FRAME_BOUND = "max-h-[calc(100dvh-6rem)] overflow-y-auto";
 
-export const FOOT_DIALOG_FRAME_BOUND =
-  "relative in-data-dialog-foot:max-h-[calc(100%+1rem-var(--dialog-foot))] in-data-dialog-foot:overflow-y-auto in-data-dialog-foot:short:-top-16 in-data-dialog-foot:short:max-h-[calc(100%+5rem-var(--dialog-foot))]";
-
 const SPACER_BOXES: Readonly<Record<string, "block" | "flexbox">> = {
   block: "block",
   "flow-root": "block",

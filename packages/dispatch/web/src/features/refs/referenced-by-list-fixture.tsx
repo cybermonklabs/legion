@@ -378,6 +378,23 @@ export const COUNT_KEY = countKey(DETAILS);
 
 export const pagesKey = (form: Form) => ["referenced-by", REFERENCE, form.surface];
 
+export const ACCESS_CHANGE = {
+  actor: { id: "alice", kind: "user" },
+  created_at: CREATED_AT,
+  id: 14,
+  notify: false,
+  payload: {},
+  type: "access_group.changed",
+} as unknown as DispatchEvent;
+
+export const PROJECT_ACCESS_CHANGE = {
+  ...ACCESS_CHANGE,
+  id: 15,
+  payload: { project: "CORE" },
+  project: "CORE",
+  type: "project.access_changed",
+} as unknown as DispatchEvent;
+
 export const CITATION = {
   actor: { id: "planner", kind: "session" },
   created_at: CREATED_AT,

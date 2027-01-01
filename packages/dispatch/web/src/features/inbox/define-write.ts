@@ -1,6 +1,6 @@
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import type { QueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
-
 import {
   ApiError,
   api,
@@ -10,7 +10,6 @@ import {
   type WriteBounds,
 } from "../../api/client";
 import { followStream, pauseUntilAbort, streamDraft } from "../../api/model-draft";
-import type { Definition } from "../../api/types";
 import { WriteBoundError } from "../writes/keyed-write";
 import { defineWriteKind, signedInLogin, type Writes, writesOf } from "../writes/write-store";
 import type { DefinitionPlace } from "./ask-rewrite";
@@ -103,7 +102,7 @@ async function waitForDefinition(
   let connection: AbortController | undefined;
   let lastDraft = Date.now();
   const signal = controller.signal;
-  const path = `/api/v2/definitions/${encodeURIComponent(pending.id)}/stream`;
+  const path = `/api/v2/definitions/${encodeURIComponent(pending.id)}`;
   const wake = () => quiet.resolve();
   signal.addEventListener("abort", wake, { once: true });
   const readDrafts = (heard: () => void) => {

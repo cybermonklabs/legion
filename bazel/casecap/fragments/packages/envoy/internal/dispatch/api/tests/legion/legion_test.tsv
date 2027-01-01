@@ -21,7 +21,7 @@
 ["TestAnIssuesHandoffBodiesRead"]	300
 ["TestAnIssuesLegionLiveView"]	300
 ["TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString"]	300
-["TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt"]	300
+["TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsNotFound"]	300
 ["TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState"]	300
 ["TestAnIssuesLegionReadCountsTheRunsRevision"]	300
 ["TestAnIssuesLegionReadLogsAWaitItCannotRead"]	300
@@ -80,7 +80,3 @@
 ["TestTheStatesReadIsTheSameBytesAcrossAHeartbeat"]	300
 ["TestTheStatesReadOrdersBySessionID"]	300
 ["TestTheStatesReadRefusesABadQuery"]	300
-["TestTheTaskProgressWorkerHooksAreMountedOnlyUnderTestHooks"]	300
-["TestThisBuildWritesATasksIssueIntoAPlanThatHoldsNone"]	300
-["TestWorkflowChangesAnswersEachWriteOnce"]	300
-["TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay"]	300

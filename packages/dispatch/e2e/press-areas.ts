@@ -1,6 +1,9 @@
 import { expect, type Locator } from "@playwright/test";
 
-export async function expectClearPresses(controls: Locator, where: string): Promise<void> {
+export async function expectClearPresses(
+  controls: Locator,
+  where: string
+): Promise<readonly PressRead[]> {
   const read = await readPresses(controls);
   expect(read, `the controls read ${where}`).not.toHaveLength(0);
   for (const { face, faults, name, press } of read) {
@@ -10,6 +13,7 @@ export async function expectClearPresses(controls: Locator, where: string): Prom
       .toBeGreaterThanOrEqual(44);
     expect.soft(faults, `what the press of ${size} lies over`).toEqual([]);
   }
+  return read;
 }
 
 interface Size {

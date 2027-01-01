@@ -52,6 +52,7 @@ const (
 	StoresImage = "example.invalid/envoy-stores@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	StoresList  = `{"stores": [{"name": "EXAMPLE_KEPT", "subjects": ["example-kept.>"]}]}`
 
+	tokenPath          = "/var/run/secrets/kubernetes.io/serviceaccount"
 	natsConfAnnotation = "example.org/nats-conf"
 	natsConf           = "include ./auth.conf\n"
 	clientPort         = "4222"
@@ -187,8 +188,11 @@ func (h *Hub) AfterTheList(ctx context.Context, pod corev1.PodSpec) (args []stri
 	require.Len(h.t, pod.InitContainers, 1)
 	lists := pod.InitContainers[0]
 	require.Equal(h.t, StoresImage, lists.Image)
-	require.Equal(h.t, []corev1.VolumeMount{{Name: pod.Volumes[0].Name, MountPath: "/tmp"}}, lists.VolumeMounts)
-	require.Equal(h.t, lists.VolumeMounts, compares.VolumeMounts)
+	require.Equal(h.t, []corev1.VolumeMount{{Name: pod.Volumes[0].Name, MountPath: "/tmp"}}, compares.VolumeMounts)
+	require.Equal(h.t, compares.VolumeMounts[0], lists.VolumeMounts[0])
+	token := slices.IndexFunc(lists.VolumeMounts, func(mount corev1.VolumeMount) bool { return mount.MountPath == tokenPath })
+	require.Positive(h.t, token, "Kubernetes mounts a token of the ServiceAccount into a container that mounts nothing at %s", tokenPath)
+	require.Contains(h.t, pod.Volumes, corev1.Volume{Name: lists.VolumeMounts[token].Name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 	tmp, image := h.t.TempDir(), h.t.TempDir()
 	tool := "exit 1\n"
 	if h.StoresList != "" {
@@ -443,6 +447,16 @@ func (h *Hub) FileConfigMap(text string) string {
 	return name
 }
 
+// ChartValues is the hash of what a deploy of text gives the hub's chart, empty where text declares no accounts.
+func (h *Hub) ChartValues(text string) string {
+	h.t.Helper()
+	if h.FileConfigMap(text) == hubfile.SharedConfigMapName(StatefulSet) {
+		return ""
+	}
+	hash := sha256.Sum256([]byte("the chart's values of " + text))
+	return hex.EncodeToString(hash[:])
+}
+
 // Write gives the StatefulSet the pod template that mounts text. No pod has it yet.
 func (h *Hub) Write(text string) {
 	h.t.Helper()
@@ -460,6 +474,9 @@ func (h *Hub) Write(text string) {
 		set = &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: StatefulSet, Namespace: Namespace}, Spec: appsv1.StatefulSetSpec{Replicas: new(int32(len(Members)))}}
 	}
 	set.Generation++
+	if own {
+		set.Annotations = map[string]string{accountgate.ChartValuesAnnotation: h.ChartValues(text)}
+	}
 	set.Spec.Template = corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{natsConfAnnotation: natsConf}}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: hubfile.OwnVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{
 		{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: file}, Items: []corev1.KeyToPath{{Key: "auth.conf", Path: "auth.conf"}}}},
 		{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{{Path: "nats.conf", FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + natsConfAnnotation + "']"}}}}},
@@ -504,6 +521,21 @@ func (h *Hub) Roll(text string, partition int) {
 	for i := len(Members) - 1; i >= partition; i-- {
 		h.Take(i, text)
 	}
+}
+
+// StoresJob is the Job that makes the hub's stores, in another namespace than the hub's.
+func StoresJob(hash string) *accountgate.StoresJob {
+	return &accountgate.StoresJob{Namespace: "example-makes-stores", Name: "example-stores", Image: StoresImage, Hash: hash}
+}
+
+// MakeStores puts the Job of stores into the cluster, or replaces it. Where ended is "", it still runs.
+func (h *Hub) MakeStores(stores *accountgate.StoresJob, ended batchv1.JobConditionType) {
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: stores.Name, Namespace: stores.Namespace}}
+	job.Spec.Template.Annotations = map[string]string{accountgate.StoresHashAnnotation: stores.Hash}
+	if ended != "" {
+		job.Status.Conditions = []batchv1.JobCondition{{Type: ended, Status: corev1.ConditionTrue}}
+	}
+	h.Put(job)
 }
 
 // SetProof writes a key of natsproof.ProofsConfigMap, or takes it out where value is "". The mark of the

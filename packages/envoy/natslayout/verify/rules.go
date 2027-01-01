@@ -36,7 +36,6 @@ var rules = []func(*judge){
 	clickHouseAccount,
 	deleteImport,
 	bookingImport,
-	controlDirectGet,
 	wakeCrossing,
 	leaseWatchCrossing,
 	familyCoverage,
@@ -50,6 +49,8 @@ var rules = []func(*judge){
 	flowControlExport,
 	catchupSessionImport,
 	catchupSessionPublish,
+	catchupOperatorPublish,
+	catchupMoveEndPublish,
 	catchupLiveExport,
 	fanoutCrossing,
 	fanoutStaticUser,
@@ -80,7 +81,6 @@ var (
 	mailboxMsgDelete      = jsAPI + "STREAM.MSG.DELETE." + native.MailboxStream
 	notificationMsgDelete = jsAPI + "STREAM.MSG.DELETE." + bus.Stream
 	roleMailPurge         = jsAPI + "STREAM.PURGE." + native.RoleMailboxStream
-	controlGets           = []string{jsAPI + "DIRECT.GET." + topology.ControlStream, jsAPI + "DIRECT.GET." + topology.ControlStream + ".>"}
 )
 
 func reaches(pattern string, f reviewed.Family) bool {
@@ -126,7 +126,7 @@ func userInGlobal(j *judge) {
 	for _, o := range j.occupants() {
 		switch {
 		case o.account != natslayout.SourceGlobal:
-		case j.onNewServers() && o.Kind == natslayout.KindStatic && (o.User == "" || j.in.StaticKinds[o.User] == StaticAuthService):
+		case j.onNewServers() && o.Kind == natslayout.KindStatic && (o.User == "" || o.User == j.in.AuthServiceUser):
 		default:
 			j.refuse(RuleUserInGlobal, o.account, occupantName(o.Occupant), "the step places it in %s, which reaches no stream once an account is declared", o.account)
 		}
@@ -479,42 +479,6 @@ func bookingImport(j *judge) {
 			}
 		}
 	}
-}
-
-func controlDirectGet(j *judge) {
-	reachesGet := func(grant natsgrant.Permissions) bool {
-		return slices.ContainsFunc(controlGets, func(get string) bool { return publishes(grant, get) })
-	}
-	for _, o := range j.occupants() {
-		if !o.hasGrant || !j.dispatch(o.Occupant) {
-			continue
-		}
-		for _, allow := range o.grant.Publish {
-			if reachesGet(natsgrant.Permissions{Publish: []string{allow}, PublishDeny: o.grant.PublishDeny}) {
-				j.refuse(RuleControlDirectGet, o.account, allow, "%s publishes a direct get of %s", occupantName(o.Occupant), topology.ControlStream)
-			}
-		}
-	}
-	if j.l.Step == natslayout.StepFirstHold {
-		return
-	}
-	readers := func(o occupant) bool {
-		return j.dispatch(o.Occupant) || o.Kind == natsgrant.KindFanout || o.Kind == natsgrant.KindCatchupStore
-	}
-	for _, a := range j.l.Accounts {
-		if !slices.ContainsFunc(j.placed(a.Name), readers) {
-			continue
-		}
-		for _, i := range a.ServiceImports {
-			if slices.ContainsFunc(controlGets, func(get string) bool { return natsgrant.SubjectsOverlap(i.Subject, get) }) {
-				j.refuse(RuleControlDirectGet, a.Name, i.Subject, "the import from %s reaches a direct get of %s", i.From, topology.ControlStream)
-			}
-		}
-	}
-}
-
-func (j *judge) dispatch(o natslayout.Occupant) bool {
-	return o.Kind == natsgrant.KindDispatch || (o.Kind == natslayout.KindStatic && j.in.StaticKinds[o.User] == natsgrant.KindDispatch)
 }
 
 func wakeCrossing(j *judge) {
@@ -920,6 +884,27 @@ func catchupSessionPublish(j *judge) {
 	for _, o := range j.placed(natslayout.ClientsAccount) {
 		if o.Kind == natslayout.KindStatic && publishes(o.grant, bus.CatchupSessionSubjects) {
 			j.refuse(RuleCatchupSessionPublish, o.account, occupantName(o.Occupant), "a static user of %s publishes %s", o.account, bus.CatchupSessionSubjects)
+		}
+	}
+}
+
+func catchupOperatorPublish(j *judge) {
+	for _, o := range j.placed(natslayout.ClientsAccount) {
+		if o.Kind == natsgrant.KindOperator {
+			continue
+		}
+		for _, call := range natsgrant.CatchupOperatorCalls() {
+			if publishes(o.grant, call) {
+				j.refuse(RuleCatchupOperatorPublish, o.account, occupantName(o.Occupant), "it publishes %s, on which only the operator asks the read service", call)
+			}
+		}
+	}
+}
+
+func catchupMoveEndPublish(j *judge) {
+	for _, o := range j.placed(natslayout.ClientsAccount) {
+		if publishes(o.grant, native.CatchupMoveEndPrefix+">") {
+			j.refuse(RuleCatchupMoveEndPublish, o.account, occupantName(o.Occupant), "it publishes %s>, by which only the move tool ends a session's list", native.CatchupMoveEndPrefix)
 		}
 	}
 }

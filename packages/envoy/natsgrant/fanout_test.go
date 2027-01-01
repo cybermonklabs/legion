@@ -45,7 +45,7 @@ func TestTheFanoutGrantIsExactly(t *testing.T) {
 		"$SYS.REQ.USER.INFO",
 	}
 	for _, stream := range []string{"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "KV_envoy_fanout", "KV_envoy_fanout_liveness",
-		"KV_envoy_private_projects", "KV_envoy_session_records", "KV_envoy_presence"} {
+		"KV_envoy_private_projects", "KV_envoy_session_records", "KV_envoy_presence", "KV_legion_agents"} {
 		publish = append(publish, "$JS.API.STREAM.INFO."+stream, "$JS.API.STREAM.MSG.GET."+stream)
 	}
 	for _, consumer := range fanoutReaderConsumers() {
