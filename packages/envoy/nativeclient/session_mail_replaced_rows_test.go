@@ -677,6 +677,16 @@ func TestSessionMail_CI3_TheEventsThatWaitComeAfterTheFollowHasEnded(t *testing.
 	})
 }
 
+type toldAtClose struct {
+	nativeclient.Connection
+	tell func()
+}
+
+func (c toldAtClose) Close() {
+	c.tell()
+	c.Connection.Close()
+}
+
 func TestSessionMail_RI14_TheMailComesOnceARefusedSignInIsLetIn(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "", func(t *testing.T, r *mailRig) {
@@ -686,12 +696,17 @@ func TestSessionMail_RI14_TheMailComesOnceARefusedSignInIsLetIn(t *testing.T) {
 		var differs string
 		var until time.Time
 		var tries []time.Time
+		atClose := func() {}
 		r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
 			if now := time.Now(); now.Before(until) {
 				tries = append(tries, now)
 				return nil, fmt.Errorf("NATS lets the session not in: %w", &nativeclient.ListHeldError{Differs: differs})
 			}
-			return dial(ctx, rights, events)
+			conn, err := dial(ctx, rights, events)
+			if err != nil {
+				return nil, err
+			}
+			return toldAtClose{conn, func() { atClose() }}, nil
 		}
 		pausesAreRight := func() {
 			t.Helper()
@@ -705,21 +720,6 @@ func TestSessionMail_RI14_TheMailComesOnceARefusedSignInIsLetIn(t *testing.T) {
 				}
 			}
 		}
-		differs, until = "projects access", time.Now().Add(4*time.Minute)
-		r.start()
-		r.svc.with(func() { r.svc.liveDead = true })
-		r.svc.stores("one")
-		after(3 * time.Minute)
-		r.host.got()
-		if words := r.host.hears(nativeclient.WordMailStill); len(words) != 1 {
-			t.Errorf("the host hears %+v while the mail waits, want it once", words)
-		}
-		after(3 * time.Minute)
-		r.host.got("one")
-		if words := r.host.hears(nativeclient.WordMailStill, nativeclient.WordMailMoves); len(words) != 2 || words[1].Kind != nativeclient.WordMailMoves {
-			t.Errorf("the host hears %+v, want that the mail stood still and that it moves", words)
-		}
-		pausesAreRight()
 		refused := func(reasons ...string) {
 			t.Helper()
 			words := r.host.hears(nativeclient.WordSignInRefused)
@@ -732,8 +732,27 @@ func TestSessionMail_RI14_TheMailComesOnceARefusedSignInIsLetIn(t *testing.T) {
 				}
 			}
 		}
+		differs, until = "projects access", time.Now().Add(4*time.Minute)
+		r.start()
+		r.svc.with(func() { r.svc.liveDead = true })
+		r.svc.stores("one")
+		after(3 * time.Minute)
+		r.host.got()
+		if words := r.host.hears(nativeclient.WordMailStill); len(words) != 1 {
+			t.Errorf("the host hears %+v while the mail waits, want it once", words)
+		}
+		refused("projects")
+		after(3 * time.Minute)
+		r.host.got("one")
+		if words := r.host.hears(nativeclient.WordMailStill, nativeclient.WordMailMoves); len(words) != 2 || words[1].Kind != nativeclient.WordMailMoves {
+			t.Errorf("the host hears %+v, want that the mail stood still and that it moves", words)
+		}
+		pausesAreRight()
 		refused("projects")
 		tries, differs, until = nil, "a part that this library does not know", time.Now().Add(2*time.Minute)
+		oneMore := r.config.Rights
+		oneMore.Context, oneMore.Authority, oneMore.Projects = rights("more").Context, rights("more").Authority, []string{"ACME", "OPS"}
+		atClose = func() { r.SetRights(oneMore) }
 		r.breaks()
 		after(3 * time.Minute)
 		pausesAreRight()

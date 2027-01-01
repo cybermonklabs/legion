@@ -6,7 +6,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
@@ -66,13 +65,9 @@ func CallerKindFactsSocketGateForTest(v *CallerKindFacts) func(s *Server, next h
 	return v.SocketGate
 }
 
-const CanonicalWriteValueHeaderForTest = canonicalWriteValueHeader
-
 func CloseCheckReadRefusalForTest(v *CloseCheckRead) error { return v.Refusal }
 
 var DeclaredSocketForTest = DeclaredSocket
-
-var DeliverWriteAnswerForTest = deliverWriteAnswer
 
 const DocumentSocketPatternForTest = DocumentSocketPattern
 
@@ -92,14 +87,6 @@ type EventListOptionsFieldsForTest struct {
 func HeldRequestKeyStatusForTest(v *HeldRequestKey) **int { return &v.Status }
 
 var HeldRequestKeyStoredSuccessForTest = HeldRequestKey.StoredSuccess
-
-var KeyedAnswerDeliverForTest = (*KeyedAnswer).Deliver
-
-var KeyedAnswerFinalStatusForTest = (*KeyedAnswer).FinalStatus
-
-func KeyedAnswerPassedForTest(v *KeyedAnswer) bool { return v.Passed }
-
-func KeyedAnswerRecipientsForTest(v *KeyedAnswer) *model.WriteRecipients { return v.Recipients }
 
 var LegionManagedStatusSQLForTest = LegionManagedStatusSQL
 
@@ -147,8 +134,6 @@ var ServerReadEventsAheadForTest = (*Server).readEventsAhead
 
 var ServerRunTestHookForTest = (*Server).runTestHook
 
-const ServiceListPrivacyStoresForTest = serviceListPrivacyStores
-
 var SnapshotViewerOfForTest = SnapshotViewerOf
 
 var SocketMountsForTest = SocketMounts
@@ -160,14 +145,6 @@ const TestHookLockNamespaceForTest = testHookLockNamespace
 const TestHookPollForTest = testHookPoll
 
 var WriteErrorAtForTest = writeErrorAt
-
-var WriteEventCaptureFinishForTest = (*WriteEventCapture).finish
-
-type WriteEventCaptureForTest = WriteEventCapture
-
-func WriteEventCaptureIdsForTest(v *WriteEventCapture) []int64 { return v.ids }
-
-func WriteEventCaptureObserveFuncForTest(v *WriteEventCapture) func(id int64) { return v.observe }
 
 type ActorInputForTest = ActorInput
 
