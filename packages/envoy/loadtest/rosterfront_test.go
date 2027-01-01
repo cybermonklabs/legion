@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -248,7 +249,7 @@ func requireRosterAnswer(t *testing.T, body []byte, fixture []listenerwire.Sessi
 	return rows
 }
 
-func TestTheListsMixPagesTheAgentsAtFullPagesOfTheRosterFront(t *testing.T) {
+func TestTheListsMixNamesAgentsOfTheRosterFront(t *testing.T) {
 	t.Parallel()
 	mix, err := loadRouteMix(listsMixName)
 	if err != nil {
@@ -260,12 +261,23 @@ func TestTheListsMixPagesTheAgentsAtFullPagesOfTheRosterFront(t *testing.T) {
 		synthetic[i] = listseed.SessionID(i)
 	}
 	pages := 0
+	var named []int
 	for _, rt := range mix.Routes {
 		target, err := url.Parse(rt.render(seedIssue{}, "", nil, ""))
 		if err != nil {
 			t.Fatal(err)
 		}
 		query := target.Query()
+		if target.Path == "/api/v2/agents/states" {
+			ids := query["id"]
+			named = append(named, len(ids))
+			for _, id := range ids {
+				if !slices.Contains(synthetic, id) {
+					t.Errorf("%s asks for the state of %q, no session of the roster front", rt.Name, id)
+				}
+			}
+			continue
+		}
 		if target.Path != "/api/v2/agents" || !query.Has("after") {
 			continue
 		}
@@ -281,5 +293,8 @@ func TestTheListsMixPagesTheAgentsAtFullPagesOfTheRosterFront(t *testing.T) {
 	}
 	if pages != 2 {
 		t.Errorf("the mix reads %d pages of the agents after the first, want 2", pages)
+	}
+	if want := []int{1, 1, 1, 2, 2, contracts.KnownSessionsMax, contracts.KnownSessionsMax}; !slices.Equal(named, want) {
+		t.Errorf("the mix asks for the states of %v sessions a request, want %v", named, want)
 	}
 }
