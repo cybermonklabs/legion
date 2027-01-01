@@ -7,19 +7,25 @@ import { writeFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
 
 import { createComment, createIssue, createProject } from "./api";
+import { nextFrames } from "./frames";
 import {
   chooseIssuePage,
-  dockDetails,
   ISSUE_PAGES,
   showSidebar,
   threadsAt,
   threadsBox,
 } from "./issue-threads-pages";
-import { nextFrames } from "./frames";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-const SPLIT_WINDOWS = [1023, 1024, 1100, 1280] as const;
+const SPLIT_WINDOWS: readonly { readonly held?: number; readonly width: number }[] = [
+  { width: 390 },
+  { width: 1023 },
+  { width: 1024 },
+  { width: 1280 },
+  { held: 832, width: 1280 },
+  { width: 1440 },
+];
 
 const TEXT_SIZES = [16, 32] as const;
 
@@ -27,12 +33,17 @@ const LIST_LEAST = 320;
 
 const PANE_LEAST = 480;
 
+const SPLIT_WINDOW_LEAST = 1024;
+
+const SPLIT_BOX_LEAST = 832;
+
 interface Drawn {
   readonly covered: number;
   readonly layout: string | null;
   readonly list: number;
   readonly overflowing: readonly string[];
   readonly pane: number;
+  readonly past: readonly string[];
   readonly sideways: boolean;
   readonly tab: number;
   readonly tabRight: number;
@@ -69,6 +80,15 @@ function drawn(page: Page): Promise<Drawn> {
         return element != null && element.scrollWidth > element.clientWidth + 1;
       }),
       pane: Math.round(width("[data-issue-threads-pane]")),
+      past: [...document.querySelectorAll<HTMLElement>("body *")]
+        .filter((each) => each.getBoundingClientRect().right > window.innerWidth + 1)
+        .slice(0, 6)
+        .map((each) =>
+          `${each.tagName} ${[...each.attributes].map((one) => `${one.name}=${one.value}`).join(" ")}`.slice(
+            0,
+            200
+          )
+        ),
       sideways:
         root.scrollWidth > root.clientWidth + 1 ||
         (grid instanceof HTMLElement && grid.scrollWidth > grid.clientWidth + 1),
@@ -80,8 +100,8 @@ function drawn(page: Page): Promise<Drawn> {
 }
 
 for (const issuePage of ISSUE_PAGES) {
-  // SLOW(>=2s): it seeds three threads and opens one at four widths and two text sizes.
-  test(`on ${issuePage}, with the sidebar and Details open, Threads draws the list beside the open thread from 1024 px of window at 16 px and 32 px text, each whole and at least 320 px and 480 px wide, and one at a time below`, async ({
+  // SLOW(>=2s): it seeds three threads and opens one at five widths and two text sizes.
+  test(`on ${issuePage}, with the sidebar open, Threads draws the list beside the open thread when the window holds 1024 px and Threads holds 832 px, also in the 832 px a docked Details leaves at 1280 px, at 16 px and 32 px text, each whole and at least 320 px and 480 px wide, and one at a time otherwise`, async ({
     browser,
   }, testInfo) => {
     await createProject({ key: "CORE", name: "Core" });
@@ -97,33 +117,37 @@ for (const issuePage of ISSUE_PAGES) {
       await showSidebar(alice, "alice");
       const page = await alice.newPage();
       for (const text of TEXT_SIZES) {
-        for (const width of SPLIT_WINDOWS) {
-          const at = `${width} px of window at ${text} px text`;
+        for (const { held, width } of SPLIT_WINDOWS) {
+          const at = `${width} px of window${held === undefined ? "" : ` holding Threads at ${held} px`} at ${text} px text`;
+          const name = `threads-${issuePage.replaceAll(/\W+/g, "-")}-${width}${held === undefined ? "" : `-held-${held}`}-${text}`;
           await page.setViewportSize({ height: 900, width });
           await page.goto(threadsAt(issue.key, opened.id));
           if (text !== 16) await page.addStyleTag({ content: `html { font-size: ${text}px }` });
           await expect(threadsBox(page), `Threads at ${at}`).toBeVisible();
-          if (width >= 1024) await dockDetails(page, issuePage);
+          if (held !== undefined) {
+            await threadsBox(page).evaluate((box, px) => {
+              const frame = box.parentElement;
+              if (frame !== null) frame.style.width = `${px}px`;
+            }, held);
+          }
           await page.evaluate(() => document.fonts.ready);
           await nextFrames(page);
-          await page.screenshot({
-            path: testInfo.outputPath(`split-${issuePage.replaceAll(/\W+/g, "-")}-${width}-${text}.png`),
-          });
+          await page.screenshot({ path: testInfo.outputPath(`${name}.png`) });
           const seen = await drawn(page);
           await testInfo.attach(`drawn at ${at}`, {
             body: JSON.stringify(seen),
             contentType: "application/json",
           });
-          await writeFile(
-            testInfo.outputPath(`split-${issuePage.replaceAll(/\W+/g, "-")}-${width}-${text}.json`),
-            JSON.stringify(seen)
-          );
+          await writeFile(testInfo.outputPath(`${name}.json`), JSON.stringify(seen));
           expect.soft(seen.sideways, `nothing runs off sideways at ${at}`).toBe(false);
-          expect.soft(seen.tabRight, `Threads stands inside the window at ${at}`).toBeLessThanOrEqual(
-            seen.window
-          );
-          if (width < 1024) {
-            expect.soft(seen.layout, `one at a time at ${at}`).toBe("single");
+          expect
+            .soft(seen.tabRight, `Threads stands inside the window at ${at}`)
+            .toBeLessThanOrEqual(seen.window);
+          expect.soft(seen.covered, `Details covers none of the open thread at ${at}`).toBe(0);
+          if (width < SPLIT_WINDOW_LEAST || seen.tab < SPLIT_BOX_LEAST) {
+            expect
+              .soft(seen.layout, `one at a time at ${at} (Threads ${seen.tab} px)`)
+              .toBe("single");
             continue;
           }
           expect.soft(seen.layout, `the list beside the thread at ${at}`).toBe("columns");

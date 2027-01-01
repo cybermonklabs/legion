@@ -1,6 +1,8 @@
 import {
+  type CSSProperties,
   type ReactNode,
   type RefCallback,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -78,6 +80,37 @@ function keepTypingInView(): KeyboardWrites {
 const STRIP_HEIGHT = 44;
 const SCROLL_SLACK = 4;
 
+interface ScreenBleed {
+  readonly left: number;
+  readonly right: number;
+}
+
+function useScreenBleed(view: HTMLElement | null): ScreenBleed | undefined {
+  const [bleed, setBleed] = useState<ScreenBleed>();
+  useLayoutEffect(() => {
+    const frame = view?.parentElement;
+    if (frame === null || frame === undefined) {
+      setBleed(undefined);
+      return;
+    }
+    const measure = () => {
+      const box = frame.getBoundingClientRect();
+      const left = Math.max(0, Math.round(box.left));
+      const right = Math.max(0, Math.round(document.documentElement.clientWidth - box.right));
+      setBleed((was) => (was?.left === left && was.right === right ? was : { left, right }));
+    };
+    measure();
+    const resized = new ResizeObserver(measure);
+    resized.observe(frame);
+    window.addEventListener("resize", measure);
+    return () => {
+      resized.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [view]);
+  return bleed;
+}
+
 export function PhoneReadingView({
   backLabel,
   children,
@@ -107,6 +140,21 @@ export function PhoneReadingView({
     if (!strip || selectionShown) setStripHiddenFor(undefined);
   }, [selectionShown, strip]);
   const body = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState<HTMLDivElement | null>(null);
+  const bleed = useScreenBleed(strip ? view : null);
+  const holdView = useCallback(
+    (element: HTMLDivElement | null) => {
+      setView(element);
+      viewRef?.(element);
+    },
+    [viewRef]
+  );
+  const bledView: CSSProperties | undefined =
+    strip && bleed !== undefined
+      ? { marginLeft: -bleed.left, marginRight: -bleed.right }
+      : undefined;
+  const bledStrip: CSSProperties | undefined =
+    bleed === undefined ? undefined : { paddingLeft: bleed.left, paddingRight: bleed.right };
   useKeyboardFrame(body, strip, keepTypingInView);
   useEffect(() => {
     if (!strip || selectionShown) return;
@@ -182,7 +230,8 @@ export function PhoneReadingView({
       }
       data-inbox-reading-row={strip ? id : undefined}
       data-testid={onBack === undefined ? undefined : "inbox-reading-view"}
-      ref={viewRef}
+      ref={holdView}
+      style={bledView}
     >
       {!strip || selectionShown ? null : (
         <div
@@ -190,6 +239,7 @@ export function PhoneReadingView({
           className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-2 px-5 transition-transform duration-200 [&>*]:pointer-events-auto ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
           data-inbox-reading-bar=""
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
+          style={bledStrip}
         >
           {onBack === undefined ? null : <PhoneBackButton label={backLabel} onBack={onBack} />}
           <ReadingViewTitle row={row} />

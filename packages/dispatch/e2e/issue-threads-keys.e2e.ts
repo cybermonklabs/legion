@@ -24,6 +24,7 @@ import {
   seedMessageThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { chooseIssuePage, ISSUE_PAGES, type IssuePageName, threadsAt } from "./issue-threads-pages";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
@@ -140,11 +141,11 @@ const INBOX: Surface = {
 
 const THREADS: Surface = {
   back: "Back to the issue's threads",
-  list: "#issue-threads-panel [data-issue-threads-list]",
-  more: "#issue-threads-panel [data-issue-threads-more]",
+  list: "[data-issue-threads] [data-issue-threads-list]",
+  more: "[data-issue-threads] [data-issue-threads-more]",
   name: "the Threads tab",
-  pane: "#issue-threads-panel [data-testid='inbox-pane']",
-  root: "#issue-threads-panel",
+  pane: "[data-issue-threads] [data-testid='inbox-pane']",
+  root: "[data-issue-threads]",
 };
 
 interface Reading {
@@ -788,6 +789,7 @@ async function firstRows(page: Page, surface: Surface, count: number): Promise<s
 
 interface Route {
   readonly address: string;
+  readonly issuePage?: IssuePageName;
   readonly seeded: Seeded;
   readonly steps: readonly Step[];
   readonly surface: Surface;
@@ -802,6 +804,7 @@ async function walkOn(
 ): Promise<Walked> {
   const { seeded, surface } = route;
   const alice = await asUser(browser, "alice");
+  if (route.issuePage !== undefined) await chooseIssuePage(alice, "alice", route.issuePage);
   await patchIssue(seeded.key, { priority: PRIORITY });
   try {
     const page = await alice.newPage();
@@ -821,15 +824,12 @@ async function walkOn(
   }
 }
 
-function threadsAt(key: string, record?: string): string {
-  return `${buildIssuePath({ key, kind: "threads", record })}?threads=1`;
-}
-
 async function compareWalks(
   browser: Browser,
   testInfo: TestInfo,
   steps: readonly Step[],
-  width: number
+  width: number,
+  issuePage: IssuePageName
 ): Promise<void> {
   const seeded = await seed({ more: true, newer: true });
   const compared = steps.filter((step) => step.inbox !== undefined);
@@ -845,7 +845,7 @@ async function compareWalks(
   };
   const threads = await walkOn(
     browser,
-    { address: threadsAt(seeded.key), seeded, steps, surface: THREADS, width },
+    { address: threadsAt(seeded.key), issuePage, seeded, steps, surface: THREADS, width },
     threadsTarget,
     true
   );
@@ -866,19 +866,23 @@ async function compareWalks(
   expect(threads.stopped, "the Threads tab's walk stopped").toBeUndefined();
 }
 
-// SLOW(>=2s): it seeds 52 threads and walks the Inbox and the Threads tab through 50 presses and clicks each at 1440 px.
-test("beside the list the Threads tab answers the Inbox's keys press for press: j, k, the arrows, l, h, n, Escape, r, Enter, f, a search that hides the open thread, a caret in a box that types the letters, 3 picks Other, and in the single list 2 and o open the question, a digit picks and n declines; the differences are j with the focus on nothing, 1 on another row while a question is open, and where a digit or o leaves the focus", async ({
-  browser,
-}, testInfo) => {
-  await compareWalks(browser, testInfo, BESIDE, 1440);
-});
+for (const issuePage of ISSUE_PAGES) {
+  // SLOW(>=2s): it seeds 52 threads and walks the Inbox and the Threads tab through 50 presses and clicks each at 1440 px.
+  test(`on ${issuePage}, beside the list the Threads tab answers the Inbox's keys press for press: j, k, the arrows, l, h, n, Escape, r, Enter, f, a search that hides the open thread, a caret in a box that types the letters, 3 picks Other, and in the single list 2 and o open the question, a digit picks and n declines; the differences are j with the focus on nothing, 1 on another row while a question is open, and where a digit or o leaves the focus`, async ({
+    browser,
+  }, testInfo) => {
+    await compareWalks(browser, testInfo, BESIDE, 1440, issuePage);
+  });
 
-// SLOW(>=2s): it seeds 52 threads and walks the Inbox and the Threads tab through 31 presses and clicks each at 800 px.
-test("in the single list the Threads tab answers the Inbox's keys press for press: j and k move the focus, h, y opens the question, Enter into its answer box, j through fourteen open threads, j with the focus on Next item keeps it there, Escape onto the row, and r", async ({
-  browser,
-}, testInfo) => {
-  await compareWalks(browser, testInfo, SINGLE, 800);
-});
+  for (const width of [800, 390]) {
+    // SLOW(>=2s): it seeds 52 threads and walks the Inbox and the Threads tab through 31 presses and clicks each.
+    test(`on ${issuePage} at ${width} px, in the single list the Threads tab answers the Inbox's keys press for press: j and k move the focus, h, y opens the question, Enter into its answer box, j through fourteen open threads, j with the focus on Next item keeps it there, Escape onto the row, and r`, async ({
+      browser,
+    }, testInfo) => {
+      await compareWalks(browser, testInfo, SINGLE, width, issuePage);
+    });
+  }
+}
 
 function threadsRow(page: Page, rowId: string): Locator {
   return rowIn(page, THREADS, rowId);
