@@ -123,7 +123,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
 		Placement: placement, ReadinessRevision: slot.ReadinessRevision,
 		DurableReports: core.V2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}
-	if workflow.LaunchNeedsAssignedChecker(a, task) {
+	if workflow.LaunchNeedsAssignedChecker(a, task, launch) {
 		// Check the exact binding, but commit only the notice when the launch is refused.
 		probe, err := write.tx.Begin(ctx)
 		if err != nil {

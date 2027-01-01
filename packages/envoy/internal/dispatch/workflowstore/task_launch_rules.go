@@ -90,9 +90,14 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerg
 
 // LaunchNeedsAssignedChecker checks the implementation type that only the repository could supply.
 // Existing sessions keep the authority they had when they started.
-func (w *TaskWorkflow) LaunchNeedsAssignedChecker(a *TaskAttempt, resolved PlanTask) bool {
+func (w *TaskWorkflow) LaunchNeedsAssignedChecker(a *TaskAttempt, resolved PlanTask, launch RunLaunch) bool {
 	if w.Plan == nil || !w.NeedsIndependentPass(resolved) || PlanTask(a.Definition).ProducesWork() ||
 		slices.ContainsFunc(a.Launches, func(l AttemptLaunch) bool { return l.Session != "" }) {
+		return false
+	}
+	// The daemon can start the process after typed confirmation and register its session later.
+	if held := a.LatestLaunch(); held != nil && !held.Retired && held.Number == launch.Number &&
+		report.IsProducerTask("", held.RoleType, nil) && w.LaunchHasBinding(a.ID, launch.Number, launch.BindingID) {
 		return false
 	}
 	selected := w.Plan.TaskByKey(a.TaskKey)

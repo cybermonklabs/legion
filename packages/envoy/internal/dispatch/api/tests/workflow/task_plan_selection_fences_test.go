@@ -557,7 +557,7 @@ func planModelWriter(t *testing.T, rig testserver.TaskWorkflowRig, writer string
 func requireModelConflict(t *testing.T, response *httptest.ResponseRecorder, agent, first, second string) {
 	t.Helper()
 	apitest.RequireRefused(t, response, http.StatusBadRequest, "PLAN_INPUT")
-	refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	for _, name := range []string{agent, first, second} {
 		if !strings.Contains(refusal.Error, name) {
 			t.Errorf("model conflict does not name %q: %s", name, refusal.Error)
