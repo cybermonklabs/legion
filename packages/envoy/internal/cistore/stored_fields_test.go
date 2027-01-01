@@ -14,20 +14,22 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-var listenerFields = map[string]string{
+var listener70Fields = map[string]string{
 	"AppRun":          "check_run_id conclusion observed_at status",
-	"Attempt":         "ended_at number started_at",
+	"Attempt":         "number started_at",
 	"CIOKRun":         "check_run_id conclusion observed_at started_at url",
 	"Check":           "app_id before_ci_ok_end check_run_id completed_at concluded conclusion merge_bot merge_window name observed_at run_attempt started_at status suite_id url",
 	"ConcludedRun":    "check_run_id conclusion observed_at url",
 	"SettlementClaim": "claimed_at generation hash id verify",
-	"State":           "checks checks_by_app claim dropped_runs emitted_count generation job_attempts last_event_at number overflowed owner refused_hash repo repository_id repository_node_id runs runs_whole schema settled_emitted settled_hash settled_runs_hash sha statuses suite_facts suites verified_rev verified_stream verify_held_at verify_held_rev verify_held_stream verify_retry_at verify_stopped verify_stops webhook webhook_at",
+	"State":           "checks checks_by_app claim dropped_runs emitted_count generation job_attempts last_event_at number overflowed owner repo repository_id repository_node_id runs runs_whole schema settled_emitted settled_hash sha statuses suite_facts suites verified_rev verified_stream verify_held_at verify_held_rev verify_held_stream verify_retry_at verify_stopped verify_stops webhook webhook_at",
 	"Status":          "context created_at description id observed_at state url",
 	"Suite":           "app_id completed_attempt conclusion id latest_runs no_pull_request observed_at status trimmed_attempt trimmed_through",
-	"SuiteFacts":      "attempts event listed name path run_id",
+	"SuiteFacts":      "attempts event listed path run_id",
 }
 
-var earlierListenerDrops = []string{"Attempt.ended_at", "State.refused_hash", "State.settled_runs_hash", "SuiteFacts.name"}
+var listenerFirst = []string{"Attempt.ended_at"}
+
+var listenerOnly = []string{"State.refused_hash", "State.settled_runs_hash"}
 
 func storedMembers(of reflect.Type) map[string]reflect.Type {
 	members := map[string]reflect.Type{}
@@ -40,7 +42,7 @@ func storedMembers(of reflect.Type) map[string]reflect.Type {
 	return members
 }
 
-func storedFields() []string {
+func fieldsSinceListener70() []string {
 	fields := map[string]bool{}
 	var walk func(of reflect.Type)
 	walk = func(of reflect.Type) {
@@ -57,7 +59,22 @@ func storedFields() []string {
 		}
 	}
 	walk(reflect.TypeFor[State]())
+	maps.DeleteFunc(fields, func(field string, _ bool) bool {
+		of, name, _ := strings.Cut(field, ".")
+		return slices.Contains(strings.Fields(listener70Fields[of]), name)
+	})
 	return slices.Sorted(maps.Keys(fields))
+}
+
+func holdsValue(item any) bool {
+	value := reflect.ValueOf(item)
+	switch value.Kind() {
+	case reflect.Invalid:
+		return false
+	case reflect.Map, reflect.Slice:
+		return value.Len() > 0
+	}
+	return !value.IsZero()
 }
 
 func dropFields(value any, of reflect.Type, lost []string) (dropped bool) {
@@ -81,8 +98,7 @@ func dropFields(value any, of reflect.Type, lost []string) (dropped bool) {
 				dropped = dropFields(held[name], member, lost) || dropped
 				continue
 			}
-			item := held[name]
-			dropped = dropped || item != nil && !reflect.ValueOf(item).IsZero()
+			dropped = holdsValue(held[name]) || dropped
 			delete(held, name)
 		}
 	}
@@ -134,9 +150,12 @@ type claimedHead struct {
 
 func claimedHeads() []claimedHead {
 	flow := func(h head, suite string, attempt int, started, ended string) contracts.SuiteEventObservation {
+		if started != "" {
+			started = "2026-11-19T15:" + started + "Z"
+		}
 		return contracts.SuiteEventObservation{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, SuiteID: suite, Event: "pull_request",
 			Name: "CI", Path: ".github/workflows/ci.yaml", RunID: "9" + suite, Attempt: attempt,
-			RunStartedAt: "2026-11-19T15:" + started + "Z", RunEndedAt: "2026-11-19T15:" + ended + "Z"}
+			RunStartedAt: started, RunEndedAt: "2026-11-19T15:" + ended + "Z"}
 	}
 	run := func(h head, name string, id uint64, suite string, attempt int, conclusion, started, ended string) contracts.CIObservation {
 		concluded := concludedRun(h, name, id, suite, conclusion, started, ended)
@@ -152,14 +171,19 @@ func claimedHeads() []claimedHead {
 			flows:  []contracts.SuiteEventObservation{flow(h, "501", 1, "30:00", "36:00")},
 		}
 	}
-	rerun := head{recordRunsOwner, recordRunsRepo, "42", strings.Repeat("a", 40)}
+	rerun := func(h head, started string) []wholeRead {
+		return []wholeRead{failed(h), {
+			runs:   append(failed(h).runs, run(h, "build", 201, "501", 2, "success", "31:00", "34:00"), run(h, "test", 202, "501", 2, "success", "51:00", "55:00")),
+			suites: []contracts.CIObservation{completedSuite(h, "501", 2, "2026-11-19T15:56:00Z")},
+			flows:  []contracts.SuiteEventObservation{flow(h, "501", 2, started, "56:00")},
+		}}
+	}
+	second := head{recordRunsOwner, recordRunsRepo, "42", strings.Repeat("a", 40)}
 	again := head{recordRunsOwner, recordRunsRepo, "43", strings.Repeat("b", 40)}
+	unstarted := head{recordRunsOwner, recordRunsRepo, "44", strings.Repeat("c", 40)}
 	return []claimedHead{
-		{"a second attempt that keeps a job", rerun, []wholeRead{failed(rerun), {
-			runs:   append(failed(rerun).runs, run(rerun, "build", 201, "501", 2, "success", "31:00", "34:00"), run(rerun, "test", 202, "501", 2, "success", "51:00", "55:00")),
-			suites: []contracts.CIObservation{completedSuite(rerun, "501", 2, "2026-11-19T15:56:00Z")},
-			flows:  []contracts.SuiteEventObservation{flow(rerun, "501", 2, "50:00", "56:00")},
-		}}},
+		{"a second attempt that keeps a job", second, rerun(second, "50:00")},
+		{"a second attempt without a start", unstarted, rerun(unstarted, "")},
 		{"a second run of a workflow", again, []wholeRead{failed(again), {
 			runs:   append(failed(again).runs, run(again, "build", 301, "502", 1, "success", "51:00", "54:00"), run(again, "test", 302, "502", 1, "success", "51:00", "55:00")),
 			suites: append(failed(again).suites, completedSuite(again, "502", 2, "2026-11-19T15:56:00Z")),
@@ -168,16 +192,12 @@ func claimedHeads() []claimedHead {
 	}
 }
 
-const unsetField = "no record of claimedHeads sets this field, so nothing shows whether losing it voids a claim: add a record that sets it"
-
-func lossesOf(t *testing.T, fields []string) map[string]string {
+func claimsUnderLoss(t *testing.T) func(lost ...string) (set bool, voided string) {
 	t.Helper()
-	losses := map[string]string{}
-	for _, field := range fields {
-		losses[field] = unsetField
-	}
 	r := newMissedRig(t, WithVerify(true))
-	for _, record := range claimedHeads() {
+	records := claimedHeads()
+	claims := make([]State, len(records))
+	for i, record := range records {
 		h := record.h
 		for _, read := range record.reads {
 			read.write(t, r.store, h)
@@ -187,46 +207,63 @@ func lossesOf(t *testing.T, fields []string) map[string]string {
 		if err != nil || !held {
 			t.Fatalf("the listener did not claim the record of %s: %v, %+v", record.name, err, ready)
 		}
-		for field := range losses {
-			earlier, dropped := asEarlierListenerWrites(t, claimed, field)
+		claims[i] = claimed
+	}
+	return func(lost ...string) (set bool, voided string) {
+		t.Helper()
+		for i, record := range records {
+			earlier, dropped := asEarlierListenerWrites(t, claims[i], lost...)
 			if !dropped {
 				continue
 			}
-			r.put(h, func(st *State) { *st = earlier })
+			set = true
+			r.put(record.h, func(st *State) { *st = earlier })
 			r.fake.Advance(time.Minute)
-			record.reads[len(record.reads)-1].write(t, r.store, h)
-			after := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-			if !reflect.DeepEqual(after.Claim, earlier.Claim) || after.Generation != earlier.Generation || after.LastEventAt != earlier.LastEventAt {
-				losses[field] = fmt.Sprintf("a listener that does not know this field drops it from each record it writes, and with %s, Dispatch's write that puts it back voids the listener's claim (generation %d to %d, last_event_at %d to %d): "+
-					"make that write leave the claim alone; where that is not possible, roll the listener out before Dispatch, and only then add the field to listenerFields",
-					record.name, earlier.Generation, after.Generation, earlier.LastEventAt, after.LastEventAt)
-			} else if losses[field] == unsetField {
-				losses[field] = ""
+			record.reads[len(record.reads)-1].write(t, r.store, record.h)
+			claim := claims[i].Claim
+			after, held, err := r.store.ClaimStillHeld(record.h.key(), claim.Generation, claim.Hash, claim.ID, claim.ClaimedAt, 0, r.fake.Now().UnixMilli(), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !held || !reflect.DeepEqual(after.Claim, earlier.Claim) || after.Generation != earlier.Generation || after.LastEventAt != earlier.LastEventAt {
+				voided = fmt.Sprintf("with %s, Dispatch's write after an older listener dropped it voids the listener's claim (still held: %t, generation %d to %d, last_event_at %d to %d)",
+					record.name, held, earlier.Generation, after.Generation, earlier.LastEventAt, after.LastEventAt)
 			}
 		}
+		return set, voided
 	}
-	maps.DeleteFunc(losses, func(_, loss string) bool { return loss == "" })
-	return losses
 }
 
 func TestPuttingBackAFieldTheListenerDropsKeepsItsClaim(t *testing.T) {
 	t.Parallel()
-	unknown := slices.DeleteFunc(storedFields(), func(field string) bool {
-		of, name, _ := strings.Cut(field, ".")
-		return slices.Contains(strings.Fields(listenerFields[of]), name)
-	})
-	losses := lossesOf(t, unknown)
-	for _, field := range slices.Sorted(maps.Keys(losses)) {
-		t.Errorf("%s: %s", field, losses[field])
+	later := fieldsSinceListener70()
+	for _, field := range slices.Concat(listenerFirst, listenerOnly) {
+		if !slices.Contains(later, field) {
+			t.Errorf("%s: listenerFirst or listenerOnly names it, and it is no stored field outside listener70Fields: take it out", field)
+		}
 	}
-}
-
-func TestLosingAnAttemptsEndIsReportedToVoidTheClaim(t *testing.T) {
-	t.Parallel()
-	losses := lossesOf(t, earlierListenerDrops)
-	ended := losses["Attempt.ended_at"]
-	delete(losses, "Attempt.ended_at")
-	if want := map[string]string{"State.refused_hash": unsetField, "State.settled_runs_hash": unsetField}; !strings.Contains(ended, "voids the listener's claim") || !maps.Equal(losses, want) {
-		t.Fatalf("losing an attempt's end reports %q, and the other fields %v; want a voided claim and %v", ended, losses, want)
+	lose := claimsUnderLoss(t)
+	unlisted := slices.DeleteFunc(slices.Clone(later), func(field string) bool { return slices.Contains(listenerFirst, field) })
+	named := false
+	for _, field := range later {
+		first, only := slices.Contains(listenerFirst, field), slices.Contains(listenerOnly, field)
+		set, voided := lose(field)
+		if first && voided == "" {
+			_, voided = lose(append(slices.Clone(unlisted), field)...)
+		}
+		switch {
+		case only && set:
+			t.Errorf("%s: a record of claimedHeads sets this field, so its loss is tested: take it out of listenerOnly", field)
+		case !only && !set:
+			t.Errorf("%s: no record of claimedHeads sets this field, so nothing shows whether losing it voids a claim: add a record that sets it, or enter it in listenerOnly if only the listener writes it", field)
+		case first && voided == "":
+			t.Errorf("%s: losing this field voids no claim: take it out of listenerFirst", field)
+		case !first && voided != "":
+			named = true
+			t.Errorf("%s: %s: make that write leave the claim alone, or enter the field in listenerFirst and release the listener before Dispatch", field, voided)
+		}
+	}
+	if _, voided := lose(unlisted...); voided != "" && !named {
+		t.Errorf("%s, lost together: %s: make that write leave the claim alone, or enter one of the fields in listenerFirst and release the listener before Dispatch", strings.Join(unlisted, ", "), voided)
 	}
 }

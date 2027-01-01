@@ -2036,7 +2036,7 @@ func TestASuiteCountedAtZeroSurvivesAnEarlierBuildsVerifyAnswer(t *testing.T) {
 	r.record(passedAppRun(h), empty)
 	before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
 	r.put(h, func(st *State) {
-		*st, _ = asEarlierListenerWrites(t, *st, earlierListenerDrops...)
+		*st, _ = asEarlierListenerWrites(t, *st, fieldsSinceListener70()...)
 		st.VerifiedRev, st.VerifiedStream = 7, 1
 	})
 	after := getState(t, r.store, h.owner, h.repo, h.number, h.sha)

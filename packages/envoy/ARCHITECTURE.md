@@ -91,8 +91,9 @@ The four share one module, which pins their dependency versions, and one image; 
   Every write is held to the record's bound, a settlement's claim and Dispatch's hold too: one that would pass it marks the record overflowed, since a refusal that left no mark would be tried again at each pass, and only a write that adds nothing to a record past its bound still lands.
 
 - An older listener drops each stored field of the CI record that it does not know from every record it writes, and Dispatch then puts the field back.
-  So where a new field decides whether a settlement's claim stands, the listener rolls out before Dispatch: until then each of those writes voids the claim, and with `ENVOY_CI_VERIFY` on the head never settles.
-  `listenerFields` in `internal/cistore/stored_fields_test.go` lists the fields that the deployed listener knows, and its test fails for such a field that is not on it.
+  Where that write voids a settlement's claim, it can void it again and again, and with `ENVOY_CI_VERIFY` on a head can stay without a settlement.
+  So the change that adds such a field enters it in `listenerFirst` in `internal/cistore/stored_fields_test.go`, and the listener is released before Dispatch.
+  The test there fails for such a field that is not entered, and for a later field that none of its records sets, unless only the listener writes it.
 
 - An incomplete CI run census, which an earlier build's write leaves, proves no run of any App current: its settlement reports each surviving run as unresolved and names none as replaced, also under a claim taken while the census was whole, and says that the result is incomplete before any count.
   Those runs include the ones only a per-App row or the concluded run below a check still holds, and a queued or running one holds settlement unless the recorded facts show it replaced or its rerun ended, as in a whole census, though its settlement still names no run as replaced.
