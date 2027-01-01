@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -142,5 +143,61 @@ func TestStagingUnboundPushStallsWhileItsRunListingStaysUnreadable(t *testing.T)
 		if !row.stall && (got.Verdict != "" || len(got.Cancels) != 0 || len(got.Pushes) != 1) {
 			t.Fatalf("an unreadable run listing ended or cancelled the push %s after its send: %+v", row.age, got)
 		}
+	}
+}
+
+// A build tester's sent push whose build never starts, so that the build journal holds no Job
+// intent for it, ends the staging as stalled StagingStallAfter after its send: once because the
+// tester's read fails before it writes the intent (it has no worker reader), and once because the
+// bot lost its build tester after the send. The control: a push whose plan Job intent is in the
+// journal, a build that waits within its own limits, does not stall 31 minutes or 3 hours after
+// its send, because a good build can take hours.
+func TestStagingBuildPushStallsOnlyWhenItsBuildNeverStarts(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		started, lost bool
+	}{{"read_fails_before_the_intent", false, false}, {"no_build_tester", false, true}, {"build_started", true, false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			tester := &mergebot.BuildTester{Journal: r.s}
+			if row.started {
+				tester, _ = mergebot.NewBuildLandingRigForTest(t, r.s, nil, "//pkg:core_test")
+			}
+			r.b.BuildTester, r.b.NewStagingTester = tester, mergebot.TesterBuild
+			r.step(t)
+			if row.lost {
+				r.b.BuildTester = nil
+			}
+			s := r.first(t)
+			if s.Tester != mergebot.TesterBuild || len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() || s.Pushes[0].Run != 0 || s.Verdict != "" {
+				t.Fatalf("the build staging's push was not sent and waiting: %+v; logs %s", s, r.logs.String())
+			}
+			events, err := r.s.BuildEvents(t.Context(), stagingRepo, s.ID, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if intent := slices.ContainsFunc(events, func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildJobIntent }); intent != row.started {
+				t.Fatalf("the build journal holds a Job intent: %t, want %t; logs %s", intent, row.started, r.logs.String())
+			}
+			ages := []string{"29 minutes", "31 minutes"}
+			if row.started {
+				ages = append(ages, "3 hours")
+			}
+			for _, age := range ages {
+				if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-$2::interval where staging=$1`, s.ID, age); err != nil {
+					t.Fatal(err)
+				}
+				r.step(t)
+				got := r.first(t)
+				if want := !row.started && age == "31 minutes"; (got.Verdict == mergebot.StagingStalled) != want {
+					t.Fatalf("%s after the send: verdict %q, want stalled %t: %+v; logs %s", age, got.Verdict, want, got, r.logs.String())
+				}
+				if got.Verdict == "" && (!got.EndedAt.IsZero() || len(got.Pushes) != 1 || len(got.Pushes[0].Cancelled) != 0 || len(got.Cancels) != 0) {
+					t.Fatalf("%s after the send the push was cancelled or replaced: %+v; logs %s", age, got, r.logs.String())
+				}
+			}
+		})
 	}
 }
