@@ -39,7 +39,7 @@ func (s *Server) keepDecision(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) keepDecisionFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input keepDecisionInput) {
-	document, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	document, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

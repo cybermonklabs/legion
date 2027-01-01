@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  The launcher starts a test database reset again from a fresh process, at most three attempts in all,
+  when its start fails with EPERM, which gVisor returns for the reset's new process group when its process ID matches a group in another PID namespace.
+  The database script likewise runs pg_ctl start again when pg_ctl reports a setsid() refusal,
+  pg_isready again when a new setsid() refusal reaches the server log during an unanswered probe,
+  and its own psql steps again when the server closes the initial connection before any statement runs.
+time: 2026-12-29T03:48:06Z
+custom:
+    Issue: INFRA-759
