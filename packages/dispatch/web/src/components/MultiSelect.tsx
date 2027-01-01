@@ -696,90 +696,88 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     );
 
   return (
-    <>
-      <PagePalette>
-        {anchorRef === undefined ? ownTrigger : null}
-        {open ? (
-          <PanelPopover
-            anchorRef={anchorRef ?? triggerRef}
-            className={`${wide ? "max-h-[min(28rem,var(--available-height))] w-[min(26rem,var(--available-width))]" : "max-h-[min(18rem,var(--available-height))] w-[294px]"} ${single ? "" : "[overflow-anchor:none]"} ${tooltips ? "" : pageHairBorder}`}
-            childrenAtOnce
-            dialog={anchorRef !== undefined}
-            focusOnOpen={focusOnOpen}
-            giveBack={restoreFocusTo === undefined ? undefined : giveBack}
-            id={panelId}
-            label={anchorRef === undefined ? undefined : label}
-            onOpenChange={onOpenChange}
-            onScroll={({ currentTarget }) => {
-              const { clientHeight, scrollHeight, scrollTop } = currentTarget;
-              if (scrollHeight - clientHeight - scrollTop <= 1) onScrollEnd?.();
-            }}
-            open
-            returnFocusRef={anchorRef === undefined ? triggerRef : openerRef}
-            staysPut={staysPut}
-          >
-            <PaletteEnd>
-              <FieldSearch headRef={setHead} input={searchBox} />
-              <ChoiceRows
-                active={activeRow}
-                detailOf={optionDetail}
-                disabled={disabled}
-                held={
-                  visibleDisabledOption === undefined
-                    ? undefined
-                    : {
-                        selected: isPicked(visibleDisabledOption.value),
-                        words: visibleDisabledOption.label,
-                      }
-                }
-                labelOf={labelOf}
-                list={{ "aria-label": `${label} options`, id: listboxId, multiple: !single }}
-                mark={single ? "check" : "box"}
-                note={note}
-                onChoose={(option, event) => choose(option, event.detail > 0)}
-                onChooseCapture={(option, event) => noteFocusedRow(event, option)}
-                optionId={optionId}
-                picked={isPicked}
-                shortcutOf={optionShortcut}
-                spokenDetailOf={optionDetailLabel}
-                values={visibleOptions}
-                whole={wholeWords}
-              >
-                {createValue === undefined ? null : (
-                  <FieldChoice
-                    active={activeRow === createValue}
-                    disabled={disabled}
-                    id={optionId(createValue)}
-                    mark="plus"
-                    onClick={() => create(createValue)}
-                    onClickCapture={focusSearchFirst}
-                    onMouseDown={(event) => event.preventDefault()}
-                    selected={false}
-                    whole={wholeWords}
-                    words={createLabel(createValue)}
-                  />
-                )}
-              </ChoiceRows>
-              {props.afterOptions}
-              {error === null ? null : <FieldFailure id={errorId} message={error} />}
-              {props.mode === "single" || !drawsFoot ? null : (
-                <FieldClear
+    <PagePalette>
+      {anchorRef === undefined ? ownTrigger : null}
+      {open ? (
+        <PanelPopover
+          anchorRef={anchorRef ?? triggerRef}
+          className={`${wide ? "max-h-[min(28rem,var(--available-height))] w-[min(26rem,var(--available-width))]" : "max-h-[min(18rem,var(--available-height))] w-[294px]"} ${single ? "" : "[overflow-anchor:none]"} ${tooltips ? "" : pageHairBorder}`}
+          childrenAtOnce
+          dialog={anchorRef !== undefined}
+          focusOnOpen={focusOnOpen}
+          giveBack={restoreFocusTo === undefined ? undefined : giveBack}
+          id={panelId}
+          label={anchorRef === undefined ? undefined : label}
+          onOpenChange={onOpenChange}
+          onScroll={({ currentTarget }) => {
+            const { clientHeight, scrollHeight, scrollTop } = currentTarget;
+            if (scrollHeight - clientHeight - scrollTop <= 1) onScrollEnd?.();
+          }}
+          open
+          returnFocusRef={anchorRef === undefined ? triggerRef : openerRef}
+          staysPut={staysPut}
+        >
+          <PaletteEnd>
+            <FieldSearch headRef={setHead} input={searchBox} />
+            <ChoiceRows
+              active={activeRow}
+              detailOf={optionDetail}
+              disabled={disabled}
+              held={
+                visibleDisabledOption === undefined
+                  ? undefined
+                  : {
+                      selected: isPicked(visibleDisabledOption.value),
+                      words: visibleDisabledOption.label,
+                    }
+              }
+              labelOf={labelOf}
+              list={{ "aria-label": `${label} options`, id: listboxId, multiple: !single }}
+              mark={single ? "check" : "box"}
+              note={note}
+              onChoose={(option, event) => choose(option, event.detail > 0)}
+              onChooseCapture={(option, event) => noteFocusedRow(event, option)}
+              optionId={optionId}
+              picked={isPicked}
+              shortcutOf={optionShortcut}
+              spokenDetailOf={optionDetailLabel}
+              values={visibleOptions}
+              whole={wholeWords}
+            >
+              {createValue === undefined ? null : (
+                <FieldChoice
+                  active={activeRow === createValue}
                   disabled={disabled}
-                  footRef={footRef}
-                  label={label}
-                  onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
-                  onPress={() => {
-                    if (activeRow !== undefined) setActiveValue(activeRow);
-                    awaiting.current = { cleared: true };
-                    props.onChange([]);
-                  }}
-                  picked={selected.length}
+                  id={optionId(createValue)}
+                  mark="plus"
+                  onClick={() => create(createValue)}
+                  onClickCapture={focusSearchFirst}
+                  onMouseDown={(event) => event.preventDefault()}
+                  selected={false}
+                  whole={wholeWords}
+                  words={createLabel(createValue)}
                 />
               )}
-            </PaletteEnd>
-          </PanelPopover>
-        ) : null}
-      </PagePalette>
-    </>
+            </ChoiceRows>
+            {props.afterOptions}
+            {error === null ? null : <FieldFailure id={errorId} message={error} />}
+            {props.mode === "single" || !drawsFoot ? null : (
+              <FieldClear
+                disabled={disabled}
+                footRef={footRef}
+                label={label}
+                onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
+                onPress={() => {
+                  if (activeRow !== undefined) setActiveValue(activeRow);
+                  awaiting.current = { cleared: true };
+                  props.onChange([]);
+                }}
+                picked={selected.length}
+              />
+            )}
+          </PaletteEnd>
+        </PanelPopover>
+      ) : null}
+    </PagePalette>
   );
 }
