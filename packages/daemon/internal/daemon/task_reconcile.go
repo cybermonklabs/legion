@@ -2639,9 +2639,6 @@ func (q *taskIssueQueue) startListedStatusReplay(ctx context.Context, replay lis
 	q.statusReplays[issue] = listedStatusReplayState{}
 	// A notification may have passed the queue guard and started reading before the listing
 	// reserved this history. Cancel its reconciliation before offering the ordered work.
-	if cancel := q.reconciling[issue]; cancel != nil {
-		cancel()
-	}
 	q.mu.Unlock()
 	q.offerListedStatusReplay(ctx, replay)
 }
