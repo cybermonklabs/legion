@@ -31,9 +31,9 @@ import {
   type PiHost,
   savedIn,
   savedListsIn,
+  takeEveryFrame,
   takenRemovalsIn,
   useSimProcesses,
-  takeEveryFrame,
 } from "../test/process-scope";
 import type { ToolResult } from "../test/stand-in-host";
 
