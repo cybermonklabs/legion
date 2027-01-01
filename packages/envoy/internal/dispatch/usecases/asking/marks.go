@@ -51,11 +51,13 @@ func (a *Asks) SnoozeIn(ctx context.Context, tx store.Tx, askID string, until *t
 	return &event, nil
 }
 
-// Agreement is what a person's mark on an answer came to.
+// Agreement is what a person's mark on an answer came to. Changed is false where the mark was so
+// already, and where an agent would take off or replace the mark that the person made.
 type Agreement struct {
-	Agreed bool
-	At     *time.Time
-	Token  *model.MyAgreementToken
+	Agreed  bool
+	Changed bool
+	At      *time.Time
+	Token   *model.MyAgreementToken
 }
 
 // Agree puts a person's mark on the answer that an ask holds, or takes it off. answerEvent is the
@@ -77,15 +79,39 @@ func (a *Asks) Agree(ctx context.Context, askID string, answerEvent int64, agree
 		return Agreement{}, err
 	}
 	defer tx.Rollback(ctx)
-	switch {
-	case marked.Answer == nil:
+	if marked.Answer == nil {
 		return Agreement{}, apicode.Refuse(apicode.AnswerNotFound,
 			"event %d records no answer of ask %s: name the event_id GET /api/v1/me/answers carries on the answer's row", answerEvent, askID)
-	case !asks.AnswerStands(marked.Ask, marked.Answer.At):
+	}
+	if !asks.AnswerStands(marked.Ask, marked.Answer.At) {
 		return Agreement{}, apicode.Refuse(apicode.AnswerNotCurrent,
 			"the answer event %d records is no longer the answer of ask %s: a mark endorses the answer the ask holds now", answerEvent, askID)
 	}
-	mark := asks.Agreement{Login: model.CanonicalLogin(who.ID), AskID: askID, AnswerEvent: answerEvent, AnsweredAt: marked.At}
+	agreement, err := agree(ctx, tx, asks.Agreement{AskID: askID, AnswerEvent: answerEvent, AnsweredAt: marked.At}, agreed, who)
+	if err != nil {
+		return Agreement{}, err
+	}
+	return agreement, tx.Commit(ctx)
+}
+
+// AgreeIn is Agree in the transaction of the caller, which holds the owner of the ask. It fails with
+// asks.ErrNone where the ask or its answer is gone, and its refusal names the answer as the caller did.
+func (a *Asks) AgreeIn(ctx context.Context, tx store.Tx, answer asks.NamedAnswer, agreed bool, who model.Actor) (Agreement, error) {
+	marked, err := asks.ReadMarked(ctx, tx, answer.AskID, answer.Event)
+	switch {
+	case err != nil:
+		return Agreement{}, err
+	case marked.Answer == nil:
+		return Agreement{}, asks.ErrNone
+	case !asks.AnswerStands(marked.Ask, marked.Answer.At):
+		return Agreement{}, apicode.Refuse(apicode.AnswerNotCurrent,
+			"%d is no longer the answer that its ask holds: agree with the answer that the ask holds now", answer.Named)
+	}
+	return agree(ctx, tx, asks.Agreement{AskID: answer.AskID, AnswerEvent: answer.Event, AnsweredAt: marked.At}, agreed, who)
+}
+
+func agree(ctx context.Context, tx store.Tx, mark asks.Agreement, agreed bool, who model.Actor) (Agreement, error) {
+	mark.Login = model.CanonicalLogin(who.ID)
 	if act := who.Act; act != nil {
 		mark.TokenID, mark.TokenName, mark.Session = named(act.TokenID), named(act.TokenName), named(act.Session)
 	}
@@ -95,14 +121,15 @@ func (a *Asks) Agree(ctx context.Context, askID string, answerEvent int64, agree
 		if err != nil {
 			return Agreement{}, err
 		}
-		agreement.At, agreement.Token = &stored.At, stored.Token()
-	} else {
-		if agreement.At, err = asks.WithdrawAgreement(ctx, tx, mark); err != nil {
-			return Agreement{}, err
-		}
-		agreement.Agreed = agreement.At != nil
+		agreement.At, agreement.Token, agreement.Changed = &stored.At, stored.Token(), stored.Changed
+		return agreement, nil
 	}
-	return agreement, tx.Commit(ctx)
+	var err error
+	if agreement.At, agreement.Changed, err = asks.WithdrawAgreement(ctx, tx, mark); err != nil {
+		return Agreement{}, err
+	}
+	agreement.Agreed = agreement.At != nil
+	return agreement, nil
 }
 
 func named(id string) *string {

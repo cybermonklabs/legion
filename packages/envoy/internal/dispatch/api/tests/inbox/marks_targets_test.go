@@ -54,15 +54,17 @@ func TestTheMarksListAnswersANamedTargetWithNoMarkInItsDefaultState(t *testing.T
 		publicSession, countsPublicProject, privateSession, countsPrivateProject)
 	apitest.SeedExec(t, rig.database, "their people", `insert into session_owners (session_id, login) values ($1, 'carol'), ($2, 'alice')`, publicSession, privateSession)
 	type target struct{ private, public, marked string }
-	targets := map[string]*target{"issue": {}, "document": {}, "thread": {}, "message": {}, "ask": {}, "agent": {privateSession, publicSession, seenSessions[countsPublicProject]}}
+	targets := map[string]*target{"issue": {}, "document": {}, "thread": {}, "message": {}, "ask": {}, "answer": {}, "agent": {privateSession, publicSession, seenSessions[countsPublicProject]}}
 	place := func(project string, of func(*target) *string) {
 		t.Helper()
 		issue := rig.issue(t, project)
 		ask := apitest.CreateAnswerListAsk(t, rig.handler, issue, "Who lights the "+seenWords[project]+"?")
+		apitest.AnswerPartAsk(t, rig.handler, ask, "alice", nil, "Carol does.")
 		*of(targets["issue"]), *of(targets["ask"]) = issue, ask.ID
 		*of(targets["document"]) = testserver.CreateIssueDocument(t, rig.handler, issue, "Notes", "# Notes\n\nStep one.\n").ID
 		*of(targets["thread"]) = apitest.CreateThreadComment(t, rig.handler, issue, map[string]any{"body": "Is it lit?"}, "alice").ID
 		*of(targets["message"]) = rig.direct(t, project)
+		*of(targets["answer"]) = strconv.FormatInt(apitest.AnswerEventIDsOf(t, rig.database, ask.ID)[0], 10)
 	}
 	place(countsPrivateProject, func(of *target) *string { return &of.private })
 	place(countsPublicProject, func(of *target) *string { return &of.public })
@@ -75,12 +77,13 @@ func TestTheMarksListAnswersANamedTargetWithNoMarkInItsDefaultState(t *testing.T
 		seenMark("issue", targets["issue"].marked, map[string]any{"pinned": true}),
 		seenMark("document", targets["document"].marked, map[string]any{"read_version": 1}),
 		seenMark("ask", targets["ask"].marked, map[string]any{"snoozed_until": "2100-01-01T00:00:00Z"}),
+		seenMark("answer", targets["answer"].marked, map[string]any{"agreed": true}),
 		seenMark("agent", targets["agent"].marked, map[string]any{"pinned": true}),
 	}}), http.StatusOK)
 	rig.makePrivate(t)
 
 	gone := map[string][]string{"issue": {countsPublicProject + "-9999"}, "document": {uuid.NewString(), deleted}, "thread": {uuid.NewString(), "no-id"},
-		"message": {uuid.NewString()}, "ask": {uuid.NewString()}, "agent": {"no-such-session"}}
+		"message": {uuid.NewString()}, "ask": {uuid.NewString()}, "answer": {"999999999", "no-number"}, "agent": {"no-such-session"}}
 	require := func(rig seenRig, when string, reads bool) {
 		t.Helper()
 		person := rig.asAgent == nil
@@ -99,6 +102,16 @@ func TestTheMarksListAnswersANamedTargetWithNoMarkInItsDefaultState(t *testing.T
 				continue
 			}
 			for index, id := range want {
+				if kind == "answer" {
+					var mark struct {
+						Agreed bool
+						AskID  string `json:"ask_id"`
+					}
+					if err := json.Unmarshal(page.Items[index], &mark); err != nil || mark.Agreed != (id == target.marked) || mark.AskID == "" {
+						t.Errorf("%s, the answer %s is listed as %s (%v), want its ask and agreed: %t", when, id, page.Items[index], err, id == target.marked)
+					}
+					continue
+				}
 				one := rig.send(t, http.MethodGet, "/api/v2/me/marks/"+kind+"/"+id, nil)
 				apitest.RequireTaken(t, when+", the one mark on the "+kind, one, http.StatusOK)
 				if want := strings.TrimSpace(one.Body.String()); string(page.Items[index]) != want {

@@ -13,7 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightOpenOnlyForAPI,
 		Description: "Write several of the caller's marks at once, answering updated, how many marks it wrote: an " +
 			"issue item counts 1 and appends user_state.updated even where it moves no field. The body is either items, a named set, each " +
-			"item {kind, id, ...fields} of one mark written as PATCH /api/v2/me/marks/{kind}/{id} writes it, every " +
+			"item {kind, id, ...fields} of one mark written as PATCH /api/v2/me/marks/{kind}/{id} writes it, or of an answer, every " +
 			"target held to exist before anything is written, and " +
 			"every item written in one transaction, so a refusal of any item writes none of them; or " +
 			"the Inbox's own narrowing of its threads - filter {kind (reply, agent; both by default), priority (P0, P1, P2, P3, none, each matched " +
@@ -33,7 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"QUERY_KEY_UNKNOWN, where it would leave out an unknown member of the body and take the threads of every type. " +
 			"Both forms at once, neither, a malformed filter, type beside items or beside filter.kind, an empty type or " +
 			"one outside those six, and items naming one mark twice are 400 INVALID_QUERY. " +
-			markWriteText + " Needs the person scope, which a project-scoped session's token does not hold. A " +
+			markWriteText + " " + answerMarkWriteText + "Needs the person scope, which a project-scoped session's token does not hold. A " +
 			"credential that proved a session, a token the secrets broker issued, writes through items the agent " +
 			"marks of that session alone: an agent item of another session is 403 SESSION_SCOPE, and no item is " +
 			"written. The filter form names no session, so with kind agent or type=agent it marks the agent replies of " +
@@ -48,6 +48,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: core.ScopeSessionForAPI,
 		Refusals: append(markWriteRefusals(),
+			apicode.Refusal{Condition: apicode.AnswerMissing, Code: apicode.AnswerNotFound},
+			apicode.Refusal{Condition: apicode.AnswerMarkReplaced, Code: apicode.AnswerNotCurrent},
 			apicode.Refusal{Condition: apicode.MarksWriteFormInvalid, Code: apicode.InvalidQuery},
 			apicode.Refusal{Condition: apicode.MarkMembersInvalid, Code: apicode.InvalidJSON}),
 	}

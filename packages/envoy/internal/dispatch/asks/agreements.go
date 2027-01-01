@@ -3,7 +3,6 @@ package asks
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -26,10 +25,11 @@ type Agreement struct {
 	TokenID, TokenName, Session *string
 }
 
-// Agreed is an agreement as it is stored, with the name of its token.
+// Agreed is an agreement as it is stored, with the name of its token. Changed says that Agree wrote it.
 type Agreed struct {
 	At                          time.Time
 	TokenID, Session, TokenName *string
+	Changed                     bool
 }
 
 // Token is the token or the session through which an agent put the mark on, or nil for the person.
@@ -63,14 +63,14 @@ func Agree(ctx context.Context, tx pgx.Tx, mark Agreement) (Agreed, error) {
 				  and (g.token_id, g.session) is distinct from (excluded.token_id, excluded.session)
 			returning g.agreed_at, g.token_id, g.session
 		), mark as (
-			select agreed_at, token_id, session from marked
+			select agreed_at, token_id, session, true as changed from marked
 			union all
-			select agreed_at, token_id, session from answer_agreements where login = $1 and answer_event_id = $3
+			select agreed_at, token_id, session, false from answer_agreements where login = $1 and answer_event_id = $3
 			limit 1
 		)
-		select agreed_at, token_id, session from mark
+		select agreed_at, token_id, session, changed from mark
 	`, mark.Login, mark.AskID, mark.AnswerEvent, mark.AnsweredAt, mark.TokenID, mark.Session).Scan(
-		&agreed.At, &agreed.TokenID, &agreed.Session); err != nil {
+		&agreed.At, &agreed.TokenID, &agreed.Session, &agreed.Changed); err != nil {
 		return Agreed{}, fmt.Errorf("mark the answer event %d records: %w", mark.AnswerEvent, err)
 	}
 	if agreed.TokenID != nil {
@@ -79,27 +79,24 @@ func Agree(ctx context.Context, tx pgx.Tx, mark Agreement) (Agreed, error) {
 	return agreed, nil
 }
 
-// WithdrawAgreement takes the mark off. An agent cannot take off the person's own mark: then it
-// stays, and WithdrawAgreement returns its time.
-func WithdrawAgreement(ctx context.Context, tx pgx.Tx, mark Agreement) (kept *time.Time, err error) {
-	var at time.Time
-	err = tx.QueryRow(ctx, `
+// WithdrawAgreement takes the mark off, and says whether there was one to take. An agent cannot take off
+// the person's own mark: then it stays, and WithdrawAgreement returns its time.
+func WithdrawAgreement(ctx context.Context, tx pgx.Tx, mark Agreement) (kept *time.Time, removed bool, err error) {
+	if err := tx.QueryRow(ctx, `
 		with removed as (
 			delete from answer_agreements
 			where login = $1 and answer_event_id = $2 and ask_id = $3
 			  and ($4::boolean or token_id is not null or session is not null)
+			returning login
 		)
-		select agreed_at from answer_agreements
-		where login = $1 and answer_event_id = $2 and ask_id = $3
-		  and not $4::boolean and token_id is null and session is null
-	`, mark.Login, mark.AnswerEvent, mark.AskID, mark.TokenID == nil && mark.Session == nil).Scan(&at)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil, nil
-	case err != nil:
-		return nil, fmt.Errorf("take the mark off the answer event %d records: %w", mark.AnswerEvent, err)
+		select (select agreed_at from answer_agreements
+			where login = $1 and answer_event_id = $2 and ask_id = $3
+			  and not $4::boolean and token_id is null and session is null),
+			exists (select from removed)
+	`, mark.Login, mark.AnswerEvent, mark.AskID, mark.TokenID == nil && mark.Session == nil).Scan(&kept, &removed); err != nil {
+		return nil, false, fmt.Errorf("take the mark off the answer event %d records: %w", mark.AnswerEvent, err)
 	}
-	return &at, nil
+	return kept, removed, nil
 }
 
 // Marked is an answer that a person marks, beside the ask as it is now.
@@ -111,20 +108,32 @@ type Marked struct {
 	At     string
 }
 
+var markedStatement = `
+	select x.answer, x.answer->>'at', a.state, a.answer, ` + rows.NodeAnswerColumn("a") + `
+	from asks a
+	left join (
+		` + rows.AnswerEvents(`e.id as event_id, e.payload->'answer' as answer`, `events e`, `e.payload->>'id' = $2`) + `
+	) x on x.event_id = $3
+	where a.id = $1`
+
 // HoldMarked locks the owner of the ask, and in the same round trip reads the answer that the event
 // records. It fails with pgx.ErrNoRows where there is no ask.
 func HoldMarked(ctx context.Context, tx pgx.Tx, owner store.Owner, askID string, event int64) (Marked, error) {
+	return readMarked(askID, event, func(dest ...any) error {
+		return store.LockOwnerAndRead(ctx, tx, owner, markedStatement, []any{askID, askID, event}, dest...)
+	})
+}
+
+// ReadMarked is HoldMarked for a transaction that holds the owner of the ask already.
+func ReadMarked(ctx context.Context, tx pgx.Tx, askID string, event int64) (Marked, error) {
+	return readMarked(askID, event, tx.QueryRow(ctx, markedStatement, askID, askID, event).Scan)
+}
+
+func readMarked(askID string, event int64, scan func(dest ...any) error) (Marked, error) {
 	var state string
 	var at *string
 	var recorded, answer, nodeAnswer []byte
-	if err := store.LockOwnerAndRead(ctx, tx, owner, `
-		select x.answer, x.answer->>'at', a.state, a.answer, `+rows.NodeAnswerColumn("a")+`
-		from asks a
-		left join (
-			`+rows.AnswerEvents(`e.id as event_id, e.payload->'answer' as answer`, `events e`, `e.payload->>'id' = $2`)+`
-		) x on x.event_id = $3
-		where a.id = $1
-	`, []any{askID, askID, event}, &recorded, &at, &state, &answer, &nodeAnswer); err != nil {
+	if err := scan(&recorded, &at, &state, &answer, &nodeAnswer); err != nil {
 		return Marked{}, err
 	}
 	if recorded == nil || at == nil {
@@ -139,13 +148,112 @@ func HoldMarked(ctx context.Context, tx pgx.Tx, owner store.Owner, askID string,
 	return marked, err
 }
 
+// NamedAnswer is an answer of an ask. Event is the event that Agree marks it under, the first that
+// recorded it, and Named the event that the caller named it by.
+type NamedAnswer struct {
+	Named, Event         int64
+	AskID                string
+	At                   time.Time
+	IssueKey, ArtifactID *string
+}
+
+// NamedAnswers are the answers that the events record, of the asks that viewer reads, by the event
+// that names each.
+func NamedAnswers(ctx context.Context, q store.Queryer, viewer model.Viewer, events []int64) (map[int64]NamedAnswer, error) {
+	statement, args := namedAnswersOf(rows.Judged(rows.ID, rows.IssueKey, rows.ArtifactID)), []any{events}
+	if !access.SeesEveryRow(viewer) {
+		statement = namedAnswersOf(rows.Seen("$2", rows.ID, rows.IssueKey, rows.ArtifactID))
+		args = append(args, access.VisibilityArgument(viewer))
+	}
+	found, err := q.Query(ctx, statement, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read the answers that events record: %w", err)
+	}
+	named := map[int64]NamedAnswer{}
+	var answer NamedAnswer
+	if _, err := pgx.ForEachRow(found, []any{&answer.Named, &answer.Event, &answer.At, &answer.AskID, &answer.IssueKey, &answer.ArtifactID}, func() error {
+		named[answer.Named] = answer
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the answers that events record: %w", err)
+	}
+	return named, nil
+}
+
+func namedAnswersOf(seen string) string {
+	return `
+	select n.id, x.event_id, x.at, a.id::text, a.issue_key, a.artifact_id::text
+	from events n
+	cross join lateral (
+		` + rows.AnswerEvents(`e.id as event_id, (e.payload->'answer'->>'at')::timestamptz as at`, `events e`,
+		`e.payload->>'id' = n.payload->>'id' and e.payload->'answer'->>'at' = n.payload->'answer'->>'at'`) + `
+	) x
+	join ` + seen + ` a on a.id = (n.payload->>'id')::uuid
+	where n.id = any($1::bigint[]) and n.type = 'ask.answered'`
+}
+
+// AgreedAnswer is a mark that a person put on an answer, with the token through which an agent did.
+type AgreedAnswer struct {
+	AskID        string
+	Event        int64
+	AnswerAt, At time.Time
+	Token        *model.MyAgreementToken
+}
+
+// AgreedAnswers are the marks that Agreements lists, in its order: all of them, or where events is not
+// nil the ones on the answers that Agree marks under those events.
+func (r *Reads) AgreedAnswers(ctx context.Context, login string, viewer model.Viewer, events []int64) ([]AgreedAnswer, error) {
+	statement, args := agreedAnswersOf(""), []any{login, events}
+	if !access.SeesEveryRow(viewer) {
+		statement = agreedAnswersOf(agreementSeen("$3"))
+		args = append(args, access.VisibilityArgument(viewer))
+	}
+	found, err := r.db.Query(ctx, statement, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list the agreed answers: %w", err)
+	}
+	made := map[int]string{}
+	var tokens []*model.MyAgreementToken
+	marks, err := pgx.CollectRows(found, func(row pgx.CollectableRow) (AgreedAnswer, error) {
+		var mark AgreedAnswer
+		var agreed Agreed
+		if err := row.Scan(&mark.AskID, &mark.Event, &mark.AnswerAt, &mark.At, &agreed.TokenID, &agreed.Session); err != nil {
+			return AgreedAnswer{}, err
+		}
+		mark.Token = agreed.Token()
+		if agreed.TokenID != nil {
+			made[len(tokens)] = *agreed.TokenID
+		}
+		tokens = append(tokens, mark.Token)
+		return mark, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the agreed answers: %w", err)
+	}
+	return marks, r.nameTokens(ctx, login, tokens, made)
+}
+
+func agreedAnswersOf(seen string) string {
+	return `
+	select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session
+	from answer_agreements g
+	where g.login = $1 and ($2::bigint[] is null or g.answer_event_id = any($2))` + seen + agreementOrder
+}
+
+const agreementOrder = `
+	order by g.agreed_at desc, g.answer_event_id desc`
+
+func agreementSeen(viewer string) string {
+	return ` and exists (select from ` + rows.Sight(viewer) + ` seen where seen.id = g.ask_id and seen.sees)`
+}
+
 // Agreements are the marks that a person put on the answers of asks that viewer reads, the newest
 // first, on the asks with the ids or, where ids is nil, on any, with how many there are beside the page.
 func (r *Reads) Agreements(ctx context.Context, login string, viewer model.Viewer, ids []string, page Page) (marks []model.MyAgreementRow, total int, err error) {
 	marks = []model.MyAgreementRow{}
 	statement, args := agreementsOf(""), []any{login, ids, page.Limit, page.Offset}
 	if !access.SeesEveryRow(viewer) {
-		statement = agreementsOf(` and exists (select from ` + rows.Sight("$5") + ` seen where seen.id = g.ask_id and seen.sees)`)
+		statement = agreementsOf(agreementSeen("$5"))
 		args = append(args, access.VisibilityArgument(viewer))
 	}
 	found, err := r.db.Query(ctx, statement, args...)
@@ -194,10 +302,14 @@ func (r *Reads) Agreements(ctx context.Context, login string, viewer model.Viewe
 	if err := found.Err(); err != nil {
 		return nil, 0, fmt.Errorf("list my agreements: %w", err)
 	}
-	return marks, total, r.nameTokens(ctx, login, marks, made)
+	tokens := make([]*model.MyAgreementToken, len(marks))
+	for index, mark := range marks {
+		tokens[index] = mark.ThroughToken
+	}
+	return marks, total, r.nameTokens(ctx, login, tokens, made)
 }
 
-func (r *Reads) nameTokens(ctx context.Context, login string, marks []model.MyAgreementRow, made map[int]string) error {
+func (r *Reads) nameTokens(ctx context.Context, login string, tokens []*model.MyAgreementToken, made map[int]string) error {
 	if len(made) == 0 {
 		return nil
 	}
@@ -206,7 +318,7 @@ func (r *Reads) nameTokens(ctx context.Context, login string, marks []model.MyAg
 		return err
 	}
 	for index, id := range made {
-		marks[index].ThroughToken.TokenName = names[id]
+		tokens[index].TokenName = names[id]
 	}
 	return nil
 }
@@ -216,8 +328,7 @@ func agreementsOf(seen string) string {
 	with page as (
 		select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, count(*) over () as total
 		from answer_agreements g
-		where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))` + seen + `
-		order by g.agreed_at desc, g.answer_event_id desc
+		where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))` + seen + agreementOrder + `
 		limit $3 offset $4
 	)
 	select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, marked.payload->'answer',
@@ -235,6 +346,5 @@ func agreementsOf(seen string) string {
 		where x.at > g.answer_at
 		order by x.at, x.event_id
 		limit 1
-	) change on true
-	order by g.agreed_at desc, g.answer_event_id desc`
+	) change on true` + agreementOrder
 }

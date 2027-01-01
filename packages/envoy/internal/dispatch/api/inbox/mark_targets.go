@@ -5,13 +5,16 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
+	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -75,16 +78,42 @@ func seenMarkTargets(ctx context.Context, q core.Queryer, kind string, ids []str
 	return seen, nil
 }
 
-func (s *Server) marksOfTargets(ctx context.Context, actor model.Actor, kind string, named []string, orDefault bool) ([]MarkV2, error) {
-	ids, place := []string{}, map[string]int{}
+func (s *Server) namedAnswers(r *http.Request, ids []string) (map[int64]asks.NamedAnswer, error) {
+	events := answerEventIDs(ids)
+	if len(events) == 0 {
+		return nil, nil
+	}
+	r, viewer, _, err := s.RequestViewerOf(r)
+	if err != nil {
+		return nil, err
+	}
+	defer core.AuthTimeOf(r.Context()).Span()()
+	return asks.NamedAnswers(r.Context(), s.Database(), viewer, events)
+}
+
+func (s *Server) marksOfTargets(r *http.Request, actor model.Actor, kind string, named []string, orDefault bool) ([]MarkV2, error) {
+	var answers map[int64]asks.NamedAnswer
+	if kind == "answer" {
+		var err error
+		if answers, err = s.namedAnswers(r, named); err != nil {
+			return nil, err
+		}
+	}
+	ids, place, recorded := []string{}, map[string]int{}, map[string]asks.NamedAnswer{}
 	for _, id := range named {
 		target := markTargetID(kind, id)
+		if event, isEvent := answerEventID(id); isEvent {
+			if answer, found := answers[event]; found {
+				target = strconv.FormatInt(answer.Event, 10)
+				recorded[target] = answer
+			}
+		}
 		if _, again := place[target]; !again {
 			place[target] = len(ids)
 			ids = append(ids, target)
 		}
 	}
-	marks, err := s.MarksOf(ctx, actor, kind, ids)
+	marks, err := s.MarksOf(r.Context(), actor, kind, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +122,7 @@ func (s *Server) marksOfTargets(ctx context.Context, actor model.Actor, kind str
 		for _, mark := range marks {
 			delete(unmarked, mark.ID)
 		}
-		defaults, err := s.defaultMarks(ctx, kind, slices.Collect(maps.Keys(unmarked)))
+		defaults, err := s.defaultMarks(r.Context(), kind, slices.Collect(maps.Keys(unmarked)), recorded)
 		if err != nil {
 			return nil, err
 		}
@@ -103,9 +132,17 @@ func (s *Server) marksOfTargets(ctx context.Context, actor model.Actor, kind str
 	return marks, nil
 }
 
-func (s *Server) defaultMarks(ctx context.Context, kind string, ids []string) ([]MarkV2, error) {
+func (s *Server) defaultMarks(ctx context.Context, kind string, ids []string, recorded map[string]asks.NamedAnswer) ([]MarkV2, error) {
 	var marks []MarkV2
-	if kind == "agent" {
+	switch kind {
+	case "answer":
+		for _, id := range ids {
+			if answer, found := recorded[id]; found {
+				marks = append(marks, unagreedMark(answer))
+			}
+		}
+		return marks, nil
+	case "agent":
 		states := UserAgentStates{}
 		for _, id := range ids {
 			states[id] = UserAgentState{}

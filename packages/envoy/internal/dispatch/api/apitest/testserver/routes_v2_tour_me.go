@@ -5,6 +5,7 @@ package testserver
 import (
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -75,6 +76,11 @@ func meTourSteps() []TourStep {
 	}
 	thread := func(t *testing.T, tour *RouteTour) string { return tour.Comment(t, tour.Issue(t)) }
 	ask := func(t *testing.T, tour *RouteTour) string { return tour.Ask(t, tour.Issue(t)) }
+	answer := func(t *testing.T, tour *RouteTour) string {
+		asked := apitest.CreateAnswerListAsk(t, tour.Handler, tour.Issue(t).Key, "Which way does the tour go?")
+		apitest.AnswerPartAsk(t, tour.Handler, asked, "alice", nil, "Left.")
+		return strconv.FormatInt(apitest.AnswerEventIDsOf(t, tour.Database, asked.ID)[0], 10)
+	}
 	now := func() string { return apitest.DriveClock(0, time.RFC3339Nano) }
 	steps := []TourStep{
 		{
@@ -170,6 +176,12 @@ func meTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/me/marks", Name: "an answer with no mark", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Query: url.Values{"kind": {"answer"}, "ids": {answer(t, tour)}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/me/marks", Name: "what is pinned or unread", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				tour.pinIssue(t)
@@ -186,6 +198,12 @@ func meTourSteps() []TourStep {
 					{"kind": "thread", "id": comment, "dismissed": true, "version": tour.ThreadVersion(t, comment)},
 					{"kind": "ask", "id": ask(t, tour), "snoozed_until": apitest.DriveClock(time.Hour, time.RFC3339)},
 				}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/me/marks", Name: "an agreement with an answer", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{"items": []map[string]any{{"kind": "answer", "id": answer(t, tour), "agreed": true}}}, As: alice}
 			},
 		},
 		{

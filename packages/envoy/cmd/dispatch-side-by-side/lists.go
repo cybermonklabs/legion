@@ -14,7 +14,7 @@ import (
 )
 
 var idOrdered = map[string]string{
-	"GET /api/v2/me/marks": "by kind and then by id, most of them random: the run reads the whole list on each side, compares it row by row by the " +
+	"GET /api/v2/me/marks": "by kind and then by id, the answers by the newest agreement, most ids random: the run reads the whole list on each side, compares it row by row by the " +
 		"map of the ids, and holds each side to its own order and its page to its own list",
 }
 

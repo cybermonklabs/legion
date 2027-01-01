@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -50,6 +51,18 @@ func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 			t.Fatalf("read %s's version of thread %s: %v", login, thread, err)
 		}
 		return map[string]any{"kind": "thread", "id": thread, "dismissed": true, "version": version}
+	}
+	answer := func(issue string) string {
+		ask := apitest.CreateAnswerListAsk(t, handler, issue, "Which day?")
+		apitest.AnswerPartAsk(t, handler, ask, "alice", nil, "Friday.")
+		return strconv.FormatInt(apitest.AnswerEventIDsOf(t, database, ask.ID)[0], 10)
+	}
+	leftAnswer, rightAnswer := answer(left), answer(right)
+	agree := func(event string) map[string]any {
+		return map[string]any{"kind": "answer", "id": event, "agreed": true}
+	}
+	disagree := func(event string) map[string]any {
+		return map[string]any{"kind": "answer", "id": event, "agreed": false}
 	}
 	projects := []store.Owner{store.ProjectOwner("LEFT"), store.ProjectOwner("RIGHT")}
 	for _, row := range []struct {
@@ -101,6 +114,28 @@ func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 				return []map[string]any{issue(right), dismiss(t, "bob", bobOnTheLeft)}
 			},
 			updated: 2,
+		},
+		{
+			name: "agreements with the same answers on two issues in opposite orders, among issue marks",
+			held: []store.Owner{store.IssueOwner(left), store.IssueOwner(right)},
+			alice: func(*testing.T) []map[string]any {
+				return []map[string]any{agree(leftAnswer), issue(right), agree(rightAnswer), issue(left)}
+			},
+			bob: func(*testing.T) []map[string]any {
+				return []map[string]any{issue(left), agree(rightAnswer), issue(right), agree(leftAnswer)}
+			},
+			updated: 4,
+		},
+		{
+			name: "agreements withdrawn and read marks on two issues in opposite orders",
+			held: []store.Owner{store.IssueOwner(left), store.IssueOwner(right)},
+			alice: func(*testing.T) []map[string]any {
+				return []map[string]any{disagree(leftAnswer), read(aliceOnTheRight), disagree(rightAnswer)}
+			},
+			bob: func(*testing.T) []map[string]any {
+				return []map[string]any{disagree(rightAnswer), read(bobOnTheLeft), disagree(leftAnswer)}
+			},
+			updated: 3,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

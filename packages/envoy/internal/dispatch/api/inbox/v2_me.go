@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -51,7 +53,7 @@ func markWriteRefusals() []apicode.Refusal {
 	)
 }
 
-var markKinds = []string{"issue", "agent", "document", "thread", "message", "ask"}
+var markKinds = []string{"issue", "agent", "document", "thread", "message", "ask", "answer"}
 
 var MarkArms = map[string]reflect.Type{
 	"issue":    reflect.TypeFor[issueMarkV2Input](),
@@ -62,6 +64,12 @@ var MarkArms = map[string]reflect.Type{
 	"ask":      reflect.TypeFor[AskMarkV2Input](),
 }
 
+var MarkItemArms = func() map[string]reflect.Type {
+	arms := maps.Clone(MarkArms)
+	arms["answer"] = reflect.TypeFor[answerMarkV2Input]()
+	return arms
+}()
+
 const markText = "A mark is the caller's own state on one object, a field that is null left " +
 	"out: issue (id an issue key), pinned_items the markers of the issue's " +
 	"pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, " +
@@ -69,6 +77,17 @@ const markText = "A mark is the caller's own state on one object, a field that i
 	"document (id a document); thread (id an ask, or the root of a comment or an issue " +
 	"message thread), a row only for a thread the caller wrote in or was mentioned in; " +
 	"message (id the root of a direct conversation); ask snoozed_until"
+
+const answerMarkText = "answer (id the answer_event_id that GET /api/v2/me/answers carries on the answer) " +
+	"{agreed, agreed_at, answer_at, ask_id, through_token}, through_token the token or the session through which an agent " +
+	"agreed, left out where the person did it in the browser. An answer that was recorded more than once is one mark: each of " +
+	"its ids names it, and its row carries the first"
+
+const answerMarkWriteText = "answer, in items alone, agreed: true marks the caller's agreement with the answer and false takes " +
+	"the mark off. An id that names no answer of an ask that the caller reads is 404 ANSWER_NOT_FOUND, and an answer that its ask " +
+	"no longer holds is 409 ANSWER_NOT_CURRENT. An agent's agreement does not replace the one that the person made in the " +
+	"browser, and an agent does not take that one off: the mark stays, updated does not count it, and kept, which is left out " +
+	"while it is empty, names it as {kind, id}, the id as the item sent it. "
 
 const hiddenAgentMarkText = "While a project is private, only the person's own sign-in writes the mark of an agent " +
 	"session that the credential does not read: any other credential gets 403 SESSION_SCOPE, whether or not the " +
@@ -104,7 +123,13 @@ type markStaleV2 struct {
 }
 
 type markUpdatesV2 struct {
-	Updated int `json:"updated"`
+	Updated int               `json:"updated"`
+	Kept    []keptAgreementV2 `json:"kept,omitempty"`
+}
+
+type keptAgreementV2 struct {
+	Kind string `json:"kind" enum:"answer"`
+	ID   string `json:"id"`
 }
 
 type (
@@ -131,6 +156,9 @@ type (
 	}
 	AskMarkV2Input struct {
 		SnoozedUntil json.RawMessage `json:"snoozed_until" required:"true"`
+	}
+	answerMarkV2Input struct {
+		Agreed *bool `json:"agreed" required:"true"`
 	}
 )
 
@@ -163,7 +191,7 @@ func (body marksPatchV2Input) SessionsAddressed(*http.Request) []string {
 }
 
 type MarkItemV2 struct {
-	Kind    string `json:"kind" required:"true" enum:"issue,agent,document,thread,message,ask"`
+	Kind    string `json:"kind" required:"true" enum:"issue,agent,document,thread,message,ask,answer"`
 	ID      string `json:"id" required:"true"`
 	members json.RawMessage
 }
@@ -188,7 +216,7 @@ type markSetV2 struct {
 
 type markListV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Kind           *string  `query:"kind" enum:"issue,agent,document,thread,message,ask"`
+	Kind           *string  `query:"kind" enum:"issue,agent,document,thread,message,ask,answer"`
 	IDs            []string `query:"ids,comma"`
 	Has            []string `query:"has,comma" enum:"pinned,unread_replies"`
 }
@@ -274,7 +302,7 @@ func (s *Server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 		if len(query.IDs) == 0 {
 			of, err = s.MarksOf(r.Context(), actor, kind, nil)
 		} else {
-			of, err = s.marksOfTargets(r.Context(), actor, kind, query.IDs, query.Kind != nil)
+			of, err = s.marksOfTargets(r, actor, kind, query.IDs, query.Kind != nil)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -328,7 +356,7 @@ func (s *Server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := core.V2Body[marksPatchV2Input](r)
-	var updated int
+	var updated markUpdatesV2
 	switch {
 	case len(writes) > 0:
 		if updated, ok = s.writeMarks(w, r, actor, writes); !ok {
@@ -338,16 +366,17 @@ func (s *Server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "name items, or a filter with set: set is what the narrowing's threads take")
 		return
 	default:
-		if updated, ok = s.patchMarksByFilter(w, r, actor, core.V2Query[marksPatchV2Query](r).Type, body.Filter, *body.Set); !ok {
+		if updated.Updated, ok = s.patchMarksByFilter(w, r, actor, core.V2Query[marksPatchV2Query](r).Type, body.Filter, *body.Set); !ok {
 			return
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, markUpdatesV2{Updated: updated})
+	core.WriteJSON(w, http.StatusOK, updated)
 }
 
 type markWrite struct {
 	kind, id string
 	arm      any
+	answer   asks.NamedAnswer
 }
 
 func (body marksPatchV2Input) itemWrites(types []string) ([]markWrite, error) {
@@ -374,9 +403,9 @@ func (body marksPatchV2Input) itemWrites(types []string) ([]markWrite, error) {
 }
 
 func markItemWrite(item MarkItemV2) (markWrite, error) {
-	arm, known := MarkArms[item.Kind]
+	arm, known := MarkItemArms[item.Kind]
 	if !known {
-		return markWrite{}, core.Errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(slices.Sorted(maps.Keys(MarkArms)), ", "))
+		return markWrite{}, core.Errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(slices.Sorted(maps.Keys(MarkItemArms)), ", "))
 	}
 	value := reflect.New(arm)
 	if err := json.Unmarshal(item.members, value.Interface()); err != nil {
@@ -400,6 +429,8 @@ type markDismissals struct {
 	dismiss, restore inboxDismissRows
 	read             []string
 	issues, asks     []string
+	answers          []asks.NamedAnswer
+	kept             []keptAgreementV2
 }
 
 var namedRowsScope = inboxReadScope{reply: true, agent: true, priorityNone: true, projectNone: true, urgencyNone: true}
@@ -426,12 +457,55 @@ func (s *Server) requestedMarks(w http.ResponseWriter, r *http.Request) (*http.R
 		s.WriteHandlerError(w, r, err)
 		return r, actor, nil, false
 	}
+	if err := s.nameAnswers(r, writes); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return r, actor, nil, false
+	}
+	events := map[int64]bool{}
 	for _, write := range writes {
-		if !s.requireMarkTarget(w, r, write.kind, write.id) {
+		if write.kind != "answer" {
+			if !s.requireMarkTarget(w, r, write.kind, write.id) {
+				return r, actor, nil, false
+			}
+			continue
+		}
+		var err error
+		switch event := write.answer.Event; {
+		case event == 0:
+			err = missingAnswer(write.id)
+		case events[event]:
+			err = core.Errorf(apicode.InvalidQuery, "items names the answer mark on %s twice", write.id)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
 			return r, actor, nil, false
 		}
+		events[write.answer.Event] = true
 	}
 	return r, actor, writes, true
+}
+
+func missingAnswer(id string) error {
+	return core.Errorf(apicode.AnswerNotFound, "no answer has the id %s", id)
+}
+
+func (s *Server) nameAnswers(r *http.Request, writes []markWrite) error {
+	var ids []string
+	for _, write := range writes {
+		if write.kind == "answer" {
+			ids = append(ids, write.id)
+		}
+	}
+	answers, err := s.namedAnswers(r, ids)
+	if err != nil {
+		return err
+	}
+	for index, write := range writes {
+		if event, isEvent := answerEventID(write.id); write.kind == "answer" && isEvent {
+			writes[index].answer = answers[event]
+		}
+	}
+	return nil
 }
 
 // SeesMarked is whether a repeated mark passes what a first one is asked about each target that it names. If not, it
@@ -462,7 +536,7 @@ func (s *Server) SeesMarked(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
+func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (markUpdatesV2, bool) {
 	dismissals := markDismissals{
 		dismiss: inboxDismissRows{seenVersions: map[string]int64{}, seenNewest: map[string]string{}},
 	}
@@ -470,7 +544,7 @@ func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	for _, write := range writes {
 		step, ok := s.planMarkWrite(w, r, actor, write, &dismissals)
 		if !ok {
-			return 0, false
+			return markUpdatesV2{}, false
 		}
 		if step != nil {
 			steps = append(steps, step)
@@ -482,14 +556,14 @@ func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 		core.WriteBody(w, r, apicode.StateStale, 0, func(name string) any {
 			return markStaleV2{Code: name, Error: stale.Error(), State: stale.mark}
 		})
-		return 0, false
+		return markUpdatesV2{}, false
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return 0, false
+		return markUpdatesV2{}, false
 	}
 	s.Publish(r.Context(), events...)
-	return updated, true
+	return markUpdatesV2{Updated: updated, Kept: dismissals.kept}, true
 }
 
 func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*http.Request, error) {
@@ -548,7 +622,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	if scope.credential, err = core.CredentialArgumentIn(ctx); err != nil {
 		return 0, nil, err
 	}
-	held, roots, err := lockMarkThreads(ctx, tx, actor, login, threads, dismissals.dismiss.roots, scope.credential, owners)
+	held, roots, err := lockMarkThreads(ctx, tx, actor, login, threads, dismissals.dismiss.roots, dismissals.answers, scope.credential, owners)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -612,7 +686,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 }
 
 func lockMarkThreads(
-	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, threads, roots []string, credential []byte,
+	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, threads, roots []string, answers []asks.NamedAnswer, credential []byte,
 	owners func(context.Context, pgx.Tx, ...store.Owner) error,
 ) (markHeld, []string, error) {
 	read := newInboxReadThreads()
@@ -624,6 +698,13 @@ func lockMarkThreads(
 	if len(roots) > 0 {
 		if err := readInboxAgentRows(ctx, tx, &read, inboxDismissAgentByID, append(core.UnreadDirectRepliesArgs(actor.ID, nil), roots, credential)); err != nil {
 			return nil, nil, err
+		}
+	}
+	for _, answer := range answers {
+		if answer.IssueKey != nil {
+			read.issues = append(read.issues, *answer.IssueKey)
+		} else if answer.ArtifactID != nil {
+			read.documents = append(read.documents, *answer.ArtifactID)
 		}
 	}
 	if err := lockInboxReadOwners(ctx, tx, read, owners); err != nil {
@@ -736,6 +817,8 @@ func (s *Server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 	case AskMarkV2Input:
 		dismissals.asks = append(dismissals.asks, write.id)
 		return s.planAskMark(w, r, actor, write.id, input)
+	case answerMarkV2Input:
+		return s.planAnswerMark(w, r, actor, write, input, dismissals)
 	}
 	s.WriteHandlerError(w, r, fmt.Errorf("a %s mark's write was read as %T, which no kind's arm is", write.kind, write.arm))
 	return nil, false
@@ -841,6 +924,28 @@ func (s *Server) planAskMark(w http.ResponseWriter, r *http.Request, actor model
 	}, true
 }
 
+func (s *Server) planAnswerMark(w http.ResponseWriter, r *http.Request, actor model.Actor, write markWrite, input answerMarkV2Input, dismissals *markDismissals) (markStep, bool) {
+	if input.Agreed == nil {
+		core.WriteError(w, r, apicode.InvalidState, "agreed is required: true marks the answer, and false takes the mark off")
+		return nil, false
+	}
+	dismissals.answers = append(dismissals.answers, write.answer)
+	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
+		agreement, err := conversationkit.Of(s.Server).AskUses().AgreeIn(ctx, tx, write.answer, *input.Agreed, actor)
+		switch {
+		case errors.Is(err, asks.ErrNone):
+			return 0, nil, missingAnswer(write.id)
+		case err != nil:
+			return 0, nil, err
+		case agreement.Changed:
+			return 1, nil, nil
+		case agreement.Agreed && !*input.Agreed:
+			dismissals.kept = append(dismissals.kept, keptAgreementV2{Kind: write.kind, ID: write.id})
+		}
+		return 0, nil, nil
+	}, true
+}
+
 const restoreThroughAll = "infinity"
 
 func parseMarksScope(types []string, filters inboxThreadFilters) (inboxReadScope, error) {
@@ -909,22 +1014,27 @@ func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 }
 
 type MarkV2 struct {
-	Kind          string    `json:"kind" enum:"issue,agent,document,thread,message,ask"`
-	ID            string    `json:"id"`
-	Pinned        *bool     `json:"pinned,omitempty"`
-	LastReadSeq   *int      `json:"last_read_seq,omitempty"`
-	PinnedItems   *[]string `json:"pinned_items,omitempty"`
-	Seq           *int64    `json:"seq,omitempty"`
-	ClearedBefore *string   `json:"cleared_before,omitempty"`
-	UnreadReplies *int      `json:"unread_replies,omitempty"`
-	PinnedAt      *string   `json:"pinned_at,omitempty"`
-	ReadThrough   *string   `json:"read_through,omitempty"`
-	ReadVersion   *int      `json:"read_version,omitempty"`
-	ReadAt        *string   `json:"read_at,omitempty"`
-	Dismissed     *bool     `json:"dismissed,omitempty"`
-	DismissedAt   *string   `json:"dismissed_at,omitempty"`
-	Version       *int64    `json:"version,omitempty"`
-	SnoozedUntil  *string   `json:"snoozed_until,omitempty"`
+	Kind          string                  `json:"kind" enum:"issue,agent,document,thread,message,ask,answer"`
+	ID            string                  `json:"id"`
+	Pinned        *bool                   `json:"pinned,omitempty"`
+	LastReadSeq   *int                    `json:"last_read_seq,omitempty"`
+	PinnedItems   *[]string               `json:"pinned_items,omitempty"`
+	Seq           *int64                  `json:"seq,omitempty"`
+	ClearedBefore *string                 `json:"cleared_before,omitempty"`
+	UnreadReplies *int                    `json:"unread_replies,omitempty"`
+	PinnedAt      *string                 `json:"pinned_at,omitempty"`
+	ReadThrough   *string                 `json:"read_through,omitempty"`
+	ReadVersion   *int                    `json:"read_version,omitempty"`
+	ReadAt        *string                 `json:"read_at,omitempty"`
+	Dismissed     *bool                   `json:"dismissed,omitempty"`
+	DismissedAt   *string                 `json:"dismissed_at,omitempty"`
+	Version       *int64                  `json:"version,omitempty"`
+	SnoozedUntil  *string                 `json:"snoozed_until,omitempty"`
+	Agreed        *bool                   `json:"agreed,omitempty"`
+	AgreedAt      *string                 `json:"agreed_at,omitempty"`
+	AnswerAt      *string                 `json:"answer_at,omitempty"`
+	AskID         *string                 `json:"ask_id,omitempty"`
+	ThroughToken  *model.MyAgreementToken `json:"through_token,omitempty"`
 }
 
 func IssueMark(key string, state model.UserIssueState) MarkV2 {
@@ -943,6 +1053,17 @@ func agentMark(session string, state UserAgentState) MarkV2 {
 		Kind: "agent", ID: session, ClearedBefore: state.ClearedBefore, ReadThrough: state.ReadThrough,
 		UnreadReplies: new(state.UnreadReplies), Pinned: new(state.PinnedAt != nil), PinnedAt: state.PinnedAt,
 	}
+}
+
+func answerMark(event int64, askID string, answerAt time.Time) MarkV2 {
+	return MarkV2{
+		Kind: "answer", ID: strconv.FormatInt(event, 10), Agreed: new(false),
+		AnswerAt: new(apiform.Timestamp(answerAt)), AskID: &askID,
+	}
+}
+
+func unagreedMark(answer asks.NamedAnswer) MarkV2 {
+	return answerMark(answer.Event, answer.AskID, answer.At)
 }
 
 func defaultMark(kind, id string) MarkV2 {
@@ -1018,10 +1139,50 @@ func (s *Server) agentMarksOf(ctx context.Context, actor model.Actor, ids []stri
 	return marks, nil
 }
 
+func (s *Server) answerMarksOf(ctx context.Context, actor model.Actor, ids []string) ([]MarkV2, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var events []int64
+	if ids != nil {
+		events = answerEventIDs(ids)
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	agreed, err := s.AskReads().AgreedAnswers(ctx, model.CanonicalLogin(actor.ID), viewer, events)
+	if err != nil {
+		return nil, err
+	}
+	marks := make([]MarkV2, len(agreed))
+	for index, one := range agreed {
+		marks[index] = answerMark(one.Event, one.AskID, one.AnswerAt)
+		marks[index].Agreed, marks[index].AgreedAt, marks[index].ThroughToken = new(true), new(apiform.Timestamp(one.At)), one.Token
+	}
+	return marks, nil
+}
+
+func answerEventID(id string) (int64, bool) {
+	event, err := strconv.ParseInt(id, 10, 64)
+	return event, err == nil && event > 0 && strconv.FormatInt(event, 10) == id
+}
+
+func answerEventIDs(ids []string) []int64 {
+	events := []int64{}
+	for _, id := range ids {
+		if event, named := answerEventID(id); named {
+			events = append(events, event)
+		}
+	}
+	return events
+}
+
 // MarksOf reads the person's stored marks of a kind, on every target or, where ids is not nil, on those with the ids.
 func (s *Server) MarksOf(ctx context.Context, actor model.Actor, kind string, ids []string) ([]MarkV2, error) {
-	if kind == "agent" {
+	switch kind {
+	case "agent":
 		return s.agentMarksOf(ctx, actor, ids)
+	case "answer":
+		return s.answerMarksOf(ctx, actor, ids)
 	}
 	stored, ok := storedMarksOf[kind]
 	if !ok {
