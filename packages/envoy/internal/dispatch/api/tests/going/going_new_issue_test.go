@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -225,6 +227,49 @@ func TestTwoEntersFileOneIssue(t *testing.T) {
 	w.Reaches(t, apitest.CommandBarRuns+"/"+one, "done")
 	if filed := filedCount(t, w, newIssueTitle); filed != 1 {
 		t.Fatalf("two Enters filed %d issues, want 1", filed)
+	}
+}
+
+// A filing sent again under its Idempotency-Key is the first run, answered from the key, also after
+// the 30 s in which goingrun.Repeated matches a start by its words: a page that lost the answer of a
+// filing and kept its key files one issue, however late its Try again comes. The keyless start after
+// the window is the control: Repeated no longer matches it, so only the key made the repeat the same run.
+func TestAFilingSentAgainUnderItsKeyPastTheRepeatWindowIsTheSameRun(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
+	input := fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject})
+	keyed := func(label string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := apitest.NewDispatchRequest(t, http.MethodPost, apitest.CommandBarRuns, input, "")
+		req.Header.Set(contracts.IdempotencyKeyHeader, "filing-past-the-repeat-window")
+		res := httptest.NewRecorder()
+		w.Alice.ServeHTTP(res, req)
+		apitest.RequireCommandStatus(t, label, res, http.StatusCreated)
+		return res
+	}
+
+	first := keyed("the first Enter")
+	one := apitest.DecodeBody[struct{ ID string }](t, first).ID
+	w.Reaches(t, apitest.CommandBarRuns+"/"+one, "done")
+	if _, err := w.Db.Pool.Exec(context.Background(),
+		`update going_runs set created_at = created_at - interval '1 minute' where id = $1`, one); err != nil {
+		t.Fatalf("move the first run past the repeat window: %v", err)
+	}
+
+	again := keyed("Try again under the same key")
+	if two := apitest.DecodeBody[struct{ ID string }](t, again).ID; two != one || !apitest.Replayed(again) {
+		t.Fatalf("Try again under the key answered run %s (replayed %v), want the first run %s from the key", two, apitest.Replayed(again), one)
+	}
+	if filed := filedCount(t, w, newIssueTitle); filed != 1 {
+		t.Fatalf("a filing and its Try again under one key filed %d issues, want 1", filed)
+	}
+
+	unkeyed := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, input, "")
+	apitest.RequireCommandStatus(t, "control: the same words with no key past the window", unkeyed, http.StatusCreated)
+	if other := apitest.DecodeBody[struct{ ID string }](t, unkeyed).ID; other == one {
+		t.Fatalf("control: a keyless start past the window answered the first run %s, want a run of its own", one)
 	}
 }
 

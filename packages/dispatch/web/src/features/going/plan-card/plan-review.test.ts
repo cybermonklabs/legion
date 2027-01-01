@@ -50,7 +50,7 @@ test("Approve says how many changes it makes", () => {
 test("an approval sends every waiting row with its tick and an edited new issue's title", () => {
   const plan = changePlan(rows, { plan: 2, version: "v7" });
   const ticks = setTick(rows, {}, 3, false);
-  expect(reviewOf(plan, ticks, { 0: { title: "  Parse the footnotes " } })).toEqual({
+  expect(reviewOf(plan, ticks, { 0: { title: "  Parse the footnotes " } }, {})).toEqual({
     decision: "approve",
     plan: 2,
     rows: [
@@ -65,7 +65,9 @@ test("an approval sends every waiting row with its tick and an edited new issue'
 
 test("an approval leaves out rows that are not waiting and sends no title left as it was", () => {
   const plan = changePlan([{ ...filed, state: "done" }, moved]);
-  expect(reviewOf(plan, {}, { 0: { title: "Parse footnotes" }, 1: { title: "ignored" } })).toEqual({
+  expect(
+    reviewOf(plan, {}, { 0: { title: "Parse footnotes" }, 1: { title: "ignored" } }, {})
+  ).toEqual({
     decision: "approve",
     plan: 1,
     rows: [{ row: 1, tick: true }],
@@ -88,11 +90,11 @@ test("a plan shown again marks the rows whose values changed since it was shown"
 });
 
 test("Approve is held while no row is ticked or a ticked new issue has no title", () => {
-  expect(approveHeld(rows, {}, {})).toBeUndefined();
+  expect(approveHeld(rows, {}, {}, {})).toBeUndefined();
   const none = rows.reduce((ticks, row) => setTick(rows, ticks, row.row, false), {});
-  expect(approveHeld(rows, none, {})).toBe("No change is ticked.");
-  expect(approveHeld(rows, {}, { 0: { title: "  " } })).toBe("A new issue needs a title.");
-  expect(approveHeld(rows, setTick(rows, {}, 0, false), { 0: { title: "" } })).toBeUndefined();
+  expect(approveHeld(rows, none, {}, {})).toBe("No change is ticked.");
+  expect(approveHeld(rows, {}, { 0: { title: "  " } }, {})).toBe("A new issue needs a title.");
+  expect(approveHeld(rows, setTick(rows, {}, 0, false), { 0: { title: "" } }, {})).toBeUndefined();
 });
 
 const raise = planRow(6, {
@@ -108,23 +110,25 @@ const raise = planRow(6, {
 
 test("an approval sends each value the person edited as the argument it replaces", () => {
   const plan = changePlan([raise]);
-  expect(reviewOf(plan, {}, { 6: { priority: "0", status: "in_progress" } })).toEqual({
+  expect(reviewOf(plan, {}, { 6: { priority: "0", status: "in_progress" } }, {})).toEqual({
     decision: "approve",
     plan: 1,
     rows: [{ row: 6, tick: true, values: { priority: 0, status: "in_progress" } }],
     version: "v1",
   });
-  expect(reviewOf(plan, { 6: false }, { 6: { priority: "0" } }).rows).toEqual([
+  expect(reviewOf(plan, { 6: false }, { 6: { priority: "0" } }, {}).rows).toEqual([
     { row: 6, tick: false },
   ]);
 });
 
 test("Approve is held while a ticked row holds a value the server would refuse", () => {
   const due = fieldRow(7, { due_date: "2027-01-09" });
-  expect(approveHeld([raise, due], {}, { 7: { due_date: "Friday" } })).toBe(
+  expect(approveHeld([raise, due], {}, { 7: { due_date: "Friday" } }, {})).toBe(
     "Write the due date as YYYY-MM-DD."
   );
-  expect(approveHeld([raise, due], { 7: false }, { 7: { due_date: "Friday" } })).toBeUndefined();
+  expect(
+    approveHeld([raise, due], { 7: false }, { 7: { due_date: "Friday" } }, {})
+  ).toBeUndefined();
 });
 
 test("an approval sends each edited call value by its type, a query value too, and no value left as it was or not editable", () => {
