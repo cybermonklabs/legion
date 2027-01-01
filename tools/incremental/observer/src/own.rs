@@ -55,6 +55,16 @@ pub struct Made {
     call: Option<Call>,
 }
 
+/// What was known of a name before the work was to make something there.
+#[derive(Clone, Copy)]
+pub struct Before {
+    /// The moment of that, by [`Owned::tick`].
+    turn: usize,
+    made: Option<Made>,
+    taken: Option<Doer>,
+    went: Option<Stamp>,
+}
+
 impl Made {
     fn is_there(&self, path: &[u8]) -> bool {
         let is_it = |moved| answer::stat(path, false).is_ok_and(|there| (there.st_dev, there.st_ino) == moved);
@@ -642,8 +652,24 @@ impl Owned {
         self.taken.insert(name.to_vec(), by);
     }
 
+    /// The kernel made nothing of what was to be at this path, so the name is again what it was before. Else what a stranger makes
+    /// there later would count as the span's own.
+    pub fn makes_nothing(&mut self, name: &[u8], before: Before) {
+        // Another thread can have made something there since.
+        if self.made.get(name).is_none_or(|made| made.turn != before.turn) {
+            return;
+        }
+        self.made.remove(name);
+        self.made.extend(before.made.map(|made| (name.to_vec(), made)));
+        self.taken.extend(before.taken.map(|by| (name.to_vec(), by)));
+        self.went.extend(before.went.map(|was| (name.to_vec(), was)));
+        if let Some(all) = self.turns.get_mut(name) {
+            all.retain(|(when, ..)| *when != before.turn);
+        }
+    }
+
     /// Something is about to be made at a path. `new` says that nothing is there now.
-    pub fn make(&mut self, name: &[u8], by: Doer, new: bool, is_link: bool) {
+    pub fn make(&mut self, name: &[u8], by: Doer, new: bool, is_link: bool) -> Before {
         self.races.note(name, by.span, ENTRY);
         self.changes_now(name, by.span, true);
         self.changed.insert(name.to_vec());
@@ -657,12 +683,13 @@ impl Owned {
         self.turns(name, by.span, !new);
         let (since, turn, call) = (mem::file_tick(), self.clock, Doings::call());
         let is_refused = matches!(answer::may(split(name).0, "write"), Got::Found(how) if how != "yes");
-        let was_taken = self.taken.remove(name).is_some();
-        self.went.remove(name);
+        let (taken, went) = (self.taken.remove(name), self.went.remove(name));
+        let made = self.made.get(name).copied();
         // What a run makes, takes away and makes again was not there before it either.
-        let new = self.made.get(name).map_or(new && !was_taken, |before| before.new);
+        let new = made.map_or(new && taken.is_none(), |before| before.new);
         self.paths.insert(name.to_vec());
         self.made.insert(name.to_vec(), Made { by, new, moved: None, since, turn, is_refused, call });
+        Before { turn, made, taken, went }
     }
 
     /// Another file is about to be at a path, or none.
@@ -773,7 +800,7 @@ mod tests {
                 let (from, to) = (path(), path());
                 let by = Doer { span: 7 + any(3), program: UNKNOWN };
                 match any(5) {
-                    0 | 1 => owned.make(&from, by, true, any(3) == 0),
+                    0 | 1 => _ = owned.make(&from, by, true, any(3) == 0),
                     2 => owned.write(&from, by),
                     3 => owned.take(&from, by),
                     _ => {

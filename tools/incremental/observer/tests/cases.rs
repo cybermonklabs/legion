@@ -1138,6 +1138,15 @@ fn record_of(way: &str, d: &Path, words: &[&str], error: Stdio, during: impl FnO
     serde_json::from_slice(&fs::read(d.join("record.json")).unwrap()).unwrap()
 }
 
+/// Waits until the unit has made this file.
+fn waits_until(way: &str, ready: &Path) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !ready.exists() {
+        assert!(Instant::now() < until, "{way}: the unit does not come so far");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// The gaps of a record, and whether it says that it is whole.
 fn gaps_of(record: &serde_json::Value) -> (bool, Vec<String>) {
     let gaps = record["gaps"].as_array().unwrap().iter().map(|gap| gap.as_str().unwrap().to_owned()).collect();
@@ -1171,11 +1180,7 @@ fn who_took_the_place_of_the_units_own_server_is_a_stranger() {
             let at = scratch.at.join("sock");
             let mut stranger = None;
             let record = record_of(way, &scratch.at, &["unix-calls-itself", "sock"], Stdio::null(), || {
-                let until = Instant::now() + Duration::from_secs(20);
-                while !scratch.at.join("ready").exists() {
-                    assert!(Instant::now() < until, "{way}: the unit does not serve");
-                    std::thread::sleep(Duration::from_millis(1));
-                }
+                waits_until(way, &scratch.at.join("ready"));
                 if is_taken {
                     fs::remove_file(&at).unwrap();
                     let server = UnixListener::bind(&at).unwrap();
@@ -1196,21 +1201,86 @@ fn who_took_the_place_of_the_units_own_server_is_a_stranger() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Standard error can be a socket, and then something can come in there as well. Who does not read there has no gap for it.
+/// Standard error can be a socket, a pipe or a file, and then something can come in there as well. What is in a file is a question. Who does
+/// not read there has no gap for it.
 #[test]
 fn what_comes_in_by_standard_error_is_a_gap() {
     let mut wrong = Vec::new();
     for way in ways() {
-        for words in [["from-output", "2"], ["by-write-only", "input"]] {
+        for (what, call) in [
+            ("a socket", "read"),
+            ("a socket", "sendfile"),
+            ("a pipe", "tee"),
+            ("a pipe", "splice"),
+            ("a file", "read"),
+            ("a file", "sendfile"),
+            ("a socket", ""),
+        ] {
             let scratch = common::Scratch::new("from-output");
-            scratch.write("input", "A");
+            let input = scratch.write("input", "A");
             let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+            let (end, mut other) = std::io::pipe().unwrap();
             ours.write_all(b"A").unwrap();
-            let record = record_of(way, &scratch.at, &words, Stdio::from(std::os::fd::OwnedFd::from(theirs)), || {});
+            other.write_all(b"A").unwrap();
+            let error = match what {
+                "a socket" => Stdio::from(std::os::fd::OwnedFd::from(theirs)),
+                "a pipe" => Stdio::from(end),
+                _ => Stdio::from(fs::OpenOptions::new().read(true).write(true).open(input).unwrap()),
+            };
+            let words = if call.is_empty() { vec!["by-write-only", "input"] } else { vec!["from-output", "2", call] };
+            let record = record_of(way, &scratch.at, &words, error, || {});
             let (_, gaps) = gaps_of(&record);
             let is_named = gaps.iter().any(|gap| gap.starts_with("descriptor: descriptor 2 "));
-            if is_named != scratch.at.join("said").exists() {
-                wrong.push(format!("{way}, {words:?}: {gaps:?}"));
+            let is_asked = record["asked"].as_array().unwrap().iter().any(|one| one["ask"]["file"] == "input");
+            let said = fs::read_to_string(scratch.at.join("said")).ok();
+            let reads = !call.is_empty();
+            if said.as_deref() != reads.then_some("A")
+                || is_named != (reads && what != "a file")
+                || is_asked != (what == "a file" || !reads)
+            {
+                wrong.push(format!("{way}, {what}, {call}: it read {said:?}, {gaps:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The kernel refuses to make what the unit asks for. What somebody else makes there afterwards is not the unit's own, and its
+/// record has a question for it or is not whole. Where nobody comes, the record is whole.
+#[test]
+fn what_the_kernel_did_not_make_is_not_the_units_own() {
+    let mut wrong = Vec::new();
+    for way in ways() {
+        for (how, name, reads) in [
+            ("open", "n", "n"),
+            ("open-new", "n", "n"),
+            ("no-descriptor", "n", "n"),
+            ("mkdir", "n", "n/x"),
+            ("takes-away", "had", "had"),
+        ] {
+            for comes in [false, true] {
+                let scratch = common::Scratch::new("is-refused");
+                scratch.write("had", "A");
+                let record = record_of(way, &scratch.at, &["is-refused", how, name, reads], Stdio::null(), || {
+                    waits_until(way, &scratch.at.join("ready"));
+                    if comes {
+                        scratch.write(reads, "B");
+                    }
+                    fs::write(scratch.at.join("go-on"), "").unwrap();
+                });
+                let said = fs::read_to_string(scratch.at.join("out")).unwrap();
+                assert_eq!(said, if comes { "B\n" } else { "nothing\n" }, "{way}, {how}");
+                // Each of these waits for somebody by a file that this one makes.
+                let (_, mut gaps) = gaps_of(&record);
+                gaps.retain(|gap| !gap.starts_with("moved: go-on: "));
+                let is_whole = gaps.is_empty();
+                let here = |one: &&serde_json::Value| one["ask"]["file"] == reads;
+                let asked: Vec<_> = record["asked"].as_array().unwrap().iter().filter(here).collect();
+                // The digest of a file is in its answer. Of what was there or not at the first look nothing says what the unit read.
+                let has_it = asked.iter().any(|one| !one["got"]["found"].is_null()) && how != "takes-away";
+                if comes && is_whole && !has_it || !comes && !is_whole {
+                    wrong.push(format!("{way}, {how}, somebody comes: {comes}: {gaps:?}, {asked:?}"));
+                }
             }
         }
     }
