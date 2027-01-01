@@ -39,6 +39,7 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import type { AgentSettingResponse } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -7471,6 +7472,99 @@ test("a pending switch shows a failed delivery even after the reply deadline", a
     )
   );
 });
+
+type SettingChange = { readonly model: string } | { readonly thinking: string };
+
+function changeOf(input: SettingChange) {
+  return "model" in input
+    ? { setting: "model" as const, value: input.model }
+    : { setting: "thinking" as const, value: input.thinking };
+}
+
+async function renderAnAgentOverAcp(
+  answer: (input: SettingChange) => Promise<AgentSettingResponse>
+) {
+  const messages = spyOnSwitchSends();
+  const changes = answerRoute<
+    (session: string, input: SettingChange) => Promise<AgentSettingResponse>
+  >("PATCH", "/api/v2/agents/*").mockImplementation((_session, input) => answer(input));
+  spies.push(changes);
+  const view = await renderWithPickers([settingsFrame(1, { settable: true })]);
+  return { changes, messages, view };
+}
+
+test("a pick for an agent over ACP is a request to change the setting and never a message", async () => {
+  const user = userEvent.setup();
+  const answers = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const asked: SettingChange[] = [];
+  const { changes, messages, view } = await renderAnAgentOverAcp(async (input) => {
+    asked.push(input);
+    await answers[asked.length - 1]?.promise;
+    return { outcome: "set", ...changeOf(input) };
+  });
+  expect(screen.queryByTestId("agent-settings-notice")).not.toBeInTheDocument();
+
+  await pickIn(user, () => picker("Model"), "custom/model@v2:high");
+  expect((await screen.findByTestId("agent-switch-status")).textContent).toBe(
+    "Switching model to custom/model@v2:high…"
+  );
+  expect(held(picker("Model"))).toBe(true);
+  expect(held(picker("Thinking level"))).toBe(true);
+  answers[0]?.resolve();
+  await waitFor(() => expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument());
+  expect(held(picker("Model"))).toBe(false);
+  expect(picker("Model").textContent).toBe("anthropic/model-a");
+  view.frame(settingsFrame(3, { model: "custom/model@v2:high", settable: true }));
+  await waitFor(() => expect(picker("Model").textContent).toBe("custom/model@v2:high"));
+
+  await pickIn(user, () => picker("Thinking level"), "high");
+  expect((await screen.findByTestId("agent-switch-status")).textContent).toBe(
+    "Switching thinking level to high…"
+  );
+  answers[1]?.resolve();
+  await waitFor(() => expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument());
+  expect(changes.mock.calls.map(([session]) => session)).toEqual([SESSION, SESSION]);
+  expect(asked).toEqual([{ model: "custom/model@v2:high" }, { thinking: "high" }]);
+  expect(messages).not.toHaveBeenCalled();
+});
+
+test("an agent over ACP that refuses a change says why, and the header keeps its values", async () => {
+  const user = userEvent.setup();
+  await renderAnAgentOverAcp(async (input) => ({
+    outcome: "refused",
+    reason: "No API key for openai/model-c",
+    ...changeOf(input),
+  }));
+  await pickIn(user, () => picker("Model"), "openai/model-c");
+  await waitFor(() =>
+    expect(screen.getByTestId("agent-switch-status").textContent).toBe(
+      "The agent did not change it: No API key for openai/model-c"
+    )
+  );
+  expect(picker("Model").textContent).toBe("anthropic/model-a");
+  expect(held(picker("Model"))).toBe(false);
+});
+
+for (const [cause, words] of [
+  [
+    "timeout",
+    "The session did not answer the change. The header shows the model and thinking level it last reported.",
+  ],
+  ["no_responder", "The change reached no session. Nothing changed."],
+] as const) {
+  test(`a change that nobody answers (${cause}) says so and frees the pickers`, async () => {
+    const user = userEvent.setup();
+    const { changes } = await renderAnAgentOverAcp(async () => {
+      throw new ApiError(409, { cause, code: "AGENT_NO_ANSWER", error: "no answer" });
+    });
+    await pickIn(user, () => picker("Thinking level"), "low");
+    expect((await screen.findByTestId("agent-send-error")).textContent).toBe(words);
+    expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument();
+    expect(held(picker("Thinking level"))).toBe(false);
+    expect(picker("Thinking level").textContent).toBe("auto");
+    expect(changes).toHaveBeenCalledTimes(1);
+  });
+}
 
 const stoppedSwitch = (stopped: Error) =>
   stoppedWriteNote("the switch", "sent", {

@@ -47,6 +47,11 @@ type launcher struct {
 	clients   map[net.Conn]string
 	cancels   []string
 	gone      bool
+	options   json.RawMessage
+	sets      []string
+	refusal   string
+	silent    bool
+	hangsUp   bool
 	dials     int
 	reads     int
 	reading   func()
@@ -114,6 +119,21 @@ func (l *launcher) serve(conn net.Conn) {
 			}
 			l.cancels = append(l.cancels, l.clients[conn]+" stops "+stop.SessionID+" "+stop.Meta["dev.theorem.legion/turn"])
 		case "$/cancel_request":
+		case "session/set_config_option":
+			var change struct{ SessionID, ConfigID, Value string }
+			if err := json.Unmarshal(asked.Params, &change); err != nil {
+				l.t.Errorf("a change of a setting that does not decode: %v", err)
+			}
+			l.sets = append(l.sets, l.clients[conn]+" sets "+change.SessionID+" "+change.ConfigID+"="+change.Value)
+			switch {
+			case l.silent:
+			case l.hangsUp:
+				_ = conn.Close()
+			case l.refusal != "":
+				l.refuse(conn, asked.ID, l.refusal)
+			default:
+				l.write(conn, asked.ID, map[string]any{"configOptions": l.options})
+			}
 		case "_session/history":
 			var params legionacp.SessionHistoryParams
 			if err := json.Unmarshal(asked.Params, &params); err != nil {

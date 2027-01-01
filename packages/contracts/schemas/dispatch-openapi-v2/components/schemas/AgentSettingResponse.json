@@ -6,8 +6,22 @@
     },
     "outcome": {
       "enum": [
-        "set"
+        "set",
+        "refused"
       ],
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "setting": {
+      "enum": [
+        "model",
+        "thinking"
+      ],
+      "type": "string"
+    },
+    "value": {
       "type": "string"
     },
     "write_recipients": {
