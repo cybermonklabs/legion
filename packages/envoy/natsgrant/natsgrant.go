@@ -703,7 +703,9 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // of its own kind (KindDispatchListener): of the grant that every listener starts from (listenerGrant),
 // what this listener uses. It receives no webhook, takes no broker token and holds no session's
 // consumer, so of the CI state, merge state and spent-proof buckets it holds only what raises their
-// copies and makes the last of them, and nothing of the refusal history or the last-seen records. It
+// copies and makes the last of them, and nothing of the refusal history. Of the last-seen bucket it
+// leaves out the create alone: it answers Dispatch from the records, and a role claim sent to it
+// refreshes the claimant's entry and its last-seen record. It
 // keeps listenerGrant's denies but that of Dispatch's whole lane, and denies the resume lane too, since
 // a listener writes that lane only where it deletes a session's consumer.
 //
@@ -729,7 +731,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // in Dispatch cannot take a role from an agent at work.
 func DispatchListener(machineID string, storeWords []string) Permissions {
 	grant := publishing(listenerGrant(machineID), dispatchLane)
-	unused := slices.Concat(Refusals(machineID), LastSeen())
+	unused := append(Refusals(machineID), jsAPI+"STREAM.CREATE."+kvStream+bus.LastSeenBucket)
 	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket}
 	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
 		unused = append(unused, KVWrite(bucket)...)

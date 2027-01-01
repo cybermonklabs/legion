@@ -153,6 +153,8 @@ func startHubOn(t *testing.T, side roles.GroupSide, copies int, hub func(servers
 	p.stream, err = admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	require.NoError(t, bustest.ProvisionPrivateProjects(p.stream, copies))
+	_, err = p.stream.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.LastSeenBucket, Storage: nats.FileStorage, Replicas: copies})
+	require.NoError(t, err)
 	rolestoretest.ProvisionMissing(t, cluster, admin)
 	rolestoretest.Serve(t, admin, roles.Group{Side: side}, roles.Group{Side: side})
 	return p
