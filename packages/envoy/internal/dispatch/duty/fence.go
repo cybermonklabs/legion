@@ -1,7 +1,6 @@
 package duty
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -107,47 +106,31 @@ const readGeneration = `
 	from duty_lease_generations where name = $1 for share`
 
 // CheckFence is BeginFenced's check for a transaction that is open already: it holds the generation
-// of each fence that ctx carries to the end of tx, in name order, or answers ErrFenced and ends the
-// context of each fence whose generation moved once it has read them all, since the context of an
-// inner fence ends with its outer one. A caller whose check fails rolls tx back.
+// of each fence that ctx carries to the end of tx, the outer fence first. At the first fence whose
+// generation moved, it ends that fence's context with ErrFenced as its cause, which ends the
+// context of each fence inside it too, and answers ErrFenced without reading the others. The reads
+// take share locks and an advance locks one row, so no order of the reads can deadlock. A caller
+// whose check fails rolls tx back.
 func CheckFence(ctx context.Context, tx pgx.Tx) error {
-	held := slices.SortedFunc(slices.Values(fencesOf(ctx)), func(a, b heldFence) int { return cmp.Compare(a.name, b.name) })
-	if len(held) == 0 {
-		return nil
-	}
-	idle := held[0].idle
-	for _, fence := range held {
-		idle = min(idle, fence.idle)
-	}
 	locker, locks := tx.(rowLocker)
-	var moved []heldFence
-	endMoved := func() {
-		for _, fence := range moved {
-			fence.end(ErrFenced)
-		}
-	}
-	var refusal error
-	for _, fence := range held {
+	for _, fence := range fencesOf(ctx) {
 		var generation int64
-		args := []any{fence.name, strconv.FormatInt(idle.Milliseconds(), 10)}
+		args := []any{fence.name, strconv.FormatInt(fence.idle.Milliseconds(), 10)}
 		var err error
 		if locks {
 			err = locker.LockRow(ctx, readGeneration, args, &generation, nil)
 		} else {
 			err = tx.QueryRow(ctx, readGeneration, args...).Scan(&generation, nil)
 		}
-		if err == nil && generation == fence.generation {
-			continue
-		}
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			endMoved()
 			return fmt.Errorf("read the generation of the lease %s: %w", fence.name, err)
 		}
-		moved = append(moved, fence)
-		refusal = cmp.Or(refusal, fmt.Errorf("%w: %s is at %d, this holder's is %d", ErrFenced, fence.name, generation, fence.generation))
+		if err != nil || generation != fence.generation {
+			fence.end(ErrFenced)
+			return fmt.Errorf("%w: %s is at %d, this holder's is %d", ErrFenced, fence.name, generation, fence.generation)
+		}
 	}
-	endMoved()
-	return refusal
+	return nil
 }
 
 // WriteFenced runs write in a transaction BeginFenced opens with options, and commits it where

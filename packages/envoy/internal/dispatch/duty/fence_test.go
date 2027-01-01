@@ -271,47 +271,76 @@ func TestAFencedWriteInsideASecondLeaseNeedsBothGenerations(t *testing.T) {
 	}
 }
 
+// CheckFence reads each generation that its context carries in a transaction that is open already.
+// A transaction of Pool.BeginTx reads them with its own queries, and the opening of a transaction
+// of Pool.BeginInTurn through its LockRow, as the turn's callers do (delivery's pull request heads).
+// Each way fails the check where either of two generations moved, and ends only the context of the
+// fence that moved and those inside it.
 func TestTheCheckOfAnOpenTransactionNeedsEveryGenerationItsContextCarries(t *testing.T) {
 	t.Parallel()
-	for _, moved := range []string{"outer", "inner"} {
-		t.Run(moved, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			names := map[string]string{"outer": fencedLease, "inner": fencedLease + "-inner"}
-			advance := func(name string) duty.Fence {
-				t.Helper()
-				fence, err := duty.AdvanceGeneration(t.Context(), database.Pool, name)
-				if err != nil {
-					t.Fatal(err)
+	type rowLocker interface {
+		LockRow(ctx context.Context, sql string, args []any, dest ...any) error
+	}
+	for _, open := range []struct {
+		name    string
+		lockRow bool
+		check   func(t *testing.T, database *store.Store, ctx context.Context, check func(context.Context, pgx.Tx) error) error
+	}{
+		{"BeginTx", false, func(t *testing.T, database *store.Store, ctx context.Context, check func(context.Context, pgx.Tx) error) error {
+			t.Helper()
+			tx, err := database.Pool.BeginTx(t.Context(), pgx.TxOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+			return check(ctx, tx)
+		}},
+		{"BeginInTurn", true, func(t *testing.T, database *store.Store, ctx context.Context, check func(context.Context, pgx.Tx) error) error {
+			t.Helper()
+			tx, err := database.Pool.BeginInTurn(ctx, check)
+			if err == nil {
+				_ = tx.Rollback(context.WithoutCancel(t.Context()))
+			}
+			return err
+		}},
+	} {
+		for _, moved := range []string{"outer", "inner"} {
+			t.Run(open.name+"/"+moved, func(t *testing.T) {
+				t.Parallel()
+				database := storetest.Open(t)
+				names := map[string]string{"outer": fencedLease, "inner": fencedLease + "-inner"}
+				advance := func(name string) duty.Fence {
+					t.Helper()
+					fence, err := duty.AdvanceGeneration(t.Context(), database.Pool, name)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return fence
 				}
-				return fence
-			}
-			outer, endOuter := duty.WithFence(t.Context(), advance(names["outer"]))
-			t.Cleanup(endOuter)
-			inner, endInner := duty.WithFence(outer, advance(names["inner"]))
-			t.Cleanup(endInner)
-			check := func() error {
-				t.Helper()
-				tx, err := database.Pool.BeginTx(t.Context(), pgx.TxOptions{})
-				if err != nil {
-					t.Fatal(err)
+				outer, endOuter := duty.WithFence(t.Context(), advance(names["outer"]))
+				t.Cleanup(endOuter)
+				inner, endInner := duty.WithFence(outer, advance(names["inner"]))
+				t.Cleanup(endInner)
+				check := func(ctx context.Context, tx pgx.Tx) error {
+					if _, locks := tx.(rowLocker); locks != open.lockRow {
+						t.Errorf("the transaction of %s reads the generations through LockRow %t, want %t", open.name, locks, open.lockRow)
+					}
+					return duty.CheckFence(ctx, tx)
 				}
-				defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-				return duty.CheckFence(inner, tx)
-			}
-			if err := check(); err != nil {
-				t.Fatalf("control: the check while both generations stand: %v", err)
-			}
-			advance(names[moved])
-			if err := check(); !errors.Is(err, duty.ErrFenced) {
-				t.Fatalf("the check after the %s generation moved answered %v, want %v", moved, err, duty.ErrFenced)
-			}
-			if cause := context.Cause(inner); !errors.Is(cause, duty.ErrFenced) {
-				t.Errorf("the inner pass goes on after its check failed (cause %v), want it ended by %v", cause, duty.ErrFenced)
-			}
-			if ended := errors.Is(context.Cause(outer), duty.ErrFenced); ended != (moved == "outer") {
-				t.Errorf("after the %s generation moved, the outer pass ended %t (cause %v)", moved, ended, context.Cause(outer))
-			}
-		})
+				if err := open.check(t, database, inner, check); err != nil {
+					t.Fatalf("control: the check while both generations stand: %v", err)
+				}
+				advance(names[moved])
+				if err := open.check(t, database, inner, check); !errors.Is(err, duty.ErrFenced) {
+					t.Fatalf("the check after the %s generation moved answered %v, want %v", moved, err, duty.ErrFenced)
+				}
+				if cause := context.Cause(inner); !errors.Is(cause, duty.ErrFenced) {
+					t.Errorf("the inner pass goes on after its check failed (cause %v), want it ended by %v", cause, duty.ErrFenced)
+				}
+				if ended := errors.Is(context.Cause(outer), duty.ErrFenced); ended != (moved == "outer") {
+					t.Errorf("after the %s generation moved, the outer pass ended %t (cause %v)", moved, ended, context.Cause(outer))
+				}
+			})
+		}
 	}
 }
