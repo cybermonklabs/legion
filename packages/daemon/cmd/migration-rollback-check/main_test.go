@@ -13,6 +13,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv(runAsChecker) == "1" {
+		main()
+		os.Exit(0)
+	}
 	fixtureenv.MustGuard()
 	os.Exit(runUnderAHomeOfThePackagesOwn(m))
 }

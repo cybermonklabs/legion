@@ -33,6 +33,13 @@ Combobox only hides outside content from assistive technology when its root opts
 Input focus, popup guards, dismissal, Autocomplete and other floating controls keep their
 existing behavior. The popup consumer checks the outside control's exposure and keyboard focus.
 
+Editors behind a modal (markOthers): an `aria-live` element inside an editable region no longer
+keeps the parts around it readable, so the region is hidden as a whole. Why: Base UI set
+`aria-hidden` on the parts beside such an element, inside the editor, and ProseMirror draws its
+content again when an attribute there changes. A decision's card in a document lost its state, and
+with it the dialog that it had just opened. Proved by packages/design/src/ui/Dialog.test.tsx and, in
+a document, by packages/dispatch/e2e/ask-card-menu.e2e.ts.
+
 diff --git a/combobox/popup/ComboboxPopup.mjs b/combobox/popup/ComboboxPopup.mjs
 --- a/combobox/popup/ComboboxPopup.mjs
 +++ b/combobox/popup/ComboboxPopup.mjs
@@ -809,3 +816,27 @@ diff --git a/menu/root/MenuRoot.js b/menu/root/MenuRoot.js
 +    syncKeyboardFocusOnOpen: !virtualFocus && parent.type === undefined,
      allowEscape: virtualFocus && loopFocus && allowEscape,
      orientation,
+diff --git a/floating-ui-react/utils/markOthers.mjs b/floating-ui-react/utils/markOthers.mjs
+--- a/floating-ui-react/utils/markOthers.mjs
++++ b/floating-ui-react/utils/markOthers.mjs
+@@ -62,7 +62,7 @@
+   const hiddenElements = [];
+   const markedElements = [];
+   if (ariaHidden) {
+-    const ariaLiveElements = correctElements(body, Array.from(body.querySelectorAll('[aria-live]')));
++    const ariaLiveElements = correctElements(body, Array.from(body.querySelectorAll('[aria-live]')).filter(element => element.closest('[contenteditable]:not([contenteditable="false"])') === null));
+     const controlElements = avoidElements.concat(ariaLiveElements);
+     const controlTargets = collectOutsideElements(body, buildKeepSet(controlElements), new Set(controlElements));
+     controlTargets.forEach(node => {
+diff --git a/floating-ui-react/utils/markOthers.js b/floating-ui-react/utils/markOthers.js
+--- a/floating-ui-react/utils/markOthers.js
++++ b/floating-ui-react/utils/markOthers.js
+@@ -69,7 +69,7 @@
+   const hiddenElements = [];
+   const markedElements = [];
+   if (ariaHidden) {
+-    const ariaLiveElements = correctElements(body, Array.from(body.querySelectorAll('[aria-live]')));
++    const ariaLiveElements = correctElements(body, Array.from(body.querySelectorAll('[aria-live]')).filter(element => element.closest('[contenteditable]:not([contenteditable="false"])') === null));
+     const controlElements = avoidElements.concat(ariaLiveElements);
+     const controlTargets = collectOutsideElements(body, buildKeepSet(controlElements), new Set(controlElements));
+     controlTargets.forEach(node => {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -49,7 +48,7 @@ func (s *SessionConsumers) Standing(ctx context.Context, sessionID string, subje
 	start = SessionConsumerStart{
 		Name: info.Name, CreatedAt: info.Created, StartSeq: floor + 1, Gap: floor+1 < state.firstSeq, StreamID: state.id,
 		AckFloor: floor, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: info.NumAckPending > 0,
-		HandedOut: handedOutBefore(info),
+		HandedOut: handedOutBefore(info), Steps: []SessionConsumerStep{foundStep(info)},
 	}.withPrior(info)
 	s.doubtEnd(ctx, sessionID, start, state)
 	start.Unsettled = s.unsettledEnd(sessionID)
@@ -79,13 +78,8 @@ func (s *SessionConsumers) filtersOf(sessionID string, subjects []string) ([]str
 }
 
 func covers(config jetstream.ConsumerConfig, filters []string) bool {
-	var stands [][]string
-	for _, filter := range append(slices.Clone(config.FilterSubjects), config.FilterSubject) {
-		stands = append(stands, strings.Split(filter, "."))
-	}
-	return !slices.ContainsFunc(filters, func(filter string) bool {
-		return !subjectCoveredByFilters(strings.Split(filter, "."), stands)
-	})
+	follows := filterCoverage(filterSubjectsOf(config))
+	return !slices.ContainsFunc(filters, func(filter string) bool { return !follows(filter) })
 }
 
 // NoteStart writes the start that only this process holds for the session's next consumer, kept or the one
@@ -103,7 +97,7 @@ func (s *SessionConsumers) NoteStart(ctx context.Context, sessionID string, kept
 	if start == 0 {
 		return false, nil
 	}
-	if _, err := s.recordDeregisteredFloor(ctx, sessionID, start-1, s.handedOutOf(name), time.Time{}, s.isPendingPastEnd(name)); err != nil {
+	if _, err := s.recordDeregisteredFloor(ctx, sessionID, start-1, s.handedOutFor(sessionID, name), time.Time{}, s.isPendingPastEnd(name)); err != nil {
 		return false, err
 	}
 	s.forgetStart(name)
@@ -147,7 +141,7 @@ func (s *SessionConsumers) forgetStart(name string) {
 	s.pendingMu.Lock()
 	s.setPendingStartLocked(name, 0)
 	if sent, underWay := s.creating[name]; underWay {
-		sent.start.StartSeq = 0
+		sent.start.StartSeq, sent.start.Clamped = 0, false
 		s.creating[name] = sent
 	}
 	s.pendingMu.Unlock()
