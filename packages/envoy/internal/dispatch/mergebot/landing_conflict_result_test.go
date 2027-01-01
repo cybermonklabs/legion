@@ -399,6 +399,20 @@ func TestALandingIgnoresConflictOnAStaleBase(t *testing.T) {
 	}
 }
 
+func TestALandingChecksGitAgainAfterA405(t *testing.T) {
+	w := newWaitingLanding(t, 2)
+	w.g.refuse[1] = notMergeable
+	w.step(t)
+	w.requireMerges(t, "first merge call", "merge #1 head-1")
+	delete(w.g.refuse, 1)
+	w.builder.landConflict = &conflicts.StageConflict{Number: 1, Files: []string{"changed-conflict"}}
+	w.stepAfter(t, time.Minute)
+	w.requireMerges(t, "after the fresh Git check", "merge #1 head-1", "merge #2 head-2")
+	if left := departures(t, w.stagingRig, w.staging); len(left) != 1 || left[1].reason != mergebot.LeftConflict || left[1].test != "changed-conflict" {
+		t.Fatalf("departures = %+v, want the conflict reported on the second attempt", left)
+	}
+}
+
 // The journal holds the refusals with their times, so a bot that restarts after one calls again a
 // minute after that refusal, and counts the call as the second.
 func TestALandingCountsARefusalAcrossARestart(t *testing.T) {
