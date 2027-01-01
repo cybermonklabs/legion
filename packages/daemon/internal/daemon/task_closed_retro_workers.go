@@ -114,7 +114,7 @@ type closedTaskReleases struct {
 	last map[string]string
 }
 
-const closedTaskReleaseLine = "task release: the reconcile of a done issue releases its tasks, except those a retro after the close still uses"
+const closedTaskReleaseLine = "task release: the reconcile of a done issue releases its tasks, except those a retro after the close still uses and each production check that continues after the close"
 
 // note logs the decision of a closed issue's reconcile unless it logged the same last time while it kept a
 // task. A reconcile of an issue that is not closed, or that keeps no own task, forgets the issue, so a later
@@ -146,8 +146,9 @@ func (r *closedTaskReleases) note(log *slog.Logger, issue string, facts taskgrap
 }
 
 // closedTaskDecision names each own task of a closed issue that the decision releases, and each it keeps,
-// with why. A stop releases every task; the close releases each task but a retro's and an open retro after
-// the close's worker's, which a cancel or a release under way still releases.
+// with why. A stop releases every task; the close releases each task but a retro's, an open retro after
+// the close's worker's and a production check's that continues after the close, which a cancel or a release
+// under way still releases.
 func closedTaskDecision(facts taskgraph.Issue, actions []taskgraph.Action, workers map[string]claim.Token) (released, kept []string) {
 	releases := make(map[string]bool)
 	for _, action := range actions {
@@ -160,7 +161,7 @@ func closedTaskDecision(facts taskgraph.Issue, actions []taskgraph.Action, worke
 		if slot.Key == "" || slot.TeamRun == "" || slot.TeamRun != facts.TeamRun {
 			continue
 		}
-		exempt := slot.RetroWorker || slot.Role == string(claim.RoleRetro)
+		exempt := slot.RetroWorker || slot.Role == string(claim.RoleRetro) || slot.ContinueAfterClose
 		switch {
 		case releases[slot.Key]:
 			why := "the issue is done"
@@ -177,6 +178,8 @@ func closedTaskDecision(facts taskgraph.Issue, actions []taskgraph.Action, worke
 			kept = append(kept, fmt.Sprintf("%s (its worker %s works the retro after the close)", slot.Key, workers[slot.Key]))
 		case slot.Role == string(claim.RoleRetro):
 			kept = append(kept, fmt.Sprintf("%s (the retro after the close uses it)", slot.Key))
+		case slot.ContinueAfterClose:
+			kept = append(kept, fmt.Sprintf("%s (its production check continues after the close)", slot.Key))
 		}
 	}
 	return released, kept
