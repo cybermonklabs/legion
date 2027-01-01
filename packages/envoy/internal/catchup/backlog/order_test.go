@@ -9,7 +9,7 @@ import (
 func TestReaderTouchKeepsRidingGeneration(t *testing.T) {
 	t.Parallel()
 	at := time.Unix(1000, 0)
-	m := New[fullText](0, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](0, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("first")
 	request := Request{SID: "one", Listed: []uint64{2, 1}, Whole: true, Old: 3, Last: 2, Mailbox: "first"}
 	var pages []Answer[fullText]
@@ -29,7 +29,7 @@ func TestReaderTouchKeepsRidingGeneration(t *testing.T) {
 func TestReaderBlindHorizon(t *testing.T) {
 	t.Parallel()
 	at := time.Unix(1000, 0)
-	m := New[fullText](0, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](0, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("first")
 	m.Ask(at, 1, Request{SID: "one", Listed: []uint64{1}, Whole: true, Old: 4001, Last: 4000, Mailbox: "first"}, func(Answer[fullText]) {})
 	m.Ask(at, 2, Request{SID: "two", After: 2000, Listed: []uint64{4000}, Old: 4001, Last: 4000, Mailbox: "first"}, func(Answer[fullText]) {})
@@ -42,7 +42,7 @@ func TestReaderBlindHorizon(t *testing.T) {
 func TestReaderLeaderAnswerReorders(t *testing.T) {
 	t.Parallel()
 	at := time.Unix(1000, 0)
-	m := New[fullText](0, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](0, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("first")
 	var got Answer[fullText]
 	m.Ask(at, 1, Request{SID: "one", Listed: []uint64{3, 2}, Whole: true, Old: 4, Last: 3, Mailbox: "first", Misfit: true}, func(page Answer[fullText]) { got = page })

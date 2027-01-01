@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -61,12 +60,6 @@ func NewStillHubRig(t *testing.T, configure func(*core.DeliveryHubForTest)) *Hub
 	t.Helper()
 	handler, database, deps := NewTestServer(t, TestServerOptions{})
 	return HubOn(t, handler, database, deps, NewStillHubClock(), configure)
-}
-
-func NewDeafHubRig(t *testing.T, clock *FakeHubClock, configure func(*core.DeliveryHubForTest)) *HubRig {
-	t.Helper()
-	handler, database, deps := NewTestServer(t, TestServerOptions{})
-	return deafHubOnStore(t, handler, database, deps, deps.Store, clock, configure)
 }
 
 type FakeHubClock struct {
@@ -137,13 +130,6 @@ func HubOn(t *testing.T, handler http.Handler, database *store.Store, deps core.
 
 func HubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, hubStore *store.Store, clock *FakeHubClock, configure func(*core.DeliveryHubForTest)) *HubRig {
 	t.Helper()
-	rig := deafHubOnStore(t, handler, database, deps, hubStore, clock, configure)
-	rig.Notices.Run(t)
-	return rig
-}
-
-func deafHubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, hubStore *store.Store, clock *FakeHubClock, configure func(*core.DeliveryHubForTest)) *HubRig {
-	t.Helper()
 	rig := &HubRig{Handler: handler, Database: database, Deps: deps, Notices: apitest.NewNoticeHub(database), Clock: clock}
 	lifetime, cancel := context.WithCancel(context.Background())
 	served := DirectServer(deps)
@@ -153,7 +139,6 @@ func deafHubOnStore(t *testing.T, handler http.Handler, database *store.Store, d
 	hubDeps.Store = hubStore
 	hubServed := DirectServer(hubDeps)
 	(*api.ServerEventRelayForTest(hubServed)) = rig.Relay
-	(*api.ServerDeliveryChangesForTest(hubServed)) = delivery.NewChangeMover(lifetime, hubStore.Pool)
 	rig.Hub = api.NewDeliveryHubForTest(hubServed, lifetime, clock)
 	hubServed.DeliveryHub = rig.Hub
 	rig.Join = JoinOf(hubServed)
@@ -164,9 +149,10 @@ func deafHubOnStore(t *testing.T, handler http.Handler, database *store.Store, d
 	}
 	rig.Stop = func() {
 		cancel()
-		testwait.Returns(t, "the goroutines of the hub (each generation's intake, worker and access check), of the relay and of the change mover to return once their lifetime ended", rig.Join)
+		testwait.Returns(t, "the goroutines of the hub (each generation's intake, worker and access check) and of the relay to return once their lifetime ended", rig.Join)
 	}
 	testcleanup.Add(t, rig.Stop)
+	rig.Notices.Run(t)
 	return rig
 }
 
@@ -182,30 +168,10 @@ func (r *HubRig) observeHub() {
 	}
 }
 
-func (r *HubRig) ChangeCursor() int64 {
-	core.DeliveryHubMuForTest(r.Hub).Lock()
-	defer core.DeliveryHubMuForTest(r.Hub).Unlock()
-	return core.HubGenerationChangeForTest(core.DeliveryHubGenerationForTest(r.Hub)).Seq
-}
-
 func (r *HubRig) Settle(t *testing.T) {
 	t.Helper()
-	head, err := delivery.ChangesHead(t.Context(), r.Database.Pool)
-	if err != nil {
-		t.Fatalf("read the newest delivery change: %v", err)
-	}
-	latest := head.Seq
-	r.WaitChangeCursor(t, latest)
 	r.WaitForEventCursor(t, apitest.EventHead(t, r.Database), "the log's head before the measurement")
-	r.waitNothingOwed(t, latest)
-}
-
-func (r *HubRig) WaitChangeCursor(t *testing.T, latest int64) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the hub's change cursor to reach %d, the newest delivery change", latest), func() (int64, bool) {
-		seq := r.ChangeCursor()
-		return seq, seq >= latest
-	})
+	r.waitNothingOwed(t)
 }
 
 func (r *HubRig) PassQuiet(t *testing.T) {
@@ -226,9 +192,9 @@ func (r *HubRig) RequireNothingSentPastQuiet(t *testing.T, conn *FakeLiveConn, a
 	r.RequireNothingSent(t, conn, after)
 }
 
-func (r *HubRig) waitNothingOwed(t *testing.T, latest int64) {
+func (r *HubRig) waitNothingOwed(t *testing.T) {
 	t.Helper()
-	owed := func() (int64, []string) {
+	owed := func() []string {
 		now, still := r.Clock.Now(), r.Clock.StandsStill()
 		core.DeliveryHubMuForTest(r.Hub).Lock()
 		defer core.DeliveryHubMuForTest(r.Hub).Unlock()
@@ -240,14 +206,13 @@ func (r *HubRig) waitNothingOwed(t *testing.T, latest int64) {
 			}
 		}
 		slices.Sort(busy)
-		return core.HubGenerationChangeForTest(generation).Seq, busy
+		return busy
 	}
-	testwait.Until(t, fmt.Sprintf("the hub to owe nothing for the delivery changes through %d (what it still owed)", latest), func() (string, bool) {
+	testwait.Until(t, "the hub to owe nothing (what it still owed)", func() (string, bool) {
 		intake := r.IntakeOwes()
 		core.DeliveryHubCatchUpNowForTest(r.Hub)
-		changeSeq, busy := owed()
-		return fmt.Sprintf("change cursor %d of %d, views owing work %v, the intake owes %q", changeSeq, latest, busy, intake),
-			intake == "" && changeSeq >= latest && len(busy) == 0
+		busy := owed()
+		return fmt.Sprintf("views owing work %v, the intake owes %q", busy, intake), intake == "" && len(busy) == 0
 	})
 }
 
@@ -283,9 +248,7 @@ func (r *HubRig) IntakeOwes() string {
 	switch {
 	case core.HubHeardConnectedForTest(&heard):
 		return "the catch-up a connected listener is owed"
-	case *core.HubHeardChangesForTest(&heard):
-		return "a catch-up of the change log"
-	case *core.HubHeardEventsForTest(&heard):
+	case core.HubHeardEventsForTest(&heard):
 		return "a read of the event log"
 	case r.Count(0, NoteIs("events seeded")) == 0:
 		return "its start"
@@ -295,7 +258,7 @@ func (r *HubRig) IntakeOwes() string {
 	return ""
 }
 
-func (r *HubRig) eventsThrough() int64 {
+func (r *HubRig) EventsThrough() int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var highest int64
@@ -319,14 +282,10 @@ func (r *HubRig) EventsApplied(since int) []int64 {
 	return applied
 }
 
-func (r *HubRig) Cursors() (changeSeq, eventCursor int64) {
-	return r.ChangeCursor(), r.eventsThrough()
-}
-
 func (r *HubRig) WaitForEventCursor(t *testing.T, want int64, what string) {
 	t.Helper()
 	horizontest.PollInProcess(t, fmt.Sprintf("the hub's event log through %d (%s)", want, what), r.Database, func() bool {
-		return r.eventsThrough() >= want
+		return r.EventsThrough() >= want
 	})
 }
 
@@ -541,7 +500,7 @@ func FreshViewBody(t *testing.T, handler http.Handler, kind string, body json.Ra
 	if kind == core.LegionBoardViewForTest {
 		return apitest.GetBody(t, handler, "/api/v1/projects/"+shape.Project+"/legion/board")
 	}
-	return apitest.GetBody(t, handler, "/api/v1/issues/"+shape.Issue+"/legion")
+	return apitest.LegionIssueBody(t, handler, shape.Issue)
 }
 
 func RequireLandsOnRead(t *testing.T, handler http.Handler, kind string, held json.RawMessage, delta core.DeliveryLiveDelta) json.RawMessage {
