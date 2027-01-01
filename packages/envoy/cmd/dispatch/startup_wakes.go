@@ -5,6 +5,7 @@ import (
 
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -110,6 +111,10 @@ func (state *startupState) configureWakes() {
 		// kept for one release: file-search-roll-repair
 		Membership: wakeFor(jobFileTextExtractor, processes.MembershipChannel),
 	}
+	var versionWordsWakes [search.VersionWordsBuilders]<-chan struct{}
+	for builder := range versionWordsWakes {
+		versionWordsWakes[builder] = wakeFor(jobVersionWords, events.SearchQueueChannel)
+	}
 	outboxEventsWake := wakeFor(jobOutboxPublisher, events.EventsChannel)
 	if runner.allows(jobEventWakes) {
 		state.configureLogWaker()
@@ -145,6 +150,7 @@ func (state *startupState) configureWakes() {
 		pushReleased:           pushReleased,
 		searchItemsQueue:       searchItemsQueueWake,
 		fileText:               fileTextWakes,
+		versionWords:           versionWordsWakes,
 		outboxEvents:           outboxEventsWake,
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,
