@@ -45,8 +45,8 @@ type mentionStall struct {
 }
 
 type MentionListenerSend struct {
-	Session, Body, Key string
-	Duplicate          bool
+	Session, Role, Body, Payload, Key string
+	Duplicate                         bool
 }
 
 func (s MentionListenerSend) Is(session, body string) bool {
@@ -119,7 +119,9 @@ func NewMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var request struct {
 				TargetSession  string `json:"target_session"`
+				Role           string `json:"role"`
 				Message        string `json:"message"`
+				Payload        string `json:"payload"`
 				IdempotencyKey string `json:"idempotency_key"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -146,7 +148,7 @@ func NewMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 				state.delivered[frame] = struct{}{}
 			}
 			landedSend := MentionListenerSend{
-				Session: request.TargetSession, Body: request.Message,
+				Session: request.TargetSession, Role: request.Role, Body: request.Message, Payload: request.Payload,
 				Key: request.IdempotencyKey, Duplicate: repeat,
 			}
 			state.sends = append(state.sends, landedSend)
