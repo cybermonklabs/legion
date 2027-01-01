@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -93,6 +93,16 @@ func (a *application) carry(dir string, version *string, sumsFile string, names 
 			return err
 		}
 	}
+	// A files list decides what bun pm pack puts in the plugin. carry writes the launchers and the
+	// stamp into it by their literal names, which no include pattern can keep out; only an
+	// exclusion (an entry starting with !) can, and Bun applies one wherever it stands in the list,
+	// so carry refuses the manifest before it writes anything.
+	files, listsFiles := m["files"].([]any)
+	for _, value := range files {
+		if pattern, ok := value.(string); ok && strings.HasPrefix(pattern, "!") {
+			return fmt.Errorf("%s: files holds the exclusion %q, which could leave the launchers or %s out of the package; list the files to pack without an exclusion", manifestPath, pattern, stampFile)
+		}
+	}
 	bins := object(m["bin"])
 	for _, name := range names {
 		if bins != nil {
@@ -129,9 +139,21 @@ func (a *application) carry(dir string, version *string, sumsFile string, names 
 				stamp.Assets[platform.platform()] = releaseAsset(*version, repository(), platform, sha)
 			}
 		}
-		if files, exists := m["files"].([]any); exists && !packsStamp(files) {
-			m["files"] = append(files, stampFile)
+	}
+	if listsFiles {
+		entries := make([]string, 0, len(names)+1)
+		for _, name := range names {
+			entries = append(entries, "bin/"+name)
 		}
+		if version != nil {
+			entries = append(entries, stampFile)
+		}
+		for _, entry := range entries {
+			if !slices.Contains(files, any(entry)) {
+				files = append(files, entry)
+			}
+		}
+		m["files"] = files
 	}
 	launcher, err := os.ReadFile(filepath.Join(a.repo, launcherFile))
 	if err != nil {
@@ -154,44 +176,10 @@ func (a *application) carry(dir string, version *string, sumsFile string, names 
 			return err
 		}
 	}
-	if version != nil || bins != nil || held {
+	if version != nil || bins != nil || held || listsFiles {
 		return writeJSON(manifestPath, m, "  ")
 	}
 	return nil
-}
-
-func packsStamp(files []any) bool {
-	for _, value := range files {
-		pattern, ok := value.(string)
-		if !ok {
-			continue
-		}
-		pattern = strings.TrimPrefix(pattern, "./")
-		directories := strings.HasSuffix(pattern, "/")
-		pattern = strings.TrimSuffix(pattern, "/")
-		if directories && strings.ContainsAny(pattern, "*?[") {
-			continue
-		}
-		parts := strings.Split(pattern, "/")
-		if matchGlob(parts, []string{"bin"}) || matchGlob(parts, strings.Split(stampFile, "/")) {
-			return true
-		}
-	}
-	return false
-}
-
-func matchGlob(pattern, name []string) bool {
-	if len(pattern) == 0 {
-		return len(name) == 0
-	}
-	if pattern[0] == "**" {
-		return matchGlob(pattern[1:], name) || (len(name) > 0 && matchGlob(pattern, name[1:]))
-	}
-	if len(name) == 0 {
-		return false
-	}
-	matched, _ := path.Match(pattern[0], name[0])
-	return matched && matchGlob(pattern[1:], name[1:])
 }
 
 func writeJSON(file string, value any, indent string) error {

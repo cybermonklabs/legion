@@ -133,7 +133,7 @@ func TestCarryLaunchersAndHeldTag(t *testing.T) {
 			manifest := filepath.Join(dir, "package.json")
 			put(t, manifest, `{"files":["bin/**"],"bin":{"dispatch":"bin/dispatch"},"publishConfig":{"access":"public"}}`)
 			runCommand(t, repo, nil, 0, "", "carry", tc.plugin, dir)
-			bin := `{"dispatch":"bin/dispatch"`
+			bin, files := `{"dispatch":"bin/dispatch"`, `["bin/**"`
 			for _, name := range tc.names {
 				file := filepath.Join(dir, "bin", name)
 				info, err := os.Lstat(file)
@@ -143,13 +143,14 @@ func TestCarryLaunchersAndHeldTag(t *testing.T) {
 				same(t, info.Mode(), fs.FileMode(0o755))
 				same(t, get(t, file), fixtureLauncher)
 				bin += fmt.Sprintf(`,%q:%q`, name, "bin/"+name)
+				files += fmt.Sprintf(`,%q`, "bin/"+name)
 			}
 			entries, err := os.ReadDir(filepath.Join(dir, "bin"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			same(t, len(entries), len(tc.names))
-			sameJSON(t, get(t, manifest), `{"files":["bin/**"],"bin":`+bin+`},"publishConfig":{"access":"public"`+tc.tag+`}}`)
+			sameJSON(t, get(t, manifest), `{"files":`+files+`],"bin":`+bin+`},"publishConfig":{"access":"public"`+tc.tag+`}}`)
 		})
 	}
 }
@@ -159,10 +160,10 @@ const pins = `"@sjawhar/legion-cli-linux-x64":"1.2.3","@sjawhar/legion-cli-linux
 func TestCarryPinsAndStamp(t *testing.T) {
 	t.Setenv("GITHUB_REPOSITORY", "example/fixture")
 	for _, tc := range []struct{ name, files, wantFiles string }{
-		{"without sums", `["bin"]`, `["bin"]`},
-		{"glob already packs stamp", `["./bin/**"]`, `["./bin/**"]`},
-		{"glob of directories packs no file", `["./bin/**/"]`, `["./bin/**/","bin/legion-cli.json"]`},
-		{"pack stamp alongside launcher", `["dist","bin/alpha"]`, `["dist","bin/alpha","bin/legion-cli.json"]`},
+		{"without sums", `["bin"]`, `["bin","bin/alpha","bin/beta","bin/legion-cli.json"]`},
+		{"glob of every file", `["./bin/**"]`, `["./bin/**","bin/alpha","bin/beta","bin/legion-cli.json"]`},
+		{"glob of directories packs no file", `["./bin/**/"]`, `["./bin/**/","bin/alpha","bin/beta","bin/legion-cli.json"]`},
+		{"listed entries stay as they are", `["dist","bin/alpha","bin/legion-cli.json"]`, `["dist","bin/alpha","bin/legion-cli.json","bin/beta"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, dir := fixtureRepo(t, `{"alpha":`+alpha+`,"beta":`+beta+`}`), t.TempDir()
@@ -189,10 +190,82 @@ func TestCarryPinsAndStamp(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, members, _ := inspectTar(t, filepath.Join(destination, npmTarball("@sjawhar/sample", "9.9.9")))
-			if _, packed := members["package/"+stampFile]; !packed {
-				t.Errorf("bun pm pack left %s out of the tarball for files %s", stampFile, tc.wantFiles)
+			for _, file := range []string{"bin/alpha", "bin/beta", stampFile} {
+				if _, packed := members["package/"+file]; !packed {
+					t.Errorf("bun pm pack left %s out of the tarball for files %s", file, tc.wantFiles)
+				}
 			}
 		})
+	}
+}
+
+// carryFileForms are package.json files lists, among them the forms whose packing Go's path.Match
+// or a reading without exclusions would misjudge: a bracket class ([!l] is "not l" to Bun and a
+// class of ! and l to path.Match), a directory pattern, a trailing slash on a file's path.
+var carryFileForms = [][]string{
+	{"bin"}, {"bin/"}, {"./bin"}, {"./bin/"}, {"bin/*"}, {"bin/**"}, {"./bin/**/"}, {"bin/*/"}, {"bin/**/*"},
+	{"*"}, {"**"}, {"**/*"}, {"b*"}, {"b?n"}, {"[b]in"}, {"bin/legion-cli.json"}, {"bin/*.json"}, {"bin/legion-cli.*"},
+	{"**/legion-cli.json"}, {"bin/alpha"}, {"bin/[!l]*"}, {"bin/[^l]*"}, {"/bin"}, {"{bin,dist}"}, {"bin/**/*.json"},
+	{"*/"}, {"**/"}, {"dist", "bin/alpha"}, {"b*/"}, {"./bin/*"}, {"bin/./"}, {"bin//"}, {"*/legion-cli.json"},
+	{"bin/l*"}, {"bin/legion-cli.json/"}, {"bi[n]/"}, {"b*/**"}, {"**/bin"}, {"**/bin/"}, {"bin/**/**"}, {"dist"},
+}
+
+// TestCarryFilesPackWithBun packs each files form after carry with the real bun pm pack: the
+// tarball holds both launchers and the stamp, and carry kept every entry it was given, in order.
+func TestCarryFilesPackWithBun(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "example/fixture")
+	sums := filepath.Join(t.TempDir(), "SHA256SUMS")
+	put(t, sums, fixtureSums())
+	repo := fixtureRepo(t, `{"alpha":`+alpha+`,"beta":`+beta+`}`)
+	for _, form := range carryFileForms {
+		given, err := json.Marshal(form)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Run(string(given), func(t *testing.T) {
+			dir := t.TempDir()
+			put(t, filepath.Join(dir, "dist/x.js"), "")
+			manifest := filepath.Join(dir, "package.json")
+			put(t, manifest, `{"name":"@sjawhar/sample","version":"9.9.9","files":`+string(given)+`}`)
+			runCommand(t, repo, nil, 0, "", "carry", "future", dir, "--version", "1.2.3", "--sums", sums)
+			var written struct{ Files []string }
+			if err := json.Unmarshal([]byte(get(t, manifest)), &written); err != nil {
+				t.Fatal(err)
+			}
+			if len(written.Files) < len(form) || !reflect.DeepEqual(written.Files[:len(form)], form) {
+				t.Fatalf("carry changed the given entries %s: files is now %q", given, written.Files)
+			}
+			destination := t.TempDir()
+			if _, err := (processRunner{os.Stderr}).Run(t.Context(), dir, nil, "bun", "pm", "pack", "--ignore-scripts", "--quiet", "--destination", destination); err != nil {
+				t.Fatal(err)
+			}
+			_, members, _ := inspectTar(t, filepath.Join(destination, npmTarball("@sjawhar/sample", "9.9.9")))
+			for _, file := range []string{"bin/alpha", "bin/beta", stampFile} {
+				if _, packed := members["package/"+file]; !packed {
+					t.Errorf("bun pm pack left %s out of the tarball for files %q", file, written.Files)
+				}
+			}
+		})
+	}
+}
+
+// TestCarryRefusesFileExclusions: Bun applies a ! entry of files wherever it stands, also over an
+// entry carry adds after it, so carry refuses one before it writes anything.
+func TestCarryRefusesFileExclusions(t *testing.T) {
+	repo := fixtureRepo(t, `{"alpha":`+alpha+`,"beta":`+beta+`}`)
+	for _, files := range []string{
+		`["bin","!bin/legion-cli.json"]`, `["bin","!bin/*.json"]`, `["bin/","!bin/legion-cli.json"]`,
+		`["bin/alpha","!bin/legion-cli.json"]`, `["!bin/legion-cli.json","bin"]`, `["bin/**/","!bin/legion-cli.json"]`,
+		`["bin","!bin/beta"]`, `["bin","!dist"]`,
+	} {
+		for _, args := range [][]string{{"--version", "1.2.3"}, nil} {
+			dir := t.TempDir()
+			manifest := filepath.Join(dir, "package.json")
+			put(t, manifest, `{"name":"@sjawhar/sample","version":"9.9.9","files":`+files+`}`)
+			runCommand(t, repo, nil, 1, "files holds the exclusion", append([]string{"carry", "future", dir}, args...)...)
+			same(t, get(t, manifest), `{"name":"@sjawhar/sample","version":"9.9.9","files":`+files+`}`)
+			absent(t, filepath.Join(dir, "bin"))
+		}
 	}
 }
 
