@@ -512,7 +512,8 @@ only the restore Job reads the dump bucket.
 `cluster.sh run-job` submits each manifest as the account that runs it;
 the Cloud SQL shape campaign (`cloudsql-shapes.md`) runs it from INFRA's issue pod as `legion-infra-worker`, which RoleBinding `dispatch-scratch` admits.
 Production data goes to no shared build namespace or bucket; single-machine checks without it (`stack.sh`) run in the build namespace.
-A campaign's `-prewarm-at`, and `--prewarm-at` of `shape`, count from the start of a restart step's replay, its warm-up included.
+A campaign's `-prewarm-at`, and `--prewarm-at` of `shape`, count from the start of a restart step's load, its warm-up included.
+`loadgen run` first makes its lists from the copy, 20 to 40 minutes at ten times: `cluster.sh` waits up to 5,400 s for them, then stops the run and fails the step with no load sent.
 Both are refused unless they are at least 3 minutes past the warm-up and less than the warm-up and `-prewarm-duration` together: 35m fits a warm-up of 30m and a window of 30m, 20m does not.
 The 3 minutes are for the load's set-up, which takes about a minute before the window opens, and for a window beside a neighbour load, which waits for the next full minute.
 Campaign recall checks require `-recall-launcher` with `-recall-command` and the launcher's three original `-recall-input` files.
@@ -1050,6 +1051,7 @@ With `-accepted FILE` the sender lists each 2xx answer, and `loadgen intake-chec
 `loadgen judge` writes one line a measure in *REPORT.md* and *report.json*: its state (pass, fail or unmeasured; *REPORT.md* adds `(reported)` for a measure not deciding the verdict, *report.json*'s `gated` false), value, limit, reason and, for a percentile or share, the counts behind it.
 A measure the run cannot read is *unmeasured*, never a pass.
 *REPORT.md*'s `PostgreSQL:` line and *report.json*'s `run` give the versions (`postgres_version`, `dump_server_version`, `copy_server_version`), from *meta.json* and its `copy.postgres`.
+`run.lists_s` (*meta.json*'s `lists_s`) is how many seconds `loadgen run` took to make its lists before its load began; it gates nothing.
 Each `replay-mix`/`tenfold --report-note TEXT` (repeatable, deciding nothing) and applied `-mix-change` with its numbers is a line under *REPORT.md*'s header, in order, as in *report.json*'s `notes` or `run.mix_changes`.
 
 | Measures | Limit |

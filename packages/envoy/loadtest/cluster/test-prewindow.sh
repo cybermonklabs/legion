@@ -361,8 +361,8 @@ got=$(grep '^webhooks-phase-pw ' "$fake/runner-starts") || fail "step 3 started 
 [[ $got == *"/work/loadgen webhooks -listener http://listener.$ns.svc:9020/webhook/github -secret-file /work/secrets/webhooks-phase-pw."*"/github-webhook-secret -rates /work/steps/pw/webhook-rates.json -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -mix /work/steps/pw/mix-2026-11-30.json -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 5m -phase-copies 10 -out /work/steps/pw/phase/webhooks.json" ]] ||
   fail "step 3's webhook sender is not loadgen webhooks at the run's hour for T, each delivery 10 times, on the subscribed pull requests, into the phase's directory: $got"
 got=$(grep '^webhooks-pw ' "$fake/runner-starts") || fail "the window started no webhook sender"
-[[ $got == *" -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 2870s -rate-multiple 10 -nats nats://nats.$ns.svc:4222 -out /work/steps/pw/webhooks.json" ]] ||
-  fail "the window's webhook sender may not send for as long as loadgen run may take (the warm-up's 30 s, the window's 120, 20 and 2700), at the run's multiple, on the subscribed pull requests, reading what waits on the copy's NATS: $got"
+[[ $got == *" -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 8270s -rate-multiple 10 -nats nats://nats.$ns.svc:4222 -out /work/steps/pw/webhooks.json" ]] ||
+  fail "the window's webhook sender may not send for as long as loadgen run may take (its lists' 5400 s, the warm-up's 30, the window's 120, 20 and 2700), at the run's multiple, on the subscribed pull requests, reading what waits on the copy's NATS: $got"
 at=$(awk -v b="$base" 'NR > b && index($0, "cat /work/logs/replay-mix-pw.rc") { n = NR } END { print n }' "$fake/kubectl.log")
 prev=$(rline2 'kill -TERM' ' sh webhooks-pw')
 got=$(awk -v b="${prev:-0}" 'b > 0 && NR > b && index($0, "cat /work/logs/webhooks-pw.rc") { print NR; exit }' "$fake/kubectl.log")

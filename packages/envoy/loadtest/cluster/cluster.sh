@@ -700,7 +700,11 @@
 #       two builds, each a dispatch-<short sha> Deployment of SHA's image at N replicas behind the
 #       one dispatch Service, each started with its own probe, migrate step, setting and readiness
 #       (the migrate step, above), a failed step stopping the run before the window, and --drain-at
-#       scales the build of --drain's SHA to 0 at its offset;
+#       scales the build of --drain's SHA to 0 at its offset. Each offset counts from the start of
+#       the load, which loadgen run sends once it has made its lists from the copy (beside a
+#       neighbour load, from that load's start, which fixes the window). The run waits at most
+#       REPLAY_LISTS_SECONDS (5400 s) for the lists: past that it stops loadgen run and fails, with no load
+#       sent. Where loadgen run ends during its lists, or they end after that fixed window opens, no arm fires;
 #       --mix-change is loadgen run's repeatable -mix-change: each change of the saved mix is applied
 #       in order; 'redraw <METHOD> <route> max-bytes=N|max-issues=N' bounds the projects a list route draws.
 #       'add POST /api/v1/issues|PATCH /api/v1/issues/{key} like <METHOD> <route> [callers=<kind>]
@@ -1672,7 +1676,7 @@
 #       between its stop and that connection. A malformed step or setting, a NAME twice in a step
 #       and a step twice (but the step --prewarm-past-60 names, below, which may repeat an earlier
 #       one) are refused, naming
-#       it. At --prewarm-at, counted from the start of the step's replay, its warm-up included, and
+#       it. At --prewarm-at, counted from the start of the step's load, its warm-up included, and
 #       refused unless it is at least 3 minutes past --warmup (the load's set-up takes about a minute
 #       before the window opens, and a window beside a neighbour load waits for the next full minute)
 #       and less than --warmup and --prewarm-duration together, the run calls the tool, restart for a
@@ -2705,6 +2709,9 @@ LOCK_READ_RETRY_SECONDS=2
 RUNNER_STOP_GRACE_SECONDS=120
 # Ten times production's sessions took 10 minutes to register before a replay's warm-up.
 RUNNER_RUN_SLACK_SECONDS=2700
+# At ten times a replay makes its lists from the copy for 20 to 40 minutes before it sends any load.
+REPLAY_LISTS_SECONDS=5400
+REPLAY_LISTS_POLL_SECONDS=5
 SEED_EMBED_DRAIN_SECONDS=7200
 RUNNER_WORK_SPARE_BYTES=$((1 << 30))
 RUN_LABEL=dispatch-loadtest/run
@@ -3035,7 +3042,7 @@ GRAPH_BOUNDS=() SHAPE_PREWARM_LOG_PATTERN=""
 SHAPE_WARMUP_S=0 SHAPE_CACHE_PLANNED="" SHAPE_CACHE_ON="" REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE="" REPLAY_WARMUP_FROM="" SCRATCH_SETTINGS=null SCRATCH_FLAGS=null SCRATCH_TRACK_IO=null
 REPLAY_BASE_BUILD="" REPLAY_COPY_SOURCE=""
 SHAPE_BASE_BUILD_NOTE="the base's build has no meaning-vector reach, prewarm or degraded mark"
-REPLAY_START_S=0 REPLAY_WINDOW_START_S=0 REPLAY_WINDOW_END_S=0 REPLAY_STARTED_AT="" REPLAY_WINDOW_POLL_SECONDS=10
+REPLAY_START_S=0 REPLAY_LOAD_S=0 REPLAY_WINDOW_START_S=0 REPLAY_WINDOW_END_S=0 REPLAY_STARTED_AT="" REPLAY_WINDOW_POLL_SECONDS=10
 PREWARM_STEP="" PREWARM_AT=0 PREWARM_REQUESTED_AT="" PREWARM_ACCEPTING_AT="" PREWARM_READY_AT="" PREWARM_STEPS_JSON='[]' PREWARM_SET=""
 PREWARM_YIELD_AT="" PREWARM_FIX_ROOM_AT="" PREWARM_CUT_WHY="" PREWARM_WRC=""
 declare -A PREWARM_KIND=() PREWARM_SETTING=() PREWARM_ITEM=() HEADROOM_MIX=()
@@ -10486,6 +10493,7 @@ replay_mix_arms_fire() {
   [ -z "$PREWARM_STEP" ] || lines+=("$PREWARM_AT prewarm")
   [ ${#lines[@]} -gt 0 ] || return 0
   [ -z "$REPLAY_WARMUP_END_FILE" ] || least=$(duration_seconds "$REPLAY_WARMUP_MIN")
+  [ -z "$REPLAY_WARMUP_FROM" ] || elapsed=$((REPLAY_LOAD_S - REPLAY_START_S))
   while IFS=' ' read -r sec kind; do
     [ -n "$kind" ] || continue
     if ((least >= 0 && sec >= least)); then
@@ -10521,6 +10529,55 @@ replay_mix_arms_fire() {
   [ "$name" != "$SWAP_STEP" ] || swap_watch "$name" || :
 }
 
+replay_window_plan() {
+  local from=$1 warmup_s=$2 window_s=$3
+  REPLAY_START_S=$from
+  REPLAY_WINDOW_START_S=$((from + warmup_s))
+  [ -z "$REPLAY_WARMUP_FROM" ] || {
+    REPLAY_START_S=$(date -d "$REPLAY_WARMUP_FROM" +%s)
+    REPLAY_WINDOW_START_S=$(((REPLAY_START_S + warmup_s) / 60 * 60 + 60))
+  }
+  REPLAY_WINDOW_END_S=$((REPLAY_WINDOW_START_S + window_s))
+}
+
+replay_load_read() {
+  local start s
+  start=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/steps/$1/meta.json" 2>/dev/null | jq -r '.start // ""' 2>/dev/null) || return 1
+  [ -n "$start" ] && s=$(date -u -d "$start" +%s 2>/dev/null) && ((s > 0)) || return 1
+  REPLAY_LOAD_S=$s
+}
+
+replay_lists_wait() {
+  local name=$1 dir=$2 job=replay-mix-$1 began rc
+  began=$(now) REPLAY_LOAD_S=0
+  note "replay-mix $name: waiting up to $REPLAY_LISTS_SECONDS s for the replay to make its lists from the copy and begin its load"
+  until replay_load_read "$name"; do
+    if { rc=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$job.rc" 2>/dev/null) && [[ $rc =~ ^[0-9]+$ ]]; } ||
+      server_log_stopped >/dev/null || runner_ended >/dev/null || runner_unrecorded "$job"; then
+      # The load can begin and the replay end between the two reads.
+      ! replay_load_read "$name" || break
+      note "replay-mix $name: no load began, since the replay, its runner pod or a server's log ended first, so no timed arm fires"
+      return 1
+    fi
+    (($(now) - began < REPLAY_LISTS_SECONDS)) || {
+      note "replay-mix $name: the replay has not made its lists within $REPLAY_LISTS_SECONDS s; stopping it"
+      runner_wait "$job" 0 "$dir" >/dev/null || true
+      die "replay-mix $name: the replay was still making its lists from the copy after $REPLAY_LISTS_SECONDS s (REPLAY_LISTS_SECONDS), so it was stopped and no load was sent"
+    }
+    sleep "$REPLAY_LISTS_POLL_SECONDS"
+  done
+  note "replay-mix $name: the replay's load began at $(hold_at "$REPLAY_LOAD_S"), $((REPLAY_LOAD_S - began)) s after the replay started"
+}
+
+replay_window_missed() {
+  local name=$1 why
+  why="the replay's load began at $(hold_at "$REPLAY_LOAD_S"), after $(hold_at "$REPLAY_WINDOW_START_S"), when its window was to open beside the neighbour load"
+  note "replay-mix $name: $why, so no timed arm fires"
+  [ "$name" != "$SWAP_STEP" ] || swap_end replay_end "$why"
+  [ -z "$REPLAY_WINDOW_END_FILE" ] || runner_exec touch "$REPLAY_WINDOW_END_FILE" ||
+    die "replay-mix $name: touching $REPLAY_WINDOW_END_FILE in the runner failed, so the replay would run on with no window"
+}
+
 replay_window_read() {
   local start="" end="" s e
   { IFS= read -r start && IFS= read -r end; } < <(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/steps/$1/meta.json" 2>/dev/null |
@@ -10532,6 +10589,7 @@ replay_window_read() {
 
 replay_window_wait() {
   local latest=$((REPLAY_START_S + $(replay_warmup_seconds) + REPLAY_WINDOW_POLL_SECONDS))
+  [ -z "$REPLAY_WARMUP_FROM" ] || latest=$((latest + FULL_MINUTE_SECONDS))
   until replay_window_read "$1"; do
     (($(now) < latest)) || {
       note "replay-mix $1: the replay's meta.json holds no window $((latest - REPLAY_START_S)) s after its start"
@@ -10634,7 +10692,7 @@ replay_pod_clocks_start() {
   REPLAY_POD_CLOCK_SECRET=$(umask 077 && mktemp "$RUN_DIR/tmp/pod-clock-pg.XXXXXX") ||
     die "replay-mix $name: making the private pod-clock database URL file failed"
   pg_url >"$REPLAY_POD_CLOCK_SECRET"
-  limit=$(( $(replay_warmup_seconds) + $(duration_seconds "${OPT[duration]}") + 2 * REPLAY_DRAIN_SECONDS + 2 * REPLAY_SCRAPE_INTERVAL + 900 ))
+  limit=$((REPLAY_LISTS_SECONDS + $(replay_warmup_seconds) + $(duration_seconds "${OPT[duration]}") + 2 * REPLAY_DRAIN_SECONDS + 2 * REPLAY_SCRAPE_INTERVAL + 900))
   GOMAXPROCS="${GOMAXPROCS:-1}" GOMEMLIMIT="${GOMEMLIMIT:-512MiB}" timeout -k 30 "$limit" "$LOADGEN" pod-clocks -namespace "$NS" -selector "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -pg-file "$REPLAY_POD_CLOCK_SECRET" \
     -out "$dir/pod-clocks.json" -ready "$dir/pod-clocks.ready" -stop "$dir/pod-clocks.stop" >"$dir/pod-clocks.log" 2>&1 &
   REPLAY_POD_CLOCK_PID=$!
@@ -10685,7 +10743,7 @@ replay_deleted_watch_start() {
   }
   printf '%s\n' "$rv" >"$dir/pods-watch.resource-version"
   mkfifo "$dir/pods-watch.pipe" || die "making the deleted-pod watch pipe failed"
-  bound=$((run_seconds + 600))
+  bound=$((REPLAY_LISTS_SECONDS + run_seconds + 600))
   timeout "$bound" kubectl -n "$NS" get --raw \
     "/api/v1/namespaces/$NS/pods?watch=1&labelSelector=${RUN_LABEL//\//%2F}%3D$RUN&resourceVersion=$rv&timeoutSeconds=$bound" \
     >"$dir/pods-watch.pipe" 2>"$dir/pods-watch.log" &
@@ -11759,10 +11817,8 @@ replay_mix_run() {
   pg_log_start "$dir/postgres.log"
   [ "$layout" != split ] || probe_args+=(-dispatch-pods "http://${P}dispatch-pods.$NS.svc:$REPLAY_METRICS_PORT")
   note "replay-mix $name: starting the replay (loadgen run -source mix)"
-  REPLAY_START_S=$(now) REPLAY_STARTED_AT=$(utc_ms)
-  REPLAY_WINDOW_START_S=$((REPLAY_START_S + warmup))
-  [ -z "$REPLAY_WARMUP_FROM" ] || REPLAY_WINDOW_START_S=$((($(date -d "$REPLAY_WARMUP_FROM" +%s) + warmup) / 60 * 60 + 60))
-  REPLAY_WINDOW_END_S=$((REPLAY_WINDOW_START_S + $(duration_seconds "$duration")))
+  REPLAY_STARTED_AT=$(utc_ms)
+  replay_window_plan "$(now)" "$warmup" "$(duration_seconds "$duration")"
   runner_start "$REPLAY_LOGIN" "$JOB_SECRETS" "replay-mix-$name" \
     "${REPLAY_LOADGEN[@]}" -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 -live-resume \
     -mix "/work/steps/$name/$base" -copy /work/copy/copy.json -mix-hour "$hour" \
@@ -11773,10 +11829,15 @@ replay_mix_run() {
     -harness-image-ref "${LOADTEST_IMAGE_REF:-}" -harness-commit "${LOADTEST_CLUSTER_COMMIT:-}" \
     ${probe_args[@]+"${probe_args[@]}"} ${STAND_IN_FLAG[@]+"${STAND_IN_FLAG[@]}"} "${ENDPOINTS[@]}"
   [ -z "${OPT[webhook-rates]:-}" ] ||
-    replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "/work/steps/$name/$base" "$hour" "${run_seconds}s" -rate-multiple "$rate" \
+    replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "/work/steps/$name/$base" "$hour" "$((REPLAY_LISTS_SECONDS + run_seconds))s" -rate-multiple "$rate" \
       -nats "nats://${P}nats.$NS.svc:4222" ${OPT[share]:+-share "${OPT[share]}"}
 
-  replay_mix_arms_fire "$name"
+  if replay_lists_wait "$name" "$dir"; then
+    replay_window_plan "$REPLAY_LOAD_S" "$warmup" "$(duration_seconds "$duration")"
+    if ((REPLAY_LOAD_S <= REPLAY_WINDOW_START_S)); then replay_mix_arms_fire "$name"; else replay_window_missed "$name"; fi
+  elif [ "$name" = "$SWAP_STEP" ]; then
+    swap_end replay_end "the replay ended before its load began"
+  fi
   [ -z "$FAILOVER_INSTANCE" ] || failover_answer "$name" "$run_seconds"
 
   local rc

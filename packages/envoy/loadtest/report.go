@@ -151,6 +151,7 @@ type reportRun struct {
 	HarnessCommit         string                     `json:"harness_commit"`
 	HarnessImageRef       string                     `json:"harness_image_ref"`
 	HarnessIdentityUnread string                     `json:"harness_identity_unread,omitempty"`
+	ListsS                *float64                   `json:"lists_s,omitempty"`
 	PostgresVersion       string                     `json:"postgres_version"`
 	DumpServerVersion     string                     `json:"dump_server_version,omitempty"`
 	CopyServerVersion     string                     `json:"copy_server_version,omitempty"`

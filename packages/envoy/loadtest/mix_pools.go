@@ -136,6 +136,9 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		return p, fmt.Errorf("mix pools: %w", err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(ctx, `set work_mem = '2GB'; set max_parallel_workers_per_gather = 8`); err != nil {
+		return p, fmt.Errorf("mix pools: the list session's memory: %w", err)
+	}
 	if _, err := conn.Exec(ctx, copyProgressDDL); err != nil {
 		return p, fmt.Errorf("mix pools: target family records: %w", err)
 	}
