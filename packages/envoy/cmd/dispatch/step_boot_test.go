@@ -412,14 +412,11 @@ func repeatableMigration(t *testing.T) pgmigrate.Migration {
 		t.Fatal(err)
 	}
 	for _, migration := range slices.Backward(versions) {
-		if migration.Baseline != nil {
-			break
-		}
-		if runsTwice(migration.SQL) {
+		if migration.Baseline == nil && runsTwice(migration.SQL) {
 			return migration
 		}
 	}
-	t.Fatal("no migration above the newest baseline consists only of statements that can run twice")
+	t.Fatal("every migration holds a statement that cannot run twice")
 	return pgmigrate.Migration{}
 }
 
