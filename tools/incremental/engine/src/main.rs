@@ -538,7 +538,7 @@ fn collect(options: &Options) -> Result<()> {
     // After a part of its results is gone, `leanplug` can keep a module by a file that nobody makes any more.
     if store.units().any(|unit| store.records(unit).iter().any(|record| record.maker.plugin == "lean")) {
         let why = "nothing was removed: this store has results of leanplug, which stay all or go all";
-        return Err(Error::new(format!("{why}. The README of the Lean plug-in has the line that empties it")));
+        return Err(Error::new(format!("{why}. The README of that plug-in has the line that empties it")));
     }
     if options.drop_refused {
         store.drop_refused()?;
