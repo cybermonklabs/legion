@@ -1,0 +1,5 @@
+kind: Added
+body: A unique index on the project and the key of `issues`, `issues_project_and_key`. A later release needs it for the foreign keys that hold the project copied to a row to the project of its issue. Where `issues` is larger than 64 MiB, the migration run only records the index as owed, and the background job of a process whose roles include `worker` builds it while Dispatch serves.
+time: 2026-12-30T19:35:00Z
+custom:
+  Issue: issue-project-index

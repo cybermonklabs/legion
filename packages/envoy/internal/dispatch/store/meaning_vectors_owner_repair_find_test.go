@@ -110,12 +110,11 @@ func unhurriedConnection(t *testing.T, db *Store) (*Pool, uint32) {
 
 func pidOfPool(t *testing.T, oneConnection *Pool) uint32 {
 	t.Helper()
-	conn, err := oneConnection.Acquire(context.Background())
-	if err != nil {
+	var pid uint32
+	if err := oneConnection.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Release()
-	return conn.Conn().PgConn().PID()
+	return pid
 }
 
 func seedOtherDocuments(t *testing.T, ctx context.Context, db *Store, windows int) {
@@ -548,7 +547,7 @@ func TestASourceRestoredAfterTheReadKeepsItsCopy(t *testing.T) {
 					_, err := meaningVectorOwnerRepairs{pool: one.Pool, clock: clock.Real(), hold: time.Minute}.batch(ctx, repair)
 					ended <- err
 				}()
-				if err, early := awaitBlockedBy(t, db, writer.Conn().PgConn().PID(), pid, ended); !early || !errors.Is(err, errMeaningVectorOwnerBusy) {
+				if err, early := awaitBlockedBy(t, db, BackendPID(writer), pid, ended); !early || !errors.Is(err, errMeaningVectorOwnerBusy) {
 					t.Errorf("the batch beside the writer waits for it = %t, or answers %v; want the answer that the owner is busy", !early, err)
 				}
 				if err := writer.Commit(ctx); err != nil {

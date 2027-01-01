@@ -153,7 +153,7 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 			})
 			testwait.Eventually(t, "the second credential's use to wait for the first", func() bool {
 				var waiting bool
-				if err := database.Pool.QueryRow(ctx, `select $1::int = any(select pid from pg_locks where not granted)`, second.Conn().PgConn().PID()).Scan(&waiting); err != nil {
+				if err := database.Pool.QueryRow(ctx, `select $1::int = any(select pid from pg_locks where not granted)`, BackendPID(second)).Scan(&waiting); err != nil {
 					t.Fatal(err)
 				}
 				return waiting
@@ -253,10 +253,10 @@ func TestALimitedMembersTokenPlacesNoSessionWhoseUseBeforeTheReleaseIsUnknown(t 
 func TestAFirstUseHeldOpenIsEndedByItsTransactionLimit(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	for _, row := range []struct{ name, begin, want string }{
-		{"no limits", `begin`, "5s 4s"},
-		{"longer limits", `begin; set local transaction_timeout = '1min'; set local lock_timeout = '1min'`, "5s 4s"},
-		{"stricter limits", `begin; set local transaction_timeout = '3s'; set local lock_timeout = '200ms'`, "3s 200ms"},
+	for _, row := range []struct{ name, limits, want string }{
+		{"no limits", ``, "5s 4s"},
+		{"longer limits", `set local transaction_timeout = '1min'; set local lock_timeout = '1min'`, "5s 4s"},
+		{"stricter limits", `set local transaction_timeout = '3s'; set local lock_timeout = '200ms'`, "3s 200ms"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -269,12 +269,8 @@ func TestAFirstUseHeldOpenIsEndedByItsTransactionLimit(t *testing.T) {
 			}
 			t.Cleanup(opened.Close)
 			pool := NewPool(opened)
-			held, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: row.begin})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = held.Rollback(context.Background()) })
-			conn := held.Conn()
+			held := beginUnderLimits(t, ctx, pool, row.limits)
+			conn := pgxConnOf(held)
 			ended := conn.PgConn().PID()
 			use := SessionUse{Session: row.name, Person: "carol"}
 			if _, err := RecordSessionUse(ctx, held, use); err != nil {
@@ -287,7 +283,7 @@ func TestAFirstUseHeldOpenIsEndedByItsTransactionLimit(t *testing.T) {
 			if limits != row.want {
 				t.Errorf("the transaction of the use runs under the limits %q, want %q", limits, row.want)
 			}
-			if _, err := held.Exec(ctx, `select pg_sleep(10)`); !ReadSQLState(err).Is("25P04") || ctx.Err() != nil || !conn.IsClosed() {
+			if _, err := held.Exec(ctx, `select pg_sleep(10)`); !ReadSQLState(err).Is(TransactionTimeout) || ctx.Err() != nil || !conn.IsClosed() {
 				t.Fatalf("the held transaction ended with %v (caller's context: %v, connection closed: %t), want its transaction_timeout (25P04) under a live context to close it", err, ctx.Err(), conn.IsClosed())
 			}
 			_ = held.Rollback(ctx)
@@ -307,12 +303,27 @@ func TestAFirstUseHeldOpenIsEndedByItsTransactionLimit(t *testing.T) {
 	}
 }
 
+func beginUnderLimits(t *testing.T, ctx context.Context, pool *Pool, limits string) pgx.Tx {
+	t.Helper()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if limits != "" {
+		if _, err := tx.Exec(ctx, limits); err != nil {
+			t.Fatalf("%s: %v", limits, err)
+		}
+	}
+	return tx
+}
+
 func TestAWaitForAFirstUseEndsBeforeItsTransactionAndKeepsTheConnection(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	for _, row := range []struct{ name, begin string }{
-		{"no limits", `begin`},
-		{"a stricter transaction limit", `begin; set local transaction_timeout = '3s'`},
+	for _, row := range []struct{ name, limits string }{
+		{"no limits", ``},
+		{"a stricter transaction limit", `set local transaction_timeout = '3s'`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -325,12 +336,8 @@ func TestAWaitForAFirstUseEndsBeforeItsTransactionAndKeepsTheConnection(t *testi
 			if _, err := names.Exec(ctx, `insert into session_owners (session_id, login) values ($1, 'carol')`, row.name); err != nil {
 				t.Fatal(err)
 			}
-			waiter, err := database.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: row.begin})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = waiter.Rollback(context.Background()) })
-			conn := waiter.Conn()
+			waiter := beginUnderLimits(t, ctx, database.Pool, row.limits)
+			conn := pgxConnOf(waiter)
 			use := SessionUse{Session: row.name, Person: "carol"}
 			if _, err := RecordSessionUse(ctx, waiter, use); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 				t.Fatalf("a first use that waits for what names its session answered %v, want its lock_timeout (%s)", err, pgerrcode.LockNotAvailable)

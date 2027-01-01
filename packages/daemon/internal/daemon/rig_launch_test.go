@@ -403,10 +403,8 @@ func decodeRigLaunchRequest(data []byte) (rigLaunchRequest, error) {
 
 func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 	switch kind {
-	case record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice,
-		record.ParkedDecisionNotice, record.UpdateStalledNotice,
-		record.ArchitectStalledNotice, record.MemoryGuardKillNotice, record.ProjectPausedNotice,
-		record.ProjectResumedNotice, record.IntakeGaveUpNotice:
+	case record.TickNotice, record.UpdateStalledNotice,
+		record.ArchitectStalledNotice, record.MemoryGuardKillNotice:
 		return true, false
 	case "held", "worker-died", "worker-stalled", "session-store-fault",
 		record.ProviderErrorsNotice,
@@ -514,7 +512,11 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 	if _, err := ghconfig.WriteBundle(ghRoot, bundle, paneuser.Modes{}); err != nil {
 		t.Fatalf("write the claim's gh files: %v", err)
 	}
-	variables, err := tmux.PaneVariables(spec, tmux.PaneInputs{StateDir: req.StateDir, Workspace: req.Workspace, DaemonURL: req.DaemonURL,
+	settingsFile, err := runtime.WriteOMPWorkerSettings(req.StateDir, spec, paneuser.Modes{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	variables, err := tmux.PaneVariables(spec, tmux.PaneInputs{StateDir: req.StateDir, Workspace: req.Workspace, DaemonURL: req.DaemonURL, OMPSettingsFile: settingsFile,
 		EnvoyURL: req.EnvoyURL, NATSURLs: req.NatsURLs, GHOwnersDir: ghRoot, GHDefault: owner, GH: req.GHPath}, files)
 	if err != nil {
 		t.Fatal(err)

@@ -14,21 +14,22 @@ import (
 
 const openAPIHookRefusalLayer = "the test hooks (SLOW_WRITE_CUT_OFF)"
 
-func renderOpenAPIHooks() ([]OpenAPIFile, error) {
+func withOpenAPIHooks(files []OpenAPIFile) ([]OpenAPIFile, error) {
 	hooked := &server{Server: &core.Server{Deps: everyRouteDeps()}}
-	routes := slices.DeleteFunc(hooked.routes(), func(route core.ApiRoute) bool { return !route.TestHook })
-	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, routes, openAPIHooksInfo(), apicode.HookCodes(), markTestHook)
+	routes := slices.DeleteFunc(hooked.routes(), func(route core.ApiRoute) bool { return !route.TestHook.Marked() })
+	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, routes, openAPIHooksInfo(), apicode.HookCodes())
 	if err != nil {
 		return nil, fmt.Errorf("emit the test hooks' OpenAPI document: %w", err)
 	}
 	if len(emitter.failures) > 0 {
 		return nil, fmt.Errorf("emit the test hooks' OpenAPI document:\n\t%s", joinOpenAPIFailures(emitter.failures))
 	}
+	markTestHooks(spec)
 	rendered, err := encodeOpenAPI(spec)
 	if err != nil {
 		return nil, fmt.Errorf("write the test hooks' document: %w", err)
 	}
-	return []OpenAPIFile{{Path: OpenAPITestHooksDocumentPath, Bytes: rendered}}, nil
+	return append(files, OpenAPIFile{Path: OpenAPITestHooksDocumentPath, Bytes: rendered}), nil
 }
 
 func openAPIHooksInfo() openapi31.Info {
@@ -54,9 +55,15 @@ func openAPIHooksInfo() openapi31.Info {
 }
 
 func (s *server) servedOpenAPIRoutes(routes []core.ApiRoute) []core.ApiRoute {
-	return slices.DeleteFunc(slices.Clone(routes), func(route core.ApiRoute) bool { return route.TestHook })
+	return slices.DeleteFunc(slices.Clone(routes), func(route core.ApiRoute) bool { return route.TestHook.Marked() })
 }
 
-func markTestHook(operation *openapi31.Operation) {
-	operation.WithMapOfAnythingItem("x-test-hook", true)
+func markTestHooks(spec *openapi31.Spec) {
+	for _, item := range spec.PathsEns().MapOfPathItemValues {
+		for _, operation := range []*openapi31.Operation{item.Get, item.Put, item.Post, item.Delete, item.Options, item.Head, item.Patch, item.Trace} {
+			if operation != nil {
+				operation.WithMapOfAnythingItem("x-test-hook", true)
+			}
+		}
+	}
 }

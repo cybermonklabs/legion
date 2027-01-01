@@ -1,0 +1,14 @@
+# nats-loss-clean-up-waits-for-a-lock: the end of the oldest answers that there is no such project waits for whoever holds one, who can wait for the row that this answer has just written.
+# package: ./internal/cipher/store/
+# must fail: TestTheCleanUpOfNoSuchProjectAnswersWaitsForNoLock
+--- a/packages/envoy/internal/cipher/store/project_standing.go
++++ b/packages/envoy/internal/cipher/store/project_standing.go
+@@ -37,7 +37,7 @@
+ 		where missing.person = '' and missing.visibility is null
+ 			and not exists (select 1 from project_standing hidden
+ 				where hidden.project = missing.project and hidden.person <> '' and hidden.asked_at < missing.asked_at)
+-		for update of missing skip locked)
++		for update of missing)
+ 	delete from project_standing missing using free where missing.project = free.project and missing.person = ''`
+ 
+ // KeepProjectStanding keeps Dispatch's answer for person and project, which was asked for when their

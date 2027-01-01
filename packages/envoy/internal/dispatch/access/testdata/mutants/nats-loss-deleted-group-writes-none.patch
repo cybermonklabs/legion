@@ -1,0 +1,14 @@
+# nats-loss-deleted-group-writes-none: the people of a deleted group lose its projects, and the broker is told of none
+# package: ./internal/dispatch/access/
+# must fail: TestEachWayToLoseAProjectWritesItsNote/a_group_is_deleted
+--- a/packages/envoy/internal/dispatch/access/groups_testhooks.go
++++ b/packages/envoy/internal/dispatch/access/groups_testhooks.go
+@@ -230,7 +230,7 @@
+ 	if err := store.AnnounceAccessChange(ctx, tx); err != nil {
+ 		return nil, err
+ 	}
+-	if err := loseProjects(ctx, tx, projects, admitted); err != nil {
++	if err := loseProjects(ctx, tx, projects, admitted[:0]); err != nil {
+ 		return nil, err
+ 	}
+ 	return appended, nil

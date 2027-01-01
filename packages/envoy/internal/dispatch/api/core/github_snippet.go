@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"errors"
-
 	"strings"
 	"sync"
 	"time"
@@ -11,9 +10,9 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/commitid"
-
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,14 +34,15 @@ type gitHubSnippetBranch struct {
 type GitHubSnippetFiles struct {
 	once        sync.Once
 	mu          sync.Mutex
+	Running     duty.Work       `json:"-" dispatch:"private"`
+	Exit        context.Context `json:"-" dispatch:"private"`
 	files       *bytelru.Cache[string, string]
 	undrawable  *bytelru.Cache[string, string]
 	branches    map[string]gitHubSnippetBranch
 	reads       singleflight.Group
 	generations map[string]int64
 	now         func() time.Time
-	lost        func(key string)
-	compared    func()
+	hooks       snippetTestHooks
 }
 
 func (c *GitHubSnippetFiles) init() {
@@ -157,6 +157,7 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, github *githubapp.Client,
 			}
 			claim, won, err := backing.Claim(ctx, repository, store.GitHubCacheKey(readKey))
 			if err != nil {
+				ReleaseGitHubSnippetClaim(ctx, backing, claim)
 				return GitHubSnippetFile{}, err
 			}
 			if !won {
@@ -166,19 +167,19 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, github *githubapp.Client,
 				continue
 			}
 			if f, held, err := load(); held || err != nil {
-				_ = backing.Release(ctx, claim)
+				ReleaseGitHubSnippetClaim(ctx, backing, claim)
 				return f, err
 			}
 			a, err = backing.Authority(ctx, repository, reader)
 			if err != nil {
-				_ = backing.Release(ctx, claim)
+				ReleaseGitHubSnippetClaim(ctx, backing, claim)
 				return GitHubSnippetFile{}, err
 			}
 			credential := as
 			if credential.GitHubUserID() == 0 {
 				token, tokenErr := github.RepositoryToken(ctx, owner, name)
 				if tokenErr != nil {
-					_ = backing.Release(ctx, claim)
+					ReleaseGitHubSnippetClaim(ctx, backing, claim)
 					return GitHubSnippetFile{}, tokenErr
 				}
 				credential = githubapp.InstallationCredential(token)
@@ -211,7 +212,7 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, github *githubapp.Client,
 			}
 			published, err := backing.Publish(ctx, claim, publication)
 			if err != nil {
-				_ = backing.Release(ctx, claim)
+				ReleaseGitHubSnippetClaim(ctx, backing, claim)
 				return GitHubSnippetFile{}, err
 			}
 			if !published {
@@ -229,6 +230,14 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, github *githubapp.Client,
 			return file, nil
 		}
 	})
+}
+
+const gitHubSnippetReleaseBound = 2 * time.Second
+
+func ReleaseGitHubSnippetClaim(ctx context.Context, backing store.GitHubSnippets, claim store.GitHubReadClaim) {
+	releasing, cancel := context.WithTimeout(context.WithoutCancel(ctx), gitHubSnippetReleaseBound)
+	defer cancel()
+	_ = backing.Release(releasing, claim)
 }
 
 func (c *GitHubSnippetFiles) keepBranch(key string, answer gitHubSnippetBranch) {
@@ -270,9 +279,19 @@ func (c *GitHubSnippetFiles) Shared(
 		if file, held, err := look(); held {
 			return file, err
 		}
+		if !c.Running.Begin(1) {
+			return GitHubSnippetFile{}, ErrShuttingDown
+		}
+		defer c.Running.Done()
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.GitHubSnippetReadTimeout)
 		defer cancel()
-		file, err := fetch(readCtx)
+		stopAtExit := OnContextEnd(c.Exit, cancel)
+		defer stopAtExit()
+		var file GitHubSnippetFile
+		err := c.Exit.Err()
+		if err == nil {
+			file, err = fetch(readCtx)
+		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		keep(file, err)
