@@ -56,10 +56,11 @@ type testReportRig struct {
 
 // newTestReportRig is the spec results rig (project ACME, whose default repository is
 // apitest.SpecResultsRepository, with check run 97 recorded at apitest.SpecResultsCommit) on a
-// server that holds apitest.TestReportSettings.
+// server that holds apitest.TestReportSettings and mounts testserver.TestReportRow: no route of
+// Dispatch serves a test report until the route is declared on Huma.
 func newTestReportRig(t *testing.T) *testReportRig {
 	t.Helper()
-	serving := testserver.TestServerOptions{}
+	serving := testserver.TestServerOptions{Register: testserver.RegisterWithTestReports}
 	serving.RepositorySettings = apitest.TestReportSettings()
 	return &testReportRig{SpecResultsRig: testserver.NewSpecResultsRigOn(t, serving)}
 }
@@ -74,12 +75,12 @@ func (r *testReportRig) token(commit string, change func(*ciphertoken.Introspect
 	})
 }
 
-// testReportsPath is the address of the test reports of project.
+// testReportsPath is the address of the test reports of project in the server of newTestReportRig.
 func testReportsPath(project string) string {
 	return "/api/v2/projects/" + project + "/test-reports"
 }
 
-// send posts body to POST /api/v2/projects/{key}/test-reports of the report's project under token.
+// send posts body to the test reports of the report's project under token.
 func (r *testReportRig) send(t *testing.T, token string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return r.sendTo(t, apitest.SpecResultsProject, token, body)
