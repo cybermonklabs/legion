@@ -214,7 +214,7 @@ function watchReadMarks(page: Page, threadId: string): () => number {
 }
 
 function sendButton(pane: Locator): Locator {
-  return pane.locator(`form:has(${REPLY_BOX}) button[type="submit"]`);
+  return pane.getByRole("button", { exact: true, name: "Send" });
 }
 
 for (const surface of SURFACES) {
@@ -816,14 +816,16 @@ for (const surface of SURFACES) {
         reads.refuse(status);
         const failure = pane.getByRole("alert").filter({ hasText: kind.failure });
         await expect(failure).toBeVisible({ timeout: 30_000 });
-        await expect(inThread(pane, thread.reply)).toHaveCount(0);
+        if (gone || !kind.inboxOnly) await expect(inThread(pane, thread.reply)).toHaveCount(0);
         if (gone) {
           await expect(replyBox(page, surface)).toHaveCount(0);
           await expect
             .poll(() => draftsOf(page, thread.id), "the letters stay as the thread's draft")
             .toEqual([expect.stringContaining("half a reply")]);
-          const focus = await page.evaluate(() => document.activeElement?.tagName ?? "nothing");
-          console.log(`GONE ${surface.name} | ${kind.name} | ${status} | focus ${focus}`);
+          await expect(
+            pane.locator("[data-inbox-thread-turn]").first(),
+            "the focus goes to the thread's first turn"
+          ).toBeFocused();
           expect(sent()).toBe(0);
           return;
         }

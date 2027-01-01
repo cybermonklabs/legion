@@ -21,6 +21,7 @@ import {
   inboxThreadsQuery,
   issueQuery,
 } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
   Ask,
@@ -174,8 +175,10 @@ function comment(id: string, body: string, overrides: Partial<Comment> = {}): Co
   };
 }
 
-function renderCard(thread: MyReplyRow): QueryClient {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderCard(
+  thread: MyReplyRow,
+  client: QueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+): QueryClient {
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const tree: ReactNode = (
     <MemoryRouter>
@@ -1695,6 +1698,79 @@ test("a comment thread whose root is deleted draws no box, and keeps the reply t
     },
     discarded: false,
   });
+});
+
+interface HeldCommentRead {
+  readonly reject: (reason: unknown) => void;
+  readonly resolve: (read: CommentRead) => void;
+}
+
+function commentReadHeld(): HeldCommentRead {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const held = Promise.withResolvers<CommentRead>();
+  restores.push(spyOn(api, "getComment").mockReturnValueOnce(held.promise));
+  renderCard(
+    commentRow({ root_author: { id: "alice", kind: "user" } }),
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  return held;
+}
+
+test("a comment thread whose read is out draws its reply box from its row, holds Send with the reason, and keeps the box, its words and the caret when the read lands", async () => {
+  const user = userEvent.setup();
+  const held = commentReadHeld();
+  const thread = await screen.findByTestId("inbox-thread-comment");
+  const box = within(thread).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+  act(() => box.focus());
+  await user.keyboard("half a reply");
+  expect(within(thread).getByText("Send waits until the thread loads.")).toBeVisible();
+  expect(within(thread).getByRole("button", { name: "Send" })).toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
+  await act(async () =>
+    held.resolve({
+      comment: comment("comment-1", "The retry budget is too small."),
+      replies: [comment("comment-2", "Agreed.", { reply_to: "comment-1" })],
+    } as unknown as CommentRead)
+  );
+  expect(await within(thread).findByText("Agreed.")).toBeVisible();
+  expect(within(thread).getByRole("textbox", { name: "Reply" })).toBe(box);
+  expect(document.activeElement).toBe(box);
+  expect(box.value).toBe("half a reply");
+  expect(within(thread).queryByText("Send waits until the thread loads.")).toBeNull();
+});
+
+for (const status of [403, 404]) {
+  test(`a reply box drawn before its comment thread's read goes when the read is refused with ${status}, and gives the focus to the thread's first turn`, async () => {
+    const user = userEvent.setup();
+    const refused = commentReadHeld();
+    const thread = await screen.findByTestId("inbox-thread-comment");
+    const box = within(thread).getByRole("textbox", { name: "Reply" });
+    act(() => box.focus());
+    await user.keyboard("half a reply");
+    await act(async () => refused.reject(new ApiError(status, {})));
+    await within(thread).findByRole("alert");
+    expect(within(thread).queryByRole("textbox", { name: "Reply" })).toBeNull();
+    expect(document.activeElement).toBe(thread.querySelector("[data-inbox-thread-turn]"));
+  });
+}
+
+test("a reply box drawn before its comment thread's read stays with its words and the caret when the read fails otherwise, under the failure and its Retry", async () => {
+  const user = userEvent.setup();
+  const failed = commentReadHeld();
+  const thread = await screen.findByTestId("inbox-thread-comment");
+  const box = within(thread).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+  act(() => box.focus());
+  await user.keyboard("half a reply");
+  await act(async () => failed.reject(new ApiError(503, {})));
+  const failure = await within(thread).findByRole("alert");
+  expect(within(failure).getByRole("button", { name: "Retry" })).toBeVisible();
+  expect(within(thread).getByRole("textbox", { name: "Reply" })).toBe(box);
+  expect(document.activeElement).toBe(box);
+  expect(box.value).toBe("half a reply");
+  expect(within(thread).getByText("Send waits until the thread loads.")).toBeVisible();
+  expect(failure.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 function renderCards(threads: readonly MyReplyRow[]): (threads: readonly MyReplyRow[]) => void {

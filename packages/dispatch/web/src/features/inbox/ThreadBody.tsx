@@ -489,8 +489,11 @@ function ThreadTurns({
   const [order, setOrder] = useThreadOrder();
   const mark = usePaintMark();
   const turns = useRef<HTMLDivElement>(null);
-  const readNoteLeft = useFocusHandOff((left) =>
-    stopUnlessPressed(left, turns.current?.querySelector<HTMLElement>("[data-inbox-thread-turn]"))
+  const firstTurn = (left: HTMLElement) =>
+    stopUnlessPressed(left, turns.current?.querySelector<HTMLElement>("[data-inbox-thread-turn]"));
+  const readNoteLeft = useFocusHandOff(firstTurn);
+  const replyBoxLeft = useFocusHandOff((left) =>
+    opening?.failed === true ? firstTurn(left) : undefined
   );
   const firstUnread = useRef<HTMLDivElement>(null);
   const { composerFirst, folded, shown } = useSteadyThreadLayout(held, threadId, {
@@ -533,7 +536,13 @@ function ThreadTurns({
   const fold = (
     <ThreadEarlierReplies folded={folded} key={`earlier-replies:${threadId}`} turnView={turnView} />
   );
-  const inFlow = held ? null : composer;
+  const box =
+    composer === null ? null : (
+      <div key={`reply-box:${threadId}`} ref={replyBoxLeft}>
+        {composer}
+      </div>
+    );
+  const inFlow = held ? null : box;
   const awaitsReplyBox = columnThread && opening?.failed === false && root.deleted === null;
   return (
     <div
@@ -572,10 +581,8 @@ function ThreadTurns({
         <div className={framed ? "space-y-4" : "space-y-2"}>{shown.map(turnView)}</div>
       )}
       {composerFirst ? fold : inFlow}
-      {held && (composer !== null || awaitsReplyBox) ? (
-        <HeldFoot held>
-          {composer ?? <div aria-hidden="true" className={REPLY_BOX_ROOM} />}
-        </HeldFoot>
+      {held && (box !== null || awaitsReplyBox) ? (
+        <HeldFoot held>{box ?? <div aria-hidden="true" className={REPLY_BOX_ROOM} />}</HeldFoot>
       ) : null}
     </div>
   );
