@@ -82,7 +82,7 @@ export function useListbox({
       case " ":
         if (active === undefined || (event.key === " " && !space)) return false;
         event.preventDefault();
-        onPick(active, event);
+        if (!event.repeat) onPick(active, event);
         return true;
       default:
         return false;

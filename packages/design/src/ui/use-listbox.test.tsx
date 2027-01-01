@@ -120,6 +120,16 @@ test("the extra row stands last, and Enter picks it as any other", () => {
   expect(says("Picked")).toBe("Cherry pie");
 });
 
+test("a key held down picks the marked row once, and its repeats are not left to the caller", () => {
+  render(<Fruit taken={{ space: true }} />);
+  for (const key of ["Enter", " "]) {
+    expect(press(key)).toBe(false);
+    expect(press(key, { repeat: true })).toBe(false);
+  }
+  expect(says("Picked")).toBe("Apple,Apple");
+  expect(says("Left")).toBe("");
+});
+
 test("Home, End and Space are left to the caller unless it asks for them", () => {
   const view = render(<Fruit />);
   for (const key of ["End", "Home", " "]) expect(press(key)).toBe(true);
