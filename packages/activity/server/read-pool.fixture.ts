@@ -1,10 +1,11 @@
 import { Database } from "bun:sqlite";
+import { spyOn } from "bun:test";
 import { appendFileSync, existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { settled, until } from "@legion/test-fixtures/wait";
+import { LONGEST_TIMER_MS, settled, until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { createHandler, defineRoute, type Route, requestDeadline, routeRunner } from "./http";
-import { openReadModel } from "./model";
+import type { ReadModel } from "./model";
 import { type ReadLane, type ReadProcess, serveReads, startReadPool } from "./read-pool";
 
 /**
@@ -17,7 +18,6 @@ import { type ReadLane, type ReadProcess, serveReads, startReadPool } from "./re
  */
 export type FixtureConfig = {
   directory: string;
-  startupMs?: number;
   database?: string;
   gate?: string;
   releaseReads?: string;
@@ -69,14 +69,11 @@ export function fixtureMainRoutes(): Route[] {
   ];
 }
 
-export function fixtureRoutes({
-  directory,
-  database,
-  releaseReads,
-  holdSlow,
-}: FixtureConfig): Route[] {
+export function fixtureRoutes(
+  { directory, releaseReads, holdSlow }: FixtureConfig,
+  model?: ReadModel
+): Route[] {
   const scratch = new Database(":memory:");
-  const model = database === undefined ? undefined : openReadModel(database);
   return [
     defineRoute({
       path: fixturePoolRoutes.slow,
@@ -230,14 +227,73 @@ export async function recordedPool(size: number, config: FixtureConfig, restartG
   }
 }
 
+/**
+ * Holds each restart timer the pool sets after a worker stopped before it loaded, so no real
+ * delay passes: the pool logs the stop with its restart delay, then sets a timer of that delay,
+ * and this holds that timer until the row calls its `release`. Each held timer keeps its delay
+ * and `mark()` as read when the pool set it. `errors` records every console.error call and
+ * prints none. `restore` puts setTimeout and console.error back.
+ */
+export function holdRestartTimers<Mark = undefined>(mark?: () => Mark) {
+  let announced: number | undefined;
+  const errors = spyOn(console, "error").mockImplementation((message: unknown, detail: unknown) => {
+    if (
+      message === "An Activity read worker stopped before it loaded the read model." &&
+      typeof detail === "object" &&
+      detail !== null &&
+      "restartInMs" in detail &&
+      typeof detail.restartInMs === "number"
+    )
+      announced = detail.restartInMs;
+  });
+  const held: { ms: number; mark: Mark; release(): void }[] = [];
+  const setTimer = globalThis.setTimeout;
+  const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+    run: () => void,
+    ms?: number,
+    ...rest: unknown[]
+  ) => {
+    if (announced === undefined || ms !== announced) return setTimer(run, ms, ...rest);
+    announced = undefined;
+    // A handle the pool can clear when it closes; it never fires by itself.
+    const handle = setTimer(() => undefined, LONGEST_TIMER_MS);
+    handle.unref();
+    held.push({
+      ms,
+      mark: mark?.() as Mark,
+      release() {
+        clearTimeout(handle);
+        run();
+      },
+    });
+    return handle;
+  }) as unknown as typeof setTimeout);
+  return {
+    errors,
+    held,
+    restore() {
+      timers.mockRestore();
+      errors.mockRestore();
+    },
+  };
+}
+
+// Only a worker that a row gives a database loads the read model's modules: they take most of
+// this file's import time, which every worker's start waits for.
+async function fixtureModel(database: string | undefined) {
+  if (database === undefined) return undefined;
+  const { openReadModel } = await import("./model");
+  return openReadModel(database);
+}
+
 if (import.meta.main) {
   const [mode, raw, lane] = process.argv.slice(2);
   const config: FixtureConfig = JSON.parse(raw ?? "{}");
   if (mode === "read") {
     while (config.gate !== undefined && !existsSync(config.gate)) await Bun.sleep(10);
-    block(config.startupMs ?? 0);
+    const model = await fixtureModel(config.database);
     writeFileSync(join(config.directory, `lane-${lane ?? "model"}-${process.pid}`), "");
-    serveReads(fixtureRoutes(config));
+    serveReads(fixtureRoutes(config, model));
   } else {
     const pool =
       mode === "inline"
@@ -247,7 +303,7 @@ if (import.meta.main) {
     while (pool && pool.health().state !== "ready") await Bun.sleep(10);
     const routes =
       pool === undefined
-        ? [...fixtureMainRoutes(), ...fixtureRoutes(config)]
+        ? [...fixtureMainRoutes(), ...fixtureRoutes(config, await fixtureModel(config.database))]
         : [routeRunner(fixtureMainRoutes()), pool];
     const handler = createHandler(routes, { deadlineMs: config.deadlineMs });
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });

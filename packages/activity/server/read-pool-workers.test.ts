@@ -1,24 +1,56 @@
 import { expect, spyOn, test } from "bun:test";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { LONGEST_TIMER_MS, settled, until } from "@legion/test-fixtures/wait";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { type ApiRoute, apiRoutes } from "../shared/routes";
-import { createHandler } from "./http";
+import { createHandler, type RouteRunner } from "./http";
 import { runService } from "./index";
 import { processRow } from "./process-row";
-import { restartDelayMs, startReadPool } from "./read-pool";
-import { type FixturePoolRoute, fixtureReader, recordedPool } from "./read-pool.fixture";
+import { type ReadProcess, restartDelayMs, startReadPool } from "./read-pool";
+import {
+  type FixturePoolRoute,
+  fixturePoolRoutes,
+  fixtureReader,
+  holdRestartTimers,
+  recordedPool,
+} from "./read-pool.fixture";
 import { serviceEntry } from "./service.fixture";
 
 // The read pool's workers: kills past a deadline, the queue, starts that fail and restarts. These
 // rows run in a Bazel target of their own beside server/read-pool.test.ts, so each target stays
 // under half its time limit.
-const temp = temporaryDirectories("activity-read-pool-workers", {
+
+// Each row works in a directory of its own inside one that is removed after the last row: a
+// removal after each row started a process each time.
+const root = temporaryDirectory("activity-read-pool-workers", {
   root: memoryRoot({ need: 1024 * 1024 }),
 });
+const temp = () => mkdtempSync(join(root, "row-"));
 const headers = { "Tailscale-User-Login": "operator@example.com" };
+// A read that must answer 503 busy gets a short deadline: the pool answers and kills its worker at
+// the deadline however long the worker takes. A read that must answer 200 gets a long one.
+const busyDeadlineMs = 200;
+const patientDeadlineMs = 10_000;
+
+// A read worker that stops with code 3 before it loads, as one that cannot open the read model
+// does, once `stop` settles (at once by default). It starts no process: the pool sees only a
+// worker's exit, and a process start costs more than the rest of such a row.
+let stoppedWorkers = 0;
+function exitAtStart(stop: Promise<unknown> = Promise.resolve()): ReadProcess {
+  const exit = Promise.withResolvers<number>();
+  void stop.then(() => exit.resolve(3));
+  return {
+    // No process has a negative pid.
+    pid: -++stoppedWorkers,
+    exited: exit.promise,
+    send() {
+      throw new Error("A worker that stopped before it loaded takes no read.");
+    },
+    kill: () => exit.resolve(137),
+  };
+}
 
 // Records each read the pool sends `workers` and each signal it sends one, in order, from now on.
 // A row waits for the pool's sends, never for a worker to start a read: a worker that runs late is
@@ -53,7 +85,7 @@ processRow(
     const restartGate = join(directory, "restart-gate");
     const { pool, spawned } = await recordedPool(1, { directory }, restartGate);
     try {
-      const handle = createHandler(pool, { deadlineMs: 1_000 });
+      const handle = createHandler(pool, { deadlineMs: busyDeadlineMs });
       const warm = spawned.map(({ pid }) => pid);
       expect(warm).toHaveLength(2);
       const { sentTo } = watchReads(spawned);
@@ -70,7 +102,7 @@ processRow(
 
       // A pool that waited for the replacement, or started a worker for this read, would answer
       // 503 busy at this deadline, whatever the machine's speed.
-      const patient = createHandler(pool, { deadlineMs: 10_000 });
+      const patient = createHandler(pool, { deadlineMs: patientDeadlineMs });
       const next = await patient(new Request("http://localhost/api/fixture/fast", { headers }));
       expect(next.status).toBe(200);
       const { pid } = await next.json();
@@ -112,7 +144,11 @@ processRow(
       },
     });
     try {
-      const handle = createHandler(pool, { deadlineMs: 1_000, health: () => pool.health() });
+      const handle = createHandler(pool, {
+        deadlineMs: busyDeadlineMs,
+        health: () => pool.health(),
+      });
+      const patient = createHandler(pool, { deadlineMs: patientDeadlineMs });
       const get = (route: ApiRoute | FixturePoolRoute) =>
         handle(new Request(`http://localhost${route}`, { headers }));
       const answer = async (response: Response) => [
@@ -137,7 +173,8 @@ processRow(
 
       await Bun.write(spare, "");
       await until("every worker to load", () => pool.health().state === "ready");
-      expect((await get("/api/fixture/fast")).status).toBe(200);
+      const fast = await patient(new Request("http://localhost/api/fixture/fast", { headers }));
+      expect(fast.status).toBe(200);
       // Once every worker has loaded, a lost worker leaves the pod serving: degraded, not warming.
       model[1]?.kill("SIGKILL");
       await until("the killed worker to leave", () => pool.health().state !== "ready");
@@ -197,41 +234,7 @@ processRow(
     // The pool logs each failed start with its restart delay, then sets its restart timer. The
     // row holds that timer, with the number of starts so far, until it releases it, so no real
     // delay passes and a start that did not wait for its timer shows in the count.
-    let announced: number | undefined;
-    const errors = spyOn(console, "error").mockImplementation(
-      (message: unknown, detail: unknown) => {
-        if (
-          message === stoppedEarly &&
-          typeof detail === "object" &&
-          detail !== null &&
-          "restartInMs" in detail &&
-          typeof detail.restartInMs === "number"
-        )
-          announced = detail.restartInMs;
-      }
-    );
-    const held: { ms: number; startsBefore: number; release(): void }[] = [];
-    const setTimer = globalThis.setTimeout;
-    const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
-      run: () => void,
-      ms?: number,
-      ...rest: unknown[]
-    ) => {
-      if (announced === undefined || ms !== announced) return setTimer(run, ms, ...rest);
-      announced = undefined;
-      // A handle the pool can clear when it closes; it never fires by itself.
-      const handle = setTimer(() => undefined, LONGEST_TIMER_MS);
-      handle.unref();
-      held.push({
-        ms,
-        startsBefore: starts.length,
-        release() {
-          clearTimeout(handle);
-          run();
-        },
-      });
-      return handle;
-    }) as unknown as typeof setTimeout);
+    const { errors, held, restore } = holdRestartTimers(() => starts.length);
     const pool = await startReadPool({
       size: 1,
       spawn(receive, lane) {
@@ -240,11 +243,7 @@ processRow(
         const kind = starts.length < 2 ? "warm" : (plan.shift() ?? "loads");
         const reader =
           kind === "fails"
-            ? Bun.spawn({
-                cmd: [process.execPath, "-e", "process.exit(3)"],
-                stdio: ["ignore", "ignore", "ignore"],
-                ipc: () => undefined,
-              })
+            ? exitAtStart()
             : fixture((message) => {
                 if (
                   typeof message === "object" &&
@@ -265,7 +264,7 @@ processRow(
     };
     const release = async (index: number) => {
       const timer = await until(`restart timer ${index + 1}`, () => held[index]);
-      expect(starts).toHaveLength(timer.startsBefore);
+      expect(starts).toHaveLength(timer.mark);
       timer.release();
     };
     try {
@@ -288,7 +287,7 @@ processRow(
         "loads",
       ]);
       // Each restart waited for its timer, and the timers double and reset after a load.
-      expect(held.map(({ ms, startsBefore }) => [ms, startsBefore])).toEqual([
+      expect(held.map(({ ms, mark }) => [ms, mark])).toEqual([
         [1_000, 3],
         [2_000, 4],
         [1_000, 6],
@@ -297,8 +296,7 @@ processRow(
         [1_000, 2_000, 1_000].map((restartInMs) => [stoppedEarly, { code: 3, restartInMs }])
       );
     } finally {
-      timers.mockRestore();
-      errors.mockRestore();
+      restore();
       await pool.close();
     }
   }
@@ -314,7 +312,7 @@ processRow(
     // the first worker takes to load on a busy machine.
     const restart = fixtureReader({ directory, gate: release });
     let spawns = 0;
-    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    const { errors, held, restore } = holdRestartTimers();
     const pool = await startReadPool({
       size: 1,
       spawn(receive, lane) {
@@ -322,14 +320,12 @@ processRow(
         spawns++;
         if (spawns === 2) return fixture(receive);
         if (spawns > 2) return restart(receive);
-        return Bun.spawn({
-          cmd: [process.execPath, "-e", "process.exit(3)"],
-          stdio: ["ignore", "ignore", "ignore"],
-          ipc: () => undefined,
-        });
+        return exitAtStart();
       },
     });
     try {
+      // The failed start's restart runs at once, not after its delay of 1 s.
+      (await until("the failed start's restart timer", () => held[0])).release();
       const handle = createHandler(pool, { health: () => pool.health() });
       for (const _ of [1, 2]) {
         const answer = await handle(new Request("http://localhost/api/fixture/fast", { headers }));
@@ -367,7 +363,7 @@ processRow(
         ],
       ]);
     } finally {
-      errors.mockRestore();
+      restore();
       await pool.close();
     }
   }
@@ -413,7 +409,11 @@ processRow(
   "a read waits in the queue while every worker is busy, and its deadline and its worker's kill count from its arrival",
   async () => {
     const directory = temp();
-    const { pool, spawned, kills, onKill } = await recordedPool(1, { directory });
+    const releaseSlow = join(directory, "release-slow");
+    const { pool, spawned, kills, onKill } = await recordedPool(1, {
+      directory,
+      holdSlow: releaseSlow,
+    });
     const started = (route: string) =>
       readdirSync(directory).filter((name) => name.startsWith(`${route}-`));
     const epoch = () => performance.timeOrigin + performance.now();
@@ -424,16 +424,43 @@ processRow(
     };
     try {
       const reads = watchReads(spawned);
-      const patient = createHandler(pool, { deadlineMs: 10_000 });
+      // Each read's path as it reaches the pool. A read without a body is in the pool's queue, or
+      // sent to a worker, by the time the pool's `run` returns.
+      const arrived: string[] = [];
+      const noted: RouteRunner = {
+        operations: pool.operations,
+        run(request, caller, signal) {
+          const answer = pool.run(request, caller, signal);
+          arrived.push(new URL(request.url).pathname);
+          return answer;
+        },
+      };
+      const patient = createHandler(noted, { deadlineMs: patientDeadlineMs });
       const answered: string[] = [];
       const slow = patient(new Request("http://localhost/api/fixture/slow", { headers })).finally(
         () => answered.push("slow")
       );
-      await until("the slow read to start", () => started("slow").length === 1);
-      const fast = await patient(
-        new Request("http://localhost/api/fixture/fast", { headers })
-      ).finally(() => answered.push("fast"));
-      expect([(await slow).status, fast.status, answered]).toEqual([200, 200, ["slow", "fast"]]);
+      await until("the slow read to reach the pool", () =>
+        arrived.includes(fixturePoolRoutes.slow)
+      );
+      const fast = patient(new Request("http://localhost/api/fixture/fast", { headers })).finally(
+        () => answered.push("fast")
+      );
+      await until("the fast read to reach the pool", () =>
+        arrived.includes(fixturePoolRoutes.fast)
+      );
+      // A pool of size 1 runs one read of the read model at a time, and the slow read holds its
+      // worker until the row releases it: the fast read waits in the queue beside the idle spare.
+      expect([
+        reads.sentTo(fixturePoolRoutes.slow).length,
+        reads.sentTo(fixturePoolRoutes.fast),
+      ]).toEqual([1, []]);
+      writeFileSync(releaseSlow, "");
+      expect([(await slow).status, (await fast).status, answered]).toEqual([
+        200,
+        200,
+        ["slow", "fast"],
+      ]);
 
       const stuck = (deadlineMs: number) =>
         createHandler(pool, { deadlineMs })(
@@ -530,40 +557,40 @@ processRow(
 processRow(
   "one worker that stops at start does not report a failing start while others load",
   async () => {
-    const fixture = fixtureReader({ directory: temp(), startupMs: 1_000 });
+    const directory = temp();
+    const gate = join(directory, "gate");
+    // The other workers load only once the row writes `gate`, after the pool has handled the
+    // first worker's stop.
+    const fixture = fixtureReader({ directory, gate });
+    const controller = new AbortController();
     let spawns = 0;
     const failures: number[] = [];
-    const errors = spyOn(console, "error").mockImplementation(() => undefined);
-    const pool = await startReadPool({
+    const { errors, held, restore } = holdRestartTimers();
+    const starting = startReadPool({
       size: 2,
+      signal: controller.signal,
       spawn(receive, lane) {
         spawns++;
-        if (spawns > 1) return fixture(receive, lane);
-        return Bun.spawn({
-          cmd: [process.execPath, "-e", "process.exit(3)"],
-          stdio: ["ignore", "ignore", "ignore"],
-          ipc: () => undefined,
-        });
+        return spawns > 1 ? fixture(receive, lane) : exitAtStart();
       },
       onLoadFailure: (count) => failures.push(count),
     });
+    starting.catch(() => undefined);
     try {
-      // The first worker stopped long before the others loaded, and the start still went through.
+      // The pool sets the restart timer once it has logged the stop and decided on the report.
+      await until("the pool to handle the first worker's stop", () => held[0]);
+      writeFileSync(gate, "");
+      await settled("the start to go through", starting);
+      // The first worker stopped while the others still loaded, and the start went through.
       expect(errors.mock.calls.length).toBeGreaterThan(0);
       expect(failures).toEqual([]);
     } finally {
-      errors.mockRestore();
-      await pool.close();
+      controller.abort();
+      restore();
+      await starting.then((pool) => pool.close()).catch(() => undefined);
     }
   }
 );
-
-const exitAtStart = () =>
-  Bun.spawn({
-    cmd: [process.execPath, "-e", "process.exit(3)"],
-    stdio: ["ignore", "ignore", "ignore"],
-    ipc: () => undefined,
-  });
 
 test("a read worker refuses a lane other than model or store", async () => {
   await expect(
@@ -574,42 +601,34 @@ test("a read worker refuses a lane other than model or store", async () => {
 processRow(
   "each lane counts its own failed starts, so store-lane failures do not lengthen the model lane's",
   async () => {
-    const gate = join(temp(), "gate");
     const controller = new AbortController();
     const failures: number[] = [];
-    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    const { held, restore } = holdRestartTimers();
     // The store lane's worker stops at every start; the model lane's two workers stop once the
     // store lane has failed twice and started a third time.
+    const thirdStoreStart = Promise.withResolvers<void>();
     let storeStarts = 0;
     const starting = startReadPool({
       size: 1,
       signal: controller.signal,
       spawn(_receive, lane) {
-        if (lane === "store") {
-          if (++storeStarts === 3) writeFileSync(gate, "");
-          return exitAtStart();
-        }
-        return Bun.spawn({
-          cmd: [
-            process.execPath,
-            "-e",
-            `const { existsSync } = require("node:fs");
-setInterval(() => existsSync(${JSON.stringify(gate)}) && process.exit(3), 10);`,
-          ],
-          stdio: ["ignore", "ignore", "ignore"],
-          ipc: () => undefined,
-        });
+        if (lane === "model") return exitAtStart(thirdStoreStart.promise);
+        if (++storeStarts === 3) thirdStoreStart.resolve();
+        return exitAtStart();
       },
       onLoadFailure: (count) => failures.push(count),
     });
     starting.catch(() => undefined);
     try {
+      // The store lane's first two restarts run at once; its later ones and the model lane's wait.
+      for (const index of [0, 1])
+        (await until(`the store lane's restart timer ${index + 1}`, () => held[index])).release();
       await until("both model-lane workers to stop", () => failures.length > 0);
       // Two model-lane starts failed; the store lane's failures are not in that count.
       expect(failures[0]).toBe(2);
     } finally {
       controller.abort();
-      errors.mockRestore();
+      restore();
       await starting.then((pool) => pool.close()).catch(() => undefined);
     }
   }
