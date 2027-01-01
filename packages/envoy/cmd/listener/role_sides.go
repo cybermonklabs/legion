@@ -314,7 +314,11 @@ type roleKeysNow struct {
 func (s *roleSides) now() roleKeysNow {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return roleKeysNow{small: s.keys[bus.RoleGroupSmall], rest: s.keys[bus.RoleGroupRest], at: s.clk.Now()}
+	now := roleKeysNow{small: s.keys[bus.RoleGroupSmall], rest: s.keys[bus.RoleGroupRest], at: s.clk.Now()}
+	if now.small.none && now.rest.answer && !now.rest.none {
+		now.small.none, now.small.stop = false, roles.StopMissing
+	}
+	return now
 }
 
 func (s *roleSides) of(role string) roleSide {
@@ -329,8 +333,8 @@ func (s *roleSides) listenerServesAll() bool {
 		return true
 	}
 	now := s.now()
-	return now.small.none || now.small.unfit(now.at) == "" && now.rest.unfit(now.at) == "" &&
-		now.small.group.Side == roles.GroupListener && now.rest.group.Side == roles.GroupListener
+	return now.small.unfit(now.at) == "" && (now.small.none || now.rest.unfit(now.at) == "" &&
+		now.small.group.Side == roles.GroupListener && now.rest.group.Side == roles.GroupListener)
 }
 
 func (n roleKeysNow) stated(small, rest native.RoleGroupState) bool {

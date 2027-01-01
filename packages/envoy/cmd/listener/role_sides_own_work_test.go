@@ -225,7 +225,7 @@ func TestTheLargestMessageThatIsNotCountedIsTakenByTheServiceWhichItselfRefusesO
 					"topic": contracts.RoleTopicPrefix + sidesRole, "source_session": sidesHolder, "message": strings.Repeat(row.unit, units), "idempotency_key": key,
 				})
 			}
-			calls := rig.watchCalls(t)
+			calls := rig.watchActs(t)
 			requireStatus(t, send("tiny", 1), http.StatusOK, "a small send")
 			request, err := native.DecodeRoleSendRequest(testwait.Receive(t, "the small send", calls).Data)
 			if err != nil {
@@ -293,7 +293,7 @@ func TestTheLargestMessageThatIsNotCountedIsTakenByTheServiceWhichItselfRefusesO
 				t.Fatal(err)
 			}
 			stored, err := roleservice.CopyOf(rolelease.Caller{Kind: rolelease.CallerSession, Principal: roleservice.PrincipalOf(caller.Scope), Session: caller.Session},
-				roleservice.SendRequest{Role: large.Role, Project: large.Project, ID: large.PublicationID, Origin: origin, Mode: large.DeliveryMode, Envelope: large.Envelope}, rig.private.public)
+				roleservice.SendRequest{Role: large.Role, Project: large.Project, ID: large.PublicationID, Origin: origin, Mode: large.DeliveryMode, Envelope: large.Envelope, FromListener: true}, rig.private.public)
 			if err != nil {
 				t.Fatal(err)
 			}

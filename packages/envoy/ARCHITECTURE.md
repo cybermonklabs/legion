@@ -2980,6 +2980,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Two reads of one record can be under way at once; then the higher number counts, whichever was asked for later.
   "The hub has no role service" is a positive answer, from the stores themselves, and counts only for a listener that has never read a record; a read that fails or is refused is never that answer.
   So a listener that has read a record answers "try again" for every role once all those stores are gone, and one that starts in that time serves every role, since it cannot know better.
+  As soon as such a listener reads the record of one group, it takes the other one for missing until it has read that too.
   A listener whose auth service gives it no right to read the records ends at its start, before it takes a webhook, and an outage of the stores ends none.
   A listener whose own `ENVOY_EDGE_PROJECTS` is not that of its entry ends there too, and so does a listener of every project whose machine id is not: the hub gives it none of the role service's answers, and each call that it passed on would stay without one.
 
@@ -2992,6 +2993,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a claim that is long on its way takes the role from nobody who came later.
   A hard claim takes the role also from a live holder whom its caller may not see: the answers say nothing of such a holder, so the claim goes once more then, with no epoch, and that one late claim can take the role from a later holder.
   A release of several roles asks for every one of them before it changes anything, so one that hears that nothing was changed has left all of them as they were.
+  Where another process of a session unsubscribes from everything, the holder's own later unsubscribe from everything does not find its role at the service, and the lease ends with the session's presence.
   An answer can still change between the question and the release, or a store can fail: once a role may be free, the caller hears that the call may have been carried out, and the same call again releases the rest.
   A presence record is written before the claim, since the service takes a holder without one for gone.
 
@@ -3074,7 +3076,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The record that says which side serves a group can lie in two buckets, since without it no role of the group is served.
   Each record has a number, which alone says which of two is the newer one, and every reader goes by one function, `roles.JoinGroup`: with two answers to that question the listener and the service could both serve a role.
-  `rolestore.GroupReader` reads them for a program that writes no record, such as a listener, and no program uses it yet.
+  `rolestore.GroupReader` reads them for a program that writes no record, such as the listener.
   Where both hold the records, the loss of one stops nothing.
   No program fills the copy yet, so in this release it is empty, and the loss of the first bucket stops every role.
   The role service writes neither bucket: a record made from what one process remembers would be followed by all of them.
@@ -3774,7 +3776,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Catch-up may read them: the declaration refuses every other storage call of its input on them.
   NATS checks no client's right to the reply address of its request, so in one account an answer can be aimed at a record's key; from the first hold on it comes back into the client's own account, which holds no records.
 
-- The role service's stores sit in `JETSTREAM` at the first hold and in `ROLELEASES`, `ROLESUCCESSION`, `MAILBOXES` and `STORE` at the containment cut, where `CLIENTS` imports of their requests only those that a listener's entry allows (`natsgrant.RoleListener`): the info of each, and the stored-message get of the two copies of the records that say who serves a role.
+- The role service's stores sit in `JETSTREAM` at the first hold and in `ROLELEASES`, `ROLESUCCESSION`, `MAILBOXES` and `STORE` at the containment cut, where `CLIENTS` imports of their requests only those that a listener's entry allows (`natsgrant.RoleListenerReads`): the info of each, and the stored-message get of the two copies of the records that say who serves a role.
   The declaration makes these imports from that grant and keeps no list of its own, because a right without an import gets no answer, and a listener that cannot read who serves a role answers each call for one with "try again".
   The grant names the four streams that role mail is to lie in (`topology.RoleMailStreams`), and the table still has the one before them, `ENVOY_ROLE_MAILBOXES`.
   The info of the four crosses all the same, into the account of that one, so that JetStream answers that there is no such stream.

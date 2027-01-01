@@ -10,6 +10,12 @@ body: |-
   finish giving a role back that its session may no longer hold`. Where a newer registration of the session names the
   project, the session has the role at the end: for thirty seconds after such a release the listener claims the role
   back if nobody holds it. For a role that a listener serves nothing changes.
+
+  A message that a listener passes on to the role service names its sender's title and its roles of both sides, as
+  one that the listener delivers itself does. Before, it named the sender's session id alone. A listener that took the
+  hub for one without a role service serves no role any more once it reads the record of one of the two groups, until
+  it has read the other. And the answer to an unsubscribe does not name the role of a private project's controller
+  that the caller may not know of.
 time: 2026-12-31T23:30:00Z
 custom:
   Issue: INFRA-9913

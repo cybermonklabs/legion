@@ -44,6 +44,14 @@ type unnamedRoleError struct{ cause error }
 func (e *unnamedRoleError) Error() string   { return ErrUnnamedRole.Error() }
 func (e *unnamedRoleError) Unwrap() []error { return []error{ErrUnnamedRole, e.cause} }
 
+type laneHolderError struct {
+	role  string
+	cause error
+}
+
+func (e *laneHolderError) Error() string { return e.cause.Error() }
+func (e *laneHolderError) Unwrap() error { return e.cause }
+
 var errRoleEffectSuperseded = errors.New("the role's claim carries a later holder epoch than the request states")
 
 func (a RoleReleaseAuthority) frees(claim RoleClaim, sessionID string) bool {
@@ -76,6 +84,15 @@ func (a RoleReleaseAuthority) failedAt(role string, err error) error {
 		return err
 	}
 	return &unnamedRoleError{cause: err}
+}
+
+func (a RoleReleaseAuthority) failedAtRow(topics []string, err error) error {
+	lane, at := errors.AsType[*laneHolderError](err)
+	if !at {
+		return err
+	}
+	a.all = !slices.Contains(rolesOfTopics(topics), lane.role)
+	return a.failedAt(lane.role, err)
 }
 
 func releasedInPart(begun bool, err error) error {

@@ -183,6 +183,33 @@ func TestAnInstallationThatIsNotFinishedIsNoRoleServiceYet(t *testing.T) {
 	rig.require(t, "once it is finished", sidesRole, roles.GroupService, roleAtService)
 }
 
+func TestNoRoleServiceCountsForASmallGroupOnlyWhileItIsFreshAndTheOtherGroupHasNoRecord(t *testing.T) {
+	t.Parallel()
+	gone := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
+	rig := newRouterRig(t, gone, gone)
+	servesAll := func(when string, want bool) {
+		t.Helper()
+		if got := rig.listenerServesAll(); got != want {
+			t.Errorf("%s the listener serves every role: %t, want %t", when, got, want)
+		}
+	}
+	rig.lookAll(t)
+	servesAll("on a hub without a role service", true)
+	rig.clock.Advance(roleKeyServes)
+	servesAll("ten seconds after the last look", false)
+	rig.lookAll(t)
+
+	rig.answers = map[string]keyAnswer{bus.RoleGroupSmall: onSide(roles.GroupListener, 1, sidesSmall), bus.RoleGroupRest: onSide(roles.GroupService, 2)}
+	_ = rig.look(t.Context(), bus.RoleGroupRest)
+	for _, role := range []string{sidesSmall, sidesRole} {
+		rig.require(t, "once the record of the other group is back", role, roles.GroupMoving, roleKeyMissing)
+	}
+	servesAll("once the record of the other group is back", false)
+	rig.lookAll(t)
+	rig.require(t, "once both records are back", sidesSmall, roles.GroupListener, "")
+	rig.require(t, "once both records are back", sidesRole, roles.GroupService, roleAtService)
+}
+
 func TestStoresThatCannotBeAskedForAreNotAbsent(t *testing.T) {
 	t.Parallel()
 	gone := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
@@ -297,7 +324,7 @@ func TestAListenerFarFromAHubWithoutARoleServiceServesEveryRole(t *testing.T) {
 func TestAListenerLooksAgainAsSoonAsItIsConnectedAgain(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.StartConfig(t, "", []string{"-js"}, true)
-	client, err := bus.Connect([]string{url}, listenerRedialOptions()...)
+	client, err := bus.Connect([]string{url}, bus.WithReconnectWait(10*time.Millisecond))
 	if err != nil {
 		t.Fatal(err)
 	}

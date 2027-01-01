@@ -197,7 +197,7 @@ func (s *roleService) tooLarge(caller roleCaller, send native.RoleSendRequest, p
 		by.Principal = roleservice.PrincipalOf(caller.Scope)
 	}
 	needed, err := rolestore.SendBytes(by, roleservice.SendRequest{
-		Role: send.Role, Project: send.Project, ID: send.PublicationID, Origin: origin, Mode: send.DeliveryMode, Envelope: send.Envelope,
+		Role: send.Role, Project: send.Project, ID: send.PublicationID, Origin: origin, Mode: send.DeliveryMode, Envelope: send.Envelope, FromListener: true,
 	}, public)
 	return int64(size) > conn.MaxPayload() || err == nil && int64(needed) > conn.MaxPayload()
 }

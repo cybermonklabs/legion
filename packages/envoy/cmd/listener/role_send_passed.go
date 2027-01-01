@@ -108,6 +108,7 @@ func (s *roleSend) pass(r *http.Request, request listenerwire.PublishRequest, si
 		s.settle(sendFailed)
 		return
 	}
+	s.stamp()
 	caller, send, err := s.passedRequest(r)
 	if err != nil {
 		s.notPassed(err)
