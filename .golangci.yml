@@ -22,16 +22,22 @@ linters:
       allow-no-explanation: [staticcheck]
   exclusions:
     rules:
-      # forbidigo holds the packages of the envoy program alone: go list -deps ./cmd/envoy in
-      # packages/envoy, with and without -tags testhooks, on linux and darwin. The test
-      # //packages/envoy/cmd/envoy:envoy_forbidigo_test fails when this list and go list differ.
+      # forbidigo holds the packages of the envoy program, in the first group: go list -deps
+      # ./cmd/envoy in packages/envoy, with and without -tags testhooks, on linux and darwin. The
+      # test //packages/envoy/cmd/envoy:envoy_forbidigo_test fails when that group and go list
+      # differ. The second group holds serverentry and the clitest fixture programs, whose reads
+      # go through serverentry's accessor, and lint/forbidden, the negative control that
+      # //packages/envoy/clitest:clitest_forbidigo_test requires the rule to catch.
       - linters: [forbidigo]
-        path-except: '^(packages/envoy/)?(agentsession|agentsession/agentsessiontest|agentsocket|checknames|cievidence|cipheraddr|cipherclient|clikit|clikit/problem|clock|cmd/envoy|commitid|envoyops|envoyops/envoyopstest/seam|envoysettings|httpoutage|internal/buildversion|internal/cipher/githubname|internal/cipher/jws|internal/cipher/netaddr|internal/cipher/oauthwire|internal/cipher/proof|internal/cipher/record|internal/cipherclient|internal/contracts|internal/contracts/keyshape|internal/ctxlock|internal/dpopproof|internal/fold|internal/googleidentity|internal/id|internal/nettimeout|internal/oauthrefusal|internal/oidc|internal/prtext|internal/redact|internal/redirects|internal/serverwait|listenerclient|listenerwire|listenerwire/native|natsurl|slackpost|tlsalert)/[^/]+\.go$'
+        path-except: '^(packages/envoy/)?(agentsession|agentsession/agentsessiontest|agentsocket|checknames|cievidence|cipheraddr|cipherclient|clikit|clikit/problem|clock|cmd/envoy|commitid|envoyops|envoyops/envoyopstest/seam|envoysettings|httpoutage|internal/buildversion|internal/cipher/githubname|internal/cipher/jws|internal/cipher/netaddr|internal/cipher/oauthwire|internal/cipher/proof|internal/cipher/record|internal/cipherclient|internal/contracts|internal/contracts/keyshape|internal/ctxlock|internal/dpopproof|internal/fold|internal/googleidentity|internal/id|internal/nettimeout|internal/oauthrefusal|internal/oidc|internal/prtext|internal/redact|internal/redirects|internal/serverwait|listenerclient|listenerwire|listenerwire/native|natsurl|slackpost|tlsalert)/[^/]+\.go$|^(packages/envoy/)?(serverentry|clitest/testdata/(baseline|cmd/good|cmd/mutant|cmd/normal|cmd/planted|command|environment|lint/forbidden|server/good|serverfixture))/[^/]+\.go$'
       - linters: [forbidigo]
         path: _test\.go$
       - linters: [forbidigo]
         path: ^(packages/envoy/)?clikit/settings\.go$
         text: syscall\.Getenv
+      - linters: [forbidigo]
+        path: ^(packages/envoy/)?serverentry/settings\.go$
+        text: os\.(LookupEnv|Environ)
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0

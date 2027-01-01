@@ -1,12 +1,20 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags testhooks
 
 go_library(
     name = "clitest",
     srcs = [
         "clitest.go",
+        "endpoint.go",
         "group_other.go",
         "group_unix.go",
+        "isolate_linux.go",
+        "isolate_other.go",
+        "readboundary.go",
         "scripts.go",
+        "sensitive.go",
+        "server.go",
     ],
     importpath = "github.com/sjawhar/envoy/clitest",
     visibility = ["//visibility:public"],
@@ -17,11 +25,60 @@ go_library(
     ],
 )
 
+_FIXTURES = [
+    "TestFixtureEnvironmentReadPolicy",
+    "TestFixtureReadBoundary",
+    "TestFixtureSensitiveMode",
+    "TestFixtureServerEntry",
+    "TestPublicConformanceAPI",
+    "TestPublicCrossModuleConformanceAPI",
+]
+
 go_test(
     name = "clitest_test",
     size = "small",
-    srcs = ["scripts_test.go"],
+    srcs = [
+        "fixtures_test.go",
+        "marker_test.go",
+        "public_api_test.go",
+        "scripts_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(_FIXTURES),
+    ],  # keep
     data = glob(["testdata/**"]),
     embed = [":clitest"],
-    deps = ["@com_github_rogpeppe_go_internal//testscript"],
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/serverentry",
+        "//packages/envoy/testcheckout",
+        "@com_github_rogpeppe_go_internal//testscript",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "clitest_fixtures_test",
+    size = "large",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/clitest/clitest_fixtures_test.tsv",
+    of = "clitest_test",
+    args = [
+        "-test.run",
+        anchored(_FIXTURES),
+    ],
+    data = glob(["testdata/**"]) + [
+        "//:.golangci.yml",
+        "//:go_work",
+        "//packages/envoy:go_tree",
+    ],
+    tags = ["x86_64"],
+    tools = [
+        "cc",
+        "go",
+        "go_stdlib_cgo",
+        "golangci_lint",
+        "prepush_strace",
+        "source_tree",
+    ],
 )
