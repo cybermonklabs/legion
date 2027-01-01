@@ -1119,8 +1119,10 @@ Envoy. The comment is on the issue or the project document that the post is on. 
 the role, says when Dispatch first tried to send the post, when it stopped and why, and what to do.
 Where one of the tries may have arrived, the comment says that Dispatch does not know whether the post
 reached the role. Dispatch writes none for a post that was deleted, for a mention that an edit took
-out, and for a post whose later attempt is on its way or arrived. A role of another project is not
-named in this comment either.
+out, and for a post whose later attempt is on its way or arrived. It also writes none where somebody who
+wrote the post, or asked for one of its tries, may not see a project that the role's name gives: only the
+server's log then tells that the post ended undelivered. A role of another project is not named in this
+comment either.
 
 ### What a restored session gets
 

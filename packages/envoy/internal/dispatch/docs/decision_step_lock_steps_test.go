@@ -138,7 +138,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			fenced(docsStep{
 				name: "the spec's tie rows", order: docsProjectionStep, names: "the spec's decision node",
 				hold:  gatedDocsWrites(r, "insert", "block_refs", func() string { return "new.artifact_id = " + docsLiteral(spec) + "::uuid" }),
-				at:    "insert into block_refs (",
+				at:    docsTieRowStatement,
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
 			}, specFence),
 			fenced(docsStep{

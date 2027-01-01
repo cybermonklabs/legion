@@ -512,7 +512,7 @@ var ServerRouteRowsForTest = (*server).routeRows
 
 var ServerRoutesForTest = (*server).routes
 
-var ServerRunKeywordSearchForTest = func(s *server, ctx context.Context, parameters searchkit.SearchParameters, bound apiMoveTime.Duration) (displaymodel.SearchResponse, error) {
+var ServerRunKeywordSearchForTest = func(s *server, ctx context.Context, parameters searchkit.SearchParameters, bound apiMoveTime.Duration) (searchkit.SearchPageForTest, error) {
 	return searchkit.Of(s.Server).RunKeywordSearch(ctx, parameters, bound)
 }
 
