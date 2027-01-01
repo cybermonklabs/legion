@@ -76,6 +76,34 @@ func TestTheWindowsTakeTheLiveBlocksOfADocumentWithNoChangeOfContentSinceItsVers
 	}
 }
 
+// TestTheWindowPassWaitsForTheRoomOfAnUnchangedDocument: the text that an open room gives can hold an edit that is not
+// stored yet, so it cannot place the list and the table. Windows written without them, with the marker gone, would stay so.
+func TestTheWindowPassWaitsForTheRoomOfAnUnchangedDocument(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	holdRoomsResident(t, service)
+	document := writeIndexedDocument(t, database, service, "held", spacedToday)
+	settle(t, database, document)
+	passWindows(t, service, document, "before the room opens")
+	requireEveryBlockCovered(t, service, document, spacedBlocks)
+	storeSpacedOlder(t, database, document)
+	newRoomPeer(t, service, document, 1, reuseAlice, nil)
+	if _, err := database.Pool.Exec(t.Context(), `update document_block_versions set windows_owed_at = now() where artifact_id = $1`, document); err != nil {
+		t.Fatal(err)
+	}
+
+	windowed, err := service.windowDocument(t.Context(), document)
+	if owed := owesWindows(t, database, document); err != nil || windowed || !owed {
+		t.Errorf("beside the open room the pass answered %t, %v and left the document owed %t, want it owed and not windowed", windowed, err, owed)
+	}
+	requireEveryBlockCovered(t, service, document, spacedBlocks)
+	if err := service.Evict(t.Context(), document); err != nil {
+		t.Fatalf("close the document's room: %v", err)
+	}
+	passWindows(t, service, document, "after the room closed")
+	requireEveryBlockCovered(t, service, document, spacedBlocks)
+}
+
 type beforeTheOwnerLock struct{ act func() }
 
 func (b beforeTheOwnerLock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
