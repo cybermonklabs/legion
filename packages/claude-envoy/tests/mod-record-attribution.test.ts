@@ -618,6 +618,15 @@ async function lineWaitsForItsSave() {
       saveAttempt: async () => undefined,
       attribute: async () => undefined,
     })
+  const card = markedCard("e1")
+  const sendsCard = () =>
+    own.session.show({
+      text: card,
+      content: [{ type: "text", text: card }],
+      eventId: "e1",
+      dispatchMessageId: "m1",
+      mayWrite: async () => undefined,
+    })
   await rig.run("session.start", { cwd: rig.directory, isInteractive: true })
   await rig.run("turn.start", { text: "go", turnId: "turn" })
   const { end } = await sends()
@@ -630,6 +639,7 @@ async function lineWaitsForItsSave() {
     line,
     save,
     sends,
+    sendsCard,
     unread: async () => (await own.session.stopState(30_000)).unread,
     async startsAgain<Answer>(asks: () => Promise<Answer>): Promise<Answer> {
       await rig.server.close()
@@ -651,31 +661,30 @@ async function lineWaitsForItsSave() {
   }
 }
 
-test("a message that the next server repeats while its line waits for its save goes back to Envoy from that server", async () => {
-  const { events, line, save, sends, startsAgain, turnEnds } = await lineWaitsForItsSave()
+test("a message that the next server repeats while its line waits for its save keeps its words there, and that server hears that it was read", async () => {
+  useRowGuard(30_000)
+  const { line, request, save, sends, startsAgain, submits, turnEnds } = await lineWaitsForItsSave()
   const { end } = await startsAgain(sends)
-  let ended = "never"
-  void end?.then(
-    (as) => {
-      ended = as
-    },
-    () => {
-      ended = "goes back"
-    },
-  )
   save.goesOn()
-  const hasWords = (await line).includes(WORDS)
+  const text = await line
+  await request("turn")
   await turnEnds()
-  await until("the mod to give the message back", () =>
-    events.some(({ kind }) => kind === "rows-given-back"),
-  )
-  await settled()
-  expect({ hasWords, waited: end !== undefined, ended }).toEqual({
-    hasWords: false,
-    waited: true,
-    ended: "goes back",
+  const ended = await end?.catch(() => "goes back")
+  expect({ text, ended, prompts: submits.length }).toEqual({
+    text: WORDS,
+    ended: "taken",
+    prompts: 1,
   })
-})
+}, 30_000)
+
+test("a message that the next server repeats as a card while its line waits for its save loses its words there", async () => {
+  useRowGuard(30_000)
+  const { line, save, sendsCard, startsAgain } = await lineWaitsForItsSave()
+  const { as } = await startsAgain(sendsCard)
+  save.goesOn()
+  const text = await line
+  expect({ as, hasWords: text.includes(WORDS) }).toEqual({ as: "prompt", hasWords: false })
+}, 30_000)
 
 test("the next server hears that a message whose line waits for its save is unread", async () => {
   useRowGuard(30_000)

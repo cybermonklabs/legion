@@ -133,6 +133,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 					w.taskIssues.deferAdmissionRead(fact.Key)
 				} else {
 					w.oweListed(*recorded, fact, err)
+					w.taskIssues.deferAdmissionRead(fact.Key)
 				}
 				continue
 			}
@@ -164,7 +165,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				closed, err := intake.ReadUnobservedTaskClose(ctx, readLog, fact.Key, recorded.LastDispatchSeq, fact.Seq)
 				if err != nil {
 					w.log.Warn("could not verify the status history of the root before admitting it", "issue", fact.Key, "error", err)
-					w.taskIssues.deferRead(hint)
+					w.taskIssues.deferAdmissionRead(fact.Key)
 					continue
 				}
 				recoverClose = closed.Event != 0
@@ -172,7 +173,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 					current, err := w.taskRootIssueAt(ctx, fact.Key, w.dispatchProject, fact.Status, fact.Seq)
 					if err != nil {
 						w.log.Warn("could not confirm root membership before admitting it", "issue", fact.Key, "error", err)
-						w.taskIssues.deferRead(hint)
+						w.taskIssues.deferAdmissionRead(fact.Key)
 						continue
 					}
 					if !current.HandedOver {
@@ -199,6 +200,9 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 					"issue", fact.Key, "listed", fact.Seq, "recorded", recorded.LastDispatchSeq, "error", err)
 				if w.taskIssues != nil {
 					w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+					if err != nil {
+						w.taskIssues.deferAdmissionRead(fact.Key)
+					}
 				}
 				continue
 			}
@@ -213,6 +217,9 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				}
 				if w.taskIssues != nil {
 					w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+					if err != nil {
+						w.taskIssues.deferAdmissionRead(fact.Key)
+					}
 				}
 				continue
 			}
@@ -240,6 +247,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			if err != nil {
 				w.log.Warn("could not read whether the listing passes a stop of the issue that the issue worker has not taken", "issue", fact.Key, "error", err)
 				w.taskIssues.deferRead(hint)
+				w.taskIssues.deferAdmissionRead(fact.Key)
 				continue
 			}
 			if len(passed) > 0 {

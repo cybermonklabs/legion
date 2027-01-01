@@ -97,10 +97,11 @@ function refusedStatus(value: unknown): boolean {
 export function dispatchLogLineRefusal(line: string): boolean {
   const parsed = dispatchLogLine(line);
   if (parsed !== undefined) {
+    const { status } = parsed.fields;
     return (
       parsed.severity === "ERROR" ||
       (parsed.severity === "WARNING" && REFUSAL_WARNING_TOPIC.test(line)) ||
-      refusedStatus(parsed.fields.status)
+      refusedStatus(status)
     );
   }
   const members = damagedJsonMembers(line);
