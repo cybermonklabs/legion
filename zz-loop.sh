@@ -1,0 +1,1 @@
+rm -f zz-loop.sh; cd packages/envoy; go test -count=1 -tags testhooks -timeout 15m ./internal/dispatch/api/tests/legion -run 'TestARunningDependentHearsOfTheFixThatAMergersReleaseStarts' 2>&1 | grep -aE "^(ok|FAIL|#|panic)|^ *--- |_test.go:[0-9]+" | grep -v "storetest: \|level=" | cut -c1-360 | head -20
