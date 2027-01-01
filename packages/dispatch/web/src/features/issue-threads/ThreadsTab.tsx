@@ -398,8 +398,6 @@ function emptyWords(view: ThreadsView, more: boolean): string {
 
 const NEW_THREAD = "new-thread";
 
-const NO_ROWS: readonly ThreadsRow[] = [];
-
 const NO_FACTS: RowFacts = { answers: false, copyOpens: false, options: 0, replies: false };
 
 function threadsRowFacts(row: ThreadsRow): RowFacts {
@@ -606,13 +604,11 @@ function ThreadsOfIssue({
     )
   );
   const factsOf = (row: InboxListRow) => factOf.get(rowId(row)) ?? row;
-  const [unlisted, setUnlisted] = useState<readonly ThreadsRow[]>(NO_ROWS);
   const refusedOpen =
     opened?.kind === "missing" && record !== undefined ? rowsSeen.current.get(record) : undefined;
-  const withdrawn = useWithdrawnItems({
+  const { hold: holdWithdrawn, withdrawn } = useWithdrawnItems({
     idOf: threadsRowId,
     itemQuery: threadsItemQuery(issueKey),
-    reads: list.openUnlisted && listed !== undefined ? [...unlisted, listed.row] : unlisted,
   });
   const closedOf = (row: ThreadsRow) =>
     row.kind === "handoff" ||
@@ -930,7 +926,13 @@ function ThreadsOfIssue({
       >
         <ListPane<ThreadsRow>
           active={tabShown}
-          afterSettle={(listPane) => setUnlisted(listPane.unlisted)}
+          afterSettle={(listPane) =>
+            holdWithdrawn(
+              list.openUnlisted && listed !== undefined
+                ? [...listPane.unlisted, listed.row]
+                : listPane.unlisted
+            )
+          }
           address={threadsAddress({
             composing,
             entry: mark,

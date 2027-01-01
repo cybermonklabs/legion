@@ -258,8 +258,6 @@ const NEW_MESSAGE_GLYPH = "pencil";
  *  takes (`SelectionBar`'s `size`) and its actions' chrome reads, so the two cannot drift apart. */
 const BAR_SIZE: ControlSize = "comfortable";
 
-const NO_UNLISTED: readonly InboxListRow[] = [];
-
 /** The chrome of the selection bar's actions - **Select all**, **Clear selection** and the
  *  thread's **Dismiss** - in the recipe of the size the bar is drawn at (`BAR_SIZE`). */
 const BAR_CONTROL_CLASS = `shrink-0 rounded-lg text-sm font-medium ${controlPadding[BAR_SIZE]} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
@@ -2368,8 +2366,10 @@ function InboxBody({
       </RowsLeftContext>
     </RowDismissContext>
   );
-  const [unlisted, setUnlisted] = useState<readonly InboxListRow[]>(NO_UNLISTED);
-  const withdrawn = useWithdrawnItems({ idOf: rowId, itemQuery: inboxItemQuery, reads: unlisted });
+  const { hold: holdWithdrawn, withdrawn } = useWithdrawnItems({
+    idOf: rowId,
+    itemQuery: inboxItemQuery,
+  });
   const listPane = {
     acts: {
       barSnoozing: bulkSnoozing,
@@ -2388,7 +2388,7 @@ function InboxBody({
     answerKeysReach: "page" as const,
     afterSettle: (list: InboxListPane) => {
       openTiming.settle(list.paneId, list.refs.pane.current);
-      setUnlisted(list.unlisted);
+      holdWithdrawn(list.unlisted);
       recordTakes(list);
       noteBarShown();
       handPhoneBar(list);

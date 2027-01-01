@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider, queryOptions, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 
 import { ApiError } from "./client";
 import { type ItemQuery, useWithdrawnItems } from "./withdrawn-items";
@@ -42,8 +42,11 @@ function drawn(rows: readonly Row[], options: { readonly staleTime?: number } = 
       staleTime: options.staleTime ?? 0,
     });
   const view = renderHook(
-    ({ rows: held }: { rows: readonly Row[] }) =>
-      useWithdrawnItems({ idOf: (row: Row) => row.id, itemQuery, reads: held }),
+    ({ rows: held }: { rows: readonly Row[] }) => {
+      const items = useWithdrawnItems({ idOf: (row: Row) => row.id, itemQuery });
+      useLayoutEffect(() => items.hold(held));
+      return items.withdrawn;
+    },
     {
       initialProps: { rows },
       wrapper: ({ children }: { children: ReactNode }) => (
@@ -296,11 +299,11 @@ test("the item is withdrawn in the render that draws the refusal", async () => {
   const view = renderHook(
     () => {
       const pane = useQuery({ ...query, enabled: false });
-      const withdrawn = useWithdrawnItems({
+      const { hold, withdrawn } = useWithdrawnItems({
         idOf: (row: Row) => row.id,
         itemQuery: () => query,
-        reads: [ROW],
       });
+      useLayoutEffect(() => hold([ROW]));
       renders.push({ refused: pane.status === "error", withdrawn: withdrawn(ROW.id) });
       return withdrawn;
     },
@@ -354,7 +357,7 @@ test("a read of the item that started before the refusal and succeeds after it k
   }
 });
 
-test("a refusal the cache holds over earlier words withdraws the item in the first render that holds it", async () => {
+test("a refusal the cache holds over earlier words withdraws the item in the render that the hold's own commit starts", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const query = queryOptions({
     queryFn: () => new Promise<string>(() => undefined),
@@ -363,11 +366,11 @@ test("a refusal the cache holds over earlier words withdraws the item in the fir
   const renders: { readonly held: boolean; readonly withdrawn: boolean }[] = [];
   const view = renderHook(
     ({ rows }: { rows: readonly Row[] }) => {
-      const withdrawn = useWithdrawnItems({
+      const { hold, withdrawn } = useWithdrawnItems({
         idOf: (row: Row) => row.id,
         itemQuery: () => query,
-        reads: rows,
       });
+      useLayoutEffect(() => hold(rows));
       renders.push({ held: rows.length > 0, withdrawn: withdrawn(ROW.id) });
       return withdrawn;
     },
@@ -387,9 +390,12 @@ test("a refusal the cache holds over earlier words withdraws the item in the fir
       });
     });
     expect(client.getQueryState(keyOf(ROW))?.status).toBe("error");
+    const before = renders.length;
     view.rerender({ rows: [ROW] });
-    await settle();
-    expect(renders.find((render) => render.held)).toEqual({ held: true, withdrawn: true });
+    expect(renders.slice(before)).toEqual([
+      { held: true, withdrawn: false },
+      { held: true, withdrawn: true },
+    ]);
   } finally {
     view.unmount();
   }

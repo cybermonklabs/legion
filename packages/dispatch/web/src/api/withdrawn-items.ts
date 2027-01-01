@@ -1,13 +1,13 @@
 import {
   hashKey,
+  QueriesObserver,
   type QueryCacheNotifyEvent,
   type QueryClient,
   type QueryFunctionContext,
   type QueryKey,
-  useQueries,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { isMissingOrForbidden } from "./client";
 
@@ -35,6 +35,7 @@ class ItemAnswers {
 
   listen(client: QueryClient, show: (refused: ReadonlySet<string>) => void): () => void {
     this.#show = show;
+    if (this.#shown.size > 0) show(this.#shown);
     const stop = client.getQueryCache().subscribe((event) => this.#hear(event));
     return () => {
       stop();
@@ -64,7 +65,12 @@ class ItemAnswers {
     }
     this.#idsOf = idsOf;
     this.#hashOf = hashOf;
-    this.#publish();
+    if ([...this.#refused.keys()].some((id) => !this.#shown.has(id))) this.#publish();
+    else this.#shown = new Set(this.#refused.keys());
+  }
+
+  holds(id: string): boolean {
+    return this.#hashOf.has(id);
   }
 
   #hear(event: QueryCacheNotifyEvent): void {
@@ -104,45 +110,41 @@ class ItemAnswers {
   }
 }
 
+export interface WithdrawnItems<Row> {
+  readonly hold: (rows: readonly Row[]) => void;
+  readonly withdrawn: (id: string) => boolean;
+}
+
 export function useWithdrawnItems<Row>({
   idOf,
   itemQuery,
-  reads,
 }: {
   readonly idOf: (row: Row) => string;
   readonly itemQuery: (row: Row) => ItemQuery | undefined;
-  readonly reads: readonly Row[];
-}): (id: string) => boolean {
+}): WithdrawnItems<Row> {
   const client = useQueryClient();
   const [answers] = useState(() => new ItemAnswers());
+  const [reads] = useState(() => new QueriesObserver(client, []));
+  const [subscribe] = useState(() => (changed: () => void) => reads.subscribe(changed));
   const [refused, setRefused] = useState(NONE);
-  const held: HeldRead[] = reads.flatMap((row) => {
-    const query = itemQuery(row);
-    return query === undefined ? [] : [{ hash: hashKey(query.queryKey), id: idOf(row), query }];
-  });
+  const heldReads = useRef<readonly ItemQuery[] | undefined>(undefined);
   useLayoutEffect(() => answers.listen(client, setRefused), [answers, client]);
-  useLayoutEffect(() => {
-    answers.hold(client, held);
+  useSyncExternalStore(subscribe, () => reads.getCurrentResult());
+  useEffect(() => {
+    const queries = heldReads.current;
+    if (queries === undefined) return;
+    heldReads.current = undefined;
+    reads.setQueries(queries.map((query) => ({ ...query, refetchOnMount: "always" as const })));
   });
-  const results = useQueries({
-    queries: held.map(({ query }) => ({ ...query, refetchOnMount: "always" as const })),
-  });
-  const withdrawn = JSON.stringify(
-    [
-      ...new Set(
-        held
-          .filter(({ id }, index) => {
-            const result = results[index];
-            return (
-              refused.has(id) || (result?.status === "error" && isMissingOrForbidden(result.error))
-            );
-          })
-          .map(({ id }) => id)
-      ),
-    ].sort()
-  );
-  return useMemo(() => {
-    const ids = new Set<string>(JSON.parse(withdrawn));
-    return (id: string) => ids.has(id);
-  }, [withdrawn]);
+  return {
+    hold: (rows) => {
+      const held: HeldRead[] = rows.flatMap((row) => {
+        const query = itemQuery(row);
+        return query === undefined ? [] : [{ hash: hashKey(query.queryKey), id: idOf(row), query }];
+      });
+      answers.hold(client, held);
+      heldReads.current = [...new Map(held.map(({ hash, query }) => [hash, query])).values()];
+    },
+    withdrawn: (id) => refused.has(id) && answers.holds(id),
+  };
 }
