@@ -96,6 +96,24 @@ func (r *reading) openLoss() (bool, error) {
 	}), err
 }
 
+func (k *Keeper) lossSince(c *call, r *reading, before stores.Session) (*mailrules.Gap, error) {
+	known, err := stores.DecodeGaps(before.Gaps)
+	if err != nil {
+		return nil, k.failed(r.Session, "the session's record is not readable", err)
+	}
+	now, err := forms.Numbers(r.Session, r.Record)
+	if err != nil {
+		return nil, k.failed(r.Session, "the session's record is not readable", err)
+	}
+	for _, gap := range slices.Backward(now.Gaps) {
+		if gap.Kind == native.SessionMailGapKindLost && gap.Session == r.Session && gap.MailboxID == r.Mailboxes.Name &&
+			!slices.ContainsFunc(known, func(old stores.StoredGap) bool { return old.ID == gap.ID }) {
+			return &gap, nil
+		}
+	}
+	return c.gap, nil
+}
+
 func (r *reading) begun() stores.Session {
 	if !stands(r.RecordAt) {
 		return stores.Session{MailboxID: r.Mailboxes.Name, LogID: r.Log.Name, RecordsID: r.RecordAt.StoreID, FanoutID: r.FanoutID}
