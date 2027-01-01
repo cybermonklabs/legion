@@ -443,8 +443,10 @@ _FAKE_TESTS = [
     "e2e/fake/hidden.test.ts",
     "e2e/fake/issues.test.ts",
     "e2e/fake/launch.test.ts",
+    "e2e/fake/png.test.ts",
     "e2e/fake/required-headers.test.ts",
     "e2e/fake/server.test.ts",
+    "e2e/fake/shot.test.ts",
 ]
 
 bun_test(
@@ -559,11 +561,9 @@ bun_test(
 bun_test(
     name = "two_builds_answers_test",
     size = "small",
-    srcs = [
-        "e2e/two-builds-answers.test.ts",
-        "e2e/two-builds-answers.ts",
-    ],
+    srcs = ["e2e/two-builds-answers.test.ts"],
     bun_args = ["e2e/two-builds-answers.test.ts"],
+    data = _LANE_DATA,
     script = None,
 )
 
@@ -1623,6 +1623,33 @@ _UTF8_LOCALE = {
 _PG_TEMPLATE_RUNFILE = {
     "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
 }
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = [src],
+        bun_args = [src],
+        data = _LANE_DATA + [
+            ":cross-build-chromium-netlink.so",
+            "//packages/contracts:reads_dispatch_harness",
+        ],
+        env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE,
+        overlay = API_GENERATED,
+        script = "test:harness",
+        tags = [
+            "cpu:2",
+            "x86_64",
+        ],
+        tools = ["playwright_chromium"],
+    )
+    for name, src in [
+        ("fake_shot_answers_test", "e2e/fake/shot-answers.test.ts"),
+        ("fake_shot_cli_test", "e2e/fake/shot-cli.test.ts"),
+        ("fake_shot_inbox_test", "e2e/fake/shot-inbox.test.ts"),
+        ("fake_shot_test", "e2e/fake/shot-page.test.ts"),
+    ]
+]
 
 bun_test(
     name = "hookless_reset_test",

@@ -433,6 +433,9 @@ describe("the dispatch command surface", () => {
       "task start",
       "declare-wait",
       "report",
+      "plan register",
+      "task take",
+      "issue close",
     ];
     const neverGrows =
       "The list beforeTheRule of this test never grows: if this is the new path of a command in it, write the path there in place of the old one.";
@@ -484,23 +487,23 @@ describe("the dispatch command surface", () => {
       ["agent", { until }],
     ]);
     const cases: [Omit<Entry, "name">, string[]][] = [
-      [{}, ["task take is a new command: in its entry"]],
-      [{ until }, ["task take is a new command: in its entry"]],
+      [{}, ["pin is a new command: in its entry"]],
+      [{ until }, ["pin is a new command: in its entry"]],
       [{ nearest: { name: "login", why: " " } }, ["does not say why login cannot do it"]],
       [{ nearest: { name: "logon", why } }, ["names logon, and there is no such command"]],
-      [{ nearest: { name: "task take", why } }, ["task take names itself"]],
+      [{ nearest: { name: "pin", why } }, ["pin names itself"]],
       [{ replaces: "dispatch_read" }, ["names dispatch_read, and there is no such command"]],
       [{ replaces: "login" }, ["replaces login, which has no end: give login"]],
       [{ replaces: "read" }, ["replaces read, which has no end: give read"]],
-      [{ replaces: "agent", until: { ...until, ends: " " } }, ["task take is temporary"]],
-      [{ replaces: "agent", until: { ...until, deletedBy: "soon" } }, ["task take is temporary"]],
+      [{ replaces: "agent", until: { ...until, ends: " " } }, ["pin is temporary"]],
+      [{ replaces: "agent", until: { ...until, deletedBy: "soon" } }, ["pin is temporary"]],
       [{ nearest: { name: "login", why } }, []],
       [{ nearest: { name: "read", why }, until }, []],
       [{ replaces: "agent" }, []],
       [{ replaces: "follow" }, []],
     ];
     for (const [parts, expected] of cases)
-      expect(refusals({ name: "task take", ...parts }, stand), JSON.stringify(parts)).toEqual(
+      expect(refusals({ name: "pin", ...parts }, stand), JSON.stringify(parts)).toEqual(
         expected.map((refusal) => expect.stringContaining(refusal))
       );
   });
