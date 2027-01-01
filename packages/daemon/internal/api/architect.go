@@ -956,15 +956,18 @@ func (s *server) removedStatusRoute(w http.ResponseWriter, r *http.Request) {
 // now lets the proven session that parked a child move it back to todo while its parent is
 // unchanged and it can run (requireManagingParentPark in Dispatch's issue_managing_park.go), and
 // refuses every other restart with "only a person or the project's controller". The other move
-// an architect makes itself is setting a child that has NEVER started to todo, with its own label.
+// an architect makes itself is a first start: setting to todo, with its own label, a child in
+// triage or backlog whose history holds no todo, no start and no recorded stop (childTriageHold
+// and ChildStartHistory in Dispatch); Dispatch reads an earlier todo as a pause.
 func (s *server) removedWaveReleaseRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer starts a child. "+
-		"Read the child in Dispatch. If you are its current managing architect and the child has not started yet, "+
-		"standing at backlog or triage and never run, start it yourself: give it its own `legion` label and set it to todo with "+
+		"Read the child in Dispatch. If you are its current managing architect and the child stands in triage or backlog, "+
+		"was never set to todo, never started and has no recorded stop, start it yourself: "+
+		"give it its own `legion` label and set it to todo with "+
 		"`dispatch issue-update --issue <child> --labels-add legion --status todo`, since admission needs the child's own label. "+
 		ownParkResumeWords+
-		"Any other child that has already started, or that anyone else stopped or paused, is not yours to move: "+
-		"ask the project controller with escalate, or a person.")
+		"Any other child, one that was ever set to todo, has started or has a recorded stop, is not yours to move, "+
+		"even with the label in the same write: ask the project controller with escalate, or a person.")
 }
 
 func (s *server) removedChildRerunRoute(w http.ResponseWriter, r *http.Request) {
