@@ -313,29 +313,89 @@ if [[ $replay == true ]]; then
 fi
 readonly new_findings
 
-candidate_matches_head() {
-  local extra
+candidate_index_is_plain() {
   [[ $(git rev-parse --verify HEAD) == "$head" ]] &&
     git ls-files -v | LC_ALL=C awk '!/^H / { exit 1 }' &&
-    git ls-files -z | git check-attr -z --stdin --all | LC_ALL=C awk -v RS='\0' 'NR % 3 == 2 && $0 == "filter" { exit 1 }' &&
+    git ls-files -z | git check-attr -z --stdin --all | LC_ALL=C awk -v RS='\0' 'NR % 3 == 2 && $0 == "filter" { exit 1 }'
+}
+
+candidate_matches_head() {
+  local extra
+  candidate_index_is_plain &&
     git -c core.fsmonitor=false -c core.checkStat=default -c core.trustctime=true diff --quiet "$head" -- &&
     extra=$(git ls-files --others --exclude=node_modules/ --exclude=/.jj/ --exclude=/.worktrees/) &&
     [[ -z $extra ]]
 }
 
+candidate_matches_head_tree() {
+  local entry path parent
+  local -A replayed=() modes=() blobs=()
+  local -a files=() expected=()
+  candidate_index_is_plain &&
+    {
+      git -c core.fsmonitor=false -c core.checkStat=default -c core.trustctime=true \
+        diff --no-renames --name-only -z "$head" -- &&
+        git ls-files -z --others --exclude=node_modules/ --exclude=/.jj/ --exclude=/.worktrees/
+    } > "$scratch/candidate-paths" &&
+    git ls-tree -rz "$checker" -- bazel/ > "$scratch/candidate-checker-entries" || return 1
+  while IFS= read -r -d '' path; do
+    replayed[$path]=1
+  done < "$scratch/checkers"
+  while IFS= read -r -d '' path; do
+    [[ -n ${replayed[$path]:-} ]] || return 1
+  done < "$scratch/candidate-paths"
+  while IFS= read -r -d '' entry; do
+    path=${entry#*$'\t'}
+    entry=${entry%%$'\t'*}
+    modes[$path]=${entry%% *}
+    blobs[$path]=${entry##* }
+  done < "$scratch/candidate-checker-entries"
+  while IFS= read -r -d '' path; do
+    parent=$PWD/${path%/*}
+    while [[ $parent != "$PWD" ]]; do
+      [[ ! -L $parent ]] || return 1
+      parent=${parent%/*}
+    done
+    case ${modes[$path]:-} in
+      '') [[ ! -e $path && ! -L $path ]] || return 1; continue ;;
+      100644) [[ -f $path && ! -L $path && ! -x $path ]] || return 1 ;;
+      100755) [[ -f $path && ! -L $path && -x $path ]] || return 1 ;;
+      *) return 1 ;;
+    esac
+    files+=("$path")
+    expected+=("${blobs[$path]}")
+  done < "$scratch/checkers"
+  ((${#files[@]} == 0)) || [[ $(git hash-object --no-filters -- "${files[@]}") == "$(printf '%s\n' "${expected[@]}")" ]]
+}
+
 candidate_scratch=$(mktemp -d)
 head_arguments=()
-if [[ $replay == true && $graph_compatible == true ]] && candidate_matches_head; then
+candidate_rule=candidate_matches_head
+graph_case=
+if [[ $replay == true && $graph_compatible == true ]]; then
+  if candidate_matches_head; then
+    graph_case="the checkout is $head"
+  elif [[ $candidate_tree == "$PWD" ]] && candidate_matches_head_tree; then
+    candidate_rule=candidate_matches_head_tree
+    graph_case="its checker files are $checker's"
+  fi
+fi
+if [[ -n $graph_case ]]; then
+  printf 'test inventory: the candidate run reuses the captured rule graphs (%s)\n' "$graph_case"
   mv -- "$graph_for_head" "$graph_for_base" "$candidate_scratch/"
   head_arguments=(--rules "$candidate_scratch/candidate.rules" --base-rules "$candidate_scratch/comparison.rules")
-elif [[ $replay == false && -n $base_rules ]]; then
+elif [[ $replay == true && $graph_compatible == true ]]; then
+  printf 'test inventory: the candidate run queries the rule graphs again (the checkout is not %s, with or without the checker files of %s)\n' "$head" "$checker"
+elif [[ $replay == true ]]; then
+  printf 'test inventory: the candidate run queries the rule graphs again (its bazel/bazel_patterns.py is not that of %s)\n' "$checker"
+elif [[ -n $base_rules ]]; then
   head_arguments=(--base-rules "$base_rules")
 fi
 if [[ $candidate_tree != "$PWD" ]] && ! candidate_matches_head; then
   unknown 'the candidate changed before checking repeated moves'
 fi
 run_inventory "$candidate_tree" 'the candidate tree' head "$candidate_scratch" "${head_arguments[@]}"
-if [[ ${head_arguments[0]:-} == --rules || $candidate_tree != "$PWD" ]] && ! candidate_matches_head; then
+if [[ ${head_arguments[0]:-} == --rules || $candidate_tree != "$PWD" ]] && ! "$candidate_rule"; then
   echo '::error::The candidate changed during inventory. Run the check again.' >&2
   exit 1
 fi
