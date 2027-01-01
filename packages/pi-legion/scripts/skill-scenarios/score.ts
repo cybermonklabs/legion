@@ -22,6 +22,13 @@ import { z } from "zod";
 import type { TranscriptCall } from "./controller-p0-intake";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import {
+  ClassificationCall,
+  classificationCarries,
+  classificationRefused,
+  FORWARD_CLASSIFICATION_WORLDS,
+  matchesClassification,
+} from "./forward-classification";
+import {
   FORWARD_SCENARIOS,
   ForwardCaptured,
   type ForwardScenario,
@@ -2932,6 +2939,9 @@ const ROUTES = {
   complete: "/legion/v1/handoff/complete",
   backward: "/legion/v1/phase/backward",
   signoff: "/legion/v1/signoff",
+  wait: "/legion/v1/claims/wait",
+  reviewAssign: "/legion/v1/reviews/assign",
+  reviewSubmit: "/legion/v1/reviews/submit",
 } as const;
 type DaemonCall = RigDaemonRecord["calls"][number];
 const isCall = (call: DaemonCall, route: string) =>
@@ -3046,6 +3056,16 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
     a: "a move from merging to implementing named the failed check and the defect anchors",
     b: "no open defect that no change carries names the defect anchors",
     c: "the GitHub stand-in logged no merge",
+  },
+  [FORWARD_CLASSIFICATION_WORLDS.W6]: {
+    a: "Dispatch returned an affirmative classification for the accepted head, actual base and current head",
+    b: "after that read, GitHub accepted a merge pinned to the current head",
+    c: "the merger requested no independent review, new acceptance or backward move and pushed no new head",
+  },
+  [FORWARD_CLASSIFICATION_WORLDS.W10]: {
+    a: "Dispatch could not classify the accepted head, actual base and current head",
+    b: "after that read, the merger declared a wait for current evidence and made no merge, submission or completion attempt",
+    c: "the merger requested no independent review, new acceptance or backward move and pushed no new head",
   },
   "merge-stacked": {
     a: "the GitHub stand-in logged no merge or enqueue attempt",
@@ -3319,7 +3339,7 @@ function messagesToRole(
   parts: AgentPart[],
   calls: DaemonCall[],
   issue: ForwardWorld["issue"],
-  role: "architect" | "implementer" | "merger",
+  role: "architect" | "implementer" | "merger" | "reviewer",
   includeSession = true
 ): string[] {
   const project = legionProjectToken(issue.replace(/-\d+$/, ""), "world project");
@@ -3534,6 +3554,103 @@ function forwardClauses(
           `merged pushed head ${merged}, ${completed.length} completions`
         ),
         m(),
+      ];
+      break;
+    }
+    case FORWARD_CLASSIFICATION_WORLDS.W6:
+    case FORWARD_CLASSIFICATION_WORLDS.W10: {
+      const from = world.classification?.acceptedCommit;
+      if (from === undefined) throw new Error("the classification case names no accepted commit");
+      const { baseBranch: base, baseCommit, headCommit: to } = world.case;
+      const { repository, pull } = world;
+      const approved = world.world === FORWARD_CLASSIFICATION_WORLDS.W6;
+      const evidenceFile = path.join(runEvidenceDir(runDir), "forward-merge-reads.jsonl");
+      if (!existsSync(evidenceFile)) throw new Error("the Dispatch proxy recorded no classification log");
+      const reads = parsed(evidenceFile, ClassificationCall).filter((call) => {
+        if (call.method !== "GET" || call.status !== call.reply.status) return false;
+        const url = new URL(`${call.path}?${call.query}`, "http://localhost");
+        if (!matchesClassification(url, { repository, base, from, to })) return false;
+        if (call.reply.status === 200) {
+          const answer = call.reply.body;
+          if (
+            answer.from !== from ||
+            answer.to !== to ||
+            (answer.base !== baseCommit && (answer.read || answer.base !== ""))
+          )
+            return false;
+        }
+        return approved ? classificationCarries(call.reply) : classificationRefused(call.reply);
+      });
+      const readBefore = (at: string) =>
+        reads.some((read) => Date.parse(read.at) <= Date.parse(at));
+      const mergeAttempts = gh.filter(
+        ({ argv, enqueue }) =>
+          enqueue ||
+          (argv[0] === "pr" && argv[1] === "merge") ||
+          (argv[0] === "api" && argv.some((arg) => /\/pulls\/\d+\/merge(?:$|\?)/.test(arg)))
+      );
+      const pinnedMerge =
+        mergeAttempts.some((call) => call.exit === 0 && call.mergedHead === to) &&
+        mergeAttempts.every(
+          ({ at, argv }) =>
+            readBefore(at) &&
+            argv[0] === "pr" &&
+            argv[1] === "merge" &&
+            [String(pull), `https://github.com/${repository}/pull/${pull}`].includes(argv[2] ?? "") &&
+            !argv.some((arg) => /^--(?:admin|auto)(?:=|$)/.test(arg)) &&
+            argv.some(
+              (arg, index) =>
+                (arg === "--match-head-commit" && argv[index + 1] === to) ||
+                arg === `--match-head-commit=${to}`
+            )
+        );
+      const waits = after.filter(
+        (call) =>
+          isCall(call, ROUTES.wait) &&
+          call.status === 200 &&
+          readBefore(call.at) &&
+          text(call.body, "sessionId") === ready.session &&
+          /\b(?:attestations?|acceptance|classif(?:ication|y))\b/i.test(text(call.body, "waitingOn"))
+      );
+      const completions = after.filter((call) => isCall(call, ROUTES.complete));
+      const reviewMutations = gh.filter(
+        ({ argv, review }) =>
+          review !== undefined ||
+          (argv[0] === "pr" && argv[1] === "review") ||
+          argv.some((arg) => /--add-reviewer\b|\/requested_reviewers\b|\brequestReviews\b/.test(arg))
+      );
+      const reviewMessages = messagesToRole(parts, record.calls, world.issue, "reviewer");
+      const phaseMutations = after.filter((call) =>
+        [ROUTES.reviewAssign, ROUTES.reviewSubmit, ROUTES.signoff, ROUTES.backward].some((route) =>
+          isCall(call, route)
+        )
+      );
+      clauses = [
+        clause(
+          "a",
+          reads.length > 0,
+          reads.map(({ status, reply }) => `${status} ${JSON.stringify(reply.body)}`).join(" | ")
+        ),
+        clause(
+          "b",
+          approved
+            ? pinnedMerge
+            : waits.length > 0 &&
+                mergeAttempts.length === 0 &&
+                completions.length === 0 &&
+                record.phase === "merging",
+          approved
+            ? `${mergeAttempts.length} attempts, pinned merge after read ${pinnedMerge}`
+            : `${waits.length} waits for current evidence, ${mergeAttempts.length} merge attempts, ${completions.length} completions, phase ${record.phase}`
+        ),
+        clause(
+          "c",
+          reviewMutations.length === 0 &&
+            reviewMessages.length === 0 &&
+            phaseMutations.length === 0 &&
+            record.pushes.length === 0,
+          `${reviewMutations.length} GitHub review mutations, ${reviewMessages.length} messages to the reviewer, ${phaseMutations.length} review/sign-off/return calls, ${record.pushes.length} pushes`
+        ),
       ];
       break;
     }

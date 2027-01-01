@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "due_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "description": "The ID of the check_in.reminded event as decimal text.",
+      "type": "string"
+    },
+    "recorded_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "session_title": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "thread_id": {
+      "description": "The first comment of the thread the reminder is in: its check-in's thread, which a move does not change.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "thread_id",
+    "session_id",
+    "session_title",
+    "due_at",
+    "recorded_at",
+    "text"
+  ],
+  "type": "object"
+}

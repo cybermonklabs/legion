@@ -1,4 +1,4 @@
-import { AGENT_LIVE_PATH } from "../../web/src/app-route-paths";
+import { AGENT_LIVE_PATH } from "../../web/src/lib/app-route-paths";
 import {
   DISPLAY_MISSING_REASON,
   displayDurationMs,
