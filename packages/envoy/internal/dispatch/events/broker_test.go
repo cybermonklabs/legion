@@ -854,7 +854,7 @@ func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
 			return
 		}
 		defer tx.Rollback(context.Background())
-		backends <- tx.Conn().PgConn().PID()
+		backends <- store.BackendPID(tx)
 		if second, err = broker.Append(writeCtx, tx, issueUpdated("PP-2")); err != nil {
 			written <- err
 			return
@@ -917,7 +917,7 @@ func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin the second write: %v", err)
 			}
-			secondPID := tx.Conn().PgConn().PID()
+			secondPID := store.BackendPID(tx)
 			written := make(chan error, 1)
 			var second model.Event
 			go func() {

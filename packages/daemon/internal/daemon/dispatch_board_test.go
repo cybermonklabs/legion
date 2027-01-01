@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -55,7 +56,7 @@ type liveDispatch struct {
 	unlogged          map[string]map[int64]string
 	logHorizon        *int64
 	logReads          []liveDispatchLogRead
-	rankInputs        dispatch.RankReadSet
+	rankInputs        issues.RankReadSet
 	rankRequests      int
 	heldRank          chan struct{}
 	held              map[string]chan struct{}
@@ -292,16 +293,21 @@ type liveDispatchWrite struct {
 
 func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	t.Helper()
-	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffVersions: map[string]int{},
+	b := newLiveDispatchWithoutServer(t, project)
+	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
+	t.Cleanup(server.Close)
+	b.url = server.URL
+	return b
+}
+
+func newLiveDispatchWithoutServer(t *testing.T, project string) *liveDispatch {
+	t.Helper()
+	return &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffVersions: map[string]int{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{},
 		reportReceipts: map[string]report.Receipt{}, latestReports: map[string]string{}, reportKeys: map[string]report.Receipt{},
 		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{}, keptLogs: map[string]bool{}, replyHolds: map[string]*liveStatusReplyHold{},
 		closeAsks: map[string][]dispatch.CloseRequest{}, closeRecords: map[string]dispatch.CloseRecord{},
 		closeRefusals: map[string][]liveCloseRefusal{}}
-	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
-	t.Cleanup(server.Close)
-	b.url = server.URL
-	return b
 }
 
 func (b *liveDispatch) show(key, status string) {
@@ -520,7 +526,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 		}
 		b.record(liveDispatchWrite{Issue: key, Body: dispatchbody.EscapeNoticeParties(input.Body)}, w)
-	case req.Method == http.MethodPatch && key != "" && path == "/api/v1/issues/"+key:
+	case req.Method == http.MethodPatch && key != "" && path == "/api/v2/issues/"+key:
 		b.mu.Lock()
 		refusing := b.refusing[key]
 		if refusing {
@@ -546,8 +552,8 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v2/artifacts/") && strings.HasSuffix(path, "/reviews") &&
 		b.reviewsOf(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/artifacts/"), "/reviews")) != "":
 		_, _ = io.WriteString(w, b.reviewsOf(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/artifacts/"), "/reviews")))
-	case req.Method == http.MethodGet && (strings.HasPrefix(path, "/api/v1/artifacts/") && strings.HasSuffix(path, "/changes") ||
-		strings.HasPrefix(path, "/api/v2/artifacts/") && strings.HasSuffix(path, "/reviews")):
+	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v2/artifacts/") &&
+		(strings.HasSuffix(path, "/changes") || strings.HasSuffix(path, "/reviews")):
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"code":"`+dispatch.ArtifactNotFound+`","error":"artifact not found"}`)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/steps/") && strings.HasSuffix(path, "/rating"):
@@ -1467,7 +1473,7 @@ func (b *liveDispatch) rankReadCount() int {
 }
 
 func (b *liveDispatch) deliveryRankPath() string {
-	return "/api/v1/projects/" + b.project + "/delivery-rank"
+	return "/api/v2/projects/" + b.project + "/delivery-rank"
 }
 
 func (b *liveDispatch) holdsEventID(id int64) bool {
@@ -1738,7 +1744,7 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 			}
 		}
 	}
-	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") {
+	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") {
 		hold = b.heldWrites
 	}
 	if req.Method == http.MethodPost && req.URL.Path == b.deliveryRankPath() {
