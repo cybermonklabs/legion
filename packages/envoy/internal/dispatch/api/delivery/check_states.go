@@ -1235,21 +1235,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 		scopeCleared = tag.RowsAffected() != 0
 	}
 	var deferredBacklog bool
-	tellUnchangedSet := func(head *headStates) error {
-		set, seq := checkSetKey{head.repo, head.head}, sets[checkSetKey{head.repo, head.head}].eventSeq
-		if taskWorkflow {
-			told, err := appendState(model.CheckStateChangedEventPayload{
-				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
-				PullRequests: head.pullRequests, Checks: head.checks, Quiet: true,
-			}, func() error { return nil })
-			if err != nil {
-				return err
-			}
-			seq = told
-		}
-		return upsertCheckStateSet(ctx, tx, issue, set, artifact, *head, seq, &serial)
-	}
-	var unchanged *headStates
 	for _, head := range computed.heads {
 		var setEventSeq int64
 		var deferred bool
@@ -1310,14 +1295,22 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 		keptSets[set] = true
 		if listTold {
 			stampLegacy = stampLegacy || setRow.unstamped
-			if setRow.artifact != core.DerefString(artifact) || !setRow.samePullChecks(head) ||
+			if scopeCleared || setRow.artifact != core.DerefString(artifact) || !setRow.samePullChecks(head) ||
 				!slices.Equal(slices.Sorted(slices.Values(setRow.pullRequests)), slices.Sorted(slices.Values(head.pullRequests))) {
-				if err := tellUnchangedSet(&head); err != nil {
+				seq := setRow.eventSeq
+				if taskWorkflow {
+					// The scope can change without changing the union or any verdict.
+					seq, err = appendState(model.CheckStateChangedEventPayload{
+						Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
+						PullRequests: head.pullRequests, Checks: head.checks, Quiet: true,
+					}, storeNamedSet)
+					if err != nil {
+						return settled, err
+					}
+				}
+				if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, seq, &serial); err != nil {
 					return settled, err
 				}
-			} else if scopeCleared {
-				taskHeads[checkSetKey{strings.ToLower(head.repo), head.head}] = true
-				unchanged = &head
 			}
 			continue
 		}
@@ -1336,11 +1329,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			}
 		}
 		if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, setEventSeq, &serial); err != nil {
-			return settled, err
-		}
-	}
-	if unchanged != nil && len(part) == 0 {
-		if err := tellUnchangedSet(unchanged); err != nil {
 			return settled, err
 		}
 	}
