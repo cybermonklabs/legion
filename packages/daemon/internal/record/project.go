@@ -899,9 +899,14 @@ func hasQueuedRootPlace(issue Issue, lifecycle treelifecycle.Lifecycle, gate Tre
 	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || ran(issue, lifecycle, gate) || issue.AwaitingPerson() {
 		return false
 	}
-	activeReadmissionOwesPromotion := issue.MembersOwed && issue.ReadmittedGeneration == issue.Generation &&
-		issue.ReadmittedSeq > issue.TodoMoveSeq && dispatch.ActiveStatus(issue.Status)
-	return issue.Status == "todo" || activeReadmissionOwesPromotion
+	return issue.Status == "todo" || issue.MembersOwed && issue.ActiveReadmission()
+}
+
+// ActiveReadmission reports whether the issue's current generation is a re-admission at an active status
+// that no move back to todo opened: Dispatch's parent-status rule reopened it with an issue below it
+// (INFRA-3570 R41), so it keeps that status and admission writes none (R48).
+func (i Issue) ActiveReadmission() bool {
+	return i.ReadmittedGeneration == i.Generation && i.ReadmittedSeq > i.TodoMoveSeq && dispatch.ActiveStatus(i.Status)
 }
 
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {

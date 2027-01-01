@@ -81,6 +81,41 @@ func TestTheParentStatusRulesReopenStandsUntilALaterCloseOrAMoveOffAnActiveStatu
 	})
 }
 
+// TestTheParentStatusRulesReopenBindsARootOrAMemberToAdmission: the rule reopens every closed issue above the one a
+// write reopens (INFRA-3570 R41), so its reopen binds to admission a handed-over root and a member of a tree, handed
+// over or under a parent of its project, at an active status through the listing's revision. A root without the
+// Legion label, a member under a parent of another project without it, a status that is not active, and a reopen
+// the listing has not reached bind nothing.
+func TestTheParentStatusRulesReopenBindsARootOrAMemberToAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fact   DispatchIssue
+		reopen bool
+	}{
+		{name: "a handed-over root", fact: DispatchIssue{Key: "ACME-1", Status: "in_progress", HandedOver: true, Seq: 5}, reopen: true},
+		{name: "a root without the label", fact: DispatchIssue{Key: "ACME-1", Status: "in_progress", Seq: 5}},
+		{name: "a member under a parent of its project", fact: DispatchIssue{Key: "ACME-2", Parent: "ACME-1", Status: "in_progress", Seq: 5}, reopen: true},
+		{name: "a handed-over member under a parent of another project", fact: DispatchIssue{Key: "ACME-2", Parent: "OTHER-1", Status: "testing", HandedOver: true, Seq: 5}, reopen: true},
+		{name: "a member under a parent of another project without the label", fact: DispatchIssue{Key: "ACME-2", Parent: "OTHER-1", Status: "in_progress", Seq: 5}},
+		{name: "a member at todo", fact: DispatchIssue{Key: "ACME-2", Parent: "ACME-1", Status: "todo", Seq: 5}},
+		{name: "a reopen past the listing", fact: DispatchIssue{Key: "ACME-2", Parent: "ACME-1", Status: "in_progress", Seq: 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.fact.AncestorReopenSeq = 4
+			if got := tc.fact.AncestorReopened(); got != tc.reopen {
+				t.Fatalf("AncestorReopened of %+v = %t, want %t", tc.fact, got, tc.reopen)
+			}
+			// A todo binds by its own rule; at an active status only the reopen binds.
+			if got := tc.fact.AdmissionBound(); tc.fact.Status != "todo" && got != tc.reopen {
+				t.Fatalf("AdmissionBound of %+v = %t, want %t", tc.fact, got, tc.reopen)
+			}
+		})
+	}
+	if (DispatchIssue{Key: "ACME-2", Parent: "ACME-1", Status: "in_progress", Seq: 5}).AncestorReopened() {
+		t.Fatal("AncestorReopened of a fact the listing read no reopen for = true, want false")
+	}
+}
+
 func readAncestorReopen(t *testing.T, issue string, history []json.RawMessage) int64 {
 	t.Helper()
 	through := int64(2 + len(history))

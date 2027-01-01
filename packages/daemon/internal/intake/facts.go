@@ -214,11 +214,16 @@ func (i DispatchIssue) AdmissionBound() bool {
 	return i.Status == "todo" && (i.HandedOver || i.UnderParentOfItsProject()) || i.AncestorReopened()
 }
 
-// AncestorReopened reports whether the fact is a handed-over root that Dispatch's parent-status rule
-// reopened to an active status (AncestorReopenSeq). Such a root needs admission at that status and
-// reruns no completed work (INFRA-3570 R41); its slot comes from admission alone (R48).
+// AncestorReopened reports whether Dispatch's parent-status rule reopened the fact's issue to an active
+// status (AncestorReopenSeq): a handed-over root, or a member under a parent of its project or handed
+// over, that the rule reopened in the write that reopened an issue below it. Such an issue needs
+// admission at that status and reruns no completed work (INFRA-3570 R41): the root's slot comes from
+// admission alone (R48), and a member re-enters its tree once the tree's root is re-admitted.
 func (i DispatchIssue) AncestorReopened() bool {
-	return i.AncestorReopenSeq > 0 && i.AncestorReopenSeq <= i.Seq && i.Parent == "" && i.HandedOver && dispatch.ActiveStatus(i.Status)
+	if i.AncestorReopenSeq <= 0 || i.AncestorReopenSeq > i.Seq || !dispatch.ActiveStatus(i.Status) {
+		return false
+	}
+	return i.HandedOver || i.UnderParentOfItsProject()
 }
 
 func (i DispatchIssue) QueuesUnderParent(recorded *record.Issue) bool {

@@ -86,7 +86,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if recorded := records[fact.Key]; w.taskIssues != nil && recorded != nil && takesAncestorReopen(*recorded, fact, w.dispatchProject) {
 			seq, err := intake.ReadTaskAncestorReopen(ctx, w.dispatch.EventsPage, fact.Key, recorded.LastDispatchSeq, fact.Seq)
 			if err != nil {
-				w.log.Warn("could not read whether Dispatch's parent-status rule reopened the root; the issue reconcile reads it again", "issue", fact.Key, "error", err)
+				w.log.Warn("could not read whether Dispatch's parent-status rule reopened the issue; the issue reconcile reads it again", "issue", fact.Key, "error", err)
 				w.taskIssues.deferAdmissionRead(fact.Key)
 				continue
 			}
@@ -123,7 +123,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 		}
 		if w.taskIssues != nil && recorded != nil && recorded.Parent != nil && *recorded.Parent == fact.Parent &&
-			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
+			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) && !fact.AncestorReopened() {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			settled, err := w.recoverListedTaskChildTodo(ctx, fact)
 			if err != nil {
@@ -309,9 +309,17 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	})
 }
 
+// takesAncestorReopen reports whether a listing of a recorded issue at an active status past its record
+// can be the parent-status rule's reopen (INFRA-3570 R41): a closed handed-over root, or a closed member
+// of a tree under the parent it had, neither stopped. The listing reads the issue's history for it.
 func takesAncestorReopen(recorded record.Issue, fact intake.DispatchIssue, project string) bool {
-	return recorded.Project == project && recorded.Parent == nil && recorded.Readmittable() && recorded.StoppedBy == "" &&
-		fact.Parent == "" && fact.HandedOver && dispatch.ActiveStatus(fact.Status) && recorded.Behind(fact.Seq)
+	if recorded.Project != project || recorded.StoppedBy != "" || !dispatch.ActiveStatus(fact.Status) || !recorded.Behind(fact.Seq) {
+		return false
+	}
+	if recorded.Parent == nil {
+		return recorded.Readmittable() && fact.Parent == "" && fact.HandedOver
+	}
+	return !claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Phase == phase.Done && *recorded.Parent == fact.Parent
 }
 
 // applyUnseenListedStatus applies a status a read of Dispatch shows on a recorded issue that no

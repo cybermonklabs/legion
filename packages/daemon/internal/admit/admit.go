@@ -1187,9 +1187,19 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 }
 
 func listedAncestorReopen(stored record.Issue, summary intake.DispatchIssue) bool {
-	return summary.AncestorReopened() && stored.Parent == nil && stored.Readmittable() &&
+	return summary.AncestorReopened() && summary.Parent == "" && stored.Parent == nil && stored.Readmittable() &&
 		stored.StoppedBy == "" && stored.Behind(summary.AncestorReopenSeq)
 }
+
+// listedMemberReopen is a closed member of a tree, under the parent it had, that Dispatch's parent-status
+// rule reopened to an active status with an issue below it (INFRA-3570 R41).
+func listedMemberReopen(stored record.Issue, summary intake.DispatchIssue) bool {
+	return summary.AncestorReopened() && stored.Parent != nil && *stored.Parent == summary.Parent &&
+		!claim.IsTreeRoot(stored.Key, stored.Tree) && stored.Phase == phase.Done && stored.StoppedBy == "" &&
+		stored.Behind(summary.AncestorReopenSeq)
+}
+
+const reopenedMemberWaitLine = "admission: a member Dispatch's parent-status rule reopened waits for the re-admission of its tree's root; the root's return reads it again"
 
 func NeedsRetainedListing(stored *record.Issue, summary intake.DispatchIssue) bool {
 	if stored == nil || stored.Outdates(record.ReadSeq, summary.Seq) {
@@ -1302,6 +1312,14 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			Status: summary.Status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: summary.Seq,
 			ReadmittedSeq: summary.AncestorReopenSeq, ActiveReopen: true,
 		}, false)
+	}
+	if listedMemberReopen(*stored, summary) {
+		reentered, err := a.engine.ReenterReopenedChild(ctx, tx, *stored, summary)
+		if err != nil || reentered {
+			return err
+		}
+		a.logOnCommit(ctx, reopenedMemberWaitLine, "issue", stored.Key, "tree", stored.Tree, "reopened", summary.AncestorReopenSeq)
+		return nil
 	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
 	readmitted, proven := summary.ReadmissionSeq()
@@ -2938,15 +2956,19 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				opened = opened || facts.Gates[issue.Tree].Open()
 			case record.LineFirstPhase:
-				if issue.Key != issue.Tree && (issue.Status == "todo" || statusAlreadyMoved) && (takes || candidate.Holds) {
-					issue.Status = "in_progress"
+				// A child Dispatch's parent-status rule reopened keeps the rule's active status (R48).
+				activeReopen := issue.ActiveReadmission()
+				if issue.Key != issue.Tree && (issue.Status == "todo" || statusAlreadyMoved || activeReopen) && (takes || candidate.Holds) {
+					if !activeReopen {
+						issue.Status = "in_progress"
+					}
 					if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
 						return admitted, released, fmt.Errorf("record admitted child %s: %w", issue.Key, err)
 					}
 					if err := a.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
 						return admitted, released, err
 					}
-					if !statusAlreadyMoved {
+					if !statusAlreadyMoved && !activeReopen {
 						if err := a.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", "todo", ""), now); err != nil {
 							return admitted, released, err
 						}
@@ -3476,7 +3498,35 @@ func (a *Admission) returnOwedMembers(ctx context.Context, tx pgx.Tx, root recor
 	if !root.MembersOwed {
 		return nil
 	}
+	if err := a.rereadReopenedMembers(ctx, tx, root); err != nil {
+		return err
+	}
 	return a.store.ClearMembersOwed(ctx, tx, root.Key)
+}
+
+const reopenedMemberRereadLine = "admission: the return of a tree Dispatch's parent-status rule reopened reads each closed member again for the rule's reopen"
+
+// rereadReopenedMembers: Dispatch's parent-status rule reopens every closed issue above the one a
+// write reopens (INFRA-3570 R41). When it re-admitted the root (record.Issue.ActiveReadmission), a
+// closed member between them can have taken its own reopen before the root returned, and waited
+// (listedMemberReopen). The return of the root's members asks the issue reconcile to read each closed
+// member again, which re-enters a member the rule reopened.
+func (a *Admission) rereadReopenedMembers(ctx context.Context, tx pgx.Tx, root record.Issue) error {
+	if !claim.IsTreeRoot(root.Key, root.Tree) || !root.ActiveReadmission() {
+		return nil
+	}
+	members, err := a.store.TreeIssues(ctx, tx, root.Tree)
+	if err != nil {
+		return fmt.Errorf("read the members of %s, which Dispatch's parent-status rule reopened: %w", root.Key, err)
+	}
+	for _, member := range members {
+		if member.Key == root.Key || member.Phase != phase.Done || member.Status != record.DoneStatus || member.StoppedBy != "" {
+			continue
+		}
+		a.logOnCommit(ctx, reopenedMemberRereadLine, "issue", member.Key, "tree", root.Tree)
+		a.engine.RereadOnCommit(ctx, member.Key)
+	}
+	return nil
 }
 
 func returnsMembersThisPass(root record.Issue, facts record.LineFacts, held func(string) bool) bool {

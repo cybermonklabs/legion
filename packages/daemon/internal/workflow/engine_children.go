@@ -145,8 +145,49 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
 }
 
+const reopenedChildReentryLine = "workflow: a member Dispatch's parent-status rule reopened re-enters its tree at the rule's status"
+
+// ReenterReopenedChild re-enters child, a closed member of a live tree that Dispatch's parent-status
+// rule reopened to an active status in the write that reopened an issue below it (fact.AncestorReopenSeq,
+// INFRA-3570 R41), at its next generation. It keeps the rule's status, so its start writes no status
+// (R48), and the completed tasks of its plan stand in Dispatch. While the tree is not live it changes
+// nothing and reports false: the root's re-admission reads the member again
+// (admit.Admission.rereadReopenedMembers).
+func (e *Engine) ReenterReopenedChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) (bool, error) {
+	root, err := e.store.Issue(ctx, tx, child.Tree)
+	if err != nil || root == nil {
+		return false, err
+	}
+	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	if err != nil || !live {
+		return false, err
+	}
+	next := child.Generation + 1
+	if err := e.RetireOpenLook(ctx, tx, child.Key); err != nil {
+		return false, err
+	}
+	if err := e.EndOpenRetro(ctx, tx, child, record.RetroEndTodo); err != nil {
+		return false, err
+	}
+	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
+		return false, err
+	}
+	entered := childRecord(*root, fact, &child, next, true, recordedResolution(child))
+	entered.ReadmittedSeq = fact.AncestorReopenSeq
+	if err := e.WriteIssue(ctx, tx, entered); err != nil {
+		return false, err
+	}
+	e.logOnCommit(ctx, reopenedChildReentryLine, "issue", child.Key, "tree", root.Key, "status", fact.Status,
+		"reopened", fact.AncestorReopenSeq, "generation", next)
+	return true, e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
+}
+
 func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, recorded *record.Issue, generation uint64,
 	readmitted bool, at Resolution) error {
+	return e.WriteIssue(ctx, tx, childRecord(root, fact, recorded, generation, readmitted, at))
+}
+
+func childRecord(root record.Issue, fact intake.DispatchIssue, recorded *record.Issue, generation uint64, readmitted bool, at Resolution) record.Issue {
 	parentKey := fact.Parent
 	child := record.Issue{Key: fact.Key, Tree: root.Tree, Project: root.Project, Title: fact.Title, Parent: &parentKey, OwnState: record.IssueAdmitted,
 		Generation: generation, Status: fact.Status, Rank: fact.Rank, HandedOver: fact.HandedOver, LastDispatchSeq: fact.Seq, DispatchStatus: fact.Status,
@@ -162,7 +203,7 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, f
 		child.ReadmittedGeneration = generation
 		child.ReadmittedSeq, _ = fact.ReadmissionSeq()
 	}
-	return e.WriteIssue(ctx, tx, child)
+	return child
 }
 
 func (e *Engine) treeMembers(ctx context.Context, tx pgx.Tx, root record.Issue) ([]record.Issue, error) {
