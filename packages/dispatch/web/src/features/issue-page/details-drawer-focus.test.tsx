@@ -6,11 +6,12 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
+import { whoAmIQuery } from "../../api/queries";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { openChoices } from "../../__tests__/issue-picks";
-import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
+import { DESKTOP_WIDTH, OVERLAY_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
 import { buildIssuePath } from "../refs/page-routes";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
 import { IssueIdentityRow } from "./IssueIdentityRow";
@@ -33,10 +34,10 @@ function Controls(): ReactNode {
   );
 }
 
-function renderBesideDetails(): RenderResult {
+function renderBesideDetails(client = detailsDrawerClient()): RenderResult {
   return render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
-      <QueryClientProvider client={detailsDrawerClient()}>
+      <QueryClientProvider client={client}>
         <DetailsDrawerShell>
           <Controls />
           <textarea aria-label="Your answer" />
@@ -58,7 +59,7 @@ function renderBesideDetails(): RenderResult {
 
 test("the Details control leaves the focus where it is as Details opens, and asks it of that open alone", async () => {
   const user = userEvent.setup();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const restoreMatchMedia = stubViewport(OVERLAY_WIDTH);
   const view = renderBesideDetails();
   try {
     const details = await screen.findByTestId("desktop-margin-shell");
@@ -90,9 +91,63 @@ test("the Details control leaves the focus where it is as Details opens, and ask
   }
 });
 
+const DRAWER_CHOICE = "dispatch.issue.drawer:alice";
+
+function signedInClient() {
+  const client = detailsDrawerClient();
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  return client;
+}
+
+test("from 1280 px Details is open on arrival without taking the focus, and the reader's choice there is kept", async () => {
+  const user = userEvent.setup();
+  window.localStorage.removeItem(DRAWER_CHOICE);
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  let view = renderBesideDetails(signedInClient());
+  try {
+    let details = await screen.findByTestId("desktop-margin-shell");
+    expect(details.hasAttribute("hidden"), "Details was shut on arrival at 1440 px").toBe(false);
+    expect(document.activeElement, "the open on arrival took the focus").toBe(document.body);
+    await user.click(screen.getByTestId("issue-details-control"));
+    expect(details.hasAttribute("hidden"), "the Details control left Details open").toBe(true);
+    expect(window.localStorage.getItem(DRAWER_CHOICE)).toBe("shut");
+    view.unmount();
+    view = renderBesideDetails(signedInClient());
+    details = await screen.findByTestId("desktop-margin-shell");
+    expect(details.hasAttribute("hidden"), "the stored close was not kept").toBe(true);
+    await user.click(screen.getByTestId("issue-details-control"));
+    expect(details.hasAttribute("hidden"), "the Details control opened no Details").toBe(false);
+    expect(window.localStorage.getItem(DRAWER_CHOICE)).toBe("open");
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    window.localStorage.removeItem(DRAWER_CHOICE);
+  }
+});
+
+test("below 1280 px Details is shut on arrival, and opening and closing it there leaves the wide choice alone", async () => {
+  const user = userEvent.setup();
+  window.localStorage.setItem(DRAWER_CHOICE, "open");
+  const restoreMatchMedia = stubViewport(OVERLAY_WIDTH);
+  const view = renderBesideDetails(signedInClient());
+  try {
+    const details = await screen.findByTestId("desktop-margin-shell");
+    expect(details.hasAttribute("hidden"), "Details was open on arrival at 1024 px").toBe(true);
+    await user.click(screen.getByTestId("issue-details-control"));
+    expect(details.hasAttribute("hidden"), "the Details control opened no Details").toBe(false);
+    await user.click(screen.getByTestId("issue-details-control"));
+    expect(details.hasAttribute("hidden"), "the Details control left Details open").toBe(true);
+    expect(window.localStorage.getItem(DRAWER_CHOICE)).toBe("open");
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    window.localStorage.removeItem(DRAWER_CHOICE);
+  }
+});
+
 test("opening Details on the new page without the control's request puts the focus on its Close", async () => {
   const user = userEvent.setup();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const restoreMatchMedia = stubViewport(OVERLAY_WIDTH);
   const view = renderBesideDetails();
   try {
     const details = await screen.findByTestId("desktop-margin-shell");
@@ -110,7 +165,7 @@ test("opening Details on the new page without the control's request puts the foc
 
 test("an Escape in a list beside Details closes the list alone, and one on its button leaves Details open", async () => {
   const user = userEvent.setup();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const restoreMatchMedia = stubViewport(OVERLAY_WIDTH);
   const view = renderBesideDetails();
   try {
     const details = await screen.findByTestId("desktop-margin-shell");
@@ -136,7 +191,7 @@ test.each(COMPOSITION_MARKS)(
   "an Escape that an input method takes on a row of an open list, marked by %s, leaves the list and Details open",
   async (_mark, marked) => {
     const user = userEvent.setup();
-    const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+    const restoreMatchMedia = stubViewport(OVERLAY_WIDTH);
     const view = renderBesideDetails();
     try {
       const details = await screen.findByTestId("desktop-margin-shell");
@@ -166,9 +221,12 @@ test("the shell keeps only this following's reader close, through owner invalida
     held.navigate = useNavigate();
     return null;
   }
+  const client = detailsDrawerClient();
   const draw = (owner: string) => (
     <MemoryRouter initialEntries={["/issues/CORE-1/collaborators"]}>
-      <State owner={owner} />
+      <QueryClientProvider client={client}>
+        <State owner={owner} />
+      </QueryClientProvider>
     </MemoryRouter>
   );
   const view = render(draw("CORE-1"));

@@ -11,6 +11,7 @@ export type UserPreference =
   | "inbox.thread-order"
   | "inbox.view"
   | "issue.details"
+  | "issue.drawer"
   | "issue.margin-sections"
   | "issue.page"
   | "project.board-edges"
