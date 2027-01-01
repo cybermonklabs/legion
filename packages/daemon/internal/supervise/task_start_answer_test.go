@@ -558,6 +558,84 @@ func TestATaskWorkerThatDiesHoldingItsOwnTaskStartsOnceWhenThePacingHoldsItsRela
 	}
 }
 
+// A task worker that dies holding a task of its own is started exactly once when the task roster's pass starts it while
+// the machine's own relaunch of it waits (INFRA-10393). The death goes to the machine's death relaunch (died), and the
+// roster's pass also starts such a worker for a role that an agent program runs: it finds a worker over its ended
+// process. Here the relaunch waits because the read of the claim's bound reports failed, so it is tried again at the
+// probe interval (retryLaunchAtProbe): the claim is launching over its ended process, and the relaunch is armed. Two
+// guards stop a second start. The roster's start writes the claim's next generation, so the armed relaunch's timer,
+// which carries the generation it was armed in, is dropped as stale when it fires (fence). The roster's start also lets
+// the ended process go (letGo in startTaskProcess), which disarms the relaunch. The control is the same death with no
+// start of the roster's: the armed relaunch starts the worker once. The test fails only while both guards are gone: at
+// the probe interval the armed relaunch then starts the worker a second time, over the process that the roster started.
+func TestTheRostersStartOfAWorkerWhoseDeathRelaunchWaitsStartsItOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		roster bool
+	}{
+		{name: "the roster's pass starts the worker while its relaunch waits", roster: true},
+		{name: "control: nothing else starts the worker, and its relaunch starts it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var exact, failReports atomic.Bool
+			h, _ := refusingHarness(t, queuedClaim(), func(h *harness) {
+				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
+					return exact.Load() && token == testToken, nil
+				}
+				h.deps.TaskStartDue = func(Claim) {}
+				h.deps.RetireBoundReports = func(context.Context, Claim) (ReportRetirement, error) {
+					if failReports.CompareAndSwap(true, false) {
+						return ReportRetirement{}, errBoom
+					}
+					return ReportRetirement{}, nil
+				}
+			})
+			h.reach(StateIdle)
+			exact.Store(true)
+			if err := h.handle(RequestDeliver{Claim: h.token, ID: "start-row-1", Task: "Check the release notes.", Reason: "a start row's task"}); err != nil {
+				t.Fatalf("the premise: the start row's task to the idle worker: %v", err)
+			}
+			if c := h.claim(); !holdsMachineTask(c.Pending) || c.Locator == nil || !c.ProcessEndedAt().IsZero() {
+				t.Fatalf("the premise: the worker is %s over %+v, its process ended at %s, holding %+v; want a running process that holds the "+
+					"start row's task", c.State, c.Locator, c.ProcessEndedAt(), c.Pending)
+			}
+
+			before := launchesOf(h)
+			failReports.Store(true)
+			if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}); err != nil {
+				t.Logf("the death: %v", err)
+			}
+			h.m.mu.Lock()
+			armed := h.m.relaunch != nil
+			h.m.mu.Unlock()
+			if dead := h.claim(); failReports.Load() || launchesOf(h) != before || dead.State != StateLaunching || dead.Locator == nil ||
+				dead.ProcessEndedAt().IsZero() || !armed {
+				t.Fatalf("the premise: after the death the read of the bound reports was not asked (%t), the worker made %d launch attempts, and is "+
+					"%s over %+v, its process ended at %s, its relaunch armed %t; want the read failed, no attempt, launching over its ended process "+
+					"and the relaunch armed", failReports.Load(), launchesOf(h)-before, dead.State, dead.Locator, dead.ProcessEndedAt(), armed)
+			}
+			if tc.roster {
+				if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+					t.Fatalf("the premise: the roster's start of the worker: %v", err)
+				}
+				if launchesOf(h) != before+1 {
+					t.Fatalf("the premise: the roster's start made %d launch attempts; want 1", launchesOf(h)-before)
+				}
+			}
+
+			h.advance(testProbe)
+
+			if c := h.claim(); launchesOf(h)-before != 1 || c.Locator == nil || !c.ProcessEndedAt().IsZero() {
+				t.Fatalf("after the probe interval the worker that died holding its own task made %d launch attempts (the roster started it: %t), "+
+					"and is %s over %+v, its process ended at %s; want one attempt and a running process", launchesOf(h)-before, tc.roster,
+					c.State, c.Locator, c.ProcessEndedAt())
+			}
+		})
+	}
+}
+
 // An end of the claim's session while a start that the roster's pass handed back to the machine (AnswerTaskStart)
 // waits for its launch leaves no standing ask (INFRA-10393). The daemon ends the session (RequestEnd, as an
 // end_session row, a lingering or moved tree, a pause or a project release ends it), and the end clears the launch's
