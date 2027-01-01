@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  The tester and architect role prompts no longer say that a build which contains the merge is
+  enough for a check after delivery. They now say that the build must be of a commit on the branch
+  the check is compared with, and that the commit must contain the merge. Dispatch counts an
+  `after_merge` or `default_branch` result, and a live check's deploy, only at such a commit, so a
+  result recorded at a build off that branch, such as a hotfix build, counted for nothing.
+time: 2027-01-01T08:52:25Z
+custom:
+    Issue: INFRA-10473
