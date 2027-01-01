@@ -63,7 +63,7 @@ func TestTaskTesterNamedFailedTaskChoosesWhichInputReturns(t *testing.T) {
 				*delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "b-proof", State: "no", Reason: "fail", Version: 1}))
 
 			for _, outside := range [][]string{{"outside"}, {named, "outside"}} {
-				apitest.RequireRefusedNaming(t, "failed_tasks naming the same-commit task the test does not attest",
+				apitest.RequireRefused(t,
 					f.Submit(t, test, binding, tester, report.Facts{Summary: "Names an unattested task", FailedTasks: outside, Body: "{}"}),
 					http.StatusBadRequest, "RUN_REPORT_INPUT", "failed_tasks")
 			}

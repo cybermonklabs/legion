@@ -4,6 +4,12 @@ package pmdoc
 
 import "testing"
 
+const displayWorkCounted = true
+
+func displayWorkSoFar() displayWork {
+	return displayWork{nodes: int(displayNodes.Load()), bytes: int(displayBytes.Load())}
+}
+
 //nolint:paralleltest // useEmptyDisplayCache replaces the process's display cache.
 func TestDisplayJSONBoundedColdAndWarmLimits(t *testing.T) {
 	useEmptyDisplayCache(t, 1<<20)

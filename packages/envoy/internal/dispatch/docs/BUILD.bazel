@@ -158,6 +158,8 @@ go_library(
         "settle_line.go",
         "settlement.go",
         "settlement_ask_facts.go",
+        "settlement_follow_up.go",
+        "settlement_limit.go",
         "settlement_read.go",
         "settlement_retirement.go",
         "settlement_version.go",
@@ -165,7 +167,7 @@ go_library(
         "socket_admission.go",
         "socket_caller.go",
         "socket_end.go",
-        "state_content.go",
+        "still_working.go",
         "stored_head.go",
         "stored_places.go",
         "storedorder.go",
@@ -306,7 +308,7 @@ _LIMIT_PEAK = ["TestTheOpenDocumentsOfThreePeaksFitTheLimit"]
 
 # keep
 _FOLD_HEAP = [
-    "TestTheChargeCoversDeletionsThatSplitALoadedText",
+    "TestTheChargeCoversDeletionsThatSplitALoadedPiece",
     "TestTheChargeOfAFoldedDocumentCoversItsHeap",
 ]
 
@@ -953,6 +955,7 @@ go_test(
         "settlement_credit_test.go",
         "settlement_item_limit_plain_test.go",
         "settlement_item_limit_test.go",
+        "settlement_limit_test.go",
         "settlement_lock_steps_test.go",
         "settlement_read_invariant_test.go",
         "settlement_render_once_hooks_test.go",
@@ -985,7 +988,6 @@ go_test(
         "spec_issue_test.go",
         "splice_schema_hooks_test.go",
         "stale_write_page_test.go",
-        "state_content_test.go",
         "statement_bounds_test.go",
         "status_frame_page_test.go",
         "store_before_delivery_hooks_test.go",
@@ -1118,6 +1120,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/askstest",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/blockwire",
