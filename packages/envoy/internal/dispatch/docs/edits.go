@@ -1647,6 +1647,7 @@ type batchTree struct {
 	deferredReadBack string
 	wrote            map[string]struct{}
 	asRead           *pmdoc.Node
+	rendered         *pmdoc.RenderedDocument
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {
@@ -1807,7 +1808,9 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		} else {
 			retry[index].After = "block:" + id
 		}
-		batch, err := runBatch(newBatchTree(start.node), retry, nil, blockReadBacks{}, working)
+		again := newBatchTree(start.node)
+		again.rendered = start.rendered
+		batch, err := runBatch(again, retry, nil, blockReadBacks{}, working)
 		if err != nil {
 			return nil, err
 		}
@@ -1881,7 +1884,7 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 	}
 	var kept *pmdoc.WrittenReadBack
 	if backs != nil {
-		kept = &pmdoc.WrittenReadBack{}
+		kept = pmdoc.ReadBacksOf(start.node, start.rendered)
 	}
 	return runBatchWithFootnotes(start, ops, validate, backs, kept, labels, nil, working)
 }
@@ -2108,10 +2111,10 @@ func (p *prevalidatedBatch) serves(start *pmdoc.Node) bool {
 	return p.schema == pmdoc.ServedSchema() && p.batch.beforeTree.EqualWithBlockIDs(start)
 }
 
-func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp, precondition model.EditPrecondition, working stillWorking) (*prevalidatedBatch, error) {
+func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, working stillWorking) (*prevalidatedBatch, error) {
 	run := &prevalidatedBatch{schema: pmdoc.ServedSchema(), coverage: watchedGuardCoverage(precondition)}
 	var err error
-	run.batch, err = applyBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
+	run.batch, err = applyBatch(start, ops, func(current *batchTree, op model.EditOp) error {
 		snapshot, table, err := s.prevalidateTableEditAnchor(ctx, artifactID, current, op)
 		if err != nil {
 			return err
@@ -3648,7 +3651,11 @@ func refuseRepeatedWrittenBlockID(before, spliced, fragment *pmdoc.Node) error {
 }
 
 func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string, kept *pmdoc.WrittenReadBack) *pmdoc.Node {
-	next = next.Clone()
+	named := []string{at.Node.ID()}
+	if len(fragment.Children) > 0 {
+		named = append(named, fragment.Children[0].ID())
+	}
+	next = found.ownBlocks(next, named...)
 	trimSplitEdges(splitHalves(valid.Node(), next, writtenBlockOrder(next), at, r, fragment), r, removed)
 	next = settleAccepted(valid, next, found, with, kept)
 	carryReplacedBlockIDs(next, at, r, fragment)

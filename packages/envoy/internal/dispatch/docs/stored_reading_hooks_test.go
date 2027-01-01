@@ -238,8 +238,8 @@ func TestTheNextEditOfAClosedDocumentReadsBackTheBlocksItChanges(t *testing.T) {
 		{name: "one that moves a comment's anchor", op: model.EditOp{Op: "replace", Find: "Many middle words.", With: "So many more middle words."}, held: true},
 		{name: "one of the first block", op: model.EditOp{Op: "replace", Find: "First.", With: "First, changed."}, held: true},
 		{name: "one of the last block", op: model.EditOp{Op: "replace", Find: "Last.", With: "Last, changed."}, held: true},
-		{name: "one that adds an ask, whose operation reads the whole text",
-			op: model.EditOp{Op: "insert", After: "Last, changed.", Markdown: ":::ask{#q1 urgency=\"med\" multiple=\"false\"}\nWhich?\n\n- One: first\n- Two: second\n:::"}},
+		{name: "one that adds an ask",
+			op: model.EditOp{Op: "insert", After: "Last, changed.", Markdown: ":::ask{#q1 urgency=\"med\" multiple=\"false\"}\nWhich?\n\n- One: first\n- Two: second\n:::"}, held: true},
 		{name: "the one after it", op: model.EditOp{Op: "replace", Find: "Last, changed.", With: "Last."}, held: true},
 	} {
 		*read = nil
@@ -255,6 +255,22 @@ func TestTheNextEditOfAClosedDocumentReadsBackTheBlocksItChanges(t *testing.T) {
 		}
 		document.requireWholeReading(t, step.name)
 	}
+}
+
+//nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest).
+func TestADocumentWhoseHeadingHasItsIDFromAPageKeepsTheReadingOfItsEdits(t *testing.T) {
+	document := newClosedDocument(t, "# The plan\n\nMiddle words.\n\n"+numberedLines(60))
+	document.browserChanges(t, func(tree *pmdoc.Node) { setHeadingID("the-plan")(tree) })
+	document.replace(t, "Middle words.", "Many middle words.")
+	document.requireWholeReading(t, "after the first edit")
+	read := countWholeReads(t)
+
+	document.replace(t, "Many middle words.", "Middle words.")
+
+	if len(*read) != 0 {
+		t.Errorf("the second edit read whole texts of %v bytes back, want none", *read)
+	}
+	document.requireWholeReading(t, "after the second edit")
 }
 
 func bothWays(t *testing.T, drive func(t *testing.T, forgets bool) []closedAnswer) {
@@ -436,6 +452,25 @@ func TestAVersionMadeAgainUnderAnInstalledSchemaStoresNoReading(t *testing.T) {
 	}
 	edit(func() {})
 	document.requireWholeReading(t, "the edit after it")
+}
+
+//nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest).
+func TestAnEditThatAWriteOvertakesAfterItsLoadReadsTheWholeText(t *testing.T) {
+	document := newClosedDocument(t, "First.\n\n"+numberedLines(20)+"Last.\n")
+	loaded, err := loadEdit(context.Background(), document.service, document.id)
+	if err != nil {
+		t.Fatalf("read the document before the lock: %v", err)
+	}
+	document.replace(t, "First.", "First, changed.")
+	read := countWholeReads(t)
+	outcome, _, err := applyLoadedEdit(document.service, loaded, document.id, []model.EditOp{{Op: "replace", Find: "Last.", With: "Last, changed."}}, nil, func() {})
+	if err != nil || !outcome.Changed {
+		t.Fatalf("the overtaken edit answered %+v, %v", outcome, err)
+	}
+	if want := []int{len(document.text(t))}; !slices.Equal(*read, want) {
+		t.Errorf("the overtaken edit read whole texts of %v bytes back, want %v", *read, want)
+	}
+	document.requireWholeReading(t, "after the overtaken edit")
 }
 
 //nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest).
