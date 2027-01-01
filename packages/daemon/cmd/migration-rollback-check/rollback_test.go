@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -3628,7 +3629,10 @@ func TestTheReplayRefusesTheShippedTaskFenceRecordOnAPreviousReleaseThatLacksATr
 		return queryText(t, dsn, "select format('  changed count "+name+" from %s to %s', n, n + 1) from ("+count+") c(n)")
 	}
 	want := "record 20270101082436 does not accept migration 20270101082436_task_fence_triggers.up.sql: it changed the schema of previous release " +
-		unnamedRelease + ":\n  added trigger public.task_take_requests.task_take_requests_tree_fence\n" +
+		unnamedRelease + ":\n" +
+		"  added dependency trigger task_take_requests_tree_fence on table public.task_take_requests depends on function public.legion_tree_fence()\n" +
+		"  added dependency trigger task_take_requests_tree_fence on table public.task_take_requests depends on table public.task_take_requests\n" +
+		"  added trigger public.task_take_requests.task_take_requests_tree_fence\n" +
 		counted("pg_depend deptype a", "select count(*) from pg_depend where deptype = 'a'") + "\n" +
 		counted("pg_depend deptype n", "select count(*) from pg_depend where deptype = 'n'") + "\n" +
 		counted("pg_trigger", "select count(*) from pg_trigger")
@@ -3731,16 +3735,23 @@ end $$;
 // TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade change.
 const gapFixture = fenceFixture + `alter table probe add column a integer;
 create sequence probe_seq;
+create text search configuration probe_cfg (copy = pg_catalog.english);
+create aggregate probe_agg(integer) (sfunc = int4larger, stype = integer);
 `
 
 // TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade runs the record proof on a database
-// with gapFixture, once for each probe migration. Each probe changes what the proof of round seven did
-// not read, as the independent tester's probe of 79089f80 found: an object in information_schema or
+// with gapFixture, once for each probe migration. Each probe changes what an earlier proof did not read.
+// The independent tester's probe of 79089f80 found the first 14: an object in information_schema or
 // pg_catalog, a built-in function's cost or privileges, a language's privileges, the database's
 // privileges, a setting of a role in every database, a role, a sequence's owning column, a column's
-// statistics target, a table's TOAST options, or the comment on a built-in schema. The proof refuses
-// each and names the object. A row of data and a DO block that makes only a missing trigger change
-// nothing, and the proof passes. Each proof rolls back, so each probe's change is gone after it.
+// statistics target, a table's TOAST options, or the comment on a built-in schema. Its probe of d048f732
+// found the next: a built-in aggregate's definition, in pg_aggregate; a mapping of a built-in or the
+// database's text search configuration; an aggregate's parallel safety, a column of pg_proc; and a large
+// object. PostgreSQL 18 writes pg_init_privs only at initdb, in an extension's script and in a binary
+// upgrade, and SECURITY LABEL needs a label provider, which the test server loads none of; so those
+// probes write the catalog row, as a superuser's migration can. The proof refuses each and names the
+// object. A row of data and a DO block that makes only a missing trigger change nothing, and the proof
+// passes. Each proof rolls back, so each probe's change is gone after it.
 func TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade(t *testing.T) {
 	t.Parallel()
 	dsn := testdb.PlainDatabase(t, "rollback_check_gaps")
@@ -3768,6 +3779,12 @@ func TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade(t *testin
   (select count(*) from pg_depend where classid = 'pg_class'::regclass and objid = 'probe_seq'::regclass and deptype = 'a'),
   (select attstattarget from pg_attribute where attrelid = 'probe'::regclass and attname = 'a'),
   (select reloptions from pg_class where oid = (select reltoastrelid from pg_class where oid = 'probe'::regclass)),
+  (select aggtransfn::text from pg_aggregate where aggfnoid = 'pg_catalog.max(integer)'::regprocedure),
+  (select string_agg(mapdict::regdictionary::text, ',' order by mapcfg, mapseqno) from pg_ts_config_map
+    where maptokentype = 1 and mapcfg in ('pg_catalog.english'::regconfig, 'probe_cfg'::regconfig)),
+  (select proparallel from pg_proc where oid = 'probe_agg(integer)'::regprocedure), (select count(*) from pg_largeobject_metadata),
+  (select initprivs from pg_init_privs where classoid = 'pg_proc'::regclass and objoid = 'pg_catalog.pg_read_file(text)'::regprocedure),
+  (select count(*) from pg_seclabel), (select count(*) from pg_shseclabel),
   (select count(*) from probe))::text`
 	original := queryText(t, dsn, state)
 	ctx := context.Background()
@@ -3798,6 +3815,21 @@ func TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade(t *testin
 		{"the statistics target of a column", "alter table probe alter column a set statistics 50;\n", "  changed column public.probe.a"},
 		{"the options of a table's TOAST table", "alter table probe set (toast.autovacuum_enabled = false);\n", "  changed relation public.probe"},
 		{"the comment on a built-in schema", "comment on schema public is 'probe';\n", "  " + publicComment + " comment on schema public"},
+		{"the definition of a built-in aggregate", "create or replace aggregate pg_catalog.max(integer) (sfunc = pg_catalog.int4smaller, stype = integer, combinefunc = pg_catalog.int4smaller, sortop = operator(pg_catalog.<), parallel = safe);\n",
+			"  changed function pg_catalog.max(integer)"},
+		{"a mapping of a built-in text search configuration", "alter text search configuration pg_catalog.english alter mapping for asciiword with simple;\n",
+			"  changed text search mapping english token type 1 entry 1"},
+		{"a mapping of a text search configuration the database made", "alter text search configuration probe_cfg alter mapping for asciiword with simple;\n",
+			"  changed text search mapping public.probe_cfg token type 1 entry 1"},
+		{"the parallel safety of an aggregate the database made", "create or replace aggregate probe_agg(integer) (sfunc = int4larger, stype = integer, parallel = safe);\n",
+			"  changed function public.probe_agg(integer)"},
+		{"a large object", "select pg_catalog.lo_create(424242);\n", "  added large object 424242"},
+		{"the initial privileges of a built-in function", "update pg_catalog.pg_init_privs set initprivs = '{}' where classoid = 'pg_proc'::regclass and objoid = 'pg_catalog.pg_read_file(text)'::regprocedure;\n",
+			"  changed initial privileges on function pg_read_file(text)"},
+		{"a security label", "insert into pg_catalog.pg_seclabel values ('probe'::regclass, 'pg_class'::regclass, 0, 'probe_provider', 'probe');\n",
+			"  added security label on table public.probe for provider probe_provider"},
+		{"a security label on the database", "insert into pg_catalog.pg_shseclabel select oid, 'pg_database'::regclass, 'probe_provider', 'probe' from pg_database where datname = current_database();\n",
+			"  added security label on database " + database + " for provider probe_provider"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			proof := recordProof{Version: 20990101000000, Migration: filepath.Base(recordedProbe), FileSHA256: fileSum(tc.sql), Previous: unnamedRelease}
@@ -3825,12 +3857,11 @@ func TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade(t *testin
 }
 
 // TestTheRecordProofRefusesAChangeThatOnlyItsCountByKindShows runs the record proof with a migration that
-// changes no object the detailed read lists: ALTER FUNCTION … DEPENDS ON EXTENSION adds one row of
-// pg_depend and changes no function, extension or comment. The proof also counts the objects of the
-// database by kind, pg_depend's rows by dependency type among them, so it refuses, and the refusal's
-// one line is that count.
+// adds one row of pg_depend and changes no other object: ALTER FUNCTION … DEPENDS ON EXTENSION. The
+// proof reads each dependency, so it names the new one. It also counts pg_depend's rows by dependency
+// type, so with the dependencies taken out of both of its reads through the test seam, it still refuses,
+// and the refusal's one line is that count. Not parallel: it replaces the seam.
 func TestTheRecordProofRefusesAChangeThatOnlyItsCountByKindShows(t *testing.T) {
-	t.Parallel()
 	dsn := testdb.PlainDatabase(t, "rollback_check_count")
 	execAll(t, dsn, fenceFixture)
 	const sql = "alter function legion_tree_fence() depends on extension plpgsql;\n"
@@ -3843,11 +3874,20 @@ func TestTheRecordProofRefusesAChangeThatOnlyItsCountByKindShows(t *testing.T) {
 	}
 	defer pool.Close()
 	proof := recordProof{Version: 20990101000000, Migration: filepath.Base(recordedProbe), FileSHA256: fileSum(sql), Previous: unnamedRelease}
+	header := "record 20990101000000 does not accept migration " + filepath.Base(recordedProbe) + ": it changed the schema of previous release " + unnamedRelease + ":\n"
+	const named = "  added dependency function public.legion_tree_fence() depends on extension plpgsql"
 	var out strings.Builder
-	err = proveRecord(ctx, &out, pool, proof, sql)
-	want := "record 20990101000000 does not accept migration " + filepath.Base(recordedProbe) + ": it changed the schema of previous release " + unnamedRelease + ":\n" + line
-	if err == nil || err.Error() != want {
-		t.Errorf("proveRecord = %v, want %q", err, want)
+	if err := proveRecord(ctx, &out, pool, proof, sql); err == nil || err.Error() != header+named+"\n"+line {
+		t.Errorf("proveRecord = %v, want %q", err, header+named+"\n"+line)
+	}
+	shipped := readSchema
+	t.Cleanup(func() { readSchema = shipped })
+	readSchema = func(ctx context.Context, tx *pg.MigrationTx) ([]schemaObject, error) {
+		objects, err := shipped(ctx, tx)
+		return slices.DeleteFunc(objects, func(object schemaObject) bool { return object.kind == "dependency" }), err
+	}
+	if err := proveRecord(ctx, &out, pool, proof, sql); err == nil || err.Error() != header+line {
+		t.Errorf("proveRecord with no dependency read = %v, want %q", err, header+line)
 	}
 	if out.Len() != 0 {
 		t.Errorf("output = %q, want none", out.String())
@@ -3855,6 +3895,182 @@ func TestTheRecordProofRefusesAChangeThatOnlyItsCountByKindShows(t *testing.T) {
 	if got := queryText(t, dsn, "select format('  changed count pg_depend deptype x from %s to %s', n, n + 1) from ("+dependents+") c(n)"); got != line {
 		t.Errorf("after the proof the count line would be %q, want %q: the proof rolls back", got, line)
 	}
+}
+
+// catalogRead says through which relation the record proof reads the rows of a table of pg_catalog,
+// the table itself where from is empty, and how.
+type catalogRead struct{ from, how string }
+
+// catalogReads names each table of pg_catalog whose rows the record proof reads, and how; catalogExclusions
+// names each table whose rows it does not read, and why. TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot
+// requires each table of pg_catalog on the test server to be in exactly one of them, and the proof's query
+// to name each table of catalogReads before its counts. So a table that a later PostgreSQL adds fails the
+// test until someone decides how the proof reads it.
+var catalogReads = map[string]catalogRead{
+	"pg_aggregate":             {"", "the row of each aggregate, with its function"},
+	"pg_am":                    {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_amop":                  {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_amproc":                {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_attrdef":               {"", "each column default, with its column"},
+	"pg_attribute":             {"", "each column of a relation other than an index or TOAST table; system and dropped columns with their relation, index columns with their index, TOAST columns with the TOAST table's owner"},
+	"pg_auth_members":          {"", "each role membership"},
+	"pg_authid":                {"pg_roles", "each role, through pg_roles, which holds no password"},
+	"pg_cast":                  {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_class":                 {"", "each relation other than an index or TOAST table; each index with its pg_index row; each TOAST table with its owner"},
+	"pg_collation":             {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_constraint":            {"", "each table and domain constraint"},
+	"pg_conversion":            {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_database":              {"", "the row of this database only: other sessions make, change and drop the other databases of the server"},
+	"pg_db_role_setting":       {"", "each setting of this database and each role's setting in every database; not the settings of other databases"},
+	"pg_default_acl":           {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_depend":                {"", "each dependency, by the names of both objects"},
+	"pg_description":           {"", "each comment"},
+	"pg_enum":                  {"", "each label, with its type"},
+	"pg_event_trigger":         {"", "each event trigger"},
+	"pg_extension":             {"", "each extension"},
+	"pg_foreign_data_wrapper":  {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_foreign_server":        {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_foreign_table":         {"", "the row of each foreign table, with its relation"},
+	"pg_index":                 {"", "each index"},
+	"pg_inherits":              {"", "each parent, with its child relation"},
+	"pg_init_privs":            {"", "the initial privileges of each object"},
+	"pg_language":              {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_largeobject_metadata":  {"", "the owner and privileges of each large object, not its data"},
+	"pg_namespace":             {"", "each schema other than a session's temporary schema"},
+	"pg_opclass":               {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_operator":              {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_opfamily":              {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_parameter_acl":         {"", "each privilege on a parameter"},
+	"pg_partitioned_table":     {"", "the partition key of each partitioned table, with its relation"},
+	"pg_policy":                {"", "each policy"},
+	"pg_proc":                  {"", "each function, as the MD5 of its whole row, with its aggregate row"},
+	"pg_publication":           {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_publication_namespace": {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_publication_rel":       {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_range":                 {"", "each range, with its type"},
+	"pg_rewrite":               {"", "each rule, as the MD5 of its whole row"},
+	"pg_seclabel":              {"", "each security label"},
+	"pg_sequence":              {"", "the parameters of each sequence, with its relation"},
+	"pg_shdepend":              {"", "each dependency of an object of this database on a role or tablespace; not those of other databases or of shared objects, which other sessions change"},
+	"pg_shdescription":         {"", "each comment on a role, a tablespace or this database; not those on other databases"},
+	"pg_shseclabel":            {"", "each security label on a role, a tablespace or this database; not those on other databases"},
+	"pg_statistic_ext":         {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_subscription":          {"", "each subscription of this database, without the position that its apply worker skips to and clears"},
+	"pg_tablespace":            {"", "each tablespace"},
+	"pg_transform":             {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_trigger":               {"", "each trigger, internal or not"},
+	"pg_ts_config":             {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_ts_config_map":         {"", "each text search mapping, by configuration, token type and entry"},
+	"pg_ts_dict":               {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_ts_parser":             {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_ts_template":           {"", "every row, by pg_describe_object's name and the row's text"},
+	"pg_type":                  {"", "each type; a relation's row type with its relation, an array type with its element type"},
+	"pg_user_mapping":          {"", "every row, by pg_describe_object's name and the row's text"},
+}
+
+var catalogExclusions = map[string]string{
+	"pg_largeobject":        "the data of large objects, which is data like the rows of a table; pg_largeobject_metadata is read",
+	"pg_replication_origin": "replication origins belong to the whole server, where the replay's other tests run at the same time",
+	"pg_statistic":          "column statistics, which ANALYZE and autovacuum write",
+	"pg_statistic_ext_data": "the data of statistics objects, which ANALYZE writes; the objects, in pg_statistic_ext, are read",
+	"pg_subscription_rel":   "replication state: the apply worker writes the sync state and position of each table of a subscription",
+}
+
+// catalogCoverageProblems names each table of tables, the tables of pg_catalog, that is in neither or
+// both of catalogReads and catalogExclusions, or that catalogReads lists but query names in no FROM or
+// JOIN before its first count; and each table that the two list but tables lacks.
+func catalogCoverageProblems(tables []string, query string) []string {
+	if i := strings.Index(query, "select 'count'"); i >= 0 {
+		query = query[:i]
+	}
+	var problems []string
+	for _, table := range tables {
+		read, isRead := catalogReads[table]
+		why, excluded := catalogExclusions[table]
+		from := cmp.Or(read.from, table)
+		switch {
+		case !isRead && !excluded:
+			problems = append(problems, "pg_catalog."+table+" is neither read row by row by the record proof nor excluded with a reason")
+		case isRead && excluded:
+			problems = append(problems, "pg_catalog."+table+" is both read ("+read.how+") and excluded ("+why+")")
+		case excluded && why == "":
+			problems = append(problems, "pg_catalog."+table+" is excluded with no reason")
+		case isRead && !regexp.MustCompile(`\b(from|join) `+regexp.QuoteMeta(from)+`\b`).MatchString(query):
+			problems = append(problems, "pg_catalog."+table+" is listed as read ("+read.how+"), but the record proof's query names "+from+" in no from or join before its counts")
+		}
+	}
+	for _, listed := range slices.Concat(slices.Collect(maps.Keys(catalogReads)), slices.Collect(maps.Keys(catalogExclusions))) {
+		if !slices.Contains(tables, listed) {
+			problems = append(problems, "pg_catalog."+listed+" is listed, but it is not a table of pg_catalog on this server")
+		}
+	}
+	slices.Sort(problems)
+	return problems
+}
+
+type catalogQuerier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+func pgCatalogTables(ctx context.Context, t *testing.T, db catalogQuerier) []string {
+	t.Helper()
+	rows, err := db.Query(ctx, "select relname from pg_catalog.pg_class where relnamespace = 'pg_catalog'::pg_catalog.regnamespace and relkind = 'r' order by relname")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tables) == 0 {
+		t.Fatal("the listing of pg_catalog's tables read no table")
+	}
+	return tables
+}
+
+// TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot lists each table of pg_catalog on the test server
+// and requires each to be in exactly one of catalogReads and catalogExclusions, with a reason for each
+// exclusion, and the record proof's query to name each table that it reads before its counts. Two
+// controls show that the check fails: a table made in pg_catalog in a transaction that rolls back, as a
+// later PostgreSQL could add one, and a query that no longer names pg_ts_config_map.
+func TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot(t *testing.T) {
+	t.Parallel()
+	dsn := testdb.PlainDatabase(t, "rollback_check_catalogs")
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	tables := pgCatalogTables(ctx, t, conn)
+	if problems := catalogCoverageProblems(tables, catalogSchema); len(problems) > 0 {
+		t.Errorf("the record proof's read of the %d tables of pg_catalog:\n%s", len(tables), strings.Join(problems, "\n"))
+	}
+	t.Run("a table that a later PostgreSQL adds", func(t *testing.T) {
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		for _, statement := range []string{"set local allow_system_table_mods = on", "create table pg_catalog.probe_new_catalog (a integer)"} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+		got := catalogCoverageProblems(pgCatalogTables(ctx, t, tx), catalogSchema)
+		want := []string{"pg_catalog.probe_new_catalog is neither read row by row by the record proof nor excluded with a reason"}
+		if !slices.Equal(got, want) {
+			t.Errorf("problems = %q, want %q", got, want)
+		}
+	})
+	t.Run("a read that the query no longer makes", func(t *testing.T) {
+		got := catalogCoverageProblems(tables, strings.ReplaceAll(catalogSchema, "pg_ts_config_map", "pg_ts_config_map_elsewhere"))
+		want := []string{"pg_catalog.pg_ts_config_map is listed as read (" + catalogReads["pg_ts_config_map"].how +
+			"), but the record proof's query names pg_ts_config_map in no from or join before its counts"}
+		if !slices.Equal(got, want) {
+			t.Errorf("problems = %q, want %q", got, want)
+		}
+	})
 }
 
 // TestTheRecordProofReadsNoStateThatOtherSessionsChangeBetweenItsReads runs the record proof with a
