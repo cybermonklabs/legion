@@ -429,6 +429,7 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 		{"level 4 to 5", 4, 5},
 		{"level 5 to 6", 5, 6},
 		{"level 7 to 8", 7, 8},
+		{"level 8 to 9", 8, 9},
 		{"a lowering", 1, 0},
 	} {
 		t.Run(move.name, func(t *testing.T) {
