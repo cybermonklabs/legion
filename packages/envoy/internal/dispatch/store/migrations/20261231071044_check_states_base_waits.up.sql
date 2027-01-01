@@ -39,6 +39,10 @@ create table check_states_base_waits (
 create index check_states_base_waits_repo on check_states_base_waits (repo);
 
 grant select (mark, repo, chain) on check_states_base_waits to dispatch_reader;
+alter table only check_states_base_waits enable row level security;
+create policy dispatch_row_security on check_states_base_waits to dispatch_app using (false) with check (false);
+create policy dispatch_other_roles on check_states_base_waits using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
+revoke select, insert, update, delete on check_states_base_waits from dispatch_app;
 
 create table check_states_issue_moves (
   issue_key text primary key,
@@ -46,6 +50,10 @@ create table check_states_issue_moves (
 );
 
 grant select (issue_key, moves) on check_states_issue_moves to dispatch_reader;
+alter table only check_states_issue_moves enable row level security;
+create policy dispatch_row_security on check_states_issue_moves to dispatch_app using (false) with check (false);
+create policy dispatch_other_roles on check_states_issue_moves using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
+revoke select, insert, update, delete on check_states_issue_moves from dispatch_app;
 
 create function check_states_wake_base_wait(p_mark bigint) returns void
   language plpgsql set search_path = pg_catalog, public, pg_temp as $$
