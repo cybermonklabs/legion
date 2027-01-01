@@ -352,8 +352,8 @@ Without it the `REINDEX` can wait for a step for minutes, and every search and e
 
 **The notes of rows that an index still holds in its memory.**
 Statement triggers on `search_items` note each saved row in `search_items_unwritten`, in the transaction of the save, and the one keyword list scores every noted row by its text.
-A row saved before the migration that made them has no note, so that migration moves the sequence `search_items_moved` on, and the first pass of each later worker process writes the indexes out.
-Until the first of these passes has ended, the one keyword list can score such a row too low, as below after a key fill.
+A row saved before the migration that made them has no note, so that migration moves the sequence `search_items_moved` on, and the first pass of each later worker process tries to write the indexes out.
+Until a pass has written them out, the one keyword list can score such a row too low, as below after a key fill; a held lease, a busy index or an error leaves the write-out to a later pass.
 The migration writes no index out itself, because a write-out waits for the searches that read the index, no `lock_timeout` ends that wait, and every write of `search_items` would wait with it.
 An update that changes no indexed column and leaves each row on its page gives no index an entry, so it is not noted, though an earlier update of the session that moved rows can get it noted; where one row of the statement moves, all its rows are.
 The trigger learns this from PostgreSQL's own counts of the session, so with `track_counts` off it notes every update.
