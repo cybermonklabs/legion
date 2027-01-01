@@ -93,6 +93,9 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 		requireGraphEdgeRelationships(t, edges)
 		return edges
 	}
+	if _, err := upgraded.Pool.Exec(ctx, `alter table component_depends alter column kind set default 'build'`); err != nil {
+		t.Fatalf("set wrong dependency kind default after upgrade: %v", err)
+	}
 	freshEdges, afterUpgrade := answers(fresh), answers(upgraded)
 	if len(freshEdges) != len(afterUpgrade) {
 		t.Fatalf("graph_edges returned %d rows on a fresh store and %d after upgrade", len(freshEdges), len(afterUpgrade))
