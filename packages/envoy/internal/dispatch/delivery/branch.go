@@ -116,6 +116,8 @@ type cachedBranch struct {
 	read          RepositoryRead
 	readAt        time.Time
 	fork, renamed bool
+	fullName      string
+	id            int64
 }
 
 func (c *Branches) DefaultBranchOf(
@@ -130,15 +132,20 @@ func (c *Branches) ReadDefaultBranchOf(
 	return c.branchOf(ctx, client, nil, carry, repoFull, now, true)
 }
 
+// RepositoryFacts is what the last read of a repository's metadata learned of it. FullName and ID
+// are the full name and GitHub id that GitHub answered for the name read: after a rename, GitHub
+// answers an old name with the repository it now names, under its new name and its id.
 type RepositoryFacts struct {
 	Fork, Renamed bool
+	FullName      string
+	ID            int64
 }
 
 func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) RepositoryFacts {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	held, _ := c.heldLocked(carry, repoFull)
-	return RepositoryFacts{Fork: held.fork, Renamed: held.renamed}
+	return RepositoryFacts{Fork: held.fork, Renamed: held.renamed, FullName: held.fullName, ID: held.id}
 }
 
 // DefaultBranch (the empty branch argument) asks branchOf to resolve the default branch named
@@ -367,6 +374,7 @@ func (c *Branches) put(carry *BranchCarry, repo string, answer githubapp.Reposit
 		held.branch = answer.DefaultBranch
 		held.fork = answer.Fork
 		held.renamed = answer.FullName == "" || !strings.EqualFold(answer.FullName, repo)
+		held.fullName, held.id = answer.FullName, answer.ID
 	}
 	if carry != nil {
 		if carry.known == nil {

@@ -718,7 +718,9 @@ type ContainingMerge struct {
 // repositoryID is GitHub's id of repository that the child's project recorded, 0 where it recorded
 // none: where a work's placement or a pull request carries its repository's id too, the ids decide
 // whether it is in repository (sameRepository), as a rename keeps the id and changes the name.
-func ChildContainingMerges(ctx context.Context, q store.Queryer, child, repository string, repositoryID int64) ([]ContainingMerge, error) {
+// crossed is whether the caller's read crosses names: such a read takes a placement or a pull
+// request by the ids alone, so one without an id is in no repository.
+func ChildContainingMerges(ctx context.Context, q store.Queryer, child, repository string, repositoryID int64, crossed bool) ([]ContainingMerge, error) {
 	var parent string
 	if err := q.QueryRow(ctx, `select coalesce(parent_key, '') from issues where key = $1`, child).Scan(&parent); err != nil || parent == "" {
 		return nil, err
@@ -750,7 +752,7 @@ func ChildContainingMerges(ctx context.Context, q store.Queryer, child, reposito
 		}
 		// One protected pull can stand for the child only if all of the
 		// child's unmerged producing tasks belong to that repository.
-		if !sameRepository(input.Repository, placedRepositoryID(source, task), repository, repositoryID) {
+		if !sameRepository(input.Repository, placedRepositoryID(source, task), repository, repositoryID, crossed) {
 			return nil, nil
 		}
 		inputs = append(inputs, *input)
@@ -762,7 +764,7 @@ func ChildContainingMerges(ctx context.Context, q store.Queryer, child, reposito
 	for i := range owner.Attempts {
 		attempt := &owner.Attempts[i]
 		pull := owner.DeliveryPull(attempt)
-		if pull == nil || pull.State != "merged" || !sameRepository(pull.Repository, pull.RepositoryID, repository, repositoryID) {
+		if pull == nil || pull.State != "merged" || !sameRepository(pull.Repository, pull.RepositoryID, repository, repositoryID, crossed) {
 			continue
 		}
 		if slices.ContainsFunc(inputs, func(input TaskDependencyResult) bool {
@@ -785,12 +787,13 @@ func ChildContainingMerges(ctx context.Context, q store.Queryer, child, reposito
 // since a rename keeps the id and a repository that later takes the old name has another, and
 // else by name, without case. Where either id is missing, as on a record written before Dispatch
 // kept GitHub's ids, a repository that took the other's old name passes for it: no record tells the
-// two apart.
-func sameRepository(name string, id int64, otherName string, otherID int64) bool {
+// two apart. In a read that crosses names (crossed), a name tells nothing, so two repositories are
+// one only where both ids are known and equal.
+func sameRepository(name string, id int64, otherName string, otherID int64, crossed bool) bool {
 	if id > 0 && otherID > 0 {
 		return id == otherID
 	}
-	return strings.EqualFold(name, otherName)
+	return !crossed && strings.EqualFold(name, otherName)
 }
 
 // placedRepositoryID is GitHub's id of the repository that the latest launch of task's result

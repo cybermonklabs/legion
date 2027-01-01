@@ -29,6 +29,45 @@ type AfterMergeGitHub struct {
 	PullReads         map[int]int
 	BeforeExactBranch func()
 	replaced          map[string]afterMergeReplacement
+	renamed           map[string]afterMergeRename
+	asks              map[string]int
+}
+
+// afterMergeRename is the repository GitHub answers for under a name after a rename
+// (AfterMergeGitHub.Rename): its full name now, and its id.
+type afterMergeRename struct {
+	fullName string
+	id       int64
+}
+
+// Rename makes GitHub answer as it does after it renamed the repository old to now: the repository
+// read under either name answers with now as the full name and old's id (TestRepositoryIDOf), and
+// every other read under either name answers for that repository. A repository that later takes old
+// is a Replace of old, which GitHub then answers for instead.
+func (g *AfterMergeGitHub) Rename(old, now string) {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	if g.renamed == nil {
+		g.renamed = map[string]afterMergeRename{}
+	}
+	rename := afterMergeRename{fullName: now, id: TestRepositoryIDOf(old)}
+	g.renamed[strings.ToLower(old)], g.renamed[strings.ToLower(now)] = rename, rename
+}
+
+// AsksUnder is how many compare, branch ref and pull request reads GitHub answered under repo. The
+// repository read is not counted.
+func (g *AfterMergeGitHub) AsksUnder(repo string) int {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	return g.asks[strings.ToLower(repo)]
+}
+
+// asked counts a read under the repository of r's path; it is called with the fixture lock held.
+func (g *AfterMergeGitHub) asked(r *http.Request) {
+	if g.asks == nil {
+		g.asks = map[string]int{}
+	}
+	g.asks[strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo"))]++
 }
 
 // afterMergeReplacement is a repository that took a name after GitHub renamed the repository the
@@ -50,17 +89,20 @@ func (g *AfterMergeGitHub) Replace(repo, defaultBranch string, id int64) {
 	g.replaced[strings.ToLower(repo)] = afterMergeReplacement{defaultBranch: defaultBranch, id: id}
 }
 
-// Repository answers GET /repos/{owner}/{repo}: the repository's id (TestRepositoryIDOf) and the
-// default branch main, or a replacement's own (Replace).
+// Repository answers GET /repos/{owner}/{repo}: the repository's id (TestRepositoryIDOf), the asked
+// name as its full name and the default branch main; a replacement's own id and branch (Replace); or,
+// under a name of a renamed repository, its name now and its id (Rename).
 func (g *AfterMergeGitHub) Repository(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("owner") + "/" + r.PathValue("repo")
-	id, branch := TestRepositoryIDOf(name), "main"
+	id, fullName, branch := TestRepositoryIDOf(name), name, "main"
 	g.Mu.Lock()
 	if replacement, replaced := g.replaced[strings.ToLower(name)]; replaced {
 		id, branch = replacement.id, replacement.defaultBranch
+	} else if rename, renamed := g.renamed[strings.ToLower(name)]; renamed {
+		id, fullName = rename.id, rename.fullName
 	}
 	g.Mu.Unlock()
-	fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, id, name, branch)
+	fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, id, fullName, branch)
 }
 
 func (g *AfterMergeGitHub) Carry(branch string, commits ...string) {
@@ -78,6 +120,7 @@ func (g *AfterMergeGitHub) ShadowBranchWithTag(name, branchHead, tagHead string)
 func (g *AfterMergeGitHub) ExactBranch(w http.ResponseWriter, r *http.Request) {
 	branch := r.PathValue("branch")
 	g.Mu.Lock()
+	g.asked(r)
 	head := g.branchHead(branch)
 	before := g.BeforeExactBranch
 	g.Mu.Unlock()
@@ -140,6 +183,7 @@ func (g *AfterMergeGitHub) PullReadsOf(number int) int {
 func (g *AfterMergeGitHub) Compare(w http.ResponseWriter, r *http.Request) {
 	base, head, _ := strings.Cut(r.PathValue("basehead"), "...")
 	g.Mu.Lock()
+	g.asked(r)
 	g.Compares[base+"..."+head]++
 	if tag := g.Tags[base]; tag != "" {
 		base = tag
@@ -177,9 +221,11 @@ func (g *AfterMergeGitHub) Pull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.Mu.Lock()
+	g.asked(r)
 	g.PullReads[number]++
 	pull, held := g.Pulls[number]
 	status := g.PullStatus[number]
+	rename, renamed := g.renamed[strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo"))]
 	g.Mu.Unlock()
 	switch {
 	case status != 0:
@@ -194,6 +240,22 @@ func (g *AfterMergeGitHub) Pull(w http.ResponseWriter, r *http.Request) {
 	answer := map[string]any{"updated_at": time.Now().UTC().Format(time.RFC3339Nano)}
 	for name, value := range pull {
 		answer[name] = value
+	}
+	if renamed {
+		// GitHub names a renamed repository's pull request's sides by the repository's name now.
+		for _, side := range []string{"head", "base"} {
+			sideOf, _ := answer[side].(map[string]any)
+			repository, _ := sideOf["repo"].(map[string]any)
+			if repository == nil || repository["id"] != rename.id {
+				continue
+			}
+			named := map[string]any{}
+			for name, value := range sideOf {
+				named[name] = value
+			}
+			named["repo"] = map[string]any{"id": rename.id, "full_name": rename.fullName}
+			answer[side] = named
+		}
 	}
 	body, err := json.Marshal(answer)
 	if err != nil {

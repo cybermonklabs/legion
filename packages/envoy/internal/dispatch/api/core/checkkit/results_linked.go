@@ -51,6 +51,9 @@ type commitRepository struct {
 	linked string
 	named  string
 	read   delivery.RepositoryRead
+	// untold is whether the row's repository could not be told: the issue's read crossed names, and
+	// GitHub did not answer for the name the row holds (branchCommitRepositoryOf).
+	untold bool
 }
 
 // a repository GitHub said holds the commit when the result was recorded (refuseUnknownCommit).
@@ -86,43 +89,37 @@ func (c *ComparisonReader) rowRepository(ctx context.Context, issueKey string, c
 }
 
 // branchCommitRepositoryOf is commitRepositoryOf for a check read on a branch (after_merge,
-// default_branch), whose bases are the merges of the issue's own repository: a row that names
-// another name of that repository (renamedOwn) is the issue's own.
-func (c *ComparisonReader) branchCommitRepositoryOf(ctx context.Context, issueKey string, commitRepo *string) commitRepository {
-	if c.renamedOwn(ctx, issueKey, commitRepo) {
+// default_branch), whose bases are the merges of the issue's own repository as at, the issue's read
+// of them, took them (mergeTargetOf). Where that read crossed names, GitHub's id tells the row's
+// repository, and its name does not: the row names the issue's own repository where GitHub answers
+// for the name the row holds with at's id, as GitHub answers an old name of a renamed repository, and
+// another repository where GitHub answers with another id; where GitHub does not answer, the row's
+// repository is untold. A row without a repository names the issue's own, as on main. Where the read
+// did not cross names, the row is told as main tells it (commitRepositoryOf).
+func (c *ComparisonReader) branchCommitRepositoryOf(ctx context.Context, issueKey string, commitRepo *string, at mergeRepository) commitRepository {
+	if !at.crossed || commitRepo == nil {
+		return c.commitRepositoryOf(ctx, issueKey, commitRepo)
+	}
+	named := *commitRepo
+	_, read := c.defaultBranchIn(ctx, named)
+	if read != delivery.RepositoryReadable {
+		return commitRepository{linked: c.spelledOnce(named), named: named, read: read, untold: true}
+	}
+	if c.server.Branches.RepositoryFacts(c.branchCarry(), named).ID == at.id {
 		return commitRepository{}
 	}
-	return c.commitRepositoryOf(ctx, issueKey, commitRepo)
+	return commitRepository{linked: c.spelledOnce(named), named: named, read: read}
 }
 
-// branchRowRepository is rowRepository for a check read on a branch, as branchCommitRepositoryOf.
-func (c *ComparisonReader) branchRowRepository(ctx context.Context, issueKey string, commitRepo *string) string {
-	if c.renamedOwn(ctx, issueKey, commitRepo) {
-		return ""
+// branchRowRepository is rowRepository for a check read on a branch, with at as in
+// branchCommitRepositoryOf: the repository the row names, "" for the issue's own, where told is
+// true. Where the read did not cross names, it is rowRepository's name, as main reads it.
+func (c *ComparisonReader) branchRowRepository(ctx context.Context, issueKey string, commitRepo *string, at mergeRepository) (named string, told bool) {
+	if !at.crossed {
+		return c.rowRepository(ctx, issueKey, commitRepo), true
 	}
-	return c.rowRepository(ctx, issueKey, commitRepo)
-}
-
-// renamedOwn answers whether commitRepo, the repository a result row names, is a name of the
-// issue's own repository by GitHub's id: a merged pull request of the issue is stored under that
-// name with the id that the issue's project recorded for its repository (ownRepositoryID), as a read
-// that crosses names takes it (mergedIn). GitHub keeps a repository's id across a rename, and a
-// repository that later takes a name has another. The before_merge read keeps comparing names, as a
-// renamed repository's pull request bases there name the new name (headBasis), which the row names
-// too.
-func (c *ComparisonReader) renamedOwn(ctx context.Context, issueKey string, commitRepo *string) bool {
-	if commitRepo == nil {
-		return false
-	}
-	id, read := c.ownRepositoryID(ctx, issueKey)
-	own, answered := c.RepositoryOf(ctx, issueKey)
-	if !read || id <= 0 || !answered || own == nil {
-		return false
-	}
-	byID := mergeRepository{name: *own, id: id, crossed: true}
-	return slices.ContainsFunc(c.mergesIn(ctx, issueKey, *own, false).pulls, func(pull delivery.MergedPullRequest) bool {
-		return mergedIn(pull, byID) && strings.EqualFold(pull.Repo, *commitRepo)
-	})
+	owner := c.branchCommitRepositoryOf(ctx, issueKey, commitRepo, at)
+	return owner.named, !owner.untold
 }
 
 func ParentReadThroughOwn(heads []delivery.AttributedHead, own, repo string) bool {

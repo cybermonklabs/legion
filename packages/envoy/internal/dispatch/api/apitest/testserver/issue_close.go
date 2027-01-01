@@ -33,13 +33,13 @@ type CloseRig struct {
 
 func NewCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	return newCloseRig(t, project, closeRigOptions(t, nil))
+	return newCloseRig(t, project, closeRigOptions(t, nil, nil))
 }
 
 // NewRuledCloseRig is NewCloseRig with the parent-status rule on in the rig's project.
 func NewRuledCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	options := closeRigOptions(t, nil)
+	options := closeRigOptions(t, nil, nil)
 	options.ParentStatusRuleProjects = []string{project}
 	return newCloseRig(t, project, options)
 }
@@ -49,16 +49,24 @@ func NewRuledCloseRig(t *testing.T, project string) CloseRig {
 // apitest.CloseRepo's default branch is main unless branches names another.
 func NewCloseRigServing(t *testing.T, project string, branches map[string]string) CloseRig {
 	t.Helper()
-	return newCloseRig(t, project, closeRigOptions(t, branches))
+	return newCloseRig(t, project, closeRigOptions(t, branches, nil))
 }
 
-func closeRigOptions(t *testing.T, branches map[string]string) TestServerOptions {
+// NewCloseRigServingAs is NewCloseRigServing whose GitHub answers the repository read of each name
+// with the full name and GitHub id that identity gives it, such as a GitHub that renamed
+// apitest.CloseRepo (RenamedRepository).
+func NewCloseRigServingAs(t *testing.T, project string, branches map[string]string, identity RepositoryIdentity) CloseRig {
+	t.Helper()
+	return newCloseRig(t, project, closeRigOptions(t, branches, identity))
+}
+
+func closeRigOptions(t *testing.T, branches map[string]string, identity RepositoryIdentity) TestServerOptions {
 	t.Helper()
 	defaults := map[string]string{apitest.CloseRepo: "main"}
 	for repo, branch := range branches {
 		defaults[repo] = branch
 	}
-	options, _ := ResultsGitHubBranchesOptions(t, defaults, nil, func(base, head string) (int, string) {
+	options, _ := ResultsGitHubBranchesOptions(t, defaults, identity, nil, func(base, head string) (int, string) {
 		if base == "main" && head == apitest.MergeCommit {
 			return http.StatusOK, "behind"
 		}

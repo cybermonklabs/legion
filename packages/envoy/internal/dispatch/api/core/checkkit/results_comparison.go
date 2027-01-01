@@ -97,7 +97,7 @@ type ComparisonReader struct {
 	mergeSets         map[mergeSetKey]mergeSet
 	mergeTargets      map[mergeTargetKey]mergeTargetRead
 	afterMerges       map[[2]string]afterMergeSelection
-	ContainingMerges  map[[2]string][]workflowstore.ContainingMerge `json:"-" dispatch:"private"`
+	ContainingMerges  map[core.ContainingRead][]workflowstore.ContainingMerge `json:"-" dispatch:"private"`
 	landingSets       map[landingKey]mergeSet
 	readThroughs      map[[3]string]struct{}
 	recordedBranches  map[[2]string]core.RecordedBranchHead
@@ -122,12 +122,12 @@ type comparisonKey struct {
 
 const NoCommitNamed = ""
 
-// comparison is what a check's results are compared with. renamed is the name the read asks GitHub
-// about the issue's own repository's branches and commits under where it is not the issue's name,
-// the new name of a repository that GitHub renamed (mergeRepository.renamed), and "" otherwise.
+// comparison is what a check's results are compared with. at is the issue's own repository as the
+// read of its merges took it (mergeTargetOf): whether the read crossed names, and the name it asks
+// GitHub about the repository's branches and commits under (mergeRepository.asked).
 type comparison struct {
 	bases        []model.CheckBasis
-	renamed      string
+	at           mergeRepository
 	branchMerge  mergeAnswer
 	linked       []model.CheckBasis
 	reason       string
@@ -218,7 +218,7 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 	compared.ci = c.HeadCI[check.BlockID]
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
-	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live, cmp.Or(compared.renamed, check.Repo))
+	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live, compared.at)
 	c.prefetchDefaultBranch(ctx, *check, compared)
 	if err := c.words.Annotate(ctx, c.server.Deps.Store.Pool, check); err != nil {
 		return comparison{}, err
@@ -245,7 +245,7 @@ func (c *ComparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 	if !own.Answered || own.Repo == nil {
 		return
 	}
-	repo := cmp.Or(compared.renamed, *own.Repo)
+	repo := compared.at.asked(*own.Repo)
 	basis := compared.bases[0]
 	if named := c.Defaults[repo]; basis.Repo != "" || named.Read != delivery.RepositoryReadable || named.Branch != basis.Branch {
 		return
@@ -409,7 +409,7 @@ func (c *ComparisonReader) afterMergeBases(ctx context.Context, check displaymod
 	} else {
 		compared.reason = ""
 		if own.merge.state == mergeAbsent {
-			branch, read := c.defaultBranchIn(ctx, cmp.Or(own.renamed, repo))
+			branch, read := c.defaultBranchIn(ctx, own.at.asked(repo))
 			if branch != noDefaultBranchNamed {
 				compared.bases = branchComparison(branch, own.merge).bases
 				compared.branchMerge = own.merge
@@ -434,7 +434,7 @@ func (selection afterMergeSelection) comparison() comparison {
 	if selection.branch == noDefaultBranchNamed || selection.merge.state == mergeAbsent {
 		compared = noBases(cmp.Or(selection.unread, model.ReasonNotMerged))
 	}
-	compared.renamed = selection.renamed
+	compared.at = selection.at
 	return compared
 }
 
@@ -488,6 +488,11 @@ func (c *ComparisonReader) branchesIn(ctx context.Context, check displaymodel.Ch
 		defaultBranch, _ = c.defaultBranchIn(ctx, repo)
 	}
 	if defaultBranch == noDefaultBranchNamed {
+		if idRead && target.at.crossed {
+			// The read crosses names, and GitHub did not give the repository's current name
+			// (currentName), the one name the read may ask about its branches under.
+			return comparison{at: target.at, unread: branchReadReason(target.read)}
+		}
 		return comparison{}
 	}
 	missed := merged && c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo))
@@ -502,7 +507,7 @@ func (c *ComparisonReader) branchesIn(ctx context.Context, check displaymodel.Ch
 		merge = c.defaultBranchMerge(ctx, check.IssueKey, repo, linked, target)
 	}
 	compared := branchComparison(defaultBranch, merge)
-	compared.renamed = target.at.renamed()
+	compared.at = target.at
 	if linked {
 		compared.bases[0].Repo = repo
 	}
@@ -865,8 +870,12 @@ func (c *ComparisonReader) onNamedBranch(
 	if !answered || repo == nil {
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
 	}
-	walked, named, rowNamed := cmp.Or(compared.renamed, *repo), "", false
-	if owner := c.branchCommitRepositoryOf(ctx, check.IssueKey, result.CommitRepo); owner.linked != "" {
+	walked, named, rowNamed := compared.at.asked(*repo), "", false
+	owner := c.branchCommitRepositoryOf(ctx, check.IssueKey, result.CommitRepo, compared.at)
+	if owner.untold {
+		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: branchReadReason(owner.read), Repo: owner.named}
+	}
+	if owner.linked != "" {
 		namesRepository := func(basis model.CheckBasis) bool {
 			return strings.EqualFold(basis.Repo, owner.named)
 		}
@@ -1253,19 +1262,27 @@ func (c *ComparisonReader) onExactBranch(ctx context.Context, repo, branch, sha 
 	return answer
 }
 
-func (c *ComparisonReader) supersessionBranchCommits(ctx context.Context, check displaymodel.CheckBlock, live bool, own string) map[[3]string]bool {
+// supersessionBranchCommits is the branch commits the superseded results of check are compared at
+// exactly (onExactBranch), each under the name of the repository its result names as a read on a
+// branch tells it (branchCommitRepositoryOf), with at the issue's own repository as its read took it.
+func (c *ComparisonReader) supersessionBranchCommits(ctx context.Context, check displaymodel.CheckBlock, live bool, at mergeRepository) map[[3]string]bool {
 	if live || check.When != CheckWhenAfterMerge && check.When != CheckWhenDefaultBranch {
 		return nil
 	}
+	own := at.asked(check.Repo)
 	var commits map[[3]string]bool
 	for _, result := range check.Results {
 		if result.Supersession == nil || result.Retracted != nil {
 			continue
 		}
+		named, told := c.branchRowRepository(ctx, check.IssueKey, result.CommitRepo, at)
+		if !told {
+			continue
+		}
 		if commits == nil {
 			commits = make(map[[3]string]bool)
 		}
-		repo := cmp.Or(c.branchRowRepository(ctx, check.IssueKey, result.CommitRepo), own)
+		repo := cmp.Or(named, own)
 		commits[[3]string{strings.ToLower(repo), result.Supersession.LaterContext.Branch, result.CommitSHA}] = true
 	}
 	return commits

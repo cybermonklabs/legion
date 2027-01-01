@@ -473,8 +473,8 @@ func TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding(t *testing.
 
 // In a repository that GitHub renamed, a merge into an integration branch still reaches the default
 // branch through its landing: both pull requests are stored under the new name with the GitHub
-// repository id that the project recorded for the old one, so the landing is read under the name its
-// merge is stored under, not the issue's.
+// repository id that the project recorded for the old one, so the read crosses names and asks GitHub
+// under the name GitHub gives the repository now.
 func TestARenamedRepositorysIntegrationBranchReachesTheDefaultBranchThroughItsLanding(t *testing.T) {
 	t.Parallel()
 	const (
@@ -486,6 +486,7 @@ func TestARenamedRepositorysIntegrationBranchReachesTheDefaultBranchThroughItsLa
 		onMain      = "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
 	)
 	rig := testserver.NewAfterMergeRig(t)
+	rig.Github.Rename("acme/widgets", renamed)
 	issue := rig.Issue(t, "Work on an integration branch of a renamed repository", apitest.AfterMergeChecks)
 	rig.Github.Carry(integration, m1, f5)
 	rig.Github.Carry("main", m2, onMain)
@@ -520,8 +521,9 @@ func TestARenamedRepositorysIntegrationBranchReachesTheDefaultBranchThroughItsLa
 // stored under the new name after GitHub renamed the repository between the merge and its landing
 // still lands the merge, and one stored under the old name by the repository that later took that
 // name does not. Where the issue's merge is stored under the old name alone and its landing under
-// the new name, the branches and commits are read under the new name, so a repository that took the
-// old name, with a default branch and a history of its own, hides nothing.
+// the new name, the branches and commits are read under the name GitHub gives the repository now,
+// which GitHub gives for the new name where a repository that took the old name answers for that
+// one: that repository, with a default branch and a history of its own, hides nothing.
 func TestALandingIsTakenInTheIssuesOwnRepositoryByItsGitHubID(t *testing.T) {
 	t.Parallel()
 	const (
@@ -544,7 +546,22 @@ func TestALandingIsTakenInTheIssuesOwnRepositoryByItsGitHubID(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewAfterMergeRig(t)
+			if !tc.replaced {
+				rig.Github.Rename("acme/widgets", renamed)
+			}
+			if tc.oldNameTaken {
+				// GitHub answers for the old name with the other repository's id, default branch and
+				// history, from the first read on, so no read holds the renamed repository's answer
+				// for the old name.
+				rig.Github.Replace("acme/widgets", "trunk", apitest.TestRepositoryIDOf("acme/gizmos"))
+			}
 			issue := rig.Issue(t, "Work on an integration branch", apitest.AfterMergeChecks)
+			if tc.oldNameTaken {
+				// The project recorded the renamed repository's GitHub id when the issue was made,
+				// before the rename, and keeps it.
+				apitest.SeedExec(t, rig.Database, "store the GitHub id the project recorded before the rename",
+					`update project_repository_ids set repository_id = $1 where repo = 'acme/widgets'`, apitest.TestRepositoryIDOf("acme/widgets"))
+			}
 			rig.Github.Carry(integration, m1, f5)
 			rig.Github.Carry("main", m2, onMain)
 			rig.Github.Hold(m1, f5, m2, onMain)
@@ -567,10 +584,6 @@ func TestALandingIsTakenInTheIssuesOwnRepositoryByItsGitHubID(t *testing.T) {
 					`update pull_request_heads set repo = $2 where number = $1`, 5, renamed)
 			}
 			if tc.oldNameTaken {
-				// The project recorded the repository's GitHub id when the issue was made, and keeps it;
-				// GitHub now answers for the old name with the other repository's id, default branch
-				// and history.
-				rig.Github.Replace("acme/widgets", "trunk", apitest.TestRepositoryIDOf("acme/gizmos"))
 				apitest.SeedExec(t, rig.Database, "store the default branch the old name now has",
 					`update repository_default_branches set default_branch = 'trunk' where repo = 'acme/widgets'`)
 			}
@@ -639,6 +652,9 @@ func TestAfterARenameALandingWithoutAGitHubIDLandsNoMerge(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewAfterMergeRig(t)
+			if !tc.notRenamed {
+				rig.Github.Rename("acme/widgets", renamed)
+			}
 			issue := rig.Issue(t, "Work on an integration branch", apitest.AfterMergeChecks)
 			rig.Github.Carry(integration, m1, f80)
 			rig.Github.Carry(release, m2, f90)
@@ -696,9 +712,10 @@ func TestAfterARenameALandingWithoutAGitHubIDLandsNoMerge(t *testing.T) {
 // its own name. Here the issue's #71 is stored under the new name with the repository's id and merged
 // into a branch that nothing landed; its newer #70 is stored under the old name with the id and merged
 // into an integration branch; and #80, of the repository that took the old name, is stored there
-// without an id and took the integration branch to main. The new name's default branch is main, and
-// the old name's is trunk. #71 makes the read cross names, so the read asks about main under the new
-// name and no lookup takes #80: neither check may place a pass at #80's merge. Where #80 carries the
+// without an id and took the integration branch to main. GitHub answers for the old name with that
+// repository, whose default branch is trunk, and for the new name with the renamed one, whose default
+// branch is main. #71 makes the read cross names, so the read asks about main under the new name and
+// no lookup takes #80: neither check may place a pass at #80's merge. Where #80 carries the
 // repository's id, both checks land at its merge.
 func TestAMergeUnderTheNewNameMakesTheWholeReadCrossNames(t *testing.T) {
 	t.Parallel()
@@ -723,7 +740,11 @@ func TestAMergeUnderTheNewNameMakesTheWholeReadCrossNames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewAfterMergeRig(t)
+			rig.Github.Rename("acme/widgets", renamed)
+			rig.Github.Replace("acme/widgets", "trunk", apitest.TestRepositoryIDOf("acme/gizmos"))
 			issue := rig.Issue(t, "Work on two branches", apitest.AfterMergeChecks)
+			apitest.SeedExec(t, rig.Database, "store the GitHub id the project recorded before the rename",
+				`update project_repository_ids set repository_id = $1 where repo = 'acme/widgets'`, apitest.TestRepositoryIDOf("acme/widgets"))
 			rig.Github.Carry(integration, m1, f80)
 			rig.Github.Carry("main", m2, onMain)
 			rig.Github.Hold(m1, f80, m2, onMain)
@@ -743,7 +764,6 @@ func TestAMergeUnderTheNewNameMakesTheWholeReadCrossNames(t *testing.T) {
 				apitest.SeedExec(t, rig.Database, "store #80 without GitHub's ids, as a row of the repository that took the old name may be",
 					`update pull_request_heads set pull_repository_id = null, pull_request_id = null where number = $1`, 80)
 			}
-			rig.Github.Replace("acme/widgets", "trunk", apitest.TestRepositoryIDOf("acme/gizmos"))
 			apitest.SeedExec(t, rig.Database, "store the default branch the old name now has",
 				`update repository_default_branches set default_branch = 'trunk' where repo = 'acme/widgets'`)
 			passes := map[string]string{

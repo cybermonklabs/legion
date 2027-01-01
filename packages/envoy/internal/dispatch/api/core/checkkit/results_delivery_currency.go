@@ -1,7 +1,6 @@
 package checkkit
 
 import (
-	"cmp"
 	"context"
 	"strings"
 
@@ -32,7 +31,11 @@ type landingVisit struct {
 	unreadParents []int
 }
 
-func sourcesOfLanding(visits map[int]landingVisit, winner delivery.MergedPullRequest, candidates []delivery.MergedPullRequest, originals []afterMergeStep) []core.RecordedBase {
+// sourcesOfLanding is the recorded bases of the sources that reached winner, the landing a read in at
+// selected. A candidate's merge is winner's where its number is winner's in winner's repository: by
+// GitHub's id in a read that crosses names, whose rows all carry at's id, and by name in one that does
+// not.
+func sourcesOfLanding(at mergeRepository, visits map[int]landingVisit, winner delivery.MergedPullRequest, candidates []delivery.MergedPullRequest, originals []afterMergeStep) []core.RecordedBase {
 	if len(visits) == 0 {
 		return nil
 	}
@@ -51,7 +54,7 @@ func sourcesOfLanding(visits map[int]landingVisit, winner delivery.MergedPullReq
 	}
 	add(winner.Number, false)
 	for _, candidate := range candidates {
-		if landed, known := candidate.LandedMerge(); known && landed.Number == winner.Number && strings.EqualFold(landed.Repo, winner.Repo) {
+		if landed, known := candidate.LandedMerge(); known && landed.Number == winner.Number && strings.EqualFold(at.asked(landed.Repo), at.asked(winner.Repo)) {
 			add(candidate.Number, false)
 		}
 	}
@@ -78,17 +81,25 @@ func sourcesOfLanding(visits map[int]landingVisit, winner delivery.MergedPullReq
 	return sources
 }
 
+// placeAfterMergeResults places each result that is not at its check's basis on a recorded base of
+// the after_merge selection of the repository it names. A result names the issue's own repository as
+// a read on a branch tells it (branchCommitRepositoryOf): by GitHub's id where the issue's read crossed
+// names.
 func (c *ComparisonReader) placeAfterMergeResults(ctx context.Context, check *displaymodel.CheckBlock) {
 	scope, valid := checkapply.RepoScope(check.CIRepo)
 	if !valid || check.Repo == "" {
 		return
 	}
+	own := c.afterMerges[[2]string{check.IssueKey, mergeRepoKey(check.Repo, false)}]
 	for i := range check.Results {
 		result := &check.Results[i]
 		if result.CommitStands.Answer == model.CommitAtBasis {
 			continue
 		}
-		owner := c.commitRepositoryOf(ctx, check.IssueKey, result.CommitRepo)
+		owner := c.branchCommitRepositoryOf(ctx, check.IssueKey, result.CommitRepo, own.at)
+		if owner.untold {
+			continue
+		}
 		repo := check.Repo
 		if owner.linked != "" {
 			repo = owner.linked
@@ -114,8 +125,9 @@ func (c *ComparisonReader) onRecordedBase(ctx context.Context, issue, repo, name
 	if c.discoveryFailedFor(issue, strings.ToLower(repo)) {
 		return answer
 	}
-	// GitHub is asked under the name the read walked (afterMergeSelection.renamed).
-	walked := cmp.Or(selection.renamed, repo)
+	// GitHub is asked under the name the selection's read asks under: the repository's current name
+	// where the read crossed names (mergeRepository.asked), and repo where it did not.
+	walked := selection.at.asked(repo)
 	unknown := model.ResultCommitStands{Answer: model.CommitUnknown, Repo: named, Reason: model.ReasonReadFailed}
 	for _, base := range selection.recorded {
 		if base.ExactOnly {

@@ -5,6 +5,7 @@ package issuestate_test
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -151,7 +152,11 @@ func TestAPassAtTheMergeOfARenamedRepositoryLetsTheVerifiedCloseThrough(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := testserver.NewCloseRigServing(t, tc.project, map[string]string{renamed: "main"})
+			var identity testserver.RepositoryIdentity
+			if !tc.reused {
+				identity = testserver.RenamedRepository(apitest.CloseRepo, renamed)
+			}
+			rig := testserver.NewCloseRigServingAs(t, tc.project, map[string]string{renamed: "main"}, identity)
 			rig.ApproveVerification(t, apitest.AfterMergeChecks)
 			rig.ProtectedMerge(t, 70)
 			if tc.reused {
@@ -205,11 +210,11 @@ func TestAPassAtTheMergeOfARenamedRepositoryLetsTheVerifiedCloseThrough(t *testi
 	}
 }
 
-// After a rename, the read asks GitHub about the issue's repository under the name its merge is
-// stored under, not the old one: a repository that later took the old name answers for itself. A
-// commit on its default branch that it says holds the renamed repository's merge does not let a
-// pass at that commit stand, and its own default branch does not hide the renamed repository's
-// merge on main.
+// After a rename, the read asks GitHub about the issue's repository under the name GitHub gives it
+// now, not the old one: a repository that later took the old name answers for itself, with its own
+// GitHub id, and the new name answers with the renamed repository's. A commit on the old name's
+// default branch that it says holds the renamed repository's merge does not let a pass at that
+// commit stand, and its own default branch does not hide the renamed repository's merge on main.
 func TestARepositoryThatTookTheOldNameDoesNotAnswerForTheRenamedOne(t *testing.T) {
 	t.Parallel()
 	const (
@@ -225,7 +230,21 @@ func TestARepositoryThatTookTheOldNameDoesNotAnswerForTheRenamedOne(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := testserver.NewCloseRigServing(t, tc.project, map[string]string{apitest.CloseRepo: tc.oldNameBranch, renamed: "main"})
+			took := apitest.TestRepositoryIDOf("acme/gizmos")
+			rig := testserver.NewCloseRigServingAs(t, tc.project, map[string]string{apitest.CloseRepo: tc.oldNameBranch, renamed: "main"},
+				func(name string) (string, int64) {
+					switch strings.ToLower(name) {
+					case apitest.CloseRepo:
+						return apitest.CloseRepo, took
+					case renamed:
+						return renamed, apitest.TestRepositoryIDOf(apitest.CloseRepo)
+					}
+					return name, apitest.TestRepositoryIDOf(name)
+				})
+			// The project recorded the renamed repository's GitHub id when the issue was made, before
+			// the rename, and keeps it.
+			apitest.SeedExec(t, rig.Database, "store the GitHub id the project recorded before the rename",
+				`update project_repository_ids set repository_id = $2 where repo = $1`, apitest.CloseRepo, apitest.TestRepositoryIDOf(apitest.CloseRepo))
 			rig.ApproveVerification(t, apitest.AfterMergeChecks)
 			rig.ProtectedMerge(t, 70)
 			apitest.SeedExec(t, rig.Database, "store the merged pull under the renamed repository's new name",
@@ -306,7 +325,7 @@ func TestAVerifiedChildCloseUsesItsParentsMergeInARenamedRepository(t *testing.T
 		intermediatePull, terminalPull = 70, 72
 	)
 	repositoryID := apitest.TestRepositoryIDOf(apitest.CloseRepo)
-	child := testserver.NewCloseRigServing(t, "RNACH", map[string]string{renamed: "main"})
+	child := testserver.NewCloseRigServingAs(t, "RNACH", map[string]string{renamed: "main"}, testserver.RenamedRepository(apitest.CloseRepo, renamed))
 	parent := child
 	parent.Issue = apitest.IssueOfProject(t, child.Handler, child.Project, "The parent delivering the child's work", apitest.CloseDocumentCheck)
 	terminalIssue := apitest.IssueOfProject(t, child.Handler, child.Project, "The issue owning the protected pull", apitest.CloseDocumentCheck)
