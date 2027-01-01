@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -38,15 +39,15 @@ import (
 //     is `~~~`, and an indented block is four columns of indentation, which is four spaces in a
 //     row or a tab, a tab reaching the next four-column stop. Four spaces after any other
 //     character open nothing.
-//   - OneSourceBareToken: what every bare candidate of mentions.Mentions holds, an issue key's
-//     shape (an uppercase letter, one to nine uppercase letters or digits, `-` and a digit from
-//     1) or `#` and a block-id character, standing where a candidate may start, which is never
-//     after an ASCII letter or digit (mentionStart). A key need not name an issue here: one the
-//     resolver finds today may have been written when it named none, and the reverse.
+//   - OneSourceBareToken: what every bare candidate of mentions.Mentions holds, an issue key
+//     (keyshape.IssueKeyShape) or `#` and a block-id character, standing where a candidate may start,
+//     which is never after an ASCII letter or digit (mentionStart). A key need not name an issue
+//     here: one the resolver finds today may have been written when it named none, and the reverse.
 //   - OneSourceJSONCodeMarker and OneSourceJSONBareToken: the same of an ask's text, read as its
 //     question followed by the JSON text of its options and answer, where each part's text starts
-//     after a `"`, a line feed is written `\n` and a tab `\t`, and a candidate may follow an
-//     escape, so the token stands anywhere.
+//     after a `"`, a line feed is written `\n` and a tab `\t`, a footnote label may carry JSON
+//     escapes such as `\"` or `\\`, and a candidate may follow an escape, so the token stands
+//     anywhere.
 //   - OneSourceAskOpener: a document's markdown that can hold an old ask opener's answer, the two
 //     tests DocumentIndexed makes before it scans any block. Any reference written in an opener's
 //     answer moves, an address included, so it is not narrowed by a token.
@@ -57,11 +58,14 @@ import (
 // its code can move its edges, and it is parsed as any other ask is.
 // kept for one release: one-source-ref-repair
 const (
-	OneSourceCodeMarker     = "'`|(^|\\n)\\ufeff?([ \\t>*+.)0-9-]|\\[\\^[^]\\n]*\\]:)*( {4}|\\t|~~~)'"
-	OneSourceBareToken      = "'(^|[^A-Za-z0-9])([A-Z][A-Z0-9]{1,9}-[1-9]|#[A-Za-z0-9_-])'"
-	OneSourceJSONCodeMarker = "'`|(\"|\\\\n)\\ufeff?([ >*+.)0-9-]|\\\\t|\\[\\^[^]\"]*\\]:)*( {4}|\\\\t|~~~)'"
-	OneSourceJSONBareToken  = "'[A-Z][A-Z0-9]{1,9}-[1-9]|#[A-Za-z0-9_-]'"
+	OneSourceCodeMarker     = "'`|(^|\\n)\\ufeff?([ \\t>*+.)0-9-]|\\[\\^([^]\\\\\\n]|\\\\[^\\n])*\\]:)*( {4}|\\t|~~~)'"
+	OneSourceJSONCodeMarker = "'`|(\"|\\\\n)\\ufeff?([ >*+.)0-9-]|\\\\t|\\[\\^([^]\"\\\\]|\\\\.|\\\\\\\\\\])*\\]:)*( {4}|\\\\t|~~~)'"
 	OneSourceAskOpener      = "strpos(%[1]s, ':::') > 0 and (strpos(%[1]s, 'selected=') > 0 or strpos(%[1]s, 'answer=') > 0)"
+)
+
+const (
+	OneSourceBareToken     = "'(^|[^A-Za-z0-9])(" + keyshape.IssueKeyShape + "|#[A-Za-z0-9_-])'"
+	OneSourceJSONBareToken = "'" + keyshape.IssueKeyShape + "|#[A-Za-z0-9_-]'"
 )
 
 // OneSourceCodeOwed is the code rule's test of the text column holds: a code marker and a bare
@@ -113,31 +117,33 @@ const oneSourceTextColumns = `case when c.candidate then b.%s end, null::jsonb, 
 // reads the artifacts' keys alone and then, for each, its latest markdown version, the one the
 // drain indexes (docs.Service.latestDocumentVersion), by artifact_versions' primary key; an
 // artifact with no markdown version owes nothing.
-var oneSourceSeedKinds = map[string]oneSourceSeedKind{
-	"ask": oneSourceSeedRead(
-		`select id, block_id, block_artifact_id, question, options, answer from asks %s order by id limit $1`,
-		OneSourceAskOwed,
-		`case when c.candidate then b.question end, case when c.candidate then coalesce(b.options, '[]'::jsonb) end,
+func oneSourceSeedKinds() map[string]oneSourceSeedKind {
+	return map[string]oneSourceSeedKind{
+		"ask": oneSourceSeedRead(
+			`select id, block_id, block_artifact_id, question, options, answer from asks %s order by id limit $1`,
+			OneSourceAskOwed,
+			`case when c.candidate then b.question end, case when c.candidate then coalesce(b.options, '[]'::jsonb) end,
 		 case when c.candidate then b.answer end, coalesce(`+AskBlockHeldSQL("b")+`, false)`),
-	"comment": oneSourceSeedRead(
-		`select id, body from comments %s order by id limit $1`,
-		OneSourceCodeOwed("body"),
-		fmt.Sprintf(oneSourceTextColumns, "body")),
-	"message": oneSourceSeedRead(
-		`select id, issue_key, body from messages %s order by id limit $1`,
-		`issue_key is not null and `+OneSourceCodeOwed("body"),
-		fmt.Sprintf(oneSourceTextColumns, "body")),
-	"artifact": oneSourceSeedRead(
-		`select a.id, v.markdown
+		"comment": oneSourceSeedRead(
+			`select id, body from comments %s order by id limit $1`,
+			OneSourceCodeOwed("body"),
+			fmt.Sprintf(oneSourceTextColumns, "body")),
+		"message": oneSourceSeedRead(
+			`select id, issue_key, body from messages %s order by id limit $1`,
+			`issue_key is not null and `+OneSourceCodeOwed("body"),
+			fmt.Sprintf(oneSourceTextColumns, "body")),
+		"artifact": oneSourceSeedRead(
+			`select a.id, v.markdown
 		   from (select id from artifacts %s order by id limit $1) a
 		   left join lateral (
 		     select `+versions.TextOf("stored")+` as markdown from artifact_versions stored
 		     where stored.artifact_id = a.id and `+versions.IsDocument("stored")+`
 		     order by stored.number desc limit 1
 		   ) v on true`,
-		OneSourceCodeOwed("markdown")+` or (`+fmt.Sprintf(OneSourceAskOpener, "markdown")+`)`,
-		`case when c.candidate then b.markdown end, null::jsonb, null::jsonb, coalesce(`+
-			fmt.Sprintf(OneSourceAskOpener, "b.markdown")+`, false)`),
+			OneSourceCodeOwed("markdown")+` or (`+fmt.Sprintf(OneSourceAskOpener, "markdown")+`)`,
+			`case when c.candidate then b.markdown end, null::jsonb, null::jsonb, coalesce(`+
+				fmt.Sprintf(OneSourceAskOpener, "b.markdown")+`, false)`),
+	}
 }
 
 // oweOneSourceQuery inserts into RefsOneSourceSeedOwed the sources of kind $1 whose ids $2 holds.
@@ -175,7 +181,7 @@ func (r oneSourceEveryCandidate) Issues(keys []string) (map[string]bool, error) 
 
 // Questions answers each run of block-id bytes after a `#` in the text as a question block, the
 // run mentions.Mentions reads as a `#id` (bareCandidates).
-func (r oneSourceEveryCandidate) Questions() (map[string]text.Ref, error) {
+func (r oneSourceEveryCandidate) Questions() (mentions.Questions, error) {
 	ids := map[string]text.Ref{}
 	for index := 0; index < len(r.body); index++ {
 		if r.body[index] != '#' {
@@ -191,7 +197,7 @@ func (r oneSourceEveryCandidate) Questions() (map[string]text.Ref, error) {
 		}
 		index = end - 1
 	}
-	return ids, nil
+	return mentions.NewQuestions(ids), nil
 }
 
 func (r oneSourceEveryCandidate) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
@@ -274,7 +280,7 @@ type OneSourceSeedBatch struct {
 	Held time.Duration
 }
 
-// SeedOneSourceBatch runs one batch of the one source seed in a transaction of its own and commits
+// SeedOneSourceBatch runs one batch of the one source seed in a transaction that begin opens and commits
 // it: it takes the cursor of the first kind not yet seeded, reads up to limit sources of that kind past the cursor's key in primary key
 // order, parses each the kind's pre-filter holds for (oneSourceMoves, reading with origins as the
 // indexer does), inserts into RefsOneSourceSeedOwed each one whose edges this build's rule moves,
@@ -307,16 +313,16 @@ type OneSourceSeedBatch struct {
 // relay owes each text the release before indexes and settles, and this
 // build indexes its own writes by its own rule. A source read twice, by the seed and the relay, is
 // indexed once, and a complete index clears its row of each queue (settleRelayedFormsStatement).
-func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, origins text.Origins, clk clock.Clock) (OneSourceSeedBatch, error) {
+func SeedOneSourceBatch(ctx context.Context, begin func(context.Context) (pgx.Tx, error), limit int, origins text.Origins, clk clock.Clock) (OneSourceSeedBatch, error) {
 	if limit < 1 {
 		limit = 1
 	}
 	began := clk.Now()
-	tx, err := pool.Begin(ctx)
+	tx, err := begin(ctx)
 	if err != nil {
 		return OneSourceSeedBatch{}, fmt.Errorf("begin a one source seed batch: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	var batch OneSourceSeedBatch
 	var after *string
 	switch err := tx.QueryRow(ctx, oneSourceSeedCursorQuery).Scan(&batch.Kind, &after); {
@@ -330,7 +336,7 @@ func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, origins text.
 	case err != nil:
 		return OneSourceSeedBatch{}, fmt.Errorf("take the one source seed's cursor: %w", err)
 	}
-	statements, known := oneSourceSeedKinds[batch.Kind]
+	statements, known := oneSourceSeedKinds()[batch.Kind]
 	if !known {
 		return OneSourceSeedBatch{}, fmt.Errorf("the one source seed's cursor names %q, a kind it does not read", batch.Kind)
 	}

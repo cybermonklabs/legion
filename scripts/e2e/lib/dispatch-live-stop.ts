@@ -28,7 +28,9 @@ import {
   AGENT_STREAM_PROTOCOL as v,
 } from "../../../packages/contracts/src/agent-stream";
 import { deliverSubject } from "../../../packages/envoy-client/src/consumer-delivery";
-import { STOP_WITHDRAWN_ENTRY } from "../../../packages/pi-envoy/src/stop-withdrawn";
+import { isTargetedPost } from "../../../packages/pi-shared/src/dispatch-user-turn";
+import { pickDeliveryMode } from "./delivery-mode";
+import { dispatchJsonLogLine, wholeNumber } from "./dispatch-log-line";
 import {
   ClaudeHost,
   type ClaudeInputs,
@@ -60,6 +62,8 @@ import {
   assistantMessages,
   type Entry,
   entries,
+  HOST_RECORD_ENTRY,
+  hostRecords,
   text,
   userMessages,
 } from "./session-settings-session-file";
@@ -423,13 +427,14 @@ class Proof {
       { timeout: responseMs }
     );
     const result = response.then(async (reply) => {
+      const request: { turn_id?: string } = reply.request().postDataJSON();
       const body: StopReply = await reply.json();
       await Bun.write(
         `${this.rig.evidence}/checks/${currentName()}-stop-${row.turn_id}.json`,
         JSON.stringify(
           {
             at: Date.now(),
-            request: reply.request().postDataJSON(),
+            request,
             response: body,
             session: row.session_id,
             status: reply.status(),
@@ -437,6 +442,10 @@ class Proof {
           null,
           2
         )
+      );
+      expect(
+        request.turn_id === row.turn_id,
+        `browser Stop named turn ${request.turn_id}, not ${row.turn_id}`
       );
       expect(
         row.outcome === "no_answer"
@@ -511,7 +520,7 @@ function bashStarts(rig: LiveStopRig, host: Host): number {
 }
 
 async function send(page: Page, body: string): Promise<void> {
-  await page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
+  await pickDeliveryMode(page, "steer");
   const composer = page.getByTestId("agent-composer");
   await composer.locator("textarea").fill(body);
   await composer.getByRole("button", { exact: true, name: "Send" }).click();
@@ -687,8 +696,8 @@ function assertQueueAbsent(evidence: QueueEvidence, body: string, id: string): v
 
 function assertPrivateEntriesExcluded(posts: readonly ModelPost[]): void {
   expect(
-    posts.every((post) => !JSON.stringify(post.input).includes(STOP_WITHDRAWN_ENTRY)),
-    `a model request contained the private ${STOP_WITHDRAWN_ENTRY} entry`
+    posts.every((post) => !JSON.stringify(post.input).includes(HOST_RECORD_ENTRY)),
+    `a model request contained a private ${HOST_RECORD_ENTRY} entry`
   );
 }
 
@@ -865,19 +874,22 @@ async function queuedSend(proof: Proof, control = false): Promise<void> {
     JSON.stringify(answer.withdrawn) === JSON.stringify([id]),
     `Stop did not withdraw exactly ${id}: ${JSON.stringify(answer)}`
   );
-  const withdrawals = afterStop.transcript.filter(
-    (entry) => entry.type === "custom" && entry.customType === STOP_WITHDRAWN_ENTRY
+  const completions = hostRecords(afterStop.transcript).flatMap((record) =>
+    record.kind === "completion" ? [record] : []
   );
+  const withdrawals = completions.filter(({ payload }) => payload.outcome.kind === "withdrawn");
   const withdrawal = withdrawals[0];
   expect(
     withdrawals.length === 1 &&
-      withdrawal?.data?.turnId === turn.id &&
-      JSON.stringify(withdrawal.data.messageIds) === JSON.stringify([id]) &&
-      typeof withdrawal.data.at === "number" &&
-      Number.isFinite(withdrawal.data.at) &&
-      withdrawal.data.at >= press.clickedAt &&
-      withdrawal.data.at <= Date.now(),
-    `the transcript did not hold one private withdrawal for this press: ${JSON.stringify(withdrawals)}`
+      withdrawal?.sessionId === host.id &&
+      isTargetedPost(withdrawal.payload.identity.person) &&
+      withdrawal.payload.identity.person.id === id &&
+      withdrawal.payload.outcome.shown === false &&
+      completions.filter(({ payload }) => payload.identity.person?.id === id).length === 1 &&
+      Number.isFinite(withdrawal.recordedAt) &&
+      withdrawal.recordedAt >= press.clickedAt &&
+      withdrawal.recordedAt <= Date.now(),
+    `the transcript did not hold one saved withdrawal of ${id} for this press: ${JSON.stringify(withdrawals)}`
   );
   assertPrivateEntriesExcluded(modelPosts(proof));
   await page.getByText(STOPPED, { exact: true }).waitFor();
@@ -1140,7 +1152,7 @@ async function whoMayStop(proof: Proof): Promise<void> {
     proof.interrupts.length === from + 1 && proof.interrupts[from]?.turn === turn.id,
     "the subscriber did not see exactly Bob's interrupt after the refusals"
   );
-  const mint = await fetch(`${proof.rig.dispatchUrl}/api/v1/me/agent-tokens`, {
+  const mint = await fetch(`${proof.rig.dispatchUrl}/api/v2/me/agent-tokens`, {
     body: JSON.stringify({ name: "Live Stop person fixture" }),
     headers: { ...alice, "Content-Type": "application/json" },
     method: "POST",
@@ -1398,7 +1410,7 @@ async function sameTurns(head: Page, older: Page): Promise<void> {
         '[data-testid="agent-message-user"], [data-testid="agent-message-other"], [data-testid="agent-message-assistant"]'
       )
       .evaluateAll((rows) =>
-        rows.map((row) => {
+        rows.map((row): string => {
           const copy = row.cloneNode(true) as HTMLElement;
           for (const button of copy.querySelectorAll("button")) {
             if (button.textContent?.trim() === "Send again") button.parentElement?.remove();
@@ -1407,19 +1419,18 @@ async function sameTurns(head: Page, older: Page): Promise<void> {
             '[data-testid="agent-message-model"], [data-testid="agent-message-running"]'
           ))
             field.remove();
-          return copy.textContent?.trim();
+          return copy.textContent?.trim() ?? "";
         })
       );
-  let current: unknown;
-  let old: unknown;
+  let current: string[] = [];
+  let old: string[] = [];
   await until(
-    "the new and old SPA to render the same conversation text without marks",
+    "the old SPA to render each turn of the new one once, in order and without marks",
     UI_MS,
     async () => {
       [current, old] = await Promise.all([read(head), read(older)]);
-      return Array.isArray(current) &&
-        current.length > 0 &&
-        JSON.stringify(current) === JSON.stringify(old)
+      return current.length > 0 &&
+        JSON.stringify(old.filter((text) => current.includes(text))) === JSON.stringify(current)
         ? true
         : undefined;
     },
@@ -1484,8 +1495,12 @@ async function oldPage(proof: Proof): Promise<void> {
       : undefined
   );
   await banner.waitFor();
-  await first.say("This turn appears after the update banner.");
-  await older.getByText("This turn appears after the update banner.", { exact: true }).waitFor();
+  const last = "This turn appears after the update banner.";
+  await first.say(last);
+  await older.getByText(last, { exact: true }).waitFor();
+  await head.reload({ waitUntil: "domcontentloaded" });
+  await marks(head, [body]);
+  await head.getByText(last, { exact: true }).waitFor();
   await sameTurns(head, older);
   await older.getByTestId("agent-composer").getByRole("textbox").waitFor();
   await sawNoStop(older);
@@ -1500,7 +1515,7 @@ async function oldPage(proof: Proof): Promise<void> {
   expect(errors.length === 0, `the old SPA logged page errors: ${errors.join("; ")}`);
   await older.screenshot({ path: `${proof.rig.evidence}/checks/old-spa-update-banner.png` });
   note(
-    `old SPA received turn ${turn.id} and message.withdrawn for ${message.id}; same conversation text without Stop or marks, normal reload banner, no page errors`
+    `old SPA received turn ${turn.id} and message.withdrawn for ${message.id}; every turn once and in order without Stop or marks, normal reload banner, no page errors`
   );
 }
 
@@ -1510,18 +1525,9 @@ function routeStopLines(proof: Proof): string[] {
     return existsSync(file)
       ? readFileSync(file, "utf8")
           .split("\n")
-          .filter((line) => line.includes('msg="dispatch: agent stop"'))
+          .filter((line) => dispatchJsonLogLine(line)?.message === "dispatch: agent stop")
       : [];
   });
-}
-
-function stopLogFields(line: string): Record<string, string> {
-  return Object.fromEntries(
-    Array.from(line.matchAll(/(?:^| )([a-z_]+)=("(?:[^"\\]|\\.)*"|\S+)/g), ([, key, value]) => [
-      key,
-      value?.startsWith('"') ? JSON.parse(value) : value,
-    ])
-  );
 }
 
 async function noResponderPage(proof: Proof, control = false): Promise<void> {
@@ -1558,9 +1564,9 @@ async function noResponderPage(proof: Proof, control = false): Promise<void> {
     });
     const line = await until("the matching no_responder route log", UI_MS, () =>
       routeStopLines(proof).find((line) => {
-        const fields = stopLogFields(line);
+        const fields = dispatchJsonLogLine(line)?.fields;
         return (
-          fields.session_id === host.id &&
+          fields?.session_id === host.id &&
           fields.turn_id === turn.id &&
           fields.outcome === "no_answer" &&
           fields.cause === "no_responder"
@@ -1633,7 +1639,7 @@ async function logLines(proof: Proof): Promise<void> {
     lines.length === count,
     `got ${lines.length} stop lines for ${count} admitted Stop requests`
   );
-  const rows = lines.map(stopLogFields);
+  const rows = lines.map(dispatchJsonLogLine);
   await proof.nc.flush();
   const observedStops = proof.stopLogs.filter((row) => !proof.unobservedStops.has(row));
   expect(
@@ -1667,10 +1673,10 @@ async function logLines(proof: Proof): Promise<void> {
   for (const row of proof.stopLogs) {
     const i = remaining.findIndex(
       (observed) =>
-        observed.session_id === row.session_id &&
-        observed.turn_id === row.turn_id &&
-        observed.outcome === row.outcome &&
-        observed.person === row.person
+        observed?.fields.session_id === row.session_id &&
+        observed.fields.turn_id === row.turn_id &&
+        observed.fields.outcome === row.outcome &&
+        observed.fields.person === row.person
     );
     expect(i >= 0, `no stop line for ${JSON.stringify(row)}`);
     const [observed] = remaining.splice(i, 1);
@@ -1679,24 +1685,25 @@ async function logLines(proof: Proof): Promise<void> {
       withdrawn_skipped: 0,
       ...row,
     })) {
+      const value = observed?.fields[key];
       expect(
-        observed?.[key] === String(expected),
-        `wrong ${key} in the stop line for ${row.session_id}/${row.turn_id}: ${observed?.[key]}`
+        (typeof expected === "number" ? wholeNumber(value) : value) === expected,
+        `wrong ${key} in the stop line for ${row.session_id}/${row.turn_id}: ${value}`
       );
     }
     expect(
-      observed?.level === "INFO" &&
-        observed.acting_session === "" &&
-        Boolean(observed.session_plugin_version) &&
-        ["withdrawn_recorded", "withdrawn_skipped", "elapsed_ms"].every((field) =>
-          /^\d+$/.test(observed[field] ?? "")
+      observed?.severity === "INFO" &&
+        observed.fields.acting_session === "" &&
+        Boolean(observed.fields.session_plugin_version) &&
+        ["withdrawn_recorded", "withdrawn_skipped", "elapsed_ms"].every(
+          (field) => wholeNumber(observed.fields[field]) !== undefined
         ),
       `incomplete stop log fields: ${JSON.stringify(observed)}`
     );
     expect(
-      observed?.record_error === undefined &&
-        observed?.session_plugin_error === undefined &&
-        observed?.cause === row.cause,
+      observed?.fields.record_error === undefined &&
+        observed?.fields.session_plugin_error === undefined &&
+        observed?.fields.cause === row.cause,
       `unexpected stop log error fields: ${JSON.stringify(observed)}`
     );
   }
@@ -2227,6 +2234,97 @@ async function claudeCommandAfterStop(proof: Proof): Promise<void> {
   }
 }
 
+async function claudeAdmissionHold(proof: Proof): Promise<void> {
+  const host = await claudeHost(proof, "tmux", "claude-tmux-admission-hold");
+  try {
+    const turn = await claudeStart(proof, host, "admission-hold");
+    const queued = await claudeSend(
+      proof,
+      host,
+      `Create ${host.cwd}/queued-2, then reply with ${claudeToken("NEVER_RUN")}.`
+    );
+    await until("the queued Send's row request to the mod", UI_MS, () =>
+      host.askedModFor(queued.id) ? true : undefined
+    );
+    host.holdStateAnswers();
+    const held = await claudeSend(
+      proof,
+      host,
+      `Create ${host.cwd}/queued-3, then reply with ${claudeToken("NEVER_RUN")}.`
+    );
+    const delivered = await until("the held Send in the session's delivery stream", UI_MS, () =>
+      proof.deliveries.find((row) => row.session === host.id && row.data.includes(held.id))
+    );
+    const hold = await until("a state answer held after the held Send arrived", UI_MS, () =>
+      host.stateHolds.find((seen) => seen.receivedAt >= delivered.at)
+    );
+    recordClaude(host, "admission-hold", { queued: queued.id, held: held.id, hold });
+    let answer: Awaited<ClickResult["result"]>;
+    let press: ClickResult;
+    try {
+      press = await proof.clickStop({
+        caller_kind: "person",
+        outcome: "stopped",
+        person: "alice",
+        session_id: host.id,
+        session_plugin: CLAUDE_PLUGIN,
+        turn_id: turn.id,
+      });
+      const endedAt = await host.aborted(turn.id, turn.events, turn.startedAt);
+      answer = await press.result;
+      recordClaude(host, "admission-hold-stop", { clickedAt: press.clickedAt, endedAt, answer });
+    } finally {
+      host.releaseStateAnswers();
+    }
+    const withdrawn = [...(answer.withdrawn ?? [])];
+    note(
+      `${host.label}: ${host.stateHolds.length} state answers held; Stop withdrew ${JSON.stringify(withdrawn)}; queued ${queued.id}, held ${held.id}`
+    );
+    await Bun.sleep(Math.max(0, press.clickedAt + CAPTURE_MS - Date.now()));
+    const fates = [];
+    for (const [name, sent, marker] of [
+      ["queued", queued, `${host.cwd}/queued-2`],
+      ["held", held, `${host.cwd}/queued-3`],
+    ] as const) {
+      const deliveries = proof.deliveries
+        .filter((row) => row.session === host.id && row.data.includes(sent.id))
+        .map((row) => row.at - press.clickedAt);
+      const stored = await proof.message(sent.id);
+      const rows = stored.message.deliveries.filter((row) => row.session_id === host.id);
+      const receipts = rows.map((row) => ({ state: row.state, error: row.error }));
+      const accepted = rows.map((row) => row.accepted_as);
+      const ran = existsSync(marker) || claudeToolNamesMarker(host, turn.rows, marker);
+      const row = proof.page
+        .locator('[data-testid="agent-message-user"], [data-testid="agent-message-other"]')
+        .filter({ hasText: sent.body });
+      const shown = (await row.count()) > 0 ? await row.first().innerText() : null;
+      const mark = shown?.replace(sent.body, "").trim() ?? null;
+      fates.push({ name, id: sent.id, deliveries, receipts, accepted, ran, mark });
+    }
+    await proof.page.screenshot({ path: `${host.evidence}/admission-hold.png` });
+    recordClaude(host, "admission-hold-fate", { fates });
+    note(`${host.label}: ${CAPTURE_MS / 1000} s after Stop: ${JSON.stringify(fates)}`);
+    const [queuedFate, heldFate] = fates;
+    expect(
+      fates.every((fate) => !fate.ran),
+      `A Send ran after the Stop: ${JSON.stringify(fates)}`
+    );
+    expect(
+      withdrawn.includes(queued.id) && withdrawn.includes(held.id),
+      `Stop did not withdraw both the queued and the held Send: it withdrew ${JSON.stringify(withdrawn)}`
+    );
+    expect(
+      JSON.stringify(heldFate?.receipts) === JSON.stringify(queuedFate?.receipts) &&
+        heldFate?.mark === queuedFate?.mark,
+      `Dispatch and the page do not show the held Send as they show the queued one: ${JSON.stringify(fates)}`
+    );
+  } finally {
+    host.releaseStateAnswers();
+    await proof.page.screenshot({ path: `${host.evidence}/browser.png` }).catch(() => undefined);
+    await host.close();
+  }
+}
+
 function claudeToolNamesMarker(host: ClaudeHost, from: number, marker: string): boolean {
   const encodedMarker = JSON.stringify(marker).slice(1, -1);
   return host
@@ -2714,6 +2812,7 @@ const checks = [
   ["claude-bridge-live", (proof: Proof) => claudeLive(proof, "bridge")],
   ["claude-tmux-live", (proof: Proof) => claudeLive(proof, "tmux")],
   ["claude-tmux-command-after-stop", claudeCommandAfterStop],
+  ["claude-tmux-admission-hold", claudeAdmissionHold],
   ["claude-tmux-note-control", (proof: Proof) => claudeLive(proof, "tmux", true)],
   [
     "claude-no-bridge-cannot-stop",

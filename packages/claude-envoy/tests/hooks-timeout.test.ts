@@ -12,7 +12,7 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 const makeScratch = temporaryDirectories("codex-hook-launch", { root: bunModuleRoot() })
 
 // If this test fails because it is brittle, delete it.
-test("each hook runs its own bundle, with the timeout its work needs: 20 s for the SessionStart, SubagentStart and Stop hooks, 5 s for session-title", () => {
+test("each hook runs its own bundle, with the timeout its work needs: 20 s for the SessionStart, SubagentStart, PreToolUse and Stop hooks, 5 s for prompt-notice and session-title", () => {
   const commands = Object.values(hooks.hooks).flatMap((matchers) =>
     matchers.flatMap((matcher) => matcher.hooks.map((hook) => [hook.args, hook.timeout])),
   )
@@ -23,6 +23,8 @@ test("each hook runs its own bundle, with the timeout its work needs: 20 s for t
     [[bundle("session-hook"), "answers"], 20],
     [[bundle("session-hook"), "dispatch-first"], 20],
     [[bundle("session-hook"), "answers"], 20],
+    [[bundle("session-hook"), "no-native-ask"], 20],
+    [[bundle("prompt-notice-hook")], 5],
     [[bundle("session-title-hook")], 5],
     [[bundle("session-hook"), "stop-open-asks"], 20],
   ])
@@ -45,7 +47,7 @@ test("Codex hooks run in the checkout with their own bundles and deadlines, with
   await writeFile(join(checkout, ".env"), "CODEX_HOOK_TEST_ENV=loaded\n")
   await writeFile(join(checkout, "bunfig.toml"), 'preload = ["./preload.js"]\n')
   await writeFile(join(checkout, "preload.js"), 'process.env.CODEX_HOOK_TEST_PRELOAD = "loaded"\n')
-  for (const bundle of ["codex-hook", "session-hook", "codex-tool-hook"]) {
+  for (const bundle of ["codex-hook", "session-hook", "codex-prompt-hook", "codex-tool-hook"]) {
     await writeFile(
       join(plugin, "dist", `${bundle}.js`),
       `
@@ -115,8 +117,19 @@ test("Codex hooks run in the checkout with their own bundles and deadlines, with
       { timeout: 20, bundle: "session-hook", args: ["answers", "--host", "codex"], ...isolated },
     ],
     SessionEnd: [{ timeout: 3, bundle: "codex-hook", args: ["session-end"], ...isolated }],
+    UserPromptSubmit: [
+      { timeout: 10, bundle: "codex-prompt-hook", args: [], ...isolated },
+      { timeout: 10, bundle: "codex-tool-hook", args: [], ...isolated },
+    ],
+    PreToolUse: [
+      {
+        timeout: 20,
+        bundle: "session-hook",
+        args: ["no-native-ask", "--host", "codex"],
+        ...isolated,
+      },
+    ],
     PostToolUse: [{ timeout: 10, bundle: "codex-tool-hook", args: [], ...isolated }],
-    UserPromptSubmit: [{ timeout: 10, bundle: "codex-tool-hook", args: [], ...isolated }],
     Stop: [
       {
         timeout: 20,

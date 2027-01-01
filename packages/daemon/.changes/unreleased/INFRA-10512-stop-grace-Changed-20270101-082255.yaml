@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A stopped agent has 12 seconds to end by itself, where it had 5. Oh My Pi waits up to 7 seconds at its end
+  for its session store. So a stop keeps the last entries of a conversation when the store answers within
+  these 7 seconds. When it does not, they can be lost, as before, and the agent's log says so.
+  `worker_stop_timeout_seconds` is 20 by default, where it was 10, and with `runtime: kubernetes`
+  or `runtime: actors` a value under 16 is refused, where the floor was 9: raise a smaller value before the
+  upgrade.
+time: 2027-01-01T08:22:55Z
+custom:
+  Issue: INFRA-10512

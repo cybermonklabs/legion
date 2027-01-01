@@ -45,6 +45,46 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     };
   }
 
+  test("Pi leaves the shell to the launcher even when the session changes during preparation", async () => {
+    const sid = "ses_managed";
+    const prior = process.env.ENVOY_LAUNCHER_SOCKET;
+    let prepared = 0;
+    let starts = 0;
+    const adapter = createPiShellAdapter(piState(sid, directory), {
+      beforeExecute: async () => {
+        prepared++;
+        process.env.ENVOY_LAUNCHER_SOCKET = join(directory, "launcher.sock");
+      },
+      onCommandStarted: () => {
+        starts++;
+      },
+    });
+    try {
+      delete process.env.ENVOY_LAUNCHER_SOCKET;
+      const first = await executeShellCommand(
+        adapter,
+        sid,
+        "printf private_marker",
+        "!printf private_marker"
+      );
+      const next = await executeShellCommand(
+        adapter,
+        sid,
+        "printf private_marker",
+        "!printf private_marker"
+      );
+      expect(starts).toBe(0);
+      expect(prepared).toBe(1);
+      expect([first.started, next.started]).toEqual([false, false]);
+      expect(next.report).toContain("launcher");
+      expect(first.report).not.toContain("private_marker");
+      expect(getRunningCommand(sid)).toBeUndefined();
+    } finally {
+      if (prior === undefined) delete process.env.ENVOY_LAUNCHER_SOCKET;
+      else process.env.ENVOY_LAUNCHER_SOCKET = prior;
+    }
+  });
+
   test("production handler: piShellHandlerCallbacks wires context injection via sendMessage", async () => {
     const sent: Array<{ message: Record<string, unknown>; options: Record<string, unknown> }> = [];
     const streams: Array<{ sid: string; report: string; mid: string }> = [];

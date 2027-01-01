@@ -5,18 +5,10 @@ package gcp_test
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/url"
 	"os"
@@ -82,11 +74,7 @@ func websocketServer(t *testing.T, auth string, ws map[string]any, certDir strin
 	for _, configureOptions := range configure {
 		configureOptions(opts)
 	}
-	server, err := natsserver.NewServer(opts)
-	require.NoError(t, err)
-	go server.Start()
-	t.Cleanup(func() { server.Shutdown(); server.WaitForShutdown() })
-	require.True(t, server.ReadyForConnections(testwait.UntilGiveUp(t)), "NATS did not start")
+	server, _ := testnats.StartOptions(t, opts)
 	return server
 }
 
@@ -141,33 +129,6 @@ func websocketProtectedConsumers(t *testing.T, args *gcp.ClusteredNatsHubArgs) *
 	pc, err := natsgrant.NewProtectedConsumers(args.ProtectedConsumers.Projects, args.ProtectedConsumers.ListenerMachineIDs)
 	require.NoError(t, err)
 	return pc
-}
-
-func websocketTLS(t *testing.T) (string, *tls.Config) {
-	t.Helper()
-	dir := t.TempDir()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "nats.internal.example"},
-		DNSNames:     []string{"nats.internal.example"},
-		NotBefore:    time.Now().Add(-time.Minute),
-		NotAfter:     time.Now().Add(time.Hour),
-		IsCA:         true, BasicConstraintsValid: true,
-		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	require.NoError(t, err)
-	keyDER, err := x509.MarshalECPrivateKey(key)
-	require.NoError(t, err)
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "tls.crt"), certPEM, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "tls.key"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600))
-	roots := x509.NewCertPool()
-	require.True(t, roots.AppendCertsFromPEM(certPEM))
-	return dir, &tls.Config{RootCAs: roots, ServerName: "nats.internal.example", MinVersion: tls.VersionTLS12}
 }
 
 func TestClusteredNatsHubWebsocketIdleHandshakeBound(t *testing.T) {
@@ -352,7 +313,7 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 			conn, err := natsgo.Connect(address, opts...)
 			require.NoError(t, err)
 			t.Cleanup(conn.Close)
-			decision, err := natscallout.Decide(t.Context(), deps, nil, natscallout.Request{Token: token, Nonce: nonce, Sig: base64.RawURLEncoding.EncodeToString([]byte(signed))})
+			decision, err := natscallout.Decide(t.Context(), deps, nil, natscallout.Request{Token: token, Nonce: nonce, Sig: base64.RawURLEncoding.EncodeToString([]byte(signed)), Received: time.Now()})
 			require.NoError(t, err)
 			require.Equal(t, want, decision.Grant, "the live session credential's callout decision")
 			cid, err := conn.GetClientID()

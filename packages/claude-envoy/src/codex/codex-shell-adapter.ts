@@ -36,6 +36,7 @@ export interface CodexShellCallbacks {
 export function createCodexShellAdapter(
   state: CodexShellState,
   callbacks?: CodexShellCallbacks,
+  hostEnv?: () => Readonly<Record<string, string | undefined>> | undefined,
 ): ShellHostAdapter {
   const session: ShellSessionState = {
     sessionId: state.threadId(),
@@ -46,7 +47,7 @@ export function createCodexShellAdapter(
   }
   return {
     session,
-    shellConfig: () => defaultCodexShellConfig(),
+    shellConfig: () => hostShellConfig(hostEnv),
     onCommandStarted: (threadId, claim) => {
       callbacks?.onCommandStarted?.(threadId, claim.command)
     },
@@ -60,10 +61,18 @@ export function createCodexShellAdapter(
   }
 }
 
-function defaultCodexShellConfig(): ShellConfig {
-  const shell = process.env["SHELL"] ?? "/bin/bash"
+function hostShellConfig(
+  hostEnv?: () => Readonly<Record<string, string | undefined>> | undefined,
+): ShellConfig {
+  const source = hostEnv !== undefined ? hostEnv() : process.env
+  if (source === undefined) {
+    throw new Error(
+      "shell environment unavailable: could not read the host process environment from /proc",
+    )
+  }
+  const shell = (source["SHELL"] as string | undefined) ?? "/bin/bash"
   const env: Record<string, string | undefined> = {}
-  for (const [key, value] of Object.entries(process.env)) {
+  for (const [key, value] of Object.entries(source)) {
     env[key] = value
   }
   return { shell, env }

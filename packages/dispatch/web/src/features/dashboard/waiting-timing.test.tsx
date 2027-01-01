@@ -40,7 +40,7 @@ import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { PublishedReferenceNames } from "../refs/reference-names";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
@@ -318,13 +318,13 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
         .mockImplementation(async () => store.decisions)
     );
     void client.invalidateQueries({ queryKey: ["decisions", KEY] });
-    const item = screen.getByTestId(`dashboard-item-decision-${blockId}`);
+    const item = screen.getByTestId(`dashboard-item-decision-${decision.node.id}`);
     await userEvent.setup().click(within(item).getByRole("button", { name: "Keep" }));
     await act(async () => {
       read.resolve(stillWaiting);
     });
     await expectCount(before.length - 1);
-    expect(screen.queryByTestId(`dashboard-item-decision-${blockId}`)).toBeNull();
+    expect(screen.queryByTestId(`dashboard-item-decision-${decision.node.id}`)).toBeNull();
     expect(mismatches).toEqual([]);
   } finally {
     view.unmount();
@@ -393,7 +393,7 @@ test("Send hands the focus on once its write lands", async () => {
     await act(async () => read.resolve({ ...store.replies, rows: [] }));
     await expectCount(0);
     await afterFrameAndTasks();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Waiting on you" }));
   } finally {
     save.resolve();
     read.resolve(store.replies);
@@ -462,7 +462,7 @@ test.each([
     }
     await tick(2_000);
     expect(item).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Waiting on you" }));
   } finally {
     resumeReads();
     realClock();
@@ -516,7 +516,7 @@ test("Send whose reply lands past the write deadline hands the focus on once the
     await act(async () => read.resolve({ ...store.replies, rows: [] }));
     await tick(2_000);
     expect(item).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Waiting on you" }));
   } finally {
     save.resolve();
     read.resolve(store.replies);
@@ -548,7 +548,7 @@ test("Hand this question to hands the focus on when an earlier read of the asks 
     act(() => item.focus());
     await user.keyboard("{Enter}");
     const people = await screen.findByRole("dialog", { name: ASK_HAND_ON_WORDS.hand_to });
-    const bob = await within(people).findByRole("button", { name: /^bob\b/ });
+    const bob = await within(people).findByRole("option", { name: "bob" });
     act(() => bob.focus());
     const read = client.getQueryCache().findAll({ queryKey: ["asks"], type: "active" })[0];
     if (read === undefined) throw new Error("no asks read is drawn");
@@ -590,7 +590,7 @@ test("Hand this question to hands the focus on once its write lands", async () =
     await user.click(picker);
     await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
     const people = await screen.findByRole("dialog", { name: ASK_HAND_ON_WORDS.hand_to });
-    await user.click(await within(people).findByRole("button", { name: /^bob\b/ }));
+    await user.click(await within(people).findByRole("option", { name: "bob" }));
     await waitFor(() => expect(handOn).toHaveBeenCalledTimes(1));
     const reread = spyOn(api, "listIssueAsks").mockReturnValue(read.promise);
     await afterFrameAndTasks();
@@ -957,7 +957,7 @@ test("a decision the next decisions read answers unchanged at another place keep
     words: "Chosen so a thread with two unread replies is one item.",
   });
   store.decisions = structuredClone({ ...store.decisions, entries: [...entries, gone] });
-  const testId = (entry: DecisionEntry) => `dashboard-item-decision-${decisionBlockId(entry)}`;
+  const testId = (entry: DecisionEntry) => `dashboard-item-decision-${entry.node.id}`;
   const oldWords = "Chosen so the first screen holds the newest five.";
   const newWords = "Chosen so the first screen holds the five newest items.";
   const unchangedWords = "Chosen so the count and the list agree.";

@@ -111,6 +111,10 @@ type admittedBuild struct {
 	build func(units int) string
 }
 
+func (b admittedBuild) staleCount(found int) string {
+	return fmt.Sprintf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", b.name, b.units, found)
+}
+
 func heaviestAdmittedBuilds() []admittedBuild {
 	repeated := func(unit string) func(int) string {
 		return func(units int) string { return strings.Repeat(unit, units) }
@@ -130,6 +134,7 @@ func heaviestAdmittedBuilds() []admittedBuild {
 		{"HTML spans", 13105, repeated("<b>a</b>")},
 		{"autolinks", 21843, repeated("<https://a.example> ")},
 		{"images", 21842, repeated("![](u)")},
+		{"linked images", 16382, repeated("[![](u)](v)")},
 		{"footnote references", 32760, func(units int) string { return strings.Repeat("[^a]", units) + "\n\n[^a]: note" }},
 		{"empty list items", 10921, repeated("-\n")},
 		{"empty quotes", 10921, repeated(">\n\n")},
@@ -141,6 +146,25 @@ func heaviestAdmittedBuilds() []admittedBuild {
 			return definitions.String()
 		}},
 	}
+}
+
+func heaviestBuildsOf[Part ~string](t *testing.T, tests string, partOf func(name string) Part, part Part, want int) []admittedBuild {
+	t.Helper()
+	builds := heaviestAdmittedBuilds()
+	selected := make([]admittedBuild, 0, want)
+	for _, build := range builds {
+		of := partOf(build.name)
+		if of == "" {
+			t.Fatalf("no %s test for %q", tests, build.name)
+		}
+		if of == part {
+			selected = append(selected, build)
+		}
+	}
+	if len(selected) != want {
+		t.Fatalf("%s part %q has %d of %d shapes, want %d", tests, part, len(selected), len(builds), want)
+	}
+	return selected
 }
 
 func escapedAdmittedBuilds() []admittedBuild {
@@ -194,7 +218,7 @@ var admittedDocuments = sync.OnceValues(func() (admittedFound, error) {
 		}
 		found.documents[build.name] = documents[index]
 		if counts[index] != build.units {
-			found.stale = append(found.stale, fmt.Sprintf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, counts[index]))
+			found.stale = append(found.stale, build.staleCount(counts[index]))
 		}
 	}
 	return found, nil
@@ -227,6 +251,18 @@ func admittedShapesOf(t *testing.T, builds []admittedBuild) []admittedShape {
 		shapes = append(shapes, admittedShape{name: build.name, markdown: heaviestAdmittedNamed(t, build.name)})
 	}
 	return shapes
+}
+
+func requireAdmittedShape(t *testing.T, build admittedBuild) admittedShape {
+	t.Helper()
+	markdown, units, err := heaviestAdmitted(build)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if units != build.units {
+		t.Log(build.staleCount(units))
+	}
+	return admittedShape{name: build.name, markdown: markdown}
 }
 
 func heaviestAdmittedShapes(t *testing.T) []admittedShape {

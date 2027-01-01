@@ -11,12 +11,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -35,13 +38,13 @@ import (
 )
 
 const (
-	subArchitectCap       = 6
-	subArchitectClockLag  = time.Hour
-	subArchitectGate      = "7d2e4f6a-8b1c-4e3d-9a5f-0c2b4d6e8f1a"
-	subArchitectOwnership = "Its own architect starts with it and owns it while that architect holds its role: its " +
-		"decomposition, its children and its acceptance. You hear its child-status and child-closed notices, a worker-died or " +
-		"worker-stalled of its architect, and its other notices while its architect does not hold its role, which the daemon's " +
-		"holdsRole decides"
+	subArchitectCap      = 6
+	subArchitectClockLag = time.Hour
+	subArchitectGate     = "7d2e4f6a-8b1c-4e3d-9a5f-0c2b4d6e8f1a"
+	subArchitectPlanTask = "plan"
+	subArchitectPlanKey  = "b239b31c-0026-4fd6-8816-c58b7eda3574"
+	subArchitectPlanRun  = "93f067a9-c001-43cd-ac0d-7afc390e661f"
+	subArchitectHead     = "0123456789abcdef0123456789abcdef01234567"
 )
 
 type subArchitectLive struct {
@@ -50,10 +53,9 @@ type subArchitectLive struct {
 	clock                                                           *hourClock
 	built                                                           *built
 	logged                                                          *recordingLog
-	links                                                           *linkedDispatch
+	dispatch                                                        *subArchitectDispatch
 	tree, child, sibling, grandchild, todoChild, heldChild, blocker string
 	root, childArchitect, todoArchitect                             *subArchitectSession
-	seq                                                             int64
 }
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
@@ -73,18 +75,18 @@ func newSubArchitectLive(t *testing.T) *subArchitectLive {
 	t.Helper()
 	proof := newLiveProof(t, "scripts/e2e/sub-architect.sh")
 	proof.cfg.AdmissionCap = subArchitectCap
-	links := &linkedDispatch{board: proof.board, links: map[string][]string{}}
-	front := httptest.NewServer(links)
+	dispatchBoard := &subArchitectDispatch{board: proof.board, plannerLaunches: map[string]subArchitectPlannerLaunch{}}
+	front := httptest.NewServer(dispatchBoard)
 	t.Cleanup(front.Close)
 	proof.cfg.DispatchURL = front.URL
 	rt := &subArchitectRuntime{Runtime: fake.NewRuntime(), refusals: map[claim.Token]*resumeRefusal{}}
 	rt.InPod = true
 	key := func(n int) string { return fmt.Sprintf("%s-%d", proof.cfg.Project, n) }
 	r := &subArchitectLive{
-		liveProof: proof, rt: rt, clock: &hourClock{shift: -subArchitectClockLag}, built: &built{}, links: links,
+		liveProof: proof, rt: rt, clock: &hourClock{shift: -subArchitectClockLag}, built: &built{}, dispatch: dispatchBoard,
 		tree: key(1), child: key(2), sibling: key(3), grandchild: key(4), todoChild: key(5), heldChild: key(6), blocker: key(7),
-		seq: 1,
 	}
+	r.dispatch.plannerIssue = r.child
 	r.seed()
 	o := fakeRuntime(r.rt, r.built)
 	o.clock = r.clock
@@ -102,12 +104,16 @@ func (r *subArchitectLive) seed() {
 	t.Helper()
 	ctx := context.Background()
 	r.board.show(r.tree, "in_progress")
+	r.board.sequence(r.tree, "A", 1)
+	r.board.feed(r.tree, 1)
+	r.dispatch.selectPlan(r.tree, r.child, r.sibling, r.todoChild, r.heldChild)
+	r.dispatch.selectPlan(r.child, r.grandchild)
 	approved := 1
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.tree, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.tree, Project: r.cfg.Project,
 			Title: r.tree, Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A",
-			LastDispatchSeq: r.seq, HandedOver: true,
+			LastDispatchSeq: 1, HandedOver: true,
 		}, phase.Planning); err != nil {
 			return err
 		}
@@ -137,22 +143,12 @@ func (r *subArchitectLive) seed() {
 func (r *subArchitectLive) releaseStep() {
 	t := r.t
 	c, s := r.child, r.sibling
-	r.board.place(c, "triage", r.tree, false)
-	r.board.place(s, "triage", r.tree, false)
+	r.placeChild(c, r.tree, nil)
+	r.placeChild(s, r.tree, nil)
 	r.note("the Dispatch stand-in shows %s and %s in triage under %s; the daemon records neither", c, s, r.tree)
-	if status, failure := r.release(r.root, c, s); status != http.StatusOK {
-		t.Fatalf("release_children of %s and %s by %s's architect = %d %s %s, want 200", c, s, r.tree, status, failure.Code, failure.Error)
-	}
-	r.note("drove POST /legion/v1/waves/release {%s, %s} with a grant of %s's architect: 200", c, s, r.tree)
 	for _, key := range []string{c, s} {
-		if !r.board.wrote(key, "todo") {
-			t.Fatalf("the release wrote no todo of %s to the Dispatch stand-in; writes %+v", key, r.board.writes())
-		}
-		r.echo(key)
-	}
-	r.note("read back: the stand-in took the release's PATCH of %s and of %s to todo; drove each write's own event, actor %s",
-		c, s, dispatch.DaemonSession(c))
-	for _, key := range []string{c, s} {
+		id := r.sessionWrite(r.root, key, "todo")
+		r.waitProcessedEvent(fmt.Sprintf("dispatch-%d", id))
 		r.startsWithItsArchitect(key)
 	}
 	r.childArchitect = r.register(c, claim.RoleArchitect, "ses_c_architect", 0)
@@ -165,90 +161,49 @@ func (r *subArchitectLive) releaseStep() {
 	if got := fmt.Sprintf("generation=%v launch=%v issues=%v", line.Attrs["generation"], line.Attrs["launch"], line.Attrs["issues"]); got != want {
 		t.Fatalf("the daemon's line for %s's catch-up names %s, want %s", c, got, want)
 	}
-	started := r.waitTold(r.tree, "the child-status notice that "+c+" started", func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, c+" starts planning under "+r.tree)
-	})
-	if !strings.HasSuffix(started.Reason, ". "+subArchitectOwnership) {
-		t.Fatalf("%s's architect was told that %s started as %q, want it to end %q", r.tree, c, started.Reason, subArchitectOwnership)
-	}
-	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, started.Reason)
+	r.wantStartUntold(c, r.tree)
 }
 
 func (r *subArchitectLive) grandchildStep() {
 	t := r.t
 	c, g := r.child, r.grandchild
-	r.board.place(g, "triage", c, false)
+	r.placeChild(g, c, nil)
 	r.note("C's architect files %s: the Dispatch stand-in shows it in triage under %s", g, c)
-	if status, failure := r.release(r.childArchitect, g); status != http.StatusOK {
-		t.Fatalf("release_children of %s by %s's architect = %d %s %s, want 200", g, c, status, failure.Code, failure.Error)
-	}
-	r.note("drove POST /legion/v1/waves/release {%s} with a grant of %s's architect: 200", g, c)
-	if !r.board.wrote(g, "todo") {
-		t.Fatalf("the release wrote no todo of %s to the Dispatch stand-in; writes %+v", g, r.board.writes())
-	}
-	r.echo(g)
-	r.note("read back: the stand-in took the release's PATCH of %s to todo; drove that write's own event", g)
+	id := r.sessionWrite(r.childArchitect, g, "todo")
+	r.waitProcessedEvent(fmt.Sprintf("dispatch-%d", id))
 	r.startsWithItsArchitect(g)
 	if recorded := r.recorded(g); recorded == nil || recorded.Parent == nil || *recorded.Parent != c || recorded.Tree != r.tree {
 		t.Fatalf("the daemon records %s as %+v, want it under %s in the tree of %s", g, recorded, c, r.tree)
 	}
 	r.note("read back: the daemon records %s under %s in the tree of %s", g, c, r.tree)
-	startsG := func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, g+" starts planning under "+r.tree)
-	}
-	told := r.waitTold(c, "the child-status notice that "+g+" started", startsG)
-	r.note("read back: a child-status notice on %s's architect topic — %s", c, told.Reason)
-	if root := slices.IndexFunc(r.told(r.tree), startsG); root >= 0 {
-		t.Fatalf("%s's architect topic was also told that %s started; want it told to %s's architect alone", r.tree, g, c)
-	}
-	r.loggedPublish("child-status", g, r.token(c, claim.RoleArchitect))
-	r.note("read back: %s's architect topic holds no child-status of %s", r.tree, g)
+	r.wantStartUntold(g, c, r.tree)
 }
 
 func (r *subArchitectLive) ownershipStep() {
 	t := r.t
-	for _, key := range []string{r.sibling, r.tree} {
+	for _, key := range []string{r.sibling, r.grandchild} {
 		writes := len(r.board.writes())
-		status, failure := r.rerun(r.childArchitect, key)
-		if status != http.StatusForbidden || failure.Code != "ISSUE_NOT_OWNED" {
-			t.Fatalf("rerun_child of %s by %s's architect = %d %s %s, want 403 ISSUE_NOT_OWNED", key, r.child, status, failure.Code, failure.Error)
+		if key == r.sibling {
+			r.personWrite(key, "backlog")
+			r.note("drove a person's write of %s to backlog", key)
+		} else {
+			r.sessionWrite(r.childArchitect, key, "backlog")
+			r.note("drove %s's managing architect's write of %s to backlog", r.child, key)
 		}
-		if !strings.Contains(failure.Error, key) || !strings.Contains(failure.Error, r.child) {
-			t.Fatalf("the refusal of %s's rerun by %s's architect says %q, want it to name %s and %s", key, r.child, failure.Error, key, r.child)
-		}
-		if wrote := r.board.writes()[writes:]; len(wrote) != 0 {
-			t.Fatalf("the refused rerun of %s wrote %+v to Dispatch, want nothing", key, wrote)
-		}
-		r.note("drove POST /legion/v1/children/rerun of %s with a grant of %s's architect: %d %s — %s; the stand-in took no write",
-			key, r.child, status, failure.Code, failure.Error)
-	}
-	for _, key := range []string{r.sibling, r.tree} {
-		before := r.issue(key)
-		writes := len(r.board.writes())
-		r.sessionWrite(r.childArchitect, key, "backlog")
-		r.note("drove %s's architect's own write of %s to backlog: an issue.updated envelope, actor %s", r.child, key, r.childArchitect.session)
-		setBack := liveDispatchWrite{Issue: key, Status: before.Status}
-		testwait.Eventually(t, fmt.Sprintf("the daemon's write of %s back to %s over the backlog of %s's architect", key, before.Status, r.child), func() bool {
-			return slices.Contains(r.board.writes()[writes:], setBack)
+		got := r.waitFor(key+" out of the workflow in backlog", key, func(got api.Issue) bool {
+			return got.Phase == phase.Done && got.Status == "backlog" && got.Slot == nil
 		})
-		if got := r.issue(key); got.Phase != before.Phase || got.Status != before.Status {
-			t.Fatalf("%s after the backlog of %s's architect = phase %s, status %s; want it set back, still phase %s, status %s",
-				key, r.child, got.Phase, got.Status, before.Phase, before.Status)
+		if wrote := r.board.writes()[writes:]; len(wrote) != 0 {
+			t.Fatalf("the backlog of %s wrote %+v to Dispatch, want nothing: Dispatch's status stands", key, wrote)
 		}
-		r.note("read back: the stand-in took the daemon's PATCH of %s back to %s, and %s is still %s", key, before.Status, key, before.Phase)
+		r.note("read back: after that write's event %s is %s, status %s, with no slot, and the daemon wrote nothing back", key, got.Phase, got.Status)
 	}
-	g := r.grandchild
-	r.sessionWrite(r.childArchitect, g, "backlog")
-	r.note("drove %s's architect's own write of %s to backlog: an issue.updated envelope, actor %s", r.child, g, r.childArchitect.session)
-	got := r.waitFor(g+" out of the workflow in backlog", g, func(got api.Issue) bool {
-		return got.Phase == phase.Done && got.Status == "backlog" && got.Slot == nil
-	})
-	r.note("read back: after that write's event %s is %s, status %s, with no slot", g, got.Phase, got.Status)
 }
 
 func (r *subArchitectLive) todoStep() {
 	d := r.todoChild
-	r.publishIssue(d, "todo", r.tree, nil, false)
+	r.placeChild(d, r.tree, nil)
+	r.personWrite(d, "todo")
 	r.note("drove a person's move of %s to todo under %s: a notifications.dispatch.issue.%s.issue.updated envelope, actor operator", d, r.tree, d)
 	r.startsWithItsArchitect(d)
 	r.todoArchitect = r.register(d, claim.RoleArchitect, "ses_d_architect", 0)
@@ -259,42 +214,60 @@ func (r *subArchitectLive) todoStep() {
 func (r *subArchitectLive) blockerStep() {
 	t := r.t
 	b, e := r.blocker, r.heldChild
-	r.waitProcessedEvent(r.publishIssue(b, "in_progress", "", nil, false))
-	r.note("drove %s in progress with no parent and no Legion label: an issue.updated envelope, which the daemon took", b)
-	r.publishIssue(e, "todo", r.tree, []string{b}, false)
+	r.board.place(b, "in_progress", "", false)
+	r.board.feed(b, 1)
+	r.note("Dispatch shows %s in progress with no parent and no Legion label", b)
+	r.placeChild(e, r.tree, []string{b})
+	r.personWrite(e, "todo")
 	r.note("drove a person's move of %s to todo under %s, blocked_by %s: an issue.updated envelope", e, r.tree, b)
-	held := r.waitFor(e+" recorded and admitted, blocked on "+b, e, func(got api.Issue) bool {
-		return got.Phase == phase.Admitted && got.Why != nil && got.Why.State == api.WhyBlocked && strings.Contains(got.Why.Reason, b)
+	held := r.waitFor(e+" recorded at todo, blocked on "+b, e, func(got api.Issue) bool {
+		return got.Phase == phase.Admitted && got.Status == "todo" && got.Slot == nil
 	})
+	namesB := func(admission api.Admission) bool {
+		return slices.ContainsFunc(admission.Blocked, func(row api.BlockedIssue) bool {
+			return row.Issue == e && slices.Equal(row.BlockedBy, []string{b}) && row.Cycle == ""
+		})
+	}
+	var admission api.Admission
+	if !testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
+		admission = r.state().Admission
+		return slices.Contains(admission.Waiting, e) && namesB(admission)
+	}) {
+		t.Fatalf("the daemon's state shows waiting %v and blocked %+v; want %s waiting with exactly %s as its blocker", admission.Waiting, admission.Blocked, e, b)
+	}
 	architect := r.token(e, claim.RoleArchitect)
 	var got api.Issue
 	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
-		got = r.issue(e)
-		return got.Phase != phase.Admitted || got.Architect != nil || r.launched(architect)
+		state := r.state()
+		got, admission = state.Issues[e], state.Admission
+		return !slices.Contains(admission.Waiting, e) || !namesB(admission) || got.Phase != phase.Admitted ||
+			got.Slot != nil || got.Architect != nil || r.launched(architect)
 	}) {
-		t.Fatalf("while %s works, %s is %s with architect %+v (launched %v); want it admitted with no architect", b, e, got.Phase, got.Architect, r.launched(architect))
+		t.Fatalf("while %s works, %s is %s with slot %+v and architect %+v (launched %v), and the daemon shows blocked %+v; want it waiting on %s without a slot or architect",
+			b, e, got.Phase, got.Slot, got.Architect, r.launched(architect), admission.Blocked, b)
 	}
-	r.note("read back over %s: %s stays %s with no architect entry and no launch of %s; why: %s — %s",
-		liveSettle, e, phase.Admitted, architect, held.Why.State, held.Why.Reason)
-	r.publishIssue(b, "done", "", nil, false)
-	r.note("drove a person's close of %s: an issue.updated envelope, status done", b)
+	r.note("read back over %s: %s stayed %s in the daemon's admission line without a slot, architect entry or launch, and the daemon's state named %s as its blocker",
+		liveSettle, e, held.Phase, b)
+	closeID := r.personWrite(b, "done")
+	r.waitProcessedEvent(fmt.Sprintf("dispatch-%d", closeID))
+	r.publishBlockerWake(e, closeID)
+	r.note("drove a person's close of %s: an issue.closed envelope", b)
 	r.startsWithItsArchitect(e)
-	told := r.waitTold(r.tree, "the child-status notice that "+e+" started", func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, e+" starts planning under "+r.tree)
+	admission = testwait.Until(t, "the daemon to list "+e+" as holding a slot", func() (api.Admission, bool) {
+		now := r.state().Admission
+		return now, slices.Contains(now.Active, e)
 	})
-	want := fmt.Sprintf("%s starts planning under %s: it no longer waits on %s: "+
-		"each is done or has its required merges on the default branch.", e, r.tree, b)
-	if !strings.HasPrefix(told.Reason, want) {
-		t.Fatalf("%s's architect was told that %s started as %q, want it to begin %q", r.tree, e, told.Reason, want)
+	if slices.ContainsFunc(admission.Blocked, func(row api.BlockedIssue) bool { return row.Issue == e }) {
+		t.Fatalf("after %s closed, the daemon lists %s as holding a slot and still shows it blocked: %+v", b, e, admission.Blocked)
 	}
-	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, told.Reason)
+	r.wantStartUntold(e, r.tree)
 }
 
 func (r *subArchitectLive) failureStep() {
 	t := r.t
 	c := r.child
 	planner := r.register(c, claim.RolePlanner, "ses_c_planner", 0)
-	task := planner.awaitPrompt(1)
+	task := planner.awaitPlanningTask()
 	r.note("registered and readied %s's planner as session %s; it took its task: %q", c, planner.session, firstLine(task.Message))
 
 	architect := r.token(c, claim.RoleArchitect)
@@ -306,22 +279,28 @@ func (r *subArchitectLive) failureStep() {
 	r.childArchitect.end()
 	r.rt.Emit(runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, Detail: "the driver ended the process"})
 	r.note("drove the end of %s's process: its shim's connection closed and the runtime's report of it gone, with every relaunch of it refused", architect)
-	r.waitClaim(architect, "failed", func(held api.OperatorClaim) bool { return claimHeldIn(held, supervise.StateFailed, nil) })
-	failed := r.d.claim(architect)
-	if failed.Session != booted.Session || failed.SessionFile != booted.SessionFile || failed.Budgets.LaunchFailures != r.cfg.LaunchFailureLimit {
-		t.Fatalf("%s failed as %+v, want its session %s kept with %d launch failures", architect, failed, booted.Session, r.cfg.LaunchFailureLimit)
+	limit := r.cfg.LaunchFailureLimit
+	r.waitClaim(architect, fmt.Sprintf("launching after %d launch failures", limit), func(held api.OperatorClaim) bool {
+		return claimHeldIn(held, supervise.StateLaunching, nil) && held.Budgets.LaunchFailures == limit
+	})
+	hold := r.launchHeld(c)
+	failing := r.d.claim(architect)
+	if failing.Session != booted.Session || failing.SessionFile != booted.SessionFile || failing.Budgets.LaunchFailures != limit {
+		t.Fatalf("%s keeps launching as %+v, want its session %s kept with %d launch failures", architect, failing, booted.Session, limit)
 	}
 	r.rt.allowResumes(architect)
-	r.note("read back: %s is failed after %d refused relaunches, %d launch failures of %d, session %s kept",
-		architect, r.rt.refused(architect), failed.Budgets.LaunchFailures, r.cfg.LaunchFailureLimit, failed.Session)
-	diedReason := c + "'s own architect failed"
-	died := r.waitTold(r.tree, "the worker-died of "+c+"'s architect", func(n record.Notice) bool {
-		return n.Kind == "worker-died" && n.Role == claim.RoleArchitect && strings.HasPrefix(n.Reason, diedReason)
-	})
+	r.note("read back: %s is launching after %d refused relaunches, %d launch failures of %d, its launch held until %s, session %s kept",
+		architect, r.rt.refused(architect), failing.Budgets.LaunchFailures, limit, hold.DueAt.Format(time.RFC3339Nano), failing.Session)
+	failingReason := fmt.Sprintf("The last %d launches of the architect of %s failed", limit, c)
+	launchesFailing := func(n record.Notice) bool {
+		return record.LaunchesFailing(n) && strings.HasPrefix(n.Reason, failingReason) &&
+			n.Failure.LaunchFailures == record.FailureBudget{Count: limit, Limit: limit}
+	}
+	died := r.waitTold(r.tree, "the notice that the launches of "+c+"'s architect keep failing", launchesFailing)
 	if slices.ContainsFunc(r.told(c), func(n record.Notice) bool { return n.Kind == "worker-died" && n.Role == claim.RoleArchitect }) {
 		t.Fatalf("%s's own topic was told its architect's worker-died, want it told to the architect above", c)
 	}
-	r.note("read back: a worker-died notice about the architect on %s's architect topic, none on %s's — %s", r.tree, c, died.Reason)
+	r.note("read back: a worker-died notice about the architect's failing launches on %s's architect topic, none on %s's — %s", r.tree, c, died.Reason)
 
 	mark := len(r.rt.Calls())
 	plannerToken := r.token(c, claim.RolePlanner)
@@ -334,27 +313,41 @@ func (r *subArchitectLive) failureStep() {
 	r.rt.Emit(runtime.Observation{Locator: *held.Locator, Kind: runtime.Gone, Detail: "the driver ended the process"})
 	r.note("drove the end of %s's process, as for the architect, its session file found in no store at the relaunch", plannerToken)
 	fresh := r.launchSince(plannerToken, mark)
+	if fresh.ResumeSessionFile != "" || fresh.ResumeSessionID != "" {
+		t.Fatalf("%s relaunched with session %q and file %q after losing its transcript, want a fresh process",
+			plannerToken, fresh.ResumeSessionID, fresh.ResumeSessionFile)
+	}
 	r.rt.allowResumes(plannerToken)
-	lostReason := fmt.Sprintf("The %s of %s lost the session it recorded", claim.RolePlanner, c)
-	lost := r.waitTold(r.tree, "the session-lost notice of "+c+"'s planner", func(n record.Notice) bool {
-		return n.Kind == "session-lost" && n.Role == claim.RolePlanner && strings.HasPrefix(n.Reason, lostReason)
-	})
-	if slices.ContainsFunc(r.told(c), func(n record.Notice) bool { return n.Kind == "session-lost" }) {
-		t.Fatalf("%s's own failed architect was told its planner's session-lost, want it told to the architect above", c)
-	}
-	r.note("read back: the planner relaunched fresh (launch %d, empty resume file %q); its session-lost notice on %s's architect topic, none on %s's — %s",
-		fresh.Generation, fresh.ResumeSessionFile, r.tree, c, firstLine(lost.Reason))
-	if launches := launchesSince(r.rt.Runtime, architect, mark); len(launches) != 0 {
-		t.Fatalf("%s's architect was launched %v before its child's next phase start, want nothing", c, launches)
-	}
-	if again := r.d.claim(architect); !claimHeldIn(again, supervise.StateFailed, nil) {
-		t.Fatalf("%s is %s before %s's next phase start, want still failed", architect, again.State, c)
-	}
-	r.note("read back: no launch of %s since its failure, and it is still failed", architect)
+	r.note("read back: the planner relaunched fresh (launch %d, empty resume file %q)", fresh.Generation, fresh.ResumeSessionFile)
 
 	planner = r.register(c, claim.RolePlanner, "ses_c_planner_fresh", mark)
-	task = planner.awaitPrompt(1)
+	task = planner.awaitPlanningTask()
 	r.note("registered and readied the fresh planner as session %s; it took its task: %q", planner.session, firstLine(task.Message))
+	if launches := launchesSince(r.rt.Runtime, architect, mark); len(launches) != 0 {
+		t.Fatalf("%s's architect was launched %v while its launch was held, want nothing", c, launches)
+	}
+	again := r.d.claim(architect)
+	if !claimHeldIn(again, supervise.StateLaunching, nil) || again.Budgets.LaunchFailures != limit {
+		t.Fatalf("%s is %s with %d launch failures while its launch is held, want still launching with %d", architect, again.State, again.Budgets.LaunchFailures, limit)
+	}
+	if still := r.launchHeld(c); !still.DueAt.Equal(hold.DueAt) {
+		t.Fatalf("%s's launch is held until %s, want still until %s", architect, still.DueAt, hold.DueAt)
+	}
+	sessionLost := func(n record.Notice) bool { return n.Kind == "session-lost" }
+	testwait.Eventually(t, "the session-lost of "+c+"'s planner to be tried and kept queued, or told", func() bool {
+		var kept bool
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from outbox
+			where kind = $1 and issue = $2 and payload->>'kind' = 'session-lost' and attempts > 0)`,
+			string(record.OutboxKindNotice), c).Scan(&kept); err != nil {
+			t.Fatalf("read the queued session-lost of %s's planner: %v", c, err)
+		}
+		return kept || slices.ContainsFunc(r.told(r.tree), sessionLost) || slices.ContainsFunc(r.told(c), sessionLost)
+	})
+	if slices.ContainsFunc(r.told(r.tree), sessionLost) || slices.ContainsFunc(r.told(c), sessionLost) {
+		t.Fatalf("the session-lost of %s's planner was told while %s's own architect, which holds the role, waits for its held launch, want it held for that architect", c, c)
+	}
+	r.note("read back: no launch of %s since its launches failed; it is still launching, its launch held until %s, and the planner's session-lost waits for it",
+		architect, hold.DueAt.Format(time.RFC3339Nano))
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
 	r.built.mu.Lock()
@@ -364,30 +357,44 @@ func (r *subArchitectLive) failureStep() {
 	if err != nil {
 		t.Fatalf("take the daemon's fact gate before advancing its clock: %v", err)
 	}
-	r.clock.pass(subArchitectClockLag)
+	r.clock.passBeyond(hold.DueAt)
 	release()
-	r.note("advanced the daemon's clock by one hour to wall time; the next phase start can retry %s without clearing its failure history", architect)
 	mark = len(r.rt.Calls())
-	if status, failure := planner.complete("planned", handoffReport(c, planner.session, "plan")); status != http.StatusOK {
-		t.Fatalf("the planner's completion of %s = %d %s %s, want 200", c, status, failure.Code, failure.Error)
-	}
-	r.note("drove POST /legion/v1/handoff/complete of %s's planner with its plan report: 200", c)
-	r.waitFor(c+" in implementing", c, func(got api.Issue) bool { return got.Phase == phase.Implementing })
+	r.clock.passTheHold(hold.DueAt)
+	r.note("advanced the daemon's clock past %s, the end of the hour of the failed launches, and fired the held launch's timer", hold.DueAt.Format(time.RFC3339Nano))
 	relaunch := r.launchSince(architect, mark)
 	launches := launchesSince(r.rt.Runtime, architect, mark)
-	if len(launches) != 1 || launches[0].Method != "Resume" || relaunch.ResumeSessionFile != booted.SessionFile {
-		t.Fatalf("the move into implementing launched %s %+v, want one resume of its session file %s", architect, launches, booted.SessionFile)
+	if len(launches) != 1 || launches[0].Method != "Resume" || relaunch.ResumeSessionFile != booted.SessionFile || relaunch.ResumeSessionID != booted.Session {
+		t.Fatalf("the end of the hold launched %s %+v, want one resume of its session %s from its file %s", architect, launches, booted.Session, booted.SessionFile)
 	}
-	r.waitClaim(architect, "relaunched on its session with fresh budgets", func(held api.OperatorClaim) bool {
-		return !claimHeldIn(held, supervise.StateFailed, nil) && held.Session == booted.Session && held.Budgets == (api.BudgetsView{})
-	})
-	retried := r.d.claim(architect)
-	r.note("read back: %s is in implementing; the fake runtime was asked to resume %s from %s (launch %d), the claim %s on session %s with budgets %+v",
-		c, architect, relaunch.ResumeSessionFile, relaunch.Generation, retried.State, retried.Session, retried.Budgets)
+	r.note("read back: the fake runtime was asked to resume %s from %s (launch %d)", architect, relaunch.ResumeSessionFile, relaunch.Generation)
 	r.childArchitect = r.register(c, claim.RoleArchitect, booted.Session, mark)
-	r.note("registered and readied the relaunched %s's architect as its session %s", c, booted.Session)
+	r.waitClaim(architect, "running again on its session with its launch failures cleared", func(held api.OperatorClaim) bool {
+		return held.Locator != nil && held.Session == booted.Session && held.SessionFile == booted.SessionFile && held.Budgets.LaunchFailures == 0
+	})
+	if launches := launchesSince(r.rt.Runtime, architect, mark); len(launches) != 1 {
+		t.Fatalf("the end of the hold launched %s %d times, want once: %+v", architect, len(launches), launches)
+	}
+	if view := r.issue(c).Architect; view == nil || view.Wake != nil {
+		t.Fatalf("the state shows %s's architect as %+v after it runs again on its session, want it with no wake waiting", c, view)
+	}
+	ran := r.d.claim(architect)
+	r.note("registered and readied the relaunched %s's architect as its session %s: the claim %s with budgets %+v and no wake waiting",
+		c, booted.Session, ran.State, ran.Budgets)
 	r.catchUpNames(c, r.waitCatchUp(c, r.childArchitect.launch), c, r.grandchild)
 	r.catchUpOnItsOwnTopicAlone(c)
+	lostReason := fmt.Sprintf("The %s of %s lost the session it recorded", claim.RolePlanner, c)
+	lost := r.waitTold(c, "the session-lost notice of "+c+"'s planner", func(n record.Notice) bool {
+		return sessionLost(n) && n.Role == claim.RolePlanner && strings.HasPrefix(n.Reason, lostReason)
+	})
+	if slices.ContainsFunc(r.told(r.tree), sessionLost) {
+		t.Fatalf("%s's architect was told the session-lost of %s's planner, want it told to %s's own architect alone", r.tree, c, c)
+	}
+	r.note("read back: the planner's session-lost notice on %s's architect topic once its architect runs again, none on %s's — %s", c, r.tree, firstLine(lost.Reason))
+	if told := slices.DeleteFunc(r.told(r.tree), func(n record.Notice) bool { return !launchesFailing(n) }); len(told) != 1 {
+		t.Fatalf("%s's architect topic was told the failing launches of %s's architect %d times, want once: %+v", r.tree, c, len(told), told)
+	}
+	r.note("read back: %s's architect topic was told once that the launches of %s's architect kept failing", r.tree, c)
 }
 
 func (r *subArchitectLive) rerunStep() {
@@ -395,6 +402,9 @@ func (r *subArchitectLive) rerunStep() {
 	d := r.todoChild
 	architect := r.token(d, claim.RoleArchitect)
 	before := r.d.claim(architect)
+	if before.Locator == nil {
+		t.Fatalf("%s has no process before the backlog", architect)
+	}
 	started := r.issue(d)
 	mark := len(r.rt.Calls())
 	r.sessionWrite(r.root, d, "backlog")
@@ -410,28 +420,28 @@ func (r *subArchitectLive) rerunStep() {
 	if ended.Session != before.Session || ended.SessionFile != before.SessionFile {
 		t.Fatalf("%s after the backlog = %+v, want its session %s kept", architect, ended, before.Session)
 	}
-	stops := 0
+	stops, releases := 0, 0
 	for _, call := range r.rt.Calls()[mark:] {
-		if call.Method == "Stop" && call.Locator.Claim == architect {
+		switch {
+		case call.Method == "Stop" && call.Locator.Claim == architect:
 			stops++
+		case call.Method == "Release" && call.Released.Claim == architect:
+			releases++
+			if loc := call.Released.Locator; loc == nil || loc.Incarnation != before.Locator.Incarnation {
+				t.Fatalf("the backlog released process %+v for %s, want incarnation %s", loc, architect, before.Locator.Incarnation)
+			}
 		}
 	}
-	if stops != 1 {
-		t.Fatalf("the backlog stopped %s's process %d times, want once", architect, stops)
+	if releases != 1 || stops != 0 {
+		t.Fatalf("the backlog made %d release calls and %d stop calls for %s, want one release and zero stops", releases, stops, architect)
 	}
-	r.note("read back: %s is done; %s is %s with its session %s kept, its process stopped once", d, architect, ended.State, ended.Session)
+	r.note("read back: %s is done; %s is %s with its session %s kept, its process released once",
+		d, architect, ended.State, ended.Session)
 
 	mark = len(r.rt.Calls())
-	if status, failure := r.rerun(r.root, d); status != http.StatusOK {
-		t.Fatalf("rerun_child of %s by %s's architect = %d %s %s, want 200", d, r.tree, status, failure.Code, failure.Error)
-	}
-	if !r.board.wrote(d, "todo") {
-		t.Fatalf("the rerun wrote no todo of %s to the Dispatch stand-in; writes %+v", d, r.board.writes())
-	}
-	r.echo(d)
-	r.note("drove POST /legion/v1/children/rerun of %s with a grant of %s's architect: 200, and that write's own event", d, r.tree)
-	again := r.waitFor(d+" planning again", d, func(got api.Issue) bool {
-		return planning(got) && got.Generation > started.Generation && got.Architect != nil
+	r.sessionWrite(r.root, d, "todo")
+	again := r.waitFor(d+" readmitted", d, func(got api.Issue) bool {
+		return admittedChild(got) && got.Generation > started.Generation
 	})
 	resume := r.launchSince(architect, mark)
 	launches := launchesSince(r.rt.Runtime, architect, mark)
@@ -480,6 +490,20 @@ func (r *subArchitectLive) waitClaim(token claim.Token, what string, want func(a
 	testwait.Eventually(r.t, string(token)+" "+what, func() bool { return want(r.d.claim(token)) })
 }
 
+func (r *subArchitectLive) launchHeld(key string) api.WakeView {
+	r.t.Helper()
+	var held api.WakeView
+	testwait.Eventually(r.t, key+"'s architect's launch held for its failed launches", func() bool {
+		architect := r.issue(key).Architect
+		if architect == nil || architect.Wake == nil || architect.Wake.Kind != supervise.WakeLaunchHeld {
+			return false
+		}
+		held = *architect.Wake
+		return true
+	})
+	return held
+}
+
 func (r *subArchitectLive) recorded(key string) *record.Issue {
 	r.t.Helper()
 	var issue *record.Issue
@@ -489,6 +513,44 @@ func (r *subArchitectLive) recorded(key string) *record.Issue {
 		return err
 	}); err != nil {
 		r.t.Fatalf("read the record of %s: %v", key, err)
+	}
+	return issue
+}
+
+func (r *subArchitectLive) state() api.State {
+	r.t.Helper()
+	replies, cancel := replyContext(r.t)
+	defer cancel()
+	if deadline, bounded := testwait.BinaryDeadline(); bounded {
+		withinProof, stop := context.WithDeadline(replies, deadline)
+		defer stop()
+		replies = withinProof
+	}
+	return testwait.Until(r.t, "a read of the state that no change cut short", func() (api.State, bool) {
+		if err := replies.Err(); err != nil {
+			r.t.Fatalf("read a consistent /legion/v1/state snapshot: %v", err)
+		}
+		status, body := r.d.requestUnder(replies, http.MethodGet, "/legion/v1/state", nil, true)
+		if status == http.StatusServiceUnavailable && strings.TrimSpace(string(body)) == stateChangedWhileReading {
+			r.t.Log("GET /legion/v1/state returned 503: state changed while reading; retrying")
+			return api.State{}, false
+		}
+		if status != http.StatusOK {
+			r.t.Fatalf("GET the state = %d; body %s", status, body)
+		}
+		var state api.State
+		if err := json.Unmarshal(body, &state); err != nil {
+			r.t.Fatalf("decode the state: %v", err)
+		}
+		return state, true
+	})
+}
+
+func (r *subArchitectLive) issue(key string) api.Issue {
+	r.t.Helper()
+	issue, ok := r.state().Issues[key]
+	if !ok {
+		r.t.Fatalf("the state records no issue %s", key)
 	}
 	return issue
 }
@@ -504,7 +566,7 @@ func (r *subArchitectLive) waitFor(what, key string, want func(api.Issue) bool) 
 		}
 	}()
 	testwait.Eventually(r.t, what, func() bool {
-		last = r.d.state()
+		last = r.state()
 		issue, ok := last.Issues[key]
 		return ok && want(issue)
 	})
@@ -514,17 +576,23 @@ func (r *subArchitectLive) waitFor(what, key string, want func(api.Issue) bool) 
 
 func (r *subArchitectLive) startsWithItsArchitect(key string) api.Issue {
 	r.t.Helper()
-	got := r.waitFor(key+" planning on a slot of its own with its own architect's claim", key, func(got api.Issue) bool {
-		return planning(got) && got.Architect != nil && got.Slot != nil
-	})
+	got := r.waitFor(key+" working on a slot of its own with its own architect's claim", key, admittedChild)
 	if got.Tree != r.tree {
 		r.t.Fatalf("the state shows %s in the tree of %s, want %s", key, got.Tree, r.tree)
 	}
 	architect := r.token(key, claim.RoleArchitect)
-	testwait.Eventually(r.t, "the launch of "+string(architect), func() bool { return r.launched(architect) })
-	r.note("read back: GET /legion/v1/state shows %s in %s at generation %d in the tree of %s on admission slot %d, its planner's claim %s and an architect entry, claim %s; the fake runtime was asked to launch %s",
-		key, got.Phase, got.Generation, got.Tree, got.Slot.Index, got.Workers[claim.RolePlanner].Claim.State, got.Architect.State, architect)
+	launch := r.launchSince(architect, 0)
+	if launch.Issue != key || launch.Tree != r.tree || launch.Role != claim.RoleArchitect {
+		r.t.Fatalf("the fake runtime was asked to launch %s on issue %s in the tree of %s as %s, want issue %s in the tree of %s as %s",
+			architect, launch.Issue, launch.Tree, launch.Role, key, r.tree, claim.RoleArchitect)
+	}
+	r.note("read back: GET /legion/v1/state shows %s in %s at generation %d in the tree of %s on admission slot %d with architect %s; the fake runtime was asked to launch %s on issue %s in the tree of %s as %s",
+		key, got.Phase, got.Generation, got.Tree, got.Slot.Index, got.Architect.State, architect, launch.Issue, launch.Tree, launch.Role)
 	return got
+}
+
+func admittedChild(issue api.Issue) bool {
+	return issue.Phase == phase.Admitted && issue.Status == "in_progress" && issue.Architect != nil && issue.Slot != nil
 }
 
 func (r *subArchitectLive) told(key string) []record.Notice {
@@ -538,6 +606,19 @@ func (r *subArchitectLive) told(key string) []record.Notice {
 		notices = append(notices, notice)
 	}
 	return notices
+}
+
+// wantStartUntold wants no child-status about the start of child on the topic of any architect above it.
+func (r *subArchitectLive) wantStartUntold(child string, above ...string) {
+	r.t.Helper()
+	for _, key := range above {
+		for _, n := range r.told(key) {
+			if n.Kind == "child-status" && strings.HasPrefix(n.Reason, child+" ") {
+				r.t.Fatalf("%s's architect topic was told %q; want nothing of the start of %s, which asks nothing of it", key, n.Reason, child)
+			}
+		}
+		r.note("read back: %s's architect topic holds no child-status about the start of %s", key, child)
+	}
 }
 
 func (r *subArchitectLive) waitTold(key, what string, want func(record.Notice) bool) record.Notice {
@@ -633,72 +714,88 @@ func (r *subArchitectLive) waitProcessedEvent(eventID string) {
 	})
 }
 
-func (r *subArchitectLive) release(by *subArchitectSession, keys ...string) (int, api.Failure) {
+func (r *subArchitectLive) placeChild(key, parent string, blockers []string) {
 	r.t.Helper()
-	return r.answer(r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: by.grant(), Issues: keys}, false))
+	r.board.place(key, "triage", parent, true)
+	r.board.feed(key, 1)
+	r.board.block(key, blockers)
+	if key != r.child {
+		r.dispatch.selectPlan(key)
+	}
 }
 
-func (r *subArchitectLive) rerun(by *subArchitectSession, key string) (int, api.Failure) {
+func (r *subArchitectLive) sessionWrite(by *subArchitectSession, key, status string) int64 {
 	r.t.Helper()
-	return r.answer(r.d.request(http.MethodPost, "/legion/v1/children/rerun", api.ChildRequest{GrantID: by.grant(), Issue: key}, false))
+	r.board.mu.Lock()
+	issue := r.board.issues[key]
+	r.board.mu.Unlock()
+	if issue.parent != by.issue || status == "backlog" && !slices.Contains(liveInFlight, issue.status) ||
+		status == "todo" && issue.status != "triage" && issue.status != "backlog" {
+		r.t.Fatalf("%s's architect cannot move %s from %s to %s in this fixture", by.issue, key, issue.status, status)
+	}
+	var role string
+	if status == "backlog" {
+		role = "managing_parent"
+	}
+	return r.publishIssueBy(map[string]any{"kind": "session", "id": by.session, "proven": true}, key, status, role)
 }
 
-func (r *subArchitectLive) answer(status int, body []byte) (int, api.Failure) {
+func (r *subArchitectLive) personWrite(key, status string) int64 {
 	r.t.Helper()
-	var failure api.Failure
-	if status != http.StatusOK {
-		if err := json.Unmarshal(body, &failure); err != nil {
-			r.t.Fatalf("decode the answer %d %s: %v", status, body, err)
+	return r.publishIssueBy(map[string]any{"kind": "user", "id": "operator"}, key, status, "")
+}
+
+func (r *subArchitectLive) publishIssueBy(actor map[string]any, key, status, role string) int64 {
+	r.t.Helper()
+	b := r.board
+	b.mu.Lock()
+	issue := b.issues[key]
+	issue.status = status
+	b.issues[key] = issue
+	kind := "issue.updated"
+	if status == "done" {
+		kind = "issue.closed"
+	}
+	b.appendEvent(key, kind, actor, func() map[string]any {
+		payload := b.issueBody(key)
+		payload["changed"] = []string{"status"}
+		if role != "" {
+			payload["status_role"] = role
 		}
-	}
-	return status, failure
-}
-
-func (r *subArchitectLive) echo(key string) {
-	r.t.Helper()
-	r.board.mu.Lock()
-	issue := r.board.issues[key]
-	r.board.mu.Unlock()
-	r.publishIssue(key, issue.status, issue.parent, r.links.of(key), true)
-}
-
-func (r *subArchitectLive) sessionWrite(by *subArchitectSession, key, status string) string {
-	r.t.Helper()
-	r.board.mu.Lock()
-	issue := r.board.issues[key]
-	r.board.mu.Unlock()
-	return r.publishIssueBy(map[string]string{"kind": "session", "id": by.session}, key, status, issue.parent, r.links.of(key))
-}
-
-func (r *subArchitectLive) publishIssue(key, status, parent string, blockers []string, daemon bool) string {
-	r.t.Helper()
-	actor := map[string]string{"kind": "user", "id": "operator"}
-	if daemon {
-		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
-	}
-	return r.publishIssueBy(actor, key, status, parent, blockers)
-}
-
-func (r *subArchitectLive) publishIssueBy(actor map[string]string, key, status, parent string, blockers []string) string {
-	r.t.Helper()
-	r.board.place(key, status, parent, false)
-	r.links.link(key, blockers)
-	r.seq++
-	var parentKey any
-	if parent != "" {
-		parentKey = parent
-	}
-	issue := map[string]any{
-		"key": key, "status": status, "title": key, "parent": parentKey, "rank": "M",
-		"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-	}
-	if len(blockers) > 0 {
-		issue["blocked_by"] = blockers
-	}
-	return r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
-		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
-		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": issue,
+		return payload
 	})
+	id, raw := b.numbered, b.events[key][b.numbered]
+	b.mu.Unlock()
+	if len(raw) == 0 {
+		r.t.Fatalf("Dispatch did not log %s moving to %s", key, status)
+	}
+	subject := "notifications.dispatch.issue." + key + "." + kind
+	r.publishDispatchEvent(subject, dispatchEnvelope(subject, id, raw))
+	return id
+}
+
+func (r *subArchitectLive) publishBlockerWake(key string, closeID int64) {
+	r.t.Helper()
+	kind := report.TaskDependencyChangedEvent
+	payload, err := json.Marshal(report.TaskDependencyWake{ID: closeID, IssueKey: key, Project: r.cfg.Project, Type: kind})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	subject := "notifications.dispatch.issue." + r.cfg.Project + "." + key + "." + kind
+	envelope := dispatchEnvelope(subject, closeID, payload)
+	envelope["dedupe_key"] = fmt.Sprintf("dispatch-%d:dependency:%s", closeID, key)
+	r.publishDispatchEvent(subject, envelope)
+}
+
+func (r *subArchitectLive) publishDispatchEvent(subject string, envelope map[string]any) {
+	r.t.Helper()
+	raw, err := json.Marshal(envelope)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.js.Publish(testwait.Context(r.t), subject, raw); err != nil {
+		r.t.Fatalf("publish %s: %v", subject, err)
+	}
 }
 
 func (r *subArchitectLive) register(issue string, role claim.Role, session string, since int) *subArchitectSession {
@@ -724,7 +821,6 @@ func (r *subArchitectLive) register(issue string, role claim.Role, session strin
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the registration of %s: %v", token, err)
 	}
-	c.secret = registered.Secret
 	c.sh.serve(c.serve)
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
@@ -740,7 +836,6 @@ type subArchitectSession struct {
 	issue   string
 	session string
 	launch  uint64
-	secret  string
 	sh      *shim
 	writing sync.Mutex
 	mu      sync.Mutex
@@ -776,13 +871,13 @@ func (c *subArchitectSession) serve() {
 			if !c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true}) {
 				return
 			}
+			if !c.send(shimwire.AgentStart{DeliveryID: f.DeliveryID}) {
+				return
+			}
 			c.mu.Lock()
 			c.turn = true
 			c.prompts = append(c.prompts, f)
 			c.mu.Unlock()
-			if !c.send(shimwire.AgentStart{DeliveryID: f.DeliveryID}) {
-				return
-			}
 		}
 	}
 }
@@ -812,70 +907,198 @@ func (c *subArchitectSession) awaitPrompt(n int) shimwire.Prompt {
 	return prompt
 }
 
-func (c *subArchitectSession) grant() string {
+func (c *subArchitectSession) awaitPlanningTask() shimwire.Prompt {
 	t := c.r.t
 	t.Helper()
-	status, body := c.r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: c.session, Secret: c.secret, Tree: c.r.tree, Issue: c.issue}, false)
-	if status != http.StatusOK {
-		t.Fatalf("the grant of %s = %d %s, want 200", c.token, status, body)
+	prompt := c.awaitPrompt(1)
+	if (supervise.Delivery{ID: prompt.DeliveryID}).Relaunch() {
+		c.mu.Lock()
+		c.turn = false
+		c.mu.Unlock()
+		if !c.send(shimwire.AgentEnd{}) || !c.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted}) {
+			t.Fatalf("finish the recovery prompt for %s", c.token)
+		}
+		prompt = c.awaitPrompt(2)
 	}
-	var granted api.GrantResponse
-	if err := json.Unmarshal(body, &granted); err != nil {
-		t.Fatalf("decode the grant of %s: %v", c.token, err)
+	if launch := prompt.TaskLaunch; launch == nil || launch.Issue != c.issue || launch.Task != subArchitectPlanKey || launch.Attempt != subArchitectPlanRun {
+		t.Fatalf("%s received task launch %+v, want the selected planning task %s in run %s", c.token, launch, subArchitectPlanKey, subArchitectPlanRun)
 	}
-	return granted.GrantID
+	return prompt
 }
 
-func (c *subArchitectSession) complete(summary, report string) (int, api.Failure) {
-	c.r.t.Helper()
-	return c.r.answer(c.r.d.request(http.MethodPost, "/legion/v1/handoff/complete",
-		api.HandoffCompleteRequest{GrantID: c.grant(), Summary: summary, Report: report}, false))
+type subArchitectDispatch struct {
+	board           *liveDispatch
+	plannerIssue    string
+	plannerTake     dispatch.TaskTake
+	plannerLaunches map[string]subArchitectPlannerLaunch
 }
 
-type linkedDispatch struct {
-	board *liveDispatch
-	mu    sync.Mutex
-	links map[string][]string
+type subArchitectPlannerLaunch struct {
+	binding report.Binding
+	retired bool
 }
 
-func (d *linkedDispatch) link(key string, blockers []string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if len(blockers) == 0 {
-		delete(d.links, key)
-		return
+func (d *subArchitectDispatch) selectPlan(key string, children ...string) {
+	tasks := make([]any, 0, len(children)+1)
+	if key == d.plannerIssue {
+		tasks = append(tasks, map[string]any{
+			"id": subArchitectPlanTask, "block_id": subArchitectPlanKey, "role": "planner", "agent": "planner",
+			"type": "planning", "needs": []string{}, "merges": false,
+		})
+	} else if len(children) == 0 {
+		tasks = append(tasks, map[string]any{
+			"id": subArchitectPlanTask, "role": "planner", "type": "planning", "needs": []string{}, "merges": false,
+		})
 	}
-	d.links[key] = slices.Clone(blockers)
+	for i, child := range children {
+		tasks = append(tasks, map[string]any{
+			"id": fmt.Sprintf("child-%d", i+1), "block_id": uuid.NewString(), "child_issue": child,
+			"role": "implementer", "type": "implementation", "needs": []string{}, "merges": false,
+		})
+	}
+	id := uuid.NewString()
+	d.board.mu.Lock()
+	defer d.board.mu.Unlock()
+	d.board.plans[id] = map[string]any{"id": id, "issue": key, "generation": 1, "source": "owner", "tasks": tasks,
+		"plan_document": map[string]any{"artifact_id": uuid.NewString(), "version": 1},
+	}
 }
 
-func (d *linkedDispatch) of(key string) []string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return slices.Clone(d.links[key])
-}
-
-func (d *linkedDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	key := issueOfDispatchPath(req.URL.Path)
-	blockers := d.of(key)
-	issueRead := req.URL.Path == "/api/v1/issues/"+key || (req.URL.Path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts")
-	if req.Method != http.MethodGet || key == "" || !issueRead || len(blockers) == 0 {
+func (d *subArchitectDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if !d.servePlanner(w, req) {
 		d.board.ServeHTTP(w, req)
-		return
 	}
-	read := httptest.NewRecorder()
-	d.board.ServeHTTP(read, req)
-	var issue map[string]any
-	if read.Code != http.StatusOK || json.Unmarshal(read.Body.Bytes(), &issue) != nil {
-		w.WriteHeader(read.Code)
-		_, _ = w.Write(read.Body.Bytes())
-		return
+}
+
+func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Request) bool {
+	issue := d.plannerIssue
+	path := "/api/v2/issues/" + issue
+	launchPrefix := path + "/runs/" + subArchitectPlanRun + "/launches/"
+	b := d.board
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	requestPath := req.URL.Path
+	placement := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: subArchitectHead}
+	var answer any
+	switch {
+	case req.Method == http.MethodGet && req.URL.Path == path+"/workflow" && b.issues[issue].status == "in_progress":
+		snapshot, _ := b.workflowLocked(issue)
+		revision := b.lastSeq(issue)
+		slot := dispatch.WorkflowTaskSlot{ID: subArchitectPlanTask, Key: subArchitectPlanKey, Role: "planner", ReadinessRevision: revision}
+		if d.plannerTake.TeamRun == "" {
+			slot.Ready = true
+		} else {
+			slot.TeamRun, slot.Attempt, slot.LaunchReady = d.plannerTake.TeamRun, subArchitectPlanRun, true
+			launches := make([]dispatch.WorkflowLaunch, 0, len(d.plannerLaunches))
+			for number := 1; number <= len(d.plannerLaunches); number++ {
+				launch := d.plannerLaunches[fmt.Sprintf("%s%d", launchPrefix, number)]
+				launches = append(launches, dispatch.WorkflowLaunch{
+					Number: uint64(number), Session: launch.binding.Session, Retired: launch.retired, Agent: launch.binding.AgentKey,
+					Placement: &placement, BindingID: launch.binding.BindingID, ReportWriteRoute: report.DurableWriteRoute,
+				})
+			}
+			snapshot["attempts"] = []dispatch.WorkflowAttempt{{
+				ID: subArchitectPlanRun, Task: slot.ID, TaskKey: slot.Key, TeamRun: slot.TeamRun, TeamProject: b.project,
+				PlanID: b.newestPlanLocked(issue)["id"].(string), Current: true,
+				Launches: launches,
+				Definition: dispatch.WorkflowTask{
+					ID: slot.ID, BlockID: slot.Key, Role: slot.Role, Agent: "planner", Type: "planning", Needs: []string{}, Merges: new(false),
+				},
+			}}
+		}
+		snapshot["tasks"] = []dispatch.WorkflowTaskSlot{slot}
+		answer = snapshot
+	case req.Method == http.MethodPost && req.URL.Path == path+"/tasks/"+subArchitectPlanKey+"/take":
+		var take dispatch.TaskTake
+		if err := json.NewDecoder(req.Body).Decode(&take); err != nil || take.TeamRun == "" || take.RequestID == "" ||
+			b.issues[issue].status != "in_progress" {
+			b.t.Errorf("take the planning task of %s: %+v, decode error %v", issue, take, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		if d.plannerTake.TeamRun == "" {
+			if take.ReadinessRevision != b.lastSeq(issue) {
+				answerRefusal(w, http.StatusConflict, "ISSUE_CHANGED", "the planning task changed")
+				return true
+			}
+			d.plannerTake = take
+			b.appendEvent(issue, report.TaskChangedEvent, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(issue)}, func() map[string]any {
+				return map[string]any{"task": subArchitectPlanKey}
+			})
+		}
+		if take.TeamRun != d.plannerTake.TeamRun || take.RequestID != d.plannerTake.RequestID {
+			answerRefusal(w, http.StatusConflict, "ISSUE_CHANGED", "another team took the planning task")
+			return true
+		}
+		answer = dispatch.TaskGrant{Task: subArchitectPlanKey, Attempt: subArchitectPlanRun, TeamRun: take.TeamRun}
+	case req.Method == http.MethodPut && strings.HasPrefix(requestPath, launchPrefix) && strings.HasSuffix(requestPath, "/execution"):
+		launch, bound := d.plannerLaunches[strings.TrimSuffix(requestPath, "/execution")]
+		var execution report.LaunchExecution
+		if err := json.NewDecoder(req.Body).Decode(&execution); err != nil || !bound ||
+			execution.TeamRun != launch.binding.TeamRun || execution.BindingID != launch.binding.BindingID {
+			b.t.Errorf("report the execution of the planning launch %s of %s: %+v (bound %t, binding %+v), decode error %v",
+				requestPath, issue, execution, bound, launch.binding, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		if execution.ScopeEnd == nil {
+			w.WriteHeader(http.StatusNoContent)
+			return true
+		}
+		answer = report.LaunchExecutionReceipt{ScopeEnd: execution.ScopeEnd}
+	case req.Method == http.MethodPut && strings.HasPrefix(requestPath, launchPrefix):
+		number, unnumbered := strconv.ParseUint(strings.TrimPrefix(requestPath, launchPrefix), 10, 64)
+		var binding report.Binding
+		if err := json.NewDecoder(req.Body).Decode(&binding); err != nil || unnumbered != nil || number == 0 || binding.TeamRun == "" ||
+			binding.TeamRun != d.plannerTake.TeamRun || binding.BindingID == "" || binding.Repository != liveRepo ||
+			binding.Revision != "" && binding.Revision != subArchitectHead ||
+			req.URL.Query().Get("report_write_route") != report.DurableWriteRoute {
+			b.t.Errorf("confirm the planning launch %s of %s: %+v, decode error %v", requestPath, issue, binding, errors.Join(err, unnumbered))
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		if binding.ReadinessRevision != b.lastSeq(issue) {
+			answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the planning task changed")
+			return true
+		}
+		latest := uint64(len(d.plannerLaunches))
+		held := d.plannerLaunches[fmt.Sprintf("%s%d", launchPrefix, latest)]
+		next := number == latest+1 && (latest == 0 || held.retired)
+		current := number == latest && !held.retired && held.binding.BindingID == binding.BindingID
+		if number > latest && !next {
+			b.t.Errorf("confirm the planning launch %d of %s while Dispatch holds launch %d (retired %t): Dispatch binds a new launch only as the next number after a retired one",
+				number, issue, latest, held.retired)
+		}
+		if !next && !current {
+			answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the planning launch is not current")
+			return true
+		}
+		d.plannerLaunches[requestPath] = subArchitectPlannerLaunch{binding: binding}
+		answer = report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &placement}
+	case req.Method == http.MethodGet && strings.HasPrefix(requestPath, launchPrefix):
+		launch, ok := d.plannerLaunches[requestPath]
+		answer = map[string]bool{"eligible": ok && !launch.retired && launch.binding.Session != "" &&
+			b.issues[issue].status == "in_progress" && req.URL.Query().Get("task") == subArchitectPlanKey &&
+			req.Header.Get("X-Dispatch-Task-Session") == launch.binding.Session &&
+			req.Header.Get("X-Dispatch-Task-Team") == launch.binding.TeamRun &&
+			req.Header.Get("X-Dispatch-Task-Binding") == launch.binding.BindingID}
+	case req.Method == http.MethodDelete && strings.HasPrefix(requestPath, launchPrefix):
+		launch, ok := d.plannerLaunches[requestPath]
+		if !ok {
+			answerRefusal(w, http.StatusNotFound, "RUN_NOT_FOUND", "the planning launch does not exist")
+			return true
+		}
+		launch.retired = true
+		d.plannerLaunches[requestPath] = launch
+		answer = report.Retirement{Retired: true}
+	default:
+		return false
 	}
-	issue["blocked_by"] = blockers
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(issue); err != nil {
-		d.board.t.Errorf("write the Dispatch issue %s: %v", key, err)
+	if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the planning task response for %s: %v", issue, err)
 	}
+	return true
 }
 
 type subArchitectRuntime struct {

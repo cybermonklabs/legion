@@ -184,6 +184,8 @@ export const TRANSACTION_TIMEOUT = "TRANSACTION_TIMEOUT";
  */
 export const TRANSACTION_OUTCOME_UNKNOWN = "TRANSACTION_OUTCOME_UNKNOWN";
 
+export const WRITE_CONFLICT = "WRITE_CONFLICT";
+
 export const DOCUMENT_TOO_LARGE_CLOSE_CODE = 4413;
 
 export const DOCUMENT_TOO_LARGE_CLOSE_REASON = "DOC_TOO_LARGE";
@@ -213,10 +215,17 @@ export const LIVE_SOCKET_BUILD_RETIRED_CLOSE = 4002;
 export const DASHBOARD_ENTRY_CHUNK_PATTERN = /^\/assets\/index-[^/]+\.js$/;
 export const DISPATCH_WEB_BUILD_HEADER = "Dispatch-Web-Build";
 export const LIVE_SOCKET_WEB_BUILD_PARAM = "web_build";
+export const DISPATCH_WEB_BROWSER_HEADER = "Dispatch-Web-Browser";
+export const DISPATCH_WEB_TAB_HEADER = "Dispatch-Web-Tab";
+export const DISPATCH_WEB_READ_HEADER = "Dispatch-Web-Read";
+export const DISPATCH_WEB_READS = ["initial", "interactive", "background", "write"] as const;
+export const SOCKET_WEB_BROWSER_PARAM = "web_browser";
+export const SOCKET_WEB_TAB_PARAM = "web_tab";
 export const DISPATCH_WEB_CAPABILITIES_HEADER = "Dispatch-Web-Capabilities";
 export const WEB_CAPABILITIES_PARAM = "web_capabilities";
 export const WEB_CAPABILITY_DOCUMENT_DELETE = "document-delete";
 export const WEB_CAPABILITY_SEND_AT_COMMIT = "send-at-commit";
+export const WEB_CAPABILITY_UNSUBSCRIBE_REQUEST = "unsubscribe-request";
 
 export const DISPATCH_MESSAGE_SOURCE_HEADER = "Dispatch-Message-Source";
 

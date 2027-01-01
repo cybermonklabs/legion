@@ -72,7 +72,7 @@ func TestIssueResultReadsCarryTheMergeBotCaller(t *testing.T) {
 	caller := "not called"
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: newFakeReads(t), Now: func() time.Time { return botPassAt }, Results: func(ctx context.Context, _, _, _, _ string, _ int) (mergebot.IssueResults, error) {
 		caller = githubrate.CallerOf(ctx)
-		return mergebot.IssueResults{Read: true}, nil
+		return acceptedIssueResults(), nil
 	}}
 	input := botInput([]mergewindow.PullRequest{readyPull(1, 1)}, 4)
 	deliverEvaluation(t, pool, bot, botRepo, input.Snapshot, input.Evaluation)

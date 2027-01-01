@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,6 +15,23 @@ import (
 
 type DocumentBlock struct {
 	ArtifactID, BlockID string
+}
+
+func GraphDocumentBlock(node model.GraphNode, blockID string) (DocumentBlock, bool) {
+	switch {
+	case node.Kind == BlockNodeKind && node.Parent != nil && node.Parent.Kind == "artifact":
+		return DocumentBlock{ArtifactID: node.Parent.ID, BlockID: node.BlockID}, true
+	case node.Kind == "artifact" && blockID != "":
+		return DocumentBlock{ArtifactID: node.ID, BlockID: blockID}, true
+	}
+	return DocumentBlock{}, false
+}
+
+func FootnotedDocumentBlock(edge model.GraphEdge) (DocumentBlock, bool) {
+	if edge.Excerpt == nil || !strings.Contains(edge.Excerpt.Text, "[^") {
+		return DocumentBlock{}, false
+	}
+	return GraphDocumentBlock(edge.Node, edge.Excerpt.BlockID)
 }
 
 func BlockTexts(ctx context.Context, q store.Queryer, who model.Actor, targets []Target) (map[Target]string, map[Target]DocumentBlock, error) {
@@ -61,15 +79,26 @@ func BlockTexts(ctx context.Context, q store.Queryer, who model.Actor, targets [
 		if clause := item.andOwned("item"); clause != "" {
 			owned = ` and exists (select from ` + tables.items + ` item where item.id = b.` + tables.item + clause + `)`
 		}
+		shown, args := "held.text", []any{nodes}
+		if item == ItemComment {
+			viewer, err := readerArgument(binder(&args), who)
+			if err != nil {
+				return nil, nil, err
+			}
+			if viewer != nil {
+				author := `(select item.author from ` + tables.items + ` item where item.id = b.` + tables.item + `)`
+				shown = StatusCommentBodySQL("held.text", author, viewer())
+			}
+		}
 		rows, err := q.Query(ctx, `
-			select b.node_id, held.text
+			select b.node_id, `+shown+`
 			from `+tables.blocks+` b
 			join lateral (
 				select t.text from `+tables.texts+` t
 				where t.`+tables.item+` = b.`+tables.item+` and t.block_id = b.block_id
 				order by t.revision desc limit 1
 			) held on true
-			where b.node_id = any($1) and b.position is not null and held.text is not null`+owned, nodes)
+			where b.node_id = any($1) and b.position is not null and held.text is not null`+owned, args...)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read the texts of %s blocks: %w", string(item), err)
 		}

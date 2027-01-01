@@ -3,9 +3,9 @@ import { act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { precedes } from "../../__tests__/document-order";
-import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { lateEndings } from "../../__tests__/late-endings";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import {
   answerStoppedRolePicker,
@@ -22,6 +22,7 @@ import {
   type CardChangeAct,
   type CardDecision,
   type CardKeepAct,
+  type CardPalette,
   type CardPaths,
   DecisionCard,
   type DecisionTextRenderer,
@@ -50,7 +51,13 @@ function drawCard(
     authorLine = false,
     change,
     keep,
-  }: { authorLine?: boolean; change?: CardChangeAct; keep?: CardKeepAct } = {}
+    palette,
+  }: {
+    authorLine?: boolean;
+    change?: CardChangeAct;
+    keep?: CardKeepAct;
+    palette?: CardPalette;
+  } = {}
 ) {
   const view = render(
     <MemoryRouter>
@@ -58,11 +65,14 @@ function drawCard(
         authorLine={authorLine}
         change={change}
         decision={decision}
-        heading={{ node: decision.heading, words: decision.heading }}
+        heading={decision.heading}
         keep={keep}
+        palette={palette}
         paths={PATHS}
         renderText={renderText}
-      />
+      >
+        {decision.heading}
+      </DecisionCard>
     </MemoryRouter>
   );
   const card = view.container.querySelector<HTMLElement>("[data-decision-card]");
@@ -325,7 +335,25 @@ test("Keep and Change call the acts the caller hands", async () => {
   }
 });
 
-async function decisionPressHeld(kind: "keep" | "change") {
+test("Cancel gives the focus back to Change, with words in the box or none", async () => {
+  const user = userEvent.setup();
+  const { card, view } = drawCard(WHOLE, { change: CHANGE, keep: KEEP });
+  try {
+    const change = within(card).getByRole("button", { name: DECISION_ACT_WORDS.change });
+    for (const words of ["", "Use a queue."]) {
+      await user.click(change);
+      const form = within(card).getByRole("form");
+      if (words !== "") await user.type(within(form).getByRole("textbox"), words);
+      await user.click(within(form).getByRole("button", { name: DECISION_ACT_WORDS.cancel }));
+      expect(form.isConnected).toBe(false);
+      expect(change).toHaveFocus();
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+async function decisionPressHeld(kind: "keep" | "change", palette: CardPalette) {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<void>();
   const send = mock(() => answer.promise);
@@ -347,11 +375,14 @@ async function decisionPressHeld(kind: "keep" | "change") {
             : undefined
         }
         decision={WHOLE}
-        heading={{ node: WHOLE.heading, words: WHOLE.heading }}
+        heading={WHOLE.heading}
         keep={kind === "keep" ? { ...KEEP, keep: () => start(), pending } : undefined}
+        palette={palette}
         paths={PATHS}
         renderText={renderText}
-      />
+      >
+        {WHOLE.heading}
+      </DecisionCard>
     );
   }
   const view = render(
@@ -370,15 +401,109 @@ async function decisionPressHeld(kind: "keep" | "change") {
     expect(button).toHaveAccessibleName(
       kind === "keep" ? DECISION_ACT_WORDS.keeping : DECISION_ACT_WORDS.sending_change
     );
+    expect(button).toHaveAttribute("aria-busy", "true");
   } finally {
     await act(async () => answer.resolve());
     view.unmount();
   }
 }
 
-test("Keep keeps the focus while the keep runs", () => decisionPressHeld("keep"));
+const PALETTES: CardPalette[] = ["main", "page"];
 
-test("Send change keeps the focus while the change is sent", () => decisionPressHeld("change"));
+test.each(PALETTES)(
+  "Keep keeps the focus and says it is busy while the keep runs, in the %s palette",
+  (palette) => decisionPressHeld("keep", palette)
+);
+
+test.each(PALETTES)(
+  "Send change keeps the focus and says it is busy while the change is sent, in the %s palette",
+  (palette) => decisionPressHeld("change", palette)
+);
+
+test.each(PALETTES)("a held Enter on Change is one press, in the %s palette", async (palette) => {
+  const user = userEvent.setup();
+  const { card, view } = drawCard(WHOLE, { change: CHANGE, palette });
+  try {
+    const button = within(card).getByRole("button", { name: DECISION_ACT_WORDS.change });
+    expect(button).not.toHaveAttribute("aria-busy");
+    act(() => button.focus());
+    await user.keyboard("{Enter>4/}");
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    act(() => button.focus());
+    await user.keyboard("{Enter>4/}");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Send change is refused with its reason while the box is blank: Tab passes it, and a press sends nothing", async () => {
+  const user = userEvent.setup();
+  const change = mock(() => {});
+  const { card, view } = drawCard(WHOLE, { change: { ...CHANGE, change } });
+  try {
+    await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
+    const send = within(card).getByRole<HTMLButtonElement>("button", {
+      name: DECISION_ACT_WORDS.send_change,
+    });
+    const box = within(card).getByRole("textbox", { name: DECISION_ACT_WORDS.your_change });
+    expect(heldNotDisabled(send, "Send change")).toBe(true);
+    expect(send).toHaveAccessibleDescription(DECISION_ACT_WORDS.change_blank);
+    expect(send).toHaveAttribute("title", DECISION_ACT_WORDS.change_blank);
+    await user.click(send);
+    await user.type(box, "   ");
+    await user.click(send);
+    expect(send).toHaveFocus();
+    expect(change).not.toHaveBeenCalled();
+    await user.click(box);
+    await user.tab();
+    expect(within(card).getByRole("button", { name: DECISION_ACT_WORDS.cancel })).toHaveFocus();
+
+    await user.type(box, "Use a queue.");
+    await user.tab();
+    expect(send).toHaveFocus();
+    expect(heldNotDisabled(send, "Send change")).toBe(false);
+    expect(send).not.toHaveAccessibleDescription();
+    await user.click(send);
+    expect(change).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each(PALETTES)(
+  "a kept Change's Discard is held, not disabled, while the change is sent again, in the %s palette",
+  async (palette) => {
+    const user = userEvent.setup();
+    const discard = mock(() => true);
+    const { card, view } = drawCard(WHOLE, {
+      change: {
+        ...CHANGE,
+        kept: {
+          alert: false,
+          body: "Use a queue.",
+          discard,
+          id: 1,
+          method: "POST",
+          refusal: new SendStoppedError(),
+          retry: () => {},
+        },
+        pending: true,
+      },
+      palette,
+    });
+    try {
+      const button = within(card).getByRole<HTMLButtonElement>("button", { name: DISCARD_LABEL });
+      expect(heldNotDisabled(button, DISCARD_LABEL)).toBe(true);
+      expect(button).toHaveAttribute("aria-busy", "true");
+      await user.click(button);
+      expect(discard).not.toHaveBeenCalled();
+      expect(button).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("a kept Change's Discard hands the focus on at its press", async () => {
   const user = userEvent.setup();
@@ -406,11 +531,13 @@ test("a kept Change's Discard hands the focus on at its press", async () => {
             : undefined,
         }}
         decision={WHOLE}
-        heading={{ node: WHOLE.heading, words: WHOLE.heading }}
+        heading={WHOLE.heading}
         keep={KEEP}
         paths={PATHS}
         renderText={renderText}
-      />
+      >
+        {WHOLE.heading}
+      </DecisionCard>
     );
   }
   const view = render(
@@ -433,28 +560,34 @@ test("a kept Change's Discard hands the focus on at its press", async () => {
   }
 });
 
-test("a write the reader stopped draws the words the tab drew on main", async () => {
-  const user = userEvent.setup();
-  const stopped = new SendStoppedError();
-  const { card, view } = drawCard(WHOLE, {
-    change: { ...CHANGE, error: stopped },
-    keep: { ...KEEP, error: stopped },
-  });
-  try {
-    expect(within(card).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the Keep of “Store notices in a table”", "made", {
-        anew: "Pressing Keep again sends a new Keep.",
-      })
-    );
-    await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
-    const form = within(card).getByRole("form");
-    expect(within(form).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("your change", "posted", { anew: "Send posts it again as a new comment." })
-    );
-  } finally {
-    view.unmount();
+test.each(lateEndings)(
+  "a Keep and a change %s each say they may have been made",
+  async (_ending, { stopped }) => {
+    const user = userEvent.setup();
+    const { card, view } = drawCard(WHOLE, {
+      change: { ...CHANGE, error: stopped },
+      keep: { ...KEEP, error: stopped },
+    });
+    try {
+      expect(within(card).getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the Keep of “Store notices in a table”", "made", {
+          anew: "Pressing Keep again sends a new Keep.",
+          stopped,
+        })
+      );
+      await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
+      const form = within(card).getByRole("form");
+      expect(within(form).getByRole("alert").textContent).toBe(
+        stoppedWriteNote("your change", "posted", {
+          anew: "Send posts it again as a new comment.",
+          stopped,
+        })
+      );
+    } finally {
+      view.unmount();
+    }
   }
-});
+);
 
 test("the Change box says a mention of the issue's stopped role waits for its next session", async () => {
   const restore = answerStoppedRolePicker();
@@ -465,12 +598,14 @@ test("the Change box says a mention of the issue's stopped role waits for its ne
         authorLine={false}
         change={CHANGE}
         decision={WHOLE}
-        heading={{ node: WHOLE.heading, words: WHOLE.heading }}
+        heading={WHOLE.heading}
         issueKey={KEY}
         keep={KEEP}
         paths={PATHS}
         renderText={renderText}
-      />
+      >
+        {WHOLE.heading}
+      </DecisionCard>
     </MemoryRouter>
   );
   try {

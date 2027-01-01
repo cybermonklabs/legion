@@ -36,6 +36,7 @@ export interface ClaudeShellCallbacks {
 export function createClaudeShellAdapter(
   state: ClaudeShellState,
   callbacks?: ClaudeShellCallbacks,
+  hostEnv?: () => Readonly<Record<string, string | undefined>> | undefined,
 ): ShellHostAdapter {
   const session: ShellSessionState = {
     sessionId: state.sessionId(),
@@ -46,7 +47,7 @@ export function createClaudeShellAdapter(
   }
   return {
     session,
-    shellConfig: () => defaultClaudeShellConfig(),
+    shellConfig: () => hostShellConfig(hostEnv),
     onCommandStarted: (sessionId, claim) => {
       callbacks?.onCommandStarted?.(sessionId, claim.command)
     },
@@ -60,10 +61,18 @@ export function createClaudeShellAdapter(
   }
 }
 
-function defaultClaudeShellConfig(): ShellConfig {
-  const shell = process.env["SHELL"] ?? "/bin/bash"
+function hostShellConfig(
+  hostEnv?: () => Readonly<Record<string, string | undefined>> | undefined,
+): ShellConfig {
+  const source = hostEnv !== undefined ? hostEnv() : process.env
+  if (source === undefined) {
+    throw new Error(
+      "shell environment unavailable: could not read the host process environment from /proc",
+    )
+  }
+  const shell = (source["SHELL"] as string | undefined) ?? "/bin/bash"
   const env: Record<string, string | undefined> = {}
-  for (const [key, value] of Object.entries(process.env)) {
+  for (const [key, value] of Object.entries(source)) {
     env[key] = value
   }
   return { shell, env }

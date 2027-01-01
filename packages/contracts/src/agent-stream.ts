@@ -1,4 +1,14 @@
+import type {
+  AgentStreamToolCallView,
+  AgentStreamToolEnd,
+  AgentStreamToolKind,
+  AgentStreamToolResultView,
+  AgentStreamToolStatus,
+} from "./agent-stream-tools";
 import { DISPATCH_EVENT_BODY_MAX } from "./dispatch-tools-constants";
+import type { TranscriptSources } from "./transcript-sources";
+
+export { AGENT_STREAM_HISTORY_PROBE, AGENT_STREAM_WATCH_TTL_MS } from "./agent-stream-constants";
 
 export const AGENT_STREAM_SUBJECT_PREFIX = "agentstream." as const;
 
@@ -12,8 +22,6 @@ export function agentStreamControlSubject(sessionID: string): string {
   return `${AGENT_STREAM_SUBJECT_PREFIX}${sessionID}.control`;
 }
 
-export const AGENT_STREAM_WATCH_TTL_MS = 30_000;
-
 export const AGENT_STREAM_WATCH_INTERVAL_MS = 10_000;
 
 export const AGENT_STREAM_REPLAY_TIMEOUT_MS = 2_000;
@@ -25,6 +33,7 @@ export const AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS = 60_000;
 export const AGENT_STREAM_LIMITS = {
   partChars: 16_000,
   toolChars: 8_000,
+  toolTitleChars: 200,
   modelChars: 200,
   historyMessages: 200,
   historyBytes: 512 * 1024,
@@ -35,6 +44,8 @@ export const AGENT_STREAM_LIMITS = {
   turnIdChars: 200,
   stopReasonChars: 200,
   withdrawnMessages: 100,
+  images: 16,
+  imageTypeChars: 100,
 } as const;
 
 export const AGENT_STREAM_TRUNCATION_SUFFIX = "\n… truncated";
@@ -75,9 +86,14 @@ export type AgentStreamPart =
   | { readonly type: "reasoning"; readonly text: string }
   | {
       readonly type: "tool-call";
+      readonly kind?: AgentStreamToolKind;
+      readonly status?: AgentStreamToolStatus;
+      readonly startedAt?: number;
+      readonly view?: AgentStreamToolCallView;
       readonly toolCallId: string;
       readonly toolName: string;
       readonly argsText: string;
+      readonly title?: string;
     };
 
 export const AGENT_STREAM_EVENT_ID_PREFIX = "e:";
@@ -179,6 +195,16 @@ export function readAgentStreamBackgroundJob(value: unknown): AgentStreamBackgro
   return Object.keys(job).length === 0 ? undefined : job;
 }
 
+export type AgentStreamSendState = { readonly at: number } & (
+  | { readonly name: "waiting" | "dropped" }
+  | { readonly name: "refused"; readonly reason: string }
+);
+
+export interface AgentStreamAuthor {
+  readonly kind: "user" | "session" | "system";
+  readonly id: string;
+}
+
 export interface AgentStreamMessage {
   readonly id: string;
   readonly role: "user" | "assistant";
@@ -188,17 +214,61 @@ export interface AgentStreamMessage {
   readonly streaming: boolean;
   readonly dispatchMessageId?: string;
   readonly sender?: string;
+  readonly author?: AgentStreamAuthor;
+  readonly state?: AgentStreamSendState;
   readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
   readonly backgroundJobsTruncated?: true;
   readonly model?: string;
+  readonly images?: readonly AgentStreamImage[];
+  readonly imagesOmitted?: number;
+  readonly eventKind?: AgentStreamEventKind;
+  readonly failure?: AgentStreamFailure;
+}
+
+export interface AgentStreamFailure {
+  readonly title: string;
+  readonly words?: string;
+}
+
+function isFailureText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim() !== "" &&
+    value.length <= AGENT_STREAM_LIMITS.partChars + AGENT_STREAM_TRUNCATION_SUFFIX.length
+  );
+}
+
+export function readAgentStreamFailure(value: unknown): AgentStreamFailure | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { title, words } = value as Record<string, unknown>;
+  if (!isFailureText(title)) return undefined;
+  return isFailureText(words) ? { title, words } : { title };
+}
+
+export const AGENT_STREAM_EVENT_KINDS = ["notice", "compaction"] as const;
+export type AgentStreamEventKind = (typeof AGENT_STREAM_EVENT_KINDS)[number];
+
+export function readAgentStreamEventKind(value: unknown): AgentStreamEventKind | undefined {
+  return AGENT_STREAM_EVENT_KINDS.find((kind) => kind === value);
+}
+
+export interface AgentStreamImage {
+  readonly mimeType: string;
+  readonly bytes: number;
+  readonly cursor: string;
 }
 
 export interface AgentStreamToolResult {
   readonly toolCallId: string;
+  readonly status?: AgentStreamToolEnd;
+  readonly endedAt?: number;
+  readonly view?: AgentStreamToolResultView;
   readonly toolName: string;
   readonly at: number;
   readonly output: string;
   readonly isError: boolean;
+  readonly images?: readonly AgentStreamImage[];
+  readonly imagesOmitted?: number;
 }
 
 export interface AgentStreamCommand {
@@ -223,6 +293,7 @@ export interface AgentStreamSettingsReported {
     readonly level: string | null;
     readonly levels: readonly string[];
   } | null;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export interface AgentStreamSettingsUnreported {
@@ -230,6 +301,7 @@ export interface AgentStreamSettingsUnreported {
   readonly kind: "settings";
   readonly seq: number;
   readonly reported: false;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export type AgentStreamSettings = AgentStreamSettingsReported | AgentStreamSettingsUnreported;
@@ -240,21 +312,24 @@ export interface AgentStreamConversationFrame {
   readonly seq: number;
   readonly id: string;
   readonly changed?: true;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export interface AgentStreamReplayNeededFrame {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly kind: "replay-needed";
   readonly seq: number;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export type AgentStreamTurnFrame = {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly kind: "turn";
   readonly seq: number;
+  readonly transcriptSources?: TranscriptSources;
 } & (
-  | { readonly running: true; readonly turnId: string }
-  | { readonly running: false; readonly turnId?: never }
+  | { readonly running: true; readonly turnId: string; readonly idle?: never }
+  | { readonly running: false; readonly turnId?: never; readonly idle?: true }
 ) &
   (
     | { readonly stoppable: true; readonly reason?: never }
@@ -289,6 +364,8 @@ export interface AgentStreamPlanFrame {
   readonly seq: number;
   readonly entries: readonly AgentStreamPlanEntry[];
   readonly omitted?: number;
+  readonly kept?: true;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export const AGENT_STREAM_SUBAGENT_STATES = [
@@ -309,6 +386,8 @@ export interface AgentStreamSubagent {
   readonly startedAt?: number;
   readonly endedAt?: number;
   readonly toolCount?: number;
+  readonly transcriptCursor?: string;
+  readonly toolCallId?: string;
 }
 
 export interface AgentStreamSubagentsFrame {
@@ -317,6 +396,8 @@ export interface AgentStreamSubagentsFrame {
   readonly seq: number;
   readonly subagents: readonly AgentStreamSubagent[];
   readonly omitted?: number;
+  readonly kept?: true;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export type AgentStreamFrame =
@@ -354,6 +435,7 @@ export type AgentStreamFrame =
       readonly kind: "commands";
       readonly seq: number;
       readonly commands: readonly AgentStreamCommand[];
+      readonly transcriptSources?: TranscriptSources;
     }
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
@@ -364,6 +446,7 @@ export type AgentStreamFrame =
       readonly interval?: number;
       readonly at?: number;
       readonly readAt?: number;
+      readonly transcriptSources?: TranscriptSources;
     }
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
@@ -372,6 +455,7 @@ export type AgentStreamFrame =
       readonly interval?: number;
       readonly at?: number;
       readonly readAt?: number;
+      readonly transcriptSources?: TranscriptSources;
     };
 
 export interface AgentStreamControlMessage {
@@ -379,7 +463,6 @@ export interface AgentStreamControlMessage {
   readonly type: "replay" | "watch";
 }
 
-export const AGENT_STREAM_HISTORY_PROBE = "probe" as const;
 export const AGENT_STREAM_HISTORY_CURSOR_BYTES = 256;
 
 export interface AgentStreamHistoryRequest {
@@ -390,17 +473,19 @@ export interface AgentStreamHistoryRequest {
 
 const historyCursorEncoder = new TextEncoder();
 
+export function isAgentStreamHistoryCursor(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= AGENT_STREAM_HISTORY_CURSOR_BYTES &&
+    historyCursorEncoder.encode(value).length <= AGENT_STREAM_HISTORY_CURSOR_BYTES
+  );
+}
+
 export function parseAgentStreamHistoryRequest(value: unknown): AgentStreamHistoryRequest | null {
   if (!isWireObject(value)) return null;
   const { v, type, before } = value;
-  if (
-    v !== AGENT_STREAM_PROTOCOL ||
-    type !== "history" ||
-    typeof before !== "string" ||
-    before.length === 0 ||
-    before.length > AGENT_STREAM_HISTORY_CURSOR_BYTES ||
-    historyCursorEncoder.encode(before).length > AGENT_STREAM_HISTORY_CURSOR_BYTES
-  ) {
+  if (v !== AGENT_STREAM_PROTOCOL || type !== "history" || !isAgentStreamHistoryCursor(before)) {
     return null;
   }
   return { v, type, before };
@@ -451,6 +536,7 @@ export function isAgentStreamTurnFrame(value: unknown): value is AgentStreamTurn
     (value["running"]
       ? isBoundedStopText(value["turnId"], AGENT_STREAM_LIMITS.turnIdChars)
       : !("turnId" in value)) &&
+    (!("idle" in value) || (!value["running"] && value["idle"] === true)) &&
     (value["stoppable"]
       ? !("reason" in value)
       : isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars))
@@ -510,6 +596,8 @@ export interface AgentStreamReplay {
   readonly conversation?: AgentStreamConversationFrame;
   readonly earlier?: string | null;
   readonly unwatchedThrough?: number;
+  readonly seq?: number;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export interface AgentStreamHistoryPage {
@@ -518,6 +606,76 @@ export interface AgentStreamHistoryPage {
   readonly session_id: string;
   readonly frames: readonly AgentStreamFrame[];
   readonly earlier?: string;
+  readonly image?: AgentStreamImagePieceData;
+  readonly transcriptSources?: TranscriptSources;
+}
+
+export interface AgentStreamImagePieceData {
+  readonly data: string;
+  readonly next?: string;
+}
+
+export type AgentStreamImagePiece = Omit<AgentStreamHistoryPage, "frames" | "image"> & {
+  readonly frames: readonly [];
+  readonly image: AgentStreamImagePieceData;
+};
+
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/u;
+
+function isHistoryCursor(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    historyCursorEncoder.encode(value).length <= AGENT_STREAM_HISTORY_CURSOR_BYTES
+  );
+}
+
+function isImage(value: unknown): value is AgentStreamImage {
+  if (!isWireObject(value)) return false;
+  const { mimeType, bytes, cursor } = value;
+  return (
+    typeof mimeType === "string" &&
+    mimeType.length > 0 &&
+    mimeType.length <= AGENT_STREAM_LIMITS.imageTypeChars &&
+    typeof bytes === "number" &&
+    Number.isSafeInteger(bytes) &&
+    bytes >= 0 &&
+    isHistoryCursor(cursor)
+  );
+}
+
+export function readAgentStreamImages(value: unknown): readonly AgentStreamImage[] | undefined {
+  return Array.isArray(value) && value.length <= AGENT_STREAM_LIMITS.images && value.every(isImage)
+    ? value
+    : undefined;
+}
+
+export function readAgentStreamImagesOmitted(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+export function readAgentStreamImagePiece(
+  value: unknown,
+  sessionID: string
+): AgentStreamImagePiece | undefined {
+  if (
+    !isWireObject(value) ||
+    value["v"] !== AGENT_STREAM_PROTOCOL ||
+    value["kind"] !== "history" ||
+    value["session_id"] !== sessionID ||
+    !Array.isArray(value["frames"]) ||
+    value["frames"].length > 0 ||
+    !isWireObject(value["image"])
+  ) {
+    return undefined;
+  }
+  const { data, next } = value["image"];
+  return typeof data === "string" &&
+    data.length % 4 === 0 &&
+    BASE64.test(data) &&
+    (next === undefined || isHistoryCursor(next))
+    ? (value as unknown as AgentStreamImagePiece)
+    : undefined;
 }
 
 export function capAgentStreamText(text: string, limit: number): string {
@@ -550,7 +708,8 @@ function isWorkFrame(value: unknown, kind: "plan" | "subagents"): value is Recor
     value["v"] === AGENT_STREAM_PROTOCOL &&
     value["kind"] === kind &&
     Number.isSafeInteger(value["seq"]) &&
-    (value["omitted"] === undefined || isWorkCount(value["omitted"]))
+    (value["omitted"] === undefined || isWorkCount(value["omitted"])) &&
+    (value["kept"] === undefined || value["kept"] === true)
   );
 }
 
@@ -577,7 +736,18 @@ export function isAgentStreamPlanFrame(value: unknown): value is AgentStreamPlan
 
 function isSubagent(value: unknown): value is AgentStreamSubagent {
   if (!isWireObject(value)) return false;
-  const { id, title, state, agent, activity, startedAt, endedAt, toolCount } = value;
+  const {
+    id,
+    title,
+    state,
+    agent,
+    activity,
+    startedAt,
+    endedAt,
+    toolCount,
+    transcriptCursor,
+    toolCallId,
+  } = value;
   return (
     isWorkText(id) &&
     isWorkText(title) &&
@@ -586,7 +756,9 @@ function isSubagent(value: unknown): value is AgentStreamSubagent {
     (activity === undefined || isWorkText(activity)) &&
     (startedAt === undefined || Number.isFinite(startedAt)) &&
     (endedAt === undefined || Number.isFinite(endedAt)) &&
-    (toolCount === undefined || isWorkCount(toolCount))
+    (toolCount === undefined || isWorkCount(toolCount)) &&
+    (transcriptCursor === undefined || isAgentStreamHistoryCursor(transcriptCursor)) &&
+    (toolCallId === undefined || (toolCallId !== "" && isWorkText(toolCallId)))
   );
 }
 
@@ -685,34 +857,71 @@ function matchesStatus(
   );
 }
 
-export function completedShellOutput(text: string, body: string): string | undefined {
-  const output = shellCommandReportOutput(text, body);
-  if (output === undefined || shellCommandFrom(body) === undefined) return undefined;
-  const fence = FENCE.exec(output)?.[1];
+export interface ShellCommandReport {
+  readonly output?: string;
+  readonly exitCode?: number;
+  readonly notes: readonly string[];
+}
+
+export function readShellCommandReport(report: string): ShellCommandReport | undefined {
+  const notes: string[] = [];
+  const fence = FENCE.exec(report)?.[1];
+  let output: string | undefined;
   let end: number;
   if (fence === undefined) {
-    if (!output.startsWith(SHELL_COMMAND_REPORT_TEXT.empty)) return undefined;
+    if (!report.startsWith(SHELL_COMMAND_REPORT_TEXT.empty)) return undefined;
     end = SHELL_COMMAND_REPORT_TEXT.empty.length;
+    notes.push(SHELL_COMMAND_REPORT_TEXT.empty);
   } else {
-    const close = output.indexOf(fence, fence.length + 1);
-    if (close <= fence.length + 2 || output[close - 1] !== "\n") return undefined;
+    const close = report.indexOf(fence, fence.length + 1);
+    if (close <= fence.length + 2 || report[close - 1] !== "\n") return undefined;
+    output = report.slice(fence.length + 1, close - 1);
     end = close + fence.length;
   }
 
-  let tail = output.slice(end);
-  if (tail.endsWith(WITHHELD_TRAILER)) tail = tail.slice(0, -WITHHELD_TRAILER.length);
+  let tail = report.slice(end);
+  const withheld = tail.endsWith(WITHHELD_TRAILER);
+  if (withheld) tail = tail.slice(0, -WITHHELD_TRAILER.length);
   const cut = tail.startsWith(CUT_TRAILER);
-  if (cut) tail = tail.slice(CUT_TRAILER.length);
-  if (tail === "") return output;
-  if (!tail.startsWith(SHELL_COMMAND_REPORT_SEPARATOR)) return undefined;
-  const status = tail.slice(SHELL_COMMAND_REPORT_SEPARATOR.length);
-  if (!cut && fence === undefined && status.startsWith(SPAWN_FAILURE_PREFIX)) {
-    return status.endsWith(STATUS_END) && status.search(LINE_BREAKS) === -1 ? output : undefined;
+  if (cut) {
+    tail = tail.slice(CUT_TRAILER.length);
+    notes.push(SHELL_COMMAND_REPORT_TEXT.cut);
   }
-  const validStatus =
-    status === SHELL_COMMAND_REPORT_TEXT.stopped ||
-    matchesStatus(status, EXIT_STATUS_PREFIX, EXIT_STATUS_DETAIL) ||
-    matchesStatus(status, SIGNAL_PREFIX, SIGNAL_DETAIL) ||
-    matchesStatus(status, TIMEOUT_PREFIX, TIMEOUT_DETAIL, TIMEOUT_SUFFIX);
-  return validStatus ? output : undefined;
+  let exitCode: number | undefined;
+  if (tail === "") {
+    exitCode = 0;
+  } else {
+    if (!tail.startsWith(SHELL_COMMAND_REPORT_SEPARATOR)) return undefined;
+    const status = tail.slice(SHELL_COMMAND_REPORT_SEPARATOR.length);
+    const code = matchesStatus(status, EXIT_STATUS_PREFIX, EXIT_STATUS_DETAIL)
+      ? Number(status.slice(EXIT_STATUS_PREFIX.length, -STATUS_END.length))
+      : undefined;
+    if (!cut && fence === undefined && status.startsWith(SPAWN_FAILURE_PREFIX)) {
+      if (!status.endsWith(STATUS_END) || status.search(LINE_BREAKS) !== -1) return undefined;
+      notes.push(status);
+    } else if (code !== undefined && Number.isSafeInteger(code)) {
+      exitCode = code;
+    } else if (
+      code !== undefined ||
+      status === SHELL_COMMAND_REPORT_TEXT.stopped ||
+      matchesStatus(status, SIGNAL_PREFIX, SIGNAL_DETAIL) ||
+      matchesStatus(status, TIMEOUT_PREFIX, TIMEOUT_DETAIL, TIMEOUT_SUFFIX)
+    ) {
+      notes.push(status);
+    } else {
+      return undefined;
+    }
+  }
+  if (withheld) notes.push(SHELL_COMMAND_REPORT_TEXT.withheld);
+  return {
+    notes,
+    ...(output === undefined ? {} : { output }),
+    ...(exitCode === undefined ? {} : { exitCode }),
+  };
+}
+
+export function completedShellOutput(text: string, body: string): string | undefined {
+  const output = shellCommandReportOutput(text, body);
+  if (output === undefined || shellCommandFrom(body) === undefined) return undefined;
+  return readShellCommandReport(output) === undefined ? undefined : output;
 }

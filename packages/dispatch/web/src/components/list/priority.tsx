@@ -1,7 +1,8 @@
+import type { IssuePriority } from "@legion/contracts";
+import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
-import { type HTMLAttributes, type ReactNode, useId, useState } from "react";
-
-import type { IssuePriority } from "../../api/types";
+import { type HTMLAttributes, type ReactNode, useContext, useId } from "react";
+import { createPortal } from "react-dom";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
@@ -17,6 +18,7 @@ import { inheritedPriorityWords, type PriorityView } from "../../features/issue/
 import { type IssuePriorityWrite, useIssuePriority } from "../../features/issue/useIssuePriority";
 import { ReferenceLink } from "../../features/refs/ReferenceLink";
 import { buildDispatchReference } from "../../features/refs/routes";
+import { KeptWriteNotice } from "../../features/writes/KeptWriteNotice";
 import { dsStrokePaper, pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
 import {
   pageInkText,
@@ -24,9 +26,15 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import { ChevronDownIcon, dsGhostTrigger, dsGhostTriggerFace } from "../design-controls";
-import { type ListMarks, MultiSelect } from "../MultiSelect";
+import {
+  ChevronDownIcon,
+  dsGhostTrigger,
+  dsGhostTriggerFace,
+  dsPageGhostTrigger,
+} from "../design-controls";
+import { type ListMarks, type MenuControl, MultiSelect, useMenuOpen } from "../MultiSelect";
 import { QueryError } from "../QueryError";
+import { RefusalHost } from "../refusal-host";
 import { type PageWords, usePageWords } from "../tooltips";
 
 const UNSET = "";
@@ -47,7 +55,8 @@ export function PriorityControl({
   priority,
   urgentMark,
   variant,
-}: {
+  ...menu
+}: MenuControl & {
   chevron?: boolean;
   compact?: boolean;
   disabled?: boolean;
@@ -66,6 +75,7 @@ export function PriorityControl({
       urgentMark={urgentMark}
       variant={variant}
       write={write}
+      {...menu}
     />
   );
 }
@@ -78,7 +88,8 @@ export function PriorityEditor({
   urgentMark = "square",
   variant = "badge",
   write,
-}: {
+  ...menu
+}: MenuControl & {
   chevron?: boolean;
   compact?: boolean;
   disabled?: boolean;
@@ -88,7 +99,8 @@ export function PriorityEditor({
   write: IssuePriorityWrite;
 }): ReactNode {
   const page = usePageWords();
-  const [open, setOpen] = useState(false);
+  const errorTarget = useContext(RefusalHost);
+  const [open, setOpen] = useMenuOpen(menu, disabled);
   const { from, level: priority, own } = write.shown;
   const waitsForAnswer = write.pending && own === null;
   const value = own === null ? UNSET : String(own);
@@ -109,15 +121,35 @@ export function PriorityEditor({
       : `P${priority}`;
   const mark = priority === null ? page?.pageChrome : page?.authorText;
   const sourceId = useId();
-  const inheritedWords =
-    from === null || priority === null
+  const levelWords =
+    priority === null
       ? null
-      : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from);
+      : [
+          from === null
+            ? null
+            : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from),
+          PRIORITY_SCHEDULING.trim(),
+        ]
+          .filter((words) => words !== null)
+          .join(". ");
+  const message = write.error ?? `Could not update the priority of ${issueKey}.`;
+  const refusal = !write.failed ? null : errorTarget === null || write.discard === undefined ? (
+    <QueryError message={message} onRetry={write.retry} retrying={write.pending} />
+  ) : (
+    <KeptWriteNotice
+      alert
+      compact
+      message={message}
+      onDiscard={write.discard}
+      onRetry={write.retry}
+      retrying={write.pending}
+    />
+  );
   return (
     <>
       <span
         aria-busy={waitsForAnswer || undefined}
-        className={`${variant === "design" ? "inline-flex min-w-0 shrink-0" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || waitsForAnswer ? "opacity-50" : ""}`}
+        className={`${variant === "design" ? "inline-flex min-w-0 shrink-0 items-center" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || waitsForAnswer ? "opacity-50" : ""}`}
         data-list-part="priority"
         data-list-form={variant === "badge" ? "control" : variant}
         data-priority-control={variant === "design" ? (priority ?? "none") : undefined}
@@ -127,28 +159,33 @@ export function PriorityEditor({
           ariaDisabled={disabled}
           chevron={false}
           emptyMessage="No priority matches that."
+          menuKeys
           label={`Priority of ${issueKey}`}
           marks={PRIORITY_MARKS}
           mode="single"
-          onOpenChange={(next) => setOpen(next && !disabled)}
+          onOpenChange={setOpen}
           onPick={(picked) => {
             if (disabled || picked === value) return;
             write.submit(picked === UNSET ? null : (Number(picked) as IssuePriority));
           }}
           open={open}
           optionLabel={(option) => (option === UNSET ? "Unset" : `P${option}`)}
+          optionShortcut={(option) => (option === UNSET ? undefined : option)}
           options={PRIORITY_OPTIONS}
+          restoreFocusTo={menu.restoreFocusTo}
           searchLabel="Search priorities"
           triggerClassName={
             variant === "design"
-              ? dsGhostTrigger
+              ? page === null
+                ? dsGhostTrigger
+                : dsPageGhostTrigger
               : variant === "header"
                 ? badgeSelectHeaderTrigger
                 : page === null
                   ? badgeSelectTrigger
                   : badgeSelectPageTrigger
           }
-          triggerDescribedBy={inheritedWords === null ? undefined : sourceId}
+          triggerDescribedBy={levelWords === null ? undefined : sourceId}
           triggerTextClassName={variant === "design" ? dsGhostTriggerFace : undefined}
           value={value}
         >
@@ -163,8 +200,7 @@ export function PriorityEditor({
             />
           ) : variant === "header" ? (
             <span
-              // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-              className={`inline-flex min-w-0 max-w-full items-center gap-[5px] text-sm leading-5 font-semibold [overflow-wrap:anywhere] ${
+              className={`inline-flex min-w-0 max-w-full items-center gap-1 text-sm font-semibold [overflow-wrap:anywhere] ${
                 priority === null ? pageQuietText : pageInkText
               }`}
               {...mark}
@@ -185,19 +221,13 @@ export function PriorityEditor({
           className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "badge" ? "text-xs" : "text-sm"}`}
           from={from}
         />
-        {inheritedWords === null ? null : (
+        {levelWords === null ? null : (
           <span className="sr-only" id={sourceId}>
-            {inheritedWords}
+            {levelWords}
           </span>
         )}
       </span>
-      {write.failed ? (
-        <QueryError
-          message={write.stopped ?? `Could not update the priority of ${issueKey}.`}
-          onRetry={write.retry}
-          retrying={write.pending}
-        />
-      ) : null}
+      {errorTarget === null || refusal === null ? refusal : createPortal(refusal, errorTarget)}
     </>
   );
 }
@@ -223,17 +253,23 @@ function DesignPriorityFace({
     >
       {priority === 0 && urgentMark === "square" ? (
         <UrgentSquare />
+      ) : priority === null && compact ? (
+        <span aria-label="No priority" className="inline-flex shrink-0" role="img">
+          <PriorityBars priority={null} />
+        </span>
       ) : (
         <PriorityBars priority={priority} />
       )}
       {priority === null ? (
-        <span className={compact ? "max-md:hidden" : undefined} {...page?.pageChrome}>
-          No priority
-        </span>
+        compact ? null : (
+          <span {...page?.pageChrome}>No priority</span>
+        )
       ) : (
         <span {...page?.authorText}>{label}</span>
       )}
-      {chevron ? <ChevronDownIcon className={compact ? "max-md:hidden" : undefined} /> : null}
+      {chevron ? (
+        <ChevronDownIcon className={compact ? "-mr-1 max-md:hidden ask-tight:hidden" : undefined} />
+      ) : null}
     </span>
   );
 }
@@ -288,6 +324,7 @@ function PrioritySource({
   return (
     <span
       className={`${className} ${page === null ? textMutedOnSurface : pageQuietText}`}
+      data-priority-source=""
       {...page?.pageChrome}
     >
       {" · "}

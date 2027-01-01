@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+case ${BASH_SOURCE[0]} in */*) run_server_dir=${BASH_SOURCE[0]%/*} ;; *) run_server_dir=. ;; esac
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 
 case "${DISPATCH_E2E_PROCESSES:-1}" in
@@ -12,6 +13,7 @@ case "${DISPATCH_E2E_PROCESSES:-1}" in
     if [ -z "${DISPATCH_E2E_SIGNIN:-}" ] && [ "${DISPATCH_E2E_IDENTITY:-cookie}" != iap ]; then
       : "${DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY:?DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY must give both processes of DISPATCH_E2E_PROCESSES=2 one cookie key}"
     fi
+    : "${DISPATCH_E2E_NATS_URLS:?DISPATCH_E2E_NATS_URLS must name the bus (e2e/harness-bus.ts) on which both processes of DISPATCH_E2E_PROCESSES=2 tell each other of document changes}"
     : "${DISPATCH_E2E_PORT:?DISPATCH_E2E_PORT must name the round-robin proxy (e2e/round-robin-proxy.ts) both processes of DISPATCH_E2E_PROCESSES=2 serve behind}"
     if [ -n "${DISPATCH_E2E_SERVER_URL:-}" ]; then
       echo "run-server.sh: DISPATCH_E2E_SERVER_URL names one server's front door; both processes of DISPATCH_E2E_PROCESSES=2 serve the round-robin proxy's origin" >&2
@@ -82,7 +84,7 @@ case "$identity" in
       echo "run-server.sh: DISPATCH_E2E_IDENTITY=iap is a pair behind its IAP fixture proxy: it needs DISPATCH_E2E_PROCESSES=2 and no DISPATCH_E2E_SIGNIN" >&2
       exit 2
     fi
-    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or go test -c -tags testhooks ./cmd/dispatch)}"
+    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or, in packages/envoy, go test -c -tags testhooks ./cmd/dispatch with the flags scripts/nats-server-stamp.sh prints)}"
     : "${DISPATCH_E2E_IAP_AUDIENCE:?DISPATCH_E2E_IAP_AUDIENCE must name the audience the IAP fixture proxy signs for}"
     : "${DISPATCH_E2E_SIGNING_KEY:?DISPATCH_E2E_SIGNING_KEY must give both processes of the IAP pair one signing key}"
     iap_env=(
@@ -191,6 +193,7 @@ if [ "${DISPATCH_E2E_EMBEDDER:-}" = "fake" ]; then
 fi
 
 model_env=()
+generated_model_env=()
 if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
   mapfile -t model_names < <(compgen -e DISPATCH_REWRITE_DEFINE_MODEL_)
   for name in "${model_names[@]}"; do
@@ -201,7 +204,7 @@ if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
     model_env+=("$name=$value")
   done
 elif [[ -n "${FAKE_MODEL_PORT:-}" && "${DISPATCH_E2E_MODELS:-}" != real ]]; then
-  model_env=(
+  generated_model_env=(
     DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
     DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
     DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT=stand-in-rewrite-define
@@ -214,7 +217,7 @@ case "${DISPATCH_E2E_MODELS:-}" in
   "") ;;
   fake)
     : "${FAKE_MODEL_PORT:?fake command bar needs the stand-in model}"
-    model_env+=(
+    generated_model_env+=(
       DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
       DISPATCH_COMMAND_BAR_MODEL_KIND=anthropic
       DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT=stand-in-command-bar
@@ -254,6 +257,7 @@ if [ -n "$server_bin" ]; then
 fi
 
 migrate_step="${DISPATCH_E2E_MIGRATE_STEP:-}"
+covered_migrations_build="${DISPATCH_E2E_COVERED_MIGRATIONS_BUILD:-}"
 
 spec_roots="${DISPATCH_E2E_SPEC_ROOTS-STE-1}"
 
@@ -266,7 +270,7 @@ listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
 
 pool_idle="${DISPATCH_TEST_POOL_IDLE-15s}"
 
-pool_budget="${DISPATCH_TEST_POOL_BUDGET-30}"
+pool_budget="${DISPATCH_TEST_POOL_BUDGET-38}"
 
 delivery_reconcile_env=()
 if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
@@ -277,6 +281,11 @@ if [ -n "${DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY:-}" ]; then
 fi
 if [ -n "${DISPATCH_TEST_DELIVERY_SHORT_HOLDS:-}" ]; then
   delivery_reconcile_env+=(DISPATCH_TEST_DELIVERY_SHORT_HOLDS="$DISPATCH_TEST_DELIVERY_SHORT_HOLDS")
+fi
+
+block_index_wake_env=()
+if [ -n "${DISPATCH_TEST_BLOCK_INDEX_WAKE:-}" ]; then
+  block_index_wake_env=(DISPATCH_TEST_BLOCK_INDEX_WAKE="$DISPATCH_TEST_BLOCK_INDEX_WAKE")
 fi
 
 process_heartbeat_env=()
@@ -335,13 +344,18 @@ fi
 
 nats_urls="${DISPATCH_E2E_NATS_URLS:-}"
 if [ -n "$nats_urls" ]; then
-  nats_env=(NATS_URLS="$nats_urls")
+  nats_env=(NATS_URLS="$nats_urls" ENVOY_MACHINE_ID=dispatch-local)
 else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi
 
 push_key="${DISPATCH_E2E_PUSH_VAPID_KEY:-}"
 push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"
+hooks_reset="${DISPATCH_E2E_NO_TEST_HOOKS-}"
+roles_env=()
+if [ -n "${DISPATCH_E2E_SERVER_ROLES:-}" ]; then
+  roles_env=(DISPATCH_ROLES="$DISPATCH_E2E_SERVER_ROLES")
+fi
 
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
@@ -352,21 +366,80 @@ done
 
 app_pem="$(openssl genrsa 2048 2>/dev/null)"
 
-migrate_database="$(cd "$(dirname "$0")" && pwd)/migrate-database.sh"
-cd "$(dirname "$0")/../../envoy"
+envoy_dir="$(cd "$(dirname "$0")/../../envoy" && pwd -P)"
 if [ -z "$server_bin" ]; then
-  flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch
-  server_bin=./dispatch-e2e
+  (cd "$envoy_dir" && flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch)
+  server_bin=$envoy_dir/dispatch-e2e
 fi
+probed=0
+listed_names=''
+if [ "$identity" != iap ]; then
+  probe_exit=0
+  listed_settings=$(env -i "$server_bin" settings 2>&1) || probe_exit=$?
+  if [ "$probe_exit" -eq 0 ]; then
+    probed=1
+    listed_names=$(printf '%s\n' "$listed_settings" | { grep -o '"DISPATCH_TEST_[A-Z0-9_]*"' || [[ $? == 1 ]]; })
+  elif [ "$probe_exit" -ne 2 ] ||
+    [[ $listed_settings != 'envoy-dispatch: unknown subcommand "settings"; the subcommands are '*', and envoy-dispatch with no argument serves' ]]; then
+    printf 'run-server.sh: %s settings failed (exit %s): %s\n' "$server_bin" "$probe_exit" "$listed_settings" >&2
+    exit 2
+  fi
+fi
+listed() { [ "$probed" = 0 ] || [[ $listed_names == *"\"$1\""* ]]; }
+if [ "$hooks_reset" = 0 ] && [ "$probed" = 1 ] && [ -z "$listed_names" ]; then
+  printf 'run-server.sh: %s lists no test-hook settings; set DISPATCH_E2E_NO_TEST_HOOKS=1 so managed resets stop and restart it instead of calling quiesce\n' "$server_bin" >&2
+  exit 2
+fi
+if ! listed DISPATCH_TEST_EMBEDDER_OFF && [ "$dev_embedder" != 1 ] && [ "$fake_embedder" != 1 ]; then
+  printf 'run-server.sh: %s cannot disable its embedder; use DISPATCH_E2E_EMBEDDER=1 with dev sign-in, or DISPATCH_E2E_EMBEDDER=fake with FAKE_EMBEDDER_PORT, before serving\n' "$server_bin" >&2
+  exit 2
+fi
+without_group() {
+  local what=$1
+  shift
+  [ "$#" -eq 0 ] || printf 'run-server.sh: the server lists no setting for %s, so it is started without: %s\n' "$what" "${*%%=*}" >&2
+}
+if ! listed DISPATCH_TEST_RUM_INTAKE_ORIGIN; then
+  without_group 'the RUM fixture' "${rum_env[@]}"
+  rum_env=()
+  rum_application_id=''
+fi
+if ! listed DISPATCH_TEST_MODEL_URL; then
+  without_group 'the fake model' "${generated_model_env[@]}"
+  generated_model_env=()
+fi
+only_listed=()
+if [ "$probed" = 1 ]; then
+  # shellcheck disable=SC2016 # the child bash expands these after env sets the final environment
+  only_listed=(bash -c 'left_out=()
+  for name in $(compgen -e); do
+    [[ $name != DISPATCH_TEST_* || $1 == *"\"$name\""* ]] || { left_out+=("$name"); unset "$name"; }
+  done
+  [ "${#left_out[@]}" -eq 0 ] || printf "run-server.sh: the server lists no such setting, so it is started without: %s\n" "${left_out[*]}" >&2
+  shift
+  exec "$@"' only-listed "$listed_names")
+fi
+
 migrate_env=()
 if [ "$migrate_step" = "1" ]; then
-  if ! env -i "$server_bin" migrate --help >/dev/null; then
+  if ! (
+    cd "$envoy_dir" &&
+      env -i "$server_bin" migrate --help >/dev/null
+  ); then
     echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
     exit 1
   fi
-  bash "$migrate_database" "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
+  if [ -n "$covered_migrations_build" ]; then
+    DISPATCH_E2E_MIGRATION_CWD="$envoy_dir" \
+      bash "$run_server_dir/migrate-database.sh" \
+        "$covered_migrations_build/envoy-dispatch" "$database_url" "$covered_migrations_build/web"
+  fi
+  DISPATCH_E2E_MIGRATION_CWD="$envoy_dir" \
+    bash "$run_server_dir/migrate-database.sh" \
+      "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
 fi
+cd "$envoy_dir"
 
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
@@ -387,6 +460,7 @@ exec "${listen[@]}" env \
   "${file_store_env[@]}" \
   "${fake_embedder_env[@]}" \
   "${model_env[@]}" \
+  "${generated_model_env[@]}" \
   "${signin_env[@]}" \
   "${rum_env[@]}" \
   DISPATCH_AGENT_TOKEN=e2e-token \
@@ -400,10 +474,12 @@ exec "${listen[@]}" env \
   "${nats_env[@]}" \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
+  "${block_index_wake_env[@]}" \
   "${process_heartbeat_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
   "${migrate_env[@]}" \
+  "${roles_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
   DISPATCH_TEST_HOOKS=1 \
@@ -422,4 +498,5 @@ exec "${listen[@]}" env \
   XDG_CACHE_HOME=/nonexistent \
   XDG_CONFIG_HOME=/nonexistent \
   XDG_DATA_HOME=/nonexistent \
+  "${only_listed[@]}" \
   "$server_bin"

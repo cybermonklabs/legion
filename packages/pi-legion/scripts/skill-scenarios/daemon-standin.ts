@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
+  existsSync,
   mkdtempSync,
   openSync,
   readFileSync,
@@ -34,7 +35,6 @@ import {
   LegionSignOffRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
-  LegionWaveReleaseRequest,
 } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type ZodSafeParseResult, z } from "zod";
@@ -203,6 +203,22 @@ function labelContract(checkout: string): number {
 }
 
 const LABEL = options.label;
+const taskStopRetired =
+  LABEL === undefined ||
+  existsSync(
+    path.join(
+      LABEL,
+      "packages/contracts/fixtures/daemon-api/contracts/20261230062630_retired-task-stop.json"
+    )
+  );
+const gateRegistrationRetired =
+  LABEL === undefined ||
+  existsSync(
+    path.join(
+      LABEL,
+      "packages/contracts/fixtures/daemon-api/contracts/20261231084340_gate-registration-removed.json"
+    )
+  );
 const ROLES_DIR = options.roles;
 if (ROLES_DIR !== undefined && !path.isAbsolute(ROLES_DIR))
   refuse(
@@ -450,7 +466,7 @@ type DispatchIssue = z.infer<typeof DispatchIssue>;
 async function issueOf(dispatch: StandinDispatch, key: string): Promise<DispatchIssue | Response> {
   const read = await dispatchRead(
     dispatch,
-    `/api/v1/issues/${encodeURIComponent(key)}`,
+    `/api/v2/issues/${encodeURIComponent(key)}`,
     DispatchIssue
   );
   if (!("refusal" in read)) return read.data;
@@ -507,7 +523,7 @@ async function planOwner(key: string): Promise<Response | undefined> {
   return failure(
     409,
     "ISSUE_ALREADY_RELEASED",
-    `${key} is ${unrecorded.status} in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo`
+    `${key} is ${unrecorded.status} in Dispatch and the daemon holds no record of it; a plan for an issue that the daemon has not recorded is registered only while the issue is triage, backlog, icebox or todo`
   );
 }
 
@@ -530,7 +546,7 @@ async function planCheck(request: {
     );
   }
   const artifactId = request.artifactId.toLowerCase();
-  const documentRoute = `/api/v1/artifacts/${encodeURIComponent(artifactId)}`;
+  const documentRoute = `/api/v2/artifacts/${encodeURIComponent(artifactId)}`;
   const document = await dispatchRead(DISPATCH, documentRoute, DispatchDocument);
   const notOnIssue = failure(
     404,
@@ -542,13 +558,13 @@ async function planCheck(request: {
   const latestVersion = document.data.approval.latest_version;
   let blocks: PlanRequest["blocks"] = [];
   if (request.version <= latestVersion) {
-    const route = `${documentRoute}/versions/${request.version}?blocks=true`;
+    const route = `${documentRoute}/versions/${request.version}?include=blocks`;
     const version = await dispatchRead(DISPATCH, route, DispatchVersion);
     if ("refusal" in version && version.storedFile) {
       return failure(
         409,
         "PLAN_VERSION_STORED_FILE",
-        `Dispatch serves version ${request.version} of ${artifactId} as a stored file's bytes, not as Markdown, so Legion cannot read a plan from it. Nothing was recorded; give register_plan a version of the plan written as Markdown`
+        `Dispatch serves version ${request.version} of ${artifactId} as a stored file's bytes, not as Markdown, so Legion cannot read a plan from it. Nothing was recorded; register a version of the plan that is written as Markdown`
       );
     }
     if ("refusal" in version) return version.refusal;
@@ -639,8 +655,6 @@ function ownerBody(
       return parseBody("LegionPhaseBackwardRequest", LegionPhaseBackwardRequest.safeParse(body));
     case "/legion/v1/tasks/stop":
       return parseBody("LegionTaskStopRequest", LegionTaskStopRequest.safeParse(body));
-    case "/legion/v1/waves/release":
-      return parseBody("LegionWaveReleaseRequest", LegionWaveReleaseRequest.safeParse(body));
     case "/legion/v1/gates/register":
       return parseBody("LegionGateRegisterRequest", LegionGateRegisterRequest.safeParse(body));
     default:
@@ -910,20 +924,41 @@ const server = Bun.serve({
   async fetch(request) {
     const url = new URL(request.url);
     const route = url.pathname;
+    const retiredStop =
+      request.method === "POST" && route === "/legion/v1/tasks/stop" && taskStopRetired;
+    const retiredGate =
+      request.method === "POST" && route === "/legion/v1/gates/register" && gateRegistrationRetired;
     let body: unknown;
-    if (request.method === "POST") {
+    if (request.method === "POST" && !retiredStop && !retiredGate) {
       try {
         body = await request.json();
       } catch {
         body = undefined;
       }
     }
-    const { response, mintedGrantId, logged } = await answer(
-      request.method,
-      route,
-      body,
-      url.searchParams.get("claim")
-    );
+    const result: Answer = retiredStop
+      ? {
+          response: failure(
+            410,
+            "ROUTE_REMOVED",
+            "The stop_task operation is removed. " +
+              "To cancel a task in a task-form plan, remove it from the next plan version while keeping at least one authored task in that version. " +
+              "Register the new version with the removed task's ID and the reason as a cancellation. " +
+              "A plan with ordered steps takes no cancellations. " +
+              "To stop work in a plan with ordered steps, or all work by the issue's local team, ask an authorized person to move the issue to Backlog in Dispatch. The tasks stay in the plan."
+          ),
+        }
+      : retiredGate
+        ? {
+            response: failure(
+              410,
+              "ROUTE_REMOVED",
+              "This route is removed: Dispatch reads the approval; there is nothing to register. " +
+                "Request approval of the issue's documents in Dispatch. Legion starts the work that needs the approval when a person approves."
+            ),
+          }
+        : await answer(request.method, route, body, url.searchParams.get("claim"));
+    const { response, mintedGrantId, logged } = result;
     const grantId = stringField(body, "grantId");
     const sessionId = stringField(body, "sessionId");
     const report = stringField(body, "report");

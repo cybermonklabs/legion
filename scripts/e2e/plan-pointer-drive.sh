@@ -117,27 +117,20 @@ json_field() {
 
 compose_prompt() {
   local dir=$1 module=$2 issue=$3
-  local -a args
   mkdir -p "$dir"
   LEGION_GH_PATH=$gh_path PLAYWRIGHT_BASE_URL=http://127.0.0.1:1 E2E_AGENT_TOKEN=e2e-token \
     bun "$root/scripts/e2e/plan-pointer-drive.ts" compose "$dir" "$module" "$issue" ||
     fail "the implementer's pane did not compose from $module"
-  eval "args=( $(cat "$dir/arg.txt") )" ||
-    fail "the composed argument in $dir/arg.txt is no shell word list"
-  [ "${#args[@]}" -eq 2 ] ||
-    fail "the composed argument in $dir/arg.txt is ${#args[@]} shell word(s), not the two the composer answers with: --append-system-prompt and the prompt file"
-  [ "${args[0]}" = "--append-system-prompt" ] ||
-    fail "the composed argument starts with '${args[0]}', not --append-system-prompt"
-  cp -- "${args[1]}" "$dir/prompt.txt" || fail "the composed prompt file ${args[1]} could not be read"
   [ -s "$dir/prompt.txt" ] || fail "the prompt composed from $module is empty"
 }
 
 begin prerequisites
 [ -n "$pg_dsn" ] ||
   fail "LEGION_TEST_PG_DSN is required: it names the loopback PostgreSQL server this run creates a database of its own on (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable)"
-for tool in bun go git jj psql curl dispatch python3 openssl; do
+for tool in bun go git jj psql curl dispatch python3 openssl jq; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
+read_entry_fields
 case "$pg_dsn" in
   postgres://* | postgresql://*) ;;
   *) fail "LEGION_TEST_PG_DSN must be a postgres:// or postgresql:// URL" ;;
@@ -245,8 +238,8 @@ run_attempt() {
     DISPATCH_E2E_AGENT_SECRETS_URL='' \
     start_process dispatch bash "$root/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" 600 "Dispatch to report its port" \
-    report_port "$run_dir/logs/dispatch.log" 'msg="dispatch: listening" addr=127\.0\.0\.1:'
-  dispatch_port=$(report_port "$run_dir/logs/dispatch.log" 'msg="dispatch: listening" addr=127\.0\.0\.1:') ||
+    dispatch_listening_port "$run_dir/logs/dispatch.log"
+  dispatch_port=$(dispatch_listening_port "$run_dir/logs/dispatch.log") ||
     fail "Dispatch logged no port; see $run_dir/logs/dispatch.log"
   dispatch_url=http://127.0.0.1:$dispatch_port
   await_start dispatch "$dispatch_pid" 60 "Dispatch to answer /api/v1/whoami" \

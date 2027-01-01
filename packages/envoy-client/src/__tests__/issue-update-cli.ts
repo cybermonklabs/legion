@@ -65,13 +65,13 @@ export function useIssueUpdateCli(
       if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
         return Response.json(issue);
       }
-      if (pathname === "/api/v1/issues/DSP-1" && request.method === "PATCH") {
+      if (pathname === "/api/v2/issues/DSP-1" && request.method === "PATCH") {
         const sent = Object.entries((body ?? {}) as Record<string, unknown>).filter(
           ([field]) => field in issue
         );
         const { artifacts: _documents, ...stored } = issue;
         return Response.json(
-          routeAnswer("PATCH /api/v1/issues/{key}", {
+          routeAnswer("PATCH /api/v2/issues/{key}", {
             ...stored,
             ...Object.fromEntries(sent),
             ...answered,

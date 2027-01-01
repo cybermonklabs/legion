@@ -5,10 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
-	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -38,62 +34,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 var updateStateFixtures = flag.Bool("update", false, "rewrite the daemon-api state fixtures this package writes")
-
-var apiGoldenFile = filepath.Join("..", "api", "state_golden_test.go")
-
-func apiSettings(t testing.TB, name string) string {
-	t.Helper()
-	text, err := stringConstant(apiGoldenFile, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return text
-}
-
-func stringConstant(path, name string) (string, error) {
-	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
-	if err != nil {
-		return "", fmt.Errorf("read the constant %s of %s: %w", name, path, err)
-	}
-	for _, decl := range file.Decls {
-		declared, ok := decl.(*ast.GenDecl)
-		if !ok || declared.Tok != token.CONST {
-			continue
-		}
-		for _, spec := range declared.Specs {
-			value, ok := spec.(*ast.ValueSpec)
-			if !ok {
-				continue
-			}
-			for i, ident := range value.Names {
-				if ident.Name != name {
-					continue
-				}
-				var literal *ast.BasicLit
-				if i < len(value.Values) {
-					literal, _ = value.Values[i].(*ast.BasicLit)
-				}
-				if literal == nil || literal.Kind != token.STRING {
-					return "", fmt.Errorf("%s declares the constant %s, but not as one string literal", path, name)
-				}
-				text, err := strconv.Unquote(literal.Value)
-				if err != nil {
-					return "", fmt.Errorf("unquote the constant %s of %s: %w", name, path, err)
-				}
-				if text == "" {
-					return "", fmt.Errorf("%s declares the constant %s as the empty string", path, name)
-				}
-				return text, nil
-			}
-		}
-	}
-	return "", fmt.Errorf("%s declares no constant %s: the settings fixture moved, and this read must follow it", path, name)
-}
 
 func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 	t.Parallel()
@@ -136,7 +79,10 @@ func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 			if own := api.DaemonAPIVersion(); !maps.Equal(taken, map[string]int{"daemon": own, "caller": own}) {
 				t.Fatalf("the state route marked the body %v, want the daemon and the caller mark both at %d, the marks of a caller at this daemon's own contract", taken, own)
 			}
-			testgolden.Check(t, apifixture.Path(tc.file), json.RawMessage(body), *updateStateFixtures, apifixture.StateFixturesRewrite)
+			path := apifixture.Path(tc.file)
+			encoded := testgolden.Encode(t, path, json.RawMessage(body))
+			testgolden.Capture(t, filepath.Join("daemon-api", tc.file), encoded)
+			testgolden.CheckText(t, path, encoded, *updateStateFixtures, apifixture.StateFixturesRewrite)
 		})
 	}
 }
@@ -190,14 +136,11 @@ func (s *seeding) served(c composition) []byte {
 		supervising.cacheStatuses = func() []sandbox.CacheStatus { return c.caches }
 	}
 	records := projectRecords{Store: s.records, project: cfg.Project}
-	engineCfg := engineConfig(cfg, "", nil)
-	engineCfg.Clock = clock.Now
-	admission := workflowAdmission(records, workflow.New(records, engineCfg, log, workflowtest.Core), cfg, clock.Now, log)
 	stateRun := ""
 	if cfg.DispatchURL != "" {
 		stateRun = stateTestRun
 	}
-	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, admission, nil, stateRun)
+	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, nil, stateRun, cfg.DispatchURL == "")
 	view.wakes = func() []supervise.WaitingWake { return c.wakes }
 	if c.dispatchTokens != nil {
 		if !cfg.DispatchTokenBroker {
@@ -318,7 +261,7 @@ func (s *seeding) in(what string, write func(ctx context.Context, tx pgx.Tx) err
 func (s *seeding) published(project string, at time.Time) {
 	s.t.Helper()
 	s.in("the state publication", func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `insert into state_publication (project, last_seq, last_at, store_id) values ($1, 43, $2, $3)`,
+		_, err := tx.Exec(ctx, `insert into state_publication (project, last_seq, last_at, store_id, claims_visible_at) values ($1, 43, $2, $3, $2)`,
 			project, at, "7c1e9a4d-3b52-4f08-a6d1-2e9b0c5f8a37")
 		return err
 	})
@@ -398,7 +341,7 @@ func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 	admitted, err := s.st.AdmitClaim(s.ctx, supervise.Claim{Token: c.Token, Project: c.Project, Tree: c.Tree, Issue: c.Issue,
 		Role: c.Role, State: supervise.StateQueued})
 	s.must("the admission of claim "+string(c.Token), err)
-	c.TreeEpoch = admitted.TreeEpoch
+	c.OperatorTree = admitted.OperatorTree
 	return s.writeAdmitted(c)
 }
 
@@ -411,7 +354,7 @@ func (s *seeding) claimMovedTo(c supervise.Claim) supervise.Claim {
 	}
 	admitted, err := s.st.AdmitClaim(s.ctx, stored)
 	s.must("the admission of claim "+string(c.Token), err)
-	c.TreeEpoch = admitted.TreeEpoch
+	c.OperatorTree = admitted.OperatorTree
 	return s.writeAdmitted(c)
 }
 

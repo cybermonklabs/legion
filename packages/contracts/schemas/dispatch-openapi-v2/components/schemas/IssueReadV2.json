@@ -14,6 +14,12 @@
       "format": "int64",
       "type": "integer"
     },
+    "approval_gate": {
+      "items": {
+        "$ref": "#/components/schemas/ApprovalGateLine"
+      },
+      "type": "array"
+    },
     "artifacts": {
       "items": {
         "$ref": "#/components/schemas/ArtifactV2"
@@ -41,6 +47,26 @@
     "blocks": {
       "items": {
         "type": "string"
+      },
+      "type": "array"
+    },
+    "cancelled_close_seq": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "check_in": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CheckInView"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "check_in_reminders": {
+      "items": {
+        "$ref": "#/components/schemas/CheckInReminderView"
       },
       "type": "array"
     },
@@ -86,6 +112,9 @@
       ],
       "type": "object"
     },
+    "conversation_nodes": {
+      "type": "boolean"
+    },
     "created_at": {
       "format": "date-time",
       "type": "string"
@@ -114,6 +143,9 @@
         "null",
         "string"
       ]
+    },
+    "eligible": {
+      "type": "boolean"
     },
     "external_links": {
       "items": {
@@ -169,6 +201,18 @@
     "plan_artifact_id": {
       "type": "string"
     },
+    "plan_needed_by": {
+      "items": {
+        "$ref": "#/components/schemas/IssuePlanNeed"
+      },
+      "type": "array"
+    },
+    "plan_needs": {
+      "items": {
+        "$ref": "#/components/schemas/IssuePlanNeed"
+      },
+      "type": "array"
+    },
     "primary_artifact_id": {
       "type": "string"
     },
@@ -189,6 +233,9 @@
     },
     "project": {
       "type": "string"
+    },
+    "pull_request": {
+      "$ref": "#/components/schemas/IssuePullRequest"
     },
     "rank": {
       "type": "string"
@@ -242,10 +289,27 @@
       "type": "string"
     },
     "status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
       "type": "string"
     },
     "title": {
       "type": "string"
+    },
+    "unmet_blockers": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "updated_at": {
       "format": "date-time",

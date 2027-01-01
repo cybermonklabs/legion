@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch answers `409 WRITE_ID_TAKEN` also where a unique index named `events_write_id` refuses a
+  second event with one `write_id`. A later release adds that index and then stops writing
+  `event_write_ids`. Until then `event_write_ids` refuses the second write, as before.
+time: 2027-01-01T05:16:00Z
+custom:
+    Issue: INFRA-10507

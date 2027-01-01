@@ -218,6 +218,7 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now,
 		PullRequestRead: !pull.legacy, PullRequest: pull.row, Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
 			write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
+			write.Reportable = step.place.Kind == record.PlaceStep && agent != "" && step.role != "acceptance"
 			write.StartedAt = new(now)
 			if head != "" {
 				write.StartCommit = new(head)
@@ -354,7 +355,7 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 	case phase.Accepting:
 		return record.OwnerClaim(issue)
 	case phase.Merging:
-		merged, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, at)
+		merged, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, s.Task(), at)
 		if err != nil || merged != nil {
 			return "", err
 		}
@@ -386,11 +387,25 @@ func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 
 func implementationAgent(w Walk, at phase.Phase) (claim.Role, bool) {
 	place, _ := w.placeIn(at)
-	step, ok := w.implementationPlace(place)
-	if !ok {
-		return "", false
+	reached := len(w.Steps)
+	if _, ok := record.StepAt(w.Steps, place); ok {
+		reached = place.Position
 	}
-	return claim.Role(w.Steps[step.Position-1].Role), true
+	var fallback claim.Role
+	var found bool
+	for i, step := range slices.Backward(w.Steps) {
+		if step.Type != plan.TypeImplementation {
+			continue
+		}
+		role := claim.Role(step.Role)
+		if i < reached {
+			return role, true
+		}
+		if !found {
+			fallback, found = role, true
+		}
+	}
+	return fallback, found
 }
 
 func ownersRetro(w Walk) bool {
@@ -498,7 +513,7 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, step standing) error {
-	pr, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, phase.Merging)
+	pr, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, task.String(), phase.Merging)
 	if err != nil || !record.MergedInMerging(pr, phase.Merging) {
 		return err
 	}
@@ -627,7 +642,7 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 func (e *Engine) splitAtProfile(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, launch uint64) error {
-	if token == "" || launch == 0 || !recordsSteps(issue) {
+	if token == "" || launch <= 1 || !recordsSteps(issue) {
 		return nil
 	}
 	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
@@ -638,6 +653,10 @@ func (e *Engine) splitAtProfile(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return run.Claim == token && run.Ref.Generation() == issue.Generation
 	}) {
 		return nil
+	}
+	owned, err := record.HasTaskWorkflowImport(ctx, tx, e.store, issue.Project, issue.Key)
+	if err != nil || owned {
+		return err
 	}
 	launches, err := e.store.AgentLaunches(ctx, tx, token, 0)
 	if err != nil {

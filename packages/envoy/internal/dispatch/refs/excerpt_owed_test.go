@@ -300,10 +300,10 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 		return slices.Sorted(maps.Keys(storedExcerptsOf(t, database.Pool, mains, target)))
 	}
 	if got := served(false, "CORE-1"); !slices.Equal(got, []string{settledRow.id}) {
-		t.Errorf("StoredExcerpts serves CORE-1 for %v, want only the document whose owed row is at its freshness (%s)", got, settledRow.id)
+		t.Errorf("StoredExcerptsOf serves CORE-1 for %v, want only the document whose owed row is at its freshness (%s)", got, settledRow.id)
 	}
 	if got := served(false, "CORE-2"); len(got) != 0 {
-		t.Errorf("StoredExcerpts serves CORE-2 for %v, a stamped row of a document owed whole; want none", got)
+		t.Errorf("StoredExcerptsOf serves CORE-2 for %v, a stamped row of a document owed whole; want none", got)
 	}
 	if got := served(true, "CORE-1"); !slices.Equal(got, []string{ours.id, previous.id, settledRow.id}) {
 		t.Errorf("the release before's read serves CORE-1 for %v, want each stamped row (%s, %s, %s): it reads no owed row, which is why a version owes the rows too while it lives",
@@ -374,7 +374,7 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 	}
 	requireFreshness(t, database.Pool, "the release before's record", previous.id, 2)
 	if got := served(false, "CORE-1"); !slices.Equal(got, []string{ours.id, previous.id, settledRow.id}) {
-		t.Errorf("after the records StoredExcerpts serves CORE-1 for %v, want %s and %s as well as %s", got, ours.id, previous.id, settledRow.id)
+		t.Errorf("after the records StoredExcerptsOf serves CORE-1 for %v, want %s and %s as well as %s", got, ours.id, previous.id, settledRow.id)
 	}
 	afterDue := due.Add(time.Second)
 	recordedListed := []ExcerptDrift{listed[0], listed[2], listed[4]}
@@ -553,9 +553,9 @@ func TestTheDriftQueryReadsTheOwedRowsAndRefsThroughAnIndex(t *testing.T) {
 		nextExcerptRetryQuery, []string{seqScansOff}))
 	requireRetirementsReadThroughKey(t, "the retry read of a wait under bound values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool,
 		nextExcerptRetryAtQuery, []string{seqScansOff}, at))
-	walkStart, walkBatch := "'"+staleExcerptsWalkStart+"'", fmt.Sprint(staleExcerptsBatch)
+	walkStart, walkBatch, walkEnd := "'"+staleExcerptsWalkStart+"'", fmt.Sprint(staleExcerptsBatch), "'"+lastDocument+"'"
 	requireRetirementsReadThroughKey(t, "the walk of stale documents under bound values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool,
-		staleExcerptDocumentsQuery, []string{seqScansOff}, staleExcerptsWalkStart, staleExcerptsBatch))
+		staleExcerptDocumentsQuery, []string{seqScansOff}, staleExcerptsWalkStart, staleExcerptsBatch, lastDocument))
 	requireRetirementsReadThroughKey(t, "a document's marking under bound values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool,
 		markStaleDocumentStatement, []string{seqScansOff}, retired.id))
 	connection, err := database.Pool.Acquire(ctx)
@@ -568,7 +568,7 @@ func TestTheDriftQueryReadsTheOwedRowsAndRefsThroughAnIndex(t *testing.T) {
 	requireRetirementsReadThroughKey(t, "the retry read of a wait, its generic plan", explaintest.GenericPlan(t, ctx, connection,
 		"next_excerpt_retry_at", nextExcerptRetryAtQuery, []string{"timestamptz"}, []string{"null"}, seqScansOff))
 	requireRetirementsReadThroughKey(t, "the walk of stale documents, its generic plan", explaintest.GenericPlan(t, ctx, connection,
-		"stale_excerpt_documents", staleExcerptDocumentsQuery, []string{"uuid", "bigint"}, []string{walkStart, walkBatch}, seqScansOff))
+		"stale_excerpt_documents", staleExcerptDocumentsQuery, []string{"uuid", "bigint", "uuid"}, []string{walkStart, walkBatch, walkEnd}, seqScansOff))
 	requireRetirementsReadThroughKey(t, "a document's marking, its generic plan", explaintest.GenericPlan(t, ctx, connection,
 		"mark_stale_document", markStaleDocumentStatement, []string{"text"}, []string{"'" + retired.id + "'"}, seqScansOff))
 
@@ -597,7 +597,7 @@ func TestTheDriftQueryReadsTheOwedRowsAndRefsThroughAnIndex(t *testing.T) {
 		{"the retry read of a wait", "next_excerpt_retry_at_retired_unkeyed", nextExcerptRetryAtQuery, "b.artifact_id", 2,
 			[]string{"timestamptz"}, []string{"null"}, requireRetirementsReadThroughKey},
 		{"the walk of stale documents", "stale_excerpt_documents_retired_unkeyed", staleExcerptDocumentsQuery, "a.id", 1,
-			[]string{"uuid", "bigint"}, []string{walkStart, walkBatch}, requireRetirementsReadThroughKey},
+			[]string{"uuid", "bigint", "uuid"}, []string{walkStart, walkBatch, walkEnd}, requireRetirementsReadThroughKey},
 		{"a document's marking", "mark_stale_document_retired_unkeyed", markStaleDocumentStatement, "$1::text::uuid", 1,
 			[]string{"text"}, []string{"'" + retired.id + "'"}, requireRetirementsReadThroughKey},
 	} {

@@ -25,9 +25,11 @@ import {
   optionalNumber,
   optionalString,
   type ReadingContext,
+  type ResolvedArtifact,
   stringArg,
 } from "./context";
 import { resolveMessageArgument } from "./conversation";
+import { conversationViewRead } from "./conversation-view";
 import {
   approvalLine,
   documentListLines,
@@ -42,6 +44,7 @@ import {
   refuseMissingPost,
   throughPostCorrections,
 } from "./failures";
+import { mentionsViewRead } from "./mentions-view";
 import { planViewRead } from "./plan-view";
 import {
   messageIdOf,
@@ -59,18 +62,19 @@ import {
   graphSections,
   issueCoverageOrReason,
   issueReferencesOrUnavailable,
+  legionStateOrReason,
+  linksEndingInside,
   typedBlockOf,
 } from "./render-graph";
 import {
   childrenSummary,
-  holdsSession,
+  edgesSetOnPurposeIn,
   issueSummary,
   liveAgents,
   logSummary,
   olderServerWarnings,
   readIssueReferences,
-  routeHeldBySession,
-  STRUCTURAL_EDGES_IN,
+  sessionsNamedBy,
 } from "./render-issue";
 import {
   askSummary,
@@ -102,7 +106,9 @@ export async function readCommand(
   } = context;
   const message = optionalString(args, "message");
   const history = optionalBoolean(args, "history") === true;
-  if (optionalString(args, "view") === "plan") return planViewRead(client, issue());
+  const view = optionalString(args, "view");
+  if (view === "plan") return planViewRead(client, issue());
+  if (view === "conversation") return conversationViewRead(client, issue());
   const picturesOf = (texts: readonly DatedText[]) =>
     readPictures(client, picturesNewestFirst(texts), shown, cut);
   const showImages = (pictures: PicturesRead) => {
@@ -163,13 +169,14 @@ export async function readCommand(
       ...showImages(pictures),
     };
   }
-  let refDocumentId: Promise<string> | undefined;
-  const documentIdOf = (ref: ParsedDispatchRef) => {
-    refDocumentId ??= resolveDocument(ref.owner, ref.artifact).then(
-      (resolved) => resolved.artifact.id
-    );
-    return refDocumentId;
+  let refDocument: Promise<ResolvedArtifact> | undefined;
+  const documentOf = (ref: ParsedDispatchRef) => {
+    refDocument ??= resolveDocument(ref.owner, ref.artifact);
+    return refDocument;
   };
+  const documentIdOf = async (ref: ParsedDispatchRef) => (await documentOf(ref)).artifact.id;
+  const refBySlug = async (ref: ParsedDispatchRef): Promise<ParsedDispatchRef> =>
+    ref.owner.kind === "issue" ? ref : { ...ref, artifact: (await documentOf(ref)).artifact.slug };
   const deletedPostClause = async (ref: ParsedDispatchRef): Promise<string> => {
     const item = ref.item;
     if (item === undefined || (item.kind !== "comment" && item.kind !== "message")) {
@@ -208,7 +215,7 @@ export async function readCommand(
     await refuseItemOffRef(input.tool, "ask", ref, stringArg(args, "ref"), askRead.ask, () =>
       documentIdOf(ref)
     );
-    const askRef = refTarget(ref, "ask", askRead.ask.id);
+    const askRef = refTarget(await refBySlug(ref), "ask", askRead.ask.id);
     const [pictures, incoming, outgoing] = await Promise.all([
       picturesOf(askTexts(askRead)),
       graphReferences(client, { to: askRef }, cut),
@@ -246,11 +253,12 @@ export async function readCommand(
       comment.comment,
       () => documentIdOf(ref)
     );
+    const commentRef = refTarget(await refBySlug(ref), "comment", id);
     if (history) {
       return {
         text: postHistorySummary(
           "Comment",
-          refTarget(ref, "comment", id),
+          commentRef,
           id,
           await throughPostCorrections(input.tool, configUrl, client.commentHistory(id, cut))
         ),
@@ -260,7 +268,6 @@ export async function readCommand(
             : { issue: comment.comment.issue_key, comment: id },
       };
     }
-    const commentRef = refTarget(ref, "comment", id);
     const [pictures, graph] = await Promise.all([
       picturesOf(datedBodies([comment.comment, ...(comment.replies ?? [])])),
       graphSections(client, commentRef, cut),
@@ -333,14 +340,13 @@ export async function readCommand(
   if (ownerArguments.ref?.kind === "block") {
     const ref = ownerArguments.ref;
     const blockRef = stringArg(args, "ref");
-    const holder = blockRef.slice(0, blockRef.indexOf("#"));
-    if (cut !== undefined) return blockAtCut(context, ref, holder, cut);
+    if (cut !== undefined) return blockAtCut(context, ref, cut);
     const askOfPart =
       ref.item?.kind === "ask" ? client.getAsk(ref.item.id).catch(() => undefined) : undefined;
     const [incoming, outgoing, partOf, typed] = await Promise.all([
       client.getReferences({ to: blockRef }).catch(async (error: unknown) => {
         if (ref.pin === undefined && dispatchAnswered(error, 404)) {
-          throw new Error(`No block ${ref.block} in ${holder}.${await deletedPostClause(ref)}`);
+          throw new Error(`No block ${ref.block} in ${ref.holder}.${await deletedPostClause(ref)}`);
         }
         throw error;
       }),
@@ -415,6 +421,15 @@ export async function readCommand(
     };
   }
   const issueKey = issue();
+  const referencesDirection = optionalString(args, "references");
+  if (referencesDirection === "in" || referencesDirection === "out") {
+    return mentionsViewRead(
+      client,
+      issueKey,
+      referencesDirection,
+      optionalNumber(args, "offset") ?? 0
+    );
+  }
   const readEvents: IssueReadOptions = {
     events: optionalBoolean(args, "all_events") === true ? "all" : optionalNumber(args, "events"),
   };
@@ -450,29 +465,34 @@ export async function readCommand(
   const referencesPromise = issueReferencesOrUnavailable(client, issueKey, cut);
   const read = await readPromise;
   const issueRef = dispatchIssueRef(read.issue.key);
-  const [references, structuralIn, outgoing, agents, pictures, coverage] = await Promise.all([
-    referencesPromise,
-    graphReferences(client, { to: issueRef, kind: STRUCTURAL_EDGES_IN }, cut),
-    graphReferences(client, { from: issueRef }, cut),
-    liveAgents(client, holdsSession(read.issue.claim) || routeHeldBySession(read.issue), cut),
-    picturesOf([
-      ...(read.issue.open_asks ?? []).flatMap((ask) => {
-        const question: string | undefined = ask.question;
-        return question === undefined ? [] : [{ text: question, at: ask.created_at }];
-      }),
-      ...(await eventTextsWhole(client, read.events, cut)),
-    ]),
-    issueCoverageOrReason(client, read.issue.key, cut),
-  ]);
+  const [references, setOnPurposeIn, inside, outgoing, agents, pictures, coverage, legion] =
+    await Promise.all([
+      referencesPromise,
+      edgesSetOnPurposeIn(client, issueRef, cut),
+      linksEndingInside(client, issueRef, cut),
+      graphReferences(client, { from: issueRef }, cut),
+      liveAgents(client, sessionsNamedBy(read.issue), cut),
+      picturesOf([
+        ...(read.issue.open_asks ?? []).flatMap((ask) => {
+          const question: string | undefined = ask.question;
+          return question === undefined ? [] : [{ text: question, at: ask.created_at }];
+        }),
+        ...(await eventTextsWhole(client, read.events, cut)),
+      ]),
+      issueCoverageOrReason(client, read.issue.key, cut),
+      legionStateOrReason(client, read.issue.key, cut),
+    ]);
   return {
     text: issueSummary(
       read.issue,
       read.events,
-      await readIssueReferences(client, issueRef, references, structuralIn, cut),
+      await readIssueReferences(client, read.issue.key, references, setOnPurposeIn, cut),
+      inside,
       pictures.lines,
       outgoing,
       linkBase,
       coverage,
+      legion,
       agents,
       cut?.asOf
     ),
@@ -485,13 +505,12 @@ export async function readCommand(
 async function blockAtCut(
   context: ReadingContext<CommandContext>,
   ref: ParsedDispatchRef,
-  holder: string,
   cut: ReadCut
 ): Promise<DispatchToolResult> {
   const { client, resolveDocument } = context;
   const blockID = ref.block ?? "";
   const missing = (clause = "") =>
-    new Error(`No block ${blockID} in ${holder} at ${cut.asOf}.${clause}`);
+    new Error(`No block ${blockID} in ${ref.holder} at ${cut.asOf}.${clause}`);
   const orMissing = (error: unknown): never => {
     throw dispatchAnswered(error, 404) || error instanceof DocumentNotFoundError
       ? missing()

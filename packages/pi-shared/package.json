@@ -49,6 +49,10 @@
       "types": "./src/startup-turn.ts",
       "bun": "./src/startup-turn.ts"
     },
+    "./host-intent": {
+      "types": "./src/host-intent.ts",
+      "bun": "./src/host-intent.ts"
+    },
     "./host-agent-registry": {
       "types": "./src/host-agent-registry.ts",
       "bun": "./src/host-agent-registry.ts"
@@ -64,6 +68,18 @@
     "./agent-stream": {
       "types": "./src/agent-stream.ts",
       "bun": "./src/agent-stream.ts"
+    },
+    "./agent-stream-children": {
+      "types": "./src/agent-stream-children.ts",
+      "bun": "./src/agent-stream-children.ts"
+    },
+    "./agent-stream-tools": {
+      "types": "./src/agent-stream-tools.ts",
+      "bun": "./src/agent-stream-tools.ts"
+    },
+    "./loop-slice": {
+      "types": "./src/loop-slice.ts",
+      "bun": "./src/loop-slice.ts"
     },
     "./delivery-pictures": {
       "types": "./src/delivery-pictures.ts",
@@ -105,6 +121,10 @@
       "types": "./src/legion-phase-ops.ts",
       "bun": "./src/legion-phase-ops.ts"
     },
+    "./task-report-store": {
+      "types": "./src/task-report-store.ts",
+      "bun": "./src/task-report-store.ts"
+    },
     "./legion-claim-core": {
       "types": "./src/legion-claim-core.ts",
       "bun": "./src/legion-claim-core.ts"
@@ -141,10 +161,6 @@
       "types": "./src/stall-limits.ts",
       "bun": "./src/stall-limits.ts"
     },
-    "./stall-watchdog": {
-      "types": "./src/stall-watchdog.ts",
-      "bun": "./src/stall-watchdog.ts"
-    },
     "./workspace-recreated": {
       "types": "./src/workspace-recreated.ts",
       "bun": "./src/workspace-recreated.ts"
@@ -164,6 +180,10 @@
     "./update-answered": {
       "types": "./src/update-answered.ts",
       "bun": "./src/update-answered.ts"
+    },
+    "./check-in-timer": {
+      "types": "./src/check-in-timer.ts",
+      "bun": "./src/check-in-timer.ts"
     },
     "./test/daemon-state": {
       "types": "./test/daemon-state.ts",

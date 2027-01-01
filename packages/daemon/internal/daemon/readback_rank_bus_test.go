@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -84,6 +84,7 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 
 	t.Run("a forged future foreign issue event", func(t *testing.T) {
 		r, read, _ := newRankCueBus(t)
+		r.store(r.issueUpdated("OTHER-1", "todo", 1))
 		event := r.issueUpdated("OTHER-1", "todo", 50)
 		r.handled(r.publishForeign(event))
 		requireRankCueAbsent(t, r, event.ID, read)
@@ -116,7 +117,7 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newBusRig(t)
 			r.cfg.ScopedNATSIntake = true
-			r.board.rankInputs = dispatch.RankReadSet{
+			r.board.rankInputs = issues.RankReadSet{
 				Projects: map[string]int64{r.cfg.Project: 1, "OTHER": 1},
 				Issues:   map[string]int64{"OTHER-1": 1},
 			}
@@ -179,7 +180,7 @@ func rankCueMarker(r *busRig, id int64) string {
 func newRankCueBus(t *testing.T) (*busRig, record.RankState, func()) {
 	t.Helper()
 	r := newBusRig(t)
-	r.board.rankInputs = dispatch.RankReadSet{
+	r.board.rankInputs = issues.RankReadSet{
 		Projects: map[string]int64{r.cfg.Project: 1, "OTHER": 1},
 		Issues:   map[string]int64{"OTHER-1": 1},
 	}
@@ -242,7 +243,7 @@ func giveUpFutureRankCue(t *testing.T, r *busRig, seq uint64, id int64, read rec
 	defer transport.CloseIdleConnections()
 	client := dispatch.New(r.board.url, api.DaemonAPIVersion(), transport)
 	consumers, err := intake.OpenConsumers(t.Context(), r.js, r.st.Pool(), intake.ConsumerSpec{
-		Project: r.cfg.Project, Repositories: []ghrepo.Repository{ghrepo.MustParse(liveRepo)},
+		Project: r.cfg.Project,
 		AckWait: time.Second, Logger: slog.New(slog.NewJSONHandler(r.logs, nil)),
 		NakDelay: 10 * time.Millisecond, NakDelayCap: 40 * time.Millisecond,
 		GiveUpDeliveries: 3, GiveUpAfter: 300 * time.Millisecond,

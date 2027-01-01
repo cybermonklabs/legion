@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -17,8 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const backfillRepo = "acme/widgets"
@@ -43,17 +45,25 @@ func (r backfillRequest) String() string {
 }
 
 type fakeInstallation struct {
-	id      int64
-	limit   int
-	answers int
-	omit    map[int]string
-	low     map[int]time.Duration
+	id          int64
+	limit       int
+	answers     int
+	omit        map[int]string
+	low         map[int]time.Duration
+	usedPercent int
+	usedUntil   time.Time
 }
 
 type fakeHead struct {
 	runs, suites, workflowRuns []map[string]any
+	earlierAttempts            []map[string]any
+	newestRuns                 map[int64][]map[string]any
+	attemptStatus, suiteStatus int
 	statuses                   []map[string]any
 	failPage                   int
+	refusal                    string
+	shortReads                 int
+	nullPage, movedPage        bool
 }
 
 type backfillGitHub struct {
@@ -98,6 +108,13 @@ var tokenPattern = regexp.MustCompile(`^Bearer ghs_([a-z]+)$`)
 
 func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	request := backfillRequest{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, agent: r.Header.Get("User-Agent"), at: g.clock.Now()}
+	if r.URL.Path == "/graphql" {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			g.t.Errorf("read the GraphQL request: %v", err)
+		}
+		request.query = string(body)
+	}
 	g.mu.Lock()
 	var inst *fakeInstallation
 	if match := tokenPattern.FindStringSubmatch(r.Header.Get("Authorization")); match != nil {
@@ -136,12 +153,17 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	case inst == nil:
 		githubtest.Unexpected(g.t, w, r)
-	case r.Method == http.MethodGet && r.URL.Path == "/rate_limit":
-		fmt.Fprintf(w, `{"resources":{"core":{"limit":%d,"used":1,"remaining":%d}}}`, inst.limit, inst.limit-1)
+	case r.Method == http.MethodPost && r.URL.Path == "/graphql":
+		g.writeRollups(w, request.query)
 	case r.Method == http.MethodGet && len(parts) == 6 && parts[0] == "repos" && parts[3] == "commits":
 		head := g.heads[parts[4]]
 		if head == nil {
 			head = &fakeHead{}
+		}
+		if head.refusal != "" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": head.refusal, "documentation_url": "https://docs.github.com/rest", "status": "422"})
+			return
 		}
 		switch parts[5] {
 		case "check-runs":
@@ -159,6 +181,33 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			head = &fakeHead{}
 		}
 		writeBackfillList(w, "workflow_runs", head.workflowRuns)
+	case r.Method == http.MethodGet && len(parts) == 8 && parts[0] == "repos" && parts[3] == "actions" && parts[4] == "runs" && parts[6] == "attempts":
+		for _, head := range g.heads {
+			for _, run := range head.earlierAttempts {
+				if fmt.Sprint(run["id"]) == parts[5] && fmt.Sprint(run["run_attempt"]) == parts[7] {
+					if head.attemptStatus != 0 {
+						w.WriteHeader(head.attemptStatus)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(run)
+					return
+				}
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	case r.Method == http.MethodGet && len(parts) == 6 && parts[0] == "repos" && parts[3] == "check-suites" && parts[5] == "check-runs":
+		suite, _ := strconv.ParseInt(parts[4], 10, 64)
+		for _, head := range g.heads {
+			if runs, held := head.newestRuns[suite]; held {
+				if head.suiteStatus != 0 {
+					w.WriteHeader(head.suiteStatus)
+					return
+				}
+				writeBackfillList(w, "check_runs", runs)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
 	default:
 		githubtest.Unexpected(g.t, w, r)
 	}
@@ -168,8 +217,11 @@ func (g *backfillGitHub) rateHeaders(header http.Header, inst *fakeInstallation,
 	limit, remaining, reset := 5000, 4999, request.at.Add(time.Hour)
 	if inst != nil {
 		limit, remaining = inst.limit, inst.limit-1
+		if request.at.Before(inst.usedUntil) {
+			remaining, reset = inst.limit*(100-inst.usedPercent)/100, inst.usedUntil
+		}
 		if ahead, low := inst.low[request.n]; low {
-			remaining, reset = inst.limit*60/100, request.at.Add(ahead)
+			remaining, reset = inst.limit*50/100, request.at.Add(ahead)
 		}
 	}
 	header.Set("X-RateLimit-Limit", strconv.Itoa(limit))
@@ -210,6 +262,82 @@ func (g *backfillGitHub) writeStatusPage(w http.ResponseWriter, r *http.Request,
 		statuses = head.statuses[first:last]
 	}
 	_ = json.NewEncoder(w).Encode(statuses)
+}
+
+func (g *backfillGitHub) writeRollups(w http.ResponseWriter, body string) {
+	var asked struct {
+		Variables map[string]any `json:"variables"`
+	}
+	if err := json.Unmarshal([]byte(body), &asked); err != nil {
+		g.t.Errorf("decode the GraphQL request: %v", err)
+	}
+	first, _ := asked.Variables["first"].(float64)
+	data := map[string]any{}
+	for i := 0; ; i++ {
+		index := strconv.Itoa(i)
+		sha, named := asked.Variables["s"+index].(string)
+		if !named {
+			break
+		}
+		after, _ := asked.Variables["a"+index].(string)
+		head := g.heads[sha]
+		if head == nil {
+			head = &fakeHead{}
+		}
+		data["h"+index] = map[string]any{"object": head.commit(sha, int(first), after)}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+}
+
+func (h *fakeHead) commit(sha string, first int, after string) any {
+	if h.refusal != "" {
+		return nil
+	}
+	suites := []map[string]any{}
+	for _, suite := range h.suites {
+		suites = append(suites, map[string]any{"databaseId": suite["id"], "status": strings.ToUpper(suite["status"].(string))})
+	}
+	return map[string]any{"oid": sha, "statusCheckRollup": h.rollup(first, after), "checkSuites": map[string]any{"nodes": suites}}
+}
+
+func (h *fakeHead) rollup(first int, after string) any {
+	if len(h.runs)+len(h.statuses) == 0 || after != "" && h.nullPage {
+		return nil
+	}
+	upper := func(value any) any {
+		if text, ok := value.(string); ok {
+			return strings.ToUpper(text)
+		}
+		return nil
+	}
+	nodes := []map[string]any{}
+	for _, run := range h.runs {
+		nodes = append(nodes, map[string]any{
+			"__typename": "CheckRun", "id": fmt.Sprintf("CR_%v", run["id"]), "databaseId": run["id"], "name": run["name"],
+			"status": upper(run["status"]), "conclusion": upper(run["conclusion"]),
+			"checkSuite": map[string]any{"databaseId": run["check_suite"].(map[string]any)["id"], "status": upper(run["status"])},
+		})
+	}
+	for _, status := range h.statuses {
+		nodes = append(nodes, map[string]any{
+			"__typename": "StatusContext", "id": fmt.Sprintf("SC_%v", status["id"]), "context": status["context"],
+			"state": upper(status["state"]), "createdAt": status["created_at"],
+		})
+	}
+	total := len(nodes)
+	if after == "" && h.shortReads > 0 {
+		h.shortReads--
+		nodes = nodes[:total-1]
+	}
+	begin, _ := strconv.Atoi(after)
+	end := min(begin+first, len(nodes))
+	page := nodes[begin:end]
+	if after != "" && h.movedPage {
+		page = nodes[begin-1 : end-1]
+	}
+	return map[string]any{"contexts": map[string]any{
+		"totalCount": total, "pageInfo": map[string]any{"hasNextPage": end < len(nodes), "endCursor": strconv.Itoa(end)}, "nodes": page,
+	}}
 }
 
 func fakeCheckRun(id, suite int64, sha, name, status, conclusion string) map[string]any {
@@ -265,11 +393,12 @@ type backfillRig struct {
 	clock   *clocktest.Fake
 	env     map[string]string
 	network http.RoundTripper
+	natsLog *slog.Logger
 }
 
 func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 	t.Helper()
-	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start)}
+	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start), network: http.DefaultTransport.(*http.Transport).Clone(), natsLog: envoybustest.Logger(t)}
 	r.activateLongAgo()
 	r.clock.MoveAtEachArm(t)
 	_, r.natsURL = testnats.Start(t)
@@ -280,20 +409,20 @@ func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	r.js = js
-	stream := bus.StreamConfig()
+	stream := envoybustest.StreamConfig()
 	stream.Replicas, stream.Storage = 1, nats.MemoryStorage
 	info, err := js.AddStream(&stream)
 	if err != nil {
-		t.Fatalf("make %s: %v", bus.Stream, err)
+		t.Fatalf("make %s: %v", testnatsstream.NotificationsStream, err)
 	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatalf("provision CI streams and consumers: %v", err)
 	}
-	epoch := bus.StreamEpoch(info.Created)
+	epoch := envoybustest.StreamEpoch(info.Created)
 	r.exec(`update ci_lane_controls set stream_epoch = $1 where generation = 1`, epoch)
 	r.exec(`insert into ci_event_positions
 		(durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
-		values ($1, 0, $2, 0, now(), now())`, bus.DispatchCINotificationsDurable, epoch)
+		values ($1, 0, $2, 0, now(), now())`, cievidence.NotificationsDurable, epoch)
 	r.github = newBackfillGitHub(t, r.clock)
 	_, pemText := githubtest.Key(t)
 	r.env = map[string]string{
@@ -306,7 +435,9 @@ func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 func (r *backfillRig) startIntake() {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	connect := func(name string) (*bus.Client, error) { return bus.Connect([]string{r.natsURL}, bus.WithName(name)) }
+	connect := func(name string) (*envoybustest.Client, error) {
+		return envoybustest.Connect([]string{r.natsURL}, envoybustest.WithName(name), envoybustest.WithLogger(r.natsLog))
+	}
 	stop, err := delivery.StartDedicatedCIIntake(ctx, connect, r.db.Pool, storetest.RawLeases(r.t, r.db.Pool), nil, delivery.CIWindow{})
 	if err != nil {
 		cancel()
@@ -319,7 +450,7 @@ func (r *backfillRig) startIntake() {
 	testwait.Until(r.t, "the copy, receipt and repair intake checkpoints", func() (string, bool) {
 		var count int
 		err := r.db.Pool.QueryRow(ctx, `select count(*) from ci_event_positions where worker = 0 and durable = any($1)`,
-			[]string{bus.DispatchCICopiesPosition, cievidence.ReceiptsDurable, bus.DispatchCINotificationsDurable}).Scan(&count)
+			[]string{envoybustest.DispatchCICopiesPosition, cievidence.ReceiptsDurable, cievidence.NotificationsDurable}).Scan(&count)
 		return fmt.Sprintf("positions=%d, error=%v", count, err), err == nil && count == 3
 	})
 }
@@ -339,6 +470,14 @@ func (r *backfillRig) exec(sql string, args ...any) {
 		r.t.Fatalf("%s: %v", sql, err)
 	}
 }
+
+func (r *backfillRig) cover(sha string) {
+	r.t.Helper()
+	r.exec(coverHead, backfillRepo, sha)
+}
+
+const coverHead = `insert into ci_lane_covers (generation, repo, head_sha, covered_at, covered_delivery)
+	select max(generation), lower($1), $2, now(), 'backfill:lane_start_cover:rig' from ci_lane_controls where op = 'activate'`
 
 func (r *backfillRig) openPR(number int, sha string) {
 	r.t.Helper()
@@ -389,7 +528,7 @@ func wholeRun(sha string, id, suite int64, name string) []string {
 func (r *backfillRig) run(args ...string) (int, string) {
 	r.t.Helper()
 	var out bytes.Buffer
-	code := runCIBackfill(r.t.Context(), args, envGetter(r.env), &out, &out, r.clock, r.network)
+	code := runCIBackfill(r.t.Context(), args, envGetter(r.env), &out, &out, r.clock, r.network, r.natsLog)
 	return code, out.String()
 }
 
@@ -428,19 +567,9 @@ func headRequests(requests []backfillRequest, sha string) []backfillRequest {
 	return named
 }
 
-func countedRequests(requests []backfillRequest) []backfillRequest {
-	var counted []backfillRequest
-	for _, request := range requests {
-		if request.path != "/rate_limit" {
-			counted = append(counted, request)
-		}
-	}
-	return counted
-}
-
 func tokenCalls(requests []backfillRequest, owner string) []backfillRequest {
 	var calls []backfillRequest
-	for _, request := range countedRequests(requests) {
+	for _, request := range requests {
 		if request.owner == owner {
 			calls = append(calls, request)
 		}
@@ -483,10 +612,10 @@ func (r *backfillRig) laneControl(op string, generation int64, id string) time.T
 	}
 	msg := &nats.Msg{Subject: envelope.Topic, Data: data, Header: nats.Header{nats.MsgIdHdr: []string{c.MessageID()}}}
 	ack, err := r.js.PublishMsg(msg)
-	if err != nil || ack.Stream != bus.Stream {
-		r.t.Fatalf("publish the lane's %s, generation %d on %s: ack=%+v, err=%v", op, generation, bus.Stream, ack, err)
+	if err != nil || ack.Stream != testnatsstream.NotificationsStream {
+		r.t.Fatalf("publish the lane's %s, generation %d on %s: ack=%+v, err=%v", op, generation, testnatsstream.NotificationsStream, ack, err)
 	}
-	r.awaitCIAck(bus.Stream, bus.DispatchCINotificationsDurable, ack.Sequence)
+	r.awaitCIAck(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, ack.Sequence)
 	return testwait.Until(r.t, fmt.Sprintf("the intake to apply the lane's %s, generation %d", op, generation), func() (time.Time, bool) {
 		r.failParked(c.MessageID())
 		var recorded time.Time
@@ -557,7 +686,7 @@ func (r *backfillRig) deliverStatus(sha, name, state string, id int64, created t
 	if err != nil || ack.Stream != cievidence.CopiesStream {
 		r.t.Fatalf("publish the status %d on %s: ack=%+v, err=%v", id, cievidence.CopiesStream, ack, err)
 	}
-	r.awaitCIAck(cievidence.CopiesStream, bus.DispatchCIDurable, ack.Sequence)
+	r.awaitCIAck(cievidence.CopiesStream, envoybustest.DispatchCIDurable, ack.Sequence)
 	testwait.Until(r.t, "the intake to apply "+delivery, func() (bool, bool) {
 		r.failParked(delivery)
 		var applied bool
@@ -577,13 +706,12 @@ func (r *backfillRig) awaitCIAck(stream, durable string, seq uint64) {
 	})
 }
 
-func (r *backfillRig) recordLaneGap() time.Time {
+func (r *backfillRig) recordLaneGap(now time.Time) time.Time {
 	r.t.Helper()
-	now := time.Now().UTC()
 	var to time.Time
 	if err := r.db.Pool.QueryRow(context.Background(), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
 		select stream_epoch, last_applied_seq + 1, last_applied_seq + 5, $1, $2 from ci_event_positions where durable = $3 and worker = 0
-		returning gap_to`, now.Add(-time.Minute), now, bus.DispatchCICopiesPosition).Scan(&to); err != nil {
+		returning gap_to`, now.Add(-time.Minute), now, envoybustest.DispatchCICopiesPosition).Scan(&to); err != nil {
 		r.t.Fatalf("record a lane gap after the intake's position: %v", err)
 	}
 	return to
@@ -617,8 +745,8 @@ func (r *backfillRig) storeRunAt(sha string, id, suite int64, name string, creat
 func (r *backfillRig) storeStatusAt(sha, name, state string, id int64, created time.Time) {
 	r.t.Helper()
 	r.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, status_id, state, created_at,
-			first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-		values ($1, 1, $2, $3, $4, $5, $6, $7, $7, $7, 1, 1, $8)`,
+			first_stored_at, last_delivery_at, last_message_at, newer_at, stream_seq, stream_epoch, delivery)
+		values ($1, 1, $2, $3, $4, $5, $6, $7, $7, $7, $7, 1, 1, $8)`,
 		backfillRepo, sha, name, id, state, created, time.Now().UTC(), "seeded-"+name)
 }
 

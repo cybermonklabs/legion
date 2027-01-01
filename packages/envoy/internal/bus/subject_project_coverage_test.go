@@ -20,6 +20,7 @@ var subjectProjectCensus = map[string][]string{
 	"notifications.github.>":                               {"notifications.github.>"},
 	"notifications.slack.>":                                {"notifications.slack.>"},
 	"notifications.legion.>":                               {"notifications.legion.>"},
+	PrivateLegionWakeSubjects():                            {contracts.PrivateSubject("PRIV", LegionWakeTopic)},
 	"notifications.ghostwispr.>":                           {"notifications.ghostwispr.>"},
 	"notifications.whatsapp.>":                             {"notifications.whatsapp.>"},
 	"notifications.team.>":                                 {"notifications.team.>"},
@@ -30,6 +31,7 @@ var subjectProjectCensus = map[string][]string{
 		KeptTopicPrefix + "cursor.>",
 		KeptRoleForPrefix + ">",
 		KeptExpiredSubjectPrefix + ">",
+		KeptDaemonSubject("*", ">"),
 	},
 	SessionResumeSubjectPrefix + ">":                       {SessionResumeSubjectPrefix + ">"},
 	TakeoverSubjectPrefix + ">":                            {TakeoverSubjectPrefix + ">"},
@@ -65,9 +67,20 @@ func TestEveryFamilyTheBusCarriesHasASubjectProjectRow(t *testing.T) {
 			if !SubjectContains(subject, family) {
 				t.Errorf("the census puts family %q under %q, which does not contain it", family, subject)
 			}
-			if !slices.ContainsFunc(rows, func(row string) bool { return SubjectContains(row, family) }) {
+			if !slices.ContainsFunc(rows, func(row string) bool { return SubjectContains(row, contracts.PublicForm(family)) }) {
 				t.Errorf("family %q has no contracts.SubjectProject row, so every name of it reads as no project", family)
 			}
+		}
+	}
+	for _, built := range []struct{ subject, project string }{
+		{KeptDaemonSubject("INFRA", "legion-infra-infra-12-architect"), "INFRA"},
+		{KeptDaemonSubject("PRIV", "legion-infra-controller"), "PRIV"},
+		{KeptDaemonSubject(contracts.NoProject, "legion-infra-controller"), contracts.NoProject},
+		{KeptDaemonSubject("*", "legion-infra-controller"), contracts.NoProject},
+		{contracts.PrivateSubject("PRIV", LegionWakeTopic), "PRIV"},
+	} {
+		if project, _, ok := contracts.SubjectProject(built.subject); !ok || project != built.project {
+			t.Errorf("contracts.SubjectProject(%q) = %q, %v; want %q, true", built.subject, project, ok, built.project)
 		}
 	}
 }

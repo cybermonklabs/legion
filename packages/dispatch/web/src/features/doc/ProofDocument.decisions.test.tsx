@@ -610,6 +610,74 @@ test("a pane's decision block hosts its answer form and tells its host which que
   }
 });
 
+test("a draw of the document that changes nothing of a decision block does not draw the block again", async () => {
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["asks", "CORE-1"], [blockAsk]);
+  issueAskRows = [{ ...blockAsk, last_reply: null }];
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
+    ask: blockAsk,
+    answers: [],
+    edits: [],
+    claimant: null,
+    followers: [],
+    route: null,
+    route_status: null,
+    route_holder: null,
+    route_status_reason: null,
+    replies: [],
+  });
+  const { editors, sync, view } = renderProofDocument({ queryClient });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const editor = editors[0];
+    if (editor === undefined) throw new Error("editor missing");
+    const nodeViews = editor.viewProps.nodeViews as Record<
+      string,
+      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
+    >;
+    const construct = nodeViews.ask;
+    if (construct === undefined) throw new Error("the ask node view was not installed");
+    const node = askNode({ urgency: "high" });
+    const drawn = { block: 0, document: 0 };
+    Object.defineProperties(node.attrs, {
+      blockId: {
+        get: () => {
+          drawn.document += 1;
+          return "b-1";
+        },
+      },
+      urgency: {
+        get: () => {
+          drawn.block += 1;
+          return "high";
+        },
+      },
+    });
+    act(() => {
+      editor.root.append(construct(node).dom);
+    });
+    const section = editor.root.querySelector("section[data-dispatch-ask-block]");
+    if (section === null) throw new Error("the ask block shell was not mounted");
+    await within(section as HTMLElement).findByRole("radio", { name: "Ship Release it" });
+    await waitFor(() => expect(getAsk).toHaveBeenCalledWith("ask-1"));
+    const before = { ...drawn };
+    expect(before.block).toBeGreaterThan(0);
+    await act(async () => {
+      queryClient.setQueryData<Artifact>(["artifact", "artifact-1"], (current) => ({
+        ...(current ?? artifact),
+        updated_at: "2026-11-16T09:00:00Z",
+      }));
+    });
+    expect(drawn.document, "the document is drawn again").toBeGreaterThan(before.document);
+    expect(drawn.block, "the block's own draws").toBe(before.block);
+  } finally {
+    getAsk.mockRestore();
+    view.unmount();
+  }
+});
+
 test.each([
   {
     name: "the live text's asks",

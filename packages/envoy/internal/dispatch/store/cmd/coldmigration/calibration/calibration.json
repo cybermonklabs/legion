@@ -1,0 +1,24 @@
+{
+  "baseline": "20261231211518_baseline.up.sql",
+  "commit": "70dde9aa276da31da3dad07fbaf245a51a23ba7b",
+  "job": "https://github.com/cybermonklabs/legion/actions/runs/53041142472/job/164240648373",
+  "runner": "ubuntu-24.04",
+  "processor": "AMD EPYC 9V74 80-Core Processor",
+  "load": "6.21",
+  "race": true,
+  "set": {
+    "files": 74,
+    "time_ns": 2322140793,
+    "blocks": 779872
+  },
+  "replay": {
+    "files": 1279,
+    "time_ns": 16286969919,
+    "blocks": 1290964
+  },
+  "newest": {
+    "files": 300,
+    "time_ns": 5188084793,
+    "blocks": 326688
+  }
+}

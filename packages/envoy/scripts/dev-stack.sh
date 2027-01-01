@@ -29,9 +29,10 @@ DEFAULT_READINESS_REQUEST_SECONDS=5
 
 usage() {
   cat <<'EOF'
-Usage: dev-stack.sh [--database-url <postgres url>] [--binaries <dir>] [--callout]
+Usage: dev-stack.sh [--database-url <postgres url>] [--binaries <dir>] [--callout [--without-dispatch]]
                     [--project-access] [--approve [--approve-allow-all]]
                     [--no-private-projects-bucket] [--broker-bin <file>] [--dispatch-bin <file>] [--help]
+       dev-stack.sh --build-only <dir>
 
 Boot dev-oidc-issuer, the secrets broker, a throwaway NATS, the Envoy listener and the Dispatch
 server on one machine, each on a port the kernel chooses, and print the exports a second shell
@@ -48,9 +49,15 @@ that is not an executable file, is refused, naming each, before anything is crea
 Build them from this revision: a natsd built before -claim-for existed refuses it, and this run
 passes it at the first start, then -a and -p at each restart.
 
+With --build-only, build those binaries into <dir> and stop. It needs no Postgres URL.
+
 With --callout, run the hub behind the NATS auth service in two brokers, and the listener and
 Dispatch with NATS service tokens rather than no credential. The hub then takes WebSocket clients
 over TLS too, at DEV_STACK_NATS_WSS_URL, by a certificate that DEV_STACK_NATS_WSS_CA trusts.
+
+With --callout --without-dispatch, run only the services the session callout tests use.
+The stack leaves out the Dispatch process, its database and its machine sign-in route.
+The fixture starts with a complete list of private projects, which is empty for this run.
 
 With --no-private-projects-bucket, leave the private-projects topology bucket absent for a
 cold-start test. Otherwise fixturebuckets provisions it before Dispatch and the listener start.
@@ -91,9 +98,11 @@ EOF
 }
 
 CALLOUT=false
+WITH_DISPATCH=true
 PRIVATE_PROJECTS_BUCKET=true
 DATABASE_URL_OPTION=""
 BINARIES_OPTION=""
+BUILD_ONLY=""
 PROJECT_ACCESS=false
 APPROVE=false
 APPROVE_ALLOW_ALL=false
@@ -117,6 +126,10 @@ while [ "$#" -gt 0 ]; do
       CALLOUT=true
       shift
       ;;
+    --without-dispatch)
+      WITH_DISPATCH=false
+      shift
+      ;;
     --no-private-projects-bucket)
       PRIVATE_PROJECTS_BUCKET=false
       shift
@@ -136,6 +149,14 @@ while [ "$#" -gt 0 ]; do
         exit 2
       fi
       shift
+      ;;
+    --build-only)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "dev-stack: --build-only needs the directory to build the stack's binaries in" >&2
+        exit 2
+      fi
+      BUILD_ONLY="$2"
+      shift 2
       ;;
     --project-access)
       PROJECT_ACCESS=true
@@ -181,6 +202,16 @@ if [ "$APPROVE_ALLOW_ALL" = true ] && [ "$APPROVE" != true ]; then
   echo "dev-stack: --approve-allow-all opens the allow list of --approve's block, so it needs --approve" >&2
   exit 2
 fi
+if [ "$WITH_DISPATCH" = false ]; then
+  if [ "$CALLOUT" != true ]; then
+    echo "dev-stack: --without-dispatch requires --callout" >&2
+    exit 2
+  fi
+  if [ -n "$DISPATCH_BIN_OPTION" ]; then
+    echo "dev-stack: --dispatch-bin cannot be used with --without-dispatch" >&2
+    exit 2
+  fi
+fi
 
 for bound in DEV_STACK_STOP_GRACE_SECONDS DEV_STACK_READINESS_REQUEST_SECONDS; do
   if [[ -v $bound ]] && ! [[ ${!bound} =~ ^[1-9][0-9]{0,3}$ ]]; then
@@ -189,6 +220,47 @@ for bound in DEV_STACK_STOP_GRACE_SECONDS DEV_STACK_READINESS_REQUEST_SECONDS; d
   fi
 done
 READINESS_REQUEST_SECONDS="${DEV_STACK_READINESS_REQUEST_SECONDS:-$DEFAULT_READINESS_REQUEST_SECONDS}"
+
+STACK_ENTRIES=(broker=./cmd/cipherd dev-oidc-issuer=./cmd/dev-oidc-issuer)
+if [ "$WITH_DISPATCH" = true ]; then
+  STACK_ENTRIES+=(dispatch=./cmd/dispatch)
+fi
+STACK_ENTRIES+=(listener=./cmd/listener agent-secrets=./cmd/cipher agent-secrets-helper=./cmd/cipher-helper
+  natsd=./internal/testnats/cmd/natsd natsprobe=./cmd/natsprobe
+  fixturebuckets=./internal/testnats/cmd/fixturebuckets)
+if [ "$PROJECT_ACCESS" = true ]; then
+  STACK_ENTRIES+=(dev-airlock-stands=./cmd/dev-proxy-stands)
+fi
+STACK_PACKAGES=()
+STACK_SERVER_PACKAGES=()
+STACK_BINARIES=()
+for stack_entry in "${STACK_ENTRIES[@]}"; do
+  STACK_BINARIES+=("${stack_entry%%=*}")
+  case "${stack_entry%%=*}" in
+    natsd | fixturebuckets) STACK_SERVER_PACKAGES+=("${stack_entry#*=}") ;;
+    *) STACK_PACKAGES+=("${stack_entry#*=}") ;;
+  esac
+done
+
+build_binaries() {
+  local out="$1" stack_entry built
+  echo "dev-stack: building ${STACK_BINARIES[*]}..." >&2
+  (
+    cd "$ENVOY_DIR"
+    GOTOOLCHAIN=auto go build -o "$out/" "${STACK_PACKAGES[@]}"
+    GOTOOLCHAIN=auto go build $(scripts/nats-server-stamp.sh) -o "$out/" "${STACK_SERVER_PACKAGES[@]}"
+  )
+  for stack_entry in "${STACK_ENTRIES[@]}"; do
+    built="${stack_entry#*=}"
+    built="${built##*/}"
+    [ "$built" = "${stack_entry%%=*}" ] || mv "$out/$built" "$out/${stack_entry%%=*}"
+  done
+}
+if [ -n "$BUILD_ONLY" ]; then
+  mkdir -p "$BUILD_ONLY"
+  build_binaries "$(cd "$BUILD_ONLY" && pwd)"
+  exit 0
+fi
 
 ADMIN_URL="${DATABASE_URL_OPTION:-${LEGION_TEST_PG_DSN:-${DATABASE_URL:-}}}"
 if [ -z "$ADMIN_URL" ]; then
@@ -212,20 +284,6 @@ if ! [[ "$ADMIN_URL" =~ ^(postgres(ql)?://[^/?]+)/[^/?]*(\?.*)?$ ]]; then
 fi
 POSTGRES_SERVER="${BASH_REMATCH[1]}"
 POSTGRES_QUERY="${BASH_REMATCH[3]:-}"
-
-STACK_ENTRIES=(broker=./cmd/cipherd dev-oidc-issuer=./cmd/dev-oidc-issuer dispatch=./cmd/dispatch
-  listener=./cmd/listener agent-secrets=./cmd/cipher agent-secrets-helper=./cmd/cipher-helper
-  natsd=./internal/testnats/cmd/natsd natsprobe=./cmd/natsprobe
-  fixturebuckets=./internal/testnats/cmd/fixturebuckets)
-if [ "$PROJECT_ACCESS" = true ]; then
-  STACK_ENTRIES+=(dev-airlock-stands=./cmd/dev-proxy-stands)
-fi
-STACK_PACKAGES=()
-STACK_BINARIES=()
-for stack_entry in "${STACK_ENTRIES[@]}"; do
-  STACK_BINARIES+=("${stack_entry%%=*}")
-  STACK_PACKAGES+=("${stack_entry#*=}")
-done
 
 if [ -n "$BINARIES_OPTION" ]; then
   unusable=()
@@ -443,11 +501,17 @@ echo "dev-stack: workdir $WORK_DIR" >&2
 
 admin_psql -c "create database ${BROKER_DB};"
 BROKER_DB_CREATED=true
-admin_psql -c "create database ${DISPATCH_DB};"
-DISPATCH_DB_CREATED=true
-echo "dev-stack: created databases $BROKER_DB and $DISPATCH_DB" >&2
+database_urls=("$BROKER_DATABASE_URL")
+databases="$BROKER_DB"
+if [ "$WITH_DISPATCH" = true ]; then
+  admin_psql -c "create database ${DISPATCH_DB};"
+  DISPATCH_DB_CREATED=true
+  database_urls+=("$DISPATCH_DATABASE_URL")
+  databases="$BROKER_DB and $DISPATCH_DB"
+fi
+echo "dev-stack: created databases $databases" >&2
 
-for url in "$BROKER_DATABASE_URL" "$DISPATCH_DATABASE_URL"; do
+for url in "${database_urls[@]}"; do
   want="${url%%\?*}"
   want="${want##*/}"
   connected="$(server_psql "$url" -v ON_ERROR_STOP=1 -Atqc 'select current_database()')"
@@ -464,16 +528,7 @@ if [ -n "$BINARIES_OPTION" ]; then
     cp "$BINARIES_OPTION/$binary" "$BIN_DIR/$binary"
   done
 else
-  echo "dev-stack: building ${STACK_BINARIES[*]}..." >&2
-  (
-    cd "$ENVOY_DIR"
-    GOTOOLCHAIN=auto go build -o "$BIN_DIR/" "${STACK_PACKAGES[@]}"
-  )
-  for stack_entry in "${STACK_ENTRIES[@]}"; do
-    built="${stack_entry#*=}"
-    built="${built##*/}"
-    [ "$built" = "${stack_entry%%=*}" ] || mv "$BIN_DIR/$built" "$BIN_DIR/${stack_entry%%=*}"
-  done
+  build_binaries "$BIN_DIR"
 fi
 if [ -n "$BROKER_BIN_OPTION" ]; then
   echo "dev-stack: running $BROKER_BIN_OPTION as the broker" >&2
@@ -518,17 +573,24 @@ nats_address_in() {
   sed -n 's/.*Listening for client connections on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$1" | head -n1
 }
 listener_addr_in() { jq -Rnr '[inputs | fromjson? | objects | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$1"; }
-dispatch_addr_in() { sed -n 's/.*msg="dispatch: listening" addr=\([^ ]*\).*/\1/p' "$1" | head -n1; }
+dispatch_addr_in() {
+  jq -Rnr "$entry_fields"'[inputs | line_fields | select(.message == "dispatch: listening") | .addr | strings][0] // empty' "$1"
+}
 kept_port_in() { grep -o '^[0-9][0-9]*$' "$1" | head -n1; }
 
-echo "dev-stack: holding a port for Dispatch..." >&2
-python3 "$HELD_PORT" keep --host 127.0.0.1 --port-file "$KEEPER_PORT_FILE" --socket "$KEEPER_SOCKET" \
-  >"$KEEPER_LOG" 2>&1 &
-KEEPER_PID=$!
-await 'the Dispatch port keeper' "$KEEPER_PID" "$KEEPER_LOG" "$KEEPER_PORT_FILE" 'the port it holds' kept_port_in
-DISPATCH_PORT="$awaited"
-DISPATCH_URL="http://127.0.0.1:${DISPATCH_PORT}"
-approve_dispatch_setup
+dispatch_broker_env=()
+if [ "$WITH_DISPATCH" = true ]; then
+  entry_fields=$(<"$REPO_ROOT/packages/dispatch/e2e/acceptance/dispatch-lines.jq")
+  echo "dev-stack: holding a port for Dispatch..." >&2
+  python3 "$HELD_PORT" keep --host 127.0.0.1 --port-file "$KEEPER_PORT_FILE" --socket "$KEEPER_SOCKET" \
+    >"$KEEPER_LOG" 2>&1 &
+  KEEPER_PID=$!
+  await 'the Dispatch port keeper' "$KEEPER_PID" "$KEEPER_LOG" "$KEEPER_PORT_FILE" 'the port it holds' kept_port_in
+  DISPATCH_PORT="$awaited"
+  DISPATCH_URL="http://127.0.0.1:${DISPATCH_PORT}"
+  approve_dispatch_setup
+  dispatch_broker_env=(BROKER_MACHINE_LOGIN_URL="$DISPATCH_URL/credentials/machine" BROKER_DISPATCH_SIGNIN=on)
+fi
 
 (umask 077 && od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$SIGNIN_SECRET_FILE")
 (umask 077 && od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$DEVICE_SECRET_FILE")
@@ -557,11 +619,8 @@ echo "dev-stack: dev-oidc-issuer $ISSUER_URL" >&2
 
 NATS_HOST=""
 start_natsd() {
-  local natsd_args=("${callout_natsd_args[@]}") at address_args=(-claim-for "$$")
-  for at in "${!natsd_args[@]}"; do
-    [ "${natsd_args[$at]}" != -m ] || natsd_args[at + 1]=$2
-    [ "${natsd_args[$at]}" != -callout-wss-port ] || natsd_args[at + 1]=$3
-  done
+  local natsd_args=("${callout_natsd_args[@]}") address_args=(-claim-for "$$")
+  [ "$CALLOUT" = false ] || natsd_args+=(-m "$2" -callout-wss-port "$3")
   [ -z "$NATS_HOST" ] || address_args=(-a "$NATS_HOST")
   : >"$NATS_LOG"
   env -i PATH="$PATH" TZ=UTC "$BIN_DIR/natsd" "${address_args[@]}" -p "$1" -store_dir "$WORK_DIR/nats-store" \
@@ -573,8 +632,14 @@ start_natsd() {
 }
 provision_buckets() {
   local -a private_args=()
-  [ "$PRIVATE_PROJECTS_BUCKET" != true ] || private_args=(-private-projects)
-  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" "${private_args[@]}" >"$FIXTUREBUCKETS_LOG" 2>&1; then
+  if [ "$PRIVATE_PROJECTS_BUCKET" = true ]; then
+    if [ "$WITH_DISPATCH" = true ]; then
+      private_args=(-private-projects)
+    else
+      private_args=(-private-projects-synced)
+    fi
+  fi
+  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" -ci-evidence "${private_args[@]}" >"$FIXTUREBUCKETS_LOG" 2>&1; then
     echo "dev-stack: fixturebuckets could not provision $1; see $FIXTUREBUCKETS_LOG" >&2
     exit 1
   fi
@@ -626,8 +691,7 @@ start_broker() {
     BROKER_LISTEN_ADDR="127.0.0.1:0" \
     BROKER_PUBLIC_URL="http://127.0.0.1:0" \
     BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0" \
-    BROKER_MACHINE_LOGIN_URL="$DISPATCH_URL/credentials/machine" \
-    BROKER_DISPATCH_SIGNIN=on \
+    "${dispatch_broker_env[@]}" \
     BROKER_SECRETS_PREFIX="$SECRETS_PREFIX" \
     BROKER_SECRETS_STORE="memory" \
     BROKER_MEMORY_SECRETS_FILE="$MEMORY_SECRETS_FILE" \
@@ -713,42 +777,50 @@ start_listener
 LISTENER_URL="http://$LISTENER_ADDRESS"
 echo "dev-stack: listener $LISTENER_URL" >&2
 
-DISPATCH_TOKEN_VALUE="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
-project_access_dispatch_env
-echo "dev-stack: starting dispatch at $DISPATCH_URL..." >&2
-: >"$DISPATCH_LOG"
-dispatch_settings=(PATH="$PATH"
-  HOME="$WORK_DIR/dispatch-home"
-  XDG_CONFIG_HOME="$WORK_DIR/dispatch-home/config"
-  XDG_DATA_HOME="$WORK_DIR/dispatch-home/data"
-  XDG_CACHE_HOME="$WORK_DIR/dispatch-home/cache"
-  DATABASE_URL="$DISPATCH_DATABASE_URL"
-  DISPATCH_LISTEN_FD=3
-  DISPATCH_LISTEN_HOST=127.0.0.1
-  DISPATCH_SERVER_URL="$DISPATCH_SERVER_URL_SETTING"
-  DISPATCH_IDENTITY=cookie
-  "${DISPATCH_SIGNIN_SETTINGS[@]}"
-  DISPATCH_AGENT_TOKEN="$DISPATCH_TOKEN_VALUE"
-  DISPATCH_AGENT_SECRETS_URL="$BROKER_URL"
-  DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$ACCOUNT_TOKEN_FILE"
-  DISPATCH_WEB_DIST="$REPO_ROOT/packages/dispatch/web/dist"
-  ENVOY_URL="$LISTENER_URL"
-  ENVOY_TOKEN="$LISTENER_API_TOKEN"
-  ENVOY_ACCOUNT_TOKEN_FILE="$DISPATCH_LISTENER_TOKEN_FILE"
-  NATS_URLS="$NATS_URL"
-  "${DISPATCH_ACCESS_ENV[@]}"
-  "${callout_dispatch_env[@]}")
-dispatch_passed=()
-for setting in "${dispatch_settings[@]}"; do
-  dispatch_passed+=(--pass "${setting%%=*}")
-done
-start_with_only "$DISPATCH_LOG" "${dispatch_settings[@]}" -- \
-  "$PYTHON3_BIN" "$HELD_PORT" exec --from "$KEEPER_SOCKET" --fd-env DISPATCH_LISTEN_FD "${dispatch_passed[@]}" -- "$BIN_DIR/dispatch"
-DISPATCH_PID=$started_pid
-await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_LOG" 'the address it serves on' dispatch_addr_in
-DISPATCH_URL="http://$awaited"
-await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_URL/api/v1" 'its route index answering' answered_at
-echo "dev-stack: dispatch $DISPATCH_URL" >&2
+dispatch_exports=""
+if [ "$WITH_DISPATCH" = true ]; then
+  DISPATCH_TOKEN_VALUE="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+  project_access_dispatch_env
+  echo "dev-stack: starting dispatch at $DISPATCH_URL..." >&2
+  : >"$DISPATCH_LOG"
+  dispatch_settings=(PATH="$PATH"
+    HOME="$WORK_DIR/dispatch-home"
+    XDG_CONFIG_HOME="$WORK_DIR/dispatch-home/config"
+    XDG_DATA_HOME="$WORK_DIR/dispatch-home/data"
+    XDG_CACHE_HOME="$WORK_DIR/dispatch-home/cache"
+    DATABASE_URL="$DISPATCH_DATABASE_URL"
+    DISPATCH_LISTEN_FD=3
+    DISPATCH_LISTEN_HOST=127.0.0.1
+    DISPATCH_SERVER_URL="$DISPATCH_SERVER_URL_SETTING"
+    DISPATCH_IDENTITY=cookie
+    "${DISPATCH_SIGNIN_SETTINGS[@]}"
+    DISPATCH_AGENT_TOKEN="$DISPATCH_TOKEN_VALUE"
+    DISPATCH_AGENT_SECRETS_URL="$BROKER_URL"
+    DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$ACCOUNT_TOKEN_FILE"
+    DISPATCH_WEB_DIST="$REPO_ROOT/packages/dispatch/web/dist"
+    ENVOY_URL="$LISTENER_URL"
+    ENVOY_TOKEN="$LISTENER_API_TOKEN"
+    ENVOY_ACCOUNT_TOKEN_FILE="$DISPATCH_LISTENER_TOKEN_FILE"
+    NATS_URLS="$NATS_URL"
+    ENVOY_MACHINE_ID="$DISPATCH_MACHINE_ID"
+    "${DISPATCH_ACCESS_ENV[@]}"
+    "${callout_dispatch_env[@]}")
+  dispatch_passed=()
+  for setting in "${dispatch_settings[@]}"; do
+    dispatch_passed+=(--pass "${setting%%=*}")
+  done
+  start_with_only "$DISPATCH_LOG" "${dispatch_settings[@]}" -- \
+    "$PYTHON3_BIN" "$HELD_PORT" exec --from "$KEEPER_SOCKET" --fd-env DISPATCH_LISTEN_FD "${dispatch_passed[@]}" -- "$BIN_DIR/dispatch"
+  DISPATCH_PID=$started_pid
+  await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_LOG" 'the address it serves on' dispatch_addr_in
+  DISPATCH_URL="http://$awaited"
+  await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_URL/healthz" 'a healthy /healthz' answered_at
+  echo "dev-stack: dispatch $DISPATCH_URL" >&2
+  dispatch_exports="
+  export AGENT_SECRETS_APPROVE_URL=$DISPATCH_URL
+  export DISPATCH_URL=$DISPATCH_URL
+  export DISPATCH_TOKEN=$DISPATCH_TOKEN_VALUE"
+fi
 
 cat >"$METADATA_SCRIPT" <<PY
 #!/usr/bin/env python3
@@ -864,15 +936,12 @@ dev-stack: ready.
   export PATH=$(printf %q "$BIN_DIR"):\$PATH
   export AGENT_SECRETS_URL=$BROKER_URL
   export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$(printf %q "$ACCOUNT_TOKEN_FILE")
-  export AGENT_SECRETS_APPROVER=$APPROVER_LOGIN
-  export AGENT_SECRETS_APPROVE_URL=$DISPATCH_URL
+  export AGENT_SECRETS_APPROVER=$APPROVER_LOGIN$dispatch_exports
   export AGENT_SECRETS_HELPER_SOCK=$(printf %q "$WORK_DIR/helper.sock")
   export AGENT_SECRETS_OPERATOR_FILE=$(printf %q "$OPERATOR_FILE")
   export AGENT_SECRETS_MACHINE_FILE=$(printf %q "$WORK_DIR/machine.json")
   export AGENT_SECRETS_STATE_FILE=$(printf %q "$WORK_DIR/sessions.json")
   export AGENT_SECRETS_KEY_DIR=$(printf %q "$WORK_DIR/keys")
-  export DISPATCH_URL=$DISPATCH_URL
-  export DISPATCH_TOKEN=$DISPATCH_TOKEN_VALUE
   export ENVOY_URL=$LISTENER_URL
   export ENVOY_TOKEN=$LISTENER_API_TOKEN
   export NATS_URLS=$NATS_URL
@@ -888,6 +957,9 @@ dev-stack: ready.
   export DEV_STACK_METADATA_SCRIPT=$(printf %q "$METADATA_SCRIPT")$callout_exports
 $(project_access_exports)
 $(approve_exports)
+EOF
+if [ "$WITH_DISPATCH" = true ]; then
+  cat <<EOF
 
   the token clients (Go and TypeScript alike), for a session that trades this machine's identity
   or signs a person in. The exchange's answer is a Dispatch access token acting for
@@ -998,6 +1070,19 @@ $(approve_exports)
 
   Press Ctrl-C to stop every process and drop both databases.
 EOF
+else
+  cat <<EOF
+
+  binaries:   $BIN_DIR
+  logs:       $LOG_DIR
+  database:   $databases on $DISPLAY_SERVER
+
+  kill -USR1 \$DEV_STACK_PID restarts natsd on the same port and store, and kill -USR2
+  \$DEV_STACK_PID the listener on the same port.
+
+  Press Ctrl-C to stop every process and drop the broker database.
+EOF
+fi
 
 stop_process() {
   running_child "$1" || return 0
@@ -1051,8 +1136,8 @@ while :; do
   sleep 1 &
   ticker=$!
   status=0
-  wait -n -p stopped "$ticker" "$KEEPER_PID" "$LISTENER_KEEPER_PID" "$ISSUER_PID" "$NATS_PID" \
-    "$BROKER_PID" "$LISTENER_PID" "$DISPATCH_PID" || status=$?
+  wait -n -p stopped "$ticker" ${KEEPER_PID:+"$KEEPER_PID"} "$LISTENER_KEEPER_PID" "$ISSUER_PID" "$NATS_PID" \
+    "$BROKER_PID" "$LISTENER_PID" ${DISPATCH_PID:+"$DISPATCH_PID"} || status=$?
   case "${stopped:-}" in
     "" | "$ticker") ;;
     *) break ;;

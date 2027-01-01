@@ -8,18 +8,19 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { statesOf } from "../../__tests__/registry-states";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
+import { type CredentialRequests, useCredentialRequests } from "../../api/credential-pending";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/useWrites";
 import { runningAgent } from "./agent-fixture";
 import { CredentialRequestsSection } from "./CredentialRequestsSection";
-import { type CredentialRequests, useCredentialRequests } from "./pending";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -74,7 +75,7 @@ function renderSection(
   );
 }
 
-test("renders every pending credential request, linking a secret row to its broker page and a machine row to /credentials/machine", async () => {
+test("renders every pending credential request, linking a secret row to its broker page in a new tab and a machine row to /credentials/machine", async () => {
   const machineRow: CredentialPendingRow = {
     dispatch_scopes: null,
     identifiers: ["worker-7.example.com"],
@@ -97,13 +98,17 @@ test("renders every pending credential request, linking a secret row to its brok
   expect(screen.getByText("Machine login")).toBeDefined();
   expect(screen.getByText("ANTHROPIC_API_KEY")).toBeDefined();
   expect(screen.getByText("worker-7.example.com")).toBeDefined();
-  const secret = screen.getByRole("link", { name: /Secret request.*ANTHROPIC_API_KEY/s });
+  const secret = screen.getByRole("link", {
+    name: /Secret request.*ANTHROPIC_API_KEY.*\(opens in a new tab\)$/s,
+  });
   expect(secret).toHaveAttribute("href", "https://secrets.example.com/approve/req-1");
-  expect(secret.getAttribute("target")).toBeNull();
+  expect(secret).toHaveAttribute("target", "_blank");
+  expect(secret).toHaveAttribute("rel", "noopener noreferrer");
   const machine = await screen.findByRole("link", {
     name: /Machine login.*worker-7\.example\.com/s,
   });
   expect(machine).toHaveAttribute("href", "/credentials/machine");
+  expect(machine.getAttribute("target")).toBeNull();
   expect(screen.getAllByText("No session named.")).toHaveLength(2);
 });
 
@@ -404,33 +409,38 @@ test("a refused dismissal shows the broker's message and reads the list again", 
   }
 });
 
-test("a dismissal the reader stopped says it may have been made, not that it failed", async () => {
-  const dismiss = spyOn(api, "dismissCredentialRequest").mockRejectedValue(
-    new NetworkError("/api/v1/credentials/requests/req-9/dismiss", new TypeError("Failed to fetch"))
-  );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  jest.useFakeTimers();
-  try {
-    renderSection({ requests: [expiredSecretRow()], status: "listed" }, client);
-    const user = userOnFakeClock();
-    await user.click(
-      screen.getByRole("button", { name: "Dismiss expired secret request DEEL_API_KEY" })
+test.each(lateEndings)(
+  "a dismissal %s says it may have been made, not that it failed",
+  async (_ending, { end, stopped }) => {
+    const dismiss = spyOn(api, "dismissCredentialRequest").mockRejectedValue(
+      new NetworkError("/api/v2/credential-requests/req-9/state", new TypeError("Failed to fetch"))
     );
-    await stopTheLateWrite(client);
-    const row = screen.getByText("DEEL_API_KEY").closest("li") as HTMLElement;
-    expect(
-      within(row).getByText(
-        stoppedWriteNote("the dismissal of this request", "made", {
-          anew: "Pressing Dismiss again sends a new dismissal.",
-        })
-      )
-    ).toBeDefined();
-    expect(within(row).queryByText("Could not dismiss this request.")).toBeNull();
-  } finally {
-    realClock();
-    dismiss.mockRestore();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    jest.useFakeTimers();
+    try {
+      renderSection({ requests: [expiredSecretRow()], status: "listed" }, client);
+      const user = userOnFakeClock();
+      await user.click(
+        screen.getByRole("button", { name: "Dismiss expired secret request DEEL_API_KEY" })
+      );
+      expect(writesOf(client).rows()).toMatchObject([{ keyed: true, status: "sending" }]);
+      await end(client, dismiss);
+      const row = screen.getByText("DEEL_API_KEY").closest("li") as HTMLElement;
+      expect(
+        within(row).getByText(
+          stoppedWriteNote("the dismissal of this request", "made", {
+            anew: "Pressing Dismiss again sends a new dismissal.",
+            stopped,
+          })
+        )
+      ).toBeDefined();
+      expect(within(row).queryByText("Could not dismiss this request.")).toBeNull();
+    } finally {
+      realClock();
+      dismiss.mockRestore();
+    }
   }
-});
+);
 
 function ListedSection(): ReactNode {
   return <CredentialRequestsSection credentials={useCredentialRequests()} />;

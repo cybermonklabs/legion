@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -178,6 +179,37 @@ func TestBigQueryRejectsNonfiniteSpend(t *testing.T) {
 			got, err := reader.readSpend(t.Context(), []string{"session-a"})
 			if err == nil {
 				t.Fatalf("spend = %v, want a read error for %s", got, usd)
+			}
+		})
+	}
+}
+
+func TestBigQueryRequestKeepsItsWireForm(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		ids    []string
+		values string
+	}{
+		{"null input", nil, "[]"},
+		{"empty input", []string{}, "[]"},
+		{"ids", []string{"session-a", "<session>&"}, `[{"value":"session-a"},{"value":"\u003csession\u003e\u0026"}]`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				want := `{"maxResults":10000,"parameterMode":"NAMED","query":"SELECT \u003cids\u003e","queryParameters":[{"name":"ids","parameterType":{"arrayType":{"type":"STRING"},"type":"ARRAY"},"parameterValue":{"arrayValues":` + row.values + `}}],"timeoutMs":10000,"useLegacySql":false}`
+				if string(body) != want {
+					t.Errorf("BigQuery request = %s, want %s", body, want)
+				}
+				_, _ = io.WriteString(w, `{"jobComplete":true,"jobReference":{"jobId":"job"},"schema":{}}`)
+			}))
+			defer server.Close()
+			reader := &Reader{cfg: Config{BigQueryAPI: server.URL}, client: server.Client()}
+			if _, err := reader.bigQuery(t.Context(), "example-project", "SELECT <ids>", row.ids); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
@@ -424,7 +456,7 @@ func TestTheOOMKillCounterNamesThePodByItsContainersID(t *testing.T) {
 		mu    sync.Mutex
 		asked []string
 	)
-	recording := &http.Client{Transport: roundTrip(func(request *http.Request) (*http.Response, error) {
+	recording := &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(request.Body)
 		if err != nil {
 			return nil, err
@@ -467,7 +499,7 @@ func TestTheDiskIsTheNamedVolumesClaim(t *testing.T) {
 		mu    sync.Mutex
 		asked []string
 	)
-	recording := &http.Client{Transport: roundTrip(func(request *http.Request) (*http.Response, error) {
+	recording := &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(request.Body)
 		if err != nil {
 			return nil, err
@@ -529,7 +561,7 @@ func TestBindingsUseOnlyTheProtectedExporterAndWholeLocation(t *testing.T) {
 		},
 	}, &calls)
 	defer prometheus.Close()
-	client := &http.Client{Transport: roundTrip(func(request *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		body, err := request.GetBody()
 		if err != nil {
 			return nil, err
@@ -619,10 +651,6 @@ func TestAReaderWithNoLocationsReadsNoPod(t *testing.T) {
 		t.Fatalf("series queries = %d, want none", got)
 	}
 }
-
-type roundTrip func(*http.Request) (*http.Response, error)
-
-func (f roundTrip) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
 // Refusals names each field a query cannot hold, so the boot can name each setting.
 func TestRefusalsNameEachFieldAQueryCannotHold(t *testing.T) {

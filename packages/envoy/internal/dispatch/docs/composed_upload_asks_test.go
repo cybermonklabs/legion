@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -196,7 +197,7 @@ func TestAnAgentsComposedUploadKeepsTheAnsweredAskWhenItsNeighboursChange(t *tes
 	}
 }
 
-func composedUploadAnsweredAsk(t *testing.T, service *Service, artifactID, document string) model.Ask {
+func composedUploadAnsweredAsk(t *testing.T, service *Service, artifactID, document string) asks.Ask {
 	t.Helper()
 	seedServiceText(t, service, artifactID, document)
 	settleCurrentGeneration(t, service, artifactID)
@@ -237,33 +238,33 @@ func documentAskBlockIDs(t *testing.T, service *Service, artifactID string) []st
 	return ids
 }
 
-func askRowsOn(t *testing.T, service *Service, artifactID string) []model.Ask {
+func askRowsOn(t *testing.T, service *Service, artifactID string) []asks.Ask {
 	t.Helper()
 	rows, err := service.store.Pool.Query(context.Background(),
-		`select `+AskColumns+` from asks a where a.block_artifact_id = $1 order by a.created_at, a.id`, artifactID)
+		`select `+asks.Columns+` from asks a where a.block_artifact_id = $1 order by a.created_at, a.id`, artifactID)
 	if err != nil {
 		t.Fatalf("read the document's asks: %v", err)
 	}
 	defer rows.Close()
-	var asks []model.Ask
+	var read []asks.Ask
 	for rows.Next() {
-		ask, err := ScanAsk(rows)
+		ask, err := asks.Scan(rows)
 		if err != nil {
 			t.Fatalf("scan one of the document's asks: %v", err)
 		}
-		asks = append(asks, ask)
+		read = append(read, ask)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the document's asks: %v", err)
 	}
-	return asks
+	return read
 }
 
-func askRowSummary(ask model.Ask) string {
+func askRowSummary(ask asks.Ask) string {
 	return fmt.Sprintf("row %s on block %s asking %q, %s, carrying %s", ask.ID, blockOf(ask), ask.Question, ask.State, answerOf(ask))
 }
 
-func askRowSummaries(asks []model.Ask) string {
+func askRowSummaries(asks []asks.Ask) string {
 	summaries := make([]string, len(asks))
 	for index, ask := range asks {
 		summaries[index] = askRowSummary(ask)
@@ -271,14 +272,14 @@ func askRowSummaries(asks []model.Ask) string {
 	return strings.Join(summaries, "; ")
 }
 
-func blockOf(ask model.Ask) string {
+func blockOf(ask asks.Ask) string {
 	if ask.BlockID == nil {
 		return "none"
 	}
 	return *ask.BlockID
 }
 
-func answerOf(ask model.Ask) string {
+func answerOf(ask asks.Ask) string {
 	if ask.Answer == nil {
 		return "no answer"
 	}

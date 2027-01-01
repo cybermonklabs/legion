@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --previous-release --resolve-tag\n       %s --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only | --gotags <tags>] --out <dir> [--receipt <file>]\n       %s --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]\n' "$0" "$0" "$0" "$0" >&2
+  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --previous-release --resolve-tag\n       %s --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]\n       %s --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]\n' "$0" "$0" "$0" "$0" >&2
   exit 2
 }
 
@@ -62,7 +62,6 @@ web_only=
 repo=
 archive=
 node_modules=
-gotags=
 out=
 receipt=
 while (($# > 0)); do
@@ -103,11 +102,6 @@ while (($# > 0)); do
     node_modules=$2
     shift 2
     ;;
-  --gotags)
-    (($# >= 2)) && [[ -n "$2" ]] || usage
-    gotags=$2
-    shift 2
-    ;;
   --out)
     (($# >= 2)) || usage
     out=$2
@@ -132,7 +126,6 @@ done
 [[ -z "$resolve" || -z "$receipt" ]] || usage
 [[ -z "$resolve" || -z "$repo" ]] || usage
 [[ -z "$resolve" || -z "$node_modules" ]] || usage
-[[ -z "$gotags" || -n "$archive" && -z "$web_only" ]] || usage
 [[ -z "$resolve" || -z "$archive" ]] || usage
 
 required=()
@@ -148,7 +141,7 @@ done
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
 readonly root
-readonly release_floor=legion-envoy-v51.5.9
+readonly release_floor=legion-envoy-v90.0.0
 source_repo=${repo:-$root}
 readonly source_repo
 
@@ -184,7 +177,7 @@ if [[ -z "$web_only" && -z "$repo" && -z "$archive" ]]; then
   floor_sha=$(git -C "$root" rev-parse --verify --quiet "$release_floor^{commit}") ||
     fail "this repository has no tag $release_floor, the oldest release a build of this script may be. Fetch the tags, then run this script again."
   git -C "$root" merge-base --is-ancestor "$floor_sha" "$sha" ||
-    fail "$commit ($sha) is older than the release $release_floor. It is the rollback floor, so the two-build tests take no earlier release as the earlier build."
+    fail "$commit ($sha) is older than the release $release_floor. It is the rollback floor, so a build of this script by tag or commit takes no earlier release. Bazel's release builds come from --archive and need only FLOOR_COMMIT of dispatch-build-pins.txt to be older (release-source.sh)."
 fi
 if [[ -n "$resolve" ]]; then
   if [[ "$resolve" == tag ]]; then sha=$commit; fi
@@ -221,8 +214,13 @@ if [[ -n "$node_modules" ]]; then
 else
   (cd -- "$src" && bun install --frozen-lockfile --ignore-scripts) || fail "bun install --frozen-lockfile --ignore-scripts failed in the archive of $sha."
 fi
-(cd -- "$src/packages/contracts" && bun run gen:go && bun run build) ||
-  fail "the contracts build (gen:go, build) of $sha failed."
+generation=$(cd -- "$src/packages/contracts" && bun -e '
+  const { scripts } = await Bun.file("package.json").json();
+  process.stdout.write("gen:go:envoy-web" in scripts ? "gen:go:envoy-web" : "gen:go");
+') || fail "could not read the contracts' generation commands of $sha."
+readonly generation
+(cd -- "$src/packages/contracts" && bun run "$generation" && bun run build) ||
+  fail "the contracts build ($generation, build) of $sha failed."
 (cd -- "$src/packages/dispatch" && DISPATCH_BUILD="$sha" bun --bun run build:web) || fail "the web build (bun --bun run build:web) of $sha failed."
 [[ -f "$src/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
 cp -R -- "$src/packages/dispatch/web/dist" "$out/web"
@@ -233,7 +231,7 @@ if [[ -z "$web_only" ]]; then
   bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
   (cd -- "$src/packages/envoy" &&
-    GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -tags "testhooks${gotags:+,$gotags}" -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
+    GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -tags testhooks -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
     fail "go build ./cmd/dispatch of $sha failed."
 
   readonly dispatch_dir=$src/packages/envoy/internal/dispatch

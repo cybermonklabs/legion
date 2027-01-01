@@ -6,6 +6,7 @@ import { SHELL_COMMAND_REPORT_TEXT, shellCommandFrom } from "@legion/contracts/a
 import { until } from "@legion/test-fixtures/wait";
 import {
   checkShellRefusal,
+  createCommandScope,
   executeShellCommand,
   getRunningCommand,
   type ShellHostAdapter,
@@ -64,6 +65,7 @@ function makeHostAdapter(
   _host: HostKind,
   hostState: HostState,
   callbacks?: {
+    beforeExecute?: ShellHostAdapter["beforeExecute"];
     onCommandStarted?: (resolve: () => void) => ShellHostAdapter["onCommandStarted"];
     onReport?: ShellHostAdapter["onReport"];
     onContextInject?: ShellHostAdapter["onContextInject"];
@@ -79,6 +81,7 @@ function makeHostAdapter(
   return {
     session,
     shellConfig: () => defaultShellConfig,
+    beforeExecute: callbacks?.beforeExecute,
     onCommandStarted: callbacks?.onCommandStarted?.(() => {}),
     onReport: callbacks?.onReport,
     onContextInject: callbacks?.onContextInject,
@@ -476,5 +479,500 @@ describe("cross-host isolation", () => {
     const [, claudeOutcome, codexOutcome] = await Promise.all(commands);
     expect(claudeOutcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
     expect(codexOutcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
+  });
+});
+
+describe("shared runner integration: beforeExecute and stopStart", () => {
+  let directory: string;
+
+  beforeEach(() => {
+    directory = scratch();
+  });
+
+  afterEach(() => {
+    stopAllCommands();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  test("beforeExecute hook fires before the command runs", async () => {
+    const events: string[] = [];
+    const state = makeHostState("pi", directory);
+    const adapter = makeHostAdapter("pi", state, {
+      beforeExecute: async () => {
+        events.push("beforeExecute");
+      },
+      onCommandStarted: (resolve) => (_sid, _claim) => {
+        events.push("started");
+        resolve();
+      },
+    });
+
+    const outcome = await executeShellCommand(adapter, state.sessionId, "true", "!true", {
+      limitMs: 10_000,
+    });
+
+    expect(outcome.started).toBe(true);
+    expect(events[0]).toBe("beforeExecute");
+    expect(events[1]).toBe("started");
+  });
+
+  test("stopStart called during beforeExecute prevents command execution", async () => {
+    const state = makeHostState("pi", directory);
+    const adapter = makeHostAdapter("pi", state, {
+      beforeExecute: async (sessionId) => {
+        const running = getRunningCommand(sessionId);
+        if (!running) throw new Error("command missing before execution");
+        running.stopStart();
+      },
+    });
+
+    const outcome = await executeShellCommand(
+      adapter,
+      state.sessionId,
+      "echo should_not_run",
+      "!echo should_not_run",
+      { limitMs: 10_000 }
+    );
+
+    expect(outcome.started).toBe(false);
+    expect(outcome.refusal).toBe("stopped");
+    expect(outcome.report).toContain("stopped before the command started");
+  });
+
+  test("scope.getRunning returns the running command claim", async () => {
+    const state = makeHostState("pi", directory);
+    const scope = createCommandScope();
+    const startedSignal = Promise.withResolvers<void>();
+    const adapter = makeHostAdapter("pi", state, {
+      onCommandStarted: () => () => {
+        startedSignal.resolve();
+      },
+    });
+
+    const command = scope.executeCommand(adapter, state.sessionId, "sleep 300", "!sleep 300", {
+      limitMs: 10_000,
+    });
+    await startedSignal.promise;
+
+    const running = scope.getRunning(state.sessionId);
+    if (!running) throw new Error("command missing after start");
+    expect(running.command).toBe("sleep 300");
+    expect(typeof running.stopStart).toBe("function");
+
+    running.stop();
+    const outcome = await command;
+    expect(outcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
+  });
+
+  test("all three hosts use the same executeShellCommand path", async () => {
+    const beforeExecuteCalls: string[] = [];
+    for (const host of HOSTS) {
+      const state = makeHostState(host, directory);
+      const adapter = makeHostAdapter(host, state, {
+        beforeExecute: async () => {
+          beforeExecuteCalls.push(host);
+        },
+      });
+
+      const outcome = await executeShellCommand(adapter, state.sessionId, "true", "!true", {
+        limitMs: 10_000,
+      });
+
+      expect(outcome.started).toBe(true);
+    }
+    expect(beforeExecuteCalls).toEqual(["pi", "claude", "codex"]);
+  });
+});
+
+describe("scope isolation: two scopes, same session id", () => {
+  let directory: string;
+
+  beforeEach(() => {
+    directory = scratch();
+  });
+
+  afterEach(() => {
+    stopAllCommands();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  test("busy refusal in scope B does not let B.stopAll stop scope A's command", async () => {
+    const sessionId = "ses_shared";
+    const scopeA = createCommandScope();
+    const scopeB = createCommandScope();
+
+    const stateA: HostState = {
+      sessionId,
+      shuttingDown: false,
+      open: true,
+      current: true,
+      cwd: directory,
+    };
+    const startedA = Promise.withResolvers<void>();
+    const adapterA = makeHostAdapter("pi", stateA, {
+      onCommandStarted: (resolve) => () => {
+        startedA.resolve();
+        resolve();
+      },
+    });
+
+    const commandA = scopeA.executeCommand(adapterA, sessionId, "sleep 300", "!sleep 300", {
+      limitMs: 30_000,
+    });
+    await startedA.promise;
+
+    expect(scopeA.getRunning(sessionId)).toBeDefined();
+    expect(scopeB.getRunning(sessionId)).toBeUndefined();
+
+    const stateB: HostState = {
+      sessionId,
+      shuttingDown: false,
+      open: true,
+      current: true,
+      cwd: directory,
+    };
+    const adapterB = makeHostAdapter("pi", stateB);
+    const outcomeB = await scopeB.executeCommand(
+      adapterB,
+      sessionId,
+      "echo unreachable",
+      "!echo unreachable",
+      { limitMs: 10_000 }
+    );
+
+    expect(outcomeB.refusal).toBe("busy");
+    expect(outcomeB.started).toBe(false);
+    expect(scopeB.getRunning(sessionId)).toBeUndefined();
+
+    await scopeB.stopAll();
+    expect(getRunningCommand(sessionId)).toBeDefined();
+    expect(scopeA.getRunning(sessionId)).toBeDefined();
+
+    scopeA.getRunning(sessionId)?.stop();
+    const outcomeA = await commandA;
+    expect(outcomeA.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
+    expect(getRunningCommand(sessionId)).toBeUndefined();
+  });
+
+  test("busy refusal during beforeExecute gate does not adopt foreign claim", async () => {
+    const sessionId = "ses_gated";
+    const scopeA = createCommandScope();
+    const scopeB = createCommandScope();
+
+    const gateA = Promise.withResolvers<void>();
+    const stateA: HostState = {
+      sessionId,
+      shuttingDown: false,
+      open: true,
+      current: true,
+      cwd: directory,
+    };
+    const adapterA = makeHostAdapter("pi", stateA, {
+      beforeExecute: async () => {
+        await gateA.promise;
+      },
+    });
+
+    const commandA = scopeA.executeCommand(adapterA, sessionId, "echo gated", "!echo gated", {
+      limitMs: 10_000,
+    });
+
+    expect(scopeA.getRunning(sessionId)).toBeDefined();
+
+    const stateB: HostState = {
+      sessionId,
+      shuttingDown: false,
+      open: true,
+      current: true,
+      cwd: directory,
+    };
+    const adapterB = makeHostAdapter("pi", stateB);
+    const outcomeB = await scopeB.executeCommand(adapterB, sessionId, "echo b", "!echo b", {
+      limitMs: 10_000,
+    });
+
+    expect(outcomeB.refusal).toBe("busy");
+    expect(scopeB.getRunning(sessionId)).toBeUndefined();
+
+    await scopeB.stopAll();
+    expect(scopeA.getRunning(sessionId)).toBeDefined();
+
+    gateA.resolve();
+    const outcomeA = await commandA;
+    expect(outcomeA.started).toBe(true);
+    expect(outcomeA.report).toContain("gated");
+  });
+
+  test("relay replacement during beforeExecute refuses with stale", async () => {
+    const sessionId = "ses_relay_swap";
+    const scope = createCommandScope();
+
+    let current = true;
+    const state: HostState = {
+      sessionId,
+      shuttingDown: false,
+      open: true,
+      current: true,
+      cwd: directory,
+    };
+    const adapter: ShellHostAdapter = {
+      session: {
+        sessionId,
+        isShuttingDown: () => state.shuttingDown,
+        isSessionOpen: () => state.open,
+        isSessionCurrent: () => current,
+        getWorkingDirectory: () => state.cwd,
+      },
+      shellConfig: () => defaultShellConfig,
+      beforeExecute: async () => {
+        current = false;
+      },
+    };
+
+    const outcome = await scope.executeCommand(
+      adapter,
+      sessionId,
+      "echo should_not_run",
+      "!echo should_not_run",
+      { limitMs: 10_000 }
+    );
+
+    expect(outcome.started).toBe(false);
+    expect(outcome.refusal).toBe("stale");
+    expect(outcome.report).toContain("no longer current");
+    expect(getRunningCommand(sessionId)).toBeUndefined();
+  });
+});
+
+describe("onContextInject rejection propagation", () => {
+  let directory: string;
+
+  beforeEach(() => {
+    directory = scratch();
+  });
+
+  afterEach(() => {
+    stopAllCommands();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  test("async rejection in onContextInject sets injected to false", async () => {
+    const state = makeHostState("pi", directory);
+    const adapter: ShellHostAdapter = {
+      session: {
+        sessionId: state.sessionId,
+        isShuttingDown: () => false,
+        isSessionOpen: () => true,
+        isSessionCurrent: () => true,
+        getWorkingDirectory: () => directory,
+      },
+      shellConfig: () => defaultShellConfig,
+      onContextInject: async () => {
+        throw new Error("delivery rejected");
+      },
+    };
+
+    const outcome = await executeShellCommand(
+      adapter,
+      state.sessionId,
+      "echo injected_check",
+      "!echo injected_check",
+      { limitMs: 10_000, messageId: "mid_reject" }
+    );
+
+    expect(outcome.started).toBe(true);
+    expect(outcome.injected).toBe(false);
+    expect(outcome.report).toContain("injected_check");
+  });
+
+  test("successful onContextInject sets injected to true", async () => {
+    const state = makeHostState("pi", directory);
+    const injectedReports: string[] = [];
+    const adapter: ShellHostAdapter = {
+      session: {
+        sessionId: state.sessionId,
+        isShuttingDown: () => false,
+        isSessionOpen: () => true,
+        isSessionCurrent: () => true,
+        getWorkingDirectory: () => directory,
+      },
+      shellConfig: () => defaultShellConfig,
+      onContextInject: async (_sid, report) => {
+        injectedReports.push(report);
+      },
+    };
+
+    const outcome = await executeShellCommand(
+      adapter,
+      state.sessionId,
+      "echo inject_ok",
+      "!echo inject_ok",
+      { limitMs: 10_000, messageId: "mid_ok" }
+    );
+
+    expect(outcome.started).toBe(true);
+    expect(outcome.injected).toBe(true);
+    expect(injectedReports.length).toBe(1);
+    expect(injectedReports[0]).toContain("inject_ok");
+  });
+
+  test("onContextInject not called when session closed during execution", async () => {
+    const state = makeHostState("codex", directory);
+    let open = true;
+    const injectedCalls: string[] = [];
+    const adapter: ShellHostAdapter = {
+      session: {
+        sessionId: state.sessionId,
+        isShuttingDown: () => false,
+        isSessionOpen: () => open,
+        isSessionCurrent: () => true,
+        getWorkingDirectory: () => directory,
+      },
+      shellConfig: () => defaultShellConfig,
+      onCommandStarted: () => {
+        open = false;
+      },
+      onContextInject: async (_sid, report) => {
+        injectedCalls.push(report);
+      },
+    };
+
+    const outcome = await executeShellCommand(
+      adapter,
+      state.sessionId,
+      "echo thread_closed",
+      "!echo thread_closed",
+      { limitMs: 10_000, messageId: "mid_closed" }
+    );
+
+    expect(outcome.started).toBe(true);
+    expect(outcome.injected).toBe(false);
+    expect(injectedCalls.length).toBe(0);
+    expect(outcome.report).toContain(SHELL_COMMAND_REPORT_TEXT.withheld);
+  });
+});
+
+describe("codex thread switch: old thread gets result", () => {
+  let directory: string;
+
+  beforeEach(() => {
+    directory = scratch();
+  });
+
+  afterEach(() => {
+    stopAllCommands();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  test("thread open during execution delivers result to bound notifier", async () => {
+    const threadId = "thread_codex_switch_open";
+    const delivered: string[] = [];
+    const adapter: ShellHostAdapter = {
+      session: {
+        sessionId: threadId,
+        isShuttingDown: () => false,
+        isSessionOpen: () => true,
+        isSessionCurrent: () => true,
+        getWorkingDirectory: () => directory,
+      },
+      shellConfig: () => defaultShellConfig,
+      onContextInject: async (_sid, report) => {
+        delivered.push(report);
+      },
+    };
+
+    const outcome = await executeShellCommand(
+      adapter,
+      threadId,
+      "echo old_thread_result",
+      "!echo old_thread_result",
+      { limitMs: 10_000, messageId: "mid_switch_open" }
+    );
+
+    expect(outcome.started).toBe(true);
+    expect(outcome.injected).toBe(true);
+    expect(delivered.length).toBe(1);
+    expect(delivered[0]).toContain("old_thread_result");
+  });
+
+  test("thread closed after command start withholds report", async () => {
+    const threadId = "thread_codex_switch_closed";
+    let threadOpen = true;
+    const delivered: string[] = [];
+    const adapter: ShellHostAdapter = {
+      session: {
+        sessionId: threadId,
+        isShuttingDown: () => false,
+        isSessionOpen: () => threadOpen,
+        isSessionCurrent: () => true,
+        getWorkingDirectory: () => directory,
+      },
+      shellConfig: () => defaultShellConfig,
+      onCommandStarted: () => {
+        threadOpen = false;
+      },
+      onContextInject: async (_sid, report) => {
+        delivered.push(report);
+      },
+    };
+
+    const outcome = await executeShellCommand(
+      adapter,
+      threadId,
+      "echo switch_during_run",
+      "!echo switch_during_run",
+      { limitMs: 10_000, messageId: "mid_switch_closed" }
+    );
+
+    expect(outcome.started).toBe(true);
+    expect(outcome.injected).toBe(false);
+    expect(delivered.length).toBe(0);
+    expect(outcome.report).toContain(SHELL_COMMAND_REPORT_TEXT.withheld);
+  });
+
+  test("shutdown during execution stops new commands but delivers running result", async () => {
+    const threadId = "thread_codex_shutdown";
+    let shuttingDown = false;
+    const delivered: string[] = [];
+    const scope = createCommandScope();
+    const startedSignal = Promise.withResolvers<void>();
+
+    const adapter: ShellHostAdapter = {
+      session: {
+        sessionId: threadId,
+        isShuttingDown: () => shuttingDown,
+        isSessionOpen: () => true,
+        isSessionCurrent: () => !shuttingDown,
+        getWorkingDirectory: () => directory,
+      },
+      shellConfig: () => defaultShellConfig,
+      onCommandStarted: () => {
+        startedSignal.resolve();
+      },
+      onContextInject: async (_sid, report) => {
+        delivered.push(report);
+      },
+    };
+
+    const command = scope.executeCommand(
+      adapter,
+      threadId,
+      "echo shutdown_result",
+      "!echo shutdown_result",
+      { limitMs: 10_000, messageId: "mid_shutdown" }
+    );
+
+    await startedSignal.promise;
+    shuttingDown = true;
+
+    const outcome = await command;
+    expect(outcome.started).toBe(true);
+    expect(outcome.injected).toBe(true);
+    expect(delivered.length).toBe(1);
+    expect(delivered[0]).toContain("shutdown_result");
+
+    const refusal = checkShellRefusal(adapter, threadId, "!echo blocked");
+    expect(refusal).toBeDefined();
+    expect(refusal?.reason).toBe("shutdown");
   });
 });

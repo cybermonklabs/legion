@@ -1,0 +1,32 @@
+kind: Fixed
+body: |-
+  After a block schema install that changes how a document renders, Dispatch no longer serves the
+  rendering made under the previous schema: the texts that a resident room renders, the cold-read cache, a
+  version's block texts, the question map's cache and the list answers' and question map's tags
+  now name the schema they were made under, and each is rendered again once under the installed
+  schema. A read or a write that an install overtakes keeps nothing made under two schemas: a
+  read runs again, and a write repeats its whole schema-dependent step, including its
+  judgments and staged metadata, under the installed schema. A version that an install overtakes
+  reads its document again, so its text, its token and its defaults are of one schema. A write of
+  several operations goes on after an install also where a browser edited the document between
+  two of them. Approval
+  requests follow that rule too. An issue create that an install overtakes checks for duplicates
+  again and starts over, and its answers to a refused and to an unchecked create are
+  unchanged. A write step that is refused for a reason other than an install still leaves
+  the write the loss check of the text it wrote, so an edit's `lost_ops` and a later version's
+  refusal of lost text answer as they did before. Footnote reads that an install overtakes keep
+  their definitions.
+  After an install, browser commits classify content with the previous rendering's document
+  context, preserving footnote labels and unchanged blocks' spelling. A commit that changes only
+  comment records renders nothing, and leaves the one rendering under the installed schema to the
+  next read. Overtaken index and excerpt work stays owed
+  without failure backoff; excerpt work requests another pass at the worker's minimum gap,
+  without needing another wake. A settlement goes on past an install, and runs its version stage again
+  until none lands. Where an install lands before repairs that the document's item limit refuses, the
+  settlement stores the stamp and the author it chose for each question, and schedules its next pass
+  without closing the room or counting a failure. A history
+  or plan preview renders both of its versions under one schema, and an unchanged install renders
+  nothing again.
+time: 2026-12-28T23:35:00Z
+custom:
+  Issue: INFRA-7430

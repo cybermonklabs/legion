@@ -224,7 +224,7 @@ func TestGitHubCredentialBundlesEveryOwnerTheAppIsInstalledOn(t *testing.T) {
 	}
 }
 
-func TestABundleReadsEachAppsInstallationsFromGitHubAtEveryBuild(t *testing.T) {
+func TestABundleReadsEachAppsInstallationsAgainOnceTheHeldListIsFiveMinutesOld(t *testing.T) {
 	now := time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)
 	var stderr bytes.Buffer
 	github := &keyModeGitHub{owners: []string{"acme", "sjawhar"}, slug: "legion-implementer"}
@@ -260,12 +260,13 @@ func TestABundleReadsEachAppsInstallationsFromGitHubAtEveryBuild(t *testing.T) {
 	}
 
 	github.installOn("thirdlabs")
+	now = now.Add(installationListKept)
 	bundle, err = credential(context.Background(), "", claim.RoleImplementer, issue)
 	if err != nil {
 		t.Fatalf("the bundle after the App was installed on a third account: %v", err)
 	}
 	if want := []string{"acme", "sjawhar", "thirdlabs"}; !slices.Equal(bundle.DirNames(), want) {
-		t.Errorf("the bundle holds %q, want %q: the installations are read at every build", bundle.DirNames(), want)
+		t.Errorf("the bundle holds %q, want %q: the installations are read again once the held list is five minutes old", bundle.DirNames(), want)
 	}
 	if asked := github.exchanges(); len(asked) != 3 {
 		t.Fatalf("exchanges over the two bundles = %v, want one new lease for thirdlabs", asked)
@@ -1425,4 +1426,32 @@ func TestAMintLeavesADirectoryOutOnlyOverAnAnswerAboutTheInstallation(t *testing
 			}
 		})
 	}
+}
+
+func TestRetroKeepsAReadOnlyLeaseBesideAReviewersWritableLease(t *testing.T) {
+	t.Parallel()
+	const retro claim.Role = "retro"
+	const issue = "ACME-2"
+	repo := ghrepo.MustParse("acme/widgets")
+	apps := RoleApps{Plan: func(context.Context, string, claim.Role) (Planned, error) {
+		return Planned{Defines: true, Type: "review"}, nil
+	}}
+	bundles := GitHubBundles(sourceOf(ownerTokens{}, installedOnOwners("acme")), servesOneOf(repo.String()),
+		ghrepo.Renames{}, NewInstalled(), nil, apps, quietBundleLog())
+	read := func(b *Bundles, role claim.Role, want string) {
+		t.Helper()
+		bundle, err := b.Bundle(t.Context(), issue, role, repo)
+		if err != nil {
+			t.Fatalf("mint the GitHub bundle for %s: %v", role, err)
+		}
+		if got := bundleTokens(t, bundle)[bundle.Default]; got != want {
+			t.Errorf("%s bundle uses %q, want %q", role, got, want)
+		}
+	}
+	first := bundles()
+	read(first, claim.RoleReviewer, "review-token-for-acme")
+	read(first, retro, "review-read-for-acme")
+	refresh := bundles()
+	read(refresh, retro, "review-read-for-acme")
+	read(refresh, claim.RoleReviewer, "review-token-for-acme")
 }

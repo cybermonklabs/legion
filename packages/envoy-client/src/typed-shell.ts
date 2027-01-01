@@ -5,6 +5,7 @@ import {
   SHELL_COMMAND_REPORT_TEXT,
   SHELL_OUTPUT_MAX,
 } from "@legion/contracts/agent-stream";
+import { cutText } from "@legion/contracts/text-cut";
 import { messageFor } from "./errors";
 import { jsonLineRecord } from "./json-line-record";
 import { killGroup, spawnWatched } from "./process-group";
@@ -175,7 +176,7 @@ export async function runShellCommand(
   const cut = output.length > SHELL_OUTPUT_MAX;
   return {
     cut,
-    output: output.slice(0, SHELL_OUTPUT_MAX).trimEnd(),
+    output: cutText(output, SHELL_OUTPUT_MAX).trimEnd(),
     status: statusOf(child, ended, options.limitMs),
     keptBytes: printed.bytes,
   };
@@ -194,7 +195,7 @@ function statusOf(
 ): string | undefined {
   if (ended === "limit") return SHELL_COMMAND_REPORT_TEXT.timeout(limitMs);
   if (ended === "stop") return SHELL_COMMAND_REPORT_TEXT.stopped;
-  if (child.signalCode !== null) return SHELL_COMMAND_REPORT_TEXT.signal(child.signalCode);
+  if (child.signalCode !== null) return SHELL_COMMAND_REPORT_TEXT.signal(String(child.signalCode));
   if (child.exitCode !== 0) return SHELL_COMMAND_REPORT_TEXT.exitStatus(child.exitCode);
   return undefined;
 }
@@ -240,6 +241,14 @@ export function shellCommandMovedReport(line: string): string {
 
 export function shellCommandStaleReport(line: string): string {
   return shellCommandRefusal(line, "the session is no longer current.");
+}
+
+export function shellCommandStoppedReport(line: string): string {
+  return shellCommandRefusal(line, "the session was stopped before the command started.");
+}
+
+export function shellCommandEnvironmentRefusal(line: string, detail: string): string {
+  return shellCommandRefusal(line, `the host process environment is not available — ${detail}`);
 }
 
 export const SHELL_COMMAND_LATE_REPLY =

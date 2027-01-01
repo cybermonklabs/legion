@@ -32,7 +32,7 @@ async function openCard(page: Page, link: Locator): Promise<Locator> {
   return card;
 }
 
-test("the Plan tab names a current block and a pinned version in one read", async ({ page }) => {
+test("the Plan view names a current block and a pinned version in one read", async ({ page }) => {
   const issue = await createIssue({
     project: "CORE",
     spec: ":::requirement{#r1}\nThe first release ships on Friday.\n:::\n",
@@ -139,9 +139,12 @@ test("a pinned link keeps the text of the version it pins, says how the block st
   await expect(card).toContainText(`Changed in version ${pinned + 1}`);
   await expect(card).toContainText("P ships on Friday.");
   await page.keyboard.press("Escape");
-  await expect(old).toHaveAttribute("href", `/issues/${issue.key}/artifacts/${slug}?v=${pinned}`);
+  await expect(old).toHaveAttribute(
+    "href",
+    `/issues/${issue.key}/artifacts/${slug}?v=${pinned}#b-${paragraph}`
+  );
   await old.click();
-  await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/${slug}?v=${pinned}`);
+  await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/${slug}?v=${pinned}#b-${paragraph}`);
 
   await editArtifact(specId, {
     ops: [{ block: paragraph, op: "delete" }],

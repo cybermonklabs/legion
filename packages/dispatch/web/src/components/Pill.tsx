@@ -6,28 +6,13 @@ import {
   useRef,
   useState,
 } from "react";
-
-import type { ArtifactApproval } from "../api/types";
-import {
-  approvalPill,
-  pageFailedText,
-  pageHairBorder,
-  pageLabelChip,
-  pageMarkBg,
-  pagePaperBg,
-  pageStatusDoneText,
-  pageWaitingChip,
-  statusPill,
-  surfaceMutedStrongBg,
-} from "../theme/classes";
+import { pageLabelChip, pageMarkBg, statusPill, surfaceMutedStrongBg } from "../theme/classes";
 import {
   pageInkText,
-  pageMutedText,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
-import { dsMinHeight } from "./design-controls";
 import { usePageWords } from "./tooltips";
 
 export type PillTone = "label" | "selected-label" | "status";
@@ -124,34 +109,4 @@ export function LabelPill({
       {children}
     </Pill>
   );
-}
-
-function isApprovalTone(state: string): state is keyof typeof approvalPill {
-  return Object.hasOwn(approvalPill, state);
-}
-
-function approvalTone(state: string): keyof typeof approvalPill {
-  return isApprovalTone(state) ? state : "draft";
-}
-
-const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
-  approved: `border-page-passed ${pagePaperBg} ${pageStatusDoneText}`,
-  awaiting: pageWaitingChip,
-  changes_requested: `border-page-failed ${pagePaperBg} ${pageFailedText}`,
-  draft: `border-dashed ${pageHairBorder} ${pagePaperBg} ${pageMutedText}`,
-  stale: pageWaitingChip,
-};
-
-export function approvalPillClassName(
-  state: ArtifactApproval["state"],
-  size: "compact" | "control" | "default" = "default",
-  onPage = false
-): string {
-  const height =
-    size === "control"
-      ? `ds-control ${dsMinHeight} py-1`
-      : size === "compact"
-        ? "min-h-6 py-0 leading-[18px]"
-        : "py-1";
-  return `inline-flex min-w-0 items-center rounded-full border px-2 ${height} text-center text-xs font-medium [overflow-wrap:anywhere] ${(onPage ? pageApprovalPill : approvalPill)[approvalTone(state)]}`;
 }

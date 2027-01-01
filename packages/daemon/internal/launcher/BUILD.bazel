@@ -1,4 +1,20 @@
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The live cases need the launcher's guard to run as the first process of its own container.
+# Ordinary runs skip them unless the live-test opt-in is set.
+# keep
+LIVE_TESTS = [
+    "TestControllerPodMemoryGuardLiveSandbox",
+    "TestIssuePodMemoryGuardLiveSandbox",
+]
+
+# keep
+CONTROLLER_MEMORYGUARD_TESTS = [
+    "TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall",
+    "TestControllerPodMemoryGuardEndsTheLargestWhenTheReadingJumpsAboveTheMark",
+    "TestControllerPodMemoryGuardRunsOnlyInTheContainersFirstProcess",
+]
 
 # keep
 POOL_WSS_TESTS = [
@@ -6,25 +22,45 @@ POOL_WSS_TESTS = [
     "TestPoolLauncherServesRolesAfterAdoptionOverTLS",
 ]
 
+# keep
+TASK_COPY_TESTS = [
+    "TestARestartedTaskKeepsItsCopysUnpushedWork",
+    "TestASharedTaskStartsInTheSharedCopy",
+    "TestTwoTaskCopiesInOnePodKeepTheirOwnFiles",
+]
+
 go_library(
     name = "launcher",
     srcs = [
+        "actor.go",
+        "agentbeside.go",
+        "agentdispatch.go",
+        "agentlogin.go",
+        "agentorders.go",
+        "agentrun.go",
         "claude.go",
+        "claude_save.go",
+        "claude_sources.go",
+        "drain.go",
         "gitlocks.go",
         "gitpack.go",
         "homelayers.go",
         "launcher.go",
+        "launchrules.go",
         "layout.go",
         "leakcheck.go",
         "memoryguard.go",
         "metadata.go",
         "packrefs.go",
         "pool.go",
+        "probe.go",
         "process.go",
         "process_linux.go",
+        "rolecommands.go",
         "roleinit.go",
         "roleinit_linux.go",
         "roleinit_other.go",
+        "savedholds.go",
         "sessionpeer.go",
         "testpg.go",
         "virtual.go",
@@ -44,35 +80,52 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/launcher",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/agentrun",
+        "//packages/daemon/internal/agentrun/claudecode",
+        "//packages/daemon/internal/agentrun/codex",
+        "//packages/daemon/internal/agentrun/journal",
+        "//packages/daemon/internal/agentrun/ohmypi",
+        "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/memoryguard",
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/redial",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/omprules",
         "//packages/daemon/internal/sessionproxy",
+        "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/vwsclient",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
+        "//packages/envoy/launcherwire",
+        "//packages/envoy/legionacp",
         "//packages/envoy/tlstimeout",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_oauth2//google/externalaccount",
         "@org_golang_x_sys//unix",
     ] + select({
         "@rules_go//go/platform:android": [
+            "//packages/daemon/internal/ghrepo",
             "//packages/envoy/programfile",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/daemon/internal/ghrepo",
             "//packages/envoy/programfile",
         ],
         "//conditions:default": [],
@@ -121,26 +174,60 @@ go_test(
     name = "launcher_test",
     size = "medium",  # keep
     srcs = [
+        "actor_test.go",
+        "actorstart_frame_test.go",
+        "agent_last_try_test.go",
+        "agentanswer_test.go",
+        "agentbeside_test.go",
+        "agentclients_namespace_test.go",
+        "agentcodegraph_test.go",
+        "agentend_test.go",
+        "agentended_test.go",
+        "agentgone_test.go",
+        "agenthold_test.go",
+        "agentimage_test.go",
+        "agentlive_test.go",
+        "agentlogin_namespace_test.go",
+        "agentlogin_review_test.go",
+        "agentlogin_test.go",
+        "agentorders_test.go",
+        "agentprocess_test.go",
+        "agentreports_test.go",
+        "agentroute_test.go",
+        "agentrun_test.go",
+        "agentstart_test.go",
+        "agentstopped_test.go",
+        "agentstray_linux_test.go",
+        "agentturnend_test.go",
         "claude_opening_test.go",
+        "claude_opens_linux_test.go",
+        "claude_orders_test.go",
+        "claude_save_test.go",
+        "claude_source_order_test.go",
+        "claude_sources_test.go",
+        "claude_start_test.go",
         "claude_test.go",
         "codex_test.go",
         "credential_wait_test.go",
         "daemonend_stray_test.go",
         "daemonend_test.go",
         "drain_running_held_test.go",
+        "drain_test.go",
+        "export_test.go",
         "gitlocks_jj_test.go",
         "gitlocks_test.go",
         "gitpack_test.go",
         "homelayers_test.go",
         "issue_disk_test.go",
         "launcher_test.go",
+        "launchfiles_test.go",
+        "launchrules_test.go",
         "leak_check_test.go",
         "main_test.go",
         "memoryguard_agent_test.go",
         "memoryguard_census_test.go",
         "memoryguard_linux_test.go",
         "memoryguard_live_test.go",
-        "memoryguard_reaping_test.go",
         "memoryguard_test.go",
         "memoryguard_warmup_test.go",
         "memoryguard_watchman_test.go",
@@ -150,10 +237,14 @@ go_test(
         "namespace_test.go",
         "packrefs_test.go",
         "pool_test.go",
+        "probe_test.go",
         "process_linux_test.go",
         "readiness_test.go",
         "reaporphans_test.go",
         "redial_test.go",
+        "rolecommands_namespace_test.go",
+        "rolecommands_test.go",
+        "rolecommandsend_test.go",
         "roleinit_admin_test.go",
         "roleinit_fork_test.go",
         "roleinit_group_test.go",
@@ -161,20 +252,27 @@ go_test(
         "roleinit_microvm_stop_test.go",
         "roleinit_microvm_test.go",
         "roleinit_mounts_test.go",
+        "roleinit_outside_test.go",
         "roleinit_refused_call_test.go",
         "roleinit_review_runner_test.go",
         "roleinit_review_test.go",
         "roleinit_storetoken_test.go",
+        "roleinit_task_copy_test.go",
         "roleinit_temporaries_linux_test.go",
         "roleinit_test.go",
         "rolenamespace_test.go",
+        "rolespace_linux_test.go",
+        "savedholds_test.go",
         "session_shutdown_test.go",
         "session_store_test.go",
         "sessionpeer_linux_test.go",
         "sessionpeer_test.go",
+        "testpg_collision_linux_test.go",
         "testpg_disk_test.go",
+        "testpg_recovery_test.go",
         "testpg_reset_line_test.go",
         "testpg_test.go",
+        "unsaved_test.go",
         "virtual_test.go",
         "volumedelete_deleter_test.go",
         "volumedelete_reply_test.go",
@@ -198,12 +296,13 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(POOL_WSS_TESTS),
+        anchored(POOL_WSS_TESTS + CONTROLLER_MEMORYGUARD_TESTS + TASK_COPY_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv",
     data = glob(["testdata/**"]) + [
         ":postgres_locale",
         ":testpg_cluster",  # keep
+        "//packages/contracts:fixtures/claude-pane/moved-sources.ndjson",  # keep
         "//packages/daemon:docker/legion-testpg",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
@@ -223,12 +322,18 @@ go_test(
     tools = [
         "git",
         "jj",
+        "omp",
         "postgresql_server",
         "tar",
         "watchman",
     ],  # keep
     deps = [
+        "//packages/daemon/internal/agentrun",
+        "//packages/daemon/internal/agentrun/agentruntest",
+        "//packages/daemon/internal/agentrun/journal",
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
@@ -237,24 +342,37 @@ go_test(
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/memoryguard",
+        "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/rolefile",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/actors/actorstart",
+        "//packages/daemon/internal/runtime/omprules",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/sessionproxy",
+        "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stream/transport",
+        "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/fixtureenv",
+        "//packages/envoy/launcherwire",
+        "//packages/envoy/legionacp",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_jackc_pgx_v5//:pgx",
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_sys//unix",
@@ -262,23 +380,21 @@ go_test(
         "@rules_go//go/platform:android": [
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
-            "//packages/daemon/internal/podsafety",
-            "//packages/daemon/internal/shim",
             "//packages/daemon/internal/vwsclient",
+            "//packages/envoy/procchildren",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
-            "//packages/daemon/internal/podsafety",
-            "//packages/daemon/internal/shim",
             "//packages/daemon/internal/vwsclient",
+            "//packages/envoy/procchildren",
         ],
         "//conditions:default": [],
     }),
 )
 
 # The warm pod's dial over TLS and its TCP companion need no user namespace, so they run apart from
-# launcher_test, whose requires-userns runs on no CI runner.
+# launcher_test, which requires user namespaces and runs in Larger package tests / ci.
 go_test_part(
     name = "launcher_pool_wss_test",
     size = "small",
@@ -298,4 +414,61 @@ go_test_part(
         "jj",
         "watchman",
     ],
+)
+
+go_test_part(
+    name = "launcher_task_copy_test",
+    size = "small",
+    timeout = "short",
+    of = "launcher_test",
+    args = [
+        "-test.run",
+        anchored(TASK_COPY_TESTS),
+    ],
+    deadline = 60,
+    env = {"LEGION_TEST_REQUIRE_ROLE_NAMESPACES": "1"},
+    race = "on",
+    services = [],
+    tags = [
+        "requires-userns",
+        "x86_64",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# The controller guard cases use fixture cgroup files and need no user namespace.
+# keep
+go_test_part(
+    name = "launcher_controller_memoryguard_test",
+    size = "small",
+    timeout = "short",
+    of = "launcher_test",
+    args = [
+        "-test.run",
+        anchored(CONTROLLER_MEMORYGUARD_TESTS),
+    ],
+    deadline = 60,
+    env = {},
+    race = "on",
+    services = [],
+    tags = ["x86_64"],
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# On demand: build launcher_live_binary, set LEGION_MEMORY_GUARD_LIVE=1, and run it
+# as PID 1 in its own gVisor container with a cgroup v1 memory limit and python3.
+# Use -test.run to name the test and set its scenario from memoryguard_live_test.go.
+# launcher_controller_memoryguard_test uses fixture cgroup files in CI.
+# keep
+go_test_by_hand(
+    name = "launcher_live",
+    of = "launcher_test",
+    tests = LIVE_TESTS,
 )

@@ -167,6 +167,9 @@ test("a reader asks back from a decision block: the question threads under the b
     await expect(thread).toContainText(questionLead);
     await expect(thread.locator(".dispatch-markdown ul")).toHaveCSS("list-style-type", "disc");
     await expect(thread.locator(".dispatch-markdown pre")).toHaveCSS("overflow-x", "auto");
+    const code = thread.locator(".dispatch-markdown pre code");
+    await expect(code).toHaveCSS("font-size", "12px");
+    await expect(code).toHaveCSS("line-height", "20px");
     await expect(hosted.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
     await expect(block).not.toContainText("Answered by");
     await expect(block.getByTestId(`turn-${blockAsk.id}`)).toHaveText(
@@ -332,7 +335,7 @@ test("a failed in-document decision answer reports inside the failed block and c
     await hosted.getByLabel("Your answer").fill("Ship after review.");
     await hosted.getByRole("button", { exact: true, name: "Answer" }).click();
     const error = hosted.getByRole("alert");
-    await expect(error).toContainText("Could not save your answer.");
+    await expect(error).toContainText("Dispatch refused the answer");
     await expect(errors).toHaveCount(1);
     await expect(error.getByRole("button", { name: "Retry" })).toBeEnabled();
   } finally {

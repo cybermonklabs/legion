@@ -1,10 +1,19 @@
-import { basename } from "node:path"
+import { registeredCodexSession } from "@legion/envoy-client/dispatch-session-directory"
 import { pluginDataDirectory } from "../src/claude-session"
+import {
+  forgetShownLines,
+  hookProcesses,
+  isRootsHook,
+  writeHookContext,
+} from "../src/codex/codex-hook-output"
 import {
   type CodexInboxItem,
   codexInboxDirectory,
   HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
+  noteHookFinished,
+  noteHookTake,
+  recordCodexTake,
   retryHookTake,
   takeInbox,
 } from "../src/codex/codex-inbox"
@@ -21,29 +30,7 @@ import {
   readCodexThreadMarker,
   readPrivateRoleState,
 } from "../src/legion/codex-role-binding"
-import { recordTakenMessage } from "../src/taken-messages"
 import { readUpdateAnsweredMark } from "../src/update-answered-marker"
-
-const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-const ROLLOUT_FILE_NAME = new RegExp(
-  `^rollout-(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2})-(\\d{2})-(\\d{2})-(${UUID})(?:_${UUID})?\\.jsonl(?:\\.zst)?$`,
-)
-
-function rolloutThreadId(transcriptPath: unknown): string | undefined {
-  if (typeof transcriptPath !== "string") return undefined
-  const [, year, month, day, hour, minute, second, thread] =
-    ROLLOUT_FILE_NAME.exec(basename(transcriptPath)) ?? []
-  if (thread === undefined) return undefined
-  const date = new Date(0)
-  date.setUTCFullYear(Number(year), Number(month) - 1, Number(day))
-  const valid =
-    date.getUTCMonth() === Number(month) - 1 &&
-    date.getUTCDate() === Number(day) &&
-    Number(hour) < 24 &&
-    Number(minute) < 60 &&
-    Number(second) < 60
-  return valid ? thread.toLowerCase() : undefined
-}
 
 async function managedParent(sessionID: string) {
   const home = process.env["CODEX_HOME"]
@@ -85,70 +72,81 @@ async function postToolUse(text: string): Promise<void> {
   const sessionId = input.session_id
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (typeof sessionId !== "string" || sessionId === "" || !pluginData) return
-  if ("agent_id" in input && typeof input.agent_id === "string" && input.agent_id !== "") return
-  if (
-    !("transcript_path" in input) ||
-    rolloutThreadId(input.transcript_path) !== sessionId.toLowerCase()
-  )
-    return
+  const rollout = "transcript_path" in input ? input.transcript_path : undefined
+  const agentId = "agent_id" in input ? input.agent_id : undefined
+  if (typeof rollout !== "string" || !isRootsHook(sessionId, rollout, agentId)) return
   const turnId = "turn_id" in input && typeof input.turn_id === "string" ? input.turn_id : undefined
-  const hookEventName =
-    "hook_event_name" in input && typeof input.hook_event_name === "string"
-      ? input.hook_event_name
+  const toolUseId =
+    "tool_use_id" in input && typeof input.tool_use_id === "string" ? input.tool_use_id : null
+  const hookEventName: "PostToolUse" | "UserPromptSubmit" | undefined =
+    "hook_event_name" in input && input.hook_event_name === "UserPromptSubmit"
+      ? "UserPromptSubmit"
       : undefined
   const parent = await managedParent(sessionId)
   const inbox = codexInboxDirectory(pluginData, sessionId)
   const reservation = crypto.randomUUID()
+  const isPromptSubmit = hookEventName === "UserPromptSubmit"
+  const returnTake = async (name: string, item: CodexInboxItem): Promise<void> => {
+    if (parent !== undefined && isAcceptedDispatchMessage(item, sessionId)) {
+      await returnCodexHookTake(parent, inbox, name, reservation)
+    } else {
+      retryHookTake(inbox, name)
+    }
+  }
+  let processes: ReturnType<typeof hookProcesses> | undefined
   const taken = await takeInbox(
     inbox,
     "hook",
     HOOK_CONTEXT_MAX_BYTES,
-    parent === undefined
-      ? undefined
-      : async (name, item) => {
-          if (!isAcceptedDispatchMessage(item, sessionId)) return
-          if (!turnId || hookEventName === "UserPromptSubmit") return false
-          const reserved = await prepareCodexHookNews(parent, inbox, name, {
-            messageId: item.dispatchMessageId,
-            turnId,
-            reservation,
-          })
-          if (!reserved) return false
-          return () => releaseCodexHookTake(parent, inbox, name, reservation)
-        },
+    async (name, item) => {
+      let release = async (): Promise<void> => undefined
+      if (parent !== undefined && isAcceptedDispatchMessage(item, sessionId)) {
+        if (!turnId) return false
+        const reserved = await prepareCodexHookNews(parent, inbox, name, {
+          messageId: item.dispatchMessageId,
+          turnId,
+          reservation,
+        })
+        if (!reserved) return false
+        release = () => releaseCodexHookTake(parent, inbox, name, reservation)
+      }
+      try {
+        processes ??= hookProcesses(pluginData, sessionId)
+        const forget = await noteHookTake(inbox, name, {
+          id: reservation,
+          ...(await processes),
+          turnId: turnId ?? null,
+          toolUseId,
+        })
+        return async () => {
+          await forget()
+          await release()
+        }
+      } catch (error) {
+        await release()
+        throw error
+      }
+    },
+    isPromptSubmit ? (item) => item.shell === true : undefined,
+    returnTake,
   )
   if (taken.length === 0) return
   const requeue = async (): Promise<void> => {
-    const results = await Promise.allSettled(
-      taken.map(async ({ name, item }) => {
-        if (parent !== undefined && isAcceptedDispatchMessage(item, sessionId)) {
-          await returnCodexHookTake(parent, inbox, name, reservation)
-        } else {
-          await retryHookTake(inbox, name)
-        }
-      }),
-    )
+    const results = await Promise.allSettled(taken.map(({ name, item }) => returnTake(name, item)))
     if (results.some(({ status }) => status === "rejected")) {
       process.stderr.write("envoy: could not requeue or release the full Codex hook batch\n")
     }
   }
   const additionalContext = inboxContext(taken.map(({ item }) => item))
-  const context = JSON.stringify({
-    hookSpecificOutput: {
-      additionalContext,
-      hookEventName: hookEventName ?? "PostToolUse",
-    },
-  })
   let updateMark: string | undefined
   try {
     if (parent !== undefined) updateMark = readUpdateAnsweredMark(parent.updateDirectory)
-    if ((await Bun.write(Bun.stdout, context)) !== Buffer.byteLength(context)) {
-      throw new Error("The Codex hook context was not written in full")
-    }
+    await writeHookContext(hookEventName ?? "PostToolUse", additionalContext)
   } catch (error) {
     await requeue()
     throw error
   }
+  forgetShownLines(inbox, taken)
   if (parent !== undefined) {
     const entries = taken
       .filter(({ item }) => isAcceptedDispatchMessage(item, sessionId))
@@ -170,6 +168,7 @@ async function postToolUse(text: string): Promise<void> {
       }
     }
   }
+  const session = registeredCodexSession(process.env) ?? sessionId
   await Promise.all(
     taken.map(async ({ item }) => {
       if (parent !== undefined && isAcceptedDispatchMessage(item, sessionId)) return
@@ -177,15 +176,22 @@ async function postToolUse(text: string): Promise<void> {
         item.take ??
         (item.dispatchMessageId === undefined
           ? undefined
-          : { sessionId, messageId: item.dispatchMessageId })
+          : { sessionId: session, messageId: item.dispatchMessageId })
       if (take === undefined) return
       try {
-        await recordTakenMessage(pluginData, take)
+        await recordCodexTake(pluginData, take)
       } catch (error) {
         process.stderr.write(`envoy: could not record a Codex hook take — ${String(error)}\n`)
       }
     }),
   )
+  if (taken.every(({ item }) => item.status === true)) return
+  try {
+    await noteHookFinished(inbox, reservation)
+  } catch (error) {
+    process.exitCode = 1
+    throw error
+  }
 }
 
 try {

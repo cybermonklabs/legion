@@ -14,7 +14,7 @@ function answering(body: unknown) {
   return { client, requests };
 }
 
-describe("the approval reader inventory's client reads (T5)", () => {
+describe("the client's reads of approval answers", () => {
   // If this test fails because it is brittle, delete it.
   test("baseline HTTP reads tolerate approval additions", async () => {
     const reads = Object.entries(captured("v1-artifact.json"));
@@ -31,15 +31,15 @@ describe("the approval reader inventory's client reads (T5)", () => {
       const body = read as Json;
       for (const answer of [body, withAddedApproval(body)]) {
         const { client, requests } = answering(answer);
-        expect<unknown>(await client.getArtifact(body.id as string), scenario).toEqual(answer);
-        expect(requests()).toEqual([`GET /api/v1/artifacts/${body.id as string}`]);
+        expect<unknown>(await client.getArtifact(body["id"] as string), scenario).toEqual(answer);
+        expect(requests()).toEqual([`GET /api/v1/artifacts/${body["id"] as string}`]);
       }
     }
 
     const events = Object.values(captured("events.json")) as Json[];
     const withProvenance = events.map((event) => ({
       ...event,
-      payload: { ...(event.payload as Json), ...ADDED },
+      payload: { ...(event["payload"] as Json), ...ADDED },
     }));
     for (const answer of [events, withProvenance]) {
       const { client, requests } = answering(answer);
@@ -56,7 +56,7 @@ const V2_ARTIFACT = "GET /api/v2/artifacts/{id}";
 const V2_REVIEWS = "GET /api/v2/artifacts/{id}/reviews";
 const CLOSED = "must NOT have additional properties";
 
-describe("the published OpenAPI documents' verdicts on approval answers (C8, C9)", () => {
+describe("the published OpenAPI documents' verdicts on approval answers", () => {
   test("the baseline v1 document admits added approval members and the closed v2 document refuses them", () => {
     for (const name of ["v1-artifact.json", "v1-artifact-trees.json"]) {
       for (const [scenario, read] of Object.entries(captured(name))) {
@@ -90,7 +90,7 @@ describe("the published OpenAPI documents' verdicts on approval answers (C8, C9)
       expect(answerErrors(V2_ARTIFACT, 200, body), scenario).toEqual([]);
       const refused = answerErrors(V2_ARTIFACT, 200, {
         ...body,
-        approval: { ...(body.approval as Json), carried_from_version: 1 },
+        approval: { ...(body["approval"] as Json), carried_from_version: 1 },
       });
       expect(refused, scenario).toContain(`/approval ${CLOSED}`);
     }

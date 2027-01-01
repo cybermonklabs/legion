@@ -1,6 +1,5 @@
 import type {
   Actor,
-  ArtifactUploadResponse,
   CreateArtifactInput,
   IssueComponentsInput,
   IssueComponentsMode,
@@ -9,6 +8,7 @@ import type {
   Sleep,
   WhoamiResponse,
 } from "@legion/contracts";
+import type { ArtifactUploadV2 } from "@legion/contracts/dispatch-api-v2";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { urlForText } from "@legion/contracts/log-text";
 import type { ActiveDispatchConfig } from "../dispatch-config";
@@ -55,6 +55,7 @@ export interface ExecuteDispatchToolInput {
   readonly uploadBytes?: Uint8Array;
   readonly host: DispatchHost | undefined;
   readonly sessionId?: string;
+  readonly localSessionId?: string;
   readonly sessionTitle?: string;
   readonly config: Pick<ActiveDispatchConfig, "url" | "credential" | "publicUrl">;
   readonly signal?: AbortSignal;
@@ -64,13 +65,37 @@ export interface ExecuteDispatchToolInput {
   readonly sleep?: Sleep;
   readonly userAgent?: string;
   readonly onRunWait?: (wait: DispatchRunWait) => void;
+  readonly onWritten?: (line: string) => void;
   readonly exec?: ExecFn;
   readonly subscriptions?: () => Promise<readonly string[] | null>;
   readonly dryRun?: boolean;
 }
 
-export interface DispatchToolResult {
+export interface DispatchText {
   readonly text: string;
+  readonly stored?: { readonly start: number; readonly end: number };
+}
+
+export function textWithStored(before: string, stored: string, after = ""): DispatchText {
+  return {
+    text: `${before}${stored}${after}`,
+    stored: { start: before.length, end: before.length + stored.length },
+  };
+}
+
+export function withLineAbove<T extends DispatchText>(line: string, result: T): T {
+  const above = `${line}\n`;
+  const { stored, text } = result;
+  if (stored === undefined) return { ...result, text: `${above}${text}` };
+  const { start, end } = stored;
+  return {
+    ...result,
+    text: `${above}${text}`,
+    stored: { start: start + above.length, end: end + above.length },
+  };
+}
+
+export interface DispatchToolResult extends DispatchText {
   readonly details: Record<string, unknown>;
   readonly body?: Uint8Array;
   readonly images?: readonly ToolImage[];
@@ -90,7 +115,7 @@ export interface DryRunContext {
 
 export const DRY_RUN_DEADLINE_MS = 5_000;
 
-export function askOnceWithinDryRun(deadlineMs = DRY_RUN_DEADLINE_MS): DispatchClientOptions {
+export function askOnceWithin(deadlineMs: number): DispatchClientOptions {
   return { deadlineMs, retryNoRoute: false, writeRetry: { ...DISPATCH_WRITE_RETRY, pausesMs: [] } };
 }
 
@@ -238,7 +263,7 @@ export interface CommandContext extends SessionContext {
   postWithPictures(
     text: string,
     owner: string,
-    upload: (upload: CreateArtifactInput) => Promise<ArtifactUploadResponse>
+    upload: (upload: CreateArtifactInput) => Promise<ArtifactUploadV2>
   ): Promise<string>;
   writePictures(owner: Owner, text: string): Promise<string>;
   readonly shown: Set<string> | undefined;

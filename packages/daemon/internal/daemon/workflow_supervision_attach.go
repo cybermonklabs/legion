@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -59,8 +60,28 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 func (w *workflowRuntime) newOutbox(publisher notify.Roles, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
-	runner.closeReadClock = w.clockNow
+	runner.planRole = planRoleOf(w.bootStore).withOpenPlans(w.bootStore)
+	// The workflow stamps a row's due time by the daemon's clock and the store by the database's, so a row is due once
+	// either clock has reached it.
+	runner.now = func() time.Time {
+		daemon, wall := w.clockNow(), time.Now()
+		if wall.After(daemon) {
+			return wall
+		}
+		return daemon
+	}
+	if w.taskIssues != nil {
+		runner.readAffectedIssue = w.readAffectedTaskIssue
+		runner.wakeFoldTasks = w.readAdmittedTask
+		runner.checkAutomaticClose = w.readAutomaticCloseWait
+		runner.readIssueAgain = w.readIssueAgain
+		runner.requestRoster = w.taskIssues.requestRoster
+		runner.releaseOutsideForTeam = w.releaseExecutingTeamTasks
+		runner.wakeTaskSlot = w.wakeTaskSlotSoon
+	}
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
+	runner.requestClose, runner.closeState = w.requestClose, w.closeState
+	runner.refreshSelectedClaims = w.refreshSelectedClaimStates
 	if w.stateRun != "" {
 		runner.queueWorkerEvent = w.queueWorkerEvent
 	}
@@ -74,24 +95,33 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		w.virtualWorkspaceOf = pods.VirtualWorkspaceOf
 	}
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
+	publisher := supervision.plan.listener.publisher(supervision.cfg.EnvoyURL)
 	w.outbox = w.newOutbox(supervision.plan.roles(supervision.cfg.EnvoyURL, w.pool, w.log),
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
+	w.outbox.reportSender = publisher.Send
+	w.outbox.readNoticeSession = publisher.ReadSessionRegistration
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
+	w.outbox.passedStartStop, w.outbox.beforeStartRecord = supervision.plan.passedStartStop, supervision.plan.beforeStartRecord
+	w.completeReport = api.NewReportCompleter(api.Options{
+		Pool: w.pool, Record: w.records, Handlers: w.handlers,
+		Project: w.projectID, Completions: w.runner,
+		Tokens: w.apps, GitHubAPI: w.githubAPI, Log: w.log,
+		Stopping:          supervision.stopping,
+		RepositoryRenames: supervision.cfg.RepositoryRenames, Serving: w.repositories.serving,
+		WorkingCopyArg: w.engine.WorkingCopyArg,
+	})
+	w.outbox.readRunReport = w.readRunReport
+	w.outbox.prepareReport = w.prepareReport
 	w.outbox.laneCount = supervision.plan.outboxLaneCount
 	w.outbox.coreClock = supervision.plan.clock
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
 	w.outbox.issueLocks = w.issueLocks
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
-	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
-	w.outbox.followHead = w.followHead
-	w.outbox.readMergeabilityAnswer, w.outbox.applyMergeabilityAnswer = w.readMergeabilityAnswer, w.applyMergeabilityAnswer
-	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
 	w.outbox.release, w.releaseMark = supervision.plan.release, supervision.plan.release
+	w.taskEnds = supervision.plan.taskEnds
 	w.releaseStopped = supervision.releaseStopped
 	w.outbox.releaseStopped = w.releaseStopped
-	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead
-	w.outbox.openPullRequestsOn, w.outbox.heardSpelling, w.outbox.streamAt = w.openPullRequestsOn, w.heardSpelling, w.streamAt
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin
 	w.outbox.alerts, w.outbox.sendAlerts = w.alerts, supervision.alerts
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
@@ -111,6 +141,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	}
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
+	supervision.supervisor.deps.RefreshHeld = w.noticeHeldRefresh
 	supervision.supervisor.OnDurableState(w.claimDurableState)
 	w.owedWorkerEvents = supervision.supervisor.writeOwedWorkerEvents
 	if w.pauses != nil {

@@ -87,7 +87,7 @@ export function gatedStepOf({
       const firstExit = await gateFile("1.exit");
       await gateFile("2.waiting");
       const storedFirst = described(await running().results(checkout.sha));
-      const mark = running().logMark();
+      const mark = await running().logMark();
       const grantsEnded = endGrant ? await running().endResultGrants(checkRunId) : 0;
       return { firstExit, storedFirst, mark, grantsEnded };
     })().finally(async () => {
@@ -95,14 +95,15 @@ export function gatedStepOf({
       await stepEnded;
     });
     const reported = await step;
+    await running().accessWritten();
 
     const resultsPath = `/api/v1/projects/${running().project}/results`;
     const since = () => {
       const lines = running().linesSince(mark);
       return {
-        refusals: lines.brokers.flat().filter((record) => record.message === REFUSAL_LINE),
+        refusals: lines.brokers.flat().filter((record) => record["message"] === REFUSAL_LINE),
         posts: lines.access.filter(
-          (record) => record.method === "POST" && record.path === resultsPath
+          (record) => record["method"] === "POST" && record["path"] === resultsPath
         ).length,
       };
     };

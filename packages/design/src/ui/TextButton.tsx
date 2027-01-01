@@ -1,38 +1,39 @@
-import type { ComponentPropsWithRef } from "react";
-import { CONTROL_TARGET } from "./control-size";
+import type { ReactNode } from "react";
+import { PressButton, type PressProps, type TextCorner, type TextVariant } from "./Button";
+import { useTooltipsOn } from "./TooltipsOff";
 
-type TextButtonTone = "default" | "muted";
+type TextButtonTone = "default" | "muted" | "inherit";
 
-const TONE: Readonly<Record<TextButtonTone, string>> = {
-  default: "text-text",
-  muted: "text-text-muted",
+const VARIANT: Readonly<Record<TextButtonTone, TextVariant>> = {
+  default: "text",
+  muted: "text-muted",
+  inherit: "text-inherit",
 };
 
-export type TextButtonProps = Omit<
-  ComponentPropsWithRef<"button">,
-  "children" | "className" | "disabled" | "style" | "title" | "type"
-> & {
-  readonly children: string;
-  readonly title?: string;
+export type TextButtonProps = Omit<PressProps, "type"> & {
   readonly tone?: TextButtonTone;
-};
+} & (
+    | { readonly children: string; readonly wrap?: false; readonly corner?: never }
+    | { readonly children: ReactNode; readonly wrap: true; readonly corner?: TextCorner }
+  );
 
 export function TextButton({
   children,
-  title = children,
+  title,
   tone = "default",
+  wrap = false,
   ...props
 }: TextButtonProps) {
+  const tooltips = useTooltipsOn();
+  const cut = !wrap && typeof children === "string" ? children : undefined;
   return (
-    <button
-      {...props}
-      className={`${CONTROL_TARGET} flex min-w-0 flex-1 cursor-pointer items-center text-left text-sm font-medium ${TONE[tone]}`}
-      data-design-focus=""
-      type="button"
-    >
-      <span className="truncate" title={title}>
+    <PressButton {...props} square={false} variant={VARIANT[tone]}>
+      <span
+        className={`relative ${wrap ? "min-w-0 grow wrap-anywhere" : "truncate"}`}
+        title={tooltips && props.refused === undefined ? (title ?? cut) : undefined}
+      >
         {children}
       </span>
-    </button>
+    </PressButton>
   );
 }

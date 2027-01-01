@@ -1,11 +1,10 @@
-import { type ReactNode, useId, useLayoutEffect, useRef } from "react";
+import { Icon, Listbox, ListboxRow } from "@legion/design/ui";
+import { type ReactNode, type RefObject, useId, useLayoutEffect, useRef } from "react";
 import { Timestamp, useRelativeTimeTick } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import {
-  selectedCardBg,
-  surfaceMutedHoverBg,
   surfaceRecessedBg,
   textOptionDescription,
   textPrimaryOnSurface,
@@ -14,6 +13,7 @@ import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "./AgentName";
 import { RefKindIcon } from "./kind-icons";
+import { showInList, useListUnderField } from "./list-under-field";
 import { PlainText } from "./plain-text";
 import {
   REF_PICKER_DEFAULT_WORDS,
@@ -109,26 +109,37 @@ export function RefPickerNotes({
   );
 }
 
-export function RefPartsControl({
+function RefPartsControl({
   picker,
   row,
-  words = REF_PICKER_DEFAULT_WORDS,
+  words,
 }: {
   picker: RefPicker;
   row: RefPickerRow;
-  words?: RefPickerWords;
+  words: RefPickerWords;
 }): ReactNode {
+  const tooltips = useTooltips();
   if (row.parts === undefined) return null;
+  const { control } = words.parts[row.parts.kind];
   return (
     <button
-      className={`shrink-0 rounded px-2 py-1 text-xs font-medium ${textOptionDescription}`}
+      className={`relative flex max-w-[calc(50%-1.25rem)] shrink-0 items-center justify-center rounded-md text-xs font-medium any-pointer-coarse:before:absolute any-pointer-coarse:before:inset-x-0 any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:h-11 any-pointer-coarse:before:-translate-y-1/2 ${textOptionDescription}`}
       onClick={(event) => {
         event.stopPropagation();
         picker.openParts(row.id);
       }}
       type="button"
     >
-      {words.parts[row.parts.kind].control}
+      <span className="relative flex h-6 min-w-0 flex-wrap overflow-hidden">
+        <span
+          aria-hidden="true"
+          className="flex h-6 w-0 grow items-center justify-center overflow-hidden"
+          title={tooltips ? control : undefined}
+        >
+          <Icon name="chevron-right" />
+        </span>
+        <span className="whitespace-nowrap px-2 py-1">{control}</span>
+      </span>
     </button>
   );
 }
@@ -154,13 +165,7 @@ function RowAgent({
   );
 }
 
-export function RefRowLabel({
-  marks,
-  row,
-}: {
-  marks?: AgentStateWords;
-  row: RefPickerRow;
-}): ReactNode {
+function RefRowLabel({ marks, row }: { marks?: AgentStateWords; row: RefPickerRow }): ReactNode {
   const className = `truncate font-medium ${textPrimaryOnSurface}`;
   if (row.kind === "agent" && row.agent !== undefined) {
     return <RowAgent agent={row.agent} className={className} marks={marks} />;
@@ -204,15 +209,7 @@ export function DetailAndSeen({
   );
 }
 
-export function RefRowDetail({
-  className,
-  marks,
-  row,
-}: {
-  className?: string;
-  marks?: AgentStateWords;
-  row: RefPickerRow;
-}): ReactNode {
+function RefRowDetail({ marks, row }: { marks?: AgentStateWords; row: RefPickerRow }): ReactNode {
   const tooltips = useTooltips();
   useRelativeTimeTick(row.seen !== undefined);
   if (row.detail === "" && row.seen === undefined) return null;
@@ -228,16 +225,11 @@ export function RefRowDetail({
     </DetailAndSeen>
   );
   if (!tooltips) {
-    return (
-      <span className={className === undefined ? WRAPPED_LINE : `${className} ${WRAPPED_LINE}`}>
-        {words}
-      </span>
-    );
+    return <span className={WRAPPED_LINE}>{words}</span>;
   }
-  const look = `text-xs ${textOptionDescription}`;
   return (
     <TruncatedText
-      className={className === undefined ? look : `${className} ${look}`}
+      className={`text-xs ${textOptionDescription}`}
       title={[
         row.detail,
         row.seen === undefined ? "" : (relativeTimeLabel(new Date(row.seen), now) ?? row.seen),
@@ -247,6 +239,31 @@ export function RefRowDetail({
     >
       {words}
     </TruncatedText>
+  );
+}
+
+export function RefRowBody({
+  children,
+  picker,
+  row,
+  words = REF_PICKER_DEFAULT_WORDS,
+}: {
+  children?: ReactNode;
+  picker: RefPicker;
+  row: RefPickerRow;
+  words?: RefPickerWords;
+}): ReactNode {
+  return (
+    <>
+      <RefKindIcon kind={row.kind} />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <RefRowLabel marks={words.marks} row={row} />
+        <RefRowDetail marks={words.marks} row={row} />
+        {children}
+      </span>
+      {row.held ? null : <RefPartsControl picker={picker} row={row} words={words} />}
+      {row.kind === "date" ? null : <span className="sr-only"> {words.kinds[row.kind]}</span>}
+    </>
   );
 }
 
@@ -281,12 +298,14 @@ function sameRowsThrough(
 }
 
 export function RefPickerList({
+  field,
   id,
   layoutAbove,
   onTake,
   picker,
   words = REF_PICKER_DEFAULT_WORDS,
 }: {
+  field?: RefObject<HTMLTextAreaElement | null>;
   id?: string;
   layoutAbove?: string;
   onTake: (insertion: RefPickerInsertion) => void;
@@ -295,9 +314,11 @@ export function RefPickerList({
 }): ReactNode {
   const rowIdPrefix = useId();
   const activeOption = useRef<HTMLDivElement | null>(null);
+  const list = useRef<HTMLDivElement | null>(null);
   const tooltips = useTooltips();
   const placed = useRef<
     | {
+        arrowMoves: number;
         index: number;
         layoutAbove: string | undefined;
         rows: readonly RefPickerRow[];
@@ -307,14 +328,23 @@ export function RefPickerList({
   >(undefined);
   const activeIndex =
     picker.activeId === undefined ? -1 : picker.rows.findIndex((row) => row.id === picker.activeId);
+  const follows = useListUnderField({
+    field,
+    layoutAbove,
+    list,
+    open: picker.open,
+    option: activeOption,
+  });
   useLayoutEffect(() => {
     if (!picker.open || activeIndex === -1) {
       placed.current = undefined;
       return;
     }
     const previous = placed.current;
+    const moved = previous !== undefined && previous.arrowMoves !== picker.arrowMoves;
     if (
       previous !== undefined &&
+      !moved &&
       previous.layoutAbove === layoutAbove &&
       previous.index === activeIndex &&
       previous.words.parts.blocks.control === words.parts.blocks.control &&
@@ -324,15 +354,16 @@ export function RefPickerList({
       return;
     }
     placed.current = {
+      arrowMoves: picker.arrowMoves,
       index: activeIndex,
       layoutAbove,
       rows: picker.rows,
       words,
     };
-    if (activeOption.current !== null) {
-      placeInView(activeOption.current, { block: "nearest" });
-    }
-  }, [picker.open, activeIndex, picker.rows, layoutAbove, words]);
+    if (activeOption.current === null) return;
+    if (follows(moved)) placeInView(activeOption.current, { block: "nearest" });
+    else showInList(activeOption.current);
+  }, [picker.open, picker.arrowMoves, activeIndex, picker.rows, layoutAbove, follows, words]);
   if (!picker.open) return null;
   const take = (id: string) => {
     const insertion = picker.take(id);
@@ -351,13 +382,10 @@ export function RefPickerList({
     );
   };
   const row = (one: RefPickerRow) => (
-    <div
+    <ListboxRow
+      active={one.id === picker.activeId}
       aria-describedby={sessionLineId(one)}
       aria-disabled={one.held || undefined}
-      aria-selected={one.id === picker.activeId}
-      className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${surfaceMutedHoverBg} ${
-        one.id === picker.activeId ? selectedCardBg : ""
-      }`}
       id={one.id}
       key={one.id}
       onClick={() => take(one.id)}
@@ -370,30 +398,23 @@ export function RefPickerList({
       onMouseEnter={() => picker.highlight(one.id)}
       ref={one.id === picker.activeId ? activeOption : undefined}
       data-ref-kind={one.kind}
-      role="option"
-      tabIndex={-1}
       title={tooltips ? sessionOf(one) : undefined}
     >
-      <RefKindIcon kind={one.kind} />
-      <span className="flex min-w-0 flex-1 flex-col">
-        <RefRowLabel marks={words.marks} row={one} />
-        <RefRowDetail marks={words.marks} row={one} />
+      <RefRowBody picker={picker} row={one} words={words}>
         {sessionLine(one)}
-      </span>
-      {one.held ? null : <RefPartsControl picker={picker} row={one} words={words} />}
-      <span className="sr-only"> {words.kinds[one.kind]}</span>
-    </div>
+      </RefRowBody>
+    </ListboxRow>
   );
   return (
-    <div
+    <Listbox
       aria-label={words.label}
-      className={`max-h-52 overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
+      className={`relative z-(--layer-popup) max-h-[var(--picker-limit,13rem)] overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
       data-testid="ref-picker"
       id={id}
-      role="listbox"
+      ref={list}
     >
       {picker.rows.map(row)}
       <RefPickerNotes picker={picker} words={words} />
-    </div>
+    </Listbox>
   );
 }

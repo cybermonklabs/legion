@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
+
+# keep
+go_test(
+    name = "skewpostgresdocker_test",
+    size = "small",
+    srcs = ["docker_test.go"],
+    args = ["-test.v"],
+    deadline = 60,
+    env = {
+        "SKEW_POSTGRES_IMAGE": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"],
+        "SKEW_POSTGRES_PIN": "ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442",
+    },
+    images = ["//bazel/images:ci_pgvector_textsearch"],
+    tags = [
+        "exclusive",
+        "requires-docker",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/skewpostgres",
+        "//packages/envoy/internal/testbridge",
+        "@com_github_containerd_errdefs//:errdefs",
+        "@com_github_moby_moby_api//types/container",
+        "@com_github_moby_moby_client//:client",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+    ],
+)

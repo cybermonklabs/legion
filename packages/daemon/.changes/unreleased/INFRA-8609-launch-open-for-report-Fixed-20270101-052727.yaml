@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A task is no longer done twice when the launcher of its agent starts again, or the daemon orders the agent's end, before Dispatch has answered the agent's report.
+  The daemon now tells Dispatch the end of that launch only after Dispatch has said something about the report, or when the pod is gone.
+  While the launcher is away and nobody knows if it still has a report, the daemon waits for five minutes at most.
+  When the launcher tells a new state, the daemon looks at once at the task that waits, also when the task belongs to an issue of another team.
+  A pod that has the launcher of an earlier release gets this with its next update.
+time: 2027-01-01T05:27:27Z
+custom:
+    Issue: INFRA-8609

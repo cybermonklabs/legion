@@ -1,7 +1,6 @@
 import { describe, expect, onTestFinished, setSystemTime, test } from "bun:test";
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import {
-  type ArchitectureSource,
   CHECK_STATES_UNSETTLED,
   DISPATCH_ASKS_HEADER,
   type IssueSummary,
@@ -10,6 +9,7 @@ import {
   sleep,
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
+  WRITE_CONFLICT,
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -18,6 +18,7 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { version as envoyClientVersion } from "../../package.json" with { type: "json" };
 import { hang, type KeyedLayerOptions, keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
+import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import {
   AirlockTunnelRefusedError,
@@ -96,8 +97,8 @@ function requestBody(request: RecordedRequest): unknown {
 
 const noWait = async (_ms: number): Promise<void> => {};
 
-function noRoutes(answer: Response): Response[] {
-  return Array.from({ length: 4 }, () => answer.clone());
+function listed(key: string) {
+  return { items: [{ key }], total: 1, limit: 200, offset: 0 };
 }
 
 const actor = {
@@ -108,6 +109,160 @@ const actor = {
 
 describe("DispatchClient", () => {
   const issue = (key: string) => ({ key, title: key, status: "todo" }) as unknown as IssueSummary;
+
+  test("returns Dispatch's full receipt for a bound plan role report", async () => {
+    const run = "00000000-0000-4000-8000-000000000001";
+    const input = {
+      launch: 2,
+      binding_id: "00000000-0000-4000-8000-000000000002",
+      summary: "Checked the integration.",
+      verdict: "pass" as const,
+      commit: "c".repeat(40),
+    };
+    const receipt = {
+      id: "00000000-0000-4000-8000-000000000003",
+      issue: "DSP-1",
+      run,
+      launch: 2,
+      session: "ses_checker",
+      summary: "Checked the integration.",
+      verdict: "pass",
+      commit: "c".repeat(40),
+      body: "",
+      status: "accepted" as const,
+      write_recipients: { known: true, items: [], event_ids: [42] },
+    };
+    const mismatched = [
+      { ...receipt, issue: "DSP-2" },
+      { ...receipt, run: "00000000-0000-4000-8000-000000000004" },
+      { ...receipt, launch: 3 },
+      { ...receipt, status: "applied" },
+      { ...receipt, status: "returned" },
+    ];
+    const { fetchImpl, requests } = fakeFetch([
+      ...mismatched.map((answer) => jsonResponse(answer)),
+      jsonResponse(receipt),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    const key = "bound-report-attempt";
+    const report = () => client.reportWorkflowRun("DSP-1", run, input, undefined, key);
+
+    for (const _answer of mismatched) {
+      await expect(report()).rejects.toThrow(
+        "Dispatch did not return a receipt for this task report."
+      );
+    }
+    const answer = await report();
+    expect(requests).toHaveLength(6);
+    const sent = requests.at(-1);
+    expect(sent?.url).toBe(`http://dispatch.test/api/v2/issues/DSP-1/runs/${run}/reports`);
+    expect(sent?.init.method).toBe("PUT");
+    expect(keysOf(requests)).toEqual(Array.from({ length: 6 }, () => key));
+    expect(sent && requestBody(sent)).toEqual(input);
+    expect(answer).toEqual(receipt);
+  });
+
+  test("only an authenticated exact report read can show a later disposition", async () => {
+    const run = "00000000-0000-4000-8000-000000000abc";
+    const id = "00000000-0000-4000-8000-000000000def";
+    const binding_id = "00000000-0000-4000-8000-000000000002";
+    const history = {
+      id,
+      issue: "DSP-1",
+      run,
+      launch: 2,
+      session: "ses_checker",
+      summary: "Checked the integration.",
+      body: "",
+      status: "historical" as const,
+    };
+    const returned = {
+      ...history,
+      status: "returned" as const,
+      reason: "Check the new head.",
+    };
+    const { fetchImpl, requests } = fakeFetch([
+      jsonResponse(history),
+      jsonResponse(returned),
+      jsonResponse(history),
+      jsonResponse({ ...history, id: "00000000-0000-4000-8000-000000000003" }),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    await expect(
+      client.reportWorkflowRun(
+        "DSP-1",
+        run.toUpperCase(),
+        { launch: 2, binding_id, summary: history.summary },
+        undefined,
+        "bound-report-attempt"
+      )
+    ).resolves.toEqual(history);
+    const read = () =>
+      client.readWorkflowRunReportReceipt("DSP-1", run.toUpperCase(), {
+        launch: 2,
+        binding_id,
+        receiptId: id.toUpperCase(),
+      });
+    await expect(read()).resolves.toEqual(returned);
+    await expect(read()).resolves.toEqual(history);
+    await expect(read()).rejects.toThrow("Dispatch did not return a receipt for this task report.");
+    expect(
+      requests.slice(1).map(({ url, init }) => ({
+        url,
+        method: init.method,
+        authorization: new Headers(init.headers).get("Authorization"),
+        key: new Headers(init.headers).get("Idempotency-Key"),
+        body: init.body,
+      }))
+    ).toEqual(
+      Array.from({ length: 3 }, () => ({
+        url: `http://dispatch.test/api/v2/issues/DSP-1/runs/${run}/reports/${id}`,
+        method: "GET",
+        authorization: "Bearer secret",
+        key: null,
+        body: undefined,
+      }))
+    );
+  });
+
+  test.each(["NO_ROUTE", "NOT_FOUND"])(
+    "a report refuses a %s plural route without falling back",
+    async (code) => {
+      const run = "00000000-0000-4000-8000-000000000001";
+      const path = `/api/v2/issues/DSP-1/runs/${run}/reports`;
+      const { fetchImpl, requests } = fakeFetch([
+        jsonResponse({ code, error: `no route for PUT ${path}` }, 404),
+      ]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl,
+        {
+          retryNoRoute: false,
+        }
+      );
+      await expect(
+        client.reportWorkflowRun(
+          "DSP-1",
+          run,
+          { launch: 2, binding_id: "00000000-0000-4000-8000-000000000002", summary: "Checked." },
+          undefined,
+          "bound-report-attempt"
+        )
+      ).rejects.toThrow("Dispatch did not confirm its durable report capability.");
+      expect(requests.map(({ url, init }) => [init.method, new URL(url).pathname])).toEqual([
+        ["PUT", path],
+      ]);
+    }
+  );
 
   test("asks for a page of the issue listing with the filters and the updated_since boundary", async () => {
     const { fetchImpl, requests } = fakeFetch([
@@ -440,14 +595,14 @@ describe("DispatchClient", () => {
     const { fetchImpl, requests } = fakeFetch([
       read(),
       jsonResponse(
-        routeAnswer("POST /api/v1/projects/{key}/artifacts", {
+        routeAnswer("POST /api/v2/projects/{key}/artifacts", {
           artifact: { project: "CORE", name: "runbook.md", slug: "runbook-md" },
         })
       ),
       read(),
       read(),
       jsonResponse(
-        routeAnswer("POST /api/v1/artifacts/{id}/asks", {
+        routeAnswer("POST /api/v2/artifacts/{id}/asks", {
           artifact_id: "artifact-1",
           question: "The runbook is ready for readers. How should we publish it?",
           urgency: "med",
@@ -455,15 +610,15 @@ describe("DispatchClient", () => {
       ),
       read(),
       jsonResponse(
-        routeAnswer("POST /api/v1/artifacts/{id}/comments", {
+        routeAnswer("POST /api/v2/artifacts/{id}/comments", {
           artifact_id: "artifact-1",
           body: "Looks good.",
         })
       ),
       jsonResponse(
-        routeAnswer("POST /api/v1/artifacts/{id}/comments", { artifact_id: "artifact-1" })
+        routeAnswer("POST /api/v2/artifacts/{id}/comments", { artifact_id: "artifact-1" })
       ),
-      ...Array.from({ length: 6 }, read),
+      ...Array.from({ length: 5 }, read),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -488,7 +643,6 @@ describe("DispatchClient", () => {
     });
     await client.getArtifactEvents("artifact-1");
     await client.getIssueReferences("CORE-1");
-    await client.getArtifactReferences("artifact-1");
     await client.getReferences({ to: "dispatch://CORE-1/ask/ask-1" });
     await client.getReferences({
       from: "dispatch://CORE/artifact/runbook-md",
@@ -501,16 +655,15 @@ describe("DispatchClient", () => {
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
       "/api/v1/projects/CORE/artifacts?unlinked=true",
-      "/api/v1/projects/CORE/artifacts",
+      "/api/v2/projects/CORE/artifacts",
       "/api/v1/projects/CORE/artifacts/runbook-md",
       "/api/v1/artifacts/artifact-1/asks",
-      "/api/v1/artifacts/artifact-1/asks",
+      "/api/v2/artifacts/artifact-1/asks",
       "/api/v1/artifacts/artifact-1/comments",
-      "/api/v1/artifacts/artifact-1/comments",
-      "/api/v1/artifacts/artifact-1/comments",
+      "/api/v2/artifacts/artifact-1/comments",
+      "/api/v2/artifacts/artifact-1/comments",
       "/api/v1/artifacts/artifact-1/events?after=0&limit=200",
       "/api/v1/issues/CORE-1/references?versions=latest",
-      "/api/v1/artifacts/artifact-1/references",
       "/api/v1/references?to=dispatch%3A%2F%2FCORE-1%2Fask%2Fask-1",
       "/api/v1/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cattached_to&since=918",
       "/api/v1/references?to=dispatch%3A%2F%2FCORE-1",
@@ -648,11 +801,11 @@ describe("DispatchClient", () => {
   test("maps dispatch operations to authenticated JSON and multipart API requests", async () => {
     const read = () => jsonResponse({ ok: true });
     const { fetchImpl, requests } = fakeFetch([
-      jsonResponse(routeAnswer("POST /api/v1/issues", { key: "DSP-1", title: "Issue" }, 200)),
+      jsonResponse(routeAnswer("POST /api/v2/issues", { key: "DSP-1", title: "Issue" }, 200)),
       read(),
       read(),
       jsonResponse(
-        routeAnswer("POST /api/v1/issues/{key}/asks", {
+        routeAnswer("POST /api/v2/issues/{key}/asks", {
           issue_key: "DSP-1",
           question: "Choose",
           urgency: "med",
@@ -665,10 +818,10 @@ describe("DispatchClient", () => {
         routeAnswer("POST /api/v1/issues/{key}/comments", { issue_key: "DSP-1", body: "Use this" })
       ),
       jsonResponse(
-        routeAnswer("POST /api/v1/issues/{key}/messages", { issue_key: "DSP-1", body: "Update" })
+        routeAnswer("POST /api/v2/issues/{key}/messages", { issue_key: "DSP-1", body: "Update" })
       ),
       jsonResponse(
-        routeAnswer("POST /api/v1/issues/{key}/artifacts", {
+        routeAnswer("POST /api/v2/issues/{key}/artifacts", {
           artifact: { issue_key: "DSP-1", name: "spec.md", slug: "spec-md" },
         })
       ),
@@ -676,7 +829,6 @@ describe("DispatchClient", () => {
       read(),
       read(),
       jsonResponse(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 0 })),
-      jsonResponse(routeAnswer("POST /api/v1/artifacts/{id}/versions", {})),
       read(),
       read(),
       jsonResponse({ last_seq: 4 }),
@@ -710,7 +862,6 @@ describe("DispatchClient", () => {
     await client.docRead("artifact-1");
     await client.docRead("artifact-1", 2);
     await client.docEdit("artifact-1", { ops: [], actor });
-    await client.nameArtifactVersion("artifact-1", { summary: "Named", actor });
     await client.getAsk("ask-1");
     await client.getComments("DSP-1");
     await client.read("DSP-1");
@@ -718,22 +869,21 @@ describe("DispatchClient", () => {
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/issues",
-      "/api/v1/issues/DSP-1?referenced_by_count=none",
+      "/api/v2/issues",
+      "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
       "/api/v1/issues/DSP-1/events?after=4&limit=10",
-      "/api/v1/issues/DSP-1/asks",
+      "/api/v2/issues/DSP-1/asks",
       "/api/v1/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1/comments",
-      "/api/v1/issues/DSP-1/messages",
-      "/api/v1/issues/DSP-1/artifacts",
+      "/api/v2/issues/DSP-1/messages",
+      "/api/v2/issues/DSP-1/artifacts",
       "/api/v1/artifacts/artifact-1",
       "/api/v1/artifacts/artifact-1/text",
       "/api/v1/artifacts/artifact-1/versions/2",
       "/api/v1/artifacts/artifact-1/edits",
-      "/api/v1/artifacts/artifact-1/versions",
       "/api/v1/asks/ask-1",
       "/api/v1/issues/DSP-1/comments",
-      "/api/v1/issues/DSP-1?referenced_by_count=none",
+      "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
       "/api/v1/issues/DSP-1/events?after=0&limit=10",
     ]);
     expect(requests.map((request) => request.init.method)).toEqual([
@@ -749,7 +899,6 @@ describe("DispatchClient", () => {
       "GET",
       "GET",
       "POST",
-      "POST",
       "GET",
       "GET",
       "GET",
@@ -758,8 +907,8 @@ describe("DispatchClient", () => {
 
     for (const request of requests) {
       const headers = request.init.headers as Record<string, string>;
-      expect(headers.Authorization).toBe("Bearer secret");
-      expect(headers.Accept).toBe("application/json");
+      expect(headers["Authorization"]).toBe("Bearer secret");
+      expect(headers["Accept"]).toBe("application/json");
       if (request.init.method === "GET") expect(headers["Idempotency-Key"]).toBeUndefined();
       else expect(headers["Idempotency-Key"]).toBeString();
     }
@@ -783,7 +932,6 @@ describe("DispatchClient", () => {
     });
     expect(requestBody(requests[6] as RecordedRequest)).toEqual({ body: "Update", actor });
     expect(requestBody(requests[11] as RecordedRequest)).toEqual({ ops: [], actor });
-    expect(requestBody(requests[12] as RecordedRequest)).toEqual({ summary: "Named", actor });
 
     const upload = requests[7] as RecordedRequest;
     const artifactBody = await new Response(upload.init.body, {
@@ -1335,7 +1483,7 @@ describe("DispatchClient", () => {
         (error: Error) => error.message
       );
     const request =
-      "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none answered ";
+      "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest answered ";
     const gateway = ", which looks like a proxy or gateway page rather than Dispatch's own answer";
 
     const unauthorized = await refusal(client);
@@ -1423,7 +1571,7 @@ describe("DispatchClient", () => {
         jsonResponse(
           {
             code: "NOT_FOUND",
-            error: "no route for POST /api/v1/artifacts/a-1/versions/2/reviews",
+            error: "no route for POST /api/v2/artifacts/a-1/reviews",
           },
           404
         ),
@@ -1464,11 +1612,11 @@ describe("DispatchClient", () => {
     ];
 
     expect(requests.map((request) => request.url)).toEqual([
-      `${configured}/api/v1/issues/DSP-1?referenced_by_count=none`,
+      `${configured}/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest`,
       `${configured}/api/v1/issues?limit=2&offset=0`,
       `${configured}/api/v1/issues`,
-      `${configured}/api/v1/issues/DSP-1/messages`,
-      `${configured}/api/v1/artifacts/a-1/versions/2/reviews`,
+      `${configured}/api/v2/issues/DSP-1/messages`,
+      `${configured}/api/v2/artifacts/a-1/reviews`,
     ]);
     const shown = `the configured Dispatch URL ${URL_NOT_PRINTED}`;
     expect(messages[0]).toStartWith(`GET ${shown} answered 502 Bad Gateway with a body`);
@@ -1480,7 +1628,7 @@ describe("DispatchClient", () => {
     expect(messages[3]).toStartWith(`POST ${shown} was made, but its answer was lost`);
     expect(messages[4]).toStartWith(
       `Dispatch at ${shown} answered no route for ` +
-        "POST /api/v1/artifacts/a-1/versions/2/reviews each time the review was sent"
+        "POST /api/v2/artifacts/a-1/reviews each time the review was sent"
     );
     expect(messages[4]).toContain("GET /healthz on that server names the commit");
     expect(messages[5]).toBe(
@@ -1525,7 +1673,7 @@ describe("DispatchClient", () => {
       );
 
       expect(message).toStartWith(
-        "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none answered 502 with "
+        "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest answered 502 with "
       );
     }
   }, 5_000);
@@ -1674,7 +1822,7 @@ describe("DispatchClient", () => {
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
       "/api/v1/issues/resolve?ref=owner%2Frepo%2342",
-      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
       "/api/v1/issues/DSP-42/events?after=0&limit=10",
     ]);
   });
@@ -1696,7 +1844,7 @@ describe("DispatchClient", () => {
       )
     ).rejects.toThrow();
     expect(stuck.requests.map((request) => new URL(request.url).search)).toEqual([
-      "?referenced_by_count=none",
+      "?referenced_by_count=none&versions=latest",
       "?after=0&limit=200",
       "?after=200&limit=200",
     ]);
@@ -1711,7 +1859,7 @@ describe("DispatchClient", () => {
       Array.from({ length: 10 }, (_, index) => index + 1)
     );
     expect(last.requests.map((request) => new URL(request.url).search)).toEqual([
-      "?referenced_by_count=none",
+      "?referenced_by_count=none&versions=latest",
       "?after=40&limit=10",
     ]);
   });
@@ -1757,7 +1905,7 @@ describe("DispatchClient", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("maps a comment's and a message's blocks reads to the API", async () => {
+  test("maps a comment's blocks read to the API", async () => {
     const blocks: ItemBlocks = {
       item: {
         kind: "comment",
@@ -1775,11 +1923,7 @@ describe("DispatchClient", () => {
       indexed: true,
       blocks: [{ id: "b1", type: "paragraph", text: "Alpha.", from: 0, to: 6, embedding: "none" }],
     };
-    const { fetchImpl, requests } = fakeFetch([
-      jsonResponse(blocks),
-      jsonResponse({ ...blocks, item: { kind: "message", id: "message-1" } }),
-      jsonResponse({ ...blocks, item: { kind: "message", id: "message-2" } }),
-    ]);
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(blocks)]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
@@ -1787,15 +1931,9 @@ describe("DispatchClient", () => {
     );
 
     expect(await client.commentBlocks("comment-1")).toEqual(blocks);
-    await client.messageBlocks("message-1");
-    await client.messageBlocks("message-2", "s1");
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
-    ).toEqual([
-      "/api/v1/comments/comment-1/blocks",
-      "/api/v1/messages/message-1/blocks",
-      "/api/v1/messages/message-2/blocks?session=s1",
-    ]);
+    ).toEqual(["/api/v1/comments/comment-1/blocks"]);
   });
 });
 
@@ -1821,16 +1959,16 @@ test("maps an ask resolution to the authenticated API", async () => {
   if (typeof resolveAsk !== "function") throw new Error("DispatchClient.resolveAsk is missing");
   await resolveAsk.call(client, "ask-1", {
     actor,
-    kind: "retracted",
+    state: "retracted",
     reason: "A newer question supersedes this one.",
   });
 
   expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
-    ["POST", "/api/v1/asks/ask-1/resolve"],
+    ["PUT", "/api/v2/asks/ask-1/state"],
   ]);
   expect(requestBody(requests[0] as RecordedRequest)).toEqual({
     actor,
-    kind: "retracted",
+    state: "retracted",
     reason: "A newer question supersedes this one.",
   });
 });
@@ -1850,7 +1988,7 @@ test("createProject posts the key, name and actor and answers the created projec
 
   expect(await client.createProject({ key: "CORE", name: "Core", actor })).toEqual(project);
   expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
-    ["POST", "/api/v1/projects"],
+    ["POST", "/api/v2/projects"],
   ]);
   expect(requestBody(requests[0] as RecordedRequest)).toEqual({ key: "CORE", name: "Core", actor });
 });
@@ -2033,193 +2171,192 @@ test("maps handoff writes and reads to the handoff routes, the body sent as its 
   const body = '{ "schemaVersion": 1,\n  "b": 2, "a": 1 }\n';
   const { fetchImpl, requests } = fakeFetch([
     jsonResponse(summary, 201),
-    jsonResponse([summary]),
-    jsonResponse({ ...summary, body }),
+    jsonResponse({ items: [summary], total: 1, limit: 200, offset: 0 }),
+    jsonResponse({ items: [{ ...summary, body }], total: 2, limit: 1, offset: 0 }),
+    jsonResponse({ items: [], total: 0, limit: 1, offset: 0 }),
     jsonResponse({ ...summary, body }),
   ]);
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
 
   expect(await client.writeHandoff("DSP-1", "implement", { actor, body })).toEqual(summary);
   expect(await client.listHandoffs("DSP-1")).toEqual([summary]);
-  expect((await client.latestHandoff("DSP-1", "implement")).body).toBe(body);
+  expect(await client.latestHandoff("DSP-1", "implement")).toEqual({ ...summary, body });
+  expect(await client.latestHandoff("DSP-1", "plan")).toBeUndefined();
   expect((await client.handoff(summary.id)).body).toBe(body);
-  expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
-    ["POST", "/api/v1/issues/DSP-1/handoffs/implement"],
-    ["GET", "/api/v1/issues/DSP-1/handoffs"],
-    ["GET", "/api/v1/issues/DSP-1/handoffs/implement/latest"],
-    ["GET", `/api/v1/handoffs/${summary.id}`],
+  expect(
+    requests.map(({ init, url }) => [init.method, url.slice("http://dispatch.test".length)])
+  ).toEqual([
+    ["POST", "/api/v2/issues/DSP-1/handoffs"],
+    ["GET", "/api/v2/issues/DSP-1/handoffs?limit=200&offset=0"],
+    ["GET", "/api/v2/issues/DSP-1/handoffs?phase=implement&sort=-version&limit=1&include=body"],
+    ["GET", "/api/v2/issues/DSP-1/handoffs?phase=plan&sort=-version&limit=1&include=body"],
+    ["GET", `/api/v2/handoffs/${summary.id}`],
   ]);
-  expect(requestBody(requests[0] as RecordedRequest)).toEqual({ actor, body });
+  expect(requestBody(requests[0] as RecordedRequest)).toEqual({ actor, body, phase: "implement" });
 });
 
-// If this test fails because it is brittle, delete it.
-test("syncArchitectureSource refuses a repository with an empty owner or name without a request", async () => {
-  const { fetchImpl, requests } = fakeFetch([]);
+interface ListedRow {
+  readonly id: string;
+  readonly session_id: string;
+  readonly program: string;
+}
+
+const listedRows = (count: number): ListedRow[] =>
+  Array.from({ length: count }, (_, index) => ({
+    id: `handoff-${index}`,
+    session_id: `session-${index}`,
+    program: `program-${index}`,
+    last_seen: count - index,
+  }));
+
+function servedInPages(lists: readonly (readonly ListedRow[])[]) {
+  const asked: string[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const { pathname, searchParams } = new URL(String(input));
+    const limit = Number(searchParams.get("limit") ?? 50);
+    const offset = Number(searchParams.get("offset") ?? 0);
+    const list = lists[Math.min(asked.length, lists.length - 1)] ?? [];
+    asked.push(`${pathname} ${searchParams.get("repo") ?? ""} ${limit} ${offset}`);
+    return jsonResponse({
+      items: list.slice(offset, offset + limit),
+      total: list.length,
+      limit,
+      offset,
+    });
+  }) as typeof fetch;
+  return {
+    asked,
+    client: new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl),
+  };
+}
+
+test("reads an issue's handoffs and subscribers and a repository's deploys to their last page", async () => {
+  const rows = listedRows(401);
+  const { asked, client } = servedInPages([rows]);
+
+  expect((await client.listHandoffs("DSP-1")) as unknown).toEqual(rows);
+  expect((await client.listIssueSubscribers("DSP-1")) as unknown).toEqual(rows);
+  expect((await client.deploys("Acme/Widgets")) as unknown).toEqual({
+    repo: "acme/widgets",
+    deploys: rows,
+  });
+  expect(asked).toEqual(
+    [
+      ["/api/v2/issues/DSP-1/handoffs ", [0, 199, 398]],
+      ["/api/v2/issues/DSP-1/subscribers ", [0, 200, 400]],
+      ["/api/v2/deploys Acme/Widgets", [0, 199, 398]],
+    ].flatMap(([read, offsets]) => (offsets as number[]).map((offset) => `${read} 200 ${offset}`))
+  );
+});
+
+test("deploys names the repository in Dispatch's own form", async () => {
+  const { client } = servedInPages([[]]);
+
+  expect(await client.deploys("Acme/Widgets.git")).toEqual({ repo: "acme/widgets", deploys: [] });
+});
+
+test("a full last page is followed by one more read, so a row written between the count and the rows of a page is not lost", async () => {
+  const before = listedRows(200);
+  const written: ListedRow = { ...before[0], id: "handoff-new" } as ListedRow;
+  const after = [written, ...before];
+  const offsets: number[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const offset = Number(new URL(String(input)).searchParams.get("offset"));
+    offsets.push(offset);
+    return jsonResponse({
+      items: after.slice(offset, offset + 200),
+      total: offsets.length === 1 ? before.length : after.length,
+      limit: 200,
+      offset,
+    });
+  }) as typeof fetch;
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
 
-  for (const repo of ["acme/", "/infra"]) {
-    await expect(client.syncArchitectureSource("CORE", repo)).rejects.toThrow();
-  }
-  expect(requests).toEqual([]);
+  expect((await client.listHandoffs("DSP-1")) as unknown).toEqual(after);
+  expect(offsets).toEqual([0, 199, 0, 199]);
 });
 
-describe("listArchitectureSources against a server older than the list route", () => {
-  const noRoute = jsonResponse(
-    {
-      code: "NOT_FOUND",
-      error: "no route for GET /api/v1/projects/CORE/architecture-sources",
-      hint: "GET /api/v1 lists every route",
-    },
-    404
-  );
-  const source: ArchitectureSource = {
-    project: "CORE",
-    repo: "legion/arch",
-    branch: "main",
-    enabled: true,
-    created_by: { kind: "user", id: "alice" },
-    created_at: "2026-09-23T00:00:00Z",
-    last_sync_at: null,
-    last_commit: null,
-    last_error: null,
-    components: 2,
-  };
+test("followers whose heartbeats move them to the front between every two pages are each listed once, newest first", async () => {
+  let sessions = listedRows(450);
+  let reads = 0;
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const offset = Number(new URL(String(input)).searchParams.get("offset"));
+    const page = sessions.slice(offset, offset + 200);
+    const moved = { ...sessions.at(-1), last_seen: 1000 + reads++ } as ListedRow;
+    sessions = [moved, ...sessions.slice(0, -1)];
+    return jsonResponse({ items: page, total: sessions.length, limit: 200, offset });
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
 
-  test.each([
-    ["200 null as no source", jsonResponse(null), []],
-    [
-      "a pre-#1522 404 SOURCE_NOT_FOUND as no source",
-      jsonResponse({ code: "SOURCE_NOT_FOUND", error: "no architecture source configured" }, 404),
-      [],
+  const listed = await client.listIssueSubscribers("DSP-1");
+
+  expect(new Set(listed.map((row) => row.session_id)).size).toBe(450);
+  expect(listed).toHaveLength(450);
+  const seen = listed.map((row) => row.last_seen);
+  expect(seen).toEqual([...seen].sort((left, right) => right - left));
+  expect(reads).toBe(4);
+});
+
+test("a follower who leaves between two pages is not listed", async () => {
+  const before = listedRows(202);
+  const { client } = servedInPages([before, before.slice(1)]);
+
+  expect((await client.listIssueSubscribers("DSP-1")) as unknown).toEqual(before.slice(1));
+});
+
+test("a second page of followers that is an error fails the whole list", async () => {
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const offset = Number(new URL(String(input)).searchParams.get("offset"));
+    return offset === 0
+      ? jsonResponse({ items: listedRows(200), total: 201, limit: 200, offset })
+      : jsonResponse({ code: "ENVOY_UNAVAILABLE", error: "no listener" }, 503);
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+
+  await expect(client.listIssueSubscribers("DSP-1")).rejects.toMatchObject({
+    code: "ENVOY_UNAVAILABLE",
+    status: 503,
+  });
+});
+
+test.each([
+  ["leaves", (rows: ListedRow[]) => rows.slice(1)],
+  [
+    "leaves as another joins at the end",
+    (rows: ListedRow[]) => [
+      ...rows.slice(1),
+      { id: "handoff-new", session_id: "session-new", program: "program-new", last_seen: 0 },
     ],
-    ["a row as that one source", jsonResponse(source), [source]],
-  ])("reads the singular route's %s", async (_answer, singular, want) => {
-    const { fetchImpl, requests } = fakeFetch([...noRoutes(noRoute), singular]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      { sleep: noWait }
-    );
+  ],
+  [
+    "changes places with a row of the next page",
+    (rows: ListedRow[]) => [rows.at(-1) as ListedRow, ...rows.slice(1, -1), rows[0] as ListedRow],
+  ],
+])("a row that %s between two pages makes the list's read begin again", async (_, change) => {
+  const before = listedRows(202);
+  const after = change(before);
+  const { asked, client } = servedInPages([before, after]);
 
-    expect(await client.listArchitectureSources("CORE")).toEqual(want);
-    expect(requests.map((request) => new URL(request.url).pathname)).toEqual([
-      ...Array.from({ length: 4 }, () => "/api/v1/projects/CORE/architecture-sources"),
-      "/api/v1/projects/CORE/architecture-source",
-    ]);
-  });
-
-  test("throws any other answer to the singular read", async () => {
-    const { fetchImpl } = fakeFetch([
-      ...noRoutes(noRoute),
-      jsonResponse({ code: "NOT_FOUND", error: "not found" }, 404),
-    ]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      { sleep: noWait }
-    );
-
-    await expect(client.listArchitectureSources("CORE")).rejects.toMatchObject({
-      code: "NOT_FOUND",
-      status: 404,
-    });
-  });
-
-  test("throws a current server's 404 for a project it does not know without the singular read", async () => {
-    const { fetchImpl, requests } = fakeFetch([
-      jsonResponse({ code: "NOT_FOUND", error: "not found" }, 404),
-    ]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl
-    );
-
-    await expect(client.listArchitectureSources("CORE")).rejects.toMatchObject({
-      code: "NOT_FOUND",
-      status: 404,
-    });
-    expect(requests).toHaveLength(1);
-  });
+  expect((await client.listHandoffs("DSP-1")) as unknown).toEqual(after);
+  expect(asked.map((read) => read.split(" ").at(-1))).toEqual(["0", "199", "0", "199"]);
 });
 
-describe("syncArchitectureSources against a server older than the every-source sync route", () => {
-  const noRoute = jsonResponse(
-    {
-      code: "NOT_FOUND",
-      error: "no route for POST /api/v1/projects/CORE/architecture-sources/sync",
-      hint: "GET /api/v1 lists every route",
-    },
-    404
-  );
-  const source: ArchitectureSource = {
-    project: "CORE",
-    repo: "legion/arch",
-    branch: "main",
-    enabled: true,
-    created_by: { kind: "user", id: "alice" },
-    created_at: "2026-09-23T00:00:00Z",
-    last_sync_at: "2026-09-24T00:00:00Z",
-    last_commit: "abc123",
-    last_error: null,
-    components: 2,
-  };
-
-  test("returns the singular sync's row as that one source", async () => {
-    const { fetchImpl, requests } = fakeFetch([...noRoutes(noRoute), jsonResponse(source)]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      { sleep: noWait }
+test.each([
+  ["handoffs", (client: DispatchClient) => client.listHandoffs("DSP-1")],
+  ["subscribers", (client: DispatchClient) => client.listIssueSubscribers("DSP-1")],
+])(
+  "a list of %s that changes during every reading is refused, not answered short",
+  async (list, read) => {
+    const { asked, client } = servedInPages(
+      Array.from({ length: 6 }, (_, index) => listedRows(202 + index))
     );
 
-    expect(await client.syncArchitectureSources("CORE")).toEqual([source]);
-    expect(
-      requests.map((request) => `${request.init.method} ${new URL(request.url).pathname}`)
-    ).toEqual([
-      ...Array.from({ length: 4 }, () => "POST /api/v1/projects/CORE/architecture-sources/sync"),
-      "POST /api/v1/projects/CORE/architecture-source/sync",
-    ]);
-  });
-
-  test("throws the singular sync's 404 SOURCE_NOT_FOUND for a project with no source", async () => {
-    const { fetchImpl } = fakeFetch([
-      ...noRoutes(noRoute),
-      jsonResponse({ code: "SOURCE_NOT_FOUND", error: "no architecture source configured" }, 404),
-    ]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      { sleep: noWait }
+    await expect(read(client)).rejects.toThrow(
+      `The list /api/v2/issues/DSP-1/${list} changed during each of 3 readings`
     );
-
-    await expect(client.syncArchitectureSources("CORE")).rejects.toMatchObject({
-      code: "SOURCE_NOT_FOUND",
-      status: 404,
-    });
-  });
-
-  test("throws a current server's 404 for a project it does not know without the singular sync", async () => {
-    const { fetchImpl, requests } = fakeFetch([
-      jsonResponse({ code: "NOT_FOUND", error: "not found" }, 404),
-    ]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl
-    );
-
-    await expect(client.syncArchitectureSources("CORE")).rejects.toMatchObject({
-      code: "NOT_FOUND",
-      status: 404,
-    });
-    expect(requests).toHaveLength(1);
-  });
-});
+    expect(asked).toHaveLength(6);
+  }
+);
 
 describe("DispatchClient waits out Retry-After", () => {
   function retryClient(
@@ -2290,8 +2427,8 @@ describe("DispatchClient waits out Retry-After", () => {
     const client = retryClient(fetchImpl, writeRetry);
 
     await (method === "PUT"
-      ? client.followAsk("ask-1", "session-1", actor)
-      : client.unfollowAsk("ask-1", "session-1", actor));
+      ? client.followCommentThread("comment-1", "session-1", actor)
+      : client.unfollowCommentThread("comment-1", "session-1", actor));
 
     expect(requests.map((request) => request.init.method)).toEqual([method, method]);
     expect(keysOf(requests)).toEqual([undefined, undefined]);
@@ -2310,8 +2447,8 @@ describe("DispatchClient waits out Retry-After", () => {
 
     const error = await unsettled(
       method === "PUT"
-        ? client.followAsk("ask-1", "session-1", actor)
-        : client.unfollowAsk("ask-1", "session-1", actor)
+        ? client.followCommentThread("comment-1", "session-1", actor)
+        : client.unfollowCommentThread("comment-1", "session-1", actor)
     );
     expect(error.attempts).toBe(1);
     expect(error.key).toBeUndefined();
@@ -2319,6 +2456,40 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(error.last).toMatchObject({ code, status: 503 });
     expect(requests).toHaveLength(1);
     expect(state.waits).toEqual([]);
+  });
+
+  test("a task report answered 429 is sent again under its key after its Retry-After", async () => {
+    const run = "00000000-0000-4000-8000-000000000abc";
+    const input = {
+      launch: 2,
+      binding_id: "00000000-0000-4000-8000-000000000002",
+      summary: "Checked the integration.",
+    };
+    const receipt = {
+      id: "00000000-0000-4000-8000-000000000def",
+      issue: "DSP-1",
+      run,
+      launch: 2,
+      session: "ses_checker",
+      summary: input.summary,
+      body: "",
+      status: "accepted" as const,
+    };
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(429, "OVERLOADED", "2"),
+      jsonResponse(receipt),
+    ]);
+    const { state, writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry);
+
+    await expect(
+      client.reportWorkflowRun("DSP-1", run, input, undefined, "bound-report-attempt")
+    ).resolves.toEqual(receipt);
+
+    expect(state.waits).toHaveLength(1);
+    expect(requests.map((request) => request.init.method)).toEqual(["PUT", "PUT"]);
+    expect(keysOf(requests)).toEqual(["bound-report-attempt", "bound-report-attempt"]);
+    expect(requests.map(requestBody)).toEqual([input, input]);
   });
 
   test.each(["OVERLOADED", "EDIT_QUEUE_FULL"])(
@@ -2345,7 +2516,7 @@ describe("DispatchClient waits out Retry-After", () => {
   );
 
   test("repeats a write under the key its caller named", async () => {
-    const uploaded = routeAnswer("POST /api/v1/projects/{key}/artifacts", {
+    const uploaded = routeAnswer("POST /api/v2/projects/{key}/artifacts", {
       artifact: { id: "doc-1" },
     });
     const { fetchImpl, requests } = fakeFetch([
@@ -2783,7 +2954,7 @@ describe("DispatchClient waits out Retry-After", () => {
     const { state, writeRetry } = fakeClock();
 
     const error = await retryClient(fetchImpl, writeRetry)
-      .deleteArtifact("doc-1", actor)
+      .deleteComment("comment-1", actor)
       .then(
         () => undefined,
         (caught: unknown) => caught
@@ -2806,6 +2977,11 @@ describe("DispatchClient waits out Retry-After", () => {
       code: TRANSACTION_OUTCOME_UNKNOWN,
       says: ["outcome is unknown", "is safe"],
       saysNot: ["may or may not have taken effect"],
+    },
+    {
+      code: WRITE_CONFLICT,
+      says: ["another write stopped that attempt before it finished", "is safe"],
+      saysNot: ["may or may not have taken effect", "stored"],
     },
     { code: "DATABASE_BUSY", says: ["may or may not have taken effect"], saysNot: ["is safe"] },
   ])(
@@ -2838,6 +3014,11 @@ describe("DispatchClient waits out Retry-After", () => {
       says: ["outcome is unknown", "sending it again is safe"],
       saysNot: ["may or may not have taken effect", "Idempotency-Key"],
     },
+    {
+      code: WRITE_CONFLICT,
+      says: ["another write stopped this one before it finished", "sending it again is safe"],
+      saysNot: ["may or may not have taken effect", "stored", "Idempotency-Key"],
+    },
     { code: "DATABASE_BUSY", says: ["may or may not have taken effect"], saysNot: ["is safe"] },
   ])(
     "a DELETE answered 503 $code is sent once and ends unsettled",
@@ -2846,7 +3027,7 @@ describe("DispatchClient waits out Retry-After", () => {
       const { state, writeRetry } = fakeClock();
 
       const error = await unsettled(
-        retryClient(fetchImpl, writeRetry).deleteArtifact("doc-1", actor)
+        retryClient(fetchImpl, writeRetry).deleteComment("comment-1", actor)
       );
 
       expect(error.attempts).toBe(1);
@@ -2860,7 +3041,10 @@ describe("DispatchClient waits out Retry-After", () => {
   );
 
   test.each([
-    ["a PUT", (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor)],
+    [
+      "a PUT",
+      (client: DispatchClient) => client.followCommentThread("comment-1", "session-1", actor),
+    ],
     [
       "sendRoute's POST",
       (client: DispatchClient) =>
@@ -2990,8 +3174,8 @@ describe("a request a Dispatch process answers with no route", () => {
 
   test("is sent again, and the next answer resolves it", async () => {
     const { fetchImpl, requests } = fakeFetch([
-      noRoute("GET", "/api/v1/projects"),
-      jsonResponse([{ key: "CORE", name: "Core" }]),
+      noRoute("GET", "/api/v2/issues/DSP-1/handoffs"),
+      jsonResponse({ items: [{ id: "handoff-1", phase: "implement" }], total: 1 }),
     ]);
     const wait = recordedSleep();
     const client = new DispatchClient(
@@ -3001,7 +3185,9 @@ describe("a request a Dispatch process answers with no route", () => {
       { sleep: wait.sleep }
     );
 
-    expect(await client.listProjects()).toEqual([{ key: "CORE", name: "Core" }] as never);
+    expect(await client.listHandoffs("DSP-1")).toEqual([
+      { id: "handoff-1", phase: "implement" },
+    ] as never);
     expect(requests).toHaveLength(2);
     expect(wait.waits).toHaveLength(1);
     expect(wait.waits[0]).toBeGreaterThanOrEqual(750);
@@ -3009,32 +3195,46 @@ describe("a request a Dispatch process answers with no route", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("is sent again when its answer is an /api/v2 path's 404 NO_ROUTE", async () => {
-    const { fetchImpl, requests } = fakeFetch([
-      jsonResponse(
-        {
-          code: "NO_ROUTE",
-          error: "no route for GET /api/v2/projects",
-          hint: "GET /api/v2 lists every route",
-        },
-        404
-      ),
-      jsonResponse([{ key: "CORE", name: "Core" }]),
-    ]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      { sleep: noWait }
-    );
+  test.each(["application/json", "application/problem+json"])(
+    "is sent again when its answer is an /api/v2 path's 404 NO_ROUTE under %s",
+    async (contentType) => {
+      const refusal = {
+        code: "NO_ROUTE",
+        error: "no route for GET /api/v2/projects",
+        hint: "GET /api/v2 lists every route",
+      };
+      const body =
+        contentType === "application/problem+json"
+          ? {
+              type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_route",
+              title: "Not Found",
+              status: 404,
+              detail: refusal.error,
+              ...refusal,
+            }
+          : refusal;
+      const { fetchImpl, requests } = fakeFetch([
+        new Response(`${JSON.stringify(body)}\n`, {
+          status: 404,
+          headers: { "Content-Type": contentType },
+        }),
+        jsonResponse(listed("CORE")),
+      ]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl,
+        { sleep: noWait }
+      );
 
-    expect(await client.listProjects()).toEqual([{ key: "CORE", name: "Core" }] as never);
-    expect(requests).toHaveLength(2);
-  });
+      expect(await client.listProjects()).toEqual([{ key: "CORE" }] as never);
+      expect(requests).toHaveLength(2);
+    }
+  );
 
   test("ends a no-route retry sequence with DispatchNoRouteError", async () => {
     const { fetchImpl, requests } = fakeFetch(
-      Array.from({ length: 4 }, () => noRoute("GET", "/api/v1/projects"))
+      Array.from({ length: 4 }, () => noRoute("GET", "/api/v2/issues/DSP-1/handoffs"))
     );
     const wait = recordedSleep();
     const client = new DispatchClient(
@@ -3044,7 +3244,7 @@ describe("a request a Dispatch process answers with no route", () => {
       { sleep: wait.sleep }
     );
 
-    const error = await client.listProjects().catch((thrown: unknown) => thrown);
+    const error = await client.listHandoffs("DSP-1").catch((thrown: unknown) => thrown);
     expect(error).toBeInstanceOf(DispatchNoRouteError);
     expect(error).toMatchObject({
       code: "NOT_FOUND",
@@ -3060,8 +3260,13 @@ describe("a request a Dispatch process answers with no route", () => {
 
   test("sends a POST again with the same body", async () => {
     const { fetchImpl, requests } = fakeFetch([
-      noRoute("POST", "/api/v1/projects"),
-      jsonResponse(routeAnswer("POST /api/v1/projects", { key: "CORE", name: "Core" }), 201),
+      noRoute("POST", "/api/v2/issues/DSP-1/handoffs"),
+      jsonResponse(
+        routeAnswer("POST /api/v2/issues/{key}/handoffs", {
+          phase: "implement",
+        }),
+        201
+      ),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -3070,17 +3275,21 @@ describe("a request a Dispatch process answers with no route", () => {
       { sleep: noWait }
     );
 
-    await client.createProject({ key: "CORE", name: "Core" });
+    await client.writeHandoff("DSP-1", "implement", { actor, body: "{}" });
     expect(requests).toHaveLength(2);
     expect(requests.map((request) => request.init.method)).toEqual(["POST", "POST"]);
-    expect(requestBody(requests[1] as RecordedRequest)).toEqual({ key: "CORE", name: "Core" });
+    expect(requestBody(requests[1] as RecordedRequest)).toEqual({
+      actor,
+      body: "{}",
+      phase: "implement",
+    });
     expect(requests[1]?.init.body).toBe(requests[0]?.init.body);
   });
 
   test("rejects at once with the abort, and is not sent again, when aborted during the wait", async () => {
     const { fetchImpl, requests } = fakeFetch([
-      noRoute("GET", "/api/v1/projects"),
-      jsonResponse([{ key: "CORE", name: "Core" }]),
+      noRoute("GET", "/api/v2/issues/DSP-1/handoffs"),
+      jsonResponse({ items: [{ id: "handoff-1", phase: "implement" }], total: 1 }),
     ]);
     const controller = new AbortController();
     const reason = new Error("a newer read replaced this one");
@@ -3096,8 +3305,53 @@ describe("a request a Dispatch process answers with no route", () => {
       { signal: controller.signal, sleep: wait }
     );
 
-    await expect(client.listProjects()).rejects.toBe(reason);
+    await expect(client.listHandoffs("DSP-1")).rejects.toBe(reason);
     expect(requests).toHaveLength(1);
+  });
+});
+
+describe("an /api/v2 refusal typed application/problem+json", () => {
+  const route = "/api/v2/merge-bot/shadow";
+  const problemOf = (
+    members: { readonly code: string; readonly error: string },
+    status: number,
+    title: string
+  ) => ({
+    type: `https://cybermonklabs.github.io/legion/dispatch/reference/problems/#${members.code.toLowerCase()}`,
+    title,
+    status,
+    detail: members.error,
+    ...members,
+  });
+  const answer = (type: string, body: unknown, status: number) =>
+    new Response(`${JSON.stringify(body)}\n`, { status, headers: { "Content-Type": type } });
+  const invalidDay = {
+    code: "INVALID_QUERY",
+    error: 'day must be a UTC date, YYYY-MM-DD (got "20-12-2026")',
+  };
+
+  test.each([
+    ["application/problem+json", problemOf(invalidDay, 400, "Bad Request")],
+    ["application/json", invalidDay],
+  ])("is Dispatch's refusal under %s, with its code and error", async (type, body) => {
+    const { fetchImpl, requests } = fakeFetch([answer(type, body, 400)]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    const error = await client
+      .mergeBotShadow("acme/web", "20-12-2026")
+      .catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).toMatchObject({
+      fromDispatch: true,
+      status: 400,
+      code: invalidDay.code,
+      message: invalidDay.error,
+    });
+    expect(requests.map((request) => new URL(request.url).pathname)).toEqual([route]);
   });
 });
 
@@ -3133,7 +3387,7 @@ describe("a broker token Dispatch says is not live", () => {
   }
 
   const presented = (requests: readonly RecordedRequest[]) =>
-    requests.map((request) => (request.init.headers as Record<string, string>).Authorization);
+    requests.map((request) => (request.init.headers as Record<string, string>)["Authorization"]);
 
   test("a read is sent once more with a fresh token", async () => {
     const listed = [{ key: "DSP-1", title: "DSP-1", status: "todo" }];
@@ -3357,8 +3611,8 @@ describe("the User-Agent", () => {
       requests.map((request) => [new URL(request.url).pathname, userAgentOf(request)])
     ).toEqual([
       ["/api/v1/issues", "example-program/1.2.3"],
-      ["/api/v1/issues/DSP-1/messages", "example-program/1.2.3"],
-      ["/api/v1/issues/DSP-1/messages", "example-program/1.2.3"],
+      ["/api/v2/issues/DSP-1/messages", "example-program/1.2.3"],
+      ["/api/v2/issues/DSP-1/messages", "example-program/1.2.3"],
     ]);
     expect(
       requests.map((request) => new Headers(request.init.headers).get("authorization"))
@@ -3396,7 +3650,7 @@ describe("a path value that is empty", () => {
       [() => client.resolveComment("", actor), "/api/v1/comments/{empty}/resolve"],
       [
         () => client.retractResult("", { actor, reason: "Wrong commit." }),
-        "/api/v1/results/{empty}/retract",
+        "/api/v2/results/{empty}/state",
       ],
     ] as const) {
       const refusal = await call().then(
@@ -3424,7 +3678,7 @@ describe("a path value that is empty", () => {
       [() => client.resolveComment(".", actor), '/api/v1/comments/{"."}/resolve'],
       [
         () => client.retractResult("..", { actor, reason: "Wrong commit." }),
-        '/api/v1/results/{".."}/retract',
+        '/api/v2/results/{".."}/state',
       ],
       [() => client.sessionAnswers(" \t"), '/api/v1/agents/{" \\t"}/answers'],
     ] as const) {
@@ -3453,7 +3707,7 @@ describe("a path value that is empty", () => {
       [() => client.resolveComment("./", actor), '/api/v1/comments/{"./"}/resolve'],
       [
         () => client.retractResult("../", { actor, reason: "Wrong commit." }),
-        '/api/v1/results/{"../"}/retract',
+        '/api/v2/results/{"../"}/state',
       ],
       [() => client.sessionAnswers(".//"), '/api/v1/agents/{".//"}/answers'],
       [() => client.sessionAnswers("\u0085"), '/api/v1/agents/{"\u0085"}/answers'],
@@ -3470,24 +3724,6 @@ describe("a path value that is empty", () => {
 });
 
 describe("write recipients negotiation", () => {
-  test("array writes accept both the negotiated wrapper and an older server's array", async () => {
-    for (const negotiated of [false, true]) {
-      const payload = negotiated
-        ? { value: [], write_recipients: { known: true, items: [], event_ids: [] } }
-        : [];
-      const { fetchImpl, requests } = fakeFetch([jsonResponse(payload)]);
-      const client = new DispatchClient(
-        "http://dispatch.test",
-        bearerCredential("secret"),
-        fetchImpl
-      );
-      expect(await client.syncArchitectureSources("CORE")).toEqual(payload);
-      expect(new Headers(requests[0]?.init.headers).get("Prefer")).toBe(
-        'return=representation; include="dispatch-recipients"'
-      );
-    }
-  });
-
   test("bodiless writes accept a new representation and an older server's 204", async () => {
     for (const negotiated of [false, true]) {
       const payload = { value: null, write_recipients: { known: true, items: [], event_ids: [] } };
@@ -3499,12 +3735,31 @@ describe("write recipients negotiation", () => {
         bearerCredential("secret"),
         fetchImpl
       );
-      const answer = await client.followAsk("ask-1", "session-1", actor);
+      const answer = await client.unfollowAsk("ask-1", "session-1", actor);
       expect(answer).toEqual(negotiated ? payload : undefined);
       expect(new Headers(requests[0]?.init.headers).get("Prefer")).toBe(
         'return=representation; include="dispatch-recipients"'
       );
     }
+  });
+
+  test("a follow answers the follower with the write's recipients beside it", async () => {
+    const follower = {
+      session_id: "session-1",
+      since: "2026-12-01T00:00:00Z",
+      write_recipients: { known: true, items: [], event_ids: [] },
+    };
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(follower)]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    expect(await client.followAsk("ask-1", "session-1", actor)).toEqual(follower);
+    expect(requests.map(({ url, init }) => [init.method, new URL(url).pathname])).toEqual([
+      ["PUT", "/api/v2/asks/ask-1/followers/session-1"],
+    ]);
   });
 });
 
@@ -3592,8 +3847,8 @@ function answerWith(ask: SilentAsk | undefined, answer: unknown, status = "200 O
 }
 
 describe("a read that gets no answer is asked once more", () => {
-  const FIRST = [{ key: "FIRST" }];
-  const SECOND = [{ key: "SECOND" }];
+  const FIRST = listed("FIRST");
+  const SECOND = listed("SECOND");
   const BUSY = { code: "DATABASE_BUSY", error: "busy" };
   const firstText = JSON.stringify(FIRST);
 
@@ -3604,7 +3859,7 @@ describe("a read that gets no answer is asked once more", () => {
     dispatch.silence();
     await dispatch.asked(2);
     answerWith(dispatch.asks[1], SECOND);
-    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(await settled("the read", read)).toEqual(SECOND.items as never);
     expect(dispatch.asks).toHaveLength(2);
     expect(dispatch.armed()).toEqual([]);
     await until("the end of the first request", () => dispatch.asks[0]?.closed);
@@ -3619,7 +3874,7 @@ describe("a read that gets no answer is asked once more", () => {
     dispatch.silence();
     await dispatch.asked(2);
     answerWith(dispatch.asks[1], SECOND);
-    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(await settled("the read", read)).toEqual(SECOND.items as never);
     expect(dispatch.asks).toHaveLength(2);
   });
 
@@ -3634,7 +3889,7 @@ describe("a read that gets no answer is asked once more", () => {
       dispatch.asks[0]?.socket.end(sent);
       await dispatch.asked(2);
       answerWith(dispatch.asks[1], SECOND);
-      expect(await settled("the read", read)).toEqual(SECOND as never);
+      expect(await settled("the read", read)).toEqual(SECOND.items as never);
       expect(dispatch.asks).toHaveLength(2);
     });
   }
@@ -3650,7 +3905,7 @@ describe("a read that gets no answer is asked once more", () => {
       expect(dispatch.armed().map((timer) => timer.ms)).toEqual([10_000]);
       socket?.write(byte);
     }
-    expect(await settled("the read", read)).toEqual(FIRST as never);
+    expect(await settled("the read", read)).toEqual(FIRST.items as never);
     expect(dispatch.asks).toHaveLength(1);
     expect(dispatch.armed()).toEqual([]);
   });
@@ -3663,7 +3918,7 @@ describe("a read that gets no answer is asked once more", () => {
     await dispatch.asked(2);
     dispatch.asks[1]?.socket.write(answerHead(firstText.length) + firstText.slice(0, 5));
     answerWith(dispatch.asks[0], FIRST);
-    expect(await settled("the read", read)).toEqual(FIRST as never);
+    expect(await settled("the read", read)).toEqual(FIRST.items as never);
     await until("the end of the second request", () => dispatch.asks[1]?.closed);
     expect(dispatch.asks).toHaveLength(2);
   });
@@ -3677,7 +3932,7 @@ describe("a read that gets no answer is asked once more", () => {
     dispatch.asks[1]?.socket.destroy();
     await until("the end of the second request", () => dispatch.asks[1]?.closed);
     answerWith(dispatch.asks[0], FIRST);
-    expect(await settled("the read", read)).toEqual(FIRST as never);
+    expect(await settled("the read", read)).toEqual(FIRST.items as never);
     expect(dispatch.asks).toHaveLength(2);
   });
 
@@ -3692,7 +3947,7 @@ describe("a read that gets no answer is asked once more", () => {
       dispatch.asks[1]?.socket.end(`${answerHead(2, status)}{}`);
       await until("the end of the second request", () => dispatch.asks[1]?.closed);
       answerWith(dispatch.asks[0], FIRST);
-      expect(await settled("the read", read)).toEqual(FIRST as never);
+      expect(await settled("the read", read)).toEqual(FIRST.items as never);
       expect(dispatch.asks).toHaveLength(2);
     }
   );
@@ -3718,7 +3973,7 @@ describe("a read that gets no answer is asked once more", () => {
     dispatch.asks[0]?.socket.end(`${answerHead(2, "503 Service Unavailable")}{}`);
     await until("the end of the first request", () => dispatch.asks[0]?.closed);
     answerWith(dispatch.asks[1], SECOND);
-    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(await settled("the read", read)).toEqual(SECOND.items as never);
     expect(dispatch.asks).toHaveLength(2);
   });
 
@@ -3770,7 +4025,7 @@ describe("a read that gets no answer is asked once more", () => {
     await dispatch.asked(1);
     dispatch.asks[0]?.socket.destroy();
     await dispatch.asked(2);
-    const missing = { code: "NO_ROUTE", error: "no route for GET /api/v1/projects" };
+    const missing = { code: "NO_ROUTE", error: "no route for GET /api/v2/projects" };
     answerWith(dispatch.asks[1], missing, "404 Not Found");
     await dispatch.asked(3);
     dispatch.asks[2]?.socket.destroy();
@@ -3880,7 +4135,7 @@ describe("a read that gets no answer is asked once more", () => {
     dispatch.asks[0]?.socket.destroy();
     await dispatch.asked(2);
     answerWith(dispatch.asks[1], SECOND);
-    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(await settled("the read", read)).toEqual(SECOND.items as never);
     expect(dispatch.asks).toHaveLength(2);
   });
 
@@ -3906,7 +4161,7 @@ describe("a read that gets no answer is asked once more", () => {
       cut(dispatch.asks[1]?.socket);
       await dispatch.asked(3);
       answerWith(dispatch.asks[2], SECOND);
-      expect(await settled("the read", read)).toEqual(SECOND as never);
+      expect(await settled("the read", read)).toEqual(SECOND.items as never);
       expect(dispatch.asks.map((ask) => ask.credential)).toEqual([
         "DPoP proof-1",
         "DPoP proof-2",
@@ -3925,12 +4180,69 @@ describe("a read that gets no answer is asked once more", () => {
         secret: () => "secret",
       },
     });
-    const read = dispatch.client.readRoute("/api/v1/projects").catch((error: unknown) => error);
+    const read = dispatch.client.readRoute("/api/v2/projects").catch((error: unknown) => error);
     await dispatch.asked(1);
     dispatch.silence();
     await dispatch.asked(2);
     answerWith(dispatch.asks[1], { echoed: "single-use-proof-1" });
     expect(await settled("the read", read)).toBeInstanceOf(DispatchCredentialEchoError);
+  });
+
+  async function driveFiveSends(
+    dispatch: {
+      readonly asks: readonly SilentAsk[];
+      asked(count: number): Promise<unknown>;
+    },
+    before = 0
+  ): Promise<void> {
+    await dispatch.asked(before + 1);
+    dispatch.asks[before]?.socket.destroy();
+    await dispatch.asked(before + 2);
+    const dead = { code: "BROKER_TOKEN_NOT_ACTIVE", error: "not active" };
+    answerWith(dispatch.asks[before + 1], dead, "401 Unauthorized");
+    for (const count of [3, 4]) {
+      await dispatch.asked(before + count);
+      answerWith(dispatch.asks[before + count - 1], BUSY, "503 Service Unavailable");
+    }
+    await dispatch.asked(before + 5);
+  }
+
+  test.each([
+    ["its five tokens", false],
+    ["every token from listProjects after NO_ROUTE", true],
+  ] as const)("and an error that echoes %s shows none of them", async (_read, typed) => {
+    const tokens = Array.from({ length: typed ? 6 : 5 }, (_, index) => fixtureSecret(`t${index}`));
+    let made = 0;
+    const dispatch = await heldDispatch({
+      credential: {
+        scheme: "Bearer",
+        headers: () => ({ Authorization: `Bearer ${tokens[made++]}` }),
+        secret: () => "secret",
+        stale: () => {},
+      },
+    });
+    const read = (
+      typed ? dispatch.client.listProjects() : dispatch.client.readRoute("/api/v2/projects")
+    ).catch((error: unknown) => error);
+    if (typed) {
+      await dispatch.asked(1);
+      const missing = { code: "NO_ROUTE", error: "no route for GET /api/v2/projects" };
+      answerWith(dispatch.asks[0], missing, "404 Not Found");
+    }
+    await driveFiveSends(dispatch, typed ? 1 : 0);
+    answerWith(dispatch.asks[tokens.length - 1], { echoed: tokens }, "502 Bad Gateway");
+    const failure = await settled("the read", read);
+    expect(failure).toBeInstanceOf(DispatchGatewayError);
+    expect(dispatch.asks.map((ask) => ask.credential)).toEqual(
+      tokens.map((token) => `Bearer ${token}`)
+    );
+    const message = (failure as Error).message;
+    expect(message).toContain("echoed");
+    expect(message).toContain("[redacted]");
+    for (const token of tokens) {
+      expect(message).not.toContain(token);
+      expect(message).not.toContain(token.slice(-12));
+    }
   });
 
   test("and an echo of the first of its five tokens is withheld", async () => {
@@ -3943,18 +4255,67 @@ describe("a read that gets no answer is asked once more", () => {
         stale: () => {},
       },
     });
-    const read = dispatch.client.readRoute("/api/v1/projects").catch((error: unknown) => error);
-    await dispatch.asked(1);
-    dispatch.asks[0]?.socket.destroy();
-    await dispatch.asked(2);
-    const dead = { code: "BROKER_TOKEN_NOT_ACTIVE", error: "not active" };
-    answerWith(dispatch.asks[1], dead, "401 Unauthorized");
-    for (const count of [3, 4]) {
-      await dispatch.asked(count);
-      answerWith(dispatch.asks[count - 1], BUSY, "503 Service Unavailable");
-    }
-    await dispatch.asked(5);
+    const read = dispatch.client.readRoute("/api/v2/projects").catch((error: unknown) => error);
+    await driveFiveSends(dispatch);
     answerWith(dispatch.asks[4], { echoed: "sent-token-1" });
     expect(await settled("the read", read)).toBeInstanceOf(DispatchCredentialEchoError);
+  });
+});
+
+describe("a write that Dispatch made just before its kept connection broke", () => {
+  const WARMED = { request: "DELETE /api/v1/comments/c-1", proof: "proof-1", outcome: "answered" };
+  const TAKEN = {
+    comment_id: "c-2",
+    attempt: 1,
+    body: "hello",
+    delivery: "steer",
+    session_id: null,
+  };
+
+  async function warmed() {
+    const dispatch = await spendsEachProof(2, TAKEN);
+    const client = new DispatchClient(dispatch.url, newProofEachTime(), fetch, {
+      writeRetry: { ...DISPATCH_WRITE_RETRY, pause: noWait },
+    });
+    await client.deleteComment("c-1", actor);
+    return { client, taken: dispatch.taken };
+  }
+
+  test.each([
+    ["DELETE /api/v1/comments/c-2", (client: DispatchClient) => client.deleteComment("c-2", actor)],
+    [
+      "PUT /api/v1/comments/c-2/followers/session-1",
+      (client: DispatchClient) => client.followCommentThread("c-2", "session-1", actor),
+    ],
+  ] as const)(
+    "goes out once without a key, and its outcome is unknown: %s",
+    async (request, send) => {
+      const { client, taken } = await warmed();
+      const failure = await send(client).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect({ told: (failure as Error).message, taken }).toMatchObject({
+        told: expect.stringContaining(
+          "so it may or may not have taken effect: check whether it did before retrying it."
+        ),
+        taken: [WARMED, { request, proof: "proof-2", outcome: "cut" }],
+      });
+      expect(failure).toBeInstanceOf(DispatchWriteUnsettledError);
+    }
+  );
+
+  test("goes out again under its key with a new proof, and gets Dispatch's answer", async () => {
+    const { client, taken } = await warmed();
+    const request = "PUT /api/v2/comments/c-2/deliveries/1/state";
+    const answer = await client
+      .acceptCommentDelivery("c-2", 1, { actor }, undefined, undefined, "key-1")
+      .catch((error: unknown) => error);
+    expect(answer).toEqual(TAKEN);
+    expect(taken).toMatchObject([
+      WARMED,
+      { request, proof: "proof-2", key: "key-1", outcome: "cut" },
+      { request, proof: "proof-3", key: "key-1", outcome: "answered" },
+    ]);
   });
 });

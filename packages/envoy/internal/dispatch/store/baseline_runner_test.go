@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -17,9 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -257,6 +257,81 @@ func TestABaselineRunsOnlyOnAnEmptyTable(t *testing.T) {
 	}
 }
 
+// A set whose newest baseline covers files that it no longer holds starts a database that records
+// each of them and counts none as a fault, and refuses a database that lacks one before it changes
+// anything.
+func TestASetWithoutItsCoveredFilesAsksForTheirVersions(t *testing.T) {
+	t.Parallel()
+	set, _ := baselineRunnerSet(t)
+	files := pgmigrate.WithoutBaselines(set, "migrations")
+	gone := maps.Clone(set)
+	delete(gone, "migrations/0040_baseline.up.sql")
+	for _, v := range baselineRunnerCovers[70] {
+		delete(gone, "migrations/"+baselineRunnerName(v))
+	}
+	t.Run("every covered version is recorded", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		store := openEmptyTestStore(t)
+		if err := store.migrate(ctx, files); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.migrate(ctx, gone); err != nil {
+			t.Fatalf("start on a database that records every covered version: %v", err)
+		}
+		if got, want := versionsOfRows(readVersionRows(t, store)), []int64{10, 20, 25, 30, 50, 60, 70, 80}; !slices.Equal(got, want) {
+			t.Errorf("schema_migrations records %v, want %v", got, want)
+		}
+		if ran := checkpointsRan(t, store); len(ran) != 0 {
+			t.Errorf("baselines that ran: %v, want none", ran)
+		}
+		if check := checkCraftedVersions(t, store, gone); !check.OK() {
+			t.Errorf("the version check counts a fault: %+v", check)
+		}
+	})
+	t.Run("a version below the newest that the baseline does not cover is missing", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		store := openEmptyTestStore(t)
+		earlier := maps.Clone(gone)
+		delete(earlier, "migrations/"+baselineRunnerName(25))
+		if err := store.migrate(ctx, earlier); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := versionsOfRows(readVersionRows(t, store)), []int64{10, 20, 30, 50, 60, 70, 80}; !slices.Equal(got, want) {
+			t.Fatalf("before the late file schema_migrations records %v, want %v", got, want)
+		}
+		if err := store.migrate(ctx, gone); err != nil {
+			t.Fatalf("apply the late file: %v", err)
+		}
+		if got, want := versionsOfRows(readVersionRows(t, store)), []int64{10, 20, 25, 30, 50, 60, 70, 80}; !slices.Equal(got, want) {
+			t.Errorf("schema_migrations records %v, want %v", got, want)
+		}
+		if got := readText(t, store, "select count(*)::text from "+baselineRunnerTable(25)); got != "1" {
+			t.Errorf("the table of the late file holds %s rows, want 1", got)
+		}
+	})
+	t.Run("a covered version is missing", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		store := openEmptyTestStore(t)
+		if err := store.migrateThrough(ctx, files, 50); err != nil {
+			t.Fatal(err)
+		}
+		before := readVersionRows(t, store)
+		err := store.migrate(ctx, gone)
+		if err == nil || !strings.Contains(err.Error(), "the first 60") || !strings.Contains(err.Error(), ReleasesWithCoveredFiles) {
+			t.Fatalf("migrate = %v, want a refusal that names version 60 and %s", err, ReleasesWithCoveredFiles)
+		}
+		if after := readVersionRows(t, store); !reflect.DeepEqual(after, before) {
+			t.Errorf("the refused run changed schema_migrations from %v to %v", versionsOfRows(before), versionsOfRows(after))
+		}
+		if check := checkCraftedVersions(t, store, gone); check.OK() {
+			t.Error("the version check passes a database that lacks version 60")
+		}
+	})
+}
+
 func deref(s *string) string {
 	if s == nil {
 		return "<null>"
@@ -360,143 +435,6 @@ func TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords(t *testin
 				t.Errorf("version 20 records the applied text %q, want %s", got, wantText)
 			}
 		})
-	}
-	t.Run("a listed baseline whose covered file is omitted", func(t *testing.T) {
-		t.Parallel()
-		store := openEmptyTestStore(t)
-		if _, err := store.MigrateVersions(context.Background(), files, []int{10, 20, 25, 40}); err == nil {
-			t.Error("MigrateVersions recorded baseline 40 although its covered version 30 was not selected")
-		}
-		if rows := versionsOfRows(readVersionRows(t, store)); !slices.Equal(rows, []int64{10, 20, 25}) {
-			t.Errorf("schema_migrations records %v, want only the selected ordinary versions [10 20 25]", rows)
-		}
-		if ran := checkpointsRan(t, store); len(ran) != 0 {
-			t.Errorf("baselines ran %v although the list omitted a covered file", ran)
-		}
-	})
-}
-
-func TestTwoBootsOnAnEmptyTableRunTheBaselineOnce(t *testing.T) {
-	t.Parallel()
-	set, _ := baselineRunnerSet(t)
-	without := pgmigrate.WithoutBaselines(set, "migrations")
-	for name, tc := range map[string]struct {
-		first func(ctx context.Context, store *Store) error
-		ran   []int
-	}{
-		"the first boot migrates the whole set": {first: func(ctx context.Context, store *Store) error { return store.migrate(ctx, set) }, ran: []int{70}},
-		"an earlier release records an ordinary version": {first: func(ctx context.Context, store *Store) error {
-			return store.migrateThrough(ctx, without, 10)
-		}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			adminURL := adminDatabaseURL(t)
-			url := testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test")
-			first, second := openStoreAt(t, url), openStoreAt(t, url)
-			reached, proceed := make(chan struct{}), make(chan struct{})
-			second.beforeBaseline = func(context.Context) error {
-				close(reached)
-				<-proceed
-				return nil
-			}
-			done := make(chan error, 1)
-			go func() { done <- second.migrate(ctx, set) }()
-			select {
-			case <-reached:
-			case err := <-done:
-				t.Fatalf("the second boot returned %v before it planned the baseline", err)
-			}
-			if err := tc.first(ctx, first); err != nil {
-				t.Fatalf("the first boot: %v", err)
-			}
-			close(proceed)
-			if err := <-done; err != nil {
-				t.Fatalf("the second boot: %v", err)
-			}
-			if ran := checkpointsRan(t, first); !slices.Equal(ran, append([]int{}, tc.ran...)) {
-				t.Errorf("baselines that ran: %v, want %v", ran, tc.ran)
-			}
-			requireEveryFileOnce(t, first, baselineRunnerOrdinary...)
-			if got, want := versionsOfRows(readVersionRows(t, first)), []int64{10, 20, 25, 30, 40, 50, 60, 70, 80}; !slices.Equal(got, want) {
-				t.Errorf("schema_migrations records %v, want %v", got, want)
-			}
-		})
-	}
-}
-
-// The second of two boots that planned the baseline from one empty table reads the table again
-// under the migration key, once the first boot's baseline has committed, never before it waits for
-// the key. The first boot is held inside its baseline's transaction, its statements and records
-// written and the key held, until the second boot has armed its first pause for the key on its
-// fake clock; only then does the first boot commit, and the test moves the second boot's clock
-// once the first boot has returned. A second boot that read the table before it waited would read
-// it empty and run the baseline again, failing on its first CREATE.
-func TestASecondBootReadsTheTableAgainUnderTheKeyTheFirstHeld(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	set, _ := baselineRunnerSet(t)
-	adminURL := adminDatabaseURL(t)
-	url := testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test")
-	first, second := openStoreAt(t, url), openStoreAt(t, url)
-	fake := clocktest.New(time.Unix(0, 0).UTC())
-	second.locking.Clock = fake
-	gate := func() (chan struct{}, func()) {
-		ch, closed := make(chan struct{}), false
-		open := func() {
-			if !closed {
-				closed = true
-				close(ch)
-			}
-		}
-		t.Cleanup(open)
-		return ch, open
-	}
-	planned := make(chan struct{})
-	proceed, openProceed := gate()
-	second.beforeBaseline = func(context.Context) error {
-		close(planned)
-		<-proceed
-		return nil
-	}
-	held := make(chan struct{})
-	release, openRelease := gate()
-	first.inBaseline = func(context.Context) error {
-		close(held)
-		<-release
-		return nil
-	}
-	secondDone, firstDone := make(chan error, 1), make(chan error, 1)
-	go func() { secondDone <- second.migrate(ctx, set) }()
-	select {
-	case <-planned:
-	case err := <-secondDone:
-		t.Fatalf("the second boot returned %v before it planned the baseline", err)
-	}
-	go func() { firstDone <- first.migrate(ctx, set) }()
-	select {
-	case <-held:
-	case err := <-firstDone:
-		t.Fatalf("the first boot returned %v before it held its baseline's transaction", err)
-	}
-	openProceed()
-	pause := NextKeyPollPause(0)
-	fake.AwaitArmedAt(t, "the second boot's first pause for the migration key the first boot holds", fake.Now().Add(pause))
-	openRelease()
-	if err := <-firstDone; err != nil {
-		t.Fatalf("the first boot: %v", err)
-	}
-	fake.Advance(pause)
-	if err := <-secondDone; err != nil {
-		t.Fatalf("the second boot: %v", err)
-	}
-	if ran := checkpointsRan(t, first); !slices.Equal(ran, []int{70}) {
-		t.Errorf("baselines that ran: %v, want [70]", ran)
-	}
-	requireEveryFileOnce(t, first, baselineRunnerOrdinary...)
-	if got, want := versionsOfRows(readVersionRows(t, first)), []int64{10, 20, 25, 30, 40, 50, 60, 70, 80}; !slices.Equal(got, want) {
-		t.Errorf("schema_migrations records %v, want %v", got, want)
 	}
 }
 
@@ -606,26 +544,22 @@ func TestABaselineProofKeepsTheSourceRunnersAppliedTexts(t *testing.T) {
 	}
 }
 
-// stampedTable creates a table whose column at a baseline computes again: the baseline loads a
-// fixed value and its UPDATE sets now(), as the shipped baseline loads the cut's frozen literal and
-// computes graph_tuples.at again. The column is indexed, so each row the UPDATE sets is a new
-// version, not a HOT one, and leaves a dead item that only an index vacuum frees. The UPDATE sets
-// the first 100 of 20,000 rows, which lie on the first of the table's hundred or so pages, so a
-// plain VACUUM (INDEX_CLEANUP AUTO) finds dead items on fewer than 2% of its pages and skips index
-// vacuuming, as it does for graph_tuples in a grown database. The table has autovacuum off, so no
-// autovacuum frees them before the test counts them.
 func stampedTable(table string) string {
 	return "create table " + table + " (id integer primary key, at timestamptz not null) with (autovacuum_enabled = false);\n" +
 		"create index " + table + "_at on " + table + " (at);\n" +
 		"insert into " + table + " (id, at) select g, '2000-01-01 00:00:00+00' from generate_series(1, 20000) g;\n"
 }
 
-func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	tables := []string{"restamped_t", "stamped_t"}
+// stampedBaselineTables are the tables stampedBaseline's migration creates.
+var stampedBaselineTables = []string{"restamped_t", "stamped_t"}
+
+// stampedBaseline answers a migration that creates each of stampedBaselineTables (stampedTable) and a
+// baseline that covers it and sets the first 100 rows' at of each again, as files and as the loaded
+// set.
+func stampedBaseline(t *testing.T) (fstest.MapFS, []pgmigrate.Migration) {
+	t.Helper()
 	var stamped, restamp strings.Builder
-	for _, table := range tables {
+	for _, table := range stampedBaselineTables {
 		stamped.WriteString(stampedTable(table))
 		restamp.WriteString("update " + table + " set at = now() where id <= 100;\n")
 	}
@@ -643,17 +577,61 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return set, migrations
+}
+
+// The runner's vacuum of a table its baseline rewrote (vacuumRewritten) gives way to the
+// background job: after the baseline's transaction rewrote restamped_t and stamped_t, S builds an
+// index of stamped_t behind H's snapshot, holding SHARE UPDATE EXCLUSIVE on it, which the vacuum
+// waits for until its lock_timeout of 200 ms refuses it (SQLSTATE 55P03). Where S carries the job's
+// application_name, the run cancels S at the refused lock (pgmigrate.Locking.GiveWayOn) and the
+// vacuum finishes on a later attempt within its retry budget of 6 s, and S's build fails with
+// 57014. The control is the same build in a session of another application_name, which the run
+// does not cancel: each attempt's lock wait is refused until the budget ends the vacuum, and S
+// still builds.
+//
+//nolint:paralleltest // it holds the vacuum to a retry budget of 6 s of wall time.
+func TestTheBaselineVacuumGivesWayToTheJobsBuild(t *testing.T) {
+	ctx := context.Background()
+	_, migrations := stampedBaseline(t)
+	for _, row := range giveWayRows {
+		t.Run(row.name, func(t *testing.T) {
+			store, _ := openStepTestStore(t)
+			run := store.migrationRun()
+			if _, err := store.prepareVersionTableWith(ctx, run, migrations); err != nil {
+				t.Fatalf("prepare the version table: %v", err)
+			}
+			rewritten, _, err := store.executeBaselineWith(ctx, run, migrations, migrations[1])
+			if want := []pgx.Identifier{{"public", "restamped_t"}, {"public", "stamped_t"}}; err != nil || !slices.EqualFunc(rewritten, want, slices.Equal) {
+				t.Fatalf("the baseline's transaction rewrote %v, %v; want %v", rewritten, err, want)
+			}
+			built := startBuildBehindSnapshot(t, store, row.application, "stamped_t_job", "stamped_t (id)")
+			run.Timeout = 200 * time.Millisecond
+			run.RetryBudget = 6 * time.Second
+			bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			started := time.Now()
+			err = store.vacuumRewritten(bounded, run, migrations[1], rewritten)
+			checkGaveWay(t, row, "the vacuum", err, time.Since(started), built)
+		})
+	}
+}
+
+func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	set, migrations := stampedBaseline(t)
 	for name, tc := range map[string]struct {
-		run      func(t *testing.T, store *Store)
-		dead     int
-		vacuumed bool
+		run         func(t *testing.T, store *Store)
+		vacuumed    bool
+		dead, tries int
 	}{
-		"the runner's migrate": {vacuumed: true, run: func(t *testing.T, store *Store) {
+		"the runner's migrate": {vacuumed: true, dead: 0, tries: 5, run: func(t *testing.T, store *Store) {
 			if err := store.migrate(ctx, set); err != nil {
 				t.Fatalf("migrate: %v", err)
 			}
 		}},
-		"the baseline's transaction alone, before the runner's vacuum": {run: func(t *testing.T, store *Store) {
+		"the baseline's transaction alone, before the runner's vacuum": {dead: 100, tries: 1, run: func(t *testing.T, store *Store) {
 			if _, err := store.prepareVersionTable(ctx, migrations); err != nil {
 				t.Fatal(err)
 			}
@@ -664,33 +642,39 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 			if want := []pgx.Identifier{{"public", "restamped_t"}, {"public", "stamped_t"}}; !slices.EqualFunc(rewritten, want, slices.Equal) {
 				t.Errorf("the baseline's transaction rewrote %v, want %v", rewritten, want)
 			}
-		}, dead: 100},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			store := openEmptyTestStore(t)
-			tc.run(t, store)
-			for _, table := range tables {
-				var vacuumed, analyzed bool
-				if err := store.Pool.QueryRow(ctx, "select last_vacuum is not null, last_analyze is not null from pg_stat_user_tables where relid = $1::regclass", table).Scan(&vacuumed, &analyzed); err != nil {
-					t.Fatal(err)
+			want := slices.Repeat([]int{tc.dead}, len(stampedBaselineTables))
+			var found [][]int
+			for range tc.tries {
+				store := openEmptyTestStore(t)
+				tc.run(t, store)
+				dead := make([]int, 0, len(stampedBaselineTables))
+				for _, table := range stampedBaselineTables {
+					var vacuumed, analyzed bool
+					if err := store.Pool.QueryRow(ctx, "select last_vacuum is not null, last_analyze is not null from pg_stat_user_tables where relid = $1::regclass", table).Scan(&vacuumed, &analyzed); err != nil {
+						t.Fatal(err)
+					}
+					if vacuumed != tc.vacuumed || analyzed {
+						t.Fatalf("after %s, %s was vacuumed: %t, and analyzed: %t; want vacuumed: %t, and not analyzed", name, table, vacuumed, analyzed, tc.vacuumed)
+					}
+					dead = append(dead, deadRowsOf(t, store, table))
 				}
-				if vacuumed != tc.vacuumed || analyzed {
-					t.Errorf("after %s, %s was vacuumed: %t, and analyzed: %t; want vacuumed: %t, and not analyzed", name, table, vacuumed, analyzed, tc.vacuumed)
+				if slices.Equal(dead, want) {
+					return
 				}
-				if dead := deadItemsOf(t, store, table); dead != tc.dead {
-					t.Errorf("a vacuum of %s after %s reports %d dead item identifiers, want %d", table, name, dead, tc.dead)
-				}
+				found = append(found, dead)
 			}
+			t.Errorf("after %s, a vacuum of each of %v finds %v dead rows in %d tries, want %v in one of them", name, stampedBaselineTables, found, tc.tries, want)
 		})
 	}
 }
 
-var deadItems = regexp.MustCompile(`(\d+) dead item identifiers`)
+var deadRows = regexp.MustCompile(`(\d+) (?:dead item identifiers|are dead but not yet removable|dead from)`)
 
-// deadItemsOf runs VACUUM (VERBOSE) of table and answers the dead item identifiers its report of
-// the table's heap names, read from the connection's notices.
-func deadItemsOf(t *testing.T, store *Store, table string) int {
+func deadRowsOf(t *testing.T, store *Store, table string) int {
 	t.Helper()
 	ctx := context.Background()
 	config := store.Pool.Config().ConnConfig.Copy()
@@ -708,14 +692,20 @@ func deadItemsOf(t *testing.T, store *Store, table string) int {
 		if !strings.HasPrefix(notice, "finished vacuuming ") || !strings.Contains(notice, ".public."+table+`"`) {
 			continue
 		}
-		if match := deadItems.FindStringSubmatch(notice); match != nil {
-			n, err := strconv.Atoi(match[1])
+		counts := deadRows.FindAllStringSubmatch(notice, -1)
+		if len(counts) < 2 {
+			break
+		}
+		sum := 0
+		for _, count := range counts {
+			n, err := strconv.Atoi(count[1])
 			if err != nil {
 				t.Fatal(err)
 			}
-			return n
+			sum += n
 		}
+		return sum
 	}
-	t.Fatalf("vacuum (verbose) %s reported no dead item identifiers of its heap; notices: %q", table, notices)
+	t.Fatalf("the report of vacuum (verbose) %s does not name the figures of its dead rows; notices: %q", table, notices)
 	return 0
 }

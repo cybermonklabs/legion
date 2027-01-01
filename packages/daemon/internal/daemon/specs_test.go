@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -14,18 +15,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/fixtureenv"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func noAppOwners(appauth.AppRole) []string { return nil }
@@ -260,54 +264,11 @@ func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
 					t.Fatalf("SpawnSpec: %v", err)
 				}
 				gate := DesignGateFragment(deployment.steps)
-				check := " " + ProductionCheckFragment("")
-				if told := strings.Contains(spec.Prompt.Addressing, gate); told != tc.root || tc.root && !strings.HasSuffix(spec.Prompt.Addressing, gate+check) {
-					t.Fatalf("addressing %q, want the gate fragment %q before the production check on the root only (root %t)", spec.Prompt.Addressing, gate, tc.root)
+				if told := strings.Contains(spec.Prompt.Addressing, gate); told != tc.root || tc.root && !strings.HasSuffix(spec.Prompt.Addressing, gate) {
+					t.Fatalf("addressing %q, want the final gate fragment %q on the root only (root %t)", spec.Prompt.Addressing, gate, tc.root)
 				}
-				if architect := tc.role == claim.RoleArchitect; strings.HasSuffix(spec.Prompt.Addressing, check) != architect {
-					t.Fatalf("addressing %q; want it to end with %q: %t", spec.Prompt.Addressing, check, architect)
-				}
-			})
-		}
-	}
-}
-
-func TestEveryArchitectIsToldTheProjectsProductionCheck(t *testing.T) {
-	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the shipped prompts: %v", err)
-	}
-	for _, setting := range []struct {
-		name  string
-		check claim.Role
-	}{
-		{"tester", claim.RoleTester},
-		{"off", ""},
-	} {
-		line := ProductionCheckFragment(setting.check)
-		for _, tc := range []struct {
-			name, issue string
-			role        claim.Role
-			told        bool
-		}{
-			{"the root architect", "S1-1", claim.RoleArchitect, true},
-			{"a sub-architect", "S1-2", claim.RoleArchitect, true},
-			{"a tester on the root", "S1-1", claim.RoleTester, false},
-		} {
-			t.Run(setting.name+"/"+tc.name, func(t *testing.T) {
-				token, err := claim.NewToken("s1", tc.issue, tc.role)
-				if err != nil {
-					t.Fatal(err)
-				}
-				s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateRootIssues.Steps(),
-					productionCheck: setting.check, appOwners: noAppOwners}
-				spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: tc.issue, Tree: "S1-1", Role: tc.role})
-				if err != nil {
-					t.Fatalf("SpawnSpec: %v", err)
-				}
-				if told := strings.Contains(spec.Prompt.Addressing, line); told != tc.told || tc.told && !strings.HasSuffix(spec.Prompt.Addressing, line) {
-					t.Fatalf("addressing %q, want it to end with %q: %t", spec.Prompt.Addressing, line, tc.told)
+				if strings.Contains(spec.Prompt.Addressing, "Production check:") {
+					t.Fatalf("addressing still advertises the retired production check: %q", spec.Prompt.Addressing)
 				}
 			})
 		}
@@ -359,6 +320,76 @@ func TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools(t *testing
 			}
 			if !slices.Equal(spec.Prompt.RolePromptPaths, want) {
 				t.Errorf("role prompts = %q, want %q", spec.Prompt.RolePromptPaths, want)
+			}
+		})
+	}
+}
+
+func TestModelKeyCommandFollowsTheEffectiveClaudeRole(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-393"
+	const helper = "cat /var/run/operator/token"
+	const variable = "LEGION_CLAUDE_MODEL_KEY_COMMAND"
+	cfg := config.Config{
+		Project: "LEGION", StateDir: t.TempDir(), Runtime: config.Runtime{Name: "kubernetes"},
+		ModelKeyCommand: helper,
+		WorkerBackends: map[claim.Role]runtime.Backend{
+			claim.RoleReviewer:    runtime.BackendClaude,
+			claim.RoleImplementer: runtime.BackendCodex,
+		},
+	}
+	bundle, err := prompts.New(cfg.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := plan{project: "legion", prompts: bundle, secrets: map[string]string{"ENVOY_TOKEN": "fixture"}}
+	builder := launchSpecs(cfg, &p, quietLogger(), false, nil, nil, nil)
+	for _, tc := range []struct {
+		name    string
+		role    claim.Role
+		backend runtime.Backend
+		resume  bool
+	}{
+		{"Claude launch", claim.RoleReviewer, runtime.BackendClaude, false},
+		{"Claude resume", claim.RoleReviewer, runtime.BackendClaude, true},
+		{"Oh My Pi", claim.RolePlanner, runtime.BackendOmp, false},
+		{"Codex", claim.RoleImplementer, runtime.BackendCodex, false},
+		{"controller", claim.RoleController, runtime.BackendOmp, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := supervise.Claim{Role: tc.role, Project: cfg.Project, Token: claim.ControllerToken(cfg.Project)}
+			if tc.role != claim.RoleController {
+				token, err := claim.NewToken(p.project, issue, tc.role)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.Token, c.Issue, c.Tree = token, issue, issue
+				if tc.resume {
+					c.Session, c.SessionRun.Backend = "session", tc.backend
+				}
+			}
+			spec, err := builder.SpawnSpec(t.Context(), c)
+			if err != nil {
+				t.Fatal("building the role's spawn spec failed")
+			}
+			if spec.Backend != tc.backend {
+				t.Fatalf("spawn spec chose backend %s, want %s", spec.Backend, tc.backend)
+			}
+			for _, name := range []string{variable, variable + "_FILE"} {
+				if _, set := spec.Env[name]; set {
+					t.Errorf("the spawn spec put %s into the role's environment before the runtime wrote private files", name)
+				}
+			}
+			command, carried := spec.Secrets[variable]
+			if tc.backend == runtime.BackendClaude {
+				if !carried || command != helper {
+					t.Error("Claude Code did not receive the configured helper command")
+				}
+			} else if carried {
+				t.Error("a role on another backend received the Claude Code helper")
+			}
+			if _, leaked := p.secrets[variable]; leaked {
+				t.Error("the Claude Code helper entered the shared launch secrets")
 			}
 		})
 	}
@@ -638,6 +669,76 @@ func TestAWorkerLaunchIsOnItsIssuesRecordedRepository(t *testing.T) {
 	}
 	if len(asked) != 3 {
 		t.Fatalf("asked for the repositories of %v, want each launch's issue once", asked)
+	}
+}
+
+func TestAnExactReviewLaunchUsesItsAssignedBase(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		issue = "S1-2"
+		repo  = "acme/widgets"
+		head  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		base  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		later = "cccccccccccccccccccccccccccccccccccccccc"
+	)
+	s := specs{
+		stateDir: t.TempDir(), project: "s1", prompts: composer,
+		hostWorkspaces: true,
+		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error {
+			return nil
+		},
+	}
+	token, err := claim.NewToken("s1", issue, claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := supervise.Claim{Token: token, Project: "s1", Issue: issue, Tree: issue, Role: claim.RoleReviewer}
+	for _, tc := range []struct {
+		name, want string
+		confirmed  *string
+		comparison *report.ReviewComparison
+	}{
+		{name: "frozen observed commit", want: base, confirmed: new(base), comparison: &report.ReviewComparison{
+			Repository: repo, RepositoryID: 47, PullRequest: 17, Head: head, Base: base, MergeBase: later, State: "proved",
+		}},
+		{name: "frozen absence", confirmed: new(""), comparison: &report.ReviewComparison{
+			Repository: repo, PullRequest: 17, Head: head, State: "unavailable",
+		}},
+		{name: "exact snapshot observation before confirmation", want: later},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			launch := taskLaunchSpec{
+				Definition:          dispatch.WorkflowTask{Role: string(claim.RoleReviewer)},
+				Placement:           report.Placement{Repository: repo, Revision: head, PullRequest: 17},
+				ConfirmedReviewBase: tc.confirmed,
+				ReviewComparison:    tc.comparison,
+				Snapshot: dispatch.WorkflowSnapshot{Issue: issue,
+					PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: 17, Head: head, Base: "main", BaseCommit: later}}},
+			}
+			got, err := s.SpawnSpec(withTaskLaunch(t.Context(), launch), worker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ReviewHead != head || got.ReviewBase != tc.want || got.Env[workspace.ReviewBaseEnv] != tc.want || got.ReviewBaseRef != "main" {
+				t.Fatalf("review range %s to %s (environment base %q; branch %q), want %s to %s and branch main",
+					got.ReviewBase, got.ReviewHead, got.Env[workspace.ReviewBaseEnv], got.ReviewBaseRef, tc.want, head)
+			}
+			env, found := got.Env["LEGION_REVIEW_COMPARISON"]
+			if tc.comparison == nil {
+				if found {
+					t.Fatalf("an unconfirmed launch has comparison evidence %q", env)
+				}
+				return
+			}
+			var actual report.ReviewComparison
+			if err := json.Unmarshal([]byte(env), &actual); err != nil || actual != *tc.comparison {
+				t.Fatalf("host launch comparison = %+v (%v), want %+v", actual, err, *tc.comparison)
+			}
+		})
 	}
 }
 

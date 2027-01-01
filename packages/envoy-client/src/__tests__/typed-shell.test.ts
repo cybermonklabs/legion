@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  completedShellOutput,
   SHELL_COMMAND_REPORT_TEXT,
   SHELL_OUTPUT_MAX,
   shellCommandFrom,
@@ -163,6 +164,23 @@ describe("shared shell runner", () => {
     expect(result.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
   });
 
+  test("reports the signal that ended a command", async () => {
+    const signals = process.platform === "linux" ? ["TERM", "42"] : ["TERM"];
+    for (const signal of signals) {
+      const result = await runShellCommand(`kill -${signal} $$`, {
+        cwd: directory,
+        limitMs: 10_000,
+        shellConfig: testShellConfig,
+      });
+      const expected = signal === "TERM" ? "SIGTERM" : "42";
+      expect(result.status).toBe(`The command was killed by ${expected}.`);
+      const report = shellCommandReport("!probe", result);
+      expect(completedShellOutput(report, "!probe")).toContain(
+        `The command was killed by ${expected}.`
+      );
+    }
+  });
+
   test("captures exit status for non-zero exit", async () => {
     const result = await runShellCommand("exit 42", {
       cwd: directory,
@@ -170,6 +188,21 @@ describe("shared shell runner", () => {
       shellConfig: testShellConfig,
     });
     expect(result.status).toBe(SHELL_COMMAND_REPORT_TEXT.exitStatus(42));
+  });
+
+  test("cuts shared shell output before a character that would cross the limit", async () => {
+    const face = String.fromCodePoint(0x1f600);
+    for (const pad of [7998, 7999]) {
+      const result = await runShellCommand(`printf '%0${pad}d%s' 0 '${face}x'`, {
+        cwd: directory,
+        limitMs: 10_000,
+        shellConfig: testShellConfig,
+      });
+      expect(result.cut).toBe(true);
+      const expected = "0".repeat(pad) + (pad === 7998 ? face : "");
+      expect(result.output.length).toBe(expected.length);
+      expect(result.output).toBe(expected);
+    }
   });
 
   test("cuts output exceeding the limit", async () => {

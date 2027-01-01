@@ -2,9 +2,8 @@
 // `workflow_tuples`: the record of each run of each step of an issue's workflow, and the plan each
 // run of the issue ran from. A run is one node of kind KindStep and a plan one node of kind
 // KindPlan, each part of its issue by one `part_of` relation; each of its fields is an attribute,
-// stated by one value tuple and held on the node row, which is the projection of its tuples
-// (store/migrations/20261116235202_workflow_nodes.up.sql). Nothing here updates a tuple and
-// nothing deletes one.
+// stated by one value tuple and held on the node row, which is the projection of its tuples.
+// Nothing here updates a tuple and nothing deletes one.
 //
 // The Legion daemon writes a run twice, at its start and at its end, under one id, and the two
 // writes can arrive in either order, or more than once; the rating of a retro is a third write of
@@ -23,9 +22,10 @@
 // its newest run (NewestPlan); the read of a project (ProjectPlans) answers each of its finished
 // issues with its plan, its ratings, its time, its count of failed steps, its count of fixes, and
 // the experiment and the variant the step records of its newest run name, nil where they name
-// none. That read also counts each issue's runs against their set model. A run's write that
-// appends a tuple signals its issue on RunsChannel at its commit, and IssueRunsRevision counts the
-// tuples of an issue's runs, which each such commit raises.
+// none. That read also counts each issue's runs against their set model. PlansOfIssues answers the
+// same of the issues it is given by key. A run's write that appends a tuple signals its issue on
+// RunsChannel at its commit, and IssueRunsRevision counts the tuples of an issue's runs, which each
+// such commit raises.
 //
 // A run of role acceptance has a second writer beside the daemon: the issue's assignee, or a
 // session acting with the assignee's person-scoped token, records an acceptance under an id of its
@@ -36,6 +36,10 @@
 // mistake it for an unnamed verdict. Per-run nodes keep each source's corrections and give the
 // verification writer a node change even when that source's newest attestation stays unchanged.
 //
+// For task-form plans this package owns task custody, launch authorization,
+// report standing, failure rounds and evidence of delivery. A caller holds the
+// issue lock across a write's read and transition; history never grants custody.
+//
 // This package and prioritystore use graphstore's vocabulary. Their table columns match
 // the corresponding columns in graph_nodes and graph_tuples.
 package workflowstore
@@ -45,6 +49,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -86,7 +91,7 @@ const (
 // NoEvent is the source_event of every row this store writes: no event of Dispatch's log causes a
 // write here, since the Legion daemon makes each one through the steps and plans routes. The event
 // of a run's or a plan's write, `step.recorded` or `plan.recorded`, is appended by that route
-// inside the write's own transaction (api/steps.go, commitRecordWrite). `events.id` is a
+// inside the write's own transaction (api/issues/steps.go, commitRecordWrite). `events.id` is a
 // bigserial, so no event ever carries 0.
 const NoEvent int64 = 0
 
@@ -157,23 +162,27 @@ const (
 // owner's document and version it was read from (both empty for the source default, whose version
 // 0 an owner's later version replaces), and its tasks, whose value tuple holds them as JSON text.
 const (
-	AttributeSource     = "source"
-	AttributeArtifactID = "artifact_id"
-	AttributeVersion    = "version"
-	AttributeTasks      = "tasks"
+	AttributeSource              = "source"
+	AttributeArtifactID          = "artifact_id"
+	AttributeVersion             = "version"
+	AttributeTasks               = "tasks"
+	AttributePlanGroup           = "plan_group"
+	attributePlanTextEditReceipt = "text_edit_receipt"
 )
 
 // RecordFields are the names of set, the attributes PutStep or PutPlan answers it set, that its
 // record carries, each the JSON name of a field of model.StepRecord or model.PlanRecord: every one
-// but AttributeProject and AttributeStartOrdinal, which only the node holds.
+// but the project, start ordinal and internal plan text edit receipt.
 func RecordFields(set []string) []string {
 	return slices.DeleteFunc(slices.Clone(set), func(name string) bool {
-		return name == AttributeProject || name == AttributeStartOrdinal
+		return name == AttributeProject || name == AttributeStartOrdinal || name == attributePlanTextEditReceipt
 	})
 }
 
-// The two sources of a plan: the owner's document, or the default steps of an issue whose owner
-// gave none, or whose experiment's group takes none from its owner.
+// The two sources of a plan: the owner's document, or the plan the Legion daemon selects itself:
+// the project's default steps or, for an owner-alone issue, its owner's implementer and acceptance
+// tasks, or, for one opened from a pull request, only its owner's acceptance, which merges that
+// pull request.
 const (
 	PlanSourceDefault = "default"
 	PlanSourceOwner   = "owner"
@@ -218,7 +227,6 @@ var (
 // person, with the session it acted through, for an acceptance the assignee recorded
 // (PutOwnAcceptance).
 // MadeAt is the first write's time (workflow_nodes.made_at); a retry does not move it.
-// The counted IssuesSteps read leaves MadeAt zero.
 type Step struct {
 	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report string
 	StartCommit, EndCommit, FixCheck                                                                     string
@@ -300,26 +308,9 @@ type StepRead struct {
 	Attempt int
 }
 
-// PlanTask is one task of a plan: its id, a slug unique in the plan, and its steps in order, each
-// word a role or `role:key` (`acceptance:owner`), or such steps joined by StepJoin, which run
-// together (`tester+reviewer`), and which every reader reads as its steps (JoinedSteps). It has
-// the fields of model.PlanTask and of the plan write's body, which the route converts between, so
-// a field added to one alone fails the build.
-type PlanTask struct {
-	ID      string   `json:"id"`
-	BlockID string   `json:"block_id,omitempty"`
-	Steps   []string `json:"steps"`
-	// Needs are the tasks of the plan this task needs, each by its id, as the daemon resolved
-	// them when it took the plan; [] for a task that needs none, and nil where the write carried
-	// no needs (a daemon of the release before), which stores no member and reads as not recorded.
-	// A Dispatch of the release before ignores the member, so a node it stored reads the same.
-	Needs *[]string `json:"needs,omitempty"`
-	// Attesters are the steps of the plan whose attested inputs hold this task, each its task and
-	// its place in that task, as the daemon's engine computes them when it takes the plan; [] for a
-	// task the plan requires no attestation of, and nil where the daemon does not record
-	// attesters. A reader that needs attesters must not treat an omitted list as none required.
-	Attesters *[]PlanAttester `json:"attesters,omitempty"`
-}
+// PlanTask is the saved task definition. A nil Needs or Attesters means the
+// older daemon did not state it; an explicit empty list means none are required.
+type PlanTask report.AttemptPlanTask
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
 // of the step in it, from 1. It is model.PlanAttester, the one type of the pair in the route's
@@ -330,8 +321,10 @@ type PlanAttester = model.PlanAttester
 // document (nil for the source default) and its tasks.
 type Plan struct {
 	ID, Issue, Project, Source string
+	Group                      string
 	Generation                 int64
 	Document                   *PlanDocument
+	TextEditBaseVersion        *int
 	Tasks                      []PlanTask
 }
 
@@ -348,34 +341,46 @@ type PlanDocument struct {
 // plan write names its generation, its source and its tasks, and an owner's plan its document; a
 // Document left zero states none, as a default plan's does. The project is set once, never
 // required.
+// CancelAll permits an explicitly empty tasks list after the selector validates the cancellations.
+// PassesOverOwner lets a default plan replace an owner's plan, as PutPlan says.
 type PlanWrite struct {
-	ID, Issue       string
-	Project, Source *string
-	Generation      *int64
-	Document        PlanDocument
-	Tasks           []PlanTask
+	ID, Issue           string
+	Group               string
+	Project, Source     *string
+	Generation          *int64
+	Document            PlanDocument
+	TextEditBaseVersion *int
+	Tasks               []PlanTask
+	CancelAll           bool
+	PassesOverOwner     bool
 }
 
-// IssuePlan is one finished issue of a project as the read of the project answers it: its plan
-// (the node of its newest run, nil where it has none), the rating of each retro of its runs (nil
-// where no retro rated it; the route answers that as []), the earliest start and the latest end its
-// runs hold (each nil where none holds one), its count of runs of kind step that failed, the
-// experiment and the variant the records of its newest run name (nil where they name none), and
-// its count of fixes, the runs that name a fix_check. SetModelSteps counts its runs that name an
-// agent against their set model.
+// IssuePlan is one issue as the read of its project (ProjectPlans, finished issues alone) and the
+// read by key (PlansOfIssues) answer it: its close, zero while it is open, its plan (the node of
+// its newest run, nil where it has none), every selection its plan nodes recorded (Plans, newest first, each version as it was written), the rating of each
+// retro of its runs (nil where no retro rated it; the route answers that as []), the earliest start
+// and the latest end its runs hold (each nil where none holds one), its count of step nodes of kind
+// step that failed (FailedSteps), its count of runs (Attempts: its step nodes and its task attempts,
+// an attempt that both hold counted once), its count of those runs of kind step that failed
+// (Failures: a step node whose result is failed, or a task attempt whose standing report Dispatch
+// decided as fail), the experiment and the variant the step nodes of its newest run name (nil where
+// they name none), and its count of fixes, the runs that name a fix_check. SetModelSteps counts its
+// step nodes that name an agent against their set model.
 type IssuePlan struct {
 	Issue, Title       string
 	ClosedAt           time.Time
 	Plan               *Plan
+	Plans              []Plan
 	Ratings            []Rating
 	StartedAt, EndedAt *time.Time
 	FailedSteps        int
+	Attempts, Failures int
 	Experiment         *StepExperiment
 	SetModelSteps      SetModelSteps
 	Fixes              int
 }
 
-// SetModelSteps counts the runs of one finished issue that name an agent, each run in one count.
+// SetModelSteps counts the runs of one issue that name an agent, each run in one count.
 // On holds a run that names its set model, knows its answers and names no other model, an empty
 // list included. Off holds a run that names its set model, knows its answers and names another
 // model. Unknown holds every other run. It has the fields of model.SetModelSteps, which the route
@@ -404,11 +409,15 @@ type Window struct {
 }
 
 // PlansFilter narrows ProjectPlans past its window. PlannedOrRated keeps only an issue that has a
-// plan or at least one rating, the issues an owner learns from; Limit, above 0, keeps the newest
-// Limit of those by close. The zero value keeps every finished issue of the window.
+// plan or at least one rating, the issues an owner learns from; Offset skips the newest Offset of
+// those by close, and Limit, above 0, keeps the newest Limit of the rest. The zero value keeps
+// every finished issue of the window.
 type PlansFilter struct {
 	PlannedOrRated bool
 	Limit          int
+	Offset         int
+	// Nil allows runs from every project. A non-nil slice lists the projects the reader sees.
+	VisibleProjects []string
 }
 
 // PlansRead is what ProjectPlans answers: the issues it lists, newest close first; Total, every

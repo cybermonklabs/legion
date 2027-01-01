@@ -34,7 +34,7 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	previous.createProject(t, project, "Two builds' priority members")
 	first, second := strings.ToLower(project)+"-first", strings.ToLower(project)+"-second"
 	for _, id := range []string{first, second} {
-		previous.call(t, http.MethodPost, "/api/v1/priorities", jsonBody(t, map[string]string{"id": id, "title": "Priority " + id}), http.StatusCreated)
+		previous.call(t, http.MethodPost, "/api/v2/priorities", jsonBody(t, map[string]string{"id": id, "title": "Priority " + id}), http.StatusCreated)
 	}
 	write := func(w sourceWrite) []byte {
 		t.Helper()
@@ -207,10 +207,10 @@ type censusReport interface {
 	Write(io.Writer)
 }
 
-func requireCensusEqualTheWalk[P censusReport](table string, census func(context.Context, *store.Store) (P, error)) func(*testing.T, *twoBuilds, string) {
+func requireCensusEqualTheWalk[P censusReport](table string, census func(context.Context, store.Snapshots) (P, error)) func(*testing.T, *twoBuilds, string) {
 	return func(t *testing.T, builds *twoBuilds, after string) {
 		t.Helper()
-		report, err := census(context.Background(), builds.database)
+		report, err := census(context.Background(), builds.database.Pool)
 		if err != nil {
 			t.Fatalf("take the census of %s after %s: %v", table, after, err)
 		}

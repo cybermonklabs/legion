@@ -2,9 +2,11 @@ package rolesend_test
 
 import (
 	"cmp"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 )
 
@@ -114,42 +116,62 @@ func TestARoleSendsDecisionFollowsItsAnswer(t *testing.T) {
 		got, want rolesend.Account
 	}{
 		{"ended as expired", rolesend.TellAnswer("", rolesend.Answer{Outcome: "ended", Reason: "expired"}),
-			rolesend.Account{Failure: unread, Arrival: rolesend.NoReadRecorded, Why: "no session confirmed it in time (`expired`)"}},
+			rolesend.Account{Failure: unread, Arrival: rolesend.NoReadRecorded, Why: "no session confirmed it in time (`expired`)", Own: true}},
 		{"ended by the recipient", rolesend.TellAnswer("", rolesend.Answer{Outcome: "ended", Reason: "recipient_refused"}),
-			rolesend.Account{Failure: couldNotTake, Arrival: rolesend.NotDelivered, Why: couldNotTake}},
+			rolesend.Account{Failure: couldNotTake, Arrival: rolesend.NotDelivered, Why: couldNotTake, Own: true}},
 		{"ended for a later reason", rolesend.TellAnswer("", rolesend.Answer{Outcome: "ended", Reason: "a_later_word"}),
 			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: "`a_later_word`"}},
 		{"maybe_stored, then ended as expired", rolesend.TellAnswer(roleSend, rolesend.Answer{Outcome: "ended", Reason: "expired"}),
-			rolesend.Account{Failure: unread, Arrival: rolesend.NoReadRecorded, Why: "no session confirmed it in time (`expired`)"}},
+			rolesend.Account{Failure: unread, Arrival: rolesend.NoReadRecorded, Why: "no session confirmed it in time (`expired`)", Own: true}},
 		{"maybe_stored, then ended by the recipient", rolesend.TellAnswer(roleSend, rolesend.Answer{Outcome: "ended", Reason: "recipient_refused"}),
-			rolesend.Account{Failure: couldNotTake, Arrival: rolesend.NotDelivered, Why: couldNotTake}},
+			rolesend.Account{Failure: couldNotTake, Arrival: rolesend.NotDelivered, Why: couldNotTake, Own: true}},
 		{"maybe_stored, then ended for a later reason", rolesend.TellAnswer(roleSend, rolesend.Answer{Outcome: "ended", Reason: "a_later_word"}),
 			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: "`a_later_word`"}},
 		{"a receipt timeout, then ended for a later reason", rolesend.TellAnswer(timeout, rolesend.Answer{Outcome: "ended", Reason: "a_later_word"}),
 			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: "`a_later_word`"}},
 		{"ended as expired, read again from its text", rolesend.Tell("", unread),
-			rolesend.Account{Failure: unread, Arrival: rolesend.NoReadRecorded, Why: "no session confirmed it in time (`expired`)"}},
+			rolesend.Account{Failure: unread, Arrival: rolesend.NoReadRecorded, Why: "no session confirmed it in time (`expired`)", Own: true}},
 
 		{"a refusal", rolesend.TellAnswer("", rolesend.Answer{Outcome: "refused", Reason: "key_taken"}),
-			rolesend.Account{Failure: keyTaken, Arrival: rolesend.NotDelivered, Why: keyTaken}},
+			rolesend.Account{Failure: keyTaken, Arrival: rolesend.NotDelivered, Why: keyTaken, Own: true}},
 		{"another text, then a refusal", rolesend.TellAnswer("Envoy could not take it", rolesend.Answer{Outcome: "refused", Reason: "key_taken"}),
-			rolesend.Account{Failure: keyTaken, Arrival: rolesend.NotDelivered, Why: keyTaken}},
+			rolesend.Account{Failure: keyTaken, Arrival: rolesend.NotDelivered, Why: keyTaken, Own: true}},
 		{"maybe_stored", rolesend.TellAnswer("", rolesend.Answer{Outcome: "unavailable", Reason: "maybe_stored"}),
-			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: unconfirmed}},
+			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: unconfirmed, Own: true}},
 		{"maybe_stored, then unavailable", rolesend.TellAnswer(roleSend, rolesend.Answer{Outcome: "unavailable"}),
-			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: "Envoy could not take it, but an earlier try may have arrived"}},
+			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: "Envoy could not take it, but an earlier try may have arrived", Own: true}},
 		{"maybe_stored, then a refusal", rolesend.TellAnswer(roleSend, rolesend.Answer{Outcome: "refused", Reason: "key_taken"}),
-			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: keyTaken + ", but an earlier try may have arrived"}},
+			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: keyTaken + ", but an earlier try may have arrived", Own: true}},
 		{"maybe_stored, then the end by age", rolesend.Tell("", roleSend),
-			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: unconfirmed}},
-		{"a receipt timeout, then a refusal of the listener", rolesend.Tell(timeout, "session s (S) does not advertise btw"),
-			rolesend.Account{Failure: timeout, Arrival: rolesend.MayHaveArrived, Why: "session s (S) does not advertise btw, but an earlier try may have arrived"}},
+			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: unconfirmed, Own: true}},
+		{"a receipt timeout, then a refusal of the listener", rolesend.Tell(timeout, "session s does not advertise btw"),
+			rolesend.Account{Failure: timeout, Arrival: rolesend.MayHaveArrived, Why: "session s does not advertise btw, but an earlier try may have arrived"}},
 		{"an unconfirmed store, then maybe_stored", rolesend.TellAnswer(store, rolesend.Answer{Outcome: "unavailable", Reason: "maybe_stored"}),
-			rolesend.Account{Failure: store, Arrival: rolesend.MayHaveArrived, Why: unconfirmed}},
-		{"an expiry notice", rolesend.TellExpiry(false),
-			rolesend.Account{Failure: expiredNotice, Arrival: rolesend.NotDelivered, Why: expiredNotice}},
-		{"an expiry notice with an unconfirmed forward", rolesend.TellExpiry(true),
-			rolesend.Account{Failure: forward, Arrival: rolesend.MayHaveArrived, Why: "Envoy did not confirm it, so it may have arrived"}},
+			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: unconfirmed, Own: true}},
+		{"maybe_stored, then an unconfirmed store", rolesend.Tell(roleSend, store),
+			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: "Envoy did not confirm it, so it may have arrived", Own: true}},
+		{"an expiry notice", rolesend.TellExpiry("", false),
+			rolesend.Account{Failure: expiredNotice, Arrival: rolesend.NotDelivered, Why: expiredNotice, Own: true}},
+		{"an expiry notice after a try that may have arrived", rolesend.TellExpiry(roleSend, false),
+			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: expiredNotice + ", but an earlier try may have arrived", Own: true}},
+		{"an expiry notice with an unconfirmed forward", rolesend.TellExpiry("", true),
+			rolesend.Account{Failure: forward, Arrival: rolesend.MayHaveArrived, Why: "Envoy did not confirm it, so it may have arrived", Own: true}},
+		{"the notice of a post that was sent to a session", rolesend.KeptEnd{Sent: true}.Tell(""),
+			rolesend.Account{Failure: unread, Arrival: rolesend.NoReadRecorded, Why: "no session confirmed it in time (`expired`)", Own: true}},
+		{"the notice of a post that was sent to a session, with an unconfirmed forward", rolesend.KeptEnd{Sent: true, ForwardUnconfirmed: true}.Tell(""),
+			rolesend.Account{Failure: unread, Arrival: rolesend.NoReadRecorded, Why: "no session confirmed it in time (`expired`)", Own: true}},
+		{"the notice of a post that no session was sent", rolesend.KeptEnd{}.Tell(roleSend), rolesend.TellExpiry(roleSend, false)},
+		{"an event's copy past its limit", rolesend.TellCopyPastLimit(false, "forbidden_caller"),
+			rolesend.Account{Arrival: rolesend.NotDelivered, Why: "Envoy did not let Dispatch send to this role (`forbidden_caller`)", Own: true}},
+		{"an event's copy past its limit, with no reason", rolesend.TellCopyPastLimit(false, ""),
+			rolesend.Account{Arrival: rolesend.NotDelivered, Why: "no session took it within 72 hours of its first try (`hold_expired`)", Own: true}},
+		{"an event's copy past its limit, with a doubt", rolesend.TellCopyPastLimit(true, "forbidden_caller"),
+			rolesend.Account{Arrival: rolesend.MayHaveArrived, Why: "Envoy did not confirm whether a copy arrived (`maybe_stored`)", Own: true}},
+		{"an event's copy refused after a doubt", rolesend.TellCopyAnswer(true, rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"}),
+			rolesend.Account{Arrival: rolesend.MayHaveArrived,
+				Why: "Envoy already holds another message under its id (`key_taken`), and Envoy did not confirm whether a copy arrived", Own: true}},
+		{"an event's copy that Envoy ended after a doubt", rolesend.TellCopyAnswer(true, rolesend.Answer{Outcome: rolesend.EndedByEnvoy, Reason: "recipient_refused"}),
+			rolesend.TellAnswer("", rolesend.Answer{Outcome: rolesend.EndedByEnvoy, Reason: "recipient_refused"})},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -157,5 +179,28 @@ func TestARoleSendsDecisionFollowsItsAnswer(t *testing.T) {
 				t.Errorf("Dispatch tells\n%+v, want\n%+v", row.got, row.want)
 			}
 		})
+	}
+}
+
+func TestTheEndOfAKeptCopyLeavesItsCause(t *testing.T) {
+	t.Parallel()
+	for end, want := range map[rolesend.KeptEnd]string{
+		{}:                                     model.KeptDeliveryExpiredError(false),
+		{ForwardUnconfirmed: true}:             contracts.KeptForwardUnconfirmedCause,
+		{Sent: true}:                           rolesend.UnreadCause,
+		{Sent: true, ForwardUnconfirmed: true}: rolesend.UnreadCause,
+	} {
+		if got := end.Failure(); got != want {
+			t.Errorf("the end %+v leaves the cause %q, want %q", end, got, want)
+		}
+	}
+}
+
+func TestEachTextOfAPostThatMayHaveArrivedSaysSo(t *testing.T) {
+	t.Parallel()
+	for _, text := range append([]string{model.MessageSupersededByModeChange}, rolesend.PossiblyDeliveredCauses...) {
+		if !strings.Contains(text, rolesend.PossiblyDeliveredWords) {
+			t.Errorf("the text %q does not say %q, by which the end of a later attempt knows it", text, rolesend.PossiblyDeliveredWords)
+		}
 	}
 }

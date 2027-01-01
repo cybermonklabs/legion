@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The guides correct several statements, among them when the listener reports `degraded`, and
+  `running-dispatch.md` says how to read the series on GitHub's rate limits.
+time: 2026-12-29T05:15:00Z
+custom:
+    Issue: INFRA-7393

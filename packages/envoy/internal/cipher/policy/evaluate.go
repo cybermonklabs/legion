@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
@@ -26,6 +27,11 @@ type Requester struct {
 	// so an account bound or listed for no service, or for a service other than those above,
 	// proves nothing here.
 	Service string
+	// GoogleSessionService is the service of the verified runtime for a google-session grant.
+	// A person's VM sign-in can prove this service without acting as it for other secrets. A
+	// google-session secret's requesters alone are matched against it (Secret.lists): a secret a
+	// service owns is that service's own, which is Service, so its owner rule admits no person.
+	GoogleSessionService string
 	// Withheld is the names the session's operator withheld from it by revoking a grant of them
 	// the session got without asking (requests.Machine.RevokeByApprover). Evaluate answers each,
 	// and every other name served from the same source (Set.Withholds), as a human-tier secret.
@@ -53,6 +59,7 @@ type Requester struct {
 	// so Evaluate stays pure and is safe to call while a lock is held. A secret tagged with a
 	// project it holds no state for is ErrNoProjectState.
 	ProjectStates map[string]ProjectState
+	PlacementRole string
 }
 
 // Decision is how the policy answers one requester's ask for one name.
@@ -67,6 +74,12 @@ type Decision struct {
 	// Reason names the rule behind a Deny the policy can name, and is empty for every other
 	// decision: a caller tells a session why it was refused without reading the policy itself.
 	Reason string
+	// UnreadGroups is, for a Deny of ReasonRequesterGroupUnread, the address of each group the
+	// secret's requesters tag names that had no fresh read at the one look that decided it, in
+	// the tag's order and joined with ", "; it is "" for every other decision. A paused grant's
+	// refusal names them (requests' RequesterGroupUnread). It is a string, not a list, so that a
+	// Decision stays comparable.
+	UnreadGroups string
 }
 
 // ReasonRestrictedMember is the Reason of a Deny for a requester whose person Dispatch calls a
@@ -164,6 +177,25 @@ func CallerReason(reason string) string {
 // policy's to see.
 const ReasonSignInOff = "a person must approve it, and this broker signs nobody in (BROKER_SIGNIN=off)"
 
+// RequesterRestriction returns the refusal from a name's placement and requesters rules, and, for
+// ReasonRequesterGroupUnread, the address of each group with no fresh read that decided it, as the
+// one look at each group that decided it found them (Secret.lists), in the tag's order.
+func (s *Set) RequesterRestriction(name string, r Requester) (reason string, unreadGroups []string) {
+	secret := s.Secrets[name]
+	if secret.RequesterRole != "" && (r.Operator == "" || r.PlacementRole != secret.RequesterRole) {
+		return ReasonRequesterNotListed, nil
+	}
+	if secret.Requesters != "" {
+		if listed, unread := secret.lists(r, s.Groups()); !listed {
+			if len(unread) > 0 {
+				return ReasonRequesterGroupUnread, unread
+			}
+			return ReasonRequesterNotListed, nil
+		}
+	}
+	return "", nil
+}
+
 // Evaluate answers r's ask for name. A name the set does not serve is ErrUnknownSecret, or, where
 // the profiles file says why, ErrProfileRefused for a profile that failed or a github-app secret
 // no profile names, and ErrServedOnlyAsProfiles for a source profiles of other names use, each
@@ -175,7 +207,7 @@ const ReasonSignInOff = "a person must approve it, and this broker signs nobody 
 // (Secret.Requesters) is denied, ReasonRequesterNotListed, to every requester the list does not
 // name, a group entry naming those the set's group reader admits (Set.Groups), before owner and
 // tier are read at all; ReasonRequesterGroupUnread where a group entry's group is not read fresh
-// and might name the person. A secret tagged with a project (Secret.Project, which a profile
+// and might name the person, with those groups in Decision.UnreadGroups. A secret tagged with a project (Secret.Project, which a profile
 // holds from its source) is then read by ProjectRule: no state is ErrNoProjectState, a project
 // Dispatch does not hold is denied to everyone (ReasonProjectMissing), and a private project is
 // denied to a credential that does not name it (ReasonProjectNotNamed); a public project, and a
@@ -197,14 +229,8 @@ func (s *Set) Evaluate(name string, r Requester) (Decision, error) {
 	if r.Restricted {
 		return Decision{Outcome: Deny, Reason: ReasonRestrictedMember, Source: secret.Source}, nil
 	}
-	if secret.Requesters != "" {
-		if listed, unread := secret.lists(r, s.Groups()); !listed {
-			reason := ReasonRequesterNotListed
-			if unread {
-				reason = ReasonRequesterGroupUnread
-			}
-			return Decision{Outcome: Deny, Reason: reason, Source: secret.Source}, nil
-		}
+	if reason, unread := s.RequesterRestriction(name, r); reason != "" {
+		return Decision{Outcome: Deny, Reason: reason, Source: secret.Source, UnreadGroups: strings.Join(unread, ", ")}, nil
 	}
 	switch reason, err := ProjectRule(secret.Project, r); {
 	case err != nil:

@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -63,11 +64,13 @@ func TestLauncherChild(t *testing.T) {
 type rig struct {
 	t        *testing.T
 	listener *daemonEnd
+	ack      shimwire.LauncherHelloAck
 	private  string
 	cancel   context.CancelFunc
 	result   chan error
 	*roleConn
 	stderr *lockedBuffer
+	root   string
 }
 
 type roleConn struct {
@@ -95,11 +98,16 @@ func shortTempDir(t *testing.T) string {
 
 func newSessionRig(t *testing.T, cfg Config) *rig {
 	t.Helper()
+	return newSessionRigWith(t, cfg, shimwire.LauncherHelloAck{})
+}
+
+func newSessionRigWith(t *testing.T, cfg Config, ack shimwire.LauncherHelloAck) *rig {
+	t.Helper()
 	token := ownToken("launcher-token")
 	listener := listenForLauncher(t, token)
-	private := shortTempDir(t)
+	private := cmp.Or(cfg.PrivateDir, shortTempDir(t))
 	ctx, cancel := context.WithCancel(context.Background())
-	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &lockedBuffer{}}
+	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &lockedBuffer{}, ack: ack}
 	keepRigLog(t, g.stderr)
 	cfg = launcherFor(t, cfg)
 	cfg.Connect, cfg.Token, cfg.Sandbox = "tcp://"+listener.Addr().String(), token, "legion-legion-legion-208"
@@ -209,7 +217,7 @@ func (g *rig) accept() shimwire.LauncherState {
 		g.t.Fatalf("reconnect hello is launcher %s, want %s again", conn.hello.LauncherID, hello.LauncherID)
 	}
 	g.roleConn = conn
-	return conn.acknowledge()
+	return conn.acknowledgeWith(g.ack)
 }
 
 func (g *roleConn) acknowledge() shimwire.LauncherState {
@@ -610,6 +618,16 @@ func newWorkspace(t *testing.T) string {
 	return dir
 }
 
+func fleetSocketHint(roles []string) string {
+	longest := ""
+	for _, role := range roles {
+		if len(role) > len(longest) {
+			longest = role
+		}
+	}
+	return filepath.Join("roles", longest, RolePrivateDir, shimwire.GenerationDir(999), agentSocketFile)
+}
+
 type fleet struct {
 	t                           *testing.T
 	listener                    *daemonEnd
@@ -642,7 +660,7 @@ func newFleetDialed(t *testing.T, grace time.Duration, roles ...string) *fleet {
 
 func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 	t.Helper()
-	scratch := namespaceScratch(t, "")
+	scratch := namespaceScratch(t, fleetSocketHint(roles))
 	f := &fleet{
 		t: t, rolesDir: filepath.Join(scratch, "roles"), home: filepath.Join(scratch, "home"),
 		fixed: filepath.Join(scratch, "fixed"), temp: filepath.Join(scratch, "role-tmp"), result: make(chan error, 1), stderr: &lockedBuffer{},
@@ -815,6 +833,14 @@ func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
 		if hello := f.role(role).hello; !hello.ActsAfterGiveUp {
 			t.Errorf("role %s's hello = %#v, want it to say its guard acts again after a give-up", role, hello)
 		}
+	}
+}
+
+func TestTheLauncherHelloSaysThatItTakesAStartThroughACP(t *testing.T) {
+	t.Parallel()
+	if hello := newRig(t).hello; !hello.SendsReports || !hello.DispatchTaskStart {
+		t.Errorf("the hello = %#v, want it to say that the launcher sends saved reports to Dispatch itself "+
+			"and that its image has dispatch task start, or the daemon gives it no start through ACP", hello)
 	}
 }
 
@@ -1128,6 +1154,9 @@ func TestARoleInitThatFailsBeforeItsShimIsReportedAsASetupFailure(t *testing.T) 
 		want   shimwire.LauncherExit
 	}{
 		{"role-init failed setting up", RoleInitSetupFailedExit, "", shimwire.LauncherExit{Generation: 4, Code: shimwire.LauncherExitSetupFailed}},
+		{"role-init could not prepare the checkout", RoleInitMissingCheckoutExit, "", shimwire.LauncherExit{Generation: 4, Code: shimwire.LauncherExitMissingCheckout}},
+		{"the shim exited with the same code", 0, strconv.Itoa(RoleInitMissingCheckoutExit << 8),
+			shimwire.LauncherExit{Generation: 4, Code: RoleInitMissingCheckoutExit}},
 		{"role-init panicked after its shim started", 2, "", shimwire.LauncherExit{Generation: 4, Code: 2}},
 		{"the shim exited 1", 0, strconv.Itoa(1 << 8), shimwire.LauncherExit{Generation: 4, Code: 1}},
 	} {
@@ -1314,7 +1343,6 @@ func TestTheGuardsReapLeavesItsChildrenToTheirWaits(t *testing.T) {
 		pass func(guard *pidGuard) error
 	}{
 		{"the orphan reaper's pass", func(guard *pidGuard) error { return guard.reapOrphans() }},
-		{"the drain's pass", func(guard *pidGuard) error { _, err := guard.reap(); return err }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			guard := &pidGuard{}
@@ -1359,7 +1387,7 @@ func TestControllerDrainPIDOneHelper(t *testing.T) {
 		t.Fatal("the drain helper is not PID 1")
 	}
 	guard := &pidGuard{}
-	m := &manager{cfg: Config{StopGrace: time.Second}, guard: guard}
+	m := &manager{cfg: Config{ReapOrphans: true}, guard: guard, scope: 1}
 	reaping := false
 	held := exec.Command("/bin/sh", "-c", "exit 5")
 	if _, err := guard.start(held); err != nil {
@@ -1374,7 +1402,9 @@ func TestControllerDrainPIDOneHelper(t *testing.T) {
 	awaitZombie(t, held.Process.Pid)
 	awaitZombie(t, other.Process.Pid)
 	reaping = true
-	m.cleanExitedGeneration()
+	if err := m.endScope(1); err != nil {
+		t.Fatal(err)
+	}
 	if err := waitOther(); !reapedByAnother(err) {
 		t.Errorf("the unheld child's own wait answered %v, want ECHILD or ESRCH: the drain left it unreaped", err)
 	}

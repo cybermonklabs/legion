@@ -1,5 +1,6 @@
 import { type RefObject, useLayoutEffect, useMemo, useState } from "react";
 
+import { remPixels } from "../../lib/rem-pixels";
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import { type KnownReferences, useKnownReferences } from "../refs/reference-names";
 import { drawnLine, firstLineOf } from "./first-line";
@@ -28,7 +29,7 @@ export function useOneLineBox(tree: RefObject<HTMLElement | null>): OneLineBox |
     let width = element.getBoundingClientRect().width;
     const read = (faces: boolean) => {
       const family = window.getComputedStyle(element).fontFamily;
-      const rem = Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize);
+      const rem = remPixels();
       if (!(width > 0 && rem > 0)) return;
       setBox((held) => {
         if (!faces && held?.width === width && held.rem === rem && held.family === family) {
@@ -239,6 +240,7 @@ function useNamedActorsAuthor(
       ]),
     [cached, cited, deleted]
   );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `author` is kept while its generation, `cited`, `deleted` and `actors` stand: `actors` is everything `author` is read for here, and `generation` is the set `author` names in
   return useMemo(() => author, [actors, cited, deleted, generation]);
 }
 

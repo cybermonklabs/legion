@@ -11,6 +11,7 @@ import {
   shellCommandReport,
   shellCommandShutdownReport,
   shellCommandStaleReport,
+  shellCommandStoppedReport,
   shellCommandWithheldReport,
 } from "@legion/envoy-client/typed-shell";
 import { procmgr } from "@oh-my-pi/pi-utils";
@@ -26,6 +27,7 @@ export {
   shellCommandReport,
   shellCommandShutdownReport,
   shellCommandStaleReport,
+  shellCommandStoppedReport,
   shellCommandWithheldReport,
 };
 

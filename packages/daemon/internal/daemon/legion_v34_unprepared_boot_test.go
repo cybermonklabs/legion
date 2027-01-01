@@ -1,14 +1,19 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,9 +23,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -30,10 +38,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -66,7 +75,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	o.controllerFirstWake = stopTickInterval
 	o.outboxSweep = time.Second
 	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
-		return startedAgainDispatchShowing(t, project, &shownApprovals{})
+		return newJoinedUpgradeBoard(t).serve(t, pool, project, project+"-1424", joinedCase{})
 	})
 	cfg.PostgresDSN = dsn
 	cfg.ControllerWakeInterval = stopTickInterval
@@ -88,10 +97,11 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		return token
 	}
 
+	const planArtifact = "c5b57534-4897-455e-a5a9-df5d1024ea12"
 	inputs := []string{"a", "b", "c", "d", "e"}
 	given := &pgx.Batch{}
 	given.Queue(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-		values ($1, 1, 3, 'owner', 'plan-doc', $2, now())`, key, string(agent("architect")))
+		values ($1, 1, 3, 'owner', $2, $3, now())`, key, planArtifact, agent("architect"))
 	for i, input := range inputs {
 		suffix, state := "", "done"
 		if i > 0 {
@@ -111,26 +121,53 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	given.Queue(`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
 		values ($1, 1, 'cutover', 1, 'tester', 'testing', '', 'tester'), ($1, 1, 'cutover', 2, 'reviewer', 'review', '', 'reviewer-6'),
 			($1, 1, 'cutover', 3, 'acceptance', 'review', 'owner', '')`, key)
+	reviewBranch := claim.TaskBranch(key, "e")
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := tx.SendBatch(ctx, given).Close(); err != nil {
 			return err
 		}
-		return seedV34TaskBranch(ctx, tx, key, "e", claim.TaskBranch(key, "e"))
+		return seedV34TaskBranch(ctx, tx, key, "e", reviewBranch)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s as legion-v34.1.0 left it: %v", key, err)
 	}
-	seedV34ReviewingTree(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
+	seedV34Tree(t, pool, cfg, key)
+	const head = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+	const reviewPull = 45
+	reviewClaim := agent("reviewer-5")
+	reviewRun := workflow.StepID(key, 1, record.StepPlace{Task: "e", Kind: "step", Place: 2}, 1)
+	review := &pgx.Batch{}
+	review.Queue(`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
+		failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, mergeability, merge_sha, base, merge_state)
+		values ($1, $2, $3, $4, $5, now(), '[]', 0, 0, '[]', 1, '', '', 'open', 'MERGEABLE', '', 'main', 'clean')`,
+		key, startedAgainRepo, reviewPull, reviewBranch, head)
+	review.Queue(`insert into phases (issue, role, claim, handoff_commit, verdict, step_task, step_place)
+		values ($1, 'reviewer', '', '', '', 'e', 2)`, key)
+	review.Queue(`insert into step_starts (issue, generation, task, kind, place, starts, claim, role, started_at, run,
+		record, entry, entry_task, given_task, entry_from, given_pull_known, given_pull_repo, given_pull_number,
+		plan_artifact, plan_version, branch, pr_repo, pr_number, start_commit, start_totals)
+		values ($1, 1, 'e', 'step', 2, 1, $2, 'reviewer', now(), 'open',
+			jsonb_build_object('id', $3::text, 'task', 'e', 'step', 2, 'kind', 'step', 'role', 'reviewer',
+				'type', 'review', 'agent', $2::text, 'generation', 1, 'started_at', now(), 'startCommit', $7::text),
+			1, 'Review task e. Last reviewed commit: none.', 'Review task e.', 'implementing', true, $5, $6,
+			$8, 3, $4, $5, $6, $7, '{"generation":0,"live":false,"fromZero":0}')`,
+		key, reviewClaim, reviewRun, reviewBranch, startedAgainRepo, reviewPull, head, planArtifact)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.SendBatch(ctx, review).Close()
+	}); err != nil {
+		t.Fatalf("seed the v34 pull request, reviewer phase and open run of task e of %s: %v", key, err)
+	}
 	recordOutboxWrites(t, pool)
 
+	rolesTable, tasksTable := "plan_steps", "plan_tasks"
 	stepsOf := func(tasks ...string) []string {
 		t.Helper()
-		return textRows(t, pool, `select row(task, position, role, type, agent_key, agent, together)::text from plan_steps
+		return textRows(t, pool, `select row(task, position, role, type, agent_key, agent, together)::text from `+rolesTable+`
 			where issue = $1 and task = any($2) order by task, position`, key, tasks)
 	}
 	planRows := func() []string {
 		t.Helper()
 		return slices.Concat(stepsOf(append(inputs, "cutover")...),
-			textRows(t, pool, `select row(task, plan_version, needs, state, running_kind, position)::text from plan_tasks where issue = $1 order by task`, key),
+			textRows(t, pool, `select row(task, plan_version, needs, state, running_kind, position)::text from `+tasksTable+` where issue = $1 order by task`, key),
 			textRows(t, pool, `select row(generation, version, source, artifact_id)::text from issue_plans where issue = $1 order by generation, version`, key))
 	}
 	seeded, inputSteps := planRows(), stepsOf(inputs...)
@@ -144,8 +181,12 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to apply its fact", func() bool {
 			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot:"+cfg.Project+":%")) == boot
 		})
+		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to finish its first task roster pass", func() bool {
+			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot-pass:"+cfg.Project+":%")) == boot
+		})
 		d.stop()
 		rebindHeldPorts(t, &cfg)
+		rolesTable, tasksTable = "retained_roles", "retained_tasks"
 		if got := planRows(); !slices.Equal(got, seeded) {
 			t.Fatalf("the plan rows of %s after boot %d = %q, want them as legion-v34.1.0 left them, %q", key, boot, got, seeded)
 		}
@@ -161,7 +202,6 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		t.Fatalf("the boots applied the migrations %q, want every one newer than legion-v34.1.0, %q", got, newer)
 	}
 
-	const head = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
 	records := record.NewStore()
 	var reviewer claim.Token
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -170,7 +210,8 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 			return err
 		}
 		for _, run := range open {
-			if run.Ref.Task().String() == "e" && run.Role == claim.RoleReviewer {
+			if run.Ref.Task().String() == "e" && run.Role == claim.RoleReviewer &&
+				run.Kept.ID == reviewRun && run.Claim == reviewClaim {
 				reviewer = run.Claim
 			}
 		}
@@ -184,51 +225,50 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Task: "e", Generation: 1,
-			Repo: startedAgainRepo, Number: 45, Branch: branch, Base: "main", HeadSHA: head, Failing: []string{}, Cancelled: []string{},
+			Repo: startedAgainRepo, Number: reviewPull, Branch: branch, Base: "main", HeadSHA: head, Failing: []string{}, Cancelled: []string{},
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 	}); err != nil {
 		t.Fatalf("record the pull request of task e of %s: %v", key, err)
 	}
 	if reviewer == "" {
 		t.Fatalf("after the boots %s holds no open run of e's reviewer; its runs are %q", key,
-			textRows(t, pool, `select row(task, kind, place, run, claim)::text from step_starts where issue = $1 order by task, kind, place, starts`, key))
+			textRows(t, pool, `select row(task, kind, place, run, claim, record->>'id')::text
+				from retained_runs where issue = $1 order by task, kind, place, starts`, key))
 	}
-	const reviewApp = "legion-review[bot]"
-	engineCfg := engineConfig(cfg, reviewApp, nil)
-	engineCfg.Repositories = testRepositories
-	engine := workflow.New(records, engineCfg, quietLogger(), workflowtest.Core)
-	applyFact(t, pool, "github", "review:"+key+":e", intake.PullRequestReview{Repo: startedAgainRepo, Number: 45, State: "approved",
-		CommitID: head, HeadSHA: head, Author: reviewApp, Body: "Approved.", Submitted: &record.SubmittedReview{Claim: reviewer, Head: head}}, engine)
-	if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'e'`, key); !slices.Equal(got, []string{"done"}) {
-		t.Fatalf("task e stands %q after its reviewer's approval, want done: the approval of its pull request passes its last step", got)
+	if got := textRows(t, pool, `select import_id::text from task_workflow_imports
+		where issue = $1 and imported_at is not null
+		and receipt->>'import_id' = import_id::text and receipt->>'plan_id' = payload->'plan'->>'id'`, key); len(got) != 1 {
+		t.Fatalf("after the boots %s holds no receipt for the accepted task workflow import", key)
 	}
-
-	want := []string{"1 implementer implementer-6", "2 tester tester", "3 reviewer reviewer-6", "4 acceptance "}
-	if got := textRows(t, pool, `select position || ' ' || role || ' ' || agent from plan_steps
-		where issue = $1 and generation = 1 and task = 'cutover' order by position`, key); !slices.Equal(got, want) {
-		t.Fatalf("cutover's steps once e passed = %q, want %q: an implementer named for no agent of the issue before its tester", got, want)
+	if got := textRows(t, pool, `select a->>'id' from task_workflow_imports i, jsonb_array_elements(i.payload->'attempts') a
+		where i.issue = $1 and i.imported_at is not null and (a->>'current')::boolean and a->>'role' = 'reviewer'
+		and a->>'legacy_task' = 'e' and a->>'legacy_place' = '2' and a->'report' is null`, key); !slices.Equal(got, []string{reviewRun}) {
+		t.Fatalf("after the boots %s holds no open run of e's reviewer in its accepted import: got %q, want %s", key, got, reviewRun)
 	}
-	if got := stepsOf(inputs...); !slices.Equal(got, inputSteps) {
-		t.Fatalf("the inputs' steps once e passed = %q, want them as seeded, %q", got, inputSteps)
+	refuseLegacyV34Review(t, ctx, pool, records, cfg, key, "e", reviewer, head)
+	cutoverStarts := func() []string {
+		t.Helper()
+		return textRows(t, pool, `select payload->>'role' from outbox_written where issue = $1 and kind = 'supervise'
+			and payload->>'op' = 'start' and payload->>'planTask' = 'cutover' order by id`, key)
 	}
-	if got := textRows(t, pool, `select state || ' ' || running_kind || ' ' || position from plan_tasks
-		where issue = $1 and generation = 1 and task = 'cutover'`, key); !slices.Equal(got, []string{"running step 1"}) {
-		t.Fatalf("cutover stands %q once e passed, want running at step 1", got)
+	untouched := func(after string) {
+		t.Helper()
+		if got := planRows(); !slices.Equal(got, seeded) {
+			t.Fatalf("the plan rows of %s after %s = %q, want them as legion-v34.1.0 left them, %q: Dispatch holds its accepted import", key, after, got, seeded)
+		}
+		if got := stepsOf(inputs...); !slices.Equal(got, inputSteps) {
+			t.Fatalf("the inputs' steps after %s = %q, want them as seeded, %q", after, got, inputSteps)
+		}
+		if got := cutoverStarts(); len(got) != 0 {
+			t.Fatalf("the starts written for cutover after %s = %q, want none: Dispatch starts the agents of an issue its import owns", after, got)
+		}
+		if added := writtenNotices(t, pool, key, "plan-not-taken"); len(added) != 0 {
+			t.Fatalf("the plan-not-taken notices queued after %s = %+v, want none", after, added)
+		}
 	}
-	if got := textRows(t, pool, `select payload->>'role' from outbox_written where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'planTask' = 'cutover' order by id`, key); !slices.Equal(got, []string{"implementer"}) {
-		t.Fatalf("the starts written for cutover = %q, want the one of its implementer and none of its tester", got)
-	}
-	told := "Legion added the implementer implementer-6 as step 1 of task cutover of " + key + " "
-	if added := writtenNotices(t, pool, key, "plan-not-taken"); len(added) != 1 || added[0].Role != claim.RoleArchitect ||
-		!strings.HasPrefix(added[0].Reason, told) {
-		t.Fatalf("the plan-not-taken notices once e passed = %+v, want one to the architect starting %q", added, told)
-	}
+	untouched("the refused review")
 
 	implementer, tester := agent("implementer-6"), agent("tester")
-	if launched := launchesOf(rt, implementer); len(launched) != 0 {
-		t.Fatalf("%s was launched %d times before the third boot, want none: no daemon ran since cutover started", implementer, len(launched))
-	}
 	booted := func(boot int) {
 		t.Helper()
 		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to apply its fact", func() bool {
@@ -239,63 +279,24 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	received := func() int {
-		t.Helper()
-		n := 0
-		for _, published := range listener.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
-			if kind, reason := decodeNotice(t, published.Payload); kind == "plan-not-taken" && strings.HasPrefix(reason, told) {
-				n++
-			}
+	for i, name := range []string{"third", "fourth"} {
+		logs, at := &syncBuffer{}, time.Now()
+		d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
+		booted(3 + i)
+		startsSettled(t, pool, key, logs, at, name)
+		d.stop()
+		rebindHeldPorts(t, &cfg)
+		untouched("the " + name + " boot")
+	}
+	for _, token := range []claim.Token{implementer, tester} {
+		if launched := launchesOf(rt, token); len(launched) != 0 {
+			t.Fatalf("the boots launched %s %d times (%+v), want none: no positional start for an issue the native import owns", token, len(launched), launched)
 		}
-		return n
 	}
-	thirdLogs, thirdAt := &syncBuffer{}, time.Now()
-	third := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(thirdLogs, nil)))
-	booted(3)
-	testwait.Eventually(t, "the architect to receive the notice of the added implementer", func() bool { return received() == 1 })
-	startsSettled(t, pool, key, thirdLogs, thirdAt, "third")
-	third.stop()
-	rebindHeldPorts(t, &cfg)
-	if launched := launchesOf(rt, implementer); len(launched) != 1 || launched[0].Spec.Role != claim.RoleImplementer || launched[0].Spec.Issue != key {
-		t.Fatalf("the third boot launched %s %d times (%+v), want once, as the implementer of %s", implementer, len(launched), launched, key)
-	}
-	fourthLogs, fourthAt := &syncBuffer{}, time.Now()
-	fourth := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(fourthLogs, nil)))
-	booted(4)
-	startsSettled(t, pool, key, fourthLogs, fourthAt, "fourth")
-	fourth.stop()
-	if n := received(); n != 1 {
-		t.Fatalf("the architect received the notice of the added implementer %d times after the fourth boot, want once", n)
-	}
-	if launched := launchesOf(rt, implementer); len(launched) != 1 {
-		t.Fatalf("after a fourth boot %s was launched %d times, want still once: the boot starts no second implementer", implementer, len(launched))
-	}
-	if got := textRows(t, pool, `select payload->>'role' from outbox_written where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'planTask' = 'cutover' order by id`, key); !slices.Equal(got, []string{"implementer"}) {
-		t.Fatalf("the starts written for cutover after the fourth boot = %q, want still the one of its implementer", got)
-	}
-	if added := writtenNotices(t, pool, key, "plan-not-taken"); len(added) != 1 {
-		t.Fatalf("the plan-not-taken notices queued after the fourth boot = %d, want still one: no boot queues it again", len(added))
-	}
-	if launched := launchesOf(rt, tester); len(launched) != 0 {
-		t.Fatalf("the boots launched cutover's tester %s %d times, want none before its implementer prepares the branch", tester, len(launched))
-	}
-}
-
-func seedV34ReviewingTree(t *testing.T, st *store.Store, project string, root record.Issue) {
-	t.Helper()
-	ctx := t.Context()
-	records := record.NewStore()
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutStanding(ctx, tx, root, record.PhaseCopy{Phase: root.Phase}); err != nil {
-			return err
+	for _, published := range listener.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
+		if kind, reason := decodeNotice(t, published.Payload); kind == "plan-not-taken" {
+			t.Fatalf("the architect received the plan-not-taken notice %q, want none", reason)
 		}
-		return records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()})
-	}); err != nil {
-		t.Fatalf("record the v34 issue and slot of %s: %v", root.Key, err)
-	}
-	if _, err := st.OpenTreeLifecycle(ctx, project, root.Key, treelifecycle.AuthorityWorkflow); err != nil {
-		t.Fatalf("open the v34 lifecycle of %s: %v", root.Key, err)
 	}
 }
 
@@ -333,29 +334,25 @@ func startsSettled(t *testing.T, pool *store.Pool, key string, logs *syncBuffer,
 	t.Helper()
 	var last string
 	if !testwait.Holds(2*time.Minute, 50*time.Millisecond, func() bool {
-		read := len(loggedMessages(t, logs.String(), "boot_read_summary")) > 0
 		paid := slices.ContainsFunc(loggedLines(t, logs.String(), "admission: pass"), func(line map[string]any) bool {
 			began, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["began"]))
 			return err == nil && began.After(since)
 		})
 		queued := textRows(t, pool, `select kind || ' ' || coalesce(payload->>'op', payload->>'kind', '') from outbox
 			where issue = $1 and kind in ('supervise', 'notice') order by id`, key)
-		last = fmt.Sprintf("start reads ended: %v; an admission pass began after the boot: %v; starts and notices still queued: %q", read, paid, queued)
-		return read && paid && len(queued) == 0
+		last = fmt.Sprintf("an admission pass began after the boot: %v; starts and notices still queued: %q", paid, queued)
+		return paid && len(queued) == 0
 	}) {
 		t.Fatalf("the %s boot did not finish its start processing: %s", boot, last)
 	}
 }
 
-// A task that began under legion-v34.1.0, waiting for a join nobody prepares, is preserved by the
-// upgrade: it keeps its saved start, runs its own step across every boot, and the architect is told
-// nothing. The upgrade preserves a running agent's attempt (R20), so no reading of the records makes
-// it stop.
 func TestABegunTaskWaitingForAJoinIsPreservedAcrossTheUpgrade(t *testing.T) {
 	t.Parallel()
 	for _, c := range []joinedCase{
 		{name: "its input passes after the upgrade", db: "after"},
 		{name: "its input passed before the upgrade", db: "before", inputPassed: true},
+		{name: "the original reviewer already serves its attempt", db: "original", inputPassed: true, original: true},
 		{name: "control: its open pull request's head lacks its input", db: "lacks", inputPassed: true, pull: pullRow},
 		{name: "its open pull request's head cannot be read", db: "unreadable", inputPassed: true, pull: pullRow, unreadable: true},
 		{name: "mixed ancestry: its pull request holds r but not i", db: "mixed", inputPassed: true, chain: true, pull: pullRow,
@@ -372,6 +369,25 @@ func TestABegunTaskWaitingForAJoinIsPreservedAcrossTheUpgrade(t *testing.T) {
 			holds: []string{"r", "work:r", "i"}},
 		{name: "an open row with no head", db: "headless", inputPassed: true, chain: true, pull: pullHeadless,
 			holds: []string{"r", "work:r", "i"}},
+		{name: "Dispatch observes a different head for the saved pull", db: "wronghead", inputPassed: true, chain: true, pull: pullRow,
+			holds: []string{"r", "work:r", "i"}, changedPull: "head"},
+		{name: "the recorded joined head differs from the listed pull head", db: "wronglistedhead", inputPassed: true, chain: true, pull: pullListed,
+			holds: []string{"r", "work:r", "i"}, savedHead: joinedPullHead, changedPull: "head"},
+		{name: "Dispatch observes a different open pull", db: "wrongpull", inputPassed: true, chain: true, pull: pullRow,
+			holds: []string{"r", "work:r", "i"}, changedPull: "number"},
+		{name: "the staged pull closed and another opened on the same head", db: "stagedclosed", inputPassed: true, chain: true, pull: pullPreparedClosed,
+			holds: []string{"r", "work:r", "i"}, savedHead: joinedPullHead},
+		{name: "Dispatch observes a pull in another repository", db: "wrongrepo", inputPassed: true, chain: true, pull: pullRow,
+			holds: []string{"r", "work:r", "i"}, changedPull: "repository"},
+		{name: "the earlier saved input changed", db: "stale", inputPassed: true, chain: true, pull: pullRow,
+			holds: []string{"r", "work:r", "i"}, staleInputs: true},
+		{name: "a work input changes while Dispatch checks the head", db: "stalerace", inputPassed: true, chain: true, pull: pullRow,
+			holds: []string{"r", "work:r", "i"}, changedWhileRead: true},
+		{name: "the observed pull holds only the newer input", db: "archive_stale", inputPassed: true, pull: pullRow, archive: "stale"},
+		{name: "the earlier checkpoint never recorded its inputs", db: "archive_missing", inputPassed: true, pull: pullRow, archive: "missing"},
+		{name: "two earlier checkpoints name the same attempt", db: "archive_ambiguous", inputPassed: true, pull: pullRow, archive: "ambiguous"},
+		{name: "the earlier checkpoint contradicts the saved input", db: "archive_contradictory", inputPassed: true, pull: pullRow, archive: "contradictory"},
+		{name: "a checkpoint only belongs to the previous generation", db: "archive_old_generation", inputPassed: true, pull: pullRow, archive: "wrong_generation"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -383,14 +399,28 @@ func TestABegunTaskWaitingForAJoinIsPreservedAcrossTheUpgrade(t *testing.T) {
 func TestATaskAnEarlierReleaseJoinedAndOpenedThePullRequestOfStartsAsPrepared(t *testing.T) {
 	t.Parallel()
 	for _, c := range []joinedCase{
-		{name: "its open pull request's head holds the full saved snapshot", db: "full", pull: pullRow, rollback: true},
-		{name: "a pull request opened on GitHub but never recorded", db: "listed", pull: pullListed},
+		{name: "the stored open pull holds the full saved snapshot and starts the reviewer", db: "full", pull: pullRow},
+		{name: "the stored full snapshot keeps the same import and launch through restart", db: "full_retry", pull: pullRow, rollback: true},
+		{name: "a pull request opened on GitHub but never recorded", db: "listed", pull: pullListed, savedHead: joinedPullHead},
+		{name: "the stored open pull holds its archived input", db: "archive_stored", pull: pullRow, archive: "valid"},
+		{name: "the listed-only pull holds its archived input", db: "archive_listed", pull: pullListed, archive: "valid"},
+		{name: "an earlier completed review does not occupy the prepared join", db: "earlier_review", pull: pullRow, archive: "valid", olderCompleted: true},
+		{name: "a multi step source keeps its exact work and review inputs", db: "work_edge", pull: pullRow, multiStepInput: true},
+		{name: "the native snapshot contradicts the checked pull head", db: "conflicting_snapshot", pull: pullListed, archive: "valid", conflictingSnapshot: true},
+		{name: "Dispatch can check the pull but cannot retain the placement", db: "old_proof", pull: pullListed, archive: "valid", oldProof: true},
+		{name: "Dispatch advertises support but drops the placement before readback", db: "stripped_readback", pull: pullListed, archive: "valid", strippedReadback: true},
 		{name: "its saved start names another pull request", db: "saved", pull: pullRowAndSaved40},
 		{name: "a first start", db: "first", pull: pullRow, first: true},
 		{name: "a closed pull request in the store and an open one on GitHub", db: "closedlisted", pull: pullClosedListed},
 		{name: "a merged row hides the open one", db: "mergedopen", pull: pullMergedHidesOpen},
 	} {
 		c.inputPassed, c.chain, c.holds, c.prepared = true, true, []string{"r", "work:r", "i"}, true
+		if c.archive != "" {
+			c.chain, c.holds = false, []string{"a"}
+		}
+		if c.multiStepInput {
+			c.holds = []string{"r", "work:r"}
+		}
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			begunTaskPreserved(t, c)
@@ -422,6 +452,7 @@ const (
 	pullEarlierGeneration
 	pullHeadless
 	pullMergedHidesOpen
+	pullPreparedClosed
 )
 
 type joinedRows []joinedRow
@@ -462,6 +493,8 @@ func (p joinedPull) rowsOf() joinedRows {
 		return joinedRows{{40, record.PullRequestClosed, closedPullHead, 1}, {47, record.PullRequestOpen, joinedPullHead, 1}}
 	case pullClosedListed:
 		return joinedRows{{40, record.PullRequestClosed, closedPullHead, 1}}
+	case pullPreparedClosed:
+		return joinedRows{{47, record.PullRequestClosed, joinedPullHead, 1}}
 	case pullSeveralRows:
 		return joinedRows{{47, record.PullRequestOpen, joinedPullHead, 1}, {48, record.PullRequestOpen, joinedPullHead, 1}}
 	case pullEarlierGeneration:
@@ -475,15 +508,6 @@ func (p joinedPull) rowsOf() joinedRows {
 		return joinedRows{{39, record.PullRequestMerged, mergedPullHead, 1}}
 	}
 	return nil
-}
-
-// startsOn gives the number the case's task must start on, or zero where it must stop.
-func (p joinedPull) startsOn() int {
-	switch p {
-	case pullSeveralRows, pullEarlierGeneration:
-		return 0
-	}
-	return 47
 }
 
 func (p joinedPull) branchless() bool {
@@ -501,20 +525,541 @@ func (p joinedPull) listing() int {
 }
 
 type joinedCase struct {
-	name, db, missing                                                       string
-	inputPassed, chain, unreadable, first, prepared, noPassedHead, rollback bool
-	pull                                                                    joinedPull
-	holds                                                                   []string
+	name, db, missing   string
+	pull                joinedPull
+	holds               []string
+	changedPull         string
+	savedHead           string
+	archive             string
+	inputPassed         bool
+	chain               bool
+	unreadable          bool
+	first               bool
+	prepared            bool
+	noPassedHead        bool
+	rollback            bool
+	original            bool
+	staleInputs         bool
+	changedWhileRead    bool
+	conflictingSnapshot bool
+	oldProof            bool
+	strippedReadback    bool
+	olderCompleted      bool
+	multiStepInput      bool
 }
 
 func (c joinedCase) snapshot() map[string]string {
 	if c.noPassedHead {
 		return map[string]string{}
 	}
+	passed, joined := c.rHeads()
+	if c.multiStepInput {
+		return map[string]string{"r": passed, "work:r": joined}
+	}
 	if c.chain {
-		return map[string]string{"r": inputRHead, "work:r": inputRWorkHead, "i": inputIHead}
+		return map[string]string{"r": passed, "work:r": joined, "i": inputIHead}
 	}
 	return map[string]string{"a": inputAHead}
+}
+
+func (c joinedCase) rHeads() (passed, joined string) {
+	if c.multiStepInput {
+		return inputRWorkHead, inputRHead
+	}
+	return inputRHead, inputRWorkHead
+}
+
+const joinedNativeAttempt = "981cf62e-8e14-433d-bfc1-b8ca38564ac3"
+const joinedNativeTaskKey = "default/d"
+const joinedOriginalAttempt = "8e722518-8a42-4c58-8112-cf5ee88b215b"
+const joinedOriginalSession = "original-v34-review"
+
+type joinedPullObservation struct {
+	check  dispatch.PreparedPullCheck
+	answer dispatch.PreparedPullAnswer
+}
+
+type joinedImportRequest struct {
+	raw      []byte
+	input    dispatch.TaskWorkflowImport
+	attempts []joinedImportAttempt
+}
+
+type joinedImportAttempt struct {
+	PreparedPlacement *report.Placement `json:"prepared_placement"`
+}
+
+type joinedAttemptRead struct {
+	dispatch.WorkflowAttempt
+	PreparedPlacement *report.Placement `json:"prepared_placement,omitempty"`
+}
+
+type joinedWorkflowRead struct {
+	dispatch.WorkflowSnapshot
+	Attempts []joinedAttemptRead `json:"attempts"`
+}
+
+type joinedLaunchRequest struct {
+	attempt string
+	number  string
+	binding report.Binding
+}
+
+type joinedUpgradeBoard struct {
+	checks     chan joinedPullObservation
+	imports    chan joinedImportRequest
+	snapshots  chan struct{}
+	launches   chan joinedLaunchRequest
+	retry      chan struct{}
+	inputReady chan struct{}
+	events     *liveDispatch
+}
+
+func newJoinedUpgradeBoard(t *testing.T) *joinedUpgradeBoard {
+	return &joinedUpgradeBoard{
+		checks:     make(chan joinedPullObservation, 16),
+		imports:    make(chan joinedImportRequest, 16),
+		snapshots:  make(chan struct{}, 16),
+		launches:   make(chan joinedLaunchRequest, 16),
+		retry:      make(chan struct{}),
+		inputReady: make(chan struct{}),
+		events:     &liveDispatch{t: t},
+	}
+}
+
+func (b *joinedUpgradeBoard) workflow(project, issue string, imported joinedImportRequest, team string, c joinedCase) joinedWorkflowRead {
+	input := imported.input
+	view := joinedWorkflowRead{WorkflowSnapshot: dispatch.WorkflowSnapshot{
+		Issue: issue, Project: project, Open: true, Labeled: true, Status: "in_progress", Revision: 2,
+		Repository: new(startedAgainRepo), Plan: new(input.Plan.WorkflowPlan),
+	}}
+	if c.conflictingSnapshot {
+		view.PullRequests = []dispatch.WorkflowPull{
+			{Repository: startedAgainRepo, Number: 47, Head: closedPullHead, State: "open", Base: "main"},
+		}
+	}
+	for _, task := range input.Plan.Tasks {
+		definition := task.WorkflowTask
+		definition.Text = task.Text
+		view.Plan.Tasks = append(view.Plan.Tasks, definition)
+		if definition.ID != "d" {
+			continue
+		}
+		slot := dispatch.WorkflowTaskSlot{ID: definition.ID, Key: joinedNativeTaskKey, Role: definition.Role, ReadinessRevision: 2}
+		attempt := dispatch.WorkflowAttempt{
+			Task: definition.ID, TaskKey: slot.Key, PlanID: view.Plan.ID, Definition: definition, TeamProject: project, Current: true,
+			ID: joinedNativeAttempt, TeamRun: team,
+		}
+		var prepared *report.Placement
+		for i, saved := range input.Attempts {
+			if saved.Task == definition.ID && saved.Current {
+				attempt.ID, attempt.TeamRun, attempt.Report = saved.ID, saved.TeamRun, saved.Report
+				attempt.Inputs = saved.Inputs
+				attempt.LegacyReviewID = saved.LegacyReviewID
+				for _, launch := range saved.Launches {
+					attempt.Launches = append(attempt.Launches, launch.WorkflowLaunch)
+				}
+				prepared = imported.attempts[i].PreparedPlacement
+				if c.strippedReadback {
+					select {
+					case <-b.retry:
+					default:
+						prepared = nil
+					}
+				}
+				break
+			}
+		}
+		ready := false
+		select {
+		case <-b.inputReady:
+			ready = true
+		default:
+		}
+		if attempt.TeamRun == "" {
+			slot.Ready = ready
+		} else {
+			slot.Attempt, slot.TeamRun = attempt.ID, attempt.TeamRun
+			slot.LaunchReady = ready && attempt.Report == nil
+			view.Attempts = append(view.Attempts, joinedAttemptRead{WorkflowAttempt: attempt, PreparedPlacement: prepared})
+		}
+		view.Tasks = append(view.Tasks, slot)
+	}
+	for _, saved := range input.Attempts {
+		if slices.ContainsFunc(view.Attempts, func(attempt joinedAttemptRead) bool { return attempt.ID == saved.ID }) {
+			continue
+		}
+		read := dispatch.WorkflowAttempt{
+			ID: saved.ID, Task: saved.Task, PlanID: view.Plan.ID, TeamRun: saved.TeamRun, Current: saved.Current,
+			LegacyReviewID: saved.LegacyReviewID,
+		}
+		if saved.Current && saved.LegacyTask == "e" {
+			i := slices.IndexFunc(view.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == saved.Task })
+			if i >= 0 {
+				definition := view.Plan.Tasks[i]
+				key := definition.BlockID
+				if key == "" {
+					key = "default/" + definition.ID
+				}
+				read.Definition, read.TaskKey, read.TeamProject = definition, key, project
+				view.Tasks = append(view.Tasks, dispatch.WorkflowTaskSlot{
+					ID: saved.Task, Key: key, Role: definition.Role, ReadinessRevision: view.Revision,
+					Attempt: saved.ID, TeamRun: saved.TeamRun,
+				})
+			}
+		}
+		for _, launch := range saved.Launches {
+			read.Launches = append(read.Launches, launch.WorkflowLaunch)
+		}
+		view.Attempts = append(view.Attempts, joinedAttemptRead{WorkflowAttempt: read})
+	}
+	return view
+}
+
+func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issue string, c joinedCase) string {
+	t.Helper()
+	origin, err := url.Parse(startedAgainDispatch(t, project, b.events))
+	if err != nil {
+		t.Fatal(err)
+	}
+	board := httputil.NewSingleHostReverseProxy(origin)
+	openAPI, err := exec.CommandContext(t.Context(), testbuild.EnvoyBinary(t, "./cmd/dispatch"),
+		"openapi", "--version", "2", "--out", "-").Output()
+	if err != nil {
+		t.Fatalf("render Dispatch's OpenAPI document: %v", err)
+	}
+	var mu sync.Mutex
+	var accepted *joinedImportRequest
+	var team string
+	var editOnce sync.Once
+	var editErr error
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := "/api/v2/issues/" + issue
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(openAPI)
+			return
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
+			writeOutsideTaskTestJSON(t, w, map[string][]dispatch.OutsideTaskGrant{"grants": {}})
+			return
+		case r.Method == http.MethodPut && r.URL.Path == path+"/workflow/import":
+			raw, err := io.ReadAll(r.Body)
+			var input dispatch.TaskWorkflowImport
+			if err == nil {
+				err = json.Unmarshal(raw, &input)
+			}
+			if err != nil || input.ID == "" || input.Plan == nil {
+				t.Errorf("invalid task import %s: %v", raw, err)
+				http.Error(w, "bad task import", http.StatusBadRequest)
+				return
+			}
+			var wire struct {
+				Attempts []joinedImportAttempt `json:"attempts"`
+			}
+			if err := json.Unmarshal(raw, &wire); err != nil || len(wire.Attempts) != len(input.Attempts) {
+				t.Errorf("invalid task import attempts %s: %v", raw, err)
+				http.Error(w, "bad task import attempts", http.StatusBadRequest)
+				return
+			}
+			imported := joinedImportRequest{raw: raw, input: input, attempts: wire.Attempts}
+			select {
+			case b.imports <- imported:
+			case <-r.Context().Done():
+				return
+			}
+			if c.rollback {
+				select {
+				case <-b.retry:
+				default:
+					http.Error(w, "lost task import response", http.StatusServiceUnavailable)
+					return
+				}
+			}
+			mu.Lock()
+			accepted = &imported
+			mu.Unlock()
+			writeOutsideTaskTestJSON(t, w, dispatch.TaskWorkflowImportReceipt{ID: input.ID, Plan: input.Plan.ID})
+			return
+		case r.Method == http.MethodGet && r.URL.Path == path+"/workflow":
+			select {
+			case b.snapshots <- struct{}{}:
+			default:
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if accepted == nil {
+				http.Error(w, "task import is still owed", http.StatusServiceUnavailable)
+				return
+			}
+			writeOutsideTaskTestJSON(t, w, b.workflow(project, issue, *accepted, team, c))
+			return
+		case r.Method == http.MethodPost && r.URL.Path == path+"/tasks/"+joinedNativeTaskKey+"/take":
+			var input dispatch.TaskTake
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.TeamRun == "" ||
+				input.RequestID == "" || input.ReadinessRevision != 2 {
+				t.Errorf("invalid take of converted task d: %+v, %v", input, err)
+				http.Error(w, "bad task take", http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			team = input.TeamRun
+			mu.Unlock()
+			writeOutsideTaskTestJSON(t, w, map[string]string{"task": joinedNativeTaskKey, "attempt": joinedNativeAttempt, "team_run": input.TeamRun})
+			return
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, path+"/runs/"):
+			attempt, number, launch := runLaunchOf(r.URL.Path, issue)
+			if !launch {
+				break
+			}
+			var binding report.Binding
+			if err := json.NewDecoder(r.Body).Decode(&binding); err != nil {
+				t.Errorf("decode native launch %s: %v", r.URL.Path, err)
+				http.Error(w, "bad task launch", http.StatusBadRequest)
+				return
+			}
+			select {
+			case b.launches <- joinedLaunchRequest{attempt: attempt, number: number, binding: binding}:
+			case <-r.Context().Done():
+				return
+			}
+			if c.prepared && !c.rollback {
+				mu.Lock()
+				var placement *report.Placement
+				if accepted != nil {
+					for i, saved := range accepted.input.Attempts {
+						if saved.ID == attempt && saved.Current {
+							placement = accepted.attempts[i].PreparedPlacement
+							break
+						}
+					}
+				}
+				mu.Unlock()
+				if placement == nil || binding.Repository != placement.Repository || binding.PullRequest != placement.PullRequest || binding.Revision != placement.Revision {
+					t.Errorf("native launch %+v did not use the saved prepared placement %+v", binding, placement)
+					http.Error(w, "the launch does not name its prepared placement", http.StatusConflict)
+					return
+				}
+				confirmation := report.Confirmation{Placement: placement}
+				if r.URL.Query().Get("report_write_route") == report.DurableWriteRoute {
+					confirmation.ReportWriteRoute = report.DurableWriteRoute
+				}
+				writeOutsideTaskTestJSON(t, w, confirmation)
+				return
+			}
+			http.Error(w, "fixture records the launch request", http.StatusConflict)
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != path+"/workflow/prepared-pull-check" {
+			board.ServeHTTP(w, r)
+			return
+		}
+		var proof dispatch.PreparedPullCheck
+		if err := json.NewDecoder(r.Body).Decode(&proof); err != nil {
+			t.Errorf("decode the prepared pull check: %v", err)
+			http.Error(w, "bad prepared pull check", http.StatusBadRequest)
+			return
+		}
+		wantNumber, wantHead := 0, c.savedHead
+		if c.pull.openRow() {
+			wantNumber, wantHead = 47, joinedPullHead
+		}
+		if c.pull == pullPreparedClosed {
+			wantNumber, wantHead = 47, joinedPullHead
+		}
+		if proof.Task != "d" || proof.Generation != 1 || proof.Attempt != 1 || proof.Repository != startedAgainRepo ||
+			proof.Branch != claim.TaskBranch(issue, "d") || proof.Number != wantNumber || proof.Head != wantHead ||
+			!maps.Equal(proof.Inputs, c.snapshot()) {
+			t.Errorf("prepared pull request = %+v, want d at generation 1 attempt 1 on its branch with pull %d, head %q and inputs %v",
+				proof, wantNumber, wantHead, c.snapshot())
+			http.Error(w, "wrong prepared pull check", http.StatusBadRequest)
+			return
+		}
+		if c.changedWhileRead {
+			editOnce.Do(func() {
+				tag, err := pool.Exec(r.Context(), `update plan_tasks set joined_head = $2
+					where issue = $1 and generation = 1 and task = 'r' and joined_head = $3`, issue, inputAHead, inputRWorkHead)
+				if err != nil || tag.RowsAffected() != 1 {
+					editErr = fmt.Errorf("change r's saved work while Dispatch is reading: %s, %v", tag, err)
+				}
+			})
+			if editErr != nil {
+				t.Error(editErr)
+				http.Error(w, "could not change r's saved work", http.StatusInternalServerError)
+				return
+			}
+		}
+		answer := dispatch.PreparedPullAnswer{Reason: c.dispatchHold()}
+		if answer.Reason == "" {
+			answer.Reason = "prepared"
+			answer.Pull = &dispatch.PreparedPull{
+				Repository: startedAgainRepo, Branch: proof.Branch, Number: 47, Head: joinedPullHead, Base: "main",
+			}
+			switch {
+			case c.pull == pullPreparedClosed:
+				answer.Pull.Number = 48
+				if proof.Number != 0 && proof.Number != answer.Pull.Number {
+					answer = dispatch.PreparedPullAnswer{Reason: "pull_mismatch"}
+				}
+			case c.changedPull == "head":
+				answer.Pull.Head = closedPullHead
+			case c.changedPull == "number":
+				answer.Pull.Number++
+			case c.changedPull == "repository":
+				answer.Pull.Repository = "other/widgets"
+			}
+		}
+		select {
+		case b.checks <- joinedPullObservation{check: proof, answer: answer}:
+		case <-r.Context().Done():
+			return
+		}
+		answer.PreparedPlacementSupported = answer.Reason == "prepared" && !c.oldProof
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(answer); err != nil {
+			t.Errorf("write prepared pull answer: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func (c joinedCase) dispatchHold() string {
+	switch {
+	case c.unreadable:
+		return "input_unavailable"
+	case c.pull == pullSeveral:
+		return "pull_ambiguous"
+	case c.pull == pullNone || c.pull == pullNoneListed:
+		return "pull_missing"
+	case c.archive == "stale":
+		return ""
+	case !c.prepared && c.changedPull == "" && !c.staleInputs && !c.changedWhileRead && c.pull != pullPreparedClosed:
+		return "input_missing"
+	}
+	return ""
+}
+
+func (c joinedCase) wantPreparedHold() string {
+	switch {
+	case c.staleInputs || c.changedWhileRead || c.archive == "stale":
+		return "stale_inputs"
+	case c.noPassedHead || c.archive == "wrong_generation":
+		return "legacy_inputs_missing"
+	case c.archive == "missing" || c.archive == "ambiguous" || c.archive == "contradictory":
+		return "legacy_inputs_" + c.archive
+	case c.pull == pullSeveralRows:
+		return "ambiguous_saved_pull"
+	case c.pull == pullHeadless || c.pull == pullEarlierGeneration:
+		return "invalid_saved_pull"
+	case c.pull == pullPreparedClosed:
+		return "pull_mismatch"
+	case c.changedPull != "":
+		return "wrong_" + c.changedPull
+	default:
+		return c.dispatchHold()
+	}
+}
+
+func (c joinedCase) assertPreparedObservation(t *testing.T, b *joinedUpgradeBoard, held bool) {
+	t.Helper()
+	n := len(b.checks)
+	switch {
+	case c.original || !c.inputPassed || c.noPassedHead || c.staleInputs ||
+		c.pull == pullSeveralRows || c.pull == pullHeadless || c.pull == pullEarlierGeneration ||
+		c.archive != "" && c.archive != "valid":
+		if n != 0 {
+			t.Fatalf("no usable earlier basis: Dispatch received %d prepared checks, want none", n)
+		}
+		return
+	case n == 0, n != 1 && (!held || c.changedWhileRead):
+		t.Fatalf("Dispatch received %d prepared checks, want one for the frozen import", n)
+	}
+	wantReason := c.dispatchHold()
+	if wantReason == "" {
+		wantReason = "prepared"
+	}
+	if c.pull == pullPreparedClosed {
+		wantReason = "pull_mismatch"
+	}
+	for range n {
+		observed := <-b.checks
+		if observed.answer.Reason != wantReason {
+			t.Fatalf("prepared pull check %+v returned reason %q, want %q", observed.check, observed.answer.Reason, wantReason)
+		}
+		if c.pull == pullPreparedClosed && (observed.check.Number != 47 || observed.check.Head != joinedPullHead) {
+			t.Fatalf("check for the closed pull = %+v, want exactly #47 at %s even though #48 has the same head", observed.check, joinedPullHead)
+		}
+		if c.prepared {
+			want := dispatch.PreparedPull{Repository: startedAgainRepo, Number: 47, Branch: observed.check.Branch, Head: joinedPullHead, Base: "main"}
+			if observed.answer.Pull == nil || *observed.answer.Pull != want {
+				t.Fatalf("prepared answer = %+v, want %+v", observed.answer.Pull, want)
+			}
+		}
+	}
+}
+
+func (c joinedCase) assertPreparedImport(t *testing.T, observed joinedImportRequest) {
+	t.Helper()
+	var count int
+	for i, attempt := range observed.input.Attempts {
+		if attempt.Task != "d" || !attempt.Current {
+			continue
+		}
+		count++
+		placement := observed.attempts[i].PreparedPlacement
+		if !c.prepared {
+			if placement != nil {
+				t.Fatalf("unprepared import attached a placement to d: %+v", placement)
+			}
+			continue
+		}
+		if placement == nil || placement.Repository != startedAgainRepo || placement.PullRequest != 47 || placement.Revision != joinedPullHead {
+			t.Fatalf("d's frozen placement = %+v, want %s#47 at %s", placement, startedAgainRepo, joinedPullHead)
+		}
+		if len(attempt.Launches) != 0 || attempt.ID == joinedOriginalAttempt {
+			t.Fatalf("prepared d imported an already-serving attempt: %+v", attempt)
+		}
+		if c.olderCompleted && attempt.Previous != joinedEarlierReview {
+			t.Fatalf("the current prepared attempt names previous %q, want the earlier review %s", attempt.Previous, joinedEarlierReview)
+		}
+		wantInputs := []dispatch.WorkflowInput{
+			{Attempt: joinedInputAReview}, {Attempt: joinedInputAWork, Attests: true},
+		}
+		if c.chain {
+			wantInputs = []dispatch.WorkflowInput{{Attempt: joinedInputRReview}}
+			reviewed := findImportAttempt(observed.input.Attempts, joinedInputRReview)
+			if reviewed == nil || reviewed.Report == nil || reviewed.Report.Commit != inputRHead {
+				t.Fatalf("r's imported review = %+v, want the saved result at %s", reviewed, inputRHead)
+			}
+			if !c.multiStepInput && slices.ContainsFunc(observed.input.Attempts, func(a dispatch.TaskImportAttempt) bool {
+				return a.LegacyTask == "r" && a.ID != joinedInputRReview && a.Report != nil
+			}) {
+				t.Fatal("the single-position r supplied an extra native result for the work head")
+			}
+		}
+		if c.multiStepInput {
+			wantInputs = []dispatch.WorkflowInput{{Attempt: joinedInputRReview}, {Attempt: joinedInputRWork, Attests: true}}
+			worked := findImportAttempt(observed.input.Attempts, joinedInputRWork)
+			if worked == nil || worked.Report == nil || worked.Report.Commit != inputRWorkHead {
+				t.Fatalf("r's imported work = %+v, want the saved result at %s", worked, inputRWorkHead)
+			}
+		}
+		if len(attempt.Inputs) != len(wantInputs) || slices.ContainsFunc(wantInputs, func(want dispatch.WorkflowInput) bool {
+			return !slices.Contains(attempt.Inputs, want)
+		}) {
+			t.Fatalf("prepared d imported inputs %+v, want the exact earlier attempts %+v", attempt.Inputs, wantInputs)
+		}
+	}
+	if count > 1 || c.prepared && count != 1 {
+		t.Fatalf("frozen import has %d current attempts for d: %s", count, observed.raw)
+	}
+	if c.olderCompleted {
+		old := findImportAttempt(observed.input.Attempts, joinedEarlierReview)
+		if old == nil || old.Current || old.Report == nil || old.Report.Commit != closedPullHead {
+			t.Fatalf("older completed review should remain as history beside the current prepared attempt: %+v", old)
+		}
+	}
 }
 
 type joinedGitHub struct {
@@ -667,7 +1212,11 @@ func (g *joinedGitHub) handle(w http.ResponseWriter, r *http.Request) {
 			listed = append(listed, g.pullJSON(47+n, "open", joinedPullHead))
 		}
 		_, _ = io.WriteString(w, "["+strings.Join(listed, ",")+"]")
+	case strings.HasPrefix(tail, "commits/") && strings.HasSuffix(tail, "/pulls"):
+		g.fault("direct commit pull request read: %s %s", r.Method, r.URL.Path)
+		notFound()
 	case strings.HasPrefix(tail, "pulls/"):
+		g.fault("direct pull request read: %s %s", r.Method, r.URL.Path)
 		number, err := strconv.Atoi(strings.TrimPrefix(tail, "pulls/"))
 		if err != nil {
 			g.fault("%s %s", r.Method, r.URL.Path)
@@ -724,6 +1273,8 @@ func TestTheJoinedPullFakeRecordsEveryRequestACaseDoesNotExpect(t *testing.T) {
 		t.Fatalf("a valid compare and a branch creation recorded faults %q and compares %q, want no fault and one compare of r", faults, compared)
 	}
 	for _, unexpected := range []struct{ method, path string }{
+		{http.MethodGet, "/repos/" + startedAgainRepo + "/pulls/47"},
+		{http.MethodGet, "/repos/" + startedAgainRepo + "/commits/" + joinedPullHead + "/pulls"},
 		{http.MethodGet, "/repos/" + startedAgainRepo + "/compare/" + joinedPullHead + "..." + inputRHead},
 		{http.MethodGet, "/repos/" + startedAgainRepo + "/compare/" + inputRHead + "...4040404040404040404040404040404040404040"},
 		{http.MethodGet, "/repos/" + startedAgainRepo + "/compare/" + inputAHead + "..." + joinedPullHead},
@@ -745,13 +1296,17 @@ func TestTheJoinedPullFakeRecordsEveryRequestACaseDoesNotExpect(t *testing.T) {
 	}
 }
 
-// JSON renders a SQL NULL and a JSONB null alike; a retry replaces only SQL NULL.
-const v34OutboxSnapshot = `jsonb_build_object('row', to_jsonb(o), 'first_publish_is_sql_null', o.first_publish is null)::text`
+// JSON renders a SQL NULL and a JSONB null alike; a retry replaces only SQL NULL. The earlier release's
+// outbox has no first_reading, which the kept and the restored rows have as null.
+const v34OutboxSnapshot = `jsonb_build_object('row', jsonb_strip_nulls(jsonb_build_object('first_reading', to_jsonb(o)->'first_reading')) || (to_jsonb(o) - 'first_reading'), 'first_publish_is_sql_null', o.first_publish is null)::text`
 
+// joinedWayBack rolls back the two branch-removal migrations and the later changes
+// to refusal keys, outbox send faults and retained task history.
+// The live schema has retired write_mark, which a full rollback recreates with new
+// values. Compare the original and restored rows without it.
 func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key string, queuedBeforeBoot map[string]string) {
 	t.Helper()
 	pool := st.Pool()
-	simple := pgx.QueryExecModeSimpleProtocol
 	kept := func() []string {
 		t.Helper()
 		return textRows(t, pool, `select concat_ws(' ', (select count(*) from task_branch_rows_removed where issue = $1),
@@ -770,24 +1325,15 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 			t.Fatalf("the migrations archived queued row %s as %q, want %q", id, got, whole)
 		}
 	}
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
+	waysBack := []string{
+		"_retained_task_history.up.sql",
+		"_outbox_send_fault.up.sql",
+		"_refusal_keys.up.sql",
+		"_task_preparation_removed.up.sql",
+		"_daemon_task_writes_removed.up.sql",
 	}
-	forward := []migrations.Migration{}
-	for _, suffix := range []string{"_daemon_task_writes_removed.up.sql", "_task_preparation_removed.up.sql", "_refusal_keys.up.sql", "_outbox_send_fault.up.sql"} {
-		at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return strings.HasSuffix(migration.Name, suffix) })
-		if at < 0 {
-			t.Fatalf("no embedded migration ends %s", suffix)
-		}
-		forward = append(forward, all[at])
-	}
-	for _, suffix := range []string{"_outbox_send_fault.up.sql", "_refusal_keys.up.sql", "_task_preparation_removed.up.sql", "_daemon_task_writes_removed.up.sql"} {
-		block := wayBackOf(t, suffix)
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, block, simple)
-			return err
-		}); err != nil {
+	for _, suffix := range waysBack {
+		if _, err := pool.Exec(ctx, wayBackOf(t, suffix), pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("run the way back of the migration ending %s: %v", suffix, err)
 		}
 	}
@@ -806,13 +1352,8 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 			t.Fatalf("the way back restored queued row %s as %q, want %q", id, got, want)
 		}
 	}
-	for _, migration := range forward {
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, migration.SQL, simple)
-			return err
-		}); err != nil {
-			t.Fatalf("migrate %s forward again: %v", migration.Name, err)
-		}
+	if applied, err := st.Migrate(ctx); err != nil || applied != len(waysBack) {
+		t.Fatalf("reapply the %d migrations: applied %d, error %v", len(waysBack), applied, err)
 	}
 	if got := kept(); !slices.Equal(got, []string{"1 1 0"}) {
 		t.Fatalf("after the way back and the second forward run the kept branch rows, the kept writer rows and the queued ones of %s = %q, want \"1 1 0\"", key, got)
@@ -856,8 +1397,13 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	}
 	o.controllerFirstWake = stopTickInterval
 	o.outboxSweep = time.Second
-	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
-		return startedAgainDispatchShowing(t, project, &shownApprovals{})
+	board := newJoinedUpgradeBoard(t)
+	if c.inputPassed {
+		close(board.inputReady)
+	}
+	natsURL := workflowNATS(t)
+	cfg := workflowConfigOn(t, natsURL, func(t *testing.T, project string) string {
+		return board.serve(t, pool, project, project+"-1425", c)
 	})
 	cfg.PostgresDSN = dsn
 	cfg.ControllerWakeInterval = stopTickInterval
@@ -880,8 +1426,10 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	}
 	records := record.NewStore()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-doc", Source: record.PlanSourceOwner,
-			GivenBy: architect, GivenAt: time.Now().UTC()}
+		if _, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, artifact_id, source, given_by, given_at)
+			values ($1, 1, 1, 'plan-doc', 'owner', $2, now())`, key, architect); err != nil {
+			return err
+		}
 		inputState := record.TaskRunning
 		if c.inputPassed {
 			inputState = record.TaskDone
@@ -898,7 +1446,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			{Issue: key, Generation: 1, Task: "d", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
 		}
 		passed := map[string]string{"a": inputAHead}
-		if c.noPassedHead {
+		if c.noPassedHead || !c.inputPassed {
 			passed = map[string]string{}
 		}
 		if c.chain {
@@ -915,10 +1463,26 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 				{Issue: key, Generation: 1, Task: "r", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer"},
 				{Issue: key, Generation: 1, Task: "d", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
 			}
-			passed = map[string]string{"i": inputIHead, "r": inputRHead}
+			rPassed, _ := c.rHeads()
+			passed = map[string]string{"i": inputIHead, "r": rPassed}
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
+		if c.multiStepInput {
+			tasks[1].Place.Position = 2
+			steps[1] = record.PlanStep{Issue: key, Generation: 1, Task: "r", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"}
+			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "r", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"})
+		}
+		for _, row := range tasks {
+			if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position)
+				values ($1, 1, $2, 1, $3, coalesce($4::text[], '{}'), $5, $6, $7)`,
+				key, row.Task, row.BlockText, row.Needs, row.State, row.Place.Kind, row.Place.Position); err != nil {
+				return err
+			}
+		}
+		for _, row := range steps {
+			if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+				values ($1, 1, $2, $3, $4, $5, '', $6)`, key, row.Task, row.Position, row.Role, row.Type, row.Agent); err != nil {
+				return err
+			}
 		}
 		if !c.inputPassed {
 			if err := seedV34TaskBranch(ctx, tx, key, "a", claim.TaskBranch(key, "a")); err != nil {
@@ -931,12 +1495,30 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			}
 		}
 		if c.chain {
-			if err := records.SetJoinedHeads(ctx, tx, key, 1, "r", inputRWorkHead, map[string]string{"i": inputIHead}); err != nil {
+			_, rJoined := c.rHeads()
+			if err := records.SetJoinedHeads(ctx, tx, key, 1, "r", rJoined, map[string]string{"i": inputIHead}); err != nil {
 				return err
 			}
 		}
+		if c.inputPassed && !c.noPassedHead {
+			if err := seedJoinedCompletedInputs(ctx, tx, key, project, c); err != nil {
+				return err
+			}
+		}
+		if c.original {
+			return seedJoinedOriginal(ctx, tx, key, string(project), reviewer)
+		}
 		if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, 1, "d", time.Now().UTC()); err != nil {
 			return err
+		}
+		if c.inputPassed && !c.noPassedHead && (c.archive == "" || c.archive == "contradictory") {
+			snapshot := c.snapshot()
+			if c.staleInputs {
+				snapshot["work:r"] = inputAHead
+			}
+			if err := records.SetJoinedHeads(ctx, tx, key, 1, "d", c.savedHead, snapshot); err != nil {
+				return err
+			}
 		}
 		saved := record.WaitedStart{StepWaitFrom: phase.Reviewing, StartMovedBack: true, StartTask: "Continue with the saved review brief."}
 		switch {
@@ -944,13 +1526,35 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			saved = record.WaitedStart{StepWaitFrom: phase.Reviewing, StartFirst: true}
 		case c.pull == pullRowAndSaved40:
 			saved.StartPull = record.PullRequestSnapshot{Known: true, Repo: startedAgainRepo, Number: 40}
+		case c.pull == pullPreparedClosed:
+			saved.StartPull = record.PullRequestSnapshot{Known: true, Repo: startedAgainRepo, Number: 47}
 		}
 		if err := records.KeepWaitedStart(ctx, tx, key, 1, "d", saved); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ('task_branch', $1, '{"generation":1,"task":"d","attempt":1}'::jsonb, 0, now(), '')`, key); err != nil {
+		payload := map[string]any{"generation": 1, "task": "d", "attempt": 1}
+		checkpoint := func() error {
+			_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+				values ('task_branch', $1, $2::jsonb, 0, now(), '')`, key, payload)
 			return err
+		}
+		switch c.archive {
+		case "valid", "ambiguous":
+			payload["heads"] = map[string]string{claim.IssueBranch(key): inputAHead}
+		case "stale", "contradictory":
+			payload["heads"] = map[string]string{claim.IssueBranch(key): inputIHead}
+		case "wrong_generation":
+			payload["generation"] = 0
+			payload["heads"] = map[string]string{claim.IssueBranch(key): inputAHead}
+		}
+		if err := checkpoint(); err != nil {
+			return err
+		}
+		if c.archive == "ambiguous" {
+			payload["heads"] = map[string]string{claim.IssueBranch(key): inputIHead}
+			if err := checkpoint(); err != nil {
+				return err
+			}
 		}
 		if !c.rollback {
 			return nil
@@ -963,33 +1567,33 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	}); err != nil {
 		t.Fatalf("seed task d of %s waiting for its join as legion-v34.1.0 left it: %v", key, err)
 	}
-	seedV34ReviewingTree(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
+	seedV34Tree(t, pool, cfg, key)
 	if got := textRows(t, pool, `select version || ' ' || source from issue_plans where issue = $1 order by version`, key); !slices.Equal(got, []string{"1 owner"}) {
 		t.Fatalf("the plan versions of %s = %q, want only the architect's version 1", key, got)
-	}
-	dBranch := func() string {
-		got := textRows(t, pool, `select branch from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key)
-		if len(got) != 1 {
-			return ""
-		}
-		return got[0]
 	}
 	taskBranch := claim.TaskBranch(key, "d")
 	if github != nil {
 		github.branchOf = func() string { return taskBranch }
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return seedV34TaskBranch(ctx, tx, key, "d", taskBranch)
+	}); err != nil {
+		t.Fatalf("record d's v34 task branch: %v", err)
+	}
+	if github != nil {
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := seedV34TaskBranch(ctx, tx, key, "d", taskBranch); err != nil {
-				return err
-			}
+			branch := taskBranch
 			if !c.pull.branchless() {
 				for _, row := range c.pull.rowsOf() {
-					seeded := record.PullRequest{State: row.state, Issue: key, Generation: row.generation,
-						Repo: startedAgainRepo, Number: row.number, Branch: taskBranch, Base: "main", HeadSHA: row.head,
-						Failing: []string{}, Cancelled: []string{}, Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}
+					var mergedAt *time.Time
 					if row.state == record.PullRequestMerged {
-						seeded.MergedAsOwn, seeded.MergedAt = true, time.Now().UTC().Add(-time.Hour)
+						mergedAt = new(time.Now().UTC().Add(-time.Hour))
 					}
-					if err := records.PutPullRequest(ctx, tx, seeded); err != nil {
+					if _, err := tx.Exec(ctx, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
+						failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, mergeability, merge_sha,
+						base, merged_at, merged_as_own)
+						values ($1, $2, $3, $4, $5, now() - interval '1 hour', '[]', 0, 0, '[]', $6, '', '', $7, 'MERGEABLE', '', 'main', $8::timestamptz, $8::timestamptz is not null)`,
+						key, startedAgainRepo, row.number, branch, row.head, row.generation, row.state, mergedAt); err != nil {
 						return err
 					}
 				}
@@ -1002,7 +1606,9 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	recordOutboxWrites(t, pool)
 	queuedBeforeBoot := map[string]string{}
 	if c.rollback {
-		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text, `+v34OutboxSnapshot+`) from outbox o where issue = $1 order by id`, key) {
+		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text,
+			jsonb_set((`+v34OutboxSnapshot+`)::jsonb, '{row,task_check_failure}', 'null'::jsonb)::text)
+			from outbox o where issue = $1 order by id`, key) {
 			id, whole, _ := strings.Cut(row, " ")
 			queuedBeforeBoot[id] = whole
 		}
@@ -1023,208 +1629,500 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		}
 		return n
 	}
-	noFault := func() {
+	const positionalStarts = `select count(*)::text from step_starts where issue = $1 and task = 'd'`
+	assertPositionalStarts := func(got []string) {
 		t.Helper()
-		if github == nil {
-			return
+		want := "0"
+		if c.original || c.olderCompleted {
+			want = "1"
 		}
-		if _, _, faults := github.read(); len(faults) != 0 {
-			t.Fatalf("the daemon sent GitHub requests the case does not expect: %q", faults)
+		if !slices.Equal(got, []string{want}) {
+			t.Fatalf("d has %q positional starts after the upgrade, want %s from the earlier release", got, want)
 		}
 	}
-	booted := func(boot int) {
+	assertPreserved := func() {
 		t.Helper()
-		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to apply its fact", func() bool {
-			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot:"+cfg.Project+":%")) == boot
-		})
+		if github != nil {
+			looked, compared, faults := github.read()
+			if len(looked) != 0 || len(compared) != 0 || len(faults) != 0 {
+				t.Fatalf("the daemon consulted GitHub directly for legacy preparation: listings %q, comparisons %q, faults %q", looked, compared, faults)
+			}
+		}
+		assertPositionalStarts(textRows(t, pool, positionalStarts, key))
+		if got := textRows(t, pool, `select id::text from outbox_written where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, key); len(got) != 0 {
+			t.Fatalf("boot queued positional starts %v for %s", got, key)
+		}
+		if n := received(); n != 0 {
+			t.Fatalf("the architect received %d task-stopped notices", n)
+		}
+		if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 0 {
+			t.Fatalf("boot queued %d task-stopped notices", len(stopped))
+		}
+		wantRows := "1 1 0"
+		switch {
+		case c.original || c.archive == "wrong_generation":
+			wantRows = "1 0 0"
+		case c.archive == "ambiguous":
+			wantRows = "1 2 0"
+		}
+		if got := textRows(t, pool, `select concat_ws(' ', (select count(*) from schema_version where version = 20261224031758),
+			(select count(*) from task_branch_rows_removed where issue = $1),
+			(select count(*) from outbox where issue = $1 and kind = 'task_branch'))`, key); !slices.Equal(got, []string{wantRows}) {
+			t.Fatalf("task-preparation migration, archived rows and remaining queued rows = %q, want %s", got, wantRows)
+		}
+		if c.archive == "wrong_generation" {
+			got := textRows(t, pool, `select payload->>'generation' from daemon_task_writes_removed where issue = $1 and kind = 'task_branch'`, key)
+			if !slices.Equal(got, []string{"0"}) {
+				t.Fatalf("the retired writer archive holds generations %q, want only 0", got)
+			}
+		}
+		if !c.original {
+			want := map[string]string{}
+			evidence := ""
+			switch {
+			case c.archive == "stale":
+				want["a"] = inputIHead
+				evidence = "archived"
+			case c.archive == "valid":
+				want, evidence = c.snapshot(), "archived"
+			case c.archive == "contradictory":
+				want, evidence = c.snapshot(), c.archive
+			case c.archive == "ambiguous":
+				evidence = c.archive
+			case !c.inputPassed || c.noPassedHead || c.archive == "missing" || c.archive == "wrong_generation":
+				evidence = "missing"
+			default:
+				want = c.snapshot()
+			}
+			if c.staleInputs {
+				want["work:r"] = inputAHead
+			}
+			got := textRows(t, pool, `select joined_inputs::text from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key)
+			var saved map[string]string
+			if len(got) != 1 || json.Unmarshal([]byte(got[0]), &saved) != nil || !maps.Equal(saved, want) {
+				t.Fatalf("d's durable joined_inputs = %q, want %v", got, want)
+			}
+			if got := textRows(t, pool, `select legacy_join_evidence from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{evidence}) {
+				t.Fatalf("d's migrated checkpoint assessment = %q, want %q", got, evidence)
+			}
+		}
+		if c.changedWhileRead {
+			if got := textRows(t, pool, `select joined_head from plan_tasks where issue = $1 and generation = 1 and task = 'r'`, key); !slices.Equal(got, []string{inputAHead}) {
+				t.Fatalf("r's durable work head after the raced read = %q, want %s", got, inputAHead)
+			}
+		}
 	}
 	requireV34Store(t, pool)
-	firstLogs, firstAt := &syncBuffer{}, time.Now()
-	first := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(firstLogs, nil)))
-	booted(1)
-	if c.prepared {
-		startsSettled(t, pool, key, firstLogs, firstAt, "first")
+	logs := &syncBuffer{}
+	daemon := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
+	const wait = 30 * time.Second
+	queueRefusal := func(reason string) bool {
+		return slices.ContainsFunc(loggedLines(t, logs.String(), "could not reconcile a task issue"), func(line map[string]any) bool {
+			return line["issue"] == key && strings.Contains(strings.ToLower(fmt.Sprint(line["error"])), reason)
+		})
 	}
-	first.stop()
-	rebindHeldPorts(t, &cfg)
-	noFault()
-	if github != nil && c.inputPassed {
-		looked, compared, _ := github.read()
-		if c.pull.openRow() {
-			if len(looked) != 0 {
-				t.Fatalf("the daemon looked up the open pull requests of d's branch %d times (%q), want none: d's stored row is open with a head", len(looked), looked)
-			}
-		} else {
-			if len(looked) == 0 {
-				t.Fatalf("the daemon never looked up the open pull requests of d's branch, want it to: d has no open stored row")
-			}
-			if branch := dBranch(); !slices.Equal(slices.Compact(slices.Clone(looked)), []string{startedAgainRepo + " " + taskBranch}) || branch != taskBranch || branch == claim.IssueBranch(key) {
-				t.Fatalf("the daemon looked up the pull requests of %q; d holds %q and the issue branch is %q: want d's own branch, distinct from the issue branch",
-					looked, branch, claim.IssueBranch(key))
+	reviewerSpawns := func(token claim.Token) int {
+		n := 0
+		for _, call := range rt.CallsOf("Spawn") {
+			if call.Spec.Issue == key && call.Spec.Role == claim.RoleReviewer && (token == "" || call.Spec.Claim == token) {
+				n++
 			}
 		}
-		savedInputs := map[string]string{}
-		if got := textRows(t, pool, `select joined_inputs::text from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); len(got) != 1 ||
-			json.Unmarshal([]byte(got[0]), &savedInputs) != nil || !maps.Equal(savedInputs, c.snapshot()) {
-			t.Fatalf("d's saved inputs after the first boot = %q, want %v", got, c.snapshot())
-		}
-		if c.missing != "" && !slices.Contains(compared, c.missing) {
-			t.Fatalf("the daemon compared %q, want %s among them: its head is the one the pull request lacks", compared, c.missing)
-		}
-		if strings.Contains(firstLogs.String(), "could not be read") && !c.unreadable {
-			t.Fatalf("the first boot logged a failed GitHub read: %s", firstLogs.String())
-		}
-		if (c.pull == pullSeveral || c.pull == pullNoneListed || c.pull == pullSeveralRows || c.pull == pullEarlierGeneration || c.pull == pullHeadless || c.noPassedHead) && len(compared) != 0 {
-			t.Fatalf("the daemon compared %q, want no compare: no pull request was selected or nothing was saved to compare", compared)
-		}
+		return n
 	}
-	if c.prepared {
-		if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"running"}) {
-			t.Fatalf("task d stands %q after the first boot, want running: its open pull request's head holds every saved input, so its branch was prepared", got)
+	deadline := time.Now().Add(wait)
+	bootCtx, cancelBoot := context.WithDeadline(t.Context(), deadline)
+	defer cancelBoot()
+	bootSource, bootEvent := (&workflowRuntime{dispatchProject: cfg.Project}).bootFact(1)
+	testwait.WithinPolling(t, wait, testwait.Poll, "the daemon's boot receipt "+bootEvent, func() bool {
+		var got string
+		err := pool.QueryRow(bootCtx, `select (`+positionalStarts+`)
+			from processed_events where source = $2 and event_id = $3`, key, bootSource, bootEvent).Scan(&got)
+		if bootCtx.Err() != nil || errors.Is(err, pgx.ErrNoRows) {
+			return false
 		}
-		if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 0 {
-			t.Fatalf("the first boot queued %d task-stopped notices, want none", len(stopped))
+		if err != nil {
+			t.Fatalf("read the boot receipt and positional starts: %v", err)
 		}
-		if launched := launchesOf(rt, reviewer); len(launched) != 1 {
-			t.Fatalf("the first boot launched d's reviewer %d times, want once: it starts on the prepared branch", len(launched))
-		}
-		_, compared, _ := github.read()
-		slices.Sort(compared)
-		if want := slices.Sorted(maps.Keys(c.snapshot())); !slices.Equal(compared, want) {
-			t.Fatalf("the daemon compared %q with the pull request head, want each saved input once: %q", compared, want)
-		}
-		if got := textRows(t, pool, `select concat_ws(' ', given_pull_known::text, given_pull_repo, given_pull_number) from step_starts
-			where issue = $1 and task = 'd' order by starts desc limit 1`, key); !slices.Equal(got, []string{fmt.Sprintf("true %s %d", startedAgainRepo, c.pull.startsOn())}) {
-			t.Fatalf("d's reviewer run was given the pull request %q, want %s#%d, the one whose head the daemon checked", got, startedAgainRepo, c.pull.startsOn())
-		}
-		// The task-wide selector prefers a merged-as-own row (store_pull_request_readers.go:70-75), so
-		// where the case seeds one the row the boot recorded is read by its own number instead, which is
-		// the read the daemon itself now makes.
-		var own *record.PullRequest
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			if c.pull == pullMergedHidesOpen {
-				var err error
-				own, err = records.PullRequestRowByNumber(ctx, tx, startedAgainRepo, c.pull.startsOn())
-				return err
+		assertPositionalStarts([]string{got})
+		return true
+	})
+	if c.oldProof {
+		testwait.WithinPolling(t, time.Until(deadline), testwait.Poll, "the queue to refuse the old proof capability", func() bool {
+			select {
+			case sent := <-board.imports:
+				t.Fatalf("a prepared proof without capability reached the import route: %s", sent.raw)
+			default:
 			}
-			stored, err := records.Plan(ctx, tx, key, 1)
-			if err != nil {
-				return err
-			}
-			d, _ := stored.TaskOf("d")
-			own, err = records.PullRequestRowOfTask(ctx, tx, d.ID)
-			return err
-		}); err != nil {
-			t.Fatal(err)
+			return queueRefusal("prepared_placement_unsupported") && len(board.checks) != 0
+		})
+		daemon.stop()
+		stage, err := store.ReadTaskWorkflowImport(ctx, pool, key)
+		if err != nil || stage.ID == "" || stage.Imported || stage.Payload != nil ||
+			len(board.imports) != 0 || len(board.snapshots) != 0 || len(board.launches) != 0 || reviewerSpawns("") != 0 {
+			t.Fatalf("old proof advanced the staged import: id %q, complete %t, payload %s, imports %d, reads %d, launches %d, error %v",
+				stage.ID, stage.Imported, stage.Payload, len(board.imports), len(board.snapshots), len(board.launches), err)
 		}
-		if own == nil || own.Number != c.pull.startsOn() || own.State != record.PullRequestOpen || own.HeadSHA != joinedPullHead || own.Branch != dBranch() {
-			t.Fatalf("d's own pull request after the first boot = %+v, want #%d open at %s on %s", own, c.pull.startsOn(), joinedPullHead, dBranch())
-		}
-		if c.rollback {
-			joinedWayBack(t, ctx, st, key, queuedBeforeBoot)
-		}
-		if c.first {
-			text := textRows(t, pool, `select entry_task from step_starts where issue = $1 and task = 'd' order by starts desc limit 1`, key)
-			if len(text) != 1 || !strings.Contains(text[0], "Pull request: "+startedAgainRepo+"#47") {
-				t.Fatalf("d's reviewer was started with the brief %q, want it to name %s#47", text, startedAgainRepo)
-			}
-		}
+		c.assertPreparedObservation(t, board, true)
+		assertPreserved()
 		return
 	}
-	if got := textRows(t, pool, `select concat_ws(' ', (select count(*) from schema_version where version = 20261224031758),
-		(select count(*) from task_branch_rows_removed where issue = $1), (select count(*) from outbox where issue = $1 and kind = 'task_branch'))`, key); !slices.Equal(got, []string{"1 1 0"}) {
-		t.Fatalf("after the first boot the task-preparation migration, d's kept branch row and its queued ones = %q, want \"1 1 0\": the boot upgrades the legion-v34.1.0 store", got)
+	reason := c.wantPreparedHold()
+	held := c.inputPassed && !c.prepared && !c.original
+	if held && reason == "" {
+		t.Fatal("a refusal case needs an exact expected reason")
 	}
-	if !c.inputPassed {
-		if got := textRows(t, pool, `select state || ' ' || step_wait from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"running join"}) {
-			t.Fatalf("task d stands %q after the first boot, want still running and waiting for its join: its input a has not passed", got)
+	var observed joinedImportRequest
+	testwait.WithinPolling(t, time.Until(deadline), testwait.Poll, "the queued workflow import or refusal "+reason, func() bool {
+		select {
+		case observed = <-board.imports:
+			return true
+		default:
 		}
-		passInput(t, ctx, pool, records, cfg, key)
+		return held && queueRefusal(reason)
+	})
+	if held && observed.raw != nil {
+		t.Fatalf("prepared case should hold for %s, but sent an import: %s", reason, observed.raw)
 	}
-	if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"running"}) {
-		t.Fatalf("task d stands %q once its input passed, want running: the upgrade preserves a task that began, and its agent finishes under its original attempt", got)
-	}
-	if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 0 {
-		t.Fatalf("the task-stopped notices queued once its input passed = %d, want none: nothing of the upgrade stops a begun task", len(stopped))
-	}
-	if got := textRows(t, pool, `select concat_ws(' ', role, place::text) from step_starts
-		where issue = $1 and task = 'd' order by starts desc limit 1`, key); !slices.Equal(got, []string{"reviewer 1"}) {
-		t.Fatalf("d's last start once its input passed = %q, want its reviewer's at step 1: the saved start resumes", got)
+	if observed.raw == nil {
+		daemon.stop()
+		stage, err := store.ReadTaskWorkflowImport(ctx, pool, key)
+		if err != nil || stage.ID == "" || stage.Imported || stage.Payload != nil ||
+			len(board.imports) != 0 || len(board.snapshots) != 0 || len(board.launches) != 0 || reviewerSpawns("") != 0 {
+			t.Fatalf("refused import advanced: id %q, imported %t, payload %s, %d writes, %d launches, error %v",
+				stage.ID, stage.Imported, stage.Payload, len(board.imports), len(board.launches), err)
+		}
+		c.assertPreparedObservation(t, board, true)
+		assertPreserved()
+		return
 	}
 
-	for boot := 2; boot <= 3; boot++ {
-		d := startDaemon(t, cfg, o)
-		booted(boot)
-		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+"'s outbox to hold no notice of "+key, func() bool {
-			return len(textRows(t, pool, `select id::text from outbox where issue = $1 and kind = 'notice'`, key)) == 0
+	waitStripped := func() {
+		testwait.ReceiveWithin(t, wait, "the readback from the receiver that stripped the placement", "the receipt alone cannot prove the placement survived", board.snapshots)
+		testwait.WithinPolling(t, wait, testwait.Poll, "the queue to refuse the incomplete prepared import readback", func() bool {
+			stage, err := store.ReadTaskWorkflowImport(ctx, pool, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stage.Imported || len(board.launches) != 0 || reviewerSpawns("") != 0 {
+				t.Fatalf("an import receipt without preserved placement completed locally or launched: complete=%t launches=%d",
+					stage.Imported, len(board.launches))
+			}
+			return queueRefusal("prepared_placement_missing")
 		})
-		d.stop()
+	}
+	if c.strippedReadback {
+		waitStripped()
+	}
+	stopWhileOwed := func() {
+		t.Helper()
+		daemon.stop()
+		stage, err := store.ReadTaskWorkflowImport(ctx, pool, key)
+		var frozen bytes.Buffer
+		if err != nil || stage.ID != observed.input.ID || stage.Imported || json.Compact(&frozen, stage.Payload) != nil ||
+			!bytes.Equal(frozen.Bytes(), observed.raw) || len(board.launches) != 0 || reviewerSpawns("") != 0 {
+			t.Fatalf("after the incomplete import: id %q, saved %s, complete %t, launch requests %d, error %v",
+				stage.ID, stage.Payload, stage.Imported, len(board.launches), err)
+		}
+		for len(board.imports) > 0 {
+			again := <-board.imports
+			if !bytes.Equal(observed.raw, again.raw) {
+				t.Fatalf("another request before reboot changed the frozen import: first %s, retry %s", observed.raw, again.raw)
+			}
+		}
+		for len(board.snapshots) > 0 {
+			<-board.snapshots
+		}
+	}
+	restartWithFrozenImport := func() {
+		t.Helper()
 		rebindHeldPorts(t, &cfg)
-		noFault()
-		if n := received(); n != 0 {
-			t.Fatalf("the architect received a stop of task d %d times after boot %d, want none", n, boot)
+		logs = &syncBuffer{}
+		daemon = startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
+		again := testwait.ReceiveWithin(t, wait, "the import retry", "the next boot must resend the frozen bytes", board.imports)
+		if !bytes.Equal(observed.raw, again.raw) {
+			t.Fatalf("reboot changed the frozen import: first %s, retry %s", observed.raw, again.raw)
 		}
-		if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 0 {
-			t.Fatalf("the task-stopped notices queued after boot %d = %d, want none", boot, len(stopped))
+	}
+	if c.rollback || c.strippedReadback {
+		stopWhileOwed()
+		if c.strippedReadback {
+			restartWithFrozenImport()
+			waitStripped()
+			stopWhileOwed()
 		}
-		if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"running"}) {
-			t.Fatalf("task d stands %q after boot %d, want running: every boot preserves it", got, boot)
+		if c.rollback {
+			tag, err := pool.Exec(ctx, `update plan_tasks set joined_head = $2
+				where issue = $1 and generation = 1 and task = 'r' and joined_head = $3`, key, inputAHead, inputRWorkHead)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("change the durable input before retrying the saved import: %s, %v", tag, err)
+			}
 		}
-		// The records keep the task and its start; the launch itself is not asserted here. In this
-		// fixture the launcher never attempts a reviewer whose task has no prepared pull request (its
-		// log holds no launch line at all), while the same fixture launches it once where a prepared
-		// pull request is found, which the prepared test asserts. Nothing in this change touches the
-		// launcher.
-		if launched := launchesOf(rt, reviewer); len(launched) != 0 {
-			t.Fatalf("d's reviewer was launched %d times through boot %d, want none here: its task has no prepared pull request", len(launched), boot)
+		close(board.retry)
+		restartWithFrozenImport()
+	}
+	imported := observed.input
+	taskIndex := slices.IndexFunc(imported.Plan.Tasks, func(task dispatch.TaskImportPlanTask) bool { return task.ID == "d" })
+	if imported.Plan.Generation != 1 || taskIndex < 0 || slices.Contains(imported.Stopped, "d") {
+		t.Fatalf("imported plan = %+v, stopped tasks = %v, want the equivalent active task d at generation 1", imported.Plan, imported.Stopped)
+	}
+	task := imported.Plan.Tasks[taskIndex]
+	if task.Role != "reviewer" || task.Type != "review" || !strings.Contains(task.Text, "Review the port.") {
+		t.Fatalf("imported task d = %+v, want the same review task and brief", task)
+	}
+	c.assertPreparedImport(t, observed)
+	testwait.ReceiveWithin(t, wait, "the imported workflow snapshot read", "the queue must read the converted issue", board.snapshots)
+	testwait.WithinPolling(t, wait, testwait.Poll, "the import receipt to be saved", func() bool {
+		stage, err := store.ReadTaskWorkflowImport(ctx, pool, key)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if got := textRows(t, pool, `select count(*)::text from step_starts where issue = $1 and task = 'd'`, key); !slices.Equal(got, []string{"1"}) {
-			t.Fatalf("d's starts after boot %d = %q, want the one: a preserved start is written once", boot, got)
+		return stage.Imported && stage.ID == imported.ID
+	})
+
+	if c.original {
+		daemon.stop()
+		attempt := findImportAttempt(imported.Attempts, joinedOriginalAttempt)
+		if attempt == nil || !attempt.Current || attempt.Task != "d" || len(attempt.Launches) != 1 {
+			t.Fatalf("imported attempts = %+v, want d's original attempt with its serving launch", imported.Attempts)
 		}
+		launch := attempt.Launches[0]
+		if launch.Number != 3 || launch.Session != joinedOriginalSession || launch.Retired || launch.Placement == nil ||
+			launch.Placement.Revision != inputAHead {
+			t.Fatalf("imported original launch = %+v, want launch 3 for the same session and checkout", launch)
+		}
+		if got := textRows(t, pool, `select concat_ws(' ', attempt::text, launch, session, process_generation)
+			from task_agent_launches where issue = $1 and task_key = $2`, key, joinedNativeTaskKey); !slices.Equal(got, []string{joinedOriginalAttempt + " 3 " + joinedOriginalSession + " 3"}) {
+			t.Fatalf("d's adopted native custody = %q, want the original attempt, launch and process", got)
+		}
+		if len(board.launches) != 0 {
+			t.Fatal("boot sent a new launch request for d's serving attempt")
+		}
+		if spawned := launchesOf(rt, reviewer); len(spawned) != 0 {
+			t.Fatalf("boot started %d replacement processes for the original reviewer", len(spawned))
+		}
+	} else if c.conflictingSnapshot {
+		attempt := slices.IndexFunc(imported.Attempts, func(a dispatch.TaskImportAttempt) bool { return a.Task == "d" && a.Current })
+		if attempt < 0 {
+			t.Fatal("the contradictory snapshot has no prepared current attempt")
+		}
+		testwait.WithinPolling(t, wait, testwait.Poll, "the contradictory snapshot to reach native launch custody", func() bool {
+			_, found, err := st.LatestTaskLaunch(ctx, key, joinedNativeTaskKey, imported.Attempts[attempt].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return found
+		})
+		reconcileJoinedPull(t, natsURL, cfg.Project, key, board.events)
+		daemon.stop()
+		if len(board.launches) != 0 || reviewerSpawns("") != 0 {
+			t.Fatalf("a contradictory snapshot sent %d native launch requests and started %d reviewers", len(board.launches), reviewerSpawns(""))
+		}
+	} else {
+		if !c.inputPassed {
+			daemon.stop()
+			if len(board.launches) != 0 {
+				t.Fatal("d launched while its input was pending")
+			}
+			close(board.inputReady)
+			rebindHeldPorts(t, &cfg)
+			daemon = startDaemon(t, cfg, o)
+		}
+		wantAttempt := joinedNativeAttempt
+		for _, attempt := range imported.Attempts {
+			if attempt.Task == "d" && attempt.Current {
+				wantAttempt = attempt.ID
+				if len(attempt.Launches) != 0 {
+					t.Fatalf("waiting d already imported launches: %+v", attempt.Launches)
+				}
+			}
+		}
+		launch := testwait.ReceiveWithin(t, wait, "the first native launch request", "the imported task must become launchable", board.launches)
+		team, err := st.TaskTeamRun(ctx, key)
+		if err != nil || team == "" || launch.attempt != wantAttempt || launch.number != "1" ||
+			launch.binding.BindingID == "" || launch.binding.TeamRun != team || launch.binding.Session != "" {
+			t.Fatalf("first native launch = %+v, want a new binding for %s launch 1 owned by team %s, error %v", launch, wantAttempt, team, err)
+		}
+		wantNumber, wantHead := 0, ""
+		if c.prepared {
+			wantNumber, wantHead = 47, joinedPullHead
+		}
+		if launch.binding.Repository != startedAgainRepo || launch.binding.PullRequest != wantNumber || launch.binding.Revision != wantHead {
+			t.Fatalf("first native launch bound %s#%d at %q, want %s#%d at %q",
+				launch.binding.Repository, launch.binding.PullRequest, launch.binding.Revision, startedAgainRepo, wantNumber, wantHead)
+		}
+		var worker claim.Token
+		if c.prepared && !c.rollback {
+			testwait.WithinPolling(t, wait, testwait.Poll, "the first native prepared reviewer to start", func() bool {
+				saved, found, err := st.LatestTaskLaunch(ctx, key, joinedNativeTaskKey, wantAttempt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !found || saved.Launch != 1 || saved.BindingID != launch.binding.BindingID || saved.ProcessGeneration == 0 {
+					return false
+				}
+				worker = saved.Claim
+				return worker != "" && reviewerSpawns(worker) != 0
+			})
+		}
+		daemon.stop()
+		if worker != "" && (reviewerSpawns(worker) != 1 || reviewerSpawns("") != 1) {
+			t.Fatalf("prepared launch %s/1 spawned claim %s %d times with %d total reviewers, want one",
+				wantAttempt, worker, reviewerSpawns(worker), reviewerSpawns(""))
+		}
+		if c.rollback {
+			for len(board.launches) > 0 {
+				<-board.launches
+			}
+			rebindHeldPorts(t, &cfg)
+			daemon = startDaemon(t, cfg, o)
+			repeated := testwait.ReceiveWithin(t, wait, "the same first native launch after restart", "launch 1 has no confirmation yet", board.launches)
+			daemon.stop()
+			if repeated != launch {
+				t.Fatalf("restarted launch = %+v, want the same request %+v", repeated, launch)
+			}
+		}
+	}
+	c.assertPreparedObservation(t, board, false)
+	assertPreserved()
+	if c.rollback {
+		joinedWayBack(t, ctx, st, key, queuedBeforeBoot)
 	}
 }
 
-func passInput(t *testing.T, ctx context.Context, pool *store.Pool, records *record.Postgres, cfg config.Config, key string) {
+const (
+	joinedInputAWork    = "e3257ed6-0bf9-43f1-b49f-134f09131d59"
+	joinedInputAReview  = "1eef03c9-19c0-43f5-b178-20ea1924c667"
+	joinedInputIWork    = "727169d4-3756-4e74-8659-9b77ea2c4d3c"
+	joinedInputRReview  = "7db243f3-faa3-4e66-8ee4-5cf5c4088e1f"
+	joinedInputRWork    = "17c543e5-215c-4197-8bf3-ea376eb813d8"
+	joinedEarlierReview = "df24abb1-349c-40cb-88ca-1fb706d34e27"
+)
+
+func seedJoinedCompletedInputs(ctx context.Context, tx pgx.Tx, issue, project string, c joinedCase) error {
+	type endedStep struct {
+		task, attempt string
+		role          claim.Role
+		place         int
+		input, output string
+	}
+	steps := []endedStep{
+		{"a", joinedInputAWork, claim.RoleImplementer, 1, branchBaseCommit, inputAHead},
+		{"a", joinedInputAReview, claim.RoleReviewer, 2, inputAHead, inputAHead},
+	}
+	if c.chain {
+		steps = []endedStep{
+			{"i", joinedInputIWork, claim.RoleImplementer, 1, branchBaseCommit, inputIHead},
+			{"r", joinedInputRReview, claim.RoleReviewer, 1, inputIHead, inputRHead},
+		}
+	}
+	if c.multiStepInput {
+		steps = []endedStep{
+			{"i", joinedInputIWork, claim.RoleImplementer, 1, branchBaseCommit, inputIHead},
+			{"r", joinedInputRWork, claim.RoleImplementer, 1, inputIHead, inputRWorkHead},
+			{"r", joinedInputRReview, claim.RoleReviewer, 2, inputRWorkHead, inputRHead},
+		}
+	}
+	if c.olderCompleted {
+		steps = append(steps, endedStep{"d", joinedEarlierReview, claim.RoleReviewer, 1, inputAHead, closedPullHead})
+	}
+	for order, step := range steps {
+		token, err := claim.NewToken(project, issue, step.role)
+		if err != nil {
+			return err
+		}
+		started := time.Now().UTC().Add(time.Duration(order-3) * time.Minute)
+		if _, err := tx.Exec(ctx, `insert into step_starts (issue, task, generation, kind, place, starts, started_at, entry, claim,
+			role, run, record, branch, start_commit, end_commit)
+			values ($1, $2, 1, 'step', $3, 1, $4, $5, $6, $7, 'ended',
+				jsonb_build_object('id', $8::text, 'session', $9::text, 'result', 'passed', 'endCommit', $11::text),
+				$10, $12, $11)`, issue, step.task, step.place, started, order+1, token, step.role, step.attempt,
+			"input-"+step.attempt, claim.IssueBranch(issue), step.output, step.input); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func seedJoinedOriginal(ctx context.Context, tx pgx.Tx, issue, project string, reviewer claim.Token) error {
+	locator, err := json.Marshal(workingPane(reviewer))
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, locator,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, given_entry, served_entry)
+		values ($1, $2, $3, $3, 'reviewer', 3, $4, '', $5::jsonb, 'working', 0, 0, 0, 0, 1, 7, 7)`,
+		reviewer, project, issue, joinedOriginalSession, locator); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `insert into step_starts (issue, task, generation, kind, place, starts, started_at, entry, claim,
+		role, run, record, branch, start_commit)
+		values ($1, 'd', 1, 'step', 1, 1, now(), 7, $2, 'reviewer', 'open',
+			jsonb_build_object('id', $3::text, 'session', $4::text), $5, $6)`,
+		issue, reviewer, joinedOriginalAttempt, joinedOriginalSession, claim.TaskBranch(issue, "d"), inputAHead)
+	return err
+}
+
+func refuseLegacyV34Review(t *testing.T, ctx context.Context, pool *store.Pool, records record.Store, cfg config.Config, issue, task string, reviewer claim.Token, head string) {
 	t.Helper()
-	const head = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
-	var inspector claim.Token
+	if reviewer == "" {
+		t.Fatalf("the release left no open reviewer run for task %s of %s", task, issue)
+	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		open, err := records.OpenRuns(ctx, tx, []string{key})
-		if err != nil {
-			return err
-		}
-		for _, run := range open {
-			if run.Ref.Task().String() == "a" && run.Role == claim.RoleReviewer {
-				inspector = run.Claim
-			}
-		}
-		stored, err := records.Plan(ctx, tx, key, 1)
-		if err != nil {
-			return err
-		}
-		a, _ := stored.TaskOf("a")
-		branch, err := records.AssignTaskBranch(ctx, tx, a.ID)
-		if err != nil {
-			return err
-		}
-		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Task: "a", Generation: 1,
-			Repo: startedAgainRepo, Number: 46, Branch: branch, Base: "main", HeadSHA: head, Failing: []string{}, Cancelled: []string{},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue, Role: claim.RoleReviewer, Claim: reviewer,
+			StepTask: task, StepPlace: 2, Decision: &record.ReviewDecision{State: "approved", Head: head, Body: "Approved."}})
 	}); err != nil {
-		t.Fatalf("record the pull request of task a of %s: %v", key, err)
+		t.Fatalf("retain the earlier release's approval of task %s: %v", task, err)
 	}
-	if inspector == "" {
-		t.Fatalf("after the first boot %s holds no open run of a's reviewer; its runs are %q", key,
-			textRows(t, pool, `select row(task, kind, place, run, claim)::text from step_starts where issue = $1 order by task, kind, place, starts`, key))
-	}
-	const reviewApp = "legion-review[bot]"
-	engineCfg := engineConfig(cfg, reviewApp, nil)
+	engineCfg := engineConfig(cfg, "", nil)
 	engineCfg.Repositories = testRepositories
 	engine := workflow.New(records, engineCfg, quietLogger(), workflowtest.Core)
-	applyFact(t, pool, "github", "review:"+key+":a", intake.PullRequestReview{Repo: startedAgainRepo, Number: 46, State: "approved",
-		CommitID: head, HeadSHA: head, Author: reviewApp, Body: "Approved.", Submitted: &record.SubmittedReview{Claim: inspector, Head: head}}, engine)
-	if got := textRows(t, pool, `select row(state, running_kind, position, passed_head)::text from plan_tasks
-		where issue = $1 and generation = 1 and task = 'a'`, key); len(got) != 1 || strings.HasPrefix(got[0], "(running,") {
-		t.Fatalf("task a stands %q after its approval, want its last step passed", got)
+	requirePositionalCompletionRefused(t, pool, "review:"+issue+":"+task, intake.HandoffComplete{Issue: issue, Task: task, Place: 2,
+		Generation: 1, Role: claim.RoleReviewer, Claim: reviewer, Commit: head, Summary: "Approved.", Verdict: "pass",
+		HandoffRecord: "retained-review-" + task, HandoffVersion: 1}, engine)
+}
+
+func seedV34Tree(t *testing.T, pool *store.Pool, cfg config.Config, key string) {
+	t.Helper()
+	issue := startedAgainIssue(cfg, key, key, phase.Reviewing)
+	if _, err := pool.Exec(t.Context(), `insert into issues (key, tree, project, title, phase, generation, status,
+		rank, last_dispatch_seq, handed_over, dispatch_status, repo, default_branch, github_repo)
+		values ($1, $1, $2, $1, 'reviewing', 1, $3, $1, $4, true, $3, $5, 'main', $5)`,
+		key, cfg.Project, issue.Status, issue.LastDispatchSeq, startedAgainRepo); err != nil {
+		t.Fatalf("seed the v34 issue %s: %v", key, err)
 	}
+	if _, err := pool.Exec(t.Context(), `insert into slots (issue, index, admitted_at)
+		values ($1, 0, $2)`, key, time.Now().UTC()); err != nil {
+		t.Fatalf("seed the v34 slot for %s: %v", key, err)
+	}
+	openTree(t, pool, cfg.Project, key)
+}
+
+func reconcileJoinedPull(t *testing.T, natsURL, project, issue string, events *liveDispatch) {
+	t.Helper()
+	const kind = "pull_request.finalized"
+	event := busEvent{
+		ID: 987654321, Key: issue, Type: kind, Seq: 2, At: time.Now().UTC(),
+		Actor: map[string]any{"kind": "system", "id": "pull-request-finalized"},
+		Payload: map[string]any{
+			"repository": startedAgainRepo, "number": 47, "head": closedPullHead,
+			"merge": inputIHead, "state": "merged", "base": "main", "protected": true,
+		},
+	}
+	subject := fmt.Sprintf("notifications.dispatch.issue.%s.%s.%s", project, issue, kind)
+	stored := event.raw()
+	events.storeEvent(issue, event.ID, stored)
+	raw, err := json.Marshal(dispatchEnvelope(subject, event.ID, stored))
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := jetstream.New(testnats.Connect(t, natsURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack, err := js.Publish(t.Context(), subject, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatchHandled(t, js, project, ack.Sequence)
 }

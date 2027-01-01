@@ -305,6 +305,23 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 			t.Fatalf("the download that sent no byte was observed under 2xx:\n%s", rig.registry.Text(RequestDurationMetric))
 		}
 	})
+	for _, stream := range []struct{ name, header, value string }{
+		{"an event stream", "Content-Type", "text/event-stream"},
+		{"a download", "Content-Disposition", "attachment"},
+	} {
+		t.Run(stream.name+" whose first byte comes after the read deadline is a 5xx, as the 503 its client gets", func(t *testing.T) {
+			rig := newObservedRig()
+			ctx, end := context.WithCancelCause(context.Background())
+			end(ErrReadDeadline)
+			rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/late", nil).WithContext(ctx), "/late", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set(stream.header, stream.value)
+				w.WriteHeader(http.StatusOK)
+				rig.clock.Advance(20 * time.Millisecond)
+				_, _ = io.WriteString(w, "the first byte")
+			})
+			requireObserved(t, rig.registry, http.MethodGet, "/late", "5xx", 0.02)
+		})
+	}
 	t.Run("an unmatched path is route unmatched, and an unmounted method is other", func(t *testing.T) {
 		rig := newObservedRig()
 		for _, method := range []string{"BREW", http.MethodGet} {
@@ -484,6 +501,33 @@ func TestEveryStatusAHandlerCanWriteIsOneOfTheFiveClasses(t *testing.T) {
 		if got := statusClass(status); got != want {
 			t.Errorf("status %d is labelled %q, want %q", status, got, want)
 		}
+	}
+}
+
+func TestEachAnswerThatRefusesWorkIsCountedOnceByItsCode(t *testing.T) {
+	t.Parallel()
+	rig := newObservedRig()
+	refuse := func(codes ...string) {
+		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/edits", nil), "/edits", func(w http.ResponseWriter, r *http.Request) {
+			for _, code := range codes {
+				NoteOverloadRefusal(r.Context(), code)
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+		})
+	}
+	refuse()
+	refuse("EDIT_QUEUE_FULL")
+	refuse("EDIT_QUEUE_FULL", "EDIT_QUEUE_FULL")
+	refuse("OVERLOADED")
+	text := string(rig.registry.Text(OverloadRefusalsMetric))
+	for code, want := range map[string]string{"EDIT_QUEUE_FULL": "2", "OVERLOADED": "1"} {
+		line := OverloadRefusalsMetric + `{method="POST",route="/edits",code="4xx",error="` + code + `"} ` + want + "\n"
+		if !strings.Contains(text, line) {
+			t.Errorf("the refusals read\n%s\nwant the line %s", text, line)
+		}
+	}
+	if got := strings.Count(text, OverloadRefusalsMetric+"{"); got != 2 {
+		t.Errorf("the refusals hold %d series, want one for each code", got)
 	}
 }
 

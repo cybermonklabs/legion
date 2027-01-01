@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { QueryCache, QueryClient } from "@tanstack/react-query";
-
 import { eventRefreshTargets } from "./event-refresh";
 import type { RefreshTarget } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 const commentID = "11111111-2222-4333-8444-555555555555";
 
@@ -26,7 +25,7 @@ function refreshesPriorities(event: DispatchEvent, cited: readonly string[]): bo
   const client = new QueryClient({ queryCache: new QueryCache() });
   const key = ["priorities", "full"];
   client.setQueryData(key, {
-    priorities: [
+    items: [
       {
         description: "cites",
         description_references: cited.map((ref) => ({

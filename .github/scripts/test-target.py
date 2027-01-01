@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 from contextlib import ExitStack
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 from io import BytesIO
@@ -8,6 +9,7 @@ import json
 import math
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import stat
@@ -63,13 +65,15 @@ def exact_labels(value):
 
 def prepare(args):
     args.output.mkdir(parents=True, exist_ok=True)
+    base_input = {"base_sha": args.base_sha} if args.base_sha else {}
     write_json(args.output / "inputs.json", {
         "workflow_sha": args.workflow_sha, "tested_sha": args.tested_sha,
         "labels": args.labels, "request_id": args.request_id, "evidence": args.evidence,
+        **base_input,
     })
     if args.evidence not in {"target-exit", "go-cases"}:
         raise ValueError("evidence must be target-exit or go-cases")
-    for name, sha in (("workflow_sha", args.workflow_sha), ("tested_sha", args.tested_sha)):
+    for name, sha in (("workflow_sha", args.workflow_sha), ("tested_sha", args.tested_sha), *base_input.items()):
         if not SHA.fullmatch(sha):
             raise ValueError(f"{name} must be a full 40-character lowercase commit SHA")
     actual = git(args.workflow_checkout, "rev-parse", "HEAD")
@@ -85,8 +89,73 @@ def prepare(args):
         "requires_bazel_log_size": True,
         "requires_bazel_invocation": True,
         "requires_bazel_step_outcome": True,
+        **base_input,
     })
     (args.output / "labels.txt").write_text("".join(label + "\n" for label in labels))
+
+
+def recorded_steps(variable):
+    """The outcome of each step of the job that GitHub named in `variable`, or None when it holds no map.
+
+    GitHub writes the steps context as a map of step id to a record with `outcome` and `conclusion`.
+    A step that did not run is absent from it. Nothing here may raise: a stop record that fails to
+    write leaves a cancelled job with no account of itself.
+    """
+    try:
+        context = json.loads(os.environ.get(variable) or "{}")
+    except ValueError:
+        return None
+    if not isinstance(context, dict):
+        return None
+    return {
+        name: {"outcome": step.get("outcome"), "conclusion": step.get("conclusion")}
+        for name, step in context.items() if isinstance(step, dict)
+    }
+
+
+def stopped(args):
+    """Record why the job stopped, what had run and what evidence it had reached.
+
+    A cancelled job reaches no verdict, and `collect` refuses a request whose `request.json` the job
+    never wrote. This record is what the run leaves instead, and the upload step needs it to find a
+    file at all. The draft is staged outside the uploaded directory and renamed into place, so the
+    upload takes a whole record or none; when the write fails, `stop-reason.txt`, which the workflow
+    writes first, is the record.
+    """
+    args.output.mkdir(parents=True, exist_ok=True)
+    files = []
+    for item in sorted(args.output.iterdir()):
+        try:
+            size = item.stat().st_size if item.is_file() else None
+        except OSError:
+            size = None
+        files.append({"name": item.name, "bytes": size})
+    steps = recorded_steps(args.steps_env)
+    record = {
+        "reason": args.reason,
+        "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "run_id": os.environ.get("GITHUB_RUN_ID", ""),
+        "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", ""),
+        "job": os.environ.get("GITHUB_JOB", ""),
+        "workflow_sha": args.workflow_sha, "tested_sha": args.tested_sha,
+        **({"base_sha": args.base_sha} if args.base_sha else {}),
+        "request_id": args.request_id, "labels": args.labels.split(), "evidence": args.evidence,
+        "steps": steps, "evidence_files": files,
+    }
+    record_path = args.output / "stop-reason.json"
+    draft = args.output.parent / "stop-reason.json.part"
+    try:
+        write_json(draft, record)
+        os.replace(draft, record_path)
+    except OSError:
+        draft.unlink(missing_ok=True)
+        raise
+    ran = sorted(name for name, step in (steps or {}).items() if step["conclusion"] != "skipped")
+    skipped = sorted(name for name, step in (steps or {}).items() if step["conclusion"] == "skipped")
+    print(f"Stopped: {args.reason}. Steps that ran: {', '.join(ran) if ran else 'none'}.")
+    if skipped:
+        print(f"Steps the job skipped: {', '.join(skipped)}.")
+    print(f"Evidence reached: {', '.join(item['name'] for item in files) if files else 'none'}.")
 
 
 def request_at(output):
@@ -125,26 +194,56 @@ def cache(args):
     branches = ask(f"commits/{sha}/branches-where-head")
     if not isinstance(branches, list) or not all(map(heads_at_the_commit, branches)):
         raise ValueError(f"GitHub answered with no list of branches whose head is {sha}")
-    use = bool(branches)
-    if not use:
+    repository_commit = bool(branches)
+    if not repository_commit:
         comparison = ask(f"compare/main...{sha}?per_page=1")
         standing = comparison.get("status") if isinstance(comparison, dict) else None
         if standing not in ("ahead", "behind", "diverged", "identical"):
             raise ValueError(f"GitHub did not say where {sha} stands against main")
-        use = standing in ("behind", "identical")
-    write_json(args.output / "cache.json", {"tested_sha": sha, "shared_cache": use})
+        repository_commit = standing in ("behind", "identical")
+    write_json(args.output / "cache.json", {
+        "tested_sha": sha, "shared_cache": False, "repository_commit": repository_commit,
+    })
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        output.write(f"use={str(use).lower()}\n")
-    print(f"shared build cache for {sha}: " + (
-        "used" if use else f"not used, since the commit is neither the head of a branch of {repository} nor on main"
-    ))
+        output.write("use=false\n")
+    print(f"repository provenance for {sha}: {'repository' if repository_commit else 'fork'}")
+
+
+def base_snapshots(output):
+    return output.with_name("test-target-change-base")
+
+
+def stage_base(args):
+    request = request_at(args.output)
+    check_checkout(args.tested_checkout, args.output, request)
+    base = request.get("base_sha")
+    if not base:
+        return
+    head = request["tested_sha"]
+    if git(args.tested_checkout, "rev-parse", "--is-shallow-repository") == "true":
+        git(args.tested_checkout, "-c", "protocol.version=2", "fetch",
+            "--no-tags", "--unshallow", "--filter=blob:none", "origin", head)
+    if base == head or git(args.tested_checkout, "--no-replace-objects", "merge-base", base, head) != base:
+        raise ValueError(f"base_sha {base} must be a strict ancestor of tested_sha {head}")
+    stager = Path(__file__).resolve().parents[2] / "bazel" / "stage-change-base.py"
+    stage = runpy.run_path(str(stager))["stage"]
+    stage(args.tested_checkout, base, base_snapshots(args.output), True, None)
 
 
 def prepare_bazel_test(args, request):
     check_checkout(args.tested_checkout, args.output, request)
+    bazel_config = ["--config=ci"]
+    if base := request.get("base_sha"):
+        snapshots = base_snapshots(args.output)
+        if not snapshots.is_dir():
+            raise ValueError(f"no staged snapshots for base_sha {base}")
+        bazel_config.extend([
+            f"--repo_env=LEGION_BASE_SHA={base}",
+            f"--repo_env=LEGION_BASE_SNAPSHOTS={snapshots}",
+        ])
     for label in request["labels"]:
         query = subprocess.run(
-            ["bazel", "query", "--config=ci", "--lockfile_mode=error", "--output=label_kind", label],
+            ["bazel", "query", *bazel_config, "--lockfile_mode=error", "--output=label_kind", label],
             cwd=args.tested_checkout, text=True, capture_output=True,
         )
         with (args.output / "bazel.log").open("a") as log:
@@ -159,7 +258,7 @@ def prepare_bazel_test(args, request):
     if request["evidence"] == "go-cases":
         selected = "set(" + " ".join(request["labels"]) + ")"
         query = subprocess.run(
-            ["bazel", "query", "--config=ci", "--lockfile_mode=error", "--output=streamed_jsonproto",
+            ["bazel", "query", *bazel_config, "--lockfile_mode=error", "--output=streamed_jsonproto",
              "--noproto:rule_inputs_and_outputs", "--noproto:locations", "--proto:output_rule_attrs=data,tags,importpath",
              f"{selected} + labels(data, {selected})"],
             cwd=args.tested_checkout, text=True, capture_output=True,
@@ -178,7 +277,7 @@ def prepare_bazel_test(args, request):
             ' if a.data.label == target.label and a.data.name == target.label.name]})'
         )
         provider_command = [
-            "bazel", "cquery", "--config=ci", "--lockfile_mode=error", "--output=starlark",
+            "bazel", "cquery", *bazel_config, "--lockfile_mode=error", "--output=starlark",
             f"--starlark:expr={expression}", "set(" + " ".join(natives) + ")",
         ]
         write_json(args.output / "go-producers-cquery-command.json", provider_command)
@@ -190,14 +289,14 @@ def prepare_bazel_test(args, request):
             raise ValueError(f"Go producer provider query failed: {provider.stderr}")
         write_json(args.output / "go-producers.json", go_producers(args.output, request["labels"]))
     info = subprocess.check_output(
-        ["bazel", "info", "--config=ci", "bazel-testlogs", "execution_root"],
+        ["bazel", "info", *bazel_config, "bazel-testlogs", "execution_root"],
         cwd=args.tested_checkout, text=True,
     )
     paths = dict(line.split(": ", 1) for line in info.splitlines())
     if not paths.get("bazel-testlogs") or not paths.get("execution_root"):
         raise ValueError("Bazel info omitted the testlogs path or execution root")
     (args.output / "testlogs-path").write_text(paths["bazel-testlogs"] + "\n")
-    return Path(paths["execution_root"]).resolve()
+    return Path(paths["execution_root"]).resolve(), bazel_config
 
 
 def run(args):
@@ -211,14 +310,14 @@ def run(args):
     ):
         (args.output / name).unlink(missing_ok=True)
     try:
-        execution_root = prepare_bazel_test(args, request)
+        execution_root, bazel_config = prepare_bazel_test(args, request)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         (args.output / "bazel-prerequisite-error").write_text(f"{error}\n")
         raise
     with TemporaryDirectory(prefix="exact-target-spawns-") as temporary:
         spawn_log = Path(temporary) / "spawns.zst"
         command = [
-            "bazel", "test", "--config=ci", "--nocache_test_results",
+            "bazel", "test", *bazel_config, "--nocache_test_results",
             f"--build_metadata=COMMIT_SHA={request['tested_sha']}",
             f"--build_metadata=WORKFLOW_COMMIT_SHA={request['workflow_sha']}",
             "--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion",
@@ -257,18 +356,19 @@ def launch_bazel_test(args, command):
     return status
 
 
-def generated_wrapper(root):
-    suites = list(root)
-    if root.tag != "testsuites" or len(suites) != 1 or suites[0].tag != "testsuite":
-        return False
-    suite = suites[0]
+def wrapper_suite(suite):
     cases = [child for child in suite if child.tag == "testcase"]
     outputs = [child for child in suite if child.tag == "system-out"]
     return (
-        len(list(suite)) == 2 and len(cases) == 1 and len(outputs) == 1
+        suite.tag == "testsuite" and len(list(suite)) == 2 and len(cases) == 1 and len(outputs) == 1
         and cases[0].get("name") == suite.get("name")
         and (outputs[0].text or "").lstrip().startswith(GENERATED_LOG_MARKER)
     )
+
+
+def generated_wrapper(root):
+    suites = list(root)
+    return root.tag == "testsuites" and len(suites) == 1 and wrapper_suite(suites[0])
 
 
 def report_root(path):
@@ -285,27 +385,68 @@ def xml_skip_cases(root):
     ]
 
 
+def suite_cases(root):
+    cases = []
+    suites = [root]
+    while suites:
+        suite = suites.pop()
+        for child in suite:
+            if child.tag in {"testsuite", "testsuites"}:
+                suites.append(child)
+            elif child.tag == "testcase" and suite.tag == "testsuite":
+                cases.append(child)
+    if len(cases) != len(list(root.iter("testcase"))):
+        raise ValueError("test.xml has a test case outside a suite")
+    marked = any(
+        [(child.get("name"), "classname" in child.attrib) for child in suite if child.tag == "testcase"]
+        == [(suite.get("name"), False)]
+        and any(child.tag == "system-out" and GENERATED_LOG_MARKER in (child.text or "") for child in suite)
+        for suite in root.iter("testsuite")
+    )
+    if marked and not (generated_wrapper(root) or wrapper_suite(root)):
+        raise ValueError("test.xml mixes a Bazel-generated wrapper with other suites")
+    return cases
+
+
+def skipped_cases(root):
+    cases = [case for case in root.iter("testcase") if case.find("skipped") is not None]
+    if sum(len(case.findall("skipped")) for case in cases) != len(list(root.iter("skipped"))):
+        raise ValueError("test.xml declares a skip outside a test case")
+    return cases
+
+
 def validate_report(root):
     if root.tag not in {"testsuites", "testsuite"}:
         raise ValueError("test.xml has no JUnit test suite")
-    cases = list(root.iter("testcase"))
+    cases = suite_cases(root)
     if not cases:
         raise ValueError("test.xml has no test cases")
+    skipped = skipped_cases(root)
     for node in root.iter():
-        if node.tag in {"skipped", "failure", "error"}:
+        if node.tag in {"failure", "error"}:
             raise ValueError(f"test.xml contains a {node.tag} case")
         if node.tag in {"testsuite", "testsuites"}:
-            for attribute in ("skipped", "disabled", "failures", "errors"):
+            for attribute in ("disabled", "failures", "errors"):
                 if int(node.get(attribute, "0")) != 0:
                     raise ValueError(f"test.xml reports {attribute} cases")
+            if "skipped" in node.attrib and int(node.attrib["skipped"]) != sum(
+                case.find("skipped") is not None for case in node.iter("testcase")
+            ):
+                raise ValueError("test.xml skip count does not match the skips its cases declare")
             if "tests" in node.attrib and int(node.attrib["tests"]) != len(list(node.iter("testcase"))):
                 raise ValueError("test.xml case count does not match its declared tests")
         if node.tag == "testcase":
             if not node.get("name"):
                 raise ValueError("test.xml contains an unnamed case")
-            if node.get("status", "run") not in {"run", "passed"} or node.get("result", "completed") not in {"completed", "passed"}:
+            declares_skip = node.find("skipped") is not None
+            statuses = {"run", "notrun", "skipped"} if declares_skip else {"run", "passed"}
+            results = {"completed", "skipped"} if declares_skip else {"completed", "passed"}
+            if node.get("status", "run") not in statuses or node.get("result", "completed") not in results:
                 raise ValueError("test.xml contains a case that did not run")
-    return len(cases), ("bazel_generated_wrapper" if generated_wrapper(root) else "test_xml")
+    ran = len(cases) - len(skipped)
+    if not ran:
+        raise ValueError("test.xml reports only skipped cases")
+    return ran, len(skipped), ("bazel_generated_wrapper" if generated_wrapper(root) else "test_xml")
 
 
 def canonical(label):
@@ -422,6 +563,7 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
     events_path.write_text("".join(json.dumps(event) + "\n" for event in events))
     running = set()
     passed = set()
+    skipped = set()
     terminal = None
     for event in events:
         action = event.get("Action")
@@ -431,7 +573,7 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
         if terminal is not None:
             raise ValueError("Go events follow the package result")
         if action == "run" and test:
-            if test in running or test in passed:
+            if test in running or test in passed or test in skipped:
                 raise ValueError(f"Go case ran more than once: {test}")
             running.add(test)
         if action in {"pass", "fail", "skip"}:
@@ -440,7 +582,7 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
                     raise ValueError(f"non-passing Go package: {action}")
                 terminal = action
             else:
-                if action != "pass":
+                if action == "fail":
                     raise ValueError(f"non-passing Go case {test}: {action}")
                 elapsed = event.get("Elapsed")
                 if type(elapsed) not in {int, float} or not math.isfinite(elapsed) or elapsed < 0:
@@ -448,14 +590,16 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
                 if test not in running:
                     raise ValueError(f"Go case result has no run: {test}")
                 running.remove(test)
-                passed.add(test)
+                (passed if action == "pass" else skipped).add(test)
     if running:
         raise ValueError("unfinished Go cases: " + ", ".join(sorted(running)))
     if not passed or terminal != "pass":
         raise ValueError("no completed Go cases or package result")
-    if set(names) != passed:
-        raise ValueError("native XML cases do not match passing Go events")
-    return len(passed), events_path
+    if set(names) != passed | skipped:
+        raise ValueError("native XML cases do not match the Go events")
+    if {case.get("name") for case in skipped_cases(root)} != skipped:
+        raise ValueError("native XML skips do not match the Go events")
+    return len(passed), len(skipped), events_path
 
 
 def diagnostic_path(relative):
@@ -823,6 +967,9 @@ def attempt_lines(label, summary, attempts, records):
     def number(value):
         return value if type(value) is int and 1 <= value <= INT32_MAX else "UNKNOWN"
 
+    def count(value):
+        return value if type(value) is int and 0 <= value <= INT32_MAX else "UNKNOWN"
+
     def known(value, words):
         return value if value in words else "UNKNOWN"
 
@@ -832,6 +979,7 @@ def attempt_lines(label, summary, attempts, records):
     runs = number(summary.get("runCount", 1)) if summary else "UNKNOWN"
     shards = max(1, summary.get("shardCount", 0)) if summary else "UNKNOWN"
     cases = {(record["run"], record["shard"], record["attempt"]): record["cases"] for record in records}
+    skips = {(record["run"], record["shard"], record["attempt"]): record.get("skipped") for record in records}
     lines = []
     found = set()
     for identity, result in attempts:
@@ -843,7 +991,8 @@ def attempt_lines(label, summary, attempts, records):
             f"status={known(result.get('status'), TEST_STATUSES)} "
             f"strategy={known((execution or {}).get('strategy'), STRATEGIES)} "
             f"cached_locally={flag(result, 'cachedLocally')} cached_remotely={flag(execution, 'cachedRemotely')} "
-            f"cases={number(cases.get((run, shard, attempt)))}"
+            f"cases={number(cases.get((run, shard, attempt)))} "
+            f"skipped={count(skips.get((run, shard, attempt)))}"
         )
     if "UNKNOWN" in (runs, shards):
         lines.append(f"missing {label} results=UNKNOWN")
@@ -1063,6 +1212,17 @@ def capture_bazel_result(output, request, status, spawn_log, execution_root):
     return {"invocation": invocation, "console_sha256": file_sha256(output / "bazel.log"), "reports": digests}
 
 
+def canonical_comparison_bases(command_line):
+    bases = set()
+    for section in command_line["sections"]:
+        for option in section.get("optionList", {}).get("option", []):
+            if option.get("optionName") == "repo_env":
+                name, _, value = option["optionValue"].partition("=")
+                if name == "LEGION_BASE_SHA":
+                    bases.add(value)
+    return bases
+
+
 def archived_step_outcome(output, request):
     try:
         with open_regular_file(output / "proof.json") as stream:
@@ -1073,7 +1233,10 @@ def archived_step_outcome(output, request):
         raise ValueError("archived proof must be an object")
     if "bazel_step_outcome" not in proof:
         return None, not request.get("requires_bazel_step_outcome")
-    if any(proof.get(key) != request.get(key) for key in ("workflow_sha", "tested_sha", "request_id", "labels", "evidence")):
+    request_fields = ("workflow_sha", "tested_sha", "request_id", "labels", "evidence")
+    if "base_sha" in proof:
+        request_fields += ("base_sha",)
+    if any(proof.get(key) != request.get(key) for key in request_fields):
         raise ValueError("archived proof belongs to a different request")
     outcome = proof["bazel_step_outcome"]
     raw_outcome = proof.get("bazel_step_outcome_raw", outcome)
@@ -1089,6 +1252,7 @@ def collect(args):
     errors = []
     execution_errors = []
     counts = {}
+    skips = {}
     diagnostic_errors = []
     evidence = {}
     xml_skips = []
@@ -1097,6 +1261,7 @@ def collect(args):
     summaries = {}
     results = {}
     metadata = {}
+    canonical_commands = []
     finished_code = None
     finished_count = 0
     last_message = False
@@ -1214,6 +1379,8 @@ def collect(args):
                     execution_errors.append("Bazel skipped a requested pattern")
                 if "buildMetadata" in event:
                     metadata.update(event["buildMetadata"].get("metadata", {}))
+                if "base_sha" in request and identity.get("structuredCommandLine") == {"commandLineLabel": "canonical"}:
+                    canonical_commands.append(event.get("structuredCommandLine"))
                 if "finished" in event:
                     finished_count += 1
                     if finished_count > 1:
@@ -1239,8 +1406,20 @@ def collect(args):
     if started and unbound_invocation:
         execution_errors.append("BEP invocation does not match the current Bazel command")
     complete_stream = last_message and finished_count == 1 and not bep_malformed
+    base_matches = True
+    if "base_sha" in request:
+        try:
+            command_line, = canonical_commands
+            base_matches = (
+                command_line.get("commandLineLabel") == "canonical"
+                and canonical_comparison_bases(command_line) == {request["base_sha"]}
+            )
+        except (AttributeError, KeyError, TypeError, ValueError):
+            base_matches = False
+        if not base_matches:
+            execution_errors.append("BEP LEGION_BASE_SHA does not match the request")
     trust_attempts = (
-        termination == "exited" and not unbound_invocation and complete_stream
+        termination == "exited" and not unbound_invocation and complete_stream and base_matches
         and (successful_step or observed_failure)
     )
     diagnostic_results = results.copy() if trust_attempts else {}
@@ -1346,12 +1525,13 @@ def collect(args):
                                 "label": label, "run": run_number, "shard": shard, "attempt": attempt,
                                 "report": report.relative_to(args.output).as_posix(), "cases": skipped,
                             })
-                        cases, provenance = validate_report(root)
+                        cases, declared_skips, provenance = validate_report(root)
                         record = {
                             "run": run_number, "shard": shard, "attempt": attempt, "provenance": provenance,
-                            "cases": None, "nested_case_completeness": "unknown",
+                            "cases": None, "skipped": declared_skips, "nested_case_completeness": "unknown",
                         }
                         evidence.setdefault(label, []).append(record)
+                        skips[label] = skips.get(label, 0) + declared_skips
                         if provenance == "test_xml" and request["evidence"] == "target-exit":
                             candidates.setdefault(label, []).append((record, {
                                 "cases": cases, "nested_case_completeness": "reported",
@@ -1366,10 +1546,12 @@ def collect(args):
                 if reports.keys() != {"test.log", "test.xml"}:
                     continue
                 try:
-                    cases, events_path = bind_go_cases(
+                    cases, go_skips, events_path = bind_go_cases(
                         args.tested_checkout, label, destination, identity, result, producers[label],
                         configured, completed, started,
                     )
+                    if go_skips != record["skipped"]:
+                        raise ValueError("native Go skips do not match the report")
                     candidates.setdefault(label, []).append((record, {
                         "cases": cases, "provenance": "go_test2json_and_xml",
                         "nested_case_completeness": "verified", "native": producers[label]["native"],
@@ -1414,12 +1596,13 @@ def collect(args):
     proof_path = args.output / ("replay-proof.json" if args.replay else "proof.json")
     write_json(proof_path, {
         "workflow_sha": request["workflow_sha"], "tested_sha": request["tested_sha"],
+        **({"base_sha": request["base_sha"]} if "base_sha" in request else {}),
         "request_id": request["request_id"], "labels": request["labels"],
         "evidence": request["evidence"], "termination": termination, "exit_code": exit_code,
         "bazel_step_outcome": step_outcome,
         "bazel_step_outcome_raw": raw_outcome, "replay": args.replay,
         "execution_status": execution_status, "certification_status": certification_status,
-        "xml_skips": xml_skips,
+        "xml_skips": xml_skips, "skipped_cases": skips,
         "cases": counts, "report_evidence": evidence, "unverified_reports": unverified, "errors": errors,
         "diagnostics": diagnostics, "diagnostic_errors": diagnostic_errors,
     })
@@ -1435,6 +1618,9 @@ def collect(args):
     wrappers = [label for label in request["labels"] if any(item["provenance"] == "bazel_generated_wrapper" for item in evidence.get(label, []))]
     level = "native Go case" if request["evidence"] == "go-cases" else "target exit"
     print(f"Verified passing {level} evidence for {len(request['labels'])} exact test labels.")
+    declared = [f"{label}={skips[label]}" for label in request["labels"] if skips.get(label)]
+    if declared:
+        print("Cases the tests themselves declared as skipped: " + ", ".join(declared))
     if wrappers:
         print("No nested case evidence (Bazel-generated wrapper reports only): " + ", ".join(wrappers))
 
@@ -1446,21 +1632,34 @@ def main():
     prepare_parser.add_argument("--workflow-checkout", type=Path, required=True)
     prepare_parser.add_argument("--workflow-sha", required=True)
     prepare_parser.add_argument("--tested-sha", required=True)
+    prepare_parser.add_argument("--base-sha", default="")
     prepare_parser.add_argument("--labels", required=True)
     prepare_parser.add_argument("--request-id", default="")
     prepare_parser.add_argument("--evidence", default="target-exit")
-    for name in ("check", "run", "collect"):
+    for name in ("check", "stage-base", "run", "collect"):
         command = commands.add_parser(name)
         command.add_argument("--tested-checkout", type=Path, required=True)
     outcome = commands.choices["collect"].add_mutually_exclusive_group()
     outcome.add_argument("--bazel-step-outcome", help="outcome of the GitHub Actions step that ran Bazel")
     outcome.add_argument("--replay", action="store_true", help="replay saved evidence into replay-proof.json")
     commands.add_parser("cache")
+    stopped_parser = commands.add_parser("stopped")
+    stopped_parser.add_argument("--reason", required=True, help="why the job stopped, such as cancelled")
+    stopped_parser.add_argument("--steps-env", required=True, help="name of the variable holding GitHub's steps context")
+    stopped_parser.add_argument("--workflow-sha", default="")
+    stopped_parser.add_argument("--tested-sha", default="")
+    stopped_parser.add_argument("--base-sha", default="")
+    stopped_parser.add_argument("--labels", default="")
+    stopped_parser.add_argument("--request-id", default="")
+    stopped_parser.add_argument("--evidence", default="")
     for command in commands.choices.values():
         command.add_argument("--output", type=lambda value: Path(value).resolve(), required=True)
     args = parser.parse_args()
     try:
-        {"prepare": prepare, "check": check, "cache": cache, "run": run, "collect": collect}[args.command](args)
+        {
+            "prepare": prepare, "check": check, "cache": cache, "stage-base": stage_base,
+            "run": run, "collect": collect, "stopped": stopped,
+        }[args.command](args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"test-target: {error}", file=sys.stderr)
         return 1

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -220,7 +221,7 @@ func TestASendThatWillBeRetriedStopsTheSendsBehindIt(t *testing.T) {
 // (renewPendingIntentClaims), and a relay's wait for its turn and its send can together last
 // longer than that. A message to a session the listener has no record of, past the listener's
 // take-over window, is queued by the relay itself once it has taken its claim again
-// (renewMessageIntentClaim, queueForUnknownSession). That write takes the attempt while it
+// (renewMessageIntentClaim, QueueForUnknownSession). That write takes the attempt while it
 // carries the intent's own claim, renewed or not, so the relay still queues the message rather
 // than reading its claim lost and settling it failed with nothing queued (dispatch://INFRA-7343,
 // Decision 1). Two issue messages are written before the outbox runs: the first to r-gone, a role
@@ -236,7 +237,7 @@ func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) 
 	// The stand-in knows no session s-gone - its registry answers 404, no live session - and
 	// names it r-gone's holder, live.
 	listener := newStandInListener(t, nil, map[string]string{role: session})
-	queued := api.NewAgentPublishRecorder()
+	queued := conversations.NewAgentPublishRecorder()
 	rig := newRelayRig(t, listener, func(input *api.DepsInput) {
 		input.AgentPublisher = queued
 
@@ -319,9 +320,9 @@ func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) 
 // send's answer: a queue publish the stream reports as a duplicate, with no envelope
 // (TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch in internal/dispatch/api).
 // While one relay of an intent runs, a second through the same outbox's Deps calls no relay,
-// answers the intent unsettled with no retry, as a relay that finds the attempt's claim another
-// sender's does, and stops the turns behind it. Once the first relay returns, the intent can be
-// relayed again.
+// answers the intent unsettled with no retry and says it made no send (model.IntentOutcome's
+// Unsent), as a relay that finds the attempt's claim another sender's does, and stops the turns
+// behind it. Once the first relay returns, the intent can be relayed again.
 func TestAnIntentOneRelayOfTheOutboxRunsIsNotRelayedBesideIt(t *testing.T) {
 	t.Parallel()
 	var relays atomic.Int32
@@ -349,9 +350,9 @@ func TestAnIntentOneRelayOfTheOutboxRunsIsNotRelayedBesideIt(t *testing.T) {
 	turn := model.NewSendTurn(nil)
 	behind := model.NewSendTurn(turn)
 	outcome, err := relayWithTurn(t.Context(), deps, uuid.Nil, intent, turn)
-	if err != nil || outcome.Settled || outcome.Retry || relays.Load() != 1 {
+	if err != nil || outcome.Settled || outcome.Retry || !outcome.Unsent || relays.Load() != 1 {
 		t.Fatalf("a second relay of an intent the first still relays answered %+v, %v after %d relays, "+
-			"want it unsettled with no retry and no relay of its own", outcome, err, relays.Load())
+			"want it unsettled with no retry, no send and no relay of its own", outcome, err, relays.Load())
 	}
 	if err := behind.Await(t.Context()); !errors.Is(err, model.ErrSendTurnStopped) {
 		t.Fatalf("the turn behind the second relay's answered %v, want %v", err, model.ErrSendTurnStopped)

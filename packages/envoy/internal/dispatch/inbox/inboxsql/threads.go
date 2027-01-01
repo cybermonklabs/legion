@@ -1,22 +1,27 @@
+// Package inboxsql holds the SQL fragments the Inbox's one read (package inbox) and the older reads
+// of package api share: which threads are a person's and which agent conversations hold a reply for
+// them. Both read through these fragments, so the two cannot drift.
 package inboxsql
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var myRepliesNotOpenAsk = `
 	  and not exists (
-		select 1 from asks a` + AskedOfPersonJoins + `
-		where a.id = u.thread_id and ` + InboxOpenAsk + `
-		  and ` + AskedOfPersonExpression + ` = $1
+		select 1 from ` + askrows.Judged(askrows.ID, askrows.Open, askrows.IssueOpen, askrows.Person) + ` a
+		where a.id = u.thread_id and a.open and a.issue_open and a.person = $1
 	  )`
 
 // MyRepliesOwner is the filter every Reply read shares: the caller's rows ($1, their canonical
 // login), narrowed to one issue ($2, empty for any) or one project document ($3, null for any),
 // less an open ask the Inbox already lists in Waiting on you, whose row there shows its reply
-// (api/inbox.go). What that leaves out is an open ask on an open issue that waits on the caller,
-// which AskedOfPersonExpression decides: the explicit recipient, the assignee of its issue
+// (api/inbox/inbox.go). What that leaves out is an open ask on an open issue that waits on the caller,
+// which askrows.Person decides: the explicit recipient, the assignee of its issue
 // when no recipient is named, and its project's default assignee while the issue holds nobody.
 // The issue is reached by a left join, deliberately, and so are the ask's own document and
 // their project, so an ask on a project document is tested too: it waits on its explicit
@@ -29,10 +34,10 @@ var myRepliesNotOpenAsk = `
 // the row's kind and issue, so every column this filter reads of user_threads is one the state's
 // own index holds and the read above it can answer from that index alone (myRepliesPage). An ask's
 // thread id is the ask's own id, which is what makes the id enough to key the test on. The ask is
-// open as the Inbox picks it (AskOpenOf: its row's state and its node's), so the two lists leave
+// open as the Inbox picks it (askrows.Open: its row's state and its node's), so the two lists leave
 // out and list the same asks.
 //
-// It and the statements built on it are vars, not consts, because AskOpenOf builds its read of
+// It and the statements built on it are vars, not consts, because askrows.Open builds its read of
 // the ask's node from graphstore.CurrentTupleRead.
 var MyRepliesOwner = `
 	from user_threads u
@@ -57,14 +62,14 @@ var (
 )
 
 // MyRepliesPageRestFor is what every state selects over the rows the cut kept. The unread count
-// reads an ask's answer as a write in its thread as the ask's node holds it (asks.NodeAnswererOf,
-// asks.NodeAnsweredAtOf), as every read of an answer reads it (R3). A row carries the priority its
+// reads an ask's answer as a write in its thread as the ask's node holds it (askrows.AnsweredBy,
+// askrows.AnsweredAt), as every read of an answer reads it. A row carries the priority its
 // issue resolves to and its source beside the issue's own (refs.IssuePriorityTerms), climbed once
 // for the page from the issues of its rows (`subjects`), never once per row. The subjects keep the
 // issue of every row, an issue twice where two of its threads are on the page: the terms answer
 // one row per issue whatever they start from, and a distinct here is a sort the planner may put
 // over the page, which no Reply read may make (replies_plan_test.go). An ask's thread carries its
-// ask's type (AskThreadTypeOf). The subject and newest write resolve against documents for
+// ask's type (askrows.Type). The subject and newest write resolve against documents for
 // the reader whose credential param binds.
 func MyRepliesPageRestFor(param string) string {
 	return `
@@ -81,14 +86,14 @@ func MyRepliesPageRestFor(param string) string {
 	)
 	select p.thread_id::text, p.kind,
 	       case p.kind
-	         when 'ask' then ` + AskItemRefExpression + `
+	         when 'ask' then ` + askrows.ItemRoute + `
 	         when 'comment' then case
 	           when i.key is not null then '/issues/' || i.key || '/comments/' || p.thread_id::text
 	           else '/projects/' || ar.project_key || '/documents/' || ar.slug || '?comment=' || p.thread_id::text
 	         end
 	         else '/issues/' || i.key || '/messages/' || p.thread_id::text
 	       end,
-	       i.key, i.title, ar.project_key, ar.slug, ar.name,
+	       i.key, i.title, i.status::text, ar.project_key, ar.slug, ar.name,
 	       coalesce(a.question, root.body, mroot.body, ''),
 	       coalesce(root.edited_at, mroot.edited_at),
 	       coalesce(root.deleted_at, mroot.deleted_at), coalesce(root.deleted_by, mroot.deleted_by),
@@ -113,13 +118,13 @@ func MyRepliesPageRestFor(param string) string {
 	-- comments and two of 20,120 messages, 100 ms of the Inbox read's 154, to answer 1,540 rows
 	-- whose ids it already holds.
 	--
-	-- The root's created_at is the reply's time on a row of a thread nobody else has written in,
-	-- which has no reply and no replied_at: only the Dismissed view holds such a row, since a
-	-- person may dismiss any thread they wrote in (PATCH /api/v2/me/marks/thread/{id} under the
-	-- version GET of that mark answers), and a row's reply time is never null.
+	-- The root's created_at is the reply's time on a row with no replied_at, since a row's reply
+	-- time is never null. Such a row is the reader's own row of a thread nobody else has written in,
+	-- which the Dismissed view lists (a person may dismiss any thread they wrote in) and the
+	-- Check-ins filter lists (it keeps a check-in's thread before its agent posts).
 	left join lateral (
-		select a.id, a.question, a.anchor, a.created_at, a.author, ` + AskThreadTypeOf("a") + ` as ask_type
-		from asks a where p.kind = 'ask' and a.id = p.thread_id
+		select a.id, a.question, a.anchor, a.created_at, a.author, a.type as ask_type
+		from ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Anchor, askrows.CreatedAt, askrows.Author, askrows.Type) + ` a where p.kind = 'ask' and a.id = p.thread_id
 		offset 0
 	) a on true
 	left join lateral (
@@ -154,10 +159,9 @@ func MyRepliesPageRestFor(param string) string {
 			select c.created_at, c.author from comments c
 			where p.kind = 'ask' and c.ask_id = p.thread_id
 			union all
-			select ` + asks.NodeAnsweredAtOf("ac") + `,
-			       jsonb_build_object('kind', 'user', 'id', ` + asks.NodeAnswererOf("ac") + `)
-			from asks ac
-			where p.kind = 'ask' and ac.id = p.thread_id and ` + asks.NodeAnswererOf("ac") + ` is not null
+			select ac.answered_at, jsonb_build_object('kind', 'user', 'id', ac.answered_by)
+			from ` + askrows.Judged(askrows.ID, askrows.AnsweredAt, askrows.AnsweredBy) + ` ac
+			where p.kind = 'ask' and ac.id = p.thread_id and ac.answered_by is not null
 			union all
 			select c.created_at, c.author from comments c
 			where p.kind = 'comment' and (c.id = p.thread_id or c.reply_to = p.thread_id)
@@ -173,4 +177,61 @@ func MyRepliesPageRestFor(param string) string {
 	left join issues i on i.key = p.issue_key
 	` + refs.IssuePriorityJoin + `
 	left join artifacts ar on ar.id = p.artifact_id`
+}
+
+// MyCheckInRows are the caller's ($1) rows of the threads that have a check-in that is not
+// removed, narrowed to one issue ($2, empty for any) or one project document ($3, null for any), each
+// with the columns of user_threads that MyRepliesPageRestFor's page reads. Every state of the row is
+// kept: a dismissed row stays, since only a removal takes a thread out of the Check-ins filter, and
+// so does a row with no reply, since a silent agent must stay in the list. The read starts from the
+// check-ins, which are few, and reads the caller's row of each by its key.
+var MyCheckInRows = `
+	select u.thread_id, u.kind, u.replied_at, u.dismissed_at, u.last_reply_id, u.issue_key, u.artifact_id,
+	       u.read_through, u.project_key, u.unread, u.version
+	from public.check_ins ci
+	join public.user_threads u on u.login = $1 and u.thread_id = ci.thread_id
+	where ci.state <> 'removed'
+	  and ` + store.ProjectThreadPartSQL("u") + `
+	  and ($2::text = '' or u.issue_key = $2::text)
+	  and ($3::uuid is null or u.artifact_id = $3::uuid)`
+
+// PageCheckIns is the check-in that is not removed of each thread of $1 (uuid[]), in the columns
+// used by GET /api/v2/issues/{key}?include=check_in (checkins.RowColumns and checkins.SilentSinceSQL), so
+// one decoder (checkins.ScanRow) and one rule (checkins.Judge) serve both and the Inbox cannot
+// judge a check-in otherwise. Its thread comes last, as the key the read files it under, since
+// ScanRow reads the leading columns.
+const PageCheckIns = `
+	select ` + checkins.RowColumns + `, ` + checkins.SilentSinceSQL + `, ci.thread_id::text as thread_key
+	` + checkins.RowFrom + `
+	where ci.thread_id = any($1) and ci.state <> 'removed'`
+
+// ThreadVisible limits a stored thread to projects the viewer can read. Use the project of the
+// thread itself for reads and for read or dismissal selectors.
+func ThreadVisible(project, viewer string) string {
+	return access.ProjectClause(project, viewer)
+}
+
+// SeenConversations is the relation seen_conversations: those of roots, a set of a person's direct
+// messages to agents' sessions, that access.ConversationClause passes. None of them belongs to an issue
+// (MyAgentRootFilter), so that clause is access.PartyClause of the conversation's parties, which this asks
+// once for each set of parties: a person writes to one agent many times, and the clause reads several
+// tables for each agent. roots holds every conversation that the statement asks ConversationSeen
+// about: one that it lacks is answered as not seen.
+func SeenConversations(roots, viewer string) string {
+	return `seen_conversations as materialized (
+		` + roots + `,
+		held as materialized (
+			select array_agg(r.root_id) as root_ids, r.parties
+			from (select root_id, ` + access.ConversationPartiesSQL("root_id::text") + ` as parties from roots) r
+			group by r.parties
+		)
+		select unnest(h.root_ids) as root_id from held h where ` + access.PartyClause("h.parties", viewer) + `
+	)`
+}
+
+// ConversationSeen limits a person's direct messages to an agent's session to those that the
+// statement's SeenConversations holds. A viewer that sees every row reads nothing of it.
+func ConversationSeen(root, viewer string) string {
+	return `case when ` + access.EveryRowSeen(viewer) + ` then true
+			else ` + root + ` in (select c.root_id from seen_conversations c) end`
 }

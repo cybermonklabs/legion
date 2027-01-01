@@ -111,6 +111,10 @@ def directories(temp, temporary_root=Path('/tmp')):
         workspace = inventory / 'source'
         private = inventory_base(workspace, user_roots)
         yield Scan(f'Inventory checker private output base for {workspace}', private)
+        # Beside Build and test, inventory-bazel (ci.yaml) gives each Bazel server its output base here.
+        own = inventory / 'output-bases'
+        if own.is_dir():
+            yield Scan(f'Inventory checker own output bases in {own}', own)
     yield Scan('Bazel output base', base, context=True)
     yield Scan('Runner work directory', temp.parent, context=True)
     yield Scan('Runner home cache', Path.home() / '.cache', context=True)
@@ -130,8 +134,7 @@ def directories(temp, temporary_root=Path('/tmp')):
     yield Scan('Head external repositories', base / 'external' if base else None)
     yield Scan('Head outputs excluding *.runfiles', outputs, 'outputs')
     yield Scan('Head *.runfiles trees', outputs, 'runfiles')
-    yield Scan('Head build sandbox', base / 'sandbox' if base else None)
-    yield Scan('Bazel test sandbox', Path('/mnt/legion-bazel-sandbox'))
+    yield Scan('Head build and test sandbox', base / 'sandbox' if base else None)
 
 
 def plan(temp):

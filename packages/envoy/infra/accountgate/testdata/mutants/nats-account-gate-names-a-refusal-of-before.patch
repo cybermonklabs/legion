@@ -1,0 +1,16 @@
+# nats-account-gate-names-a-refusal-of-before: a wait that ends after a try that succeeded names the refusal of an earlier one.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareFailsWhereItCannotLookAtTheServers
+--- a/packages/envoy/infra/accountgate/job.go
++++ b/packages/envoy/infra/accountgate/job.go
+@@ -172,7 +172,9 @@
+ 		if over || err != nil && !passing(err) {
+ 			return err
+ 		}
+-		refused = err
++		if err != nil {
++			refused = err
++		}
+ 		if g.clock.Sleep(ctx, pause) != nil {
+ 			return ended()
+ 		}

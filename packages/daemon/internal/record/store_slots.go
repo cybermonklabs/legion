@@ -73,7 +73,10 @@ func (s *Postgres) PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error {
 		}
 	}
 	var due time.Time
-	if err := tx.QueryRow(ctx, `insert into slots (issue, index, admitted_at) values ($1, $2, $3)
+	if err := tx.QueryRow(ctx, `insert into slots (issue, index, admitted_at)
+		select $1, $2, $3 where not exists (
+			select 1 from admission_slot_reservations where issue = $1 or slot_index = $2
+		)
 		on conflict (issue) do update set index = excluded.index, admitted_at = excluded.admitted_at
 		returning now()`, slot.Issue, slot.Index, slot.AdmittedAt).Scan(&due); err != nil {
 		return fmt.Errorf("put slot for %s: %w", slot.Issue, err)
@@ -91,6 +94,11 @@ func (s *Postgres) PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error {
 }
 
 func (s *Postgres) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error {
+	tag, err := tx.Exec(ctx, `delete from admission_slot_reservations where issue = $1`, issue)
+	if err != nil {
+		return fmt.Errorf("release admission reservation for %s: %w", issue, err)
+	}
+	noteRowsWritten(ctx, tag)
 	if err := s.slotReleased(ctx, tx, issue, tx.QueryRow(ctx, `delete from slots where issue = $1 returning index, now()`, issue)); err != nil {
 		return fmt.Errorf("release slot for %s: %w", issue, err)
 	}
@@ -143,6 +151,11 @@ func (s *Postgres) ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue st
 }
 
 func (s *Postgres) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) ([]string, error) {
+	reservations, err := tx.Exec(ctx, `delete from admission_slot_reservations where tree = $1`, tree)
+	if err != nil {
+		return nil, fmt.Errorf("release the admission reservations of %s's tree: %w", tree, err)
+	}
+	noteRowsWritten(ctx, reservations)
 	tag, err := tx.Exec(ctx, "update issues set released_for_wait_at = null where tree = $1 and released_for_wait_at is not null", tree)
 	if err != nil {
 		return nil, fmt.Errorf("clear the releases for a wait of %s's tree: %w", tree, err)

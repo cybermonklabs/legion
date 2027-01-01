@@ -13,12 +13,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/testnatsinprocess"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+const anotherRepositorysSubject = "notifications.github.elsewhere.other.pr.1"
 
 func TestABusyDispatchConsumerReachedItsTargetOnceItsOwnEventsOfThenAreHandled(t *testing.T) {
 	t.Parallel()
@@ -91,8 +96,8 @@ func TestABusyDispatchConsumerReachedItsTargetOnceItsOwnEventsOfThenAreHandled(t
 			if err != nil {
 				t.Fatalf("DispatchTarget: %v", err)
 			}
-			if target != tc.target {
-				t.Errorf("DispatchTarget = %d, want %d, the last event of the consumer's own", target, tc.target)
+			if target.sequence != tc.target {
+				t.Errorf("DispatchTarget = %s, want %d, the last event of the consumer's own", target, tc.target)
 			}
 			if tc.restart {
 				stop()
@@ -107,15 +112,16 @@ func TestABusyDispatchConsumerReachedItsTargetOnceItsOwnEventsOfThenAreHandled(t
 				open--
 				settled(later)
 			}
-			for name, read := range map[string]func(context.Context) (DispatchConsumerPosition, error){
+			for name, read := range map[string]func(context.Context, RecoveryBarrier) (DispatchConsumerPosition, error){
 				"DispatchPosition": consumers.DispatchPosition, "ReconcilePosition": consumers.ReconcilePosition,
 			} {
-				position, err := read(ctx)
+				barrier := barrierNow(t, consumers, uint64(target.sequence))
+				position, err := read(ctx, barrier)
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
-				if got := position.Reached(target); got != tc.want || position.Idle {
-					t.Errorf("%s = %+v: reached the target %d = %t, want %t from a busy consumer", name, position, target, got, tc.want)
+				if got := position.Reached(barrier); got != tc.want || position.Idle {
+					t.Errorf("%s = %+v: reached the target %s = %t, want %t from a busy consumer", name, position, target, got, tc.want)
 				}
 			}
 		})
@@ -133,7 +139,7 @@ func TestTheDispatchTargetFollowsTheFiltersOfTheRunningConsumer(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DispatchTarget: %v", err)
 		}
-		return got
+		return got.sequence
 	}
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
 	publish(t, js, projectEventSubject("ACME", projectRankEventTypes[0]), []byte(`{}`))
@@ -148,40 +154,59 @@ func TestTheDispatchTargetFollowsTheFiltersOfTheRunningConsumer(t *testing.T) {
 	}
 }
 
-const (
-	targetFallback  = "so a reconcile waits for the stream's last message"
-	readBoundPassed = "the read's bound passed"
-)
-
-func TestADispatchTargetThatIsNotReadIsTheStreamsLastMessage(t *testing.T) {
+func TestADispatchTargetThatIsNotReadIsAnError(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	js, _ := testJetStream(t)
-	logs := &lockedBuffer{}
-	spec := consumerSpec(logs)
-	consumers := openLagConsumers(t, js, migratedPool(t), spec)
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
+	masked := &lagStandIn{JetStream: consumers.js}
+	consumers.js = masked
+	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
 	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
-	if target, err := consumers.DispatchTarget(ctx); err != nil || target != 1 || strings.Contains(logs.String(), targetFallback) {
-		t.Fatalf("control: DispatchTarget = %d, %v beside filters that are empty, want 1 and no warning:\n%s", target, err, logs)
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != int64(issue.Sequence) {
+		t.Fatalf("control: DispatchTarget = %s, %v, want the issue sequence %d", target, err, issue.Sequence)
 	}
-	consumers.stream = filterAnswers{Stream: consumers.stream, answers: map[string]func(context.Context) error{
-		projectEventSubject(spec.Project, projectRankEventTypes[1]): func(context.Context) error { return context.DeadlineExceeded },
-	}}
-	if target, err := consumers.DispatchTarget(ctx); err != nil || target != 2 {
-		t.Errorf("DispatchTarget = %d, %v with one filter's read unanswered, want the stream's last message, 2", target, err)
-	}
-	if !strings.Contains(logs.String(), targetFallback) || !strings.Contains(logs.String(), readBoundPassed) {
-		t.Errorf("the log does not say what the reconcile waits for, and that the read got no answer:\n%s", logs)
+	masked.info = nats.ErrNoResponders
+	if target, err := consumers.DispatchTarget(ctx); target != (RecoveryBarrier{}) || !errors.Is(err, nats.ErrNoResponders) {
+		t.Errorf("DispatchTarget = %s, %v with consumer info unavailable, want no target and %v", target, err, nats.ErrNoResponders)
 	}
 	stopped, stop := context.WithCancel(ctx)
 	stop()
-	if target, err := consumers.DispatchTarget(stopped); !errors.Is(err, context.Canceled) {
-		t.Errorf("DispatchTarget = %d, %v at the daemon's stop, want it canceled", target, err)
+	if target, err := consumers.DispatchTarget(stopped); target != (RecoveryBarrier{}) || !errors.Is(err, context.Canceled) {
+		t.Errorf("DispatchTarget = %s, %v at the daemon's stop, want it canceled", target, err)
 	}
 }
 
-func TestADispatchTargetWithAMessageThatNATSCannotReadIsTheStreamsLastMessage(t *testing.T) {
+func TestADispatchTargetWithoutTheConsumersInfoIsAnErrorAtItsBound(t *testing.T) {
+	t.Parallel()
+	ctx, clock := testwait.Context(t), clocktest.New(time.Now())
+	js, _ := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.Clock = clock
+	consumers := openLagConsumers(t, js, migratedPool(t), spec)
+	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	consumers.js = laneInfo{JetStream: consumers.js, lane: dispatchConsumerName(spec.Project), read: func(ctx context.Context) (jetstream.Consumer, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	type answer struct {
+		target RecoveryBarrier
+		err    error
+	}
+	got := answerOnceArmed(t, clock, "DispatchTarget", fmt.Sprintf("the read of the consumer's info armed at the bound of %s and its try at %s", dispatchTargetBound, jetStreamTry),
+		[]time.Time{clock.Now().Add(dispatchTargetBound), clock.Now().Add(jetStreamTry)}, func() answer {
+			target, err := consumers.DispatchTarget(ctx)
+			return answer{target, err}
+		})
+	if got.target != (RecoveryBarrier{}) || !errors.Is(got.err, context.DeadlineExceeded) {
+		t.Errorf("DispatchTarget = %s, %v while the consumer's info gets no answer, want no target and %v", got.target, got.err, context.DeadlineExceeded)
+	}
+	if text := fmt.Sprint(got.err); !strings.Contains(text, "read consumer info") || strings.Contains(text, "last message") {
+		t.Errorf("DispatchTarget = %q while the consumer's info gets no answer, want an error that names the read of the info alone", text)
+	}
+}
+
+func TestAnUnreadableDispatchMessageStillHoldsItsTarget(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	server, url := testnats.StartInProcess(t)
@@ -194,26 +219,25 @@ func TestADispatchTargetWithAMessageThatNATSCannotReadIsTheStreamsLastMessage(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, Storage: jetstream.FileStorage}); err != nil {
+	stream, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, Storage: jetstream.FileStorage})
+	if err != nil {
 		t.Fatal(err)
 	}
-	logs := &lockedBuffer{}
-	spec := consumerSpec(logs)
+	spec := consumerSpec(&lockedBuffer{})
 	consumers := openLagConsumers(t, js, migratedPool(t), spec)
 	rank, issue, foreign := []byte(`{"of":"the ranks"}`), []byte(`{"of":"an issue"}`), []byte(`{"of":"somebody else"}`)
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", issue)
-	publish(t, js, projectEventSubject(spec.Project, projectRankEventTypes[0]), rank)
-	publish(t, js, anotherRepositorysSubject, foreign)
+	issueSent := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", issue)
+	rankSent := publish(t, js, projectEventSubject(spec.Project, projectRankEventTypes[0]), rank)
+	foreignSent := publish(t, js, anotherRepositorysSubject, foreign)
 	for _, state := range []struct {
-		name     string
-		flipped  [][]byte
-		target   int64
-		fallback int
+		name       string
+		flipped    [][]byte
+		unreadable []uint64
 	}{
-		{name: "every message can be read", target: 2},
-		{name: "the issue's event cannot be read, and a later one of its own can", flipped: [][]byte{issue}, target: 3, fallback: 1},
-		{name: "no message can be read", flipped: [][]byte{rank, foreign}, target: 3, fallback: 2},
-		{name: "every message can be read again", flipped: [][]byte{issue, rank, foreign}, target: 2, fallback: 2},
+		{name: "every message can be read"},
+		{name: "the issue is unreadable before the target", flipped: [][]byte{issue}, unreadable: []uint64{issueSent.Sequence}},
+		{name: "even the target payload is unreadable", flipped: [][]byte{rank, foreign}, unreadable: []uint64{issueSent.Sequence, rankSent.Sequence, foreignSent.Sequence}},
+		{name: "every message can be read again", flipped: [][]byte{issue, rank, foreign}},
 	} {
 		if len(state.flipped) > 0 {
 			before := conn.Stats().Reconnects
@@ -223,52 +247,149 @@ func TestADispatchTargetWithAMessageThatNATSCannotReadIsTheStreamsLastMessage(t 
 				return reconnects, reconnects > before && conn.IsConnected()
 			})
 		}
-		if target, err := consumers.DispatchTarget(ctx); err != nil || target != state.target {
-			t.Errorf("%s: DispatchTarget = %d, %v, want %d", state.name, target, err, state.target)
+		for _, sent := range []*jetstream.PubAck{issueSent, rankSent, foreignSent} {
+			_, err := stream.GetMsg(ctx, sent.Sequence)
+			unreadable := slices.Contains(state.unreadable, sent.Sequence)
+			if unreadable && !errors.Is(err, jetstream.ErrMsgNotFound) || !unreadable && err != nil {
+				t.Fatalf("%s: store GET %d returned %v, want unreadable %t", state.name, sent.Sequence, err, unreadable)
+			}
 		}
-		if warned := strings.Count(logs.String(), targetFallback); warned != state.fallback {
-			t.Errorf("%s: the log says %d times that the reconcile waits for the stream's last message, want %d:\n%s", state.name, warned, state.fallback, logs)
+		target, err := consumers.DispatchTarget(ctx)
+		if err != nil || target.sequence != int64(rankSent.Sequence) {
+			t.Fatalf("%s: DispatchTarget = %s, %v, want the last indexed Dispatch sequence %d", state.name, target, err, rankSent.Sequence)
 		}
-	}
-	if strings.Contains(logs.String(), readBoundPassed) {
-		t.Errorf("the log says that a read got no answer, although NATS answered each:\n%s", logs)
+		if position, err := consumers.DispatchPosition(ctx, target); err != nil || position.Reached(target) {
+			t.Fatalf("%s: DispatchPosition = %+v, %v, want target %s still held", state.name, position, err, target)
+		}
 	}
 }
 
-func TestADispatchTargetWithoutACountIsTheStreamsLastMessage(t *testing.T) {
+func TestADispatchTargetThatMissesAWaitingEventIsAnError(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	js, _ := testJetStream(t)
+	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	consumers := openLagConsumers(t, js, migratedPool(t), spec)
-	rank := projectEventSubject(spec.Project, projectRankEventTypes[0])
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
-	publish(t, js, rank, []byte(`{}`))
+	empty := dispatchTargetFilter{JetStream: js, filter: projectEventSubject(spec.Project, projectRankEventTypes[0])}
 	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
-	consumers.stream = filterAnswers{Stream: consumers.stream, countErr: context.DeadlineExceeded, answers: map[string]func(context.Context) error{
-		rank: func(context.Context) error { return jetstream.ErrMsgNotFound },
-	}}
-	if target, err := consumers.DispatchTarget(ctx); err != nil || target != 3 {
-		t.Errorf("DispatchTarget = %d, %v while the count of a filter that reads as empty gets no answer, want the stream's last message, 3", target, err)
+	consumers.js = empty
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != 0 {
+		t.Fatalf("control: DispatchTarget = %s, %v with an empty probe and no pending Dispatch work, want zero", target, err)
+	}
+	consumers.js = js
+
+	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+	name := dispatchConsumerName(spec.Project)
+	awaitWaiting(t, stream, name, 1)
+	info := consumerInfo(t, stream, name)
+	if info.NumPending != 1 || info.NumAckPending != 0 {
+		t.Fatalf("control: Dispatch consumer = %+v, want one undelivered event", info)
+	}
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != int64(issue.Sequence) {
+		t.Fatalf("control: DispatchTarget = %s, %v, want the waiting issue sequence %d", target, err, issue.Sequence)
+	}
+	consumers.js = empty
+	if target, err := consumers.DispatchTarget(ctx); err == nil {
+		t.Errorf("DispatchTarget = %s with an empty probe and one message waiting, want an error", target)
 	}
 }
 
-func TestADispatchTargetBeforeAWaitingEventIsTheStreamsLastMessage(t *testing.T) {
+func TestADispatchTargetIsReadWhileNATSCountsWhatWaits(t *testing.T) {
+	t.Parallel()
+	for _, counting := range []bool{true, false} {
+		t.Run(fmt.Sprintf("counting %t", counting), func(t *testing.T) {
+			t.Parallel()
+			js, _ := testJetStream(t)
+			consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
+			publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+			answersPending(t, consumers, 3, counting)
+			target, err := consumers.DispatchTarget(testwait.Context(t))
+			if counting && (err != nil || target.sequence != 0) {
+				t.Errorf("DispatchTarget = %s, %v with no Dispatch event stored and 3 answered as waiting before the count's end, want 0", target, err)
+			}
+			if !counting && (err == nil || !strings.Contains(err.Error(), "3 wait for delivery")) {
+				t.Errorf("DispatchTarget = %s, %v with no Dispatch event stored and 3 counted as waiting, want an error that names them", target, err)
+			}
+		})
+	}
+}
+
+type dispatchTargetFilter struct {
+	jetstream.JetStream
+	filter string
+}
+
+func (s dispatchTargetFilter) Consumer(ctx context.Context, stream, name string) (jetstream.Consumer, error) {
+	consumer, err := s.JetStream.Consumer(ctx, stream, name)
+	if err != nil {
+		return nil, err
+	}
+	other := *consumer.CachedInfo()
+	other.Config.FilterSubject = s.filter
+	other.Config.FilterSubjects = nil
+	return infoConsumer{info: &other}, nil
+}
+
+func replicatedStream(t *testing.T, js jetstream.JetStream, replicas int) jetstream.Stream {
+	t.Helper()
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, Replicas: replicas})
+	testwait.Eventually(t, notificationStream+"'s leader and every copy current", func() bool {
+		info, err := stream.Info(context.Background())
+		return err == nil && info.Cluster != nil && info.Cluster.Leader != "" && len(info.Cluster.Replicas) == replicas-1 &&
+			!slices.ContainsFunc(info.Cluster.Replicas, func(replica *jetstream.PeerInfo) bool { return !replica.Current })
+	})
+	return stream
+}
+
+func TestAMessageTheDispatchConsumerOnlyPassedIsNoTarget(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	js, _ := testJetStream(t)
-	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
-	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
-	consumers.stream = filterAnswers{Stream: consumers.stream, uncounted: true, answers: map[string]func(context.Context) error{
-		"notifications.dispatch.issue.>": func(context.Context) error { return jetstream.ErrMsgNotFound },
-	}}
-	if target, err := consumers.DispatchTarget(ctx); err != nil || target != 2 {
-		t.Errorf("DispatchTarget = %d, %v while the stream neither finds nor counts an event that the consumer has yet to deliver, want the stream's last message, 2", target, err)
+	cluster := testnatsinprocess.StartCluster(t, 3)
+	js, err := jetstream.New(testnats.Connect(t, cluster.URL()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := replicatedStream(t, js, 3)
+	spec := specRedeliveringOnlyWhatIsNaked()
+	consumers := openLagConsumers(t, js, migratedPool(t), spec)
+	name := dispatchConsumerName(spec.Project)
+	event := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	durable, err := stream.Consumer(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open, err := durable.Next(jetstream.FetchContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var passed uint64
+	testwait.Eventually(t, "the consumer to pass messages on none of its subjects", func() bool {
+		publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+		publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+		pull, err := durable.Fetch(1, jetstream.FetchMaxWait(100*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for message := range pull.Messages() {
+			t.Fatalf("the consumer delivered %s", message.Subject())
+		}
+		info := consumerInfo(t, stream, name)
+		passed = info.Delivered.Stream
+		return passed > event.Sequence && info.NumAckPending == 1
+	})
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != int64(event.Sequence) {
+		t.Errorf("DispatchTarget = %s, %v with event %d open and the messages through %d passed, want the event", target, err, event.Sequence, passed)
+	}
+	if err := open.DoubleAck(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != int64(event.Sequence) {
+		t.Errorf("DispatchTarget = %s, %v once event %d is handled, want the event", target, err, event.Sequence)
 	}
 }
 
-func TestADispatchTargetBeforeAnOpenEventIsTheStreamsLastMessage(t *testing.T) {
+func TestAnOpenEventOnNoneOfTheFiltersLeavesTheDispatchTargetUnknown(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	js, stream := testJetStream(t)
@@ -277,7 +398,7 @@ func TestADispatchTargetBeforeAnOpenEventIsTheStreamsLastMessage(t *testing.T) {
 	if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
 		t.Fatal(err)
 	}
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	last := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
 	publish(t, js, projectEventSubject("ACME", projectRankEventTypes[0]), []byte(`{}`))
 	durable, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project))
 	if err != nil {
@@ -290,7 +411,8 @@ func TestADispatchTargetBeforeAnOpenEventIsTheStreamsLastMessage(t *testing.T) {
 	if err := handled.DoubleAck(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := durable.Next(); err != nil {
+	open, err := durable.Next()
+	if err != nil {
 		t.Fatalf("take ACME's event and leave it open: %v", err)
 	}
 	if err := consumers.SetRankProjects(ctx, nil); err != nil {
@@ -300,66 +422,116 @@ func TestADispatchTargetBeforeAnOpenEventIsTheStreamsLastMessage(t *testing.T) {
 	if info := consumerInfo(t, stream, dispatchConsumerName(spec.Project)); info.AckFloor.Stream != 1 || info.NumAckPending != 1 {
 		t.Fatalf("UNKNOWN: the consumer has the ack floor %d and %d open, want 1 and the one of ACME", info.AckFloor.Stream, info.NumAckPending)
 	}
-	if target, err := consumers.DispatchTarget(ctx); err != nil || target != 3 {
-		t.Errorf("DispatchTarget = %d, %v with an event open after the last one on the consumer's subjects, want the stream's last message, 3", target, err)
+	if target, err := consumers.DispatchTarget(ctx); err == nil {
+		t.Errorf("DispatchTarget = %s with an event open after the last one on the consumer's subjects, want an error", target)
+	}
+	if err := open.DoubleAck(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != int64(last.Sequence) {
+		t.Errorf("DispatchTarget = %s, %v once that event is handled, want the last one on the consumer's subjects, %d", target, err, last.Sequence)
 	}
 }
 
-func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
-	t.Parallel()
-	ctx, clock := testwait.Context(t), clocktest.New(time.Now())
+// The two calls share one NATS connection, whose locks order most of their passes, so the race
+// detector sees a race between them only in some of many passes.
+//
+//nolint:paralleltest // its reads open probes under one name inside dispatchTargetBound, a wall-clock bound the load of tests beside it can cross.
+func TestADispatchTargetMayBeReadBesideAChangeOfTheRankProjects(t *testing.T) {
+	const changes = 200
+	ctx := testwait.Context(t)
 	js, _ := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
-	spec.Clock = clock
-	consumers := openLagConsumers(t, js, migratedPool(t), spec)
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
-	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
-	unanswered := func(reading context.Context) error {
-		<-reading.Done()
-		return reading.Err()
-	}
-	answers := map[string]func(context.Context) error{}
-	for _, filter := range consumerFilters(consumerInfo(t, consumers.stream, dispatchConsumerName(spec.Project))) {
-		answers[filter] = unanswered
-	}
-	consumers.stream = filterAnswers{Stream: consumers.stream, answers: answers}
-	type answer struct {
-		target int64
-		err    error
-	}
-	got := answerOnceArmed(t, clock, "DispatchTarget", fmt.Sprintf("the reads armed at their one bound of %s", dispatchTargetBound),
-		[]time.Time{clock.Now().Add(dispatchTargetBound)}, func() answer {
-			target, err := consumers.DispatchTarget(ctx)
-			return answer{target, err}
-		})
-	if got.err != nil || got.target != 2 {
-		t.Errorf("DispatchTarget = %d, %v, want the stream's last message, 2", got.target, got.err)
-	}
-}
-
-type filterAnswers struct {
-	jetstream.Stream
-	answers   map[string]func(context.Context) error
-	uncounted bool
-	countErr  error
-}
-
-func (s filterAnswers) Info(ctx context.Context, opts ...jetstream.StreamInfoOpt) (*jetstream.StreamInfo, error) {
-	if s.countErr != nil {
-		return nil, s.countErr
-	}
-	info, err := s.Stream.Info(ctx, opts...)
-	if err == nil && s.uncounted {
-		info.State.Subjects = nil
-	}
-	return info, err
-}
-
-func (s filterAnswers) GetLastMsgForSubject(ctx context.Context, subject string) (*jetstream.RawStreamMsg, error) {
-	if answer := s.answers[subject]; answer != nil {
-		if err := answer(ctx); err != nil {
-			return nil, err
+	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
+	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	var changed atomic.Bool
+	var group errgroup.Group
+	group.Go(func() error {
+		defer changed.Store(true)
+		for i := range changes {
+			if err := consumers.SetRankProjects(ctx, [][]string{{"ACME"}, nil}[i%2]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	reads := 0
+	for ; !changed.Load(); reads++ {
+		if target, err := consumers.DispatchTarget(ctx); err == nil && target.sequence != int64(issue.Sequence) || err != nil && !errors.Is(err, errDispatchFiltersChanged) && !errors.Is(err, errDispatchConsumersChanged) {
+			t.Errorf("DispatchTarget beside a change = %s, %v, want %d or a change of the consumer", target, err, issue.Sequence)
+			break
 		}
 	}
-	return s.Stream.GetLastMsgForSubject(ctx, subject)
+	if err := group.Wait(); err != nil {
+		t.Fatalf("SetRankProjects beside the reads: %v", err)
+	}
+	if reads == 0 {
+		t.Fatalf("no target was read beside %d changes of the rank projects", changes)
+	}
+}
+
+//nolint:paralleltest // The fake-clock deadline must be reached before the probe's wall-clock limit.
+func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
+	ctx, clock := testwait.Context(t), clocktest.New(time.Now())
+	daemonSeed, daemonPublic := testnkeys.User(t)
+	adminSeed, adminPublic := testnkeys.User(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.Clock = clock
+	name := dispatchConsumerName(spec.Project)
+	subject := sharedLeaderProbeSubject(name)
+	_, uri := testnats.StartNkeyAuthorizedUsersInProcess(t,
+		testnats.NkeyUser{Public: daemonPublic, Permissions: `{ publish: { deny: ["` + subject + `"] } }`},
+		testnats.NkeyUser{Public: adminPublic})
+	admin := jetStreamAs(t, uri, adminSeed, "admin")
+	stream := testnats.CreateStream(t, admin, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
+	daemon := jetStreamAs(t, uri, daemonSeed, "daemon")
+	refused := make(chan error, 2)
+	daemon.Conn().SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		if errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), subject) {
+			refused <- err
+		}
+	})
+	consumers := openLagConsumers(t, daemon, migratedPool(t), spec)
+	issue := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	info := consumerInfo(t, stream, name)
+	if last, err := new(scopedReads).lastStoredOnFilters(ctx, admin, info, true); err != nil || last != issue.Sequence {
+		t.Fatalf("control: the authorized leader probe = %d, %v, want issue %d", last, err, issue.Sequence)
+	}
+	type answer struct {
+		target RecoveryBarrier
+		err    error
+	}
+	read := func(ctx context.Context) <-chan answer {
+		t.Helper()
+		out := make(chan answer, 1)
+		go func() {
+			target, err := consumers.DispatchTarget(ctx)
+			out <- answer{target, err}
+		}()
+		testwait.Receive(t, "NATS to refuse the leader probe", refused)
+		return out
+	}
+	deadline := clock.Now().Add(dispatchTargetBound)
+	out := read(ctx)
+	if got := clock.Armed(); !slices.Equal(got, []time.Time{deadline}) {
+		t.Fatalf("DispatchTarget armed deadlines %v, want only %s", got, deadline)
+	}
+	select {
+	case got := <-out:
+		t.Fatalf("DispatchTarget returned %+v before its read bound", got)
+	default:
+	}
+	clock.Set(deadline)
+	got := testwait.Receive(t, "DispatchTarget to give up at the read bound", out)
+	if got.target != (RecoveryBarrier{}) || !errors.Is(got.err, context.DeadlineExceeded) {
+		t.Fatalf("DispatchTarget = %s, %v at its read bound, want no target and %v", got.target, got.err, context.DeadlineExceeded)
+	}
+
+	stopped, stop := context.WithCancel(ctx)
+	defer stop()
+	out = read(stopped)
+	stop()
+	got = testwait.Receive(t, "DispatchTarget to return on cancel", out)
+	if got.target != (RecoveryBarrier{}) || !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("DispatchTarget = %s, %v on cancel, want no target and cancellation", got.target, got.err)
+	}
 }

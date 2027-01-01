@@ -250,7 +250,7 @@ func (f *durableFixture) liveWrite(b *testing.B) {
 			b.Fatalf("store the live write: %v", err)
 		}
 		b.StartTimer()
-		if err := f.service.publishLiveUpdate(f.artifactID, update, version, publishedRendering{}, nil); err != nil {
+		if err := f.service.publishLiveUpdate(f.artifactID, f.service.cursorOf(f.live).historyGeneration(), update, version, publishedRendering{}, nil); err != nil {
 			b.Fatalf("publish the live write: %v", err)
 		}
 	}
@@ -325,7 +325,7 @@ func (f *durableFixture) probeLiveWrite(b *testing.B) {
 			b.Fatalf("store the live write: %v", err)
 		}
 	}, func() {
-		if err := f.service.publishLiveUpdate(f.artifactID, update, version, publishedRendering{}, nil); err != nil {
+		if err := f.service.publishLiveUpdate(f.artifactID, f.service.cursorOf(f.live).historyGeneration(), update, version, publishedRendering{}, nil); err != nil {
 			b.Fatalf("publish the live write: %v", err)
 		}
 	})
@@ -422,7 +422,7 @@ func (f *durableFixture) coldRead(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		fold, err := f.service.foldDocument(ctx, f.artifactID)
+		fold, err := f.service.foldDocument(ctx, f.artifactID, pmdoc.ServedSchema())
 		if err != nil || fold.treeErr != nil || fold.tree == nil {
 			b.Fatalf("cold read: %v, %v", err, fold.treeErr)
 		}

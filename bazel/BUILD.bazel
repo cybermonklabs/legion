@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "CONFIGURED_TAGS", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test")
+load(":download_mirror_test.bzl", "mirror_base_refusal_tests", "mirrored_urls_test")
 
 exports_files(
     [
@@ -23,7 +23,11 @@ exports_files(
 )
 
 exports_files(
-    ["size_ratchet.py"],
+    [
+        "size_ratchet.py",
+        "slow_tests.py",
+        "test-inventory.sh",
+    ],
     visibility = ["//bazel/casecap:__pkg__"],
 )
 
@@ -47,6 +51,21 @@ exports_files(
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
+exports_files(
+    ["change-base-archive.sh"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "change_base_staging_files",
+    srcs = [
+        "change-base.sh",
+        "change-base-archive.sh",
+        "stage-change-base.py",
+    ],
+    visibility = ["//:__pkg__"],
+)
+
 harness_test(
     name = "change_base_test",
     size = "small",
@@ -54,6 +73,20 @@ harness_test(
     data = [
         "change-base.sh",
         "//bazel/sh:test-lib.sh",
+    ],
+)
+
+harness_test(
+    name = "chromium_launcher_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "chromium_launcher_test",
+    ],
+    data = [
+        "chromium.bzl",
+        "chromium_launcher_test.py",
     ],
 )
 
@@ -71,6 +104,26 @@ harness_test(
         "size_ratchet.py",
         "slow_tests.py",
         "slow_tests_test.py",
+    ],
+)
+
+harness_test(
+    name = "split_names_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "split_names_test",
+    ],
+    data = [
+        "bazel_patterns.py",
+        "ratchet_moves.py",
+        "size_ratchet.py",
+        "slow_tests.py",
+        "split_names_test.py",
+        "//bazel/casecap:go_census.py",
+        "//bazel/casecap:graph.py",
+        "//bazel/casecap:stale.py",
     ],
 )
 
@@ -116,6 +169,29 @@ harness_test(
     data = ["full-suite.sh"],
 )
 
+mirrored_urls_test(
+    name = "mirrored_urls_test",
+    size = "small",
+)
+
+mirror_base_refusal_tests(
+    name = "mirror_base_refuses",
+    size = "small",
+    values = {
+        "character": "http://pkg-cache.example/ x/",
+        "escape": "http://localhost/%zz/",
+        "glob": "http://localhost/[1-2]/",
+        "hex": "http://127.0.0.0x100/",
+        "host": "http:///",
+        "label": "http://%s/" % ("a" * 64),
+        "octet": "http://127.0.0.999/",
+        "port": "http://localhost:99999/",
+        "scheme": "ftp://pkg-cache.example/",
+        "slash": "http://pkg-cache.example",
+        "userinfo": "http://@/",
+    },
+)
+
 # keep
 harness_test(
     name = "configured_tags_test",
@@ -123,23 +199,6 @@ harness_test(
     src = "configured-tags.test.sh",
     args = CONFIGURED_TAGS,
     data = ["//:.bazelrc"],
-)
-
-# keep
-tool_harness_test(
-    name = "check_inventory_test",
-    size = "small",
-    src = "check-inventory.test.sh",
-    data = [
-        "bazel_patterns.py",
-        "check-inventory.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tags = ["block-network"],
-    tools = [
-        "git",
-        "jq",
-    ],
 )
 
 all_files()

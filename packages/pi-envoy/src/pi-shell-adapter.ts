@@ -1,6 +1,7 @@
 import { shellCommandFrom } from "@legion/contracts/agent-stream";
 import {
   type CommandScope,
+  type RunningShellCommand,
   checkShellRefusal,
   createCommandScope,
   executeShellCommand,
@@ -29,6 +30,7 @@ export interface PiShellState {
 }
 
 export interface PiShellCallbacks {
+  beforeExecute?(sessionId: string, line: string): Promise<void>;
   onContextInject?(sessionId: string, report: string, messageId: string): Promise<void>;
   onReport?(sessionId: string, report: string, messageId: string): void;
   onCommandStarted?(sessionId: string, command: string): void;
@@ -88,6 +90,7 @@ export function createPiShellAdapter(
   return {
     session,
     shellConfig: () => ompShellConfig(),
+    beforeExecute: callbacks?.beforeExecute,
     onCommandStarted: (sessionId, claim) => {
       callbacks?.onCommandStarted?.(sessionId, claim.command);
     },
@@ -125,12 +128,15 @@ export function refusePiShellOnClose(shuttingDown: boolean, body: string): strin
   return shuttingDown ? shellCommandShutdownReport(body) : shellCommandMovedReport(body);
 }
 
-export function piShellCommandScope(): CommandScope {
-  return createCommandScope();
+export function piShellCommandScope(
+  commands?: Map<string, RunningShellCommand>,
+): CommandScope {
+  return commands !== undefined ? createCommandScope(commands) : createCommandScope();
 }
 
 export {
   type CommandScope,
+  type RunningShellCommand,
   checkShellRefusal,
   createCommandScope,
   executeShellCommand,

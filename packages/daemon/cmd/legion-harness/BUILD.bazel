@@ -16,6 +16,7 @@ HARNESS_CLI_CONFIG_TESTS = [
 
 # keep
 HARNESS_CLI_RUNTIME_TESTS = [
+    "TestAnExecutorThatLosesItsRecordDirAnswersARequestInProgress",
     "TestAnExecutorThatLosesItsRecordDirExits",
     "TestHarnessClient",
     "TestHarnessClientStopsAnAgentThatOutlivesItsInput",
@@ -98,6 +99,7 @@ go_test(
     embed = [":legion-harness_lib"],
     env = HARNESS_TEST_ENV,
     services = ["postgres"],
+    shards = 1,  # keep
     shared_inner = True,
     tags = [
         "cpu:2",

@@ -1,0 +1,14 @@
+# nats-visible-listener-wake-without-a-list-asks-no-login: a listener that reads no list of private projects wakes a stopped session for a message that asks for the login of another project.
+# package: ./cmd/listener/
+# must fail: TestAFollowedWakeAsksTheLoginOfTheStoppedSession/no_private_list_is_read
+--- a/packages/envoy/cmd/listener/followed_wake.go
++++ b/packages/envoy/cmd/listener/followed_wake.go
+@@ -134,7 +134,7 @@
+ }
+ 
+ func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, published func() visible.Copy) (bool, error) {
+-	if cfg.private == nil && published().Login == "" {
++	if cfg.private == nil {
+ 		return true, nil
+ 	}
+ 	entry, _ := cfg.sessions.Lookup(sessionID)

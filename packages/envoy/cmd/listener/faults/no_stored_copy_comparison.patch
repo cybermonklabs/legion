@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/stored_copy.go
++++ b/packages/envoy/cmd/listener/stored_copy.go
+@@ -176,7 +176,7 @@
+ }
+ 
+ func decodeStoredCopy(stored bus.StoredMessage, subject string, seq uint64, dedupeKey string) (contracts.Envelope, error) {
+-	frame, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
++	frame, refusal := copyrules.ReadStoredFrame("", stored.Data)
+ 	if refusal != "" {
+ 		return contracts.Envelope{}, fmt.Errorf("%w: sequence %d of %s: %s", errStoredCopyRefused, seq, subject, refusal)
+ 	}
