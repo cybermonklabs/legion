@@ -1,0 +1,50 @@
+# nats-cut-answers-kept-in-memory: each auth process remembers the answers of today's servers for itself, so a new one asks about each end again.
+# package: ./cmd/cipherd/
+# must fail: TestTodaysServersAloneFinishNothing/one_process
+# must fail: TestTodaysServersAloneFinishNothing/a_restart_in_between
+--- a/packages/envoy/internal/cipher/ends/ends.go
++++ b/packages/envoy/internal/cipher/ends/ends.go
+@@ -135,17 +135,17 @@
+ 	asked := ""
+ 	if s.OtherServers {
+ 		if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set finished_at = clock_timestamp()
+-			where finished_at is null and answered_at is not null and found_at <= clock_timestamp() - $1::interval`, lastsElsewhere); err != nil {
++			where finished_at is null and number = any($2) and found_at <= clock_timestamp() - $1::interval`, lastsElsewhere, answeredHere); err != nil {
+ 			return nil, fmt.Errorf("ends: finish the answered rows: %w", err)
+ 		}
+-		asked = " and answered_at is null"
++		asked = " and not (number = any($1))"
+ 	}
+ 	if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set found_at = clock_timestamp()
+ 		where finished_at is null and found_at is null`); err != nil {
+ 		return nil, fmt.Errorf("ends: find the new rows: %w", err)
+ 	}
+ 	rows, err := s.Pool.Query(ctx, `select number, kind, record, cause, clock_timestamp() - found_at, answered_at is not null from `+s.table("nats_cuts")+`
+-		where finished_at is null and found_at is not null`+asked+` order by number`)
++		where finished_at is null and found_at is not null`+asked+` order by number`, answeredArgs(s)...)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("ends: read the open rows: %w", err)
+ 	}
+@@ -160,11 +160,21 @@
+ 	return open, nil
+ }
+ 
++var answeredHere = []int64{}
++
++func answeredArgs(s Store) []any {
++	if !s.OtherServers {
++		return nil
++	}
++	return []any{answeredHere}
++}
++
+ // Finish closes those of the rows that are open. With OtherServers it writes down that they are answered.
+ func (s Store) Finish(ctx context.Context, numbers []int64) error {
+ 	done := "finished_at"
+ 	if s.OtherServers {
+-		done = "answered_at"
++		answeredHere = append(answeredHere, numbers...)
++		return nil
+ 	}
+ 	if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set `+done+` = clock_timestamp()
+ 		where number = any($1) and finished_at is null`, numbers); err != nil {
