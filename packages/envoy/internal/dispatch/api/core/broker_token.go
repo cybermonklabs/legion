@@ -163,7 +163,7 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if err != nil {
 		return model.Actor{}, false, s.VerifyRefusal(r, err)
 	}
-	if err := CheckBrokerSessionAssignment(r.Context(), s.Deps.Store.Pool, verified.Caller); err != nil {
+	if err := CheckBrokerSessionAssignment(store.WithSystemWork(r.Context()), s.Deps.Store.Pool, verified.Caller); err != nil {
 		return model.Actor{}, false, err
 	}
 	if borrowed, writes := r.Context().Value(borrowedTokenKey{}).(*borrowedToken); writes && verified.Caller.Delegated {
@@ -206,6 +206,9 @@ func noteBrokerCaller(ctx context.Context, caller ciphertoken.Caller, credential
 		writer = ServiceLoginPrefix + caller.Service
 	}
 	accesslog.NoteBrokerToken(ctx, writer, caller.Session, notedSession(caller.Session, credential))
+	if _, daemon := access.DaemonProject(credential); daemon {
+		accesslog.Note(ctx, accesslog.KindSession, caller.Session)
+	}
 }
 
 // BrokerCallerStands asks whether r's access token is still live, under asking, and whether its
@@ -235,6 +238,7 @@ func (s *Server) BrokerCallerStands(ctx, asking context.Context, q Queryer, r *h
 // not admit the new instance of a move it has not recorded. Every other token, and a person's
 // pod's token of a session no move has assigned, passes. BrokerTokenActor and BrokerCallerStands
 // both hold a token to this check.
+// It decides who the caller is, so no caller's sight can admit its read: on a pool, ctx is the server's own work.
 func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphertoken.Caller) error {
 	workload := caller.SandboxUID
 	if !caller.PersonPod {
@@ -243,8 +247,11 @@ func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphert
 	if caller.Session == "" || (!caller.PersonPod && workload == "") {
 		return nil
 	}
-	current, err := CurrentSessionMove(ctx, q, caller.Session)
-	if err != nil {
+	var current sessionMoveCurrent
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) (err error) {
+		current, err = CurrentSessionMove(ctx, q, caller.Session)
+		return err
+	}); err != nil {
 		return fmt.Errorf("read the session's current Sandbox assignment: %w", err)
 	}
 	if current.Sandbox == "" && !caller.PersonPod {
@@ -288,9 +295,9 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 		scopes = caller.Consented
 	case caller.Person != "" && caller.ProjectScope == cipheroauth.ProjectScopePerson:
 		scopes = brokerPersonScopes
-	case caller.LegionStatus && oneProject:
+	case caller.LegionStatus && !caller.IssueCreate && oneProject:
 		scopes = daemonTokenScopes
-	case caller.IssueCreate && oneProject:
+	case caller.IssueCreate && !caller.LegionStatus && oneProject:
 		scopes = issueCreateScopes
 	}
 	actor := model.Actor{
@@ -500,6 +507,6 @@ func (s *Server) CallerResolvesAgain(r *http.Request) error {
 	}
 	defer AuthTimeOf(r.Context()).Span()()
 	return s.AskCredential(r, func() error {
-		return s.BrokerCallerStands(r.Context(), r.Context(), s.Deps.Store.Pool, r)
+		return s.BrokerCallerStands(store.WithSystemWork(r.Context()), r.Context(), s.Deps.Store.Pool, r)
 	})
 }
