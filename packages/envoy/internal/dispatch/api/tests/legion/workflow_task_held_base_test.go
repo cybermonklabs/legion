@@ -100,10 +100,10 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 //     published by eight minutes (main publishes them at its 7m30s backoff step), and no settle
 //     in that time reads the branch head.
 //   - moved_to_another_base: while the return waits, the pull request moves to release, a branch
-//     one commit past the recorded base, with an own commit, which owes the issue. On release the
-//     merge of main is no merge of the base, so the settle of that owe reads release's head and
-//     sends join's delivery back by three minutes, as on main: the mark that waits for the
-//     default branch's base does not hold a pull request on another base.
+//     one commit past the recorded base, with an own commit, which owes the issue. The settle of
+//     that owe judges the pull request on release and sends join's delivery back by three
+//     minutes, as on main: the mark that waits for the default branch's base does not hold a pull
+//     request on another base.
 func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 	t.Parallel()
 	t.Run("nothing_moves", func(t *testing.T) {
