@@ -38,15 +38,26 @@ const movedAttemptsOwed = `from public.comment_deliveries attempt
 
 // CopyMovedPostWriters gives each direct post that was made from a message, and each attempt of one, what the message and its
 // attempt say about who wrote them. The stamp of a comment does that for each post written after it, so only the older ones
-// are left. It answers how many rows it wrote, and whether moved_post_writers_copy says done: no message, and no attempt of
-// one, knows something that its comment or its attempt lacks, and every message has its comment. caught_up says the first half
-// alone, for the last step of the direct posts: a message copied later gives its comment everything at once.
+// are left. It answers how many rows it wrote.
+//
+// The row movedPostWritersStep of key_fills has its done_at once no message, and no attempt of one, knows something that its
+// comment or its attempt lacks. The last step of the direct posts waits for it: a message copied later gives its comment
+// everything at once. Its started_at stays null, since the key fill has not begun while no row has one.
 //
 // An attempt that the key fill marked for want of an author loses the mark once the message's attempt names one, unless that
 // attempt is marked itself or still has a key to get.
 //
-// It looks at each release and commits in batches. A run that stops leaves done false and the rest to the next one.
-func CopyMovedPostWriters(ctx context.Context, pool *Pool) (copied int64, done bool, err error) {
+// It looks at each release and commits in batches. A run that stops leaves the row open and the rest to the next one.
+//
+// A later release drops the message tables. A server that goes back to this build finds nothing to bring then.
+func CopyMovedPostWriters(ctx context.Context, pool *Pool) (copied int64, err error) {
+	var stored bool
+	if err := pool.QueryRow(ctx, `select to_regclass('public.messages') is not null and to_regclass('public.message_deliveries') is not null`).Scan(&stored); err != nil {
+		return 0, fmt.Errorf("look for the message tables: %w", err)
+	}
+	if !stored {
+		return 0, recordMovedPostWriters(ctx, pool, "true")
+	}
 	var after struct {
 		at time.Time
 		id string
@@ -68,7 +79,7 @@ func CopyMovedPostWriters(ctx context.Context, pool *Pool) (copied int64, done b
 		})
 		copied += written
 		if err != nil {
-			return copied, false, fmt.Errorf("copy what messages say about the writers of their comments: %w", err)
+			return copied, fmt.Errorf("copy what messages say about the writers of their comments: %w", err)
 		}
 		if written < MovedPostWritersBatch {
 			break
@@ -92,22 +103,23 @@ func CopyMovedPostWriters(ctx context.Context, pool *Pool) (copied int64, done b
 		})
 		copied += written
 		if err != nil {
-			return copied, false, fmt.Errorf("copy who wrote the errors of messages to the attempts of their comments: %w", err)
+			return copied, fmt.Errorf("copy who wrote the errors of messages to the attempts of their comments: %w", err)
 		}
 		if written < MovedPostWritersBatch {
 			break
 		}
 	}
-	moved, err := everyMessageHasItsComment(ctx, pool)
-	if err != nil {
-		return copied, false, err
+	return copied, recordMovedPostWriters(ctx, pool, `not exists (select `+movedPostsOwed()+`) and not exists (select `+movedAttemptsOwed+`)`)
+}
+
+// recordMovedPostWriters closes the row movedPostWritersStep where whole, a condition in SQL, holds, and opens it otherwise.
+func recordMovedPostWriters(ctx context.Context, pool *Pool, whole string) error {
+	if _, err := pool.Exec(ctx, `insert into public.key_fills (table_name, done_at)
+		select $1::text, case when `+whole+` then now() end
+		on conflict (table_name) do update set done_at = excluded.done_at`, movedPostWritersStep); err != nil {
+		return fmt.Errorf("record that every comment has what its message says about its writer: %w", err)
 	}
-	if err := pool.QueryRow(ctx, `update public.moved_post_writers_copy set caught_up = stands.whole, done = stands.whole and $1
-		from (select not exists (select `+movedPostsOwed()+`) and not exists (select `+movedAttemptsOwed+`) as whole) stands
-		returning done`, moved).Scan(&done); err != nil {
-		return copied, false, fmt.Errorf("record whether every comment has what its message says about its writer: %w", err)
-	}
-	return copied, done, nil
+	return nil
 }
 
 // movedPostWritersBatch commits what write changes. The steps of the key fill that find the rows below a direct post, and the
@@ -118,31 +130,12 @@ func movedPostWritersBatch(ctx context.Context, pool *Pool, write func(pgx.Tx) (
 		if written, err = write(tx); err != nil || written == 0 {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `update public.moved_post_writers_copy set done = false, caught_up = false where done or caught_up`); err != nil {
-			return err
-		}
 		_, err := tx.Exec(ctx, `update public.key_fills set next_block = 0, stale = 0, done_at = null where table_name = any($1::text[])`,
-			[]string{directPostBroadcastsStep, directPostRequestKeysStep, directPostsStep, errorReceiptsStep("comment_deliveries")})
+			[]string{movedPostWritersStep, directPostBroadcastsStep, directPostRequestKeysStep, directPostsStep, errorReceiptsStep("comment_deliveries")})
 		return err
 	})
 	if err != nil {
 		return 0, err
 	}
 	return written, nil
-}
-
-// everyMessageHasItsComment reads the record of the copy that makes the comments, which a database has once the release that
-// stores messages as comments has migrated it.
-func everyMessageHasItsComment(ctx context.Context, pool *Pool) (done bool, err error) {
-	var recorded bool
-	if err := pool.QueryRow(ctx, `select to_regclass('public.moved_posts_copy') is not null`).Scan(&recorded); err != nil {
-		return false, fmt.Errorf("look for the record of the messages' copy: %w", err)
-	}
-	if !recorded {
-		return false, nil
-	}
-	if err := pool.QueryRow(ctx, `select exists (select from public.moved_posts_copy where done)`).Scan(&done); err != nil {
-		return false, fmt.Errorf("read whether every message has its comment: %w", err)
-	}
-	return done, nil
 }

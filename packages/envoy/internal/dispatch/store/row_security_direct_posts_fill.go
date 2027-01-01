@@ -16,6 +16,10 @@ const (
 	directPostRequestKeysStep = "direct_posts_request_keys"
 )
 
+// movedPostWritersStep is the row of key_fills that the release pass CopyMovedPostWriters writes. The key fill runs no step of
+// that name.
+const movedPostWritersStep = "moved_post_writers"
+
 func (l RowSecurityList) finishedDirectPost(row string) string {
 	return row + ".direct_session_id is not null and not (" + l.unfilledRow("comments", row) + ")"
 }
@@ -156,9 +160,9 @@ func (s *Store) directPostsWaitFor(ctx context.Context) (string, error) {
 	var writers bool
 	var steps []string
 	if err := s.Pool.QueryRow(ctx, `select exists (select from public.comments where direct_session_id is not null)
-			and not exists (select from public.moved_post_writers_copy where caught_up),
+			and not exists (select from public.key_fills where table_name = $2 and done_at is not null),
 		array(select step from unnest($1::text[]) step where not exists (select from public.key_fills where table_name = step and done_at is not null) order by step)`,
-		RowSecurityClasses.stepsBeforeDirectPosts()).Scan(&writers, &steps); err != nil {
+		RowSecurityClasses.stepsBeforeDirectPosts(), movedPostWritersStep).Scan(&writers, &steps); err != nil {
 		return "", fmt.Errorf("read what the last step of the direct posts waits for: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}
 	switch {

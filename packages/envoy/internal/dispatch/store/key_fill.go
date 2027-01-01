@@ -467,13 +467,15 @@ func keyFillsLeft(ctx context.Context, q Queryer) ([]string, error) {
 	statement := `select array(select 'the key fill is paused'::text where not exists (select from key_fill_control where not paused))
 		|| array(select 'the key fill of ' || step || ' has not ended' ` + fromKeyFillStepsLeft + ` order by place)
 		|| array(select 'the key fill of ' || table_name || ', a step of another release, has not ended'
-			from public.key_fills where done_at is null and table_name <> all($1) order by table_name)`
+			from public.key_fills where done_at is null and table_name <> all($1) and table_name <> $2 order by table_name)
+		|| array(select 'the release pass moved-post-writers-copy left something open (` + movedPostWritersStep + ` in key_fills), and the next release runs it again'
+			from public.key_fills where done_at is null and table_name = $2)`
 	for _, table := range RowSecurityOwedTables() {
 		statement += ` || array(select ` + QuoteLiteral(table+" holds a row whose keys are still to be repaired") +
 			`::text where exists (select from ` + pgx.Identifier{"public", table}.Sanitize() + `))`
 	}
 	var left []string
-	if err := q.QueryRow(ctx, statement, keyFillSteps()).Scan(&left); err != nil {
+	if err := q.QueryRow(ctx, statement, keyFillSteps(), movedPostWritersStep).Scan(&left); err != nil {
 		return nil, fmt.Errorf("read whether the key fills are done: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}
 	return left, nil

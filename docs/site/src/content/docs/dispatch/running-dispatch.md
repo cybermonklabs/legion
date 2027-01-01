@@ -1927,9 +1927,8 @@ What most of the release passes leave, and how some of them fail:
 - The copy of what messages say about their writers gives each comment that was made from a message,
   and each delivery attempt of one, what the message says about who wrote it. It commits up to 500
   rows at a time, looks again at each release, and records a receipt in `release_pass_receipts` for
-  this build. `moved_post_writers_copy.caught_up` says whether the comments and attempts that stand
-  lack nothing, and the last step of the key fill waits for it. `moved_post_writers_copy.done` stays
-  false until every message has its comment too, which holds up neither a release nor the key fill.
+  this build. The row `moved_post_writers` in `key_fills` has its `done_at` once the comments and
+  attempts that stand lack nothing, and the last step of the key fill waits for it.
 - The workflow step order fill indexes runs stored before the triggers were installed. It commits
   each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
   again with the same database. The triggers index writes from serving versions while the fill runs.

@@ -117,32 +117,26 @@ func TestACommentMadeFromAMessageKeepsWhatTheMessageKnows(t *testing.T) {
 	}
 }
 
-func copyMovedPostWriters(t *testing.T, database *Store, wantCopied int64, wantDone bool) {
+func copyMovedPostWriters(t *testing.T, database *Store, wantCopied int64) {
 	t.Helper()
-	copied, done, err := CopyMovedPostWriters(t.Context(), database.Pool)
-	if err != nil || copied != wantCopied || done != wantDone {
-		t.Fatalf("the pass wrote %d rows and is done %t (%v), want %d and %t", copied, done, err, wantCopied, wantDone)
+	copied, err := CopyMovedPostWriters(t.Context(), database.Pool)
+	if err != nil || copied != wantCopied {
+		t.Fatalf("the pass wrote %d rows (%v), want %d", copied, err, wantCopied)
 	}
-	var marked bool
-	if err := database.Pool.QueryRow(t.Context(), `select done from moved_post_writers_copy`).Scan(&marked); err != nil || marked != wantDone {
-		t.Fatalf("moved_post_writers_copy says done %t (%v), want %t", marked, err, wantDone)
+	var whole, begun bool
+	if err := database.Pool.QueryRow(t.Context(), `select done_at is not null, started_at is not null from key_fills where table_name = 'moved_post_writers'`).Scan(&whole, &begun); err != nil || !whole || begun {
+		t.Fatalf("after the pass its row in key_fills has ended %t and begun %t (%v), want true and false, or the key fill looks begun", whole, begun, err)
 	}
-}
-
-func recordMessagesCopied(t *testing.T, database *Store, done bool) {
-	t.Helper()
-	changeRow(t, database, `create table if not exists moved_posts_copy (singleton boolean primary key default true, done boolean not null)`)
-	changeRow(t, database, `insert into moved_posts_copy (done) values ($1) on conflict (singleton) do update set done = excluded.done`, done)
 }
 
 // TestThePassBringsWhatMessagesKnowToTheCommentsFromBefore: comments that were made before their stamp read the message lack
-// the facts, whatever the order of the pass and of the key fill's steps. done speaks for all of them, so it waits for the copy
-// that makes the comments, and it goes back when a later release finds one more.
+// the facts, whatever the order of the pass and of the key fill's steps. The last step begins again when a later release finds
+// one more.
 func TestThePassBringsWhatMessagesKnowToTheCommentsFromBefore(t *testing.T) {
 	t.Parallel()
 	database, request := openDirectPostStore(t)
 	changeRow(t, database, `delete from key_fills`)
-	copyMovedPostWriters(t, database, 0, false)
+	copyMovedPostWriters(t, database, 0)
 	if err := database.FillKeys(t.Context(), discardLog); err != nil {
 		t.Fatal(err)
 	}
@@ -155,15 +149,10 @@ func TestThePassBringsWhatMessagesKnowToTheCommentsFromBefore(t *testing.T) {
 	if unfilled := countRowSecurityRows(t, database, "comments", RowSecurityClasses.unfilledRow("comments", "t")); unfilled != 1 {
 		t.Errorf("the key fill counts %d unfinished comments, want the direct post in spite of its defaults", unfilled)
 	}
-	copyMovedPostWriters(t, database, 1, false)
+	copyMovedPostWriters(t, database, 1)
 	requireMessagesKeys(t, database, "after the pass", early)
 	requireDirectPostsStep(t, database, "after the pass changed a comment", false)
-	copyMovedPostWriters(t, database, 0, false)
-
-	recordMessagesCopied(t, database, false)
-	copyMovedPostWriters(t, database, 0, false)
-	recordMessagesCopied(t, database, true)
-	copyMovedPostWriters(t, database, 0, true)
+	copyMovedPostWriters(t, database, 0)
 	if err := database.FillKeys(t.Context(), discardLog); err != nil {
 		t.Fatal(err)
 	}
@@ -172,17 +161,53 @@ func TestThePassBringsWhatMessagesKnowToTheCommentsFromBefore(t *testing.T) {
 	late := messageToUnplaced(t, request)
 	storeWithoutKeys(t, database, copyMessagesForTest, late)
 	changeRow(t, database, `update comments set project_key = project_key where id = $1::uuid`, late)
-	copyMovedPostWriters(t, database, 0, true)
+	copyMovedPostWriters(t, database, 0)
 	requireMessagesKeys(t, database, "a comment that any write reaches before the pass", late)
 	requireRowSecurityExpectedKeys(t, database, []string{"comments"})
+}
+
+// TestThePassEndsWhereTheMessageTablesAreGone: a later release drops both tables. A server that goes back to this build then
+// runs the pass again at its start, and a pass that fails would keep it from starting.
+func TestThePassEndsWhereTheMessageTablesAreGone(t *testing.T) {
+	t.Parallel()
+	database, request := openDirectPostStore(t)
+	copied := messageToUnplaced(t, request)
+	changeRow(t, database, copyMessagesForTest, copied)
+	changeRow(t, database, `drop table message_deliveries, messages cascade`)
+	copyMovedPostWriters(t, database, 0)
+	copyMovedPostWriters(t, database, 0)
+}
+
+// TestAnOpenReleasePassIsNamedAmongWhatTheKeyFillLacks: no step of the key fill closes that row, so the answer names the
+// pass that does.
+func TestAnOpenReleasePassIsNamedAmongWhatTheKeyFillLacks(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, state := range []struct {
+		name, change string
+		named        int
+	}{
+		{"before the pass", ``, 0},
+		{"left open by the pass", `insert into key_fills (table_name) values ('moved_post_writers')`, 1},
+		{"closed by the pass", `update key_fills set done_at = now() where table_name = 'moved_post_writers'`, 0},
+	} {
+		changeRow(t, database, state.change)
+		left, err := keyFillsLeft(t.Context(), database.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		named := slices.DeleteFunc(left, func(reason string) bool { return !strings.Contains(reason, "moved_post_writers") })
+		if len(named) != state.named || len(named) == 1 && !strings.Contains(named[0], "the release pass moved-post-writers-copy") {
+			t.Errorf("%s the key fill lacks %q, want %d reason that names the release pass", state.name, named, state.named)
+		}
+	}
 }
 
 // endStepsBeforeDirectPosts lets the last step of the direct posts run by itself.
 func endStepsBeforeDirectPosts(t *testing.T, database *Store) {
 	t.Helper()
-	changeRow(t, database, `update moved_post_writers_copy set caught_up = true, done = true`)
 	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select unnest($1::text[]), now(), now()
-		on conflict (table_name) do update set started_at = coalesce(key_fills.started_at, now()), done_at = now()`, RowSecurityClasses.stepsBeforeDirectPosts())
+		on conflict (table_name) do update set started_at = coalesce(key_fills.started_at, now()), done_at = now()`, append(RowSecurityClasses.stepsBeforeDirectPosts(), movedPostWritersStep))
 }
 
 func requireDirectPostsStep(t *testing.T, database *Store, when string, done bool) {
@@ -277,8 +302,7 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 				writeOlderDirectPosts(t, database)
 				migrateAbove(t, database, before, latestVersion)
 				changeRow(t, database, unpauseKeyFill)
-				recordMessagesCopied(t, database, true)
-				copyMovedPostWriters(t, database, 0, true)
+				copyMovedPostWriters(t, database, 0)
 				fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.progress == without })
 				if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills); err != nil {
 					t.Fatal(err)
@@ -370,9 +394,9 @@ func TestTheStepOfDirectPostsWaitsForThePassOnlyWhereADirectPostStands(t *testin
 	fill()
 	requireDirectPostsStep(t, database, "beside a direct post and an open pass", false)
 
-	copyMovedPostWriters(t, database, 0, false)
+	copyMovedPostWriters(t, database, 0)
 	fill()
-	requireDirectPostsStep(t, database, "after a pass that found nothing to bring, before every message has its comment", true)
+	requireDirectPostsStep(t, database, "after a pass that found nothing to bring", true)
 }
 
 // TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished: an ended step passes by a direct post that is stored
@@ -426,7 +450,7 @@ func TestAnErrorKeepsItsAuthorWhenItsMessageBecomesAComment(t *testing.T) {
 	storeWithoutKeys(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, project_key, target_project_keys, target_owner_required, target_parties,
 			copied_project_keys, copied_owner_required, copied_parties)
 		select message_id, 'session:direct-public', attempt, delivery, session_id, state, error, 'DIRPUB', '{}', false, '{}', '{}', false, '{}' from message_deliveries where message_id = $1::uuid`, byPass)
-	copyMovedPostWriters(t, database, 2, false)
+	copyMovedPostWriters(t, database, 2)
 
 	changeRow(t, database, messageBridgeForTest)
 	byBridge := send(agentOfPrivate, agentOfPublic)
@@ -509,8 +533,8 @@ func TestAnErrorOfAnUnknownAuthorStaysForReadersOfEveryProject(t *testing.T) {
 		jsonb_build_object('comment_id', $1::text, 'attempt', 1, 'target', 'session:direct-private', 'state', 'failed', 'error', 'Words of an error.'), false, 1)`, byPass)
 	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select unnest($1::text[]), now(), now()
 		on conflict (table_name) do update set started_at = now(), done_at = now()`, keyFillSteps())
-	copyMovedPostWriters(t, database, 1, false)
-	copyMovedPostWriters(t, database, 0, false)
+	copyMovedPostWriters(t, database, 1)
+	copyMovedPostWriters(t, database, 0)
 
 	byCopy, named := failed(""), failed(`{"kind":"session","id":"`+agentOfPrivate+`"}`)
 	for _, statement := range copyAllMessagesForTest {
@@ -720,7 +744,7 @@ func TestTheCopyOfMessagesLeavesNoPostWithoutItsKeys(t *testing.T) {
 			early := posts()
 			storeWithoutKeys(t, database, `update messages set project_key = null, owner = null, parties = null, target_project_keys = null`)
 			storeWithoutKeys(t, database, `update message_deliveries set project_key = null, owner = null, parties = null, target_project_keys = null`)
-			copyMovedPostWriters(t, database, 0, false)
+			copyMovedPostWriters(t, database, 0)
 			tx, err := database.Pool.Begin(t.Context())
 			if err != nil {
 				t.Fatal(err)
@@ -763,11 +787,7 @@ func TestTheCopyOfMessagesLeavesNoPostWithoutItsKeys(t *testing.T) {
 			failAttempt(t, database, olderServer, "")
 			wantKeys("after a message of a server from before, whose request says nothing of its reader,")
 			requireMessagesKeys(t, database, "made from the message of a server from before", olderServer)
-			copyMovedPostWriters(t, database, 0, false)
-			var caughtUp bool
-			if err := database.Pool.QueryRow(t.Context(), `select caught_up from moved_post_writers_copy`).Scan(&caughtUp); err != nil || !caughtUp {
-				t.Errorf("after that message caught_up is %t (%v), want true: its comment lacks nothing", caughtUp, err)
-			}
+			copyMovedPostWriters(t, database, 0)
 			requireDirectPostsStep(t, database, "after that message", true)
 			requireRowSecurityExpectedKeys(t, database, []string{"comments", "comment_deliveries", "comment_mentions", "broadcasts"})
 		})

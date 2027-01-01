@@ -1100,7 +1100,6 @@ var RowSecurityClasses = RowSecurityList{
 	"search_builtin_ranking":               {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
 	"search_coverage_counts":               {Class: RowSecurityServer, Holds: "totals over every project", Requests: true, ClosedLater: "the search's coverage report reads it"},
 	"search_coverage_deltas":               {Class: RowSecurityServer, Holds: "changes to the totals over every project", Requests: true, ClosedLater: "the search's coverage report reads it"},
-	"moved_post_writers_copy":              {Class: RowSecurityServer, Holds: "whether every comment has what the message that it was made from says about its writer"},
 	"file_text_search_owed":                {Class: RowSecurityServer, Holds: "a file that the search index owes a read"},
 	"embedding_queue":                      {Class: RowSecurityServer, Holds: "the text of an item that waits for its vector", Requests: true, ClosedLater: "each save of a text queues its embedding there"},
 	"search_upkeep_counts":                 {Class: RowSecurityServer, Holds: "totals over every project", Requests: true, ClosedLater: "the search's coverage report reads it"},

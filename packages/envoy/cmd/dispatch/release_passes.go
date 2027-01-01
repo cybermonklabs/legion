@@ -96,12 +96,12 @@ var releasePasses = [...]releasePass{
 	movedPostWritersReleasePass: {
 		Name: readiness.PassMovedPostWritersCopy,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			copied, done, err := store.CopyMovedPostWriters(ctx, env.Database.Pool)
+			copied, err := store.CopyMovedPostWriters(ctx, env.Database.Pool)
 			if err != nil {
 				return err
 			}
 			if copied > 0 {
-				slog.Info("dispatch: gave comments and their attempts what the messages that they were made from say about their writers", "rows", copied, "done", done)
+				slog.Info("dispatch: gave comments and their attempts what the messages that they were made from say about their writers", "rows", copied)
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassMovedPostWritersCopy, env.Build)
 		},

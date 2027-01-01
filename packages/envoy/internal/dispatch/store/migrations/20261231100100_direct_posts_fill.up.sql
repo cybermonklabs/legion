@@ -8,31 +8,8 @@
 -- errors of attempts. The steps of direct posts find the events and the kept answers by the comment. The key fill then waits
 -- until somebody lets it go on, because nobody watches one that had ended.
 --
--- moved_post_writers_copy holds one row, which store.CopyMovedPostWriters writes. caught_up says that no message, and no
--- attempt of one, knows something about its writer that its comment or its attempt lacks. The step direct_posts reads it.
--- done says that, and that every message has its comment. It is false until the release that stores messages as comments has
--- copied them all. Whoever drops the message tables reads it first. No request reads the row.
---
--- The release before reads neither the table nor the row. Rolling back past this file is an image rollback.
+-- The release before does not read the row. Rolling back past this file is an image rollback.
 set local lock_timeout = '500ms';
-
-create table moved_post_writers_copy (
-  singleton boolean primary key default true check (singleton),
-  caught_up boolean not null default false,
-  done boolean not null default false
-);
-insert into moved_post_writers_copy default values;
-alter table only "public"."moved_post_writers_copy" enable row level security;
-create policy dispatch_row_security on "public"."moved_post_writers_copy" to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on "public"."moved_post_writers_copy" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
-revoke select, insert, update, delete on "public"."moved_post_writers_copy" from dispatch_app;
-do $$
-begin
-  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (singleton, caught_up, done) on public.moved_post_writers_copy to dispatch_reader;
-  end if;
-end
-$$;
 
 insert into key_fills (table_name) values ('direct_posts') on conflict (table_name) do nothing;
 

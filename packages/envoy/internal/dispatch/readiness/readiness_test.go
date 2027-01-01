@@ -45,7 +45,7 @@ var readinessCases = []struct {
 	{name: "person answers receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'person-answers-fill'`, missing: "pass person-answers-fill"},
 	{name: "moved post writers receipt absent", change: noWriters, missing: "pass moved-post-writers-copy"},
 	{name: "moved post writers receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'moved-post-writers-copy'`, missing: "pass moved-post-writers-copy"},
-	{name: "moved post writers not all copied", change: `update moved_post_writers_copy set done = false`},
+	{name: "moved post writers left open by the pass", change: `insert into key_fills (table_name) values ('moved_post_writers') on conflict (table_name) do update set done_at = null`},
 	{name: "workflow step order fill incomplete", change: `update workflow_step_fill set done = false`, missing: "pass workflow-step-order-fill"},
 	{name: "workflow task attempt keys fill incomplete", change: `update workflow_task_attempt_keys_fill set done = false`, missing: attemptKeysPass},
 	{name: "workflow task attempt keys insert trigger disabled", change: `alter table workflow_task_attempts disable trigger workflow_task_attempt_keys_insert`, missing: attemptKeysPass},
