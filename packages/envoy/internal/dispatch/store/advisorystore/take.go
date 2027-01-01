@@ -411,7 +411,16 @@ func distinctKeys(keys []string) []string {
 
 // TryPullRequestLinkReadShared tries a shared hold of a pull request's head while its task report is checked.
 func TryPullRequestLinkReadShared(repo string, number int) Take {
-	return take(&PullRequestLinkRead, Tried, Transaction, linkReadIdentity(repo, int64(number)), repo, number)
+	return sharedTry(&PullRequestLinkRead, linkReadIdentity(repo, int64(number)), repo, number)
+}
+
+func sharedTry(row *Row, key string, args ...any) Take {
+	for _, statement := range row.Statements {
+		if statement.Scope == Transaction && statement.triesShared() {
+			return Take{row: row, statement: statement, key: key, args: args}
+		}
+	}
+	panic("advisorystore: " + row.Name + " lists no shared try")
 }
 
 // LockPullRequestLinkReads takes the link-read locks of numbers of repo in one statement, each key
@@ -640,7 +649,7 @@ func TryKeyFillBatchTurn() Take {
 
 // TryMigrationShared tries the migration key shared for its transaction, as a batch of the key fill
 // does after its turn, so that a migration's hold refuses the batch.
-func TryMigrationShared() Take { return take(&Migration, Tried, Transaction, "", MigrationKey) }
+func TryMigrationShared() Take { return sharedTry(&Migration, "", MigrationKey) }
 
 // LockSessionFirstUse takes the first-use lock of session, as the use that makes the session's row
 // does before it reads whether the session wrote before.
