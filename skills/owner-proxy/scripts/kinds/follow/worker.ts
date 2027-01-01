@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { asObject } from "../../lib/json.ts";
 import {
   activeEntry,
-  cancelSending,
+  cancelFollowClaim,
   FOLLOW_CLAIM_WINDOW_MS,
   type FollowRuntime,
   type FollowSnapshot,
@@ -18,6 +18,7 @@ import {
   followMarker,
   previousDelivery,
 } from "./records.ts";
+import { currentFollowDeadline } from "./steps.ts";
 import type { FollowActionResult, FollowDue, FollowInspection, FollowWrite } from "./types.ts";
 import { followWriteFields, readFollowWrite } from "./write-record.ts";
 
@@ -46,6 +47,10 @@ async function actOnClaim(
       await runtime.reportReadFailure?.(pending, observed.readFailure.error);
     return result;
   };
+  const release = (entry: FollowRecord, observed?: FollowInspection) =>
+    replay ? recover(entry, observed) : cancelFollowClaim(runtime, pending, entry);
+  const pause = (entry: FollowRecord) =>
+    replay ? { state: "pending", entry: entry.id } : release(entry);
   const inspect = async (): Promise<FollowInspection> => {
     try {
       return await runtime.inspect(pending, mark);
@@ -54,14 +59,17 @@ async function actOnClaim(
     }
   };
   let current = await runtime.read();
-  if (!activeEntry(current, claim.id, pending)) return recover(claim);
+  const initial = activeEntry(current, claim.id, pending);
+  if (!initial) return release(claim);
+  if (!initial.ready) return pause(claim);
   let observed = await inspect();
   if (observed.outOfScope) return recover(claim);
   if (observed.readFailure && !replay)
     await runtime.reportReadFailure?.(pending, observed.readFailure.error);
   current = await runtime.read();
   const active = activeEntry(current, claim.id, pending);
-  if (!active) return recover(claim, observed);
+  if (!active) return release(claim, observed);
+  if (!active.ready) return pause(claim);
   const recordedDelivery = previousDelivery(current.records, pending);
   const action = selectFollowAction(current.records, pending, observed, undefined, replay);
   const requestBody = replay ? (asObject(claim.action_body) ?? undefined) : undefined;
@@ -109,12 +117,17 @@ async function actOnClaim(
     );
     if (!leaving) return { state: "inactive" };
     closingClaim = leaving.id;
-    if (!activeEntry(await runtime.read(), leaving.id, pending)) {
-      return replay ? recover(leaving) : cancelSending(runtime, pending, leaving.id, active.mode);
-    }
+    let waitingForDeadline = false;
+    const readyToSend = (latest: FollowSnapshot) => {
+      const authority = activeEntry(latest, leaving.id, pending);
+      waitingForDeadline = authority?.ready === false;
+      return authority?.ready === true;
+    };
+    if (!readyToSend(await runtime.read()))
+      return waitingForDeadline ? pause(leaving) : release(leaving);
     const beforeWrite = async () => {
       const latest = await runtime.read();
-      if (!activeEntry(latest, leaving.id, pending)) return false;
+      if (!readyToSend(latest)) return false;
       observed = await inspect();
       if (observed.readFailure && !replay)
         await runtime.reportReadFailure?.(pending, observed.readFailure.error);
@@ -127,7 +140,7 @@ async function actOnClaim(
         eligible.retryOf === action.retryOf &&
         eligible.write?.key === write?.key &&
         isDeepStrictEqual(eligible.write?.body, write?.body) &&
-        !!activeEntry(await runtime.read(), leaving.id, pending)
+        readyToSend(await runtime.read())
       );
     };
     const writers = writer && write && [writer, ...followWriters(current.records, write)];
@@ -148,10 +161,12 @@ async function actOnClaim(
     }
     if (typeof receipt === "object" && receipt.state === "committed_unattributed")
       committedWrite = write;
-    if (!actionError && receipt === undefined && replay) return recover(leaving, observed);
-    if (!actionError && receipt === undefined && !observed.progress && !observed.delivered) {
-      return cancelSending(runtime, pending, leaving.id, active.mode);
-    }
+    if (
+      !actionError &&
+      receipt === undefined &&
+      (replay || (!observed.progress && !observed.delivered))
+    )
+      return waitingForDeadline ? pause(leaving) : release(leaving, observed);
   }
   if (observed.progress) {
     const progress = recordedProgress(pending, observed.progress, active.mode);
@@ -159,7 +174,7 @@ async function actOnClaim(
     return { state: completed ? "advanced" : "inactive", entry: completed?.id };
   }
 
-  const result = await recordFollowStall(runtime, pending, closingClaim, active.mode, current, {
+  const result = await recordFollowStall(runtime, pending, closingClaim, active.mode, {
     observed,
     delivery: observed.delivered ?? recordedDelivery,
     receipt,
@@ -198,10 +213,11 @@ export async function followWorker(runtime: FollowRuntime, id: string) {
   const mark = followMarker(pending);
   if (entry.type === "follow_claim") return resumeFollow(runtime, snapshot, entry, pending, mark);
   const scope = activeEntry(snapshot, id, pending);
-  if (!scope || Date.parse(pending.due) > snapshot.now.getTime()) return { state: "inactive" };
+  if (!scope?.ready) return { state: "inactive" };
+  const scheduled = { ...pending, due: currentFollowDeadline(pending, snapshot.due) };
   const claim = await runtime.append(
-    { ...followFields(pending, scope.mode), type: "follow_claim", state: "checking", mark },
+    { ...followFields(scheduled, scope.mode), type: "follow_claim", state: "checking", mark },
     scope.latest
   );
-  return claim ? actOnClaim(runtime, pending, claim, mark) : { state: "inactive" };
+  return claim ? actOnClaim(runtime, scheduled, claim, mark) : { state: "inactive" };
 }

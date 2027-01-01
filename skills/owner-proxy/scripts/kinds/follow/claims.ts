@@ -7,6 +7,7 @@ import {
   type FollowRecord,
   followDue,
   followFields,
+  followReadyAt,
   latestDecisionEntries,
 } from "./records.ts";
 import type {
@@ -49,7 +50,11 @@ export function activeEntry(snapshot: FollowSnapshot, id: string, pending: Follo
     ({ decision }) => decision.receipt === pending.decision.receipt
   );
   if (current?.latest?.id !== id) return;
-  return { mode, latest: currentRevisionEntry(snapshot.records, pending.decision)?.id };
+  return {
+    mode,
+    latest: currentRevisionEntry(snapshot.records, pending.decision)?.id,
+    ready: followReadyAt(snapshot.records, pending, snapshot.due) <= snapshot.now.getTime(),
+  };
 }
 
 export function claimHead(records: readonly FollowRecord[], pending: FollowDue, id: string) {
@@ -74,18 +79,18 @@ export async function finishClaim(
   throw new Error(`Could not finish follow-through claim ${id} after concurrent ledger changes`);
 }
 
-export async function cancelSending(
+export async function cancelFollowClaim(
   runtime: FollowRuntime,
   pending: FollowDue,
-  id: string,
-  mode: "shadow" | "decide"
+  claim: FollowRecord
 ) {
-  await finishClaim(runtime, pending, id, {
+  const mode = claim.mode === "decide" ? "decide" : "shadow";
+  await finishClaim(runtime, pending, claim.id, {
     ...followFields(pending, mode),
     type: "followed",
     state: "cancelled",
     next: pending,
-    cancelled_claim: id,
+    cancelled_claim: claim.id,
   });
   return { state: "inactive" };
 }

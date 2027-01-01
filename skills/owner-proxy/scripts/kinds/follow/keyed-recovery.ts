@@ -10,7 +10,6 @@ import {
 import { type ReadPath, scopeOf } from "./dispatch-source.ts";
 import { recordedProgress } from "./follow-result.ts";
 import { type FollowRecord, followFields } from "./records.ts";
-import { followDeadline } from "./steps.ts";
 import type { FollowActionReceipt, FollowDue, FollowInspection, FollowWrite } from "./types.ts";
 import { followWriteFields, readFollowAttribution } from "./write-record.ts";
 
@@ -121,7 +120,6 @@ export async function recoverKeyedFollow(
   const next = {
     ...pending,
     stalls: pending.stalls + 1,
-    due: followDeadline(pending.step, snapshot.now.toISOString(), snapshot.due),
   };
   const settled = await finishClaim(runtime, pending, claim.id, {
     ...(observed?.progress

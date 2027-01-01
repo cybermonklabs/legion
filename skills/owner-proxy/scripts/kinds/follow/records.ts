@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import { type ProxyEntry, registerEntryType, utcTime } from "../../lib/entry.ts";
+import type { ProxyConfig } from "../../lib/config.ts";
+import { isLifecycleEntry, type ProxyEntry, registerEntryType, utcTime } from "../../lib/entry.ts";
 import { asObject } from "../../lib/json.ts";
-import { initialStep } from "./steps.ts";
+import { currentFollowDeadline, followDeadline, initialStep } from "./steps.ts";
 import type { FollowDecision, FollowDue } from "./types.ts";
 
 export interface FollowRecord {
@@ -185,10 +186,27 @@ export function latestDecisionEntries(records: readonly FollowRecord[]) {
 export function currentRevisionEntry(records: readonly FollowRecord[], decision: FollowDecision) {
   return records.findLast(
     (entry) =>
+      isLifecycleEntry(entry) &&
       entry.kind === decision.kind &&
       entry.item === decision.item &&
       isDeepStrictEqual(entry.revision, decision.revision)
   );
+}
+
+export function followReadyAt(
+  records: readonly FollowRecord[],
+  pending: FollowDue,
+  durations: ProxyConfig["due"]
+): number {
+  const deadline = Date.parse(currentFollowDeadline(pending, durations));
+  if (!pending.stalls) return deadline;
+  const stall = records.findLast((entry) => {
+    if (entry.type !== "followed" || entry.stalls !== pending.stalls || !entry.follow) return false;
+    const previous = followDue(entry.follow);
+    return previous.decision.receipt === pending.decision.receipt && previous.step === pending.step;
+  });
+  if (!stall) return deadline;
+  return Math.max(deadline, Date.parse(followDeadline(pending.step, stall.at, durations)));
 }
 
 export function previousDelivery(

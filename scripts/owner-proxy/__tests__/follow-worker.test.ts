@@ -30,9 +30,9 @@ const due = {
 
 function fixture(
   observations: FollowInspection[],
-  source: { decision: FollowDecision; step: FollowStep } = { decision, step: "deployment_success" }
+  source: { decision: FollowDecision; step: FollowStep } = { decision, step: "deployment_success" },
+  at = "2026-03-02T22:01:00.000Z"
 ) {
-  const at = "2026-03-02T22:01:00.000Z";
   const { decision } = source;
   const records: FollowRecord[] = [
     { ...decision, id: "decision", at, type: "decision_observed", decision },
@@ -73,6 +73,64 @@ function fixture(
   return { records, runtime };
 }
 
+test("an extended deadline stops a queued worker before it claims or sends", async () => {
+  const outcomes = [];
+  for (const edit of ["before claim", "before send"]) {
+    const { runtime, records } = fixture([]);
+    const read = runtime.read;
+    let deployment = edit === "before claim" ? 14_400_000 : 7_200_000;
+    let reads = 0;
+    let sends = 0;
+    runtime.read = async () => {
+      const snapshot = await read();
+      return { ...snapshot, due: { ...snapshot.due, deployment } };
+    };
+    runtime.inspect = async () => {
+      reads++;
+      if (records.some((entry) => entry.type === "follow_claim" && entry.state === "sending"))
+        deployment = 14_400_000;
+      return {
+        action: {
+          type: "restart",
+          target: item,
+          async send(_mark, beforeWrite) {
+            if (!beforeWrite || !(await beforeWrite())) return;
+            sends++;
+            return item;
+          },
+        },
+      };
+    };
+    const result = await followWorker(runtime, "pending");
+    outcomes.push({
+      edit,
+      result,
+      reads,
+      sends,
+      claims: records.filter((entry) => entry.type === "follow_claim").length,
+      tail: records.at(-1)?.state,
+    });
+  }
+  expect(outcomes).toEqual([
+    {
+      edit: "before claim",
+      result: { state: "inactive" },
+      reads: 0,
+      sends: 0,
+      claims: 0,
+      tail: undefined,
+    },
+    {
+      edit: "before send",
+      result: { state: "inactive" },
+      reads: 2,
+      sends: 0,
+      claims: 2,
+      tail: "cancelled",
+    },
+  ]);
+});
+
 test("an already delivered message is retained as evidence and never sent again", async () => {
   const sends: string[] = [];
   const delivery = "https://github.com/example/deploy/pull/9#issuecomment-8";
@@ -92,7 +150,11 @@ test("an already delivered message is retained as evidence and never sent again"
   await followWorker(runtime, "pending");
   expect(sends).toEqual([]);
   expect(records.find((entry) => entry.type === "followed")?.delivery).toBe(delivery);
-  expect(records.at(-1)).toMatchObject({ type: "next_due", due: "2026-03-03T00:01:00.000Z" });
+  expect(records.at(-1)).toMatchObject({
+    type: "next_due",
+    due: "2026-03-02T22:00:00.000Z",
+    follow: { stalls: 1 },
+  });
 });
 
 test.each(["initial inspection", "last read"])(
@@ -493,17 +555,21 @@ test.each([
           : []),
       ],
     };
-    const { records, runtime } = fixture([pendingOnRecovery ? {} : retry, retry, retry, retry], {
-      decision: {
-        ...decision,
-        kind: "questions",
-        item: "dispatch://EXAMPLE-1/ask/671c7bbe-07fd-42d7-a8a0-76937e2c5826",
-        revision: null,
-        receipt: "question-answer-17",
-        outcome: "answered",
+    const { records, runtime } = fixture(
+      [pendingOnRecovery ? {} : retry, retry, retry, retry],
+      {
+        decision: {
+          ...decision,
+          kind: "questions",
+          item: "dispatch://EXAMPLE-1/ask/671c7bbe-07fd-42d7-a8a0-76937e2c5826",
+          revision: null,
+          receipt: "question-answer-17",
+          outcome: "answered",
+        },
+        step: "asker_action",
       },
-      step: "asker_action",
-    });
+      "2026-03-03T00:01:00.000Z"
+    );
     const pending = records[1];
     if (!pending) throw new Error("Fixture has no pending entry");
     records.push({
@@ -538,7 +604,7 @@ test.each([
     await followWorker(runtime, rescheduled.id);
     expect(sends).toEqual(canRetry ? [receipt] : []);
     const read = runtime.read;
-    runtime.read = async () => ({ ...(await read()), now: new Date("2026-03-03T02:02:00.000Z") });
+    runtime.read = async () => ({ ...(await read()), now: new Date("2026-03-03T04:02:00.000Z") });
     runtime.inspect = async () => retry;
     if (!nextDue) throw new Error("Fixture has no next due entry");
     await followWorker(runtime, nextDue.id);

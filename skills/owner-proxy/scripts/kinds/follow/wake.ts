@@ -10,11 +10,12 @@ import {
   followDue,
   followFields,
   followMarker,
+  followReadyAt,
   latestDecisionEntries,
   latestFollowEntries,
   previousDelivery,
 } from "./records.ts";
-import { nextDue } from "./steps.ts";
+import { currentFollowDeadline, nextDue } from "./steps.ts";
 import {
   type FollowSources,
   observeGitHubDecisions,
@@ -80,23 +81,31 @@ export async function prepareFollowWork(
     const mode = source.mode(decision.project);
     if (mode === "off") continue;
     let entry = latest;
-    if (!entry || (entry.type === "followed" && entry.next)) {
-      const pending = entry ? followDue(entry.next) : nextDue(decision, config.due);
-      if (pending.step === "merge") continue;
-      entry = await state.append(dueFields(pending, mode));
-    }
-    if (entry.type !== "next_due" && entry.type !== "follow_claim") continue;
-    const pending = followDue(entry.follow);
     if (
-      pending.step === "merge" ||
-      Date.parse(pending.due) > now ||
-      (entry.type === "follow_claim" && now - Date.parse(entry.at) < FOLLOW_CLAIM_WINDOW_MS)
+      entry &&
+      entry.type !== "next_due" &&
+      entry.type !== "follow_claim" &&
+      !(entry.type === "followed" && entry.next)
     )
       continue;
-    const sending = entry.type === "follow_claim" && entry.state === "sending";
-    if (sending && readFollowWrite(entry)) continue;
+    const saved = entry
+      ? followDue(entry.type === "followed" ? entry.next : entry.follow)
+      : nextDue(decision, config.due);
+    if (saved.step === "merge") continue;
+    if (entry?.type === "follow_claim" && now - Date.parse(entry.at) < FOLLOW_CLAIM_WINDOW_MS)
+      continue;
+    const sending = entry?.type === "follow_claim" && entry.state === "sending";
+    if (entry && sending && readFollowWrite(entry)) continue;
+    const pending = { ...saved, due: currentFollowDeadline(saved, config.due) };
     const key = JSON.stringify([decision.receipt, pending.step]);
     try {
+      if (!entry || entry.type === "followed" || (!sending && pending.due !== saved.due)) {
+        entry = await state.append(
+          dueFields(pending, mode),
+          currentRevisionEntry(state.records, decision)?.id
+        );
+      }
+      if (!sending && followReadyAt(state.records, pending, config.due) > now) continue;
       const observed = await followSources.inspect(
         pending,
         followMarker(pending),
@@ -131,8 +140,12 @@ export async function prepareFollowWork(
         );
         continue;
       }
-      if (entry.type === "follow_claim" && !sending)
-        entry = await state.append(dueFields(pending, mode));
+      if (entry.type === "follow_claim" && !sending) {
+        entry = await state.append(
+          dueFields(pending, mode),
+          currentRevisionEntry(state.records, decision)?.id ?? entry.id
+        );
+      }
       eligible.add(entry.id);
     } catch (error) {
       if (error instanceof LedgerConflictError) continue;

@@ -48,7 +48,8 @@ async function followCommand(args: string[], configPath?: string) {
   }
 
   async function readCurrent() {
-    return { current: currentConfig(), records: await ledger.readDays() };
+    const records = await ledger.readDays();
+    return { current: currentConfig(), records };
   }
 
   async function queueNotice(

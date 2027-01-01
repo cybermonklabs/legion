@@ -9,6 +9,7 @@ import {
   type FollowRecord,
   followMarker,
 } from "../../../skills/owner-proxy/scripts/kinds/follow/records.ts";
+import { followDeadline } from "../../../skills/owner-proxy/scripts/kinds/follow/steps.ts";
 import {
   type FollowDecision,
   type FollowDue,
@@ -32,8 +33,7 @@ import { WakeState } from "../../../skills/owner-proxy/scripts/lib/wake-state.ts
 
 const decided = "2026-03-02T20:00:00.000Z";
 const after = "2026-03-02T20:05:00.000Z";
-const dueAt = "2026-03-02T22:00:00.000Z";
-const firstWake = "2026-03-02T23:00:00.000Z";
+const firstWake = "2026-03-03T03:00:00.000Z";
 const repository = "example/deploy";
 const head = "a".repeat(40);
 const pull = "https://github.com/example/deploy/pull/9";
@@ -97,7 +97,7 @@ function due(decision: Omit<FollowDecision, "at" | "project">, step: FollowDue["
     decision: { ...decision, at: decided, project: "FIXTURE" },
     step,
     since: decided,
-    due: dueAt,
+    due: followDeadline(step, decided, config.due),
     stalls: 0,
   };
 }
@@ -650,7 +650,7 @@ function writeFixture(route: Route, scenario: Scenario, gate?: Gate, reportFile?
     writes,
     save,
     resume() {
-      now = "2026-03-03T00:00:00.000Z";
+      now = "2026-03-03T04:00:00.000Z";
       writer = replacement;
     },
     runtime(inspect: InspectFixture): FollowRuntime {

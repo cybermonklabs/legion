@@ -39,9 +39,17 @@ export function followDeadline(step: FollowStep, since: string, due: DueTimes): 
   return new Date(Date.parse(since) + due[clocks[step]]).toISOString();
 }
 
+export function currentFollowDeadline(
+  { decision, step, since }: Pick<FollowDue, "decision" | "step" | "since">,
+  due: DueTimes
+): string {
+  const start = since === decision.at ? (decision.interval?.upper ?? since) : since;
+  return followDeadline(step, start, due);
+}
+
 export function nextDue(decision: FollowDecision, due: DueTimes): FollowDue {
   const step = initialStep(decision.kind, decision.outcome);
-  const deadline = followDeadline(step, decision.interval?.upper ?? decision.at, due);
+  const deadline = currentFollowDeadline({ decision, step, since: decision.at }, due);
   const window = decision.interval
     ? Date.parse(decision.interval.upper) - Date.parse(decision.interval.lower)
     : 0;

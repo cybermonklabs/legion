@@ -6,7 +6,7 @@ import {
   provenUnsentReceipt,
 } from "./claims.ts";
 import { type FollowRecord, followFields, followMarker } from "./records.ts";
-import { followDeadline, progressFields } from "./steps.ts";
+import { progressFields } from "./steps.ts";
 import type {
   FollowActionResult,
   FollowDue,
@@ -44,7 +44,6 @@ export async function recordFollowStall(
   pending: FollowDue,
   claim: string,
   mode: "shadow" | "decide",
-  { now, due }: Pick<FollowSnapshot, "now" | "due">,
   {
     observed,
     delivery,
@@ -62,7 +61,6 @@ export async function recordFollowStall(
   const next = {
     ...pending,
     stalls: pending.stalls + 1,
-    due: followDeadline(pending.step, now.toISOString(), due),
   };
   const actionReceipt =
     typeof receipt === "object" && receipt.state === "confirmed"

@@ -144,7 +144,7 @@ test("follow records a read failure and stages the notice for the next wake", as
   await withLedger(async (directory, location) => {
     const ledger = openLedger(location);
     const first = (await ledger.readDays()).find((entry) => entry.id === id);
-    if (!first) throw new Error("Missing fixture decision");
+    if (!first?.item) throw new Error("Missing fixture decision");
     const { item, project, revision, decision } = first;
     await ledger.append(newEntry({ type: "start", kind: "proxy", session, actor: session, at }));
     const due = newEntry({

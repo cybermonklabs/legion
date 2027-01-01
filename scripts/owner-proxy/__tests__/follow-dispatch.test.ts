@@ -560,15 +560,19 @@ test("round four B6 a wake reports unreadable approval steps even with a confirm
     report: async () => ({ ownerDelivered: false, locallyRecorded: true, pending: [], errors: [] }),
     alwaysAsk: [],
   });
-  await prepareFollowWork(state, config, {
-    inspect: source.inspect,
-    async discoverGitHub() {
-      throw new Error("Unexpected GitHub read");
-    },
-    async probeDeployment() {
-      throw new Error("Unexpected deployment read");
-    },
-  });
+  await prepareFollowWork(
+    state,
+    { ...config, due: { ...config.due, approval: 14_400_000 } },
+    {
+      inspect: source.inspect,
+      async discoverGitHub() {
+        throw new Error("Unexpected GitHub read");
+      },
+      async probeDeployment() {
+        throw new Error("Unexpected deployment read");
+      },
+    }
+  );
   expect(await source.inspect(approval, mark, config, true)).toMatchObject({
     delivered: `${issueRef}/comment/${commentId}`,
   });
@@ -644,8 +648,24 @@ test("round four B4 exhausted KEY_IN_FLIGHT keeps the exact operation across ses
   expect(first.posted).toHaveLength(1);
   const second = fixture({ session: "agent-restarted", onPost: () => ({ status: "in_flight" }) });
   if (!checkpoint) throw new Error("No pending checkpoint");
+  const afterEdit = (at: string) => {
+    const runtime = make(second, at);
+    return {
+      ...runtime,
+      readDispatch: (path: string) => second.read(config, path),
+      async read() {
+        const snapshot = await runtime.read();
+        return { ...snapshot, due: { ...snapshot.due, answer: 28_800_000 } };
+      },
+    };
+  };
   await expect(
-    followWorker(make(second, "2026-12-20T17:00:00.000Z"), checkpoint.id)
+    followWorker(afterEdit("2026-12-20T17:00:00.000Z"), checkpoint.id)
+  ).resolves.toMatchObject({ state: "pending", entry: checkpoint.id });
+  expect(second.posted).toHaveLength(0);
+  expect(records.at(-1)).toEqual(checkpoint);
+  await expect(
+    followWorker(afterEdit("2026-12-20T19:01:00.000Z"), checkpoint.id)
   ).resolves.toMatchObject({ state: "pending" });
   expect(second.posted).toEqual(first.posted);
   expect(records.at(-1)?.action_key).toBe(checkpoint.action_key);
@@ -1034,10 +1054,13 @@ test.each([
       expect(settled?.state).toBe("committed_unattributed");
       expect(settled?.action_receipt).toBeUndefined();
       expect(settled?.delivery).toBeUndefined();
-      expect(settled).toMatchObject({ stalls: 1, next: { due: "2026-12-20T20:00:00.000Z" } });
+      expect(settled).toMatchObject({ stalls: 1, next: { due: "2026-12-20T15:00:00.000Z" } });
       const next = records.at(-1);
-      expect(next).toMatchObject({ type: "next_due", due: "2026-12-20T20:00:00.000Z" });
+      expect(next).toMatchObject({ type: "next_due", due: "2026-12-20T15:00:00.000Z" });
       if (scenario === "no read-back" && next) {
+        await expect(
+          followWorker(make(source, "2026-12-20T19:59:00.000Z"), next.id)
+        ).resolves.toEqual({ state: "inactive" });
         const resumed = await followWorker(make(source, "2026-12-20T21:00:00.000Z"), next.id);
         expect(resumed).toMatchObject({ state: "stalled" });
         expect(records.at(-1)).toMatchObject({ follow: { stalls: 2 } });

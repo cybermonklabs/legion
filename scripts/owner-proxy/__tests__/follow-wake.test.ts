@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createGitHubFollow } from "../../../skills/owner-proxy/scripts/kinds/follow/github.ts";
+import { followDue } from "../../../skills/owner-proxy/scripts/kinds/follow/records.ts";
 import type { FollowDecision } from "../../../skills/owner-proxy/scripts/kinds/follow/types.ts";
 import { prepareFollowWork } from "../../../skills/owner-proxy/scripts/kinds/follow/wake.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
@@ -75,6 +76,100 @@ test("only the overdue item with no source progress enters the follow-through wo
     evidence: "dispatch://EXAMPLE-4/comment/known",
     duration_ms: 7500000,
   });
+});
+
+test("an edited answer window takes effect on the next wake for an existing step", async () => {
+  const answered = decision("EXAMPLE", "config-edit");
+  let serial = 0;
+  let reads = 0;
+  const appendAnchors: (string | undefined)[] = [];
+  const unexpectedRead = async () => {
+    throw new Error("Unexpected external read");
+  };
+  const adapters = {
+    discoverGitHub: unexpectedRead,
+    probeDeployment: unexpectedRead,
+    async inspect() {
+      reads++;
+      return {};
+    },
+  };
+  const clock = (hours: number) => ({ due: { answer: hours * 3_600_000 } }) as ProxyConfig;
+  const wake = (time: string, records: WakeState["records"]) =>
+    new WakeState({
+      now: new Date(time),
+      records,
+      sources: [
+        {
+          kind: "questions",
+          mode: () => "shadow",
+          waiting: async () => ({ ok: true, count: 0, items: [] }),
+          full: async () => ({ ok: true, count: 0, items: [] }),
+        },
+      ],
+      append: async (fields, ifLatest) => {
+        appendAnchors.push(ifLatest);
+        return { ...fields, id: `wake-${++serial}`, at: time };
+      },
+      report: unexpectedRead,
+      alwaysAsk: [],
+    });
+
+  const first = wake("2026-03-02T20:30:00.000Z", [
+    { ...answered, decision: answered, type: "decision_observed", id: "decision" },
+  ]);
+  await prepareFollowWork(first, clock(4), adapters);
+  const original = first.records.at(-1);
+  expect(original?.due).toBe("2026-03-03T00:00:00.000Z");
+
+  const extended = wake("2026-03-03T00:15:00.000Z", [
+    ...first.records,
+    { ...answered, type: "cover_act", id: "cover", at: "2026-03-03T00:10:00.000Z" },
+  ]);
+  expect((await prepareFollowWork(extended, clock(6), adapters)).size).toBe(0);
+  expect(extended.records.at(-1)?.due).toBe("2026-03-03T02:00:00.000Z");
+  expect(appendAnchors.at(-1)).toBe(original?.id);
+  expect(reads).toBe(0);
+
+  const shortened = wake("2026-03-03T00:16:00.000Z", extended.records);
+  const eligible = await prepareFollowWork(shortened, clock(4), adapters);
+  const due = shortened.records.at(-1);
+  if (!due) throw new Error("The shortened deadline has no ledger entry");
+  expect(due).toMatchObject({ type: "next_due", due: "2026-03-03T00:00:00.000Z" });
+  expect([...eligible]).toEqual([due.id]);
+
+  const follow = followDue(due.follow);
+  const stall = "2026-03-03T00:30:00.000Z";
+  const priorRetry = { ...follow, stalls: 1, due: "2026-03-03T04:30:00.000Z" };
+  const retry = wake("2026-03-03T04:45:00.000Z", [
+    ...shortened.records,
+    {
+      ...answered,
+      id: "stalled",
+      type: "followed",
+      state: "stalled",
+      at: stall,
+      follow,
+      stalls: 1,
+      next: priorRetry,
+    },
+    {
+      ...answered,
+      id: "prior-retry",
+      type: "next_due",
+      at: stall,
+      follow: priorRetry,
+      due: priorRetry.due,
+    },
+  ]);
+  expect((await prepareFollowWork(retry, clock(6), adapters)).size).toBe(0);
+  expect(retry.records.at(-1)?.due).toBe("2026-03-03T02:00:00.000Z");
+  expect(reads).toBe(1);
+
+  const recheck = wake("2026-03-03T04:46:00.000Z", retry.records);
+  expect((await prepareFollowWork(recheck, clock(4), adapters)).size).toBe(1);
+  expect(recheck.records.at(-1)?.due).toBe("2026-03-03T00:00:00.000Z");
+  expect(reads).toBe(2);
 });
 
 test.each(["approved", "rejected"] as const)(
