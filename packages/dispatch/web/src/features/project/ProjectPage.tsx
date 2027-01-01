@@ -17,6 +17,7 @@ import { QueryError } from "../../components/QueryError";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import { type TabDefinition, Tabs, tabButtonId } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
+import { useUserPreference } from "../../hooks/userPreference";
 import { pressNow } from "../../lib/first-load";
 import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";
 import {
@@ -46,7 +47,6 @@ import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { useUserPreference } from "../shell/userPreference";
 import { openIssueStatuses } from "./board-model";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";

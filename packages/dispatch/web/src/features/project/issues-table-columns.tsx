@@ -9,6 +9,7 @@ import { ClaimChip } from "../../components/list/holder";
 import { LabelsGroup } from "../../components/list/labels";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
+import { issueIsUnread, UnreadDot } from "../../components/list/UnreadDot";
 import { rangeWords } from "../../components/RangeFilter";
 import { TruncatedText } from "../../components/TruncatedText";
 import type { LayoutColumns } from "../../components/table-layout";
@@ -42,7 +43,6 @@ import {
   type Item,
   matchesFilters,
 } from "./issues-table-model";
-import { issueIsUnread, UnreadDot } from "./UnreadDot";
 
 declare module "@tanstack/react-table" {
   interface ColumnMeta<TData extends RowData, TValue> {
