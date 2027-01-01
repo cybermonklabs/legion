@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  Five document routes of `/api/v1` are removed, and a call of one answers `410 API_V1_ENDED`. Each has a route of `/api/v2` that does the same work:
+
+  - `GET /api/v1/artifacts/{id}/blocks/{block_id}`: `GET /api/v2/artifacts/{id}/blocks/{block_id}`.
+  - `POST /api/v1/issues/{key}/artifacts/{slug}/edits` and `POST /api/v1/projects/{key}/artifacts/{slug}/edits`: `POST /api/v2/artifacts/{id}/edits`.
+  - `POST /api/v1/issues/{key}/artifacts/{slug}/versions` and `POST /api/v1/projects/{key}/artifacts/{slug}/versions`: `POST /api/v2/artifacts/{id}/versions`.
+
+  A caller that knows a document by its slug reads its id from `GET /api/v2/issues/{key}/artifacts?slug=` or `GET /api/v2/projects/{key}/artifacts?slug=`.
+time: 2027-01-01T09:30:00Z
+custom:
+  Issue: INFRA-10464
