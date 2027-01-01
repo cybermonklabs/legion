@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "apply.go",
         "awaited_receipts.go",
+        "compare_losses.go",
         "copy_shape.go",
         "copy_token.go",
         "dispatch_checks.go",
