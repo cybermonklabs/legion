@@ -134,14 +134,14 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 			files[name] = heldMigration(t, at)
 		}
 	}
-	again := writtenByMore(files)
+	again, reasons := writtenByMore(files), writtenForDirectPosts()
 	for _, object := range slices.Sorted(maps.Keys(again)) {
 		unexplained := slices.DeleteFunc(slices.Clone(again[object]), func(file string) bool { return writtenAgainBy[file] != "" })
-		if writtenAgain[object] == "" && len(unexplained) > 1 {
+		if reasons[object] == "" && len(unexplained) > 1 {
 			t.Errorf("%v write %s: write it once, in its last form, where what it reads exists, or say in writtenAgain why not", again[object], object)
 		}
 	}
-	for object := range writtenAgain {
+	for object := range reasons {
 		if again[object] == nil {
 			t.Errorf("only one file writes %s by now, and writtenAgain still names it", object)
 		}
@@ -161,4 +161,43 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 	if got, want := slices.Sorted(maps.Keys(control)), []string{"function f", "policy p on a", "policy q on b", "trigger g on a"}; !slices.Equal(got, want) {
 		t.Errorf("control: the reader finds %v written twice, want %v", got, want)
 	}
+}
+
+// writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.
+func writtenForDirectPosts() map[string]string {
+	again := maps.Clone(writtenAgain)
+	for reason, objects := range map[string][]string{
+		"the first one gives a row the same keys unless it is a direct post or names one, and such a row gets its keys from the steps of direct posts": {
+			"function comment_block_state_row_security_stamp", "function comment_block_texts_row_security_stamp", "function comment_blocks_row_security_stamp",
+			"function comment_deliveries_row_security_stamp", "function comment_fallback_copies_row_security_stamp",
+			"function comment_mentions_row_security_stamp", "function comment_thread_follows_row_security_stamp", "function comments_row_security_stamp",
+			"function delivery_intents_row_security_stamp", "function going_events_row_security_stamp", "function going_request_posts_row_security_stamp",
+			"function going_request_sources_row_security_stamp", "function item_person_mentions_row_security_stamp",
+			"function kept_delivery_expiries_row_security_stamp", "function post_body_history_row_security_stamp", "function user_threads_row_security_stamp",
+			"function write_suggestions_row_security_stamp",
+		},
+		"no row keeps what the first one answered": {
+			"function dispatch_comment_anchor_keys", "function dispatch_comment_block_anchor_keys", "function dispatch_comment_receipt_event_keys",
+			"function dispatch_comment_search_keys", "function dispatch_direct_message_keys", "function dispatch_session_failed_delivery_event_keys",
+			"function dispatch_status_comments", "function dispatch_text_version_search_keys",
+		},
+		"the first one judges the columns that stand then, and the later one also the owner and the further projects that these files add": {
+			"policy dispatch_row_security on comment_block_state", "policy dispatch_row_security on comment_block_texts",
+			"policy dispatch_row_security on comment_blocks", "policy dispatch_row_security on comment_deliveries",
+			"policy dispatch_row_security on comment_fallback_copies", "policy dispatch_row_security on comment_mentions",
+			"policy dispatch_row_security on comment_thread_follows", "policy dispatch_row_security on comments",
+			"policy dispatch_row_security on search_text_versions",
+		},
+		"the first ones pass on the project of a comment alone, and no comment before the direct posts has an owner or gives its broadcast a project": {
+			"function comments_row_security_propagate",
+		},
+		"the later one only locks the comments of a document in the order of their creation, and no row keeps a lock": {
+			"function artifacts_row_security_propagate",
+		},
+	} {
+		for _, object := range objects {
+			again[object] = reason
+		}
+	}
+	return again
 }
