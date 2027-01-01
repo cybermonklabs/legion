@@ -18,7 +18,9 @@ import {
   pressOfWrite,
   type WritePress,
 } from "../../components/focus-place";
+import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
+import { type ReadAgainFocus, useReadAgainFocus } from "../../components/read-again-focus";
 import { StepButton } from "../../components/StepButton";
 import {
   TableBody,
@@ -29,7 +31,6 @@ import {
   TableRow,
   TableShell,
 } from "../../components/TableShell";
-import { textMutedOnCanvas } from "../../theme/classes";
 import { linkText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 
@@ -97,19 +98,18 @@ function FinishedIssueRow({ issue }: { issue: FinishedIssue }): ReactNode {
   );
 }
 
+export interface FinishedIssuePage {
+  failed?: { readonly retry: () => void; readonly retrying: boolean } | undefined;
+  focus: ReadAgainFocus;
+  page: PageOfFinishedIssue | undefined;
+  setOffset: (offset: number) => void;
+}
+
 interface FinishedRequest {
   readonly id: string;
   readonly offset: number;
   readonly opened: boolean;
   readonly project: string | undefined;
-}
-
-export interface FinishedRead {
-  readonly failed: boolean;
-  readonly page: PageOfFinishedIssue | undefined;
-  readonly readAgain: () => void;
-  readonly reading: boolean;
-  readonly setOffset: (offset: number) => void;
 }
 
 export function useFinishedIssues(
@@ -118,7 +118,7 @@ export function useFinishedIssues(
 ): {
   readonly denied: boolean;
   readonly opening: boolean;
-  readonly read: FinishedRead | undefined;
+  readonly pages: FinishedIssuePage | undefined;
 } {
   const [request, setRequest] = useState<FinishedRequest>(() => ({
     id: crypto.randomUUID(),
@@ -142,27 +142,28 @@ export function useFinishedIssues(
     gcTime: 0,
     queryKey: [...options.queryKey, request.id],
   });
+  const focus = useReadAgainFocus({ holder: heading, readingAgain: query.isFetched });
   useEffect(() => {
     const change = pageChange.current;
-    if (query.data === undefined || change === null) return;
-    pageChange.current = null;
     const title = heading.current;
-    if (title === null) return;
+    if (!query.isFetched || change === null || title === null) return;
+    pageChange.current = null;
     if (focusLost() || focusOnHeldControlLanding(change.press, title)) focusOnMount(title);
-  }, [heading, query.data]);
+  }, [heading, query.isFetched]);
   if (project === undefined) {
-    return { denied: false, opening: false, read: undefined };
+    return { denied: false, opening: false, pages: undefined };
   }
   const denied =
     query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404);
   return {
     denied,
-    opening: !denied && !request.opened && !query.isSuccess,
-    read: {
-      failed: query.isError,
+    opening: !denied && !request.opened && !query.isFetched,
+    pages: {
+      failed: query.isError
+        ? { retry: () => void query.refetch(), retrying: query.isFetching }
+        : undefined,
+      focus,
       page: query.data,
-      readAgain: () => void query.refetch(),
-      reading: query.isFetching,
       setOffset: (offset) => {
         pageChange.current = { press: pressOfWrite() };
         setRequest({ id: crypto.randomUUID(), offset, opened: true, project });
@@ -171,33 +172,30 @@ export function useFinishedIssues(
   };
 }
 
-export function ProjectFinishedIssues({ read }: { readonly read: FinishedRead }): ReactNode {
-  if (read.page !== undefined) {
-    return <FinishedIssues page={read.page} setOffset={read.setOffset} />;
-  }
-  if (read.failed) {
-    return (
-      <QueryError
-        message="Could not load this project's finished issues."
-        onRetry={read.readAgain}
-        retrying={read.reading}
-      />
-    );
-  }
-  return <p className={textMutedOnCanvas}>Loading finished issues…</p>;
-}
-
-function FinishedIssues({
+export function ProjectFinishedIssues({
+  failed,
+  focus,
   page,
   setOffset,
-}: {
-  page: PageOfFinishedIssue;
-  setOffset: (offset: number) => void;
-}): ReactNode {
+}: FinishedIssuePage): ReactNode {
+  if (failed !== undefined) {
+    return (
+      <div {...focus}>
+        <QueryError
+          message="Could not load this project's finished issues."
+          onRetry={failed.retry}
+          retrying={failed.retrying}
+        />
+      </div>
+    );
+  }
+  if (page === undefined) {
+    return <LoadingLine>Loading finished issues…</LoadingLine>;
+  }
   const issues = page.items ?? [];
   const nextOffset = page.offset + page.limit;
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-1" {...focus}>
       <TableShell holdsControls label="Finished issues" size="compact">
         <TableHead>
           <TableHeadCell>Issue</TableHeadCell>

@@ -9,6 +9,7 @@ import {
   projectAsksWaitingCountQuery,
   projectsQuery,
 } from "../../api/queries";
+import { useReadAfterGap } from "../../api/read-after-gap";
 import { armAcceptedPress } from "../../components/focus-place";
 import { useReadPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -48,7 +49,7 @@ import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { LateAccessPanel } from "./LateAccessPanel";
 import {
-  type FinishedRead,
+  type FinishedIssuePage,
   ProjectFinishedIssues,
   useFinishedIssues,
 } from "./ProjectFinishedIssues";
@@ -86,17 +87,17 @@ export function ProjectPage(): ReactNode {
   if (finished.denied) {
     return <NotFoundPage />;
   }
-  if (finished.opening && finished.read !== undefined) {
-    return <ProjectFinishedIssues read={finished.read} />;
+  if (finished.opening) {
+    return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
-  return <ProjectPageContent finished={finished.read} heading={heading} />;
+  return <ProjectPageContent finishedPages={finished.pages} heading={heading} />;
 }
 
 function ProjectPageContent({
-  finished,
+  finishedPages,
   heading,
 }: {
-  finished: FinishedRead | undefined;
+  finishedPages: FinishedIssuePage | undefined;
   heading: RefObject<HTMLHeadingElement | null>;
 }): ReactNode {
   const address = usePageAddress();
@@ -131,12 +132,14 @@ function ProjectPageContent({
   const projects = useQuery({
     ...projectsQuery(),
     refetchOnMount: (query) =>
-      route?.kind === "finished" &&
+      finishedPages !== undefined &&
       query.state.data?.some(({ key }) => key === projectKey) === false
         ? "always"
         : true,
   });
   const project = projects.data?.find((candidate) => candidate.key === route?.project);
+  const [listRead] = useReadAfterGap(finishedPages === undefined ? [] : [projectsQuery().queryKey]);
+  const named = listRead === undefined || listRead === "answered";
   const sources = useQuery({
     ...projectArchitectureSourcesQuery(projectKey ?? ""),
     enabled: projectKey !== undefined,
@@ -171,7 +174,9 @@ function ProjectPageContent({
   useDocumentTitle(
     project === undefined || route === undefined
       ? "Not found · Dispatch"
-      : `${route.project} · ${project.name} · Dispatch`,
+      : named
+        ? `${route.project} · ${project.name} · Dispatch`
+        : `${route.project} · Dispatch`,
     !standaloneAccess
   );
   const retiredTab = retiredProjectTabRedirect(address.pathname);
@@ -193,7 +198,7 @@ function ProjectPageContent({
   }
   if (
     projects.isPending ||
-    (route?.kind === "finished" && project === undefined && projects.isFetching)
+    (finishedPages !== undefined && project === undefined && projects.isFetching)
   ) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
@@ -246,10 +251,10 @@ function ProjectPageContent({
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
             ref={heading}
-            tabIndex={activeTab === "finished" ? -1 : undefined}
-            title={project.name}
+            tabIndex={finishedPages === undefined ? undefined : -1}
+            title={named ? project.name : route.project}
           >
-            {project.name}
+            {named ? project.name : route.project}
           </h1>
           <Link
             className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 text-xs font-semibold md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}
@@ -384,7 +389,9 @@ function ProjectPageContent({
         id="project-finished-panel"
         role="tabpanel"
       >
-        {finished === undefined ? null : <ProjectFinishedIssues read={finished} />}
+        {activeTab === "finished" && finishedPages !== undefined ? (
+          <ProjectFinishedIssues {...finishedPages} />
+        ) : null}
       </div>
     </section>
   );
