@@ -28,7 +28,7 @@ interface AddedFollows {
 }
 
 export class FollowedTopics extends Set<string> {
-  readonly #asked = new Map<string, number>();
+  readonly #asked = new Set<string>();
   readonly #isAskedElsewhere: (topic: string) => boolean;
 
   constructor(
@@ -48,14 +48,14 @@ export class FollowedTopics extends Set<string> {
   }
 
   asked(): readonly string[] {
-    return [...this.#asked.keys()];
+    return [...this.#asked];
   }
 
-  ask(named: Iterable<string>, turn = 0): boolean {
+  ask(named: Iterable<string>): boolean {
     const before = this.#asked.size;
     for (const topic of named) {
       const full = normalizeSubscriptionTopic(topic);
-      if (this.has(full)) this.#asked.set(full, Math.max(turn, this.#asked.get(full) ?? 0));
+      if (this.has(full)) this.#asked.add(full);
     }
     return this.#asked.size > before;
   }
@@ -64,8 +64,8 @@ export class FollowedTopics extends Set<string> {
     return endedTopics(named, (topic) => this.#asked.has(topic) || this.#isAskedElsewhere(topic));
   }
 
-  unask(topic: string, before = Number.POSITIVE_INFINITY): boolean {
-    return (this.#asked.get(topic) ?? before) < before && this.#asked.delete(topic);
+  unask(topic: string): boolean {
+    return this.#asked.delete(topic);
   }
 
   override delete(topic: string): boolean {

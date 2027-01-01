@@ -2590,7 +2590,7 @@ interface ChannelSessionLaterOf<Turns> {
   replaced: (reason: string) => void
   removalFollows: Pick<
     RemovalHost,
-    "turns" | "isFollowed" | "isFollowedAfter" | "cleared" | "inTurn" | "unfollow"
+    "turns" | "isFollowed" | "isFollowedAfter" | "cleared" | "inTurn" | "inChange" | "unfollow"
   > & {
     readonly drop: (topics: readonly string[]) => void
   }
@@ -3694,6 +3694,7 @@ function installRelay(
       topicForms(topic).some((form) => userTopics.has(form)) &&
       topicTurns.isFollowedAfter(topic, askedAt),
     inTurn: (_topics, ask) => serialized(ask),
+    inChange: (_topics, change) => change(),
     cleared: (topics) => refusalOf(ledger.released(topics)),
     async unfollow(topics) {
       try {
@@ -4052,7 +4053,6 @@ function installRecordRestore(
     showNotice,
     showStatus,
     ledger,
-    userTopics,
     deliveryReply,
     tellAnswer,
     bridgeQueue,
@@ -4137,7 +4137,6 @@ function installRecordRestore(
         sessionID: sessionId,
         signal: AbortSignal.any([recordsEnd.signal, removalsEnd.signal]),
         dispatch: async (ms) => await options.dispatch?.(ms),
-        followed: userTopics,
         ...later.removalFollows,
         async claim(request, isKept) {
           await ledger.followedChanged()
@@ -5861,9 +5860,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         const reading = takeSavedFollows()
         const { requested, followedBefore, fresh } = userTopics.follow(topics, vars.directSubject)
         const askedAt = Date.now()
-        const asked = topicTurns.wait(requested, askedAt)
-        topicTurns.follow(requested, askedAt, asked.turn)
-        asked.end()
+        topicTurns.follow(requested, askedAt)
+        const followedFrom = topicTurns.newest()
         for (const topic of fresh) followedTopics.follow(topic)
         const isChanged = userTopics.ask(topics) || fresh.length > 0
         if (vars.relay?.sessionID === sessionID) vars.relay.delivery.resumeFollows(fresh)
@@ -5879,7 +5877,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         }
         let isSaved = !isChanged || (await ledger.followedChanged())
         if (vars.relay?.sessionID === sessionID) {
-          const kept = fresh.filter((topic) => userTopics.has(topic) && !asked.isOvertaken(topic))
+          const kept = fresh.filter((topic) => userTopics.has(topic) && !topicTurns.isLeftSince(topic, followedFrom))
           vars.relay.delivery.adoptFollows(kept, askedAt)
         }
         const sameSession = (): void => {
