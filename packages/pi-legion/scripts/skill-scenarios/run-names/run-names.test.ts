@@ -51,7 +51,7 @@ test("run-fields.ts refuses each owner case list whose names the contracts refus
     [{ ...valid, case: "Madeup" }],
     [{ ...valid, case: "9lives" }],
     [{ ...valid, case: "different" }],
-    [{ ...valid, issue: "invalid" }],
+    [{ ...valid, issue: "INFRA5690" }],
     [{ ...valid, set: "unrecognized" }],
   ]) {
     expect(() => OwnerCases.parse(list)).toThrow();
