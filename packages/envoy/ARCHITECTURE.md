@@ -572,9 +572,9 @@ The four share one module, which pins their dependency versions, and one image; 
   `pmdoc.ValidDocument.Edited`, `pmdoc.BlockTexts` and `pmdoc.MarkSplits` know a block they have read by its node, so a write into that node would also make their answers stale.
   A function that writes in place, such as `pmdoc.EnsureBlockIDs`, is given a tree of the caller's own: a fresh parse, or a `Clone`.
 
-- `internal/dispatch/asks` alone writes an ask, but for the restore of the decisions step (`internal/dispatch/docs/decision_restore.go`), and hands every other package what it reads of one.
+- `internal/dispatch/asks` alone writes an ask, and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
-  `asks.SettleAtOnce` and `asks.CatchUpFollower`, through which the catch-up of the decisions step writes, take no such proof; they and the restore go with that step.
+  `asks.SettleAtOnce`, through which a seed of a test database writes, takes no such proof.
   A write leaves its result with the transaction (`asks.Unsent`), and the next write of the same ask starts from it and not from the table.
   Who follows an ask, and whom it waits on, are read from the tables.
   It hands its caller the event to append, and a commit that misses one of those events fails, so no ask changes without an open page hearing of it.
@@ -582,7 +582,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Asks know no document: `docs` calls them for the asks a document holds, and what touches an ask and a document at once is a use case.
   `docs` decides what a new version leaves of an ask's anchor; `asks` writes the row and hands out the event.
 
-- Others read an ask through `internal/dispatch/asks`, and no other subject names its tables but the graph's census and references, the store and the reads at a past time, which copy none of its rules, and the decisions step of `docs`, until that step goes.
+- Others read an ask through `internal/dispatch/asks`, and no other subject names its tables but the graph's census and references, the store and the reads at a past time, which copy none of its rules.
   A read that names no issue, document or ask leaves out what its reader may not see, by one rule (`access.OwnedRowClause`); the caller of one that names them has judged them before.
   The list of what a person said to asks (`asks.Reads.SaidBy`) uses the narrower `access.ProjectClause`: a row of no project is of an ask on a file of an agent's conversation, which has no address that the list could give, and the wider rule names the ask, which `person_answers_page` does not hold, so each count would read the table in place of the index alone.
   The functions that end in `Unchecked` and the select `Judged` hold no such rule.
@@ -1266,10 +1266,20 @@ The four share one module, which pins their dependency versions, and one image; 
   No route reads its request body after its header, so that deadline cuts no handler's own read.
   A request with no body gets none, since a passed read deadline on net/http's background read would cancel the request's context.
 
+- The answer boundary also owns the read deadline beside the write deadlines, so one owner holds every bound of an answer.
+  It gives a `GET` or `HEAD` a default bound, counted from the moment the boundary receives it, for its answer's header to reach net/http.
+  At that bound it ends the request's context with a cause of its own (`accesslog.ErrReadDeadline`), from a timer, so a database call returns at once and nothing races the handler.
+  The timer stops when the handler declares a download, an event stream, a streamed listing's end or an upgrade, and when the header reaches net/http, where the bound of the answer's kind takes over; a route's own bound (`httpanswer.DeclareReadBound`) moves it, and a declaration after the deadline passed revives nothing.
+  A route whose code bounds a read longer than the default declares its bound right before the read that bound covers, and again before each later read that has a bound of its own, so one read's time takes nothing from the next one's.
+  A route whose answers production's access log shows reaching their header after the default declares its bound before its first database read; a bound that is one route's alone is that route's `Deadline` in the route table.
+  When the deadline passed before the header, the boundary sends `503 REQUEST_TIMEOUT` in place of whatever the handler answers or declares, since it cannot tell a complete answer from one whose reads the deadline cut; a recovered panic keeps its fixed 500, and an `http.ErrAbortHandler` after the 503 counts as the handler's return.
+  The boundary stands outside the layers that put a header on every answer, so its fixed 500 and 503 drop the handler's headers and keep those layers' by name; a layer that adds such a header adds its name to the boundary's list.
+  The access log tells this deadline from a client's close by the context's cause, and an error line that a client's close skips is skipped for it too (`accesslog.ClosedByClient`, and `store.EndedByClient` where the code holds no response).
+
 - Recovery before transport commitment discards stale headers, keeping a `Connection: close` that the server or a layer set, and returns the fixed JSON 500.
   After commitment or a socket upgrade, recovery closes the connection without sending a second status.
   The answer boundary completes the request's own access-log row after recovery and final flushing, so a cut or a failed final flush shows on that row.
-  The row reads one outcome, the highest of those that happened, in this order: a recovered panic's 500, a write-deadline cut, the boundary's abort of a panic after commitment, a client close, a plain abort (`http.ErrAbortHandler` or a failed write).
+  The row reads one outcome, the highest of those that happened, in this order: a recovered panic's 500, a write-deadline cut, the boundary's abort of a panic after commitment, the read deadline's 503, a client close, a plain abort (`http.ErrAbortHandler` or a failed write).
   `docs/site/src/content/docs/dispatch/server/access-log.md` gives each bound and describes the deadline and panic fields.
 
 - The packages `api`, `api/core` and `api/github` start no bare goroutine: each runs on a count the server owns (`duty.Work`), or on a count that a function owns and joins before it returns (a local `duty.Work` or a `duty.Group`) where shutdown waits for that function.

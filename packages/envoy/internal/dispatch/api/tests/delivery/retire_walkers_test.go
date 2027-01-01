@@ -18,44 +18,32 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// If this test fails because it is brittle, delete it.
-func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError(t *testing.T) {
+func TestAnIssueWhoseDecisionsDocumentIsRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError(t *testing.T) {
 	t.Parallel()
 	logs, logger := apitest.ServerLog()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Logger: logger, DocumentLogger: logger})
 	documents := deps.Docs.(*docs.Service)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	type converted struct {
+	type retired struct {
 		what, key, ask, decisions string
 		version                   int
 	}
-	var issues []*converted
+	var issues []*retired
 	for _, spec := range []struct{ what, markdown string }{
 		{"with an open ask", "A spec.\n\n:::ask{#q1 urgency=\"low\" multiple=\"false\"}\nShould the census print the corpus size?\n:::\n"},
 		{"with no ask", "A spec with no ask.\n"},
 	} {
 		issue := apitest.CreateSpecIssue(t, handler, "CORE", spec.markdown)
 		apitest.SettleIssue(t, documents, issue.Key)
-		held := &converted{what: spec.what, key: issue.Key}
+		held := &retired{what: spec.what, key: issue.Key}
 		if strings.Contains(spec.markdown, ":::ask") {
 			held.ask = apitest.BlockAskID(t, handler, issue.Key, "q1")
 		}
 		held.decisions = apitest.SeedDecisionsDocument(t, database, documents, issue.Key, "# Decisions\n\n## Transport\n\nHTTP it is.\n")
 		issues = append(issues, held)
 	}
-	step := docs.NewDecisionStep(database, "", nil)
-	step.UseDocuments(documents)
-	pass, err := step.RestoreAndConvert(context.Background(), "CORE", true, false)
-	done, failed := pass.Done, pass.Failed
-	if err != nil || len(failed) > 0 || len(done) != len(issues) {
-		t.Fatalf("the decisions step answered %+v, %+v, %v, want each of the %d issues converted", done, failed, err, len(issues))
-	}
-	for _, result := range done {
-		if !result.Retired {
-			t.Fatalf("the decisions step did %+v, want the issue's decisions document retired", result)
-		}
-	}
 	for _, issue := range issues {
+		apitest.RetireTestDocument(t, database, issue.decisions)
 		issue.version = apitest.LatestVersion(t, database, issue.decisions).Number
 	}
 	mark := logs.Len()

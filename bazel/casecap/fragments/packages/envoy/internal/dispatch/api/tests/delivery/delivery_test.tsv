@@ -76,7 +76,6 @@
 ["TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead"]	300
 ["TestAnEventAnotherTaskCommittedReachesThisHub"]	300
 ["TestAnIssueTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain"]	300
-["TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError"]	300
 ["TestAnUnboundPersonalDeployNamesItsProvedAccount"]	300
 ["TestAnUnnamedLiveCheckReadsTheOnlyProgram"]	300
 ["TestCIReconcilePassesAnswersAnEmptyListWhenNoPassHasRun"]	300
