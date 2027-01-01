@@ -4852,6 +4852,9 @@ mod tests {
         (done == 0).then_some(()).ok_or_else(|| format!("UNKNOWN: {kind:?}: {}", io::Error::last_os_error()))
     }
 
+    /// What somebody does to an overlay, whose top directory it is given.
+    type Does = fn(&Path);
+
     /// An overlay at `at/all`, on a file system in memory at `at`. In the layer below are `top/d/e/f` and `top/d/file`. Through the
     /// overlay come `top/d/before`, which puts `top` and `d` into the layer on top too, and `top/m/file`, which is only there. What
     /// changes after it gets a time of a later tick.
@@ -4895,14 +4898,14 @@ mod tests {
             return;
         }
         let root = std::env::temp_dir().join(format!("incremental-overlay-way-{}", std::process::id()));
-        let writes: fn(&Path) = |top| fs::write(top.join("d/e/x"), "").unwrap();
-        let beside: fn(&Path) = |top| fs::create_dir(top.join("new")).unwrap();
-        let rights: fn(&Path) = |top| fs::set_permissions(top.join("d"), fs::Permissions::from_mode(0o700)).unwrap();
-        let away: fn(&Path) = |top| {
+        let writes: Does = |top| fs::write(top.join("d/e/x"), "").unwrap();
+        let beside: Does = |top| fs::create_dir(top.join("new")).unwrap();
+        let rights: Does = |top| fs::set_permissions(top.join("d"), fs::Permissions::from_mode(0o700)).unwrap();
+        let away: Does = |top| {
             fs::rename(top.join("m"), top.join("n")).and_then(|()| fs::rename(top.join("n"), top.join("m"))).unwrap()
         };
         // What happens after the moment, the directory on the way to its `file`, and what is said of that.
-        let cases: [(&str, &[fn(&Path)], &str, Since); 4] = [
+        let cases: [(&str, &[Does], &str, Since); 4] = [
             ("the first write below it from below", &[writes], "d", Since::Same),
             ("that, and a new name beside it", &[writes, beside], "d", Since::Changed),
             ("other rights", &[rights], "d", Since::Changed),
@@ -4942,14 +4945,14 @@ mod tests {
             return;
         }
         let root = std::env::temp_dir().join(format!("incremental-overlay-tree-{}", std::process::id()));
-        let writes: fn(&Path) = |top| fs::write(top.join("d/e/x"), "").unwrap();
-        let makes: fn(&Path) = |top| fs::create_dir(top.join("new")).unwrap();
-        let elsewhere: fn(&Path) = |top| fs::write(top.join("m/own"), "").unwrap();
+        let writes: Does = |top| fs::write(top.join("d/e/x"), "").unwrap();
+        let makes: Does = |top| fs::create_dir(top.join("new")).unwrap();
+        let elsewhere: Does = |top| fs::write(top.join("m/own"), "").unwrap();
         // Opens the file for writing and writes nothing, which copies it into the layer on top all the same.
-        let opens: fn(&Path) = |top| drop(File::options().write(true).open(top.join("d/e/f")).unwrap());
-        let rights: fn(&Path) = |top| fs::set_permissions(top.join("d"), fs::Permissions::from_mode(0o700)).unwrap();
+        let opens: Does = |top| drop(File::options().write(true).open(top.join("d/e/f")).unwrap());
+        let rights: Does = |top| fs::set_permissions(top.join("d"), fs::Permissions::from_mode(0o700)).unwrap();
         // What happens after the moment, what of that is the unit's own, and whether all else is as it was.
-        let cases: [(&str, &[fn(&Path)], &[&str], bool); 4] = [
+        let cases: [(&str, &[Does], &[&str], bool); 4] = [
             ("the unit's first write below it from below", &[writes], &["d/e/x"], true),
             ("that, and a directory that the unit made beside it", &[writes, makes], &["d/e/x", "new/"], false),
             ("a stranger's first write below it from below", &[elsewhere, opens], &["m/own"], false),
