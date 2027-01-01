@@ -792,11 +792,9 @@ func (c comparison) derivedAt(result displaymodel.CheckResult) *model.CheckBasis
 }
 
 func basisAt(bases []model.CheckBasis, stands func(model.CheckBasis) bool) *model.CheckBasis {
-	at := -1
-	for index, basis := range bases {
-		if stands(basis) && (at < 0 || bases[at].Merged && !basis.Merged) {
-			at = index
-		}
+	at := slices.IndexFunc(bases, func(basis model.CheckBasis) bool { return !basis.Merged && stands(basis) })
+	if at < 0 {
+		at = slices.IndexFunc(bases, stands)
 	}
 	if at < 0 {
 		return nil
@@ -816,11 +814,14 @@ func (c *ComparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 	}
 	repo := c.commitRepositoryName(ctx, issueKey, result.CommitRepo)
 	return basisAt(bases, func(basis model.CheckBasis) bool {
+		if !atCommit(basis) {
+			return false
+		}
 		against := basis.Repo
 		if basis.HeadRepo != "" {
 			against = c.commitRepositoryName(ctx, issueKey, &basis.HeadRepo)
 		}
-		return atCommit(basis) && strings.EqualFold(against, repo)
+		return strings.EqualFold(against, repo)
 	})
 }
 

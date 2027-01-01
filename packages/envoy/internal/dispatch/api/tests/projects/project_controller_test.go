@@ -355,8 +355,8 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 		published := rig.Publish(t, apitest.PrivateTestProject, new("private-controller-session"), 1)
 		apitest.RequireTaken(t, "publish own private controller", published, http.StatusOK)
 		privatePath := apitest.ControllerAPIPath(apitest.PrivateTestProject)
-		read := rig.Send(t, "controller", http.MethodGet, privatePath, nil)
-		apitest.RequireRefused(t, read, http.StatusNotFound, apicode.ProjectNotFound.V1Name())
+		read := rig.Send(t, "controller", http.MethodGet, apitest.ControllerReadPath(apitest.PrivateTestProject), nil)
+		apitest.RequireRefused(t, read, http.StatusNotFound, apicode.ProjectNotFound.Name())
 		clear := rig.Send(t, "controller", http.MethodPut, privatePath, map[string]any{"session": nil})
 		apitest.RequireRefused(t, clear, http.StatusForbidden, apicode.ProjectScope.V1Name())
 		want := apitest.DecodeBody[apitest.ControllerAPIRecord](t, published)
@@ -489,7 +489,7 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 	}
 	readController := func(t *testing.T) apitest.ControllerAPIRecord {
 		t.Helper()
-		read := rig.AsPerson(t, http.MethodGet, path, nil)
+		read := rig.AsPerson(t, http.MethodGet, apitest.ControllerReadPath(project), nil)
 		apitest.RequireTaken(t, "read controller of "+project, read, http.StatusOK)
 		return apitest.ControllerAPIRecord(apitest.DecodeBody[legionwire.ProjectControllerRecord](t, read))
 	}

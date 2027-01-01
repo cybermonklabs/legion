@@ -101,7 +101,7 @@ type compiledManifest struct {
 	admitted map[string]map[string]bool
 	placed   map[string]bool
 	maxSince int
-	// json is the manifest as GET /api/v1/schema/blocks serves it (SchemaJSON), held as compiled
+	// json is the manifest as GET /api/v2/block-schema serves it (SchemaJSON), held as compiled
 	// so a reader takes the whole manifest in one load rather than encoding it again per request.
 	json   []byte
 	source []byte
