@@ -217,7 +217,7 @@ func (g *landingGitHub) layerChecks(top int) map[string]string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	checks := map[string]string{}
-	for _, layer := range g.stacks[top] {
+	for _, layer := range g.through(top) {
 		head := g.pulls[layer].head
 		checks[head] = g.checks[head]
 	}

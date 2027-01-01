@@ -27,7 +27,7 @@ type Input struct {
 
 // Build is the group of in's pass: the ready pull requests in delivery-rank order, a stack's
 // unbroken run of ready layers from its lowest one up as one unit, also a chain made by hand
-// (mergewindow.HandChains), which the landing makes a GitHub stack right before its one merge call.
+// (mergewindow.HandChains), which the landing makes a GitHub stack in a step before it merges it.
 func Build(in Input) Group {
 	in.Snapshot = mergewindow.HandChains(in.Snapshot)
 	size := in.Size

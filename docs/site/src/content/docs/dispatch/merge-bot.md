@@ -782,6 +782,24 @@ each unit not merged yet it:
    merge made.
    If the observed facts use an older base or the recorded window input changed, the bot waits
    for a new evaluation. It posts no success in that step.
+   A unit of a chain made by hand then becomes a GitHub stack in a step of its own, with the
+   layers of that chain above the unit. The bot reads each of those layers from GitHub: open, at
+   the head the window read, which for a member is its tested head, the lowest on the default
+   branch and each other one on the head branch of the layer below. A member that is not so stops
+   the unit; a layer above the unit that is not so stays out of the stack, with the layers above
+   it. The bot reads `GET /repos/{owner}/{repo}/stacks?pull_request={bottom}`, and makes no call
+   where the stack's open layers start with the chain, as after a restart. Otherwise it makes
+   `POST /repos/{owner}/{repo}/stacks` of the chain where no open stack holds its lowest layer,
+   or adds the layers above through `POST /repos/{owner}/{repo}/stacks/{n}/add` where the stack's
+   open layers are the chain's lowest ones. It never makes a stack on another stack's branch.
+   After a call that fails it reads the stack again, so a lost answer to a call GitHub carried out
+   counts as made. The bot posts no success in that step. It waits for a window read that holds
+   the stack, so the unit merges as a GitHub stack's unit, with each layer's readiness, review
+   decision and rules read again under the trunk's rules. Where the stack's open layers start with
+   the unit alone, as when GitHub refuses to add the layers above, the unit merges without them. A
+   stack that holds other layers, or GitHub's refusal to make the stack, ends the landing before
+   any merge of the chain; a read that fails, or a call whose outcome stays unknown, waits for the
+   next step.
 4. Starts the unit only with at least 30 seconds of the merge-window lease left; the lease ends the
    step a minute after it starts, and a unit the bot does not start waits for the next step. A
    unit it starts runs from here to its merge, or to the reset of its `merge-bot` success, on a
@@ -825,16 +843,8 @@ each unit not merged yet it:
    bot's own, and the landing stops there. The bot records that merge and the stop together, also
    after it lost the lease, so no later pass merges the next unit on that commit. A stack's unit
    merges through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its top layer,
-   squashed and pinned the same way, with no `merge_action`. A chain made by hand becomes a GitHub
-   stack right before that call, after the bot posted `merge-bot` success on each layer: the bot
-   reads `GET /repos/{owner}/{repo}/stacks?pull_request={bottom}`, makes
-   `POST /repos/{owner}/{repo}/stacks` of the unit where no open stack holds its lowest layer, adds
-   the layers above through `POST /repos/{owner}/{repo}/stacks/{n}/add` where the stack's open
-   layers are the unit's lowest ones, and makes no call where the unit already is that stack's
-   lowest layers, as after a restart. It never makes a stack on another stack's branch. A stack
-   that holds other layers, or a read that fails, sends no merge call; GitHub's refusal of either
-   stack call is a refusal of the merge. Both end the landing as a merge refused or never sent
-   does, and rollback posts failure on the heads. The shared commit message
+   squashed and pinned the same way, with no `merge_action`; a chain made by hand reaches it only
+   as a GitHub stack (step 3). The shared commit message
    carries one `Train-Run` line and one `Train-Member` line for each layer in stack order, and no
    `Release-Lane` line: every layer's squash takes that message, so a stack layer never takes the
    urgent release lane. GitHub lands one squash

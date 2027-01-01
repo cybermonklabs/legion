@@ -17,9 +17,10 @@ var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 // LandWrites is the landing's GitHub writes. StackOf reads the GitHub stack that holds pull
 // request number, CreateStack makes a GitHub stack of pull requests numbers, bottom first, and
 // AddToStack puts numbers, lowest first, on top of stack: the landing makes a chain made by hand a
-// GitHub stack with these right before its one merge call (mergeStack). CreateStack and AddToStack
-// answer a *MergeNotSent for a call that never reached GitHub and a *MergeRefusal for one GitHub
-// refused, as the merge calls do.
+// GitHub stack with these in a step of its own, before the window reads the stack and the unit
+// merges as a GitHub stack's unit does (makeStack). CreateStack and AddToStack answer a
+// *MergeNotSent for a call that never reached GitHub and a *MergeRefusal for one GitHub refused,
+// as the merge calls do.
 type LandWrites interface {
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error)
 	PrepareMerge(ctx context.Context, repo string, workflows bool) (context.Context, error)
