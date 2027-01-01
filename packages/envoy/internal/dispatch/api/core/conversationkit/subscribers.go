@@ -196,7 +196,7 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	case caller.Credential.Holds(model.ScopePerson):
 		acting, err := s.ActingPersonFrom(r, caller)
 		if err == nil {
-			err = s.refuseSeenSessionOfAnotherPerson(r.Context(), acting, r.PathValue("session_id"))
+			err = s.refuseSeenSessionOfAnotherPerson(r.Context(), w, acting, r.PathValue("session_id"))
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -209,8 +209,8 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	}
 }
 
-func (s *Server) refuseSeenSessionOfAnotherPerson(ctx context.Context, acting model.Actor, sessionID string) error {
-	seen, err := s.SeesAgent(ctx, sessionID)
+func (s *Server) refuseSeenSessionOfAnotherPerson(ctx context.Context, w http.ResponseWriter, acting model.Actor, sessionID string) error {
+	seen, err := s.SeesAgent(ctx, w, sessionID)
 	if err != nil || !seen {
 		return err
 	}
@@ -257,8 +257,8 @@ func namesNoTopicToRemove(err error) bool {
 	return ok && (refused.Code == apicode.SubscriberNotFound || refused.Code == apicode.NotRemovable)
 }
 
-func (s *Server) refuseUnseenSubscriber(ctx context.Context, sessionID string, refusal error) error {
-	seen, err := s.SeesAgent(ctx, sessionID)
+func (s *Server) refuseUnseenSubscriber(ctx context.Context, w http.ResponseWriter, sessionID string, refusal error) error {
+	seen, err := s.SeesAgent(ctx, w, sessionID)
 	switch {
 	case err != nil || seen:
 		return err
@@ -331,7 +331,7 @@ func (s *Server) UnsubscribeSession(
 	}
 	sessionID := r.PathValue("session_id")
 	listed, refusal := s.listedTopics(r.Context(), sessionID, subjects...)
-	if err := s.refuseUnseenSubscriber(r.Context(), sessionID, refusal); err != nil {
+	if err := s.refuseUnseenSubscriber(r.Context(), w, sessionID, refusal); err != nil {
 		s.WriteEnvoyError(w, r, err)
 		return
 	}
@@ -391,7 +391,7 @@ func (s *Server) unsubscribeRequestOpen(ctx context.Context, own core.Owner, req
 
 func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) ([]Subscriber, bool) {
 	return s.OwnerSubscribers(w, r, own, func(ctx context.Context, ids []string) (map[string]bool, error) {
-		visibility, err := s.AgentRosterVisibility(ctx, ids, false)
+		visibility, err := s.AgentRosterVisibility(ctx, w, ids, false)
 		return visibility.Seen, err
 	}, subjects...)
 }
