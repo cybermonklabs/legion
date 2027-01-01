@@ -447,7 +447,7 @@ var rebuildFields = map[string]string{
 	"launchCheckWaiting":    built,
 	"taskStartAsked":        built + ": the start the task roster was asked for lives in the machine's memory, so a rebuild drops it as a daemon start does; the start row that asked stays open while it stands (TaskStartWait) and makes the start",
 	"taskStartRows":         built + ": the start rows that waited for the claim's task start live in the machine's memory, so a rebuild drops them as a daemon start does; a rebuild after a refused write of a retry must not take that retry's start as made, and a row's next run asks for the start once more (WaitedForTaskStart)",
-	"bootLookOwed":          built + ": build sets it from the row, as a daemon start does: a rebuilt machine over a claim launching over its ended process owes its boot look again, and a start row waits for that look (launchDropped)",
+	"bootLookOwed":          built + ": build sets it from the row, as a daemon start does: a rebuilt machine over a claim launching over its ended process owes the decision of that dropped launch again (a look that gets an answer, or the registration deadline), and a start row waits for it (launchDropped)",
 	"podRoundWaiting":       built,
 	"awaitsPod":             built,
 	"credentialWaits":       built,

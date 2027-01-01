@@ -1889,7 +1889,6 @@ func restoredResultDue(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func bootInterval(m *Machine, ctx context.Context, _ Event) error {
-	m.bootLookOwed = false
 	return m.probe(ctx, func(context.Context) error {
 		m.arm(TimerBoot, m.deps.Timeouts.Boot, "")
 		return nil
@@ -1897,6 +1896,30 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
+	// The deadline decides a launch that a restart or a rebuild dropped (launchDropped): a start row waits for it no
+	// more, also when no look at the ended process got an answer.
+	m.bootLookOwed = false
+	if m.launchOverRecordedEnd() && m.deps.TaskClaim != nil && !m.holdsOwnTask() {
+		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
+		if err != nil {
+			m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
+			return fmt.Errorf("decide the dropped launch of %s at its registration deadline: %w", m.claim.Token, err)
+		}
+		if exact {
+			// The exact task claim is launching over a process whose end it had already recorded, and nothing made
+			// that launch (launchOverRecordedEnd): a daemon restart or a rebuild of its machine dropped it, and no look
+			// at the process got an answer. The launch made no process, and the end was counted when it was recorded,
+			// so no start failed: a failed start here (below) would count the one end a second time and could fill the
+			// claim's failed launch hour. The claim is queued for the task roster, as after that end (taskProcessDied),
+			// and nothing is charged or reported. The machine decides any other claim below: a look that finds its
+			// process gone launches it with no charge (died).
+			m.finishTaskProcessEnd()
+			m.log.Info("supervise: the registration deadline of a launch that made no process came; the end of the process "+
+				"it was written over was counted when it was recorded, so nothing is charged, and the claim is queued for the task roster",
+				"incarnation", m.claim.ProcessEnded.Incarnation)
+			return m.queueEndedTaskProcess(ctx)
+		}
+	}
 	never := "never registered"
 	if m.claim.State == StateRegistered {
 		never = "registered and never said it was ready"

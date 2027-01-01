@@ -112,8 +112,10 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 // roster's pass handed its start back (AnswerTaskStart), because the pass starts nothing for the claim. So the machine
 // makes the relaunch past the gate, as it retries a handed-back launch that waits, within the claim's launch failure
 // budget. Sent back through the gate, the relaunch asked the roster for nothing, and the claim stayed launching with
-// no process and nothing armed. A death of such a process queues the claim for the roster instead (taskProcessDied),
-// and charges nothing.
+// no process and nothing armed. A death of such a process queues the claim for the roster instead (taskProcessDied):
+// it charges one failed launch when the checkout is missing or the claim was not ready yet (since main's #20339), and
+// one death otherwise. A look at a process whose end the claim had already recorded charges nothing, since that end
+// was counted when it was recorded.
 func (m *Machine) relaunchFailed(ctx context.Context, charged bool, place *wakepace.Place, ending string) error {
 	if c := m.claim; m.deps.TaskClaim != nil && c.Role != claim.RoleArchitect && c.Pending == nil && !c.StopHolds() {
 		exact, err := m.deps.TaskClaim(ctx, c.Token)
