@@ -25,8 +25,12 @@ import { untilRoutesSeeRequests } from "./held-press";
 import { clickWithRendererDiagnosis, setExpanded, settledState } from "./settled";
 import { asUser } from "./users";
 
-export function documentEditor(page: Page): Locator {
-  return page.getByRole("textbox", { name: "Document editor" });
+export interface PageReading {
+  readonly behindDialog?: boolean;
+}
+
+export function documentEditor(page: Page, { behindDialog = false }: PageReading = {}): Locator {
+  return page.getByRole("textbox", { includeHidden: behindDialog, name: "Document editor" });
 }
 
 export interface EditorModel {
@@ -158,9 +162,15 @@ export function actionBar(page: Page): Locator {
   return page.locator(".dispatch-action-bar");
 }
 
-export async function barAction(page: Page, label: "Comment" | "Suggest" | "Ask"): Promise<void> {
+export async function barAction(
+  page: Page,
+  label: "Comment" | "Suggest" | "Ask",
+  { behindDialog = false }: PageReading = {}
+): Promise<void> {
   await expect(actionBar(page)).toBeInViewport();
-  await actionBar(page).getByRole("button", { exact: true, name: label }).click();
+  await actionBar(page)
+    .getByRole("button", { exact: true, includeHidden: behindDialog, name: label })
+    .click();
 }
 
 export async function openFromSidebar(page: Page, name: "Agents" | "Inbox"): Promise<void> {
@@ -175,8 +185,8 @@ export function composer(page: Page): Locator {
   return page.getByRole("form", { name: "Comment composer" });
 }
 
-export function markSpan(page: Page, markId: string): Locator {
-  return documentEditor(page).locator(`[data-id="${markId}"]`);
+export function markSpan(page: Page, markId: string, reading?: PageReading): Locator {
+  return documentEditor(page, reading).locator(`[data-id="${markId}"]`);
 }
 
 export function markTexts(spans: Locator): Promise<Record<string, string>> {
@@ -203,8 +213,12 @@ export function cursorLabel(page: Page, name: string): Locator {
   return page.locator(".proof-collab-cursor__label", { hasText: name });
 }
 
-export async function selectEditorText(page: Page, quote: string): Promise<void> {
-  await setEditorRange(documentEditor(page), { extent: "whole", quote });
+export async function selectEditorText(
+  page: Page,
+  quote: string,
+  reading?: PageReading
+): Promise<void> {
+  await setEditorRange(documentEditor(page, reading), { extent: "whole", quote });
   await actionBar(page).waitFor({ state: "visible" });
 }
 
@@ -771,7 +785,7 @@ export async function documentTransport(
 
 export async function holdFirstRequest(
   page: Page,
-  url: RegExp,
+  url: RegExp | ((url: URL) => boolean),
   options: { method?: string } = {}
 ): Promise<{ held: Promise<Route> }> {
   const first = Promise.withResolvers<Route>();

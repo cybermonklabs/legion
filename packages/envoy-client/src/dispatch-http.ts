@@ -39,8 +39,6 @@ import type {
   DeliveryRankRequest,
   DeliveryRankUnread,
   Deploy,
-  DeployInput,
-  DeployResponse,
   DeploysResponse,
   DispatchApiMethod,
   DispatchEvent,
@@ -143,6 +141,7 @@ import {
   type AskFollower,
   type AskWriteV2,
   type CredentialPendingRow,
+  type DeployInput,
   type FinishedIssue,
   type IssueListItemV2,
   type IssueTreeRead,
@@ -183,10 +182,16 @@ import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/cont
 import { canonicalRepo } from "@legion/contracts/repo";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
-import { type ZodType, z } from "zod";
+import { z } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
-import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
+import {
+  type IssueNeedsAnswer,
+  rowStores,
+  UNREAD_ANSWER,
+  WRITE_ROWS,
+  type WriteRow,
+} from "./dispatch-write-rows";
 import { fetchFailed, LoggableError, messageFor, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
@@ -562,6 +567,10 @@ export class DispatchNoRouteError extends DispatchServiceError {
 
 export function answeredByOlderBuild(error: unknown): boolean {
   return error instanceof DispatchNoRouteError || isNoRoute(error);
+}
+
+export function referencesTimedOut(error: unknown): boolean {
+  return error instanceof DispatchServiceError && error.code === "REFERENCES_TIMEOUT";
 }
 
 export function refusedForGood(error: unknown): boolean {
@@ -1465,8 +1474,6 @@ type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, "POST" | "PATCH">;
 
 type WriteMethod = DispatchApiMethod;
 
-type WriteRow = ZodType;
-
 interface WriteOptions {
   readonly query?: object | undefined;
   readonly key?: string | undefined;
@@ -1663,6 +1670,8 @@ export interface DispatchClientOptions {
 }
 
 export type IssueNeedsMember = "needs_add" | "needs_remove";
+
+export type HeldReason = "record_unsaved";
 
 export class DispatchClient {
   readonly #baseUrl: string;
@@ -2378,7 +2387,7 @@ export class DispatchClient {
     );
   }
 
-  async recordDeploy(input: DeployInput): Promise<WithWriteRecipients<DeployResponse>> {
+  async recordDeploy(input: DeployInput): Promise<WithWriteRecipients<{ deploy: Deploy }>> {
     const { write_recipients, ...deploy } = await this.#write<WithWriteRecipients<Deploy>>(
       "POST",
       ["api", "v2", "deploys"],
@@ -3100,8 +3109,15 @@ export class DispatchClient {
 
   async reportUnsubscribeRequest(sessionID: string, eventID: string): Promise<void> {
     const path = ["api", "v2", "agents", sessionID, "unsubscribe-requests", eventID, "report"];
-    await this.#write("PUT", path, WRITE_ROWS.reportUnsubscribeRequest, {
+    await this.#write("PUT", path, UNREAD_ANSWER, {
       actor: { kind: "session", id: sessionID },
+    });
+  }
+
+  async reportHeldMessages(sessionID: string, count: number, reason: HeldReason): Promise<void> {
+    await this.#write("PATCH", ["api", "v2", "agents", sessionID], UNREAD_ANSWER, {
+      actor: { kind: "session", id: sessionID },
+      held_messages: count > 0 ? { count, reason } : { count },
     });
   }
 
@@ -3331,10 +3347,13 @@ export class DispatchClient {
     );
   }
 
-  async getIssueReferenceSummary(issue: string): Promise<ReferenceSummaryV2> {
+  async getIssueReferenceSummary(
+    issue: string,
+    query?: { readonly mentions: false }
+  ): Promise<ReferenceSummaryV2> {
     return this.#read(
       ["api", "v2", "issues", await this.#resolveIssue(issue), "reference-summary"],
-      undefined,
+      query,
       { noRouteStands: true }
     );
   }

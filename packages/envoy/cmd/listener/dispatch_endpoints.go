@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -45,7 +46,7 @@ const (
 	dispatchEndpointSecondsMetric  = "envoy_dispatch_endpoint_duration_seconds"
 )
 
-const dispatchEndpointsInFlight = 64
+const dispatchEndpointsInFlight = 2*contracts.MaxBroadcastRecipients + 56
 
 const dispatchEndpointsRenewInterval = 5 * time.Second
 

@@ -499,11 +499,18 @@ func (a answeredByTest) start(t *testing.T, read func(ctx context.Context, subje
 	return answers
 }
 
-func answerStoredRead(t *testing.T, request *natsgo.Msg, subject string, seq uint64) {
+func answerStoredRead(t *testing.T, request *natsgo.Msg, seq uint64) {
 	t.Helper()
+	var asked struct {
+		Last string `json:"last_by_subj"`
+		Next string `json:"next_by_subj"`
+	}
+	if err := json.Unmarshal(request.Data, &asked); err != nil {
+		t.Fatalf("decode the read %s: %v", request.Data, err)
+	}
 	answer, err := json.Marshal(map[string]any{
 		"type":    "io.nats.jetstream.api.v1.stream_msg_get_response",
-		"message": map[string]any{"subject": subject, "seq": seq, "time": time.Unix(int64(seq), 0).UTC()},
+		"message": map[string]any{"subject": cmp.Or(asked.Last, asked.Next), "seq": seq, "time": time.Unix(int64(seq), 0).UTC()},
 	})
 	if err != nil {
 		t.Fatalf("encode the answer: %v", err)
@@ -522,7 +529,7 @@ func TestAStoredReadTakesTheFirstAnswerToAnyOfItsRequests(t *testing.T) {
 	a.clock.AwaitArmedAt(t, "the read's wait before it asks again", asked.Add(time.Second))
 	a.clock.Advance(time.Second)
 	testwait.Receive(t, "the read's second request, which is never answered", a.asked)
-	answerStoredRead(t, first, "test.answered", 7)
+	answerStoredRead(t, first, 7)
 	if got := testwait.Receive(t, "the read to take the late answer to its first request", answers); got.err != nil || got.stored.Sequence != 7 {
 		t.Fatalf("the read whose first request was answered after its second went out answered sequence %d (%v), want the answer to the first, 7", got.stored.Sequence, got.err)
 	}
@@ -543,7 +550,7 @@ func TestAStoredReadMadeDuringAnOutageIsSentOnceAfterTheReconnect(t *testing.T) 
 		a.clock.AwaitArmedAt(t, "the read's wait for the reconnect a second later", a.clock.Now().Add(bus.ReconnectRecheck))
 	}
 	a.relay.Restore()
-	answerStoredRead(t, testwait.Receive(t, "the read's request after the reconnect", a.asked), "test.answered", 7)
+	answerStoredRead(t, testwait.Receive(t, "the read's request after the reconnect", a.asked), 7)
 	if got := testwait.Receive(t, "the read to take its answer", answers); got.err != nil || got.stored.Sequence != 7 {
 		t.Fatalf("the read answered sequence %d (%v), want 7", got.stored.Sequence, got.err)
 	}
@@ -566,7 +573,7 @@ func TestASearchIsNotSentAgainInTheSecondsItCanTake(t *testing.T) {
 	first := testwait.Receive(t, "the search's first request", a.asked)
 	a.clock.AwaitArmedAt(t, "the search's wait before it asks again", asked.Add(slow))
 	a.clock.Advance(slow - time.Millisecond)
-	answerStoredRead(t, first, "test.answered", 7)
+	answerStoredRead(t, first, 7)
 	if got := testwait.Receive(t, "the search to take its answer", answers); got.err != nil || got.stored.Sequence != 7 {
 		t.Fatalf("the slow search answered sequence %d (%v), want 7", got.stored.Sequence, got.err)
 	}

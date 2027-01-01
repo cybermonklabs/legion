@@ -48,11 +48,11 @@ func (w *workflowRuntime) noteLinkDebt(ctx context.Context, key string, seq int6
 	return err
 }
 
-func (w *workflowRuntime) noteReadLinksOwed(ctx context.Context, reads map[string]intake.DispatchIssue) error {
+func (w *workflowRuntime) noteReadLinksOwed(ctx context.Context, reads map[string]dispatch.Issue) error {
 	revisions := make(map[string]int64, len(reads))
 	for key, read := range reads {
-		if w.nativeLinkIssue(key) {
-			revisions[key] = read.Seq
+		if w.nativeLinkIssue(key) && read.Key == key && read.Project == w.dispatchProject {
+			revisions[key] = read.LastSeq
 		}
 	}
 	return w.noteListedLinkRevisions(ctx, revisions)

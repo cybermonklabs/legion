@@ -1004,6 +1004,8 @@ type stepClaimant struct {
 	turnsAtArrival atomic.Bool
 	begun          map[string]int
 	exited         atomic.Bool
+
+	holdArchitectPrompt func(shimwire.Prompt) bool
 }
 
 func (r *stepRecordsRig) worker(role claim.Role) *stepClaimant {
@@ -1067,18 +1069,30 @@ func (c *stepClaimant) reconnect() {
 }
 
 func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
+	c.r.t.Helper()
+	session := c.session
+	if launch.ResumeSessionFile != sessionFile(session) {
+		session = c.r.newSession(string(c.role))
+	}
+	c.attachLaunch(launch, session, nil)
+}
+
+func (c *stepClaimant) attachLaunch(launch runtime.SpawnSpec, session string, registered *string) {
 	t := c.r.t
 	t.Helper()
-	if launch.ResumeSessionFile != sessionFile(c.session) {
-		c.session = c.r.newSession(string(c.role))
-	}
 	c.r.built.mu.Lock()
 	address := c.r.built.address
 	c.r.built.mu.Unlock()
 	c.closeConn()
 	sh := dialCountingShim(t, address, launch.BootToken)
-	secret := c.register(launch.BootToken)
+	var secret string
+	if registered != nil {
+		secret = *registered
+	} else {
+		secret, _ = c.registerSession(launch.BootToken, session, false)
+	}
 	c.mu.Lock()
+	c.session = session
 	c.sh, c.dedupe, c.bootToken, c.secret, c.open, c.inTurn = sh, nil, launch.BootToken, secret, nil, false
 	c.counts, c.outsideForm, c.overflowed, c.read = nil, 0, false, 0
 	c.mu.Unlock()
@@ -1217,7 +1231,7 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 }
 
 func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt) bool {
-	if c.role != claim.RoleArchitect {
+	if c.role != claim.RoleArchitect || c.holdArchitectPrompt != nil && c.holdArchitectPrompt(prompt) {
 		return false
 	}
 	if _, step := taskStepOf(prompt); step && c.walksSteps.Load() {
@@ -1564,12 +1578,26 @@ func (c *stepClaimant) grant() string {
 }
 
 func (c *stepClaimant) register(bootToken string) string {
+	c.r.t.Helper()
+	secret, _ := c.registerSession(bootToken, c.session, false)
+	return secret
+}
+
+func (c *stepClaimant) registerSession(bootToken, session string, deferQueued bool) (string, bool) {
 	t := c.r.t
 	t.Helper()
 	status, body := c.r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: bootToken, SessionID: c.session, OmpSessionFile: sessionFile(c.session),
-		AgentID: c.session, PluginContract: api.DaemonAPIVersion(),
+		BootToken: bootToken, SessionID: session, OmpSessionFile: sessionFile(session),
+		AgentID: session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
+	if deferQueued && status == http.StatusConflict {
+		var refusal struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &refusal) == nil && refusal.Error == "register refused: the claim is queued (no launch has minted a boot token)" {
+			return "", false
+		}
+	}
 	if status != http.StatusOK {
 		t.Fatalf("register %s = %d %s, want 200", c.token, status, body)
 	}
@@ -1577,7 +1605,7 @@ func (c *stepClaimant) register(bootToken string) string {
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the registration of %s: %v", c.token, err)
 	}
-	return registered.Secret
+	return registered.Secret, true
 }
 
 func sessionFile(session string) string { return "/sessions/" + session + ".jsonl" }
@@ -1589,11 +1617,16 @@ func (r *stepRecordsRig) newSession(name string) string {
 func (c *stepClaimant) ready(generation uint64) {
 	t := c.r.t
 	t.Helper()
-	if status, body := c.r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: c.token, SessionID: c.session, Secret: c.secret, Generation: generation,
-	}, false); status != http.StatusNoContent {
+	if status, body := c.requestReady(generation); status != http.StatusNoContent {
 		t.Fatalf("ready %s = %d %s, want 204", c.token, status, body)
 	}
+}
+
+func (c *stepClaimant) requestReady(generation uint64) (int, []byte) {
+	c.r.t.Helper()
+	return c.r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: c.token, SessionID: c.session, Secret: c.secret, Generation: generation,
+	}, false)
 }
 
 func (c *stepClaimant) count(provider, model string) {

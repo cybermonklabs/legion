@@ -82,14 +82,11 @@ func (r *roomSync) connected() {
 }
 
 func (r *roomSync) heard(lane *roomSyncLane, channel roomSyncChannel) func(payload string) {
-	return func(payload string) {
-		if r.service.roomFaults.DropsLegacy(channel.name) {
-			return
-		}
+	return r.service.roomFaults.AroundLegacy(channel.name, func(payload string) {
 		if !lane.push(func(ctx context.Context) { channel.notified(ctx, payload) }) {
 			r.service.dropRoomSync(channel.name, 1)
 		}
-	}
+	})
 }
 
 func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
@@ -130,7 +127,7 @@ func (r *roomSync) watchRoomBus(ctx context.Context) {
 		var renewal <-chan time.Time
 		stop := func() bool { return true }
 		if changed != nil && !bus.Connected() && r.service.awarenessOutageRenewalEnabled() {
-			timer := r.service.clock.NewTimer(awarenessOutageRenewal)
+			timer := r.service.clock.NewTimer(r.service.awarenessRelay.outageTimes.renewal)
 			renewal, stop = timer.C(), timer.Stop
 		}
 		select {

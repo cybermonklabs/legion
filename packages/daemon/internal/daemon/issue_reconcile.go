@@ -214,7 +214,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 	var issues []dispatch.IssueSummary
 	var complete []dispatch.IssueSummary
 	var left issueReconcileOwed
-	reads := map[string]intake.DispatchIssue{}
+	reads := map[string]dispatch.Issue{}
 	relist := cause == issueReconcileOnGap
 	owe := func(key string) {
 		left.add(key)
@@ -275,7 +275,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		} else if issue.LastSeq > issues[atListed].LastSeq {
 			issues[atListed] = summaryOf(issue)
 		}
-		reads[key] = intake.ObservedIssue(issue)
+		reads[key] = issue
 	}
 	if relist {
 		if err := w.readRankOrder(ctx); err != nil {
@@ -369,7 +369,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 			}
 			break
 		}
-		reads[key] = intake.ObservedIssue(issue)
+		reads[key] = issue
 		summary := summaryOf(issue)
 		for at, listed := range issues {
 			if listed.Key == key {
@@ -468,6 +468,9 @@ func (w *workflowRuntime) readIssueThrough(ctx context.Context, key string, thro
 	if err != nil {
 		return dispatch.Issue{}, err
 	}
+	if w.taskIssues != nil && issue.Key != key {
+		return dispatch.Issue{}, fmt.Errorf("Dispatch returned issue %q for %s", issue.Key, key)
+	}
 	if issue.LastSeq < through {
 		return dispatch.Issue{}, issueDetailBehind{key: key, shown: issue.LastSeq, need: through}
 	}
@@ -475,7 +478,7 @@ func (w *workflowRuntime) readIssueThrough(ctx context.Context, key string, thro
 }
 
 func (w *workflowRuntime) readListedMoves(ctx context.Context, cause string, issues []dispatch.IssueSummary,
-	reads map[string]intake.DispatchIssue, owe func(string)) ([]dispatch.IssueSummary, error) {
+	reads map[string]dispatch.Issue, owe func(string)) ([]dispatch.IssueSummary, error) {
 	records, err := w.issueRecords(ctx)
 	if err != nil {
 		return nil, err
@@ -517,7 +520,7 @@ func (w *workflowRuntime) readListedMoves(ctx context.Context, cause string, iss
 			}
 			break
 		}
-		reads[key] = intake.ObservedIssue(issue)
+		reads[key] = issue
 		rows[key] = summaryOf(issue)
 	}
 	read := make([]dispatch.IssueSummary, 0, len(issues))

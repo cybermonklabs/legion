@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "tunnelconn",
+    srcs = ["tunnelconn.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/tunnelconn",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/clock"],
+)
+
+go_test(
+    name = "tunnelconn_test",
+    size = "small",
+    srcs = ["tunnelconn_test.go"],
+    embed = [":tunnelconn"],
+    deps = ["//packages/envoy/clock/clocktest"],
+)

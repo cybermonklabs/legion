@@ -35,7 +35,7 @@ func copiesPerSubject(t *testing.T, rig *roleRig, session string) map[string]uin
 func recordedOn(t *testing.T, rig *roleRig, event model.Event) []string {
 	t.Helper()
 	var recorded []string
-	if err := rig.database.Pool.QueryRow(t.Context(), `select published_destinations from events where id = $1 and published_at is not null`, event.ID).Scan(&recorded); err != nil {
+	if err := rig.database.Pool.QueryRow(t.Context(), `select published_destinations from event_delivery where id = $1 and published_at is not null`, event.ID).Scan(&recorded); err != nil {
 		t.Fatalf("read what event %d records as reached: %v", event.ID, err)
 	}
 	return recorded

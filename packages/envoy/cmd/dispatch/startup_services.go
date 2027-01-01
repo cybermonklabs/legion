@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	runtimemetrics "runtime/metrics"
 	"time"
 
 	"github.com/sjawhar/envoy/ciphertoken"
@@ -77,6 +78,7 @@ func (startup *startupState) prepareServices() {
 
 	broker := newBroker(boot)
 	startup.stopCount = broker.Count(startup.met, database.Pool)
+	broker.TimeDeliveries(events.NewLiveDelivery(startup.met, clock.Real()))
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
@@ -182,10 +184,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	built.GitHubConditional = gitHubConditional
 	built.AwaitPrivateListed = startup.awaitPrivateListed
-	if err := testHookModels(&built, boot.Writing, pacer); err != nil {
-		slog.Error("dispatch: build the test models", "error", err)
-		startup.exitBoot()
-	}
+	testHookModels(&built, boot.Writing, pacer, startup.exitBoot)
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
 	if boot.MergeWindowWorkerURL != "" {
@@ -226,6 +225,11 @@ func (startup *startupState) configureRuntime() {
 		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
 		return approxBytes
 	})
+	met.NewGaugeFunc("envoy_dispatch_live_heap_bytes", "Bytes of this process's Go heap that the last collection found in use", func() int64 {
+		heap := []runtimemetrics.Sample{{Name: "/gc/heap/live:bytes"}}
+		runtimemetrics.Read(heap)
+		return int64(heap[0].Value.Uint64())
+	})
 
 	ciphertoken.RegisterGauges(met, "envoy_dispatch", "this process", func() *ciphertoken.Verifier { return brokerTokens })
 
@@ -259,6 +263,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.StoreDeliveryLimit = boot.StoreDeliveryLimit
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxDocConnections = boot.MaxDocConnections
+	built.OpenDocumentsLimit = boot.OpenDocumentsLimit
 	documentTestHooks(boot, &built)
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built
@@ -310,7 +315,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.SessionMoveLegacy = boot.SessionMoveLegacy
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
-	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	built.MeaningVectorArms = boot.MeaningVectorArms
 	built.MeaningSlots = boot.MeaningSlots
 	built.IssueStreamBound = boot.IssueStreamBound
@@ -318,6 +322,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SearchReranking = boot.Reranker
 	built.SearchOneKeywordList = boot.SearchOneKeywordList
 	built.SearchOneListRestricted = boot.SearchOneListRestricted
+	built.SearchLiveMean = boot.SearchLiveMean
 	built.SearchItemsWorkerRuns = true
 	appTestHooks(boot, &built)
 	built.RouteRosterTTL = boot.RouteRosterTTL
@@ -336,7 +341,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 }
 
 func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
-	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID, Approval: boot.MergeWindowApprovalCheck}
+	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID}
 }
 
 // postsDeps is what the API needs to send comments and messages, and to take the replies to them. A process

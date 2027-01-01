@@ -9,11 +9,14 @@ import (
 
 	"math"
 
+	"mime/multipart"
+
 	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -82,10 +85,14 @@ type UploadRecovery struct {
 	Version    int    `json:"version"`
 }
 
+func MarksFilePicker(form *multipart.Form) bool {
+	return slices.Equal(form.Value[contracts.DispatchUploadSourceField], []string{contracts.DispatchFilePickerUploadSource})
+}
+
 func UploadAdvice(what string) string {
 	return "read the " + what + " with `dispatch doc-read`, which prints " +
-		"`Document token: sha256:…`, and upload again naming that token as the upload's " +
-		"precondition, `{\"document\":\"sha256:…\"}`"
+		"`Document token: sha256:…`, and upload again naming that token as " +
+		"`--precondition-json '{\"document\":\"sha256:…\"}'` (in a call of the API, the same JSON as `precondition`)"
 }
 
 func fileUploadPreconditionBody(kind, name, named string, standing model.Version) EditPreconditionError {
@@ -110,6 +117,21 @@ func (mismatch *FileBaseMismatch) Error() string {
 	return fmt.Sprintf("%q stands at version %d, whose token is not the one this upload names", mismatch.Name, mismatch.Standing.Number)
 }
 
+func (s *Server) DocumentDeleteCounts(ctx context.Context, artifactIDs []string) ([]int64, error) {
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
+		select coalesce(d.delete_count, 0) from unnest($1::uuid[]) with ordinality as asked(id, place)
+		left join artifact_deletions d on d.artifact_id = asked.id order by asked.place
+	`, artifactIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read the documents' counts of deletes: %w", err)
+	}
+	counts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("read the documents' counts of deletes: %w", err)
+	}
+	return counts, nil
+}
+
 const MaxIntegerColumn = math.MaxInt32
 
 func FitsIntegerColumn[N int | int64](number N) bool {
@@ -121,6 +143,19 @@ func Deref(value *string) string {
 		return ""
 	}
 	return *value
+}
+
+// EditArtifactResponseV2 is the answer to an edit on /api/v2. The document's token lets its reader remove
+// any text of the document, so only a sender that proved a read of the document gets it.
+type EditArtifactResponseV2 struct {
+	Applied         int                           `json:"applied"`
+	Changed         bool                          `json:"changed"`
+	LostOps         []int                         `json:"lost_ops"`
+	Token           string                        `json:"token,omitempty" description:"The document's token after the edit. Absent unless the edit carried the document's token in precondition.document."`
+	UnchangedOps    []int                         `json:"unchanged_ops"`
+	Version         *model.Version                `json:"version"`
+	Written         string                        `json:"written"`
+	UnguardedBlocks []model.EditBlockPrecondition `json:"unguarded_blocks,omitempty"`
 }
 
 func ArtifactIssueKey(artifact model.Artifact) string {

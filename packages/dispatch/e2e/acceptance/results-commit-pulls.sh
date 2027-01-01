@@ -497,9 +497,9 @@ deploy() {
   local deployed first
   deployed="$(jq -cn --arg r "$repo" --arg c "${sha[$2]}" --arg g "${3:-}" \
     '{repo: $r, program: "e2e-held", commit: $c} + (if $g == "" then {} else {generation: ($g | tonumber)} end)')"
-  on c POST /api/v1/deploys "$deployed"
+  on c POST /api/v2/deploys "$deployed"
   first="$status"
-  on c POST /api/v1/deploys "$deployed"
+  on c POST /api/v2/deploys "$deployed"
   [[ "$first" == 201 && "$status" == 200 ]] ||
     miss "$1" "the deploy at $2 answered $first, then $status: $(body); want 201, then 200"
   read_requests

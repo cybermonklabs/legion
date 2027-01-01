@@ -9,7 +9,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -54,7 +55,7 @@ func NewLegionStatusRigOn(t *testing.T, serving TestServerOptions) *LegionStatus
 	}
 	bearer := rig.Bearer
 	personScoped := apitest.LiveNamedToken(caller.Jkt)
-	personScoped.ProjectScope, personScoped.Projects = ciphertoken.ProjectScopePerson, nil
+	personScoped.ProjectScope, personScoped.Projects = cipheroauth.ProjectScopePerson, nil
 	rig.Credentials = []apitest.LegionCredential{
 		{Name: apitest.LegionSharedToken, Send: bearer("agent-token", apitest.SessionActor())},
 		{Name: "the shared token naming the daemon's session", Send: bearer("agent-token", apitest.DaemonSessionOf(apitest.BrokerTestProject))},
@@ -150,7 +151,7 @@ func (rig *LegionStatusRig) PublishRoles(t *testing.T, issue string, holders ...
 	if holders == nil {
 		holders = []issues.IssueRoleHolderForTest{}
 	}
-	published := rig.Credential(t, apitest.LegionDaemonToken).Send(t, http.MethodPut, "/api/v1/issues/"+issue+"/role-holders", map[string]any{"holders": holders})
+	published := rig.Credential(t, apitest.LegionDaemonToken).Send(t, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{"holders": holders})
 	if published.Code != http.StatusOK {
 		t.Fatalf("the daemon's own token publishes %v on %s: status=%d body=%s", holders, issue, published.Code, published.Body.String())
 	}

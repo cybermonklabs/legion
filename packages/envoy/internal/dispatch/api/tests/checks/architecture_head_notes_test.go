@@ -80,7 +80,12 @@ func TestTheHeadsNotesImportWithTheirKinds(t *testing.T) {
 			for _, to := range slices.Sorted(maps.Keys(edges[from])) {
 				want = append(want, "depends_on out CORE/"+to+" "+edges[from][to])
 			}
-			if got := referenceEdgeLines(t, getJSONObject(t, handler, target), read.list); !slices.Equal(got, want) {
+			answer := getJSONObject(t, handler, target)
+			got := referenceEdgeLines(t, answer, read.list)
+			if total, paged := answer["total"].(float64); paged && int(total) > len(got) {
+				t.Errorf("GET %s answers %d of its %v edges: read the pages after the first", target, len(got), answer["total"])
+			}
+			if !slices.Equal(got, want) {
 				t.Errorf("GET %s answers the edges %q, want the note's %q", target, got, want)
 			}
 		}

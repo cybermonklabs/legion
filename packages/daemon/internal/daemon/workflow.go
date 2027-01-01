@@ -133,6 +133,7 @@ type workflowRuntime struct {
 	rankWake                                                chan struct{}
 	rankClock                                               legionclock.Clock
 	owedPasses                                              *owedPassTimer
+	retainedRelist                                          *retainedRelist
 	owedRest                                                time.Duration
 	outboxSweep                                             time.Duration
 	holdWarnAfter, holdWarnEvery                            time.Duration
@@ -339,6 +340,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.admission.UseLingerWake(w.lingerWake.arm)
 	w.owedPasses = newOwedPassTimer()
 	w.admission.UseOwedPassTimer(w.owedPasses)
+	w.retainedRelist = newRetainedRelist()
+	w.admission.UseRetainedListingDrop(w.retainedRelist.dropped)
 	w.useRankWake()
 	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
@@ -496,7 +499,8 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 	for _, summary := range scope {
 		fact := intake.ListedIssue(summary)
 		if watch != nil {
-			if read, ok := watch.reads[summary.Key]; ok && read.Seq == fact.Seq {
+			if row, ok := watch.reads[summary.Key]; ok && row.LastSeq == fact.Seq {
+				read := intake.ObservedIssue(row)
 				fact.Links, fact.LinksKnown = read.Links, read.LinksKnown
 			}
 		}
@@ -794,7 +798,7 @@ func (w *workflowRuntime) takeDispatchRefill(ctx context.Context, tx pgx.Tx, lis
 
 type listingWatch struct {
 	before, after map[string]*record.Issue
-	reads         map[string]intake.DispatchIssue
+	reads         map[string]dispatch.Issue
 }
 
 func (w *workflowRuntime) leftOutOfListing(key string, err error) bool {

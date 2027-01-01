@@ -85,6 +85,11 @@
 // Run reports the number of per-test databases made, the time spent acquiring admin connections,
 // creating databases and opening pools, and the wall time with at least one database being made.
 // The summary excludes template creation (including filled templates) and teardown.
+//
+// The entries that run a package's tests (Main, Run and the others) also hold each statement that a
+// request pool sent as store.RequestRole to the index search of the tables' owner once the tests end
+// (checkRequestIndexes), and end the binary with 1 where one is lost or could not be judged. A test
+// judges its own statements with WithOwnRequestStatements and RequestStatements.LostIndexes.
 package storetest
 
 import (
@@ -376,6 +381,10 @@ func throughStoreUnder(databaseURL string, locking pgmigrate.Locking, write func
 // listed on the template as fill returns: noSessionLeftOpen waits for them to end rather than take
 // them for sessions fill left open.
 //
+// A server that fill stops can leave a connection in the making that no caller waits for any more.
+// A pool that closes meanwhile breaks it off, and no hook tells its backend, so the record would
+// miss it. So fillThroughStore closes the store once its pools make no connection.
+//
 // Each pool records a connection as it closes it (pgxpool's BeforeClose). store.Open builds the
 // production configuration and takes no hook, so the store fill is given is a second pool opened
 // from the configuration of throughStore's, with the record added. The pools the given store
@@ -415,6 +424,10 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 	var closed closedConnections
 	var held heldConnections
 	err := throughStore(databaseURL, func(ctx context.Context, opened *store.Store) (err error) {
+		// A Fill's requests are sent before any clone of its template opens.
+		if err := learnOwnerRunFunctions(ctx, key, opened.Pool); err != nil {
+			return err
+		}
 		idle, err := idleConnections(ctx, opened.Pool)
 		if err != nil {
 			return err
@@ -441,6 +454,12 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 		database.FileSearch = store.FileSearchAll
 		// Deferred, so the store is closed after a fill that ends its test (t.Fatal) too.
 		defer func() {
+			making := fmt.Sprintf("the connections that the pools of Filled %q's store were making as its Fill returned to be made", key)
+			if waited := testwait.InHelper("storetest", making, func() bool {
+				return !slices.ContainsFunc(database.Pool.Stats(), func(pool store.PoolStats) bool { return pool.Stat.ConstructingConns() > 0 })
+			}); waited != nil {
+				err = errors.Join(err, waited)
+			}
 			open, takenOut := held.split()
 			if open > 0 {
 				go database.Pool.Close()
@@ -687,6 +706,10 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 		t.Fatalf("open isolated database: %v", err)
 	}
 	database.FileSearch = store.FileSearchAll
+	if err := learnOwnerRunFunctions(context.Background(), template, database.Pool); err != nil {
+		database.Pool.Close()
+		t.Fatal(err)
+	}
 	if withoutOwableIndexes {
 		if err := checkNoOwableIndexStands(context.Background(), database); err != nil {
 			database.Pool.Close()
@@ -1703,6 +1726,7 @@ func RunEagerBuilt(run func() int, built ...Built) int {
 // and the listing of the server's templates.
 func runPackage(most, fewest int, run func(processes int) int, makeTemplates func(raw string, atOnce int)) int {
 	shared.main = true
+	observeRequests()
 	processes := most
 	if raw, ok := eagerServer(); ok {
 		slots, ok := testdb.MainSlots(raw, most, fewest)
@@ -1728,6 +1752,9 @@ func runPackage(most, fewest int, run func(processes int) int, makeTemplates fun
 	code = templatesBeside.end(code)
 	clones.print(os.Stderr, tests)
 	bound := testdb.TeardownDeadline(started)
+	if !checkRequestIndexes(bound, os.Stderr) {
+		code = max(code, 1)
+	}
 	ended := true
 	if shared.admin != nil {
 		templates.Lock()
@@ -2094,6 +2121,7 @@ func postgresConfig(server url.URL, application, what string, end time.Time, bou
 	}
 	config.RuntimeParams["application_name"] = application
 	advisorystore.TraceConn(config)
+	advisorystore.RefreshLiftedPrepares(config)
 	return config, nil
 }
 
@@ -2102,6 +2130,7 @@ func closeWithin(conn *pgx.Conn) {
 	closing, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_ = conn.Close(closing)
+	advisorystore.ReportClosed(conn)
 }
 
 func databaseURL(server url.URL, database string) string {

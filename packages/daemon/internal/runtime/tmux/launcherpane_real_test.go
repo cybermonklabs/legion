@@ -50,16 +50,8 @@ func (p *paneRuns) Ordered(_ context.Context, token claim.Token, podUID string, 
 	return nil
 }
 
-func (p *paneRuns) StartTask(context.Context, claim.Token, string, shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
-	return shimwire.LauncherStartTaskAnswer{State: shimwire.StartTaskNone}
-}
-
 func (p *paneRuns) TurnEnded(context.Context, claim.Token, string, shimwire.LauncherTurnEnded) error {
 	return nil
-}
-
-func (p *paneRuns) SendReport(context.Context, claim.Token, json.RawMessage) (int, string, error) {
-	return 0, "", errors.New("no report in this test")
 }
 
 func (p *paneRuns) ReportsLate(claim.Token, []shimwire.LauncherLateReport) {}

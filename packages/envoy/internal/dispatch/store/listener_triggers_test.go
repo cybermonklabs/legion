@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The channels Dispatch's own writers notify reach a listener that names them: a settings write
-// notifies delivery_changes and delivery_freshness (migration 0100) and an event insert
-// dispatch_events (migration 0107).
+// A settings write notifies delivery_changes and delivery_freshness (migration 0100), which reach a
+// listener that names them, and an event insert notifies nothing. The notification sent after the
+// writes ends what they can have notified, since Postgres delivers in the order of the commits.
 //
 // The listener runs on a clocktest.Fake that never moves, so no idle period, ping or redial of its
 // own comes between its LISTEN and the notifications the row waits for.
@@ -27,7 +27,7 @@ func TestTheListenerHearsTheTriggersItListensFor(t *testing.T) {
 	connected, notes, stop := make(chan struct{}, 16), make(chan note, 64), make(chan struct{})
 	listener := &pglisten.Listener{
 		Dial:     database.Pool.Listener,
-		Channels: []string{"delivery_changes", "delivery_freshness", "dispatch_events"},
+		Channels: []string{"delivery_changes", "delivery_freshness", "dispatch_events", "listener_triggers_marker"},
 		OnConnected: func() {
 			select {
 			case connected <- struct{}{}:
@@ -72,14 +72,23 @@ func TestTheListenerHearsTheTriggersItListensFor(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
+	if _, err := database.Pool.Exec(ctx, `select pg_notify('listener_triggers_marker', '')`); err != nil {
+		t.Fatalf("mark the end of the writes: %v", err)
+	}
 
 	heard := map[string]string{}
-	for len(heard) < 3 {
-		heardNote := testwait.Receive(t, "OnNotify: the triggers' notifications", notes)
+	for {
+		heardNote := testwait.Receive(t, "OnNotify: the writes followed by their marker", notes)
+		if heardNote.channel == "listener_triggers_marker" {
+			break
+		}
 		heard[heardNote.channel] = heardNote.payload
 	}
-	if heard["delivery_changes"] != "" || heard["dispatch_events"] != "" {
-		t.Fatalf("delivery_changes and dispatch_events payloads = %q, %q; want both empty", heard["delivery_changes"], heard["dispatch_events"])
+	if payload, notified := heard["dispatch_events"]; notified {
+		t.Fatalf("the event write notified dispatch_events with payload %q, want no notification", payload)
+	}
+	if payload, notified := heard["delivery_changes"]; !notified || payload != "" {
+		t.Fatalf("delivery_changes payload = %q (notified %t), want an empty notification", payload, notified)
 	}
 	var freshness map[string]any
 	if err := json.Unmarshal([]byte(heard["delivery_freshness"]), &freshness); err != nil {

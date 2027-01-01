@@ -25,10 +25,15 @@ It shares the names as constants but not the statuses, so a changed status break
 A `410 ARTIFACT_DELETED` answer carries `Cache-Control: no-store`, because HTTP lets a browser cache a `410` that carries no cache header.
 The answer for a missing route carries it too.
 
-For `BLOCK_INDEX_OWED`, wait for `Retry-After` and start a new request under a new key: the old key replays its refusal.
+For `BLOCK_INDEX_OWED`, wait for `Retry-After` and start a new request under a new key, since the old key replays its refusal.
+On the graph writes, whose key keeps no 4xx (see the [keyed-write layer](/legion/dispatch/server/keyed-writes/)), the same key runs the request again.
 The wait is the reconciliation period, not a promise that the index finishes by then.
+For `REQUEST_BODIES_BUSY`, wait for `Retry-After` and send the same request again, a keyed write under the same key: the refused write did not run.
 For `ID_AMBIGUOUS`, supply more of the ID before retrying.
 After a comment-body `PRECONDITION_FAILED`, read `GET /api/v2/comments/{id}/body` again and edit that body so a stale editor does not overwrite another save.
+For `428 PRECONDITION_REQUIRED` on a document edit, read the document again, check the block that the edit removes or rewrites, and send the token of that read in `precondition`.
+`GET /api/v2/artifacts/{id}?include=text,blocks` gives the text and the token of each block in one read; `include=blocks` alone does not show the text that a block token guards.
+A token that you did not read yourself, such as one that a refusal shows, does not prove that you saw the text.
 
 ## Document repair
 
@@ -63,7 +68,7 @@ Retry the close after `503 ISSUE_CHECKS_UNREADABLE` or `503 ISSUE_CHECKS_CHANGED
 If the refusal asks you to save the issue's links, repository, or parent separately, save that change before you retry.
 `409 PARENT_CONTENDED` means that the issues the close would change moved at every attempt, and that nothing was written.
 Read the issue and retry; with an `Idempotency-Key`, keep the same key.
-`503 WRITE_CONFLICT` means that other writes changed the parents or the dependencies that the close reads at every attempt, or that the database ended the close because it and another write waited for each other.
+`503 WRITE_CONFLICT` means that other writes changed the parents or the dependencies that the close reads at every attempt, or that the close met another write in the database and Dispatch could not finish it in a new run.
 Wait for the seconds of `Retry-After` and send the same request again.
 A close of one issue wrote nothing.
 A status change with `include_children` goes issue by issue: the changes that its answer lists stand, and the same request goes on after them.

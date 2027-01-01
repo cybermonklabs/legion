@@ -19,7 +19,8 @@ const HiddenProjectSQL = `(p.visibility = 'private' or coalesce((select latest.s
 const meaningVectorPartitionStands = `exists (select from pg_class c
 		where c.relnamespace = 'public'::regnamespace and c.relname = public.meaning_vectors_partition_name(p.key))`
 
-const meaningVectorPartitionMustGo = HiddenProjectSQL + ` and ` + meaningVectorPartitionStands
+// MeaningPartitionMustGoSQL is the condition under which the project p has a partition of meaning_vectors that must go.
+const MeaningPartitionMustGoSQL = HiddenProjectSQL + ` and ` + meaningVectorPartitionStands
 
 const (
 	meaningVectorMoveBatch  = 500
@@ -29,7 +30,7 @@ const (
 
 var (
 	errMeaningVectorPartitionsBusy = errors.New("another transaction held the partitions or the vectors of meaning_vectors")
-	errMeaningVectorProjectBusy    = errors.New("the project stayed busy for as long as an attach waits for it")
+	errMeaningVectorProjectBusy    = errors.New("the project stayed busy for as long as a step of the meaning vectors waits for it")
 	errProjectNotHidden            = errors.New("the project is public and no privacy preparation of it stands")
 )
 
@@ -72,13 +73,7 @@ func (s *Store) dropMeaningVectorPartition(ctx context.Context, key string, batc
 }
 
 func (s *Store) meaningVectorStep(ctx context.Context, step func(pgx.Tx) error) error {
-	return meaningVectorStepOn(ctx, s.Pool, step)
-}
-
-func meaningVectorStepOn(ctx context.Context, db interface {
-	Begin(ctx context.Context) (pgx.Tx, error)
-}, step func(pgx.Tx) error) error {
-	err := pgx.BeginFunc(ctx, db, step)
+	err := pgx.BeginFunc(ctx, s.Pool, step)
 	if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		return errMeaningVectorPartitionsBusy
 	}

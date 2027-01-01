@@ -28,9 +28,15 @@ type undeliveredSend struct {
 	what    string
 	began   rolesend.SendBegan
 	stopped time.Time
+	// otherMayHaveArrived says that an attempt of the post that is not among the ended ones may have arrived.
+	otherMayHaveArrived bool
 }
 
 func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error) {
+	sent, owed, err := readUndelivered(ctx, tx, end)
+	if sent.otherMayHaveArrived && end.Known.Arrival == rolesend.NotDelivered {
+		end.Known = end.Known.AfterLostTry(rolesend.UnconfirmedCause)
+	}
 	attrs := []any{"role", end.Role, "arrival", end.Known.Arrival, "reason", end.Known.Why}
 	if end.EventID != 0 {
 		attrs = append(attrs, "event_id", end.EventID)
@@ -39,18 +45,18 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 	}
 	// untold logs the end once it is stored, since the transaction of one that is not can run again.
 	untold := func(level slog.Level, why string) (model.CommitComment, error) {
-		return func(ctx context.Context, last func(context.Context, pgx.Tx) error) error {
+		return func(ctx context.Context, last func(context.Context, pgx.Tx) error) (time.Time, error) {
 			if err := last(ctx, tx); err != nil {
-				return err
+				return time.Time{}, err
 			}
 			if err := tx.Commit(ctx); err != nil {
-				return err
+				return time.Time{}, err
 			}
+			committed := s.Deps.Events.CommitReturned()
 			slog.Log(ctx, level, "dispatch: a delivery to a role ended, and no comment tells of it", append(attrs, "why", why)...)
-			return nil
+			return committed, nil
 		}, nil
 	}
-	sent, owed, err := readUndelivered(ctx, tx, end)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return untold(slog.LevelError, "the row of what was sent is gone")
@@ -89,12 +95,13 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 	if err != nil {
 		return nil, fmt.Errorf("comment on what was undelivered to role %s: %w", end.Role, err)
 	}
-	return func(ctx context.Context, last func(context.Context, pgx.Tx) error) error {
-		if err := commit(ctx, last); err != nil {
-			return err
+	return func(ctx context.Context, last func(context.Context, pgx.Tx) error) (time.Time, error) {
+		committed, err := commit(ctx, last)
+		if err != nil {
+			return time.Time{}, err
 		}
 		slog.Warn("dispatch: a delivery to a role ended; a comment on its issue or document tells of it", attrs...)
-		return nil
+		return committed, nil
 	}, nil
 }
 
@@ -153,13 +160,13 @@ func readUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent und
 	}
 	sent = undeliveredSend{
 		owner: core.OwnerOf(event.Owner()), project: event.Project(), what: event.Name(),
-		began: rolesend.WrittenAt(event.WrittenAt), stopped: event.Stopped,
+		began: rolesend.FirstTryUnknown, stopped: event.Stopped,
 	}
 	if event.TellsOfAnotherProject() {
 		sent.what = ""
 	}
-	if !end.FirstKept.IsZero() {
-		sent.began = rolesend.FirstKeptAt(end.FirstKept)
+	if !end.FirstTried.IsZero() {
+		sent.began = rolesend.FirstTriedAt(end.FirstTried)
 	}
 	return sent, true, nil
 }

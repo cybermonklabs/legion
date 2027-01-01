@@ -120,7 +120,7 @@ func (rig *postRig) requireTold(t *testing.T, end rolesend.End, want string, sec
 	if err != nil || commit == nil {
 		t.Fatalf("the end of the send queued a comment %t with error %v, want one", commit != nil, err)
 	}
-	if err := commit(t.Context(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
+	if _, err := commit(t.Context(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
 		t.Fatalf("commit the comment: %v", err)
 	}
 	var body, stored string
@@ -181,8 +181,8 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 			if row.hidden {
 				secrets = []string{row.role}
 			}
-			rig.requireTold(t, rolesend.End{Role: row.role, Known: row.known, EventID: id},
-				strings.NewReplacer("WHAT", what, "BEGAN", "It was written at TIME").Replace(row.want), secrets...)
+			rig.requireTold(t, rolesend.End{Role: row.role, Known: row.known, EventID: id, FirstTried: time.Now()},
+				strings.NewReplacer("WHAT", what, "BEGAN", "It was first tried at TIME").Replace(row.want), secrets...)
 		})
 	}
 
@@ -236,8 +236,8 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 			if !strings.Contains(what, row.eventType) {
 				t.Fatalf("the event is named %q, want its type in it", what)
 			}
-			rig.requireTold(t, rolesend.End{Role: own, Known: rolesend.TellExpiry("", false), EventID: id},
-				"Dispatch did not deliver "+what+" to the role `"+own+"`. It was written at TIME, and Dispatch stopped at TIME: "+
+			rig.requireTold(t, rolesend.End{Role: own, Known: rolesend.TellExpiry("", false), EventID: id, FirstTried: time.Now()},
+				"Dispatch did not deliver "+what+" to the role `"+own+"`. It was first tried at TIME, and Dispatch stopped at TIME: "+
 					"no session took it in time (`expired`). To deliver it, find the session that should hold this role, and send it the work again.")
 		})
 	}
@@ -297,7 +297,7 @@ func TestNoCommentTellsOfAnEventWhileALaterReleaseSendsItsPost(t *testing.T) {
 			if commit == nil {
 				err = tx.Commit(t.Context())
 			} else {
-				err = commit(t.Context(), func(context.Context, pgx.Tx) error { return nil })
+				_, err = commit(t.Context(), func(context.Context, pgx.Tx) error { return nil })
 			}
 			if err != nil {
 				t.Fatalf("commit the end of the copy: %v", err)
@@ -355,7 +355,7 @@ func TestNoCommentTellsASenderOfARoleThatTheyMayNotSee(t *testing.T) {
 					t.Fatalf("the end leaves its caller to commit: %t, %v, want a commit of its own", commit == nil, err)
 				}
 				told := false
-				err = commit(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
+				_, err = commit(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
 					if err := tx.QueryRow(ctx, `select exists (select from comments where author ->> 'kind' = 'system')`).Scan(&told); err != nil {
 						return err
 					}

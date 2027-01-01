@@ -111,7 +111,7 @@ func CheckStoredOrder(ctx context.Context, db store.Snapshots, artifactID string
 
 func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, artifactID string, since time.Time, report *StoredOrderReport) error {
 	var ceiling int64
-	switch err := tx.QueryRow(ctx, `select ceiling from doc_checkpoints where artifact_id = $1`, artifactID).Scan(&ceiling); {
+	switch err := tx.QueryRow(ctx, readPruneCheckpointStatement, artifactID).Scan(&ceiling); {
 	case err == nil:
 		report.Refused = fmt.Sprintf("a prune checkpoint stands at update %d: the history above it is being rewritten", ceiling)
 		return nil

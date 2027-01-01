@@ -1,11 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -358,7 +358,7 @@
+@@ -528,7 +528,7 @@
+ 			return covered, pos
  		}
  		later := slices.ContainsFunc(pos.read, func(e Result) bool { return e.laterStay(req) })
- 		removal := req.copy.Kind == native.SessionMailCopyKindProjectRemoved
--		toTheEnd := later || removal && pos.overtaken(req)
+-		toTheEnd := later || req.isRemoval() && pos.overtaken(req)
 +		toTheEnd := later
- 		if (removal || req.copy.Kind == native.SessionLiveGap) && pos.unread != 0 && (toTheEnd || !pos.looked) {
- 			read, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, pos.unread, toTheEnd) })
+ 		if !req.isMessage() && pos.unread != 0 && (toTheEnd || !pos.looked) {
+ 			read, cause, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, pos.unread, toTheEnd) })
  			if err != nil {
