@@ -257,6 +257,7 @@ func runPacedLaunchRig(t *testing.T, st *store.Store, snapshot *dispatch.Workflo
 	if err != nil {
 		t.Fatal(err)
 	}
+	queue.life = ctx
 	p.w.taskIssues = queue
 	p.w.recheckAfter = func(wait time.Duration) <-chan time.Time {
 		p.mu.Lock()
