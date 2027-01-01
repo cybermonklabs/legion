@@ -189,6 +189,19 @@ function oneRequestPerKey() {
   };
 }
 
+function answeredIn(tab: string | undefined, answer: Promise<unknown>): Promise<unknown> {
+  return new Proxy(answer, {
+    get: (target, field) => {
+      if (field !== "then") return Reflect.get(target, field);
+      return (onAnswer?: (answer: unknown) => unknown, onError?: (error: unknown) => unknown) =>
+        target.then(
+          onAnswer && ((each) => actAs(tab, () => onAnswer(each))),
+          onError && ((error: unknown) => actAs(tab, () => onError(error)))
+        );
+    },
+  });
+}
+
 export const wordsOf = ({ body, ops = [], question }: SentBody): string =>
   body ?? question ?? ops.find((op) => op.text !== undefined)?.text ?? "";
 
@@ -271,14 +284,7 @@ export function issueServer() {
     else if (state.network === "cut") lose();
     else if (state.network === "up") land();
     else landUnheard();
-    return {
-      // biome-ignore lint/suspicious/noThenProperty: a thenable lets the answer run as the tab that sent it, which is how the cases tell the tabs apart.
-      then: (onAnswer: (answer: unknown) => void, onError: (error: unknown) => void) =>
-        promise.then(
-          (answer) => actAs(by, () => onAnswer(answer)),
-          (error: unknown) => actAs(by, () => onError(error))
-        ),
-    };
+    return answeredIn(by, promise);
   }) as never);
   const tree = () =>
     assembleTree([
