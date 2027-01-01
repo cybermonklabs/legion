@@ -214,6 +214,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "platform may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "platform may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "platform may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "platform may not reach a subject through api/core/wirekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "platform may not reach a subject through api/core/checkkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "platform may not reach a subject through api/core/conversationkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "platform may not reach a subject through api/core/documentkit"}
@@ -229,6 +230,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit$", desc: "platform may not reach a subject through api/graph/graphkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "platform may not reach a subject through api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "platform may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "platform may not reach a subject through api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit$", desc: "platform may not reach a subject through api/issues/issuekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "platform may not reach a subject through api/legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "platform may not reach a subject through api/platform"}
@@ -386,6 +388,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "access may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "access may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "access may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "access may not reach a subject through api/core/wirekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "access may not reach a subject through api/core/checkkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "access may not reach a subject through api/core/conversationkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "access may not reach a subject through api/core/documentkit"}
@@ -401,6 +404,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit$", desc: "access may not reach a subject through api/graph/graphkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "access may not reach a subject through api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "access may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "access may not reach a subject through api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit$", desc: "access may not reach a subject through api/issues/issuekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "access may not reach a subject through api/legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "access may not reach a subject through api/platform"}
@@ -535,6 +539,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "github may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "github may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "github may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "github may not reach a subject through api/core/wirekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "github may not reach a subject through api/core/checkkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "github may not reach a subject through api/core/conversationkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "github may not reach a subject through api/core/documentkit"}
@@ -550,6 +555,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit$", desc: "github may not reach a subject through api/graph/graphkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "github may not reach a subject through api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "github may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "github may not reach a subject through api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit$", desc: "github may not reach a subject through api/issues/issuekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "github may not reach a subject through api/legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "github may not reach a subject through api/platform"}
@@ -668,6 +674,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "search may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "search may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "search may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "search may not reach a subject through api/core/wirekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "search may not reach a subject through api/core/checkkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "search may not reach a subject through api/core/conversationkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "search may not reach a subject through api/core/documentkit"}
@@ -683,6 +690,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit$", desc: "search may not reach a subject through api/graph/graphkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "search may not reach a subject through api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "search may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "search may not reach a subject through api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit$", desc: "search may not reach a subject through api/issues/issuekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "search may not reach a subject through api/legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "search may not reach a subject through api/platform"}
@@ -787,6 +795,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "inbox may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "inbox may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "inbox may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "inbox may not reach a subject through api/core/wirekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "inbox may not reach a subject through api/core/checkkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "inbox may not reach a subject through api/core/conversationkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "inbox may not reach a subject through api/core/documentkit"}
@@ -802,6 +811,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit$", desc: "inbox may not reach a subject through api/graph/graphkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "inbox may not reach a subject through api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "inbox may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "inbox may not reach a subject through api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit$", desc: "inbox may not reach a subject through api/issues/issuekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "inbox may not reach a subject through api/legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "inbox may not reach a subject through api/platform"}
@@ -904,6 +914,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "graph may not reach a subject through api/apitest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks$", desc: "graph may not reach a subject through api/asks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "graph may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "graph may not reach a subject through api/core/wirekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "graph may not reach a subject through api/core/checkkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "graph may not reach a subject through api/core/conversationkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "graph may not reach a subject through api/core/documentkit"}
@@ -1007,6 +1018,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "issues may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "issues may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "issues may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "issues may not reach a subject through api/core/wirekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "issues may not reach a subject through api/core/checkkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "issues may not reach a subject through api/core/conversationkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "issues may not reach a subject through api/core/documentkit"}
@@ -1022,6 +1034,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit$", desc: "issues may not reach a subject through api/graph/graphkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "issues may not reach a subject through api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "issues may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "issues may not reach a subject through api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit$", desc: "issues may not reach a subject through api/issues/issuekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "issues may not reach a subject through api/legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "issues may not reach a subject through api/platform"}
@@ -1125,6 +1138,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "asks may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "asks may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "asks may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "asks may not reach a subject through api/core/wirekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "asks may not reach a subject through api/core/checkkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "asks may not reach a subject through api/core/conversationkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "asks may not reach a subject through api/core/documentkit"}
@@ -1140,6 +1154,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit$", desc: "asks may not reach a subject through api/graph/graphkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "asks may not reach a subject through api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "asks may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "asks may not reach a subject through api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit$", desc: "asks may not reach a subject through api/issues/issuekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "asks may not reach a subject through api/legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "asks may not reach a subject through api/platform"}
@@ -1263,6 +1278,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "asks/rows may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "asks/rows may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "asks/rows may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "asks/rows may not reach a subject through api/core/wirekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "asks/rows may not reach a subject through api/core/checkkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "asks/rows may not reach a subject through api/core/conversationkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "asks/rows may not reach a subject through api/core/documentkit"}
@@ -1278,6 +1294,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit$", desc: "asks/rows may not reach a subject through api/graph/graphkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "asks/rows may not reach a subject through api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "asks/rows may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "asks/rows may not reach a subject through api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit$", desc: "asks/rows may not reach a subject through api/issues/issuekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "asks/rows may not reach a subject through api/legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "asks/rows may not reach a subject through api/platform"}
@@ -1319,6 +1336,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "asks/routes stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks$", desc: "asks/routes stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "asks/routes stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "asks/routes stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "asks/routes stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "asks/routes stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "asks/routes stands below api"}
@@ -1337,6 +1355,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit$", desc: "asks/routes may not reach a subject through api/graph/graphkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "asks/routes may not reach a subject through api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "asks/routes may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "asks/routes may not reach a subject through api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit$", desc: "asks/routes may not reach a subject through api/issues/issuekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "asks/routes may not reach a subject through api/legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "asks/routes may not reach a subject through api/platform"}
@@ -1407,6 +1426,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "conversations may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "conversations may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "conversations may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "conversations may not reach a subject through api/core/wirekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "conversations may not reach a subject through api/core/checkkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "conversations may not reach a subject through api/core/conversationkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "conversations may not reach a subject through api/core/documentkit"}
@@ -1422,6 +1442,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit$", desc: "conversations may not reach a subject through api/graph/graphkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "conversations may not reach a subject through api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "conversations may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "conversations may not reach a subject through api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit$", desc: "conversations may not reach a subject through api/issues/issuekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "conversations may not reach a subject through api/legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "conversations may not reach a subject through api/platform"}
@@ -1516,6 +1537,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "documents may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "documents may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "documents may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "documents may not reach a subject through api/core/wirekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "documents may not reach a subject through api/core/checkkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "documents may not reach a subject through api/core/conversationkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "documents may not reach a subject through api/core/documentkit"}
@@ -1531,6 +1553,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit$", desc: "documents may not reach a subject through api/graph/graphkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "documents may not reach a subject through api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "documents may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "documents may not reach a subject through api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit$", desc: "documents may not reach a subject through api/issues/issuekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "documents may not reach a subject through api/legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "documents may not reach a subject through api/platform"}
@@ -1616,6 +1639,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "legion may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "legion may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "legion may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "legion may not reach a subject through api/core/wirekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "legion may not reach a subject through api/core/checkkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "legion may not reach a subject through api/core/conversationkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "legion may not reach a subject through api/core/documentkit"}
@@ -1631,6 +1655,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit$", desc: "legion may not reach a subject through api/graph/graphkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "legion may not reach a subject through api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "legion may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "legion may not reach a subject through api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit$", desc: "legion may not reach a subject through api/issues/issuekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "legion may not reach a subject through api/legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "legion may not reach a subject through api/platform"}
@@ -1703,6 +1728,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "checks may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "checks may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "checks may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "checks may not reach a subject through api/core/wirekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "checks may not reach a subject through api/core/checkkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "checks may not reach a subject through api/core/conversationkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "checks may not reach a subject through api/core/documentkit"}
@@ -1718,6 +1744,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit$", desc: "checks may not reach a subject through api/graph/graphkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "checks may not reach a subject through api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "checks may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "checks may not reach a subject through api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit$", desc: "checks may not reach a subject through api/issues/issuekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "checks may not reach a subject through api/legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "checks may not reach a subject through api/platform"}
@@ -1779,6 +1806,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "delivery may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "delivery may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "delivery may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "delivery may not reach a subject through api/core/wirekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "delivery may not reach a subject through api/core/checkkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "delivery may not reach a subject through api/core/conversationkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "delivery may not reach a subject through api/core/documentkit"}
@@ -1794,6 +1822,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit$", desc: "delivery may not reach a subject through api/graph/graphkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "delivery may not reach a subject through api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "delivery may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "delivery may not reach a subject through api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit$", desc: "delivery may not reach a subject through api/issues/issuekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "delivery may not reach a subject through api/legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "delivery may not reach a subject through api/platform"}
@@ -1843,6 +1872,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/checks$", desc: "going may not reach a subject through api/checks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/conversations$", desc: "going may not reach a subject through api/conversations"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "going may not reach a subject through api/core"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "going may not reach a subject through api/core/wirekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "going may not reach a subject through api/core/checkkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "going may not reach a subject through api/core/conversationkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "going may not reach a subject through api/core/documentkit"}
@@ -1858,6 +1888,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit$", desc: "going may not reach a subject through api/graph/graphkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "going may not reach a subject through api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "going may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "going may not reach a subject through api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit$", desc: "going may not reach a subject through api/issues/issuekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "going may not reach a subject through api/legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "going may not reach a subject through api/platform"}
@@ -1904,6 +1935,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest/", desc: "usecases stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks$", desc: "usecases stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "usecases stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit$", desc: "usecases stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit$", desc: "usecases stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit$", desc: "usecases stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit$", desc: "usecases stands below api"}
@@ -1922,6 +1954,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit$", desc: "usecases may not reach a subject through api/graph/graphkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "usecases may not reach a subject through api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "usecases may not reach a subject through api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "usecases may not reach a subject through api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit$", desc: "usecases may not reach a subject through api/issues/issuekit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/legion$", desc: "usecases may not reach a subject through api/legion"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "usecases may not reach a subject through api/platform"}
@@ -1954,6 +1987,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "api/core stands below api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox/", desc: "api/core stands below api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "api/core stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "api/core stands below api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/", desc: "api/core stands below api/issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks$", desc: "api/core stands below api/asks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks/", desc: "api/core stands below api/asks"}
@@ -1990,6 +2024,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "api/platform stands below api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox/", desc: "api/platform stands below api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "api/platform stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "api/platform stands below api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/", desc: "api/platform stands below api/issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks$", desc: "api/platform stands below api/asks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks/", desc: "api/platform stands below api/asks"}
@@ -2024,6 +2059,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "api/access stands below api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox/", desc: "api/access stands below api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "api/access stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "api/access stands below api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/", desc: "api/access stands below api/issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks$", desc: "api/access stands below api/asks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks/", desc: "api/access stands below api/asks"}
@@ -2056,6 +2092,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "api/github stands below api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox/", desc: "api/github stands below api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "api/github stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "api/github stands below api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/", desc: "api/github stands below api/issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks$", desc: "api/github stands below api/asks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks/", desc: "api/github stands below api/asks"}
@@ -2086,6 +2123,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "api/search stands below api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox/", desc: "api/search stands below api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "api/search stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "api/search stands below api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/", desc: "api/search stands below api/issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks$", desc: "api/search stands below api/asks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks/", desc: "api/search stands below api/asks"}
@@ -2114,6 +2152,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox$", desc: "api/graph stands below api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/inbox/", desc: "api/graph stands below api/inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "api/graph stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "api/graph stands below api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/", desc: "api/graph stands below api/issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks$", desc: "api/graph stands below api/asks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks/", desc: "api/graph stands below api/asks"}
@@ -2140,6 +2179,7 @@ linters:
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "api/inbox stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues$", desc: "api/inbox stands below api/issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists$", desc: "api/inbox stands below api/issues/lists"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/issues/", desc: "api/inbox stands below api/issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks$", desc: "api/inbox stands below api/asks"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/asks/", desc: "api/inbox stands below api/asks"}
@@ -2422,6 +2462,7 @@ linters:
             - "!**/internal/dispatch/api/core/documentkit/*.go"
             - "!**/internal/dispatch/api/core/legionkit/*.go"
             - "!**/internal/dispatch/api/core/requestkit/*.go"
+            - "!**/internal/dispatch/api/core/wirekit/*.go"
             - "!**/internal/dispatch/api/delivery/*.go"
             - "!**/internal/dispatch/api/documents/*.go"
             - "!**/internal/dispatch/api/github/*.go"
@@ -2431,6 +2472,7 @@ linters:
             - "!**/internal/dispatch/api/inbox/*.go"
             - "!**/internal/dispatch/api/issues/*.go"
             - "!**/internal/dispatch/api/issues/issuekit/*.go"
+            - "!**/internal/dispatch/api/issues/lists/*.go"
             - "!**/internal/dispatch/api/legion/*.go"
             - "!**/internal/dispatch/api/platform/*.go"
             - "!**/internal/dispatch/api/search/*.go"
@@ -2960,7 +3002,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/graphcensus/census_decisions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/asks' is"}
       - {linters: [depguard], path: "internal/dispatch/graphcensus/census_roles_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/outbox' is"}
       - {linters: [depguard], path: "internal/dispatch/graphcensus/issue_resolved_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
-      - {linters: [depguard], path: "internal/dispatch/graphcensus/priority_members_deploy_stops_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
       - {linters: [depguard], path: "internal/dispatch/graphcensus/priority_members_lock_order_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
       - {linters: [depguard], path: "internal/dispatch/graphcensus/priority_members_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
       - {linters: [depguard], path: "internal/dispatch/inbox/integration/read_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
@@ -3026,7 +3067,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/sessionanswers/changes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
       - {linters: [depguard], path: "internal/dispatch/sessionanswers/statement_timing_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
       - {linters: [depguard], path: "internal/dispatch/startup/started_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/embeddings_pending_since_migration_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/embed' is"}
       - {linters: [depguard], path: "internal/dispatch/store/file_storage_writer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files' is"}
       - {linters: [depguard], path: "internal/dispatch/store/file_storage_writer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files/filestest' is"}
       - {linters: [depguard], path: "internal/dispatch/store/file_text_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files' is"}
@@ -3055,7 +3095,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/upkeep/legion_outage_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
       - {linters: [depguard], path: "internal/dispatch/upkeep/legion_outage_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
       - {linters: [depguard], path: "internal/dispatch/upkeep/mixed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/apitest' is"}
-      - {linters: [depguard], path: "internal/dispatch/upkeep/mixed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
       - {linters: [depguard], path: "internal/dispatch/upkeep/testhelpers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
       - {linters: [depguard], path: "internal/dispatch/upkeep/testhelpers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
       - {linters: [depguard], path: "internal/dispatch/versions/pass_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}

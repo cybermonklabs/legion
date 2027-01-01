@@ -1,3 +1,0 @@
-drop trigger workflow_run_report_acceptance_key on request_keys;
-drop function refuse_reclaim_of_run_report_acceptance_key();
-drop table workflow_run_report_acceptances;

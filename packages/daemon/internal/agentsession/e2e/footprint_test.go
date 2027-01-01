@@ -199,7 +199,9 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 	}
 	r := newConfiguredRig(t, m, rigOptions{memoryTest: true, memorySpan: 10 * time.Minute, wrapModel: wrapModel})
 	r.prepareHistoryStorage()
-	sizes := [...]int{20, 50, 200}
+	// Compare both sizes with 20 MiB. Measuring 200 MiB next lets its longer replay
+	// use the driver's interval between idle heap releases before the 50 MiB measurement.
+	sizes := [...]int{20, 200, 50}
 	var histories [len(sizes)][turns]uuid.UUID
 	fixtureShares, cloneShares := [len(sizes)]float64{0.06, 0.08, 0.22}, [len(sizes)]float64{0.03, 0.03, 0.05}
 	for i, size := range sizes {
