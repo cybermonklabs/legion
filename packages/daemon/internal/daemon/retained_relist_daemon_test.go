@@ -202,6 +202,7 @@ type relistDaemonRig struct {
 	board       *relistBoard
 	logs        *syncBuffer
 	root, moved string
+	deadline    time.Time
 }
 
 func newRelistDaemonRig(t *testing.T) relistDaemonRig {
@@ -310,16 +311,21 @@ end $$`,
 	o.readRetry = &bootprobe.Retry{Initial: 500 * time.Millisecond, Max: 2 * time.Second}
 	logs := &syncBuffer{}
 	startDaemonLogging(t, cfg, o, jsonLogger(logs))
-	return relistDaemonRig{st: st, board: board, logs: logs, root: root, moved: moved.Key}
+	return relistDaemonRig{st: st, board: board, logs: logs, root: root, moved: moved.Key, deadline: time.Now().Add(relistCaseBudget)}
 }
+
+const relistCaseBudget = 45 * time.Second
 
 func (r relistDaemonRig) await(t *testing.T, what string, within time.Duration, holds func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(within)
+	if r.deadline.Before(deadline) {
+		deadline = r.deadline
+	}
 	for !holds() {
 		if time.Now().After(deadline) {
 			r.state(t)
-			t.Fatalf("%s: not within %s\nlog:\n%s", what, within, r.logs.String())
+			t.Fatalf("%s: not within %s, or the case's %s after the daemon started\nlog:\n%s", what, within, relistCaseBudget, r.logs.String())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
