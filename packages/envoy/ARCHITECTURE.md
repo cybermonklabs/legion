@@ -427,7 +427,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The broker mints the scoped credential before it reserves a forward.
   The initial quota check supplies the rate window before the broker can reserve a read.
 
-- `envoy-admin` reports session mail, asks the read service to give handled mail again or to repair a wrong place, and moves a session to the native path.
+- `envoy-admin` reports session mail, asks the read service to give handled mail again or to repair a wrong place, and moves a session to the native path and back.
   For session mail it reaches no store and changes no rights: the read service answers, and the hub's grant for the operator bounds what it may ask.
   `internal/sessionmail` alone says whether a request may have taken effect, since only the code that sends it knows whether it went out.
   Its answer types hold no message text, topic or sender, so an unknown answer field cannot reach output.

@@ -54,7 +54,7 @@ A request with a missing or wrong rights header cannot appear in `reasons`, sinc
 | `away` | No heartbeat for 300 seconds. Without `since`, it stopped by itself or more than an hour ago. Check the runtime that owns the session, then repeat the report after it starts. |
 | `replaced` | Mail goes to the session in `by`; run the report for it. Without `by`, the chain leads nowhere and mail remains here. With `record` in `unread`, a missing `by` says only that the chain could not be read. |
 | `old_path` | This session uses the listener's old delivery path. Use the listener's operating checks. |
-| `moving` | A move is open. The report can show it but this build cannot complete it. |
+| `moving` | A move is open. [The command that moves a session](session-move.md) goes on with it. |
 | `move_unknown` | Its move record is unknown or missing despite a recorded move. Follow ["A record that cannot be repaired"](session-move.md#a-record-that-cannot-be-repaired). |
 | `no_list` | No topic list counts. `direct_mail` says whether direct mail is still copied. Check the session's sign-in and list requests. |
 | `list_writing` | Its list is being written or restored. After a loss, `log_behind` says how many messages the log must still store before the list can return; any stored message counts. Repeat the report after the service finishes. |

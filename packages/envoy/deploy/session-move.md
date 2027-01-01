@@ -4,6 +4,7 @@
 With `--to legacy` it takes the session back, as ["The way back"](#the-way-back) says.
 It takes the session's place in the log and its topics along.
 While a move is open nobody serves the session, and its mail is kept.
+On the way back, a program that is still connected to the native path is served there until its logins end.
 
 ## Before a move
 
@@ -112,6 +113,10 @@ Then run it without `--check`:
 2. It waits up to 12 minutes until the session's logins for the native path have ended.
 
 3. It reads where the native path stopped, and stores the place and the topics.
+   Where it cannot read the stores of the native path, it tries for 15 minutes, and then goes on without them.
+   With `--without-stores` it goes on at once.
+   Then the result can say `place: unknown`.
+   Where it cannot read the log, it waits.
 
 4. It asks the read service to end the session's list, counts what stays behind, and closes the record.
    From then on the listeners serve the session.
@@ -123,7 +128,7 @@ The result says `handed back`, and these lines can stand below it:
 
 | Line | What it says | What to do |
 | --- | --- | --- |
-| `place: unknown` | Nothing gave the place, so the old path starts at the oldest kept message. Messages may be missing. | Nothing: the agent is told. |
+| `place: unknown` | Nothing gave the place, so the old path starts at an earlier one or at the oldest kept message. Mail can come again, and messages may be missing. | Nothing: the agent is told. |
 | `messages may be missing since …` | The native path lost mail of the session, or may have. | Nothing: the agent is told. |
 | `stays behind: …` | Unread mail that the old path does not bring, such as the mail of its subagents or of sessions that it replaced. | Tell the person for whom the session works, if that mail matters. |
 | `its mail went to …` | Another session has taken over its mail on the native path. | Nothing. |
@@ -148,6 +153,7 @@ The log itself must be readable.
 | 1 | `went back` | The old path. | Act on the reason, and run the command again. |
 | 2 | A wrong call | As before. | Correct the call. |
 | 75 | `handed back`, with a line `owed` | The old path. | Run the same command again. |
+| 75 | `handed back`, with the line `nobody could read whether its list on native has still ended` | The old path. | Run the same command again. |
 | 75 | `still open` | The side that the line names, or nobody. | Act on the reason if one is there, and run the same command again. |
 | 75 | `taken over` | The side that the line names. | Read the output of the run that it names. |
 | 75 | `stopped` | As before. The record was read, and no move is open. | Run the same command again. |
@@ -158,7 +164,7 @@ It stands only where the old path of the stack ended during the move, so that th
 Act on the reason, and then let the session follow the topic again.
 Only the run that stored the place names these topics.
 
-The command turns back by itself where it cannot read the place and the topics for 15 minutes, where the log was replaced, and where a topic or a role came in that stands against the move.
+A move to the native path turns back by itself where it cannot read the place and the topics for 15 minutes, where the log was replaced, and where a topic or a role came in that stands against the move.
 
 ## Alarms
 
@@ -173,7 +179,7 @@ The command turns back by itself where it cannot read the place and the topics f
 | Reason | What to do |
 | --- | --- |
 | `not_offered` | Offer the native path to the session in the stack's settings. |
-| `program_too_old` | Start or update the session's program. On the way back the move stays open until the program can run the old path. |
+| `program_too_old` | Start or update the session's program. A move to the native path that turns back stays open until the program can run the old path. |
 | `no_path` | The session has never signed in, or not for a long time. Let it sign in. |
 | `sign_in_too_old` | Update the sign-in service. |
 | `not_operator` | Give the login its `session-move` entry at the sign-in service. |
@@ -185,7 +191,8 @@ The command turns back by itself where it cannot read the place and the topics f
 | `no_records` | Make the bucket of the records with the deployment's provisioner. |
 | `record_not_returned`, `record_gone` | The store is damaged. Recover it before you move a session. |
 | `damaged_record` | Do what the line says. Only the record of a session that has never moved can be written anew. For any other session, go on with ["A record that cannot be repaired"](#a-record-that-cannot-be-repaired). |
-| `unknown_record`, `record_disagrees`, `no_recorded_move` | A recovery is not finished, or the session came to its path without this command. Go on with ["A record that cannot be repaired"](#a-record-that-cannot-be-repaired). |
+| `unknown_record`, `record_disagrees` | A recovery is not finished, or the session's path was changed without this command. Go on with ["A record that cannot be repaired"](#a-record-that-cannot-be-repaired). |
+| `no_recorded_move` | Where the first line says that the path that you asked for serves the session, there is nothing to do: the session is there already. Where the first line says that the sign-in service names one path and the record another, go on with ["A record that cannot be repaired"](#a-record-that-cannot-be-repaired). |
 | `record_readable`, `no_record` | The record is not damaged. Run the command without `--rewrite-record`. |
 | `later_version` | Use the version of the command that wrote the record. |
 | `list_too_large` | Let the session follow fewer topics. |
@@ -242,7 +249,7 @@ The record of a session that has never moved can be written anew:
 
 ## A record that cannot be repaired
 
-No command repairs a record with `unknown_record`, `record_disagrees` or `no_recorded_move` yet, nor a damaged one of a session that has moved.
+No command repairs these records yet: one with `unknown_record` or `record_disagrees`, one with `no_recorded_move` where the sign-in service names another path than the record, and a damaged one of a session that has moved.
 Give the agent a new session instead:
 
 1. Run [`envoy-admin session report`](session-mail.md#read-a-report) for the old session, and keep the output.
@@ -257,7 +264,7 @@ Give the agent a new session instead:
 
 4. Change nothing in the old session's record or path.
 
-The alarm `envoy_session_move_unfinished` goes on for the old record.
+Where the old record cannot be read, says `unknown` or holds an open move, the alarm `envoy_session_move_unfinished` goes on for it.
 While it does, it does not fire anew for another session, so look in the listener's log for the sessions that it names.
 
 ## After a restore of the sign-in service's database
