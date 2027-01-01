@@ -147,17 +147,19 @@ function RefRow({
     if (shownAt !== undefined) element.current?.scrollIntoView?.({ block: "nearest" });
   }, [shownAt]);
   return (
-    <ComposerPrimitive.Unstable_TriggerPopoverItem asChild index={index} item={item}>
+    <ComposerPrimitive.Unstable_TriggerPopoverItem
+      asChild
+      index={index}
+      item={item}
+      onMouseDown={(event) => event.preventDefault()}
+      tabIndex={-1}
+    >
       <div
-        aria-selected={highlighted}
         className={`flex min-h-11 w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
           highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
         }`}
         data-ref-kind={row.kind}
-        onMouseDown={(event) => event.preventDefault()}
         ref={element}
-        role="option"
-        tabIndex={-1}
         title={row.kind === "agent" ? row.agent?.sessionId : undefined}
       >
         <RefKindIcon kind={row.kind} />
