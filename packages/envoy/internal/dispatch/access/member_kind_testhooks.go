@@ -19,7 +19,7 @@ import (
 // (TestNoAccessErrorNamesAPerson).
 func MemberKind(ctx context.Context, q store.Queryer, login string) (model.MemberKind, error) {
 	var kind string
-	err := q.QueryRow(ctx, `select member_kind from people where email = $1`, model.CanonicalLogin(login)).Scan(&kind)
+	err := q.QueryRow(ctx, memberKindQuery, model.CanonicalLogin(login)).Scan(&kind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.MemberNone, nil
 	}

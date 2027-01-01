@@ -1449,8 +1449,10 @@ func (w *TaskWorkflow) testingDecision(a *TaskAttempt, placement *report.Placeme
 			serial = max(serial, set.Serial)
 		}
 		facts := w.checkFacts(set)
-		if usePublishedScope && (number == 0 || pull != nil && pull.Head == head && (pull.State == "open" || pull.State == "merged")) {
-			facts.scopePending = false
+		if set != nil && usePublishedScope && (number == 0 || pull != nil && pull.Head == head && (pull.State == "open" || pull.State == "merged")) {
+			published := *set
+			facts.scopePending, published.Current = false, !facts.basisOwed
+			set = &published
 		}
 		if !scopeCurrent(set, facts) || set.Serial == 0 {
 			scopeKnown, unownedOpen = false, unownedOpen || len(owners) == 0

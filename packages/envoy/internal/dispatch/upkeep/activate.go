@@ -66,6 +66,8 @@ func (r *runner) activate(ctx context.Context) error {
 	return r.fillCounts(ctx)
 }
 
+const activatingQuery = `select coalesce(marking and holder = $1, false) from search_upkeep_state where id`
+
 func (r *runner) awaitWriters(ctx context.Context) error {
 	writers, err := store.OpenWriters(ctx, r.Leases, r.activity)
 	if err != nil {
@@ -78,8 +80,7 @@ func (r *runner) awaitWriters(ctx context.Context) error {
 	defer tick.Stop()
 	for {
 		var marking bool
-		if err := r.Leases.QueryRow(ctx, `select coalesce(marking and holder = $1, false) from search_upkeep_state where id`,
-			r.holder).Scan(&marking); err != nil {
+		if err := r.Leases.QueryRow(ctx, activatingQuery, r.holder).Scan(&marking); err != nil {
 			return err
 		}
 		if !marking {
@@ -103,7 +104,7 @@ func (r *runner) awaitWriters(ctx context.Context) error {
 }
 
 func (r *runner) requireActivation(ctx context.Context, tx pgx.Tx, lock bool) error {
-	query := `select coalesce(marking and holder = $1, false) from search_upkeep_state where id`
+	query := activatingQuery
 	if lock {
 		query += ` for share`
 	}

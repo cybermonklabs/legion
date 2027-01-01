@@ -56,6 +56,8 @@ func PersonPrincipal(email string) (string, error) {
 	return login, nil
 }
 
+const memberKindQuery = `select member_kind from people where email = $1`
+
 // The lock order every access write takes, so no two of them wait on each other in a cycle: the
 // machine-login approval lock of the person a removal takes off the list
 // (store.LockMachineLoginApprovals), then a group's name (LockGroupName), then the project's owner
@@ -209,13 +211,13 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 // the owner, hold what they read to it too: a stored owner who is not a full member does not act as
 // one (api's project_access.go).
 func OwnerAllowed(ctx context.Context, q store.Queryer, owner string) (string, error) {
-	return ownerAllowed(ctx, q, owner, `select member_kind from people where email = $1 for share`)
+	return ownerAllowed(ctx, q, owner, memberKindQuery+` for share`)
 }
 
 // OwnerAllowedRead answers what OwnerAllowed answers, reading the person's row without the lock, so a
 // capability check can ask it on its read-only transaction.
 func OwnerAllowedRead(ctx context.Context, q store.Queryer, owner string) (string, error) {
-	return ownerAllowed(ctx, q, owner, `select member_kind from people where email = $1`)
+	return ownerAllowed(ctx, q, owner, memberKindQuery)
 }
 
 func ownerAllowed(ctx context.Context, q store.Queryer, owner, statement string) (string, error) {
