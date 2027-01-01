@@ -59,7 +59,9 @@ func newTaskWorkerGoingKeys(t *testing.T) taskWorkerGoingKeys {
 		if err != nil {
 			t.Fatal(err)
 		}
-		apitest.RunWindowAhead(t, rig.Database, run.ID)
+		if got := apitest.CountRows(t, rig.Database, `select count(*) from going_request_facts where id = $1 and now() < ends_at`, run.ID); got != 1 {
+			t.Fatalf("Going run %q has %d live graph records, want one", run.ID, got)
+		}
 		return run.ID
 	}
 	return taskWorkerGoingKeys{
@@ -91,7 +93,12 @@ func (rig taskWorkerGoingKeys) tracked(t *testing.T, request *http.Request, run 
 
 func (rig taskWorkerGoingKeys) expire(t *testing.T) {
 	t.Helper()
-	apitest.SeedExec(t, rig.Database, "end the worker's Going run", `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, rig.liveRun)
+	apitest.SeedExec(t, rig.Database, "end the worker's Going run", `update graph_nodes
+		set attributes = jsonb_set(attributes, '{ends_at}', to_jsonb(now() - interval '1 second'))
+		where kind = 'interaction' and id = $1`, rig.liveRun)
+	if got := apitest.CountRows(t, rig.Database, `select count(*) from going_request_facts where id = $1 and ends_at <= now()`, rig.liveRun); got != 1 {
+		t.Fatalf("Going run %q has %d expired graph records, want one", rig.liveRun, got)
+	}
 }
 
 func (rig taskWorkerGoingKeys) reportRequest(t *testing.T, caller testserver.TourCaller, key string) *http.Request {
