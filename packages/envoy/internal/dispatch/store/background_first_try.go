@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgerrcode"
@@ -22,6 +23,19 @@ func clearBuiltFirstTries(ctx context.Context, q *Pool) error {
 		return fmt.Errorf("clear the first tries of built indexes: %w", err)
 	}
 	return nil
+}
+
+// SettleFirstTries deletes each version-0 row of index_build_declarations, a search or
+// meaning-vector build's first try, whose index is built, so a later drop starts a new first try.
+// While meaning graphs wait and none of them has such a row, it writes one for their queue, on the
+// table meaning_vectors with an index name that no index has, and deletes it once that no longer
+// holds. The rows of built indexes and of the graphs are each settled even where the other fails. It
+// changes no migration's declaration, and does nothing where the table does not stand.
+func (s *Store) SettleFirstTries(ctx context.Context) error {
+	if stands, err := runnerTableStands(ctx, s.Pool, declarationsTable); err != nil || !stands {
+		return err
+	}
+	return errors.Join(clearBuiltFirstTries(ctx, s.Pool), s.settleMeaningGraphFirstTries(ctx))
 }
 
 func (s *Store) searchFirstTries(ctx context.Context, indexes []SearchIndex) error {
@@ -73,7 +87,7 @@ func searchBuildNames(ctx context.Context, q Queryer, indexes []SearchIndex) ([]
 // (searchIndexNext) that no definition change needs any longer, and of bm25 indexes when this process
 // ranks with the built-in read and the database does not hold pg_textsearch, so a
 // newer process that ranks with BM25 keeps its rows. A worker calls it at start even when it needs
-// no build pass.
+// no build pass, and as its build task ends.
 func (s *Store) ClearSearchIndexFirstTries(ctx context.Context) error {
 	ranking, err := s.SearchRanking(ctx, s.Pool)
 	if err != nil {
