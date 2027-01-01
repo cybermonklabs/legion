@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -62,6 +63,7 @@ type CacheStream struct {
 	Log         func(string)
 	Clock       Clock
 	Bound       time.Duration
+	Tip         string
 	Steps       Steps
 	Start       procgroup.Starter
 	tlsTimeouts tlstimeout.Recorder
@@ -564,21 +566,42 @@ const CacheStartTimeout = 10 * time.Minute
 
 const CacheWaitTimeout = CacheFetchTimeout + CacheStartTimeout
 
+// CacheFetchWait bounds how long a fill waits while the repository cache fetches the
+// CacheStream's Tip, the default branch's tip GitHub listed, within CacheWaitTimeout. Past
+// it the fill takes the clone as it is and fetches the rest from GitHub itself, as it does
+// for any tip the cache lacks.
+const CacheFetchWait = 5 * time.Minute
+
 const FetchBudget = CacheWaitTimeout + BucketFetchTimeout + FetchTimeout + FetchTimeout
 
 func waitForCache(ctx context.Context, request CacheStream) error {
 	deadline := request.Clock.Now().Add(CacheWaitTimeout)
 	var logged string
-	var loggedAt time.Time
+	var loggedAt, fetchingSince time.Time
 	for {
-		why, err := cacheNotReady(ctx, request, min(cacheAsk, deadline.Sub(request.Clock.Now())))
+		now := request.Clock.Now()
+		// The wait for the cache's fetch counts from the ask that first found it fetching, and
+		// no ask or pause runs past CacheFetchWait from then.
+		gaveUp := fetchingSince.Add(CacheFetchWait)
+		if request.Tip != "" && !fetchingSince.IsZero() && !now.Before(gaveUp) {
+			request.Log(fmt.Sprintf("the repository cache %s fetched %s for over %s: this pod takes the clone as it is and fetches the rest from GitHub", request.URL, request.Tip, CacheFetchWait))
+			request.Tip = ""
+		}
+		timeout := min(cacheAsk, deadline.Sub(now))
+		if request.Tip != "" && !fetchingSince.IsZero() {
+			timeout = min(timeout, gaveUp.Sub(now))
+		}
+		why, fetching, err := cacheNotReady(ctx, request, timeout)
 		if err != nil {
 			return err
 		}
 		if why == "" {
 			return nil
 		}
-		now := request.Clock.Now()
+		if fetching && fetchingSince.IsZero() {
+			fetchingSince, gaveUp = now, now.Add(CacheFetchWait)
+		}
+		now = request.Clock.Now()
 		if !now.Add(CachePoll).Before(deadline) {
 			return fmt.Errorf("the repository cache %s was not ready within %s: %s", request.URL, CacheWaitTimeout, why)
 		}
@@ -586,7 +609,13 @@ func waitForCache(ctx context.Context, request CacheStream) error {
 			request.Log(fmt.Sprintf("waiting for the repository cache %s to be ready: %s", request.URL, why))
 			logged, loggedAt = why, now
 		}
-		if err := request.Clock.Sleep(ctx, CachePoll); err != nil {
+		pause := CachePoll
+		if request.Tip != "" && !fetchingSince.IsZero() {
+			if pause = min(pause, gaveUp.Sub(now)); pause <= 0 {
+				continue
+			}
+		}
+		if err := request.Clock.Sleep(ctx, pause); err != nil {
 			return fmt.Errorf("the wait for the repository cache %s ended: %w", request.URL, err)
 		}
 	}
@@ -594,35 +623,47 @@ func waitForCache(ctx context.Context, request CacheStream) error {
 
 const cacheAsk = 30 * time.Second
 
-func cacheNotReady(ctx context.Context, request CacheStream, timeout time.Duration) (string, error) {
+// cacheNotReady says why the cache cannot serve yet. With a tip, the cache holds the ask
+// while it fetches a tip its default branch lacks, and answers 503 naming the tip: then
+// fetching is true.
+func cacheNotReady(ctx context.Context, request CacheStream, timeout time.Duration) (why string, fetching bool, err error) {
 	bounded, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	response, err := askCache(bounded, request, "/healthz", false)
+	path := "/healthz"
+	if request.Tip != "" {
+		path += "?tip=" + url.QueryEscape(request.Tip)
+	}
+	response, err := askCache(bounded, request, path, false)
 	if response == nil {
-		return err.Error(), nil
+		return err.Error(), false, nil
 	}
 	defer response.Body.Close()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	cache := strings.TrimSuffix(request.URL, "/")
-	if response.StatusCode != http.StatusOK {
-		return fmt.Sprintf("GET %s/healthz answered %s", cache, response.Status), nil
-	}
 	var health struct {
-		Ready             bool `json:"ready"`
-		DefaultBranchOnly bool `json:"defaultBranchOnly"`
+		Ready             bool   `json:"ready"`
+		DefaultBranchOnly bool   `json:"defaultBranchOnly"`
+		Fetching          string `json:"fetching"`
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<16)).Decode(&health); err != nil {
-		return fmt.Sprintf("GET %s/healthz answered a body that is not the cache's health: %v", cache, err), nil
+	decoded := json.NewDecoder(io.LimitReader(response.Body, 1<<16)).Decode(&health)
+	if response.StatusCode != http.StatusOK {
+		if decoded == nil && health.Ready && request.Tip != "" && health.Fetching == request.Tip {
+			return "it fetches " + request.Tip + ", the tip GitHub named", true, nil
+		}
+		return fmt.Sprintf("GET %s/healthz answered %s", cache, response.Status), false, nil
+	}
+	if decoded != nil {
+		return fmt.Sprintf("GET %s/healthz answered a body that is not the cache's health: %v", cache, decoded), false, nil
 	}
 	if !health.Ready {
-		return fmt.Sprintf("GET %s/healthz answered not ready", cache), nil
+		return fmt.Sprintf("GET %s/healthz answered not ready", cache), false, nil
 	}
 	if !health.DefaultBranchOnly {
-		return fmt.Sprintf("GET %s/healthz answered ready without defaultBranchOnly", cache), nil
+		return fmt.Sprintf("GET %s/healthz answered ready without defaultBranchOnly", cache), false, nil
 	}
-	return "", nil
+	return "", false, nil
 }
 
 func askCache(ctx context.Context, request CacheStream, path string, withToken bool) (*http.Response, error) {

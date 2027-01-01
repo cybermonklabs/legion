@@ -41,7 +41,7 @@ var wayACarriers = map[string][]string{
 		"ageLog", "bucketLoss", "catchUp", "close", "damage", "expire", "expireCopy", "fill", "leaderLag", "logCut", "logRestore", "loseIndex",
 		"loseStart", "mboxRestore", "publish", "readable", "repair", "room", "rowBack", "takeBackup", "tick", "unreadable",
 	},
-	"nobody: the service does not answer the call mail": {
+	"nobody: this replay does not send the call mail": {
 		"hbAnswer", "hbStop", "qConnectAt", "qDeliver", "qForward", "qJudge", "qPause", "qRead", "qResume", "qSend", "sessRead",
 	},
 	"nobody: the one step of the model is several calls of a program": {"heartbeat", "signIn"},

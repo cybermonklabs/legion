@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1261,6 +1262,11 @@ func TestACopyBroughtUpToDateIsTheCopyMadeNow(t *testing.T) {
 					if problem := copyDifference(op.fork, fresh); problem != "" {
 						t.Errorf("%s: %s", at, problem)
 					}
+					if want, err := treeOf(fresh); err != nil {
+						t.Errorf("%s: read a new copy: %v", at, err)
+					} else if kept := op.write.prepared.tree.Node(); !kept.EqualWithBlockIDs(want) {
+						t.Errorf("%s: the tree that the edit kept from before its lock differs from that of a new copy", at)
+					}
 					return nil
 				}); err != nil {
 					t.Fatalf("%s: take the lock: %v", at, err)
@@ -1271,6 +1277,143 @@ func TestACopyBroughtUpToDateIsTheCopyMadeNow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAnEditBesideATypingPageKeepsItsCopyAndReadsOnlyTheTypedBlock(t *testing.T) {
+	t.Parallel()
+	everyLook := func(hooks *commitHooks) *atomic.Pointer[func(string)] { return &hooks.beforeReadPointDrain }
+	for _, row := range []struct {
+		name                       string
+		whileCopying, whileLocking func(*commitHooks) *atomic.Pointer[func(string)]
+		between                    func(peer *roomPeer, letter func())
+		givenUp                    bool
+	}{
+		{name: "a letter that the copy holds and one after it", between: func(_ *roomPeer, letter func()) { letter() },
+			whileCopying: func(hooks *commitHooks) *atomic.Pointer[func(string)] { return &hooks.afterOpenCopyFollows }},
+		{name: "letters between the copy and the lock", between: func(_ *roomPeer, letter func()) { letter(); letter() }},
+		{name: "a letter at each look under the lock", between: func(_ *roomPeer, letter func()) { letter() }, whileLocking: everyLook},
+		{name: "more than a copy follows", givenUp: true, between: func(peer *roomPeer, letter func()) {
+			for range 2 {
+				pasted, text := strings.Repeat("pasted ", maxFollowedBytes/10), peer.text("Charlie")
+				peer.send(func(txn *crdt.Transaction) { text.Insert(txn, 7, pasted, nil) })
+				peer.send(func(txn *crdt.Transaction) { text.Delete(txn, 7, len(pasted)) })
+			}
+			letter()
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newResidentReadService(t, preloadedText)
+			peer := newRoomPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, nil)
+			letters, typing := 0, false
+			letter := func() {
+				letters++
+				text := peer.text("Alpha")
+				peer.send(func(txn *crdt.Transaction) { text.Insert(txn, 5, "!", nil) })
+			}
+			types := func(at func(*commitHooks) *atomic.Pointer[func(string)]) (stop func()) {
+				if at == nil {
+					return func() {}
+				}
+				hook := func(string) {
+					if !typing && letters < 6 {
+						typing = true
+						letter()
+						typing = false
+					}
+				}
+				at(&service.commitHooks).Store(&hook)
+				return func() { at(&service.commitHooks).Store(nil) }
+			}
+
+			stop := types(row.whileCopying)
+			loaded, err := loadEdit(testwait.Context(t), service, artifactID)
+			stop()
+			if err != nil {
+				t.Fatalf("copy the document before the lock: %v", err)
+			}
+			edit := loaded.Value(preloadedEditKey{}).(*preloadedEdit)
+			copied, tree := edit.loaded.Doc, edit.read.tree.Node()
+			if row.between != nil {
+				row.between(peer, letter)
+			}
+			waitForLandedAppends(t, service, artifactID)
+			if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
+				stop := types(row.whileLocking)
+				op, err := service.openLiveOperation(joined, artifactID)
+				stop()
+				if err != nil {
+					return err
+				}
+				if kept := op.fork == copied; kept == row.givenUp {
+					t.Errorf("the edit took the copy that it made before its lock: %t, want %t", kept, !row.givenUp)
+				}
+				prepared := op.write.prepared.tree.Node()
+				if got, err := treeOf(op.fork); err != nil || !row.givenUp && !prepared.EqualWithBlockIDs(got) {
+					t.Errorf("the tree that the edit kept from before its lock is not that of its copy (%v)", err)
+				}
+				if !row.givenUp && prepared != nil {
+					for index, block := range prepared.Children {
+						if again := block != tree.Children[index]; again != (index == 0) {
+							t.Errorf("block %d of the copy was read again under the lock: %t", index, again)
+						}
+					}
+				}
+				before := readForkReads(service)
+				if _, err := service.ApplyOps(joined, artifactID, replaceOp("Bravo", "Baker"), preloadedAgent, nil); err != nil {
+					return err
+				}
+				want := uint64(1)
+				if row.givenUp {
+					want = 2
+				}
+				if got := readForkReads(service).minus(before).read; got != want {
+					t.Errorf("the edit read the whole document %d times under the lock, want %d", got, want)
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("edit the document: %v", err)
+			}
+			if letters == 0 {
+				t.Fatal("the page typed nothing")
+			}
+			waitForLandedAppends(t, service, artifactID)
+			want := "Alpha" + strings.Repeat("!", letters) + " paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n"
+			stored, err := service.storedTree(context.Background(), artifactID)
+			if err != nil {
+				t.Fatalf("read the stored document: %v", err)
+			}
+			if got, err := documentMarkdown(stored); err != nil || got != want {
+				t.Errorf("the store holds %q (%v), want %q", got, err, want)
+			}
+			if got := followersOf(service, peer.room()); got != 0 {
+				t.Errorf("%d copies still follow the document after the edit, want none", got)
+			}
+		})
+	}
+}
+
+func followersOf(service *Service, live *crdt.Doc) int {
+	rendering := service.renderingOf(live)
+	rendering.deliver.Lock()
+	defer rendering.deliver.Unlock()
+	return len(rendering.followers)
+}
+
+func TestACopyStopsFollowingWhenItsRequestEnds(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newResidentReadService(t, preloadedText)
+	peer := newRoomPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, nil)
+	request, end := context.WithCancel(testwait.Context(t))
+	defer end()
+	if _, err := loadEdit(request, service, artifactID); err != nil {
+		t.Fatalf("copy the document before the lock: %v", err)
+	}
+	if got := followersOf(service, peer.room()); got != 1 {
+		t.Fatalf("%d copies follow the document, want the one of the edit", got)
+	}
+	end()
+	testwait.Eventually(t, "the copy to stop following the document", func() bool { return followersOf(service, peer.room()) == 0 })
 }
 
 func copyDifference(kept, fresh *crdt.Doc) string {
@@ -1436,5 +1579,194 @@ func TestAnEditsRequestLineCountsALoadThatPanics(t *testing.T) {
 				t.Errorf("the request line of an edit whose load panicked after 200 ms has no edit_load_ms=200:\n%s", line)
 			}
 		})
+	}
+}
+
+func TestAnEditAsksTheOpenDocumentWhetherItsTextStands(t *testing.T) {
+	t.Parallel()
+	const document = "Alpha paragraph.\n\nBravo paragraph.\n\n> Echo paragraph.\n>\n> Foxtrot paragraph.\n\n| Left | Right |\n| --- | --- |\n| Charlie | Delta |\n"
+	replace := func(text string) model.EditOp {
+		return model.EditOp{Op: "replace", Find: text, With: text + " edited"}
+	}
+	types := func(text string) func(*pmdoc.Node) {
+		return func(tree *pmdoc.Node) {
+			path := pathToText(tree, text)
+			block := path[len(path)-1]
+			block.Children = []*pmdoc.Node{{Type: "text", Text: text + "!"}}
+		}
+	}
+	deletes := func(text string, above int) func(*pmdoc.Node) {
+		return func(tree *pmdoc.Node) {
+			path := pathToText(tree, text)
+			at := len(path) - 1 - above
+			parent, gone := path[at-1], path[at]
+			parent.Children = slices.DeleteFunc(slices.Clone(parent.Children), func(child *pmdoc.Node) bool { return child == gone })
+		}
+	}
+	for _, row := range []struct {
+		name      string
+		op        model.EditOp
+		page      func(*pmdoc.Node)
+		renames   string
+		readWhole int
+		lost      bool
+	}{
+		{name: "the page types in another paragraph", op: replace("Alpha paragraph"), page: types("Bravo paragraph.")},
+		{name: "the page types in the edited paragraph", op: replace("Alpha paragraph"), page: types("Alpha paragraph.")},
+		{name: "the page types in another cell", op: replace("Charlie"), page: types("Delta")},
+		{name: "the page deletes another paragraph", op: replace("Alpha paragraph"), page: deletes("Bravo paragraph.", 0)},
+		{name: "the page renames another paragraph", op: replace("Bravo paragraph"), renames: "Alpha paragraph."},
+		{name: "the page types beside a new paragraph", op: model.EditOp{Op: "insert", After: "start", Markdown: "New paragraph."}, page: types("Alpha paragraph.")},
+		{name: "the page deletes the edited paragraph", op: replace("Alpha paragraph"), page: deletes("Alpha paragraph.", 0), readWhole: 1, lost: true},
+		{name: "the page deletes the edited paragraph in a quote", op: replace("Echo paragraph"), page: deletes("Echo paragraph.", 0), readWhole: 1, lost: true},
+		{name: "the page deletes the quote around the edited paragraph", op: replace("Echo paragraph"), page: deletes("Echo paragraph.", 1), readWhole: 1, lost: true},
+		{name: "the page renames the edited paragraph", op: replace("Alpha paragraph"), renames: "Alpha paragraph.", readWhole: 1, lost: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := lostEditServiceWith(t, document)
+			edit := startEditInFlight(t, service, artifactID, row.op)
+			before := service.srv.GetDoc(artifactID).StateVector()
+			if row.page != nil {
+				edit.browserWrites(t, func(tree *pmdoc.Node) *pmdoc.Node {
+					after := tree.Clone()
+					row.page(after)
+					return after
+				})
+			}
+			if row.renames != "" {
+				live := service.srv.GetDoc(artifactID)
+				fragment := live.GetXmlFragment(fragmentName)
+				live.Transact(func(txn *crdt.Transaction) {
+					tree, err := pmdoc.ReadInTransaction(txn, fragment)
+					if err != nil {
+						t.Errorf("read the page's document: %v", err)
+						return
+					}
+					index := slices.Index(tree.Children, pathToText(tree, row.renames)[1])
+					fragment.Children()[index].(*crdt.YXmlElement).SetAttribute(txn, pmdoc.BlockIDAttr, "renamed")
+				})
+			}
+
+			write := joinedLiveWrite(edit.ctx, artifactID)
+			written := crdt.EncodeStateAsUpdateV1(write.fork, nil)
+			neverAsked := write.fork.Clone(forkOptions(write.fork.ClientID())...)
+			update := crdt.EncodeStateAsUpdateV1(service.srv.GetDoc(artifactID), before)
+			for _, look := range []struct {
+				what    string
+				updates [][]byte
+				stands  bool
+			}{
+				{"the same change by another process's page", [][]byte{update}, row.readWhole == 0},
+				{"that change and one that does not decode", [][]byte{update, {0xff}}, false},
+			} {
+				if stands := write.loss.standsAfter(look.updates, write.fork); stands != look.stands {
+					t.Errorf("the edit's text stands after %s: %t, want %t", look.what, stands, look.stands)
+				}
+				if !bytes.Equal(crdt.EncodeStateAsUpdateV1(write.fork, nil), written) || parks(write.fork) {
+					t.Errorf("the look at %s changed the edit's copy", look.what)
+				}
+			}
+			asked := write.fork.Clone(forkOptions(write.fork.ClientID())...)
+			for _, doc := range []*crdt.Doc{asked, neverAsked} {
+				if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+					t.Fatalf("bring the page's change into a copy: %v", err)
+				}
+			}
+			if problem := copyDifference(asked, neverAsked); problem != "" {
+				t.Errorf("the page's change in a copy that was asked about it before and in one that was not: %s", problem)
+			}
+
+			reads := 0
+			hook := func(string) { reads++ }
+			service.commitHooks.beforeReadPointDrain.Store(&hook)
+			_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
+			service.commitHooks.beforeReadPointDrain.Store(nil)
+
+			var lost *ErrEditLost
+			if errors.As(err, &lost) != row.lost || err != nil && !row.lost {
+				t.Errorf("the version after the page's change answers %v, want the edit lost: %t", err, row.lost)
+			}
+			if reads != row.readWhole {
+				t.Errorf("the lost-write check read the whole open document %d times, want %d", reads, row.readWhole)
+			}
+		})
+	}
+}
+
+func pathToText(tree *pmdoc.Node, text string) []*pmdoc.Node {
+	if blockOwnText(tree) == text {
+		return []*pmdoc.Node{tree}
+	}
+	for _, child := range tree.Children {
+		if path := pathToText(child, text); path != nil {
+			return append([]*pmdoc.Node{tree}, path...)
+		}
+	}
+	return nil
+}
+
+func TestTextDoesNotStandBesideAWaitingChange(t *testing.T) {
+	t.Parallel()
+	changed := func(doc *crdt.Doc, change func(txn *crdt.Transaction, fragment *crdt.YXmlFragment)) []byte {
+		before := doc.StateVector()
+		fragment := doc.GetXmlFragment(fragmentName)
+		doc.Transact(func(txn *crdt.Transaction) { change(txn, fragment) })
+		return crdt.EncodeStateAsUpdateV1(doc, before)
+	}
+	tree, err := pmdoc.Parse("Alpha paragraph.\n")
+	if err != nil {
+		t.Fatalf("parse the document: %v", err)
+	}
+	tree.Children[0].SetID("alpha")
+	state, err := encodeDocumentTree(tree)
+	if err != nil {
+		t.Fatalf("encode the document: %v", err)
+	}
+	stored := copyOf(t, state)
+	more := tree.Clone()
+	more.Children = append(more.Children, tree.Children[0].Clone())
+	more.Children[1].SetID("bravo")
+	changed(stored, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) {
+		if err := pmdoc.Update(txn, fragment, more); err != nil {
+			t.Errorf("store a second paragraph: %v", err)
+		}
+	})
+
+	fork := stored.Clone(forkOptions(crdt.NewClientID())...)
+	changed(fork, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) {
+		fragment.Children()[1].(*crdt.YXmlElement).Children()[0].(*crdt.YXmlText).Insert(txn, 5, " edited", nil)
+	})
+	inserted, err := pmdoc.AuthoredTextRuns(fork.GetXmlFragment(fragmentName), fork.ClientID(), 0, nil)
+	if err != nil {
+		t.Fatalf("read the written text: %v", err)
+	}
+	check := newLossCheck(fork.ClientID(), 0, []map[string]struct{}{{"bravo": {}}}, inserted)
+
+	page := stored.Clone(forkOptions(crdt.NewClientID())...)
+	types := func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) {
+		text := fragment.Children()[0].(*crdt.YXmlElement).Children()[0].(*crdt.YXmlText)
+		text.Insert(txn, text.Len(), "!", nil)
+	}
+	first, second := changed(page, types), changed(page, types)
+	if !check.standsAfter([][]byte{first, second}, fork) {
+		t.Error("the text of a paragraph does not stand after another process's letters in another paragraph")
+	}
+	if check.standsAfter([][]byte{second}, fork) {
+		t.Error("the text stands although a letter of another process waits for the letter before it")
+	}
+	if parks(fork) {
+		t.Error("the letter of another process still waits in the edit's copy after the look")
+	}
+	deletion := changed(page, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) { fragment.Delete(txn, 1, 1) })
+	behind := copyOf(t, state)
+	if !check.standsIn(behind, behind.GetXmlFragment(fragmentName), fork) {
+		t.Error("the text of a paragraph that the open document has not seen does not stand")
+	}
+	if err := crdt.ApplyUpdateV1(behind, deletion, nil); err != nil {
+		t.Fatalf("apply the page's deletion: %v", err)
+	}
+	if check.standsIn(behind, behind.GetXmlFragment(fragmentName), fork) {
+		t.Error("the text stands although the deletion of its paragraph waits in the open document")
 	}
 }
