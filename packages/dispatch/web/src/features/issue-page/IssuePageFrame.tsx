@@ -24,9 +24,12 @@ const ROWS = [
 export function IssuePageFrame(): ReactNode {
   const shown = useLoadingHold();
   return (
-    <PaletteScope name="page">
-      <div aria-busy="true">{shown ? <FrameBars /> : null}</div>
-    </PaletteScope>
+    <>
+      <IssueLoadingStatus />
+      <PaletteScope name="page">
+        <div aria-busy="true">{shown ? <FrameBars /> : null}</div>
+      </PaletteScope>
+    </>
   );
 }
 

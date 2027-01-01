@@ -40,7 +40,6 @@ export function IssueOutlinePage(): ReactNode {
           <NotFoundPage />
         ) : route.kind === "steps" ? (
           <>
-            <IssuePageFrame />
             <Navigate
               replace
               state={{ fromSteps: true }}
