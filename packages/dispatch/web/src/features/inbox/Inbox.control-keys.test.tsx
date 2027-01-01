@@ -47,9 +47,9 @@ function openInboxAt(width: number) {
   };
 }
 
-function firstSort(): HTMLElement | undefined {
+function firstSort(): HTMLElement {
   const menu = screen.getByRole("dialog", { name: "View" });
-  return within(menu).getAllByRole("radio", { name: "Newest first" })[0];
+  return within(menu).getByRole("button", { name: "Sort by" });
 }
 
 test("beside the reading pane Shift+F opens the Filter panel and Shift+V the View menu on their first control, and Escape hands the focus back to where it was", async () => {

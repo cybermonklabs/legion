@@ -4,7 +4,7 @@
 # must fail: TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope/none
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -245,7 +245,7 @@
+@@ -399,7 +399,7 @@
  }
  
  func judge(reader Reader, private PrivateList, worst sight, named []string, readErr error, event *eventFacts) Verdict {
@@ -12,4 +12,4 @@
 +	if false {
  		return Verdict{Answer: Withheld}
  	}
- 	switch max(worst, reader.projectSight(private, named, readErr)) {
+ 	if errors.Is(readErr, frameprojects.ErrProtectedProjectsUnread) {

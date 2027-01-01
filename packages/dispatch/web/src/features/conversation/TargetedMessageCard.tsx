@@ -6,20 +6,11 @@ import { armHeldClick, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import { secondaryButtonBorder, textMutedOnSurface } from "../../theme/shell-classes";
-import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
+import { type AgentPart, AgentParts, Avatar, useAgentText } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import type { DwellRef } from "../shell/useDwell";
-import { Avatar } from "./Avatar";
-import {
-  capabilitiesForTarget,
-  duplicateText,
-  isSafeRetry,
-  MODE_LABELS,
-  queuedAttemptParts,
-  resendable,
-  withdrawnText,
-} from "./delivery";
-import { deliveryHeadline, failedText, type TargetedMessageAttempt } from "./delivery-headline";
+import { capabilitiesForTarget, isSafeRetry, MODE_LABELS, resendable } from "./delivery";
+import { attemptParts, deliveryHeadline, type TargetedMessageAttempt } from "./delivery-headline";
 import { ReplyButton } from "./ReplyButton";
 import { useTabAgents } from "./tab-values";
 
@@ -35,16 +26,6 @@ export function RoleTarget({ target }: { target: string | null }): ReactNode {
 
 export function takenAsUserTurn(deliveries: readonly TargetedMessageAttempt[]): boolean {
   return deliveries.at(-1)?.acceptedAs === "user_turn";
-}
-
-function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart): AgentPart[] {
-  if (attempt.withdrawnAt != null) return [withdrawnText];
-  const reached = attempt.targetName ?? targetName;
-  if (attempt.state === "failed") return [failedText(attempt)];
-  if (attempt.state === "queued") return queuedAttemptParts(reached, attempt.keptForRole === true);
-  if (attempt.duplicate === true) return [duplicateText];
-  const verb = attempt.state === "pending" ? "Sending" : "Sent";
-  return [`${verb} to `, reached, ` (${MODE_LABELS[attempt.delivery]})`];
 }
 
 export function DeliveryStatus({
@@ -72,7 +53,8 @@ export function DeliveryStatus({
         >
           {deliveries.slice(0, -1).map((attempt) => (
             <span key={attempt.attempt}>
-              Attempt {attempt.attempt}: <AgentParts parts={attemptSummary(attempt, targetName)} />
+              Attempt {attempt.attempt}:{" "}
+              <AgentParts parts={attemptParts(attempt, attempt.targetName ?? targetName)} />
             </span>
           ))}
         </div>

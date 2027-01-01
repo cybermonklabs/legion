@@ -125,68 +125,6 @@ func TestAReviewsHashNeverChanges(t *testing.T) {
 	}
 }
 
-func TestFillReviewContentHashesFillsOldRowsOnceAsBackfill(t *testing.T) {
-	t.Parallel()
-	database, artifact := reviewHashFixture(t)
-	inserted, _ := writeHashReview(t, database, artifact, 1)
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `alter table artifact_reviews disable trigger artifact_reviews_content_sha256_insert`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `insert into artifact_reviews (artifact_id, version, state, actor) select $1, n, 'approved', '{"kind":"user","id":"alice"}' from unnest(array[1,2,9]) n`, artifact.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `alter table artifact_reviews enable trigger artifact_reviews_content_sha256_insert`); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	got, err := FillReviewContentHashes(ctx, database.Pool)
-	if err != nil || got != (ReviewHashFill{Filled: 2, Unhashable: 1}) {
-		t.Fatalf("fill = %+v, %v", got, err)
-	}
-	rows, err := database.Pool.Query(ctx, `select `+ReviewColumns+` from artifact_reviews order by version`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		review, err := ScanReview(rows)
-		if err != nil {
-			t.Fatal(err)
-		}
-		switch {
-		case review.ID == inserted.ID:
-			requireReviewPin(t, review, approvedUTF8, "insert")
-		case review.Version == 1:
-			requireReviewPin(t, review, approvedUTF8, "backfill")
-		case review.Version == 2:
-			requireReviewPin(t, review, changedUTF8, "backfill")
-		default:
-			if review.ContentSHA256 != nil || review.ContentSHA256Source != nil {
-				t.Fatalf("unhashable review = %#v", review)
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	rows.Close()
-	again, err := FillReviewContentHashes(ctx, database.Pool)
-	if err != nil || again != (ReviewHashFill{Filled: 0, Unhashable: 1}) {
-		t.Fatalf("second fill = %+v, %v", again, err)
-	}
-}
-
 func TestAReviewOfAVersionWithNoTextIsRecordedWithANullHash(t *testing.T) {
 	t.Parallel()
 	database, artifact := reviewHashFixture(t)

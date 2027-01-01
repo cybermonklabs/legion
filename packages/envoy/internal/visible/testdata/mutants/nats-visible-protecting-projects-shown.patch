@@ -1,0 +1,15 @@
+# nats-visible-protecting-projects-shown: a text goes to its session with the list of the projects that protect the item.
+# package: ./internal/visible/
+# must fail: TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt/message/each-project-in-the-rights
+# must fail: TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt/post/each-project-in-the-rights
+# must fail: TestEachHolderOfARoleIsJudgedByTheProjectsThatProtectItsCopy
+--- a/packages/envoy/internal/frameprojects/cut.go
++++ b/packages/envoy/internal/frameprojects/cut.go
+@@ -256,7 +256,6 @@
+ 	if _, listed := event[contracts.ProtectedProjectsField]; !listed && bytes.Equal(payload, event["payload"]) {
+ 		return data, nil
+ 	}
+-	delete(event, contracts.ProtectedProjectsField)
+ 	event["payload"] = payload
+ 	return Text{Data: data, Delivery: delivery}.encode(event, func(map[string]json.RawMessage) {})
+ }

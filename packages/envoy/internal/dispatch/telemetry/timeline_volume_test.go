@@ -214,7 +214,7 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 	}
 	bound := quietBound()
 	refreshTimeline(t, store)
-	quiet, written := refreshReadCounts(t, store, 1)
+	quiet, written, _ := readTimelineRefreshLog(t, store, 1, 1)
 	t.Logf("a refresh with no new event read %d rows, bound %d, and wrote %d rows", quiet, bound, written)
 	if quiet > bound {
 		t.Errorf("a refresh with no new event read %d rows, want at most %d", quiet, bound)
@@ -227,7 +227,7 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 			"WHERE issue_key = '' AND type = 'settings.project_default_assignee.updated')\n")
 	bound = quietBound()
 	refreshTimeline(t, store)
-	whole, _ := refreshReadCounts(t, store, 1)
+	whole, _, _ := readTimelineRefreshLog(t, store, 1, 1)
 	t.Logf("control: a refresh with no new event over a whole input read %d rows", whole)
 	if whole <= bound {
 		t.Errorf("control: a refresh over the whole of events.dispatch_events' project events read %d rows, want over %d", whole, bound)
@@ -239,7 +239,7 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 	f.comment("TL-1", "2026-12-10T14:25:00Z", farm, "A note.")
 	f.send(store)
 	refreshTimeline(t, store)
-	one, written := refreshReadCounts(t, store, 1)
+	one, written, _ := readTimelineRefreshLog(t, store, 1, 1)
 	t.Logf("a refresh after one new event of TL-1 read %d rows", one)
 	if one*100 >= fill {
 		t.Errorf("a refresh after one new event read %d rows, the fill %d: want under a hundredth", one, fill)
@@ -248,7 +248,7 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 		t.Errorf("a refresh after one new event of TL-1 wrote %d timeline rows, want one", written)
 	}
 	if stored, live := storedAndLive(t, store); stored != live {
-		t.Errorf("TL's stored visits and segments differ from the live views' after the refresh of TL-1's one new event:\nstored %s\n  live %s", stored, live)
+		t.Errorf("TL's stored visits and segments differ from the live views' after the refresh of TL-1's one new event. Only this check compares that refresh's rows with the live views: checkTimelineRefreshMark computes TL-1 again before the next part compares them:\nstored %s\n  live %s", stored, live)
 	}
 	// refreshesFollowTheViews sends TL-2's visit with this same fixture, which keeps TL-1's event:
 	// its send gives the refresh an event it has already stored beside the new one, as the one
@@ -602,12 +602,6 @@ const refreshLogSinceMark = "AND query_kind = 'Insert' AND query LIKE 'INSERT IN
 	"AND log_comment != '" + volumeFixtureLogComment + "' " +
 	"AND event_time_microseconds > (SELECT ifNull(max(event_time_microseconds), toDateTime64(0, 6)) " +
 	"FROM system.query_log WHERE query LIKE 'SELECT ''refresh mark''%' AND type = 'QueryFinish')"
-
-func refreshReadCounts(t *testing.T, store *telemetrytest.Store, expected int) (readRows, writtenRows int) {
-	t.Helper()
-	readRows, writtenRows, _ = readTimelineRefreshLog(t, store, expected, expected)
-	return readRows, writtenRows
-}
 
 func readTimelineRefreshLog(t *testing.T, store *telemetrytest.Store, expectedRefreshes, expectedInserts int) (readRows, writtenRows, peak int) {
 	t.Helper()

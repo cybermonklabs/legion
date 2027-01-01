@@ -178,7 +178,7 @@ func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
 		if position == nil {
 			return Plan{}, ErrDocumentOrderOwed
 		}
-		document.Position = *position
+		document.Position, document.TextVersion = *position, document.Version
 		n.Document, n.Kind, n.Role, n.MadeAt = document, "block", "query", madeAt
 		n.Parent = &displaymodel.IssueTreeParent{ID: n.Issue, Kind: "issue", Supertag: "issue", FirstLine: issues[n.Issue].title}
 		n.Author = []model.Actor{}
@@ -445,6 +445,32 @@ func projectPlan(keys []string, issues map[string]*planIssue, blocks map[string]
 		}
 	}
 	return projected
+}
+
+var planIndexOwed = `with behind as materialized (
+	select distinct a.id,a.issue_key,a.slug,true as named
+	from document_blocks task
+	join block_refs r on r.artifact_id=task.artifact_id and r.block_id=task.block_id and r.kind='serves' and r.to_kind='block'
+	join artifacts a on a.ref_key=split_part(r.to_id,'#',1) and a.kind='doc'
+	join issues i on i.key=a.issue_key
+	where task.node_id=any($1) and ` + visibleDocumentWith("a", "$2", "$3") + ` and ` + refs.VisibleKind("issue", "i.key", "$2") + `
+	and ` + access.ProjectClause("i.project_key", "$3") + ` and ` + refs.BlockIndexBehind("a.id") + `
+)
+select ` + refs.IndexOwed("behind")
+
+// PlanIndexOwed names the documents that a task of nodes serves a block of and whose newest version
+// the block index does not hold yet: a requirement that is new there is missing from the task's links.
+func (s *StoreSource) PlanIndexOwed(ctx context.Context, nodes []displaymodel.IssueTreeNode) (*displaymodel.IndexOwed, error) {
+	var tasks []string
+	for _, node := range nodes {
+		if node.Kind == "block" {
+			tasks = append(tasks, node.ID)
+		}
+	}
+	if len(tasks) == 0 {
+		return nil, nil
+	}
+	return s.indexOwed(ctx, planIndexOwed, tasks, s.actor, s.viewer)
 }
 
 func (s *StoreSource) PlanWords(ctx context.Context, nodes []displaymodel.IssueTreeNode) error {

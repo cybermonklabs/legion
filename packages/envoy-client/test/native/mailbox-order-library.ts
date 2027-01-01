@@ -28,7 +28,6 @@ import {
   type ReadCall,
   type ReceiptCall,
   readSent,
-  readWanted,
   reread,
   saveGap,
   sendPlace,
@@ -36,6 +35,7 @@ import {
   standingPlace,
   takePage,
 } from "../../src/native/mailbox";
+import { NO_OTHERS, readOfAll } from "../../src/native/other-mailboxes";
 import type { Held, Refusals } from "./mailbox-order-host";
 import type { Threshold } from "./mailbox-order-list";
 import { isNewer, type Receipt, SESSION } from "./mailbox-order-service";
@@ -90,7 +90,7 @@ export class MailboxLibrary {
   }
 
   asks(gate: ReadGate): Demand | undefined {
-    const demand = readWanted(this.#state, gate);
+    const demand = readOfAll({ mailbox: this.#state, others: NO_OTHERS }, gate);
     if (demand !== undefined) this.#state = readSent(this.#state, demand, gate.now);
     return demand;
   }
@@ -130,7 +130,7 @@ export class MailboxLibrary {
     const last = handled(this.#state, log);
     const fresh = last !== null && isNewer(last, told, log) ? last : null;
     const spot = standingPlace(this.#state);
-    const row = held.map(({ store: at, copy }) => ({ store: at, spot: copy }));
+    const row = held.map(({ store: at, copy }) => ({ id: copy.message_id, store: at, spot: copy }));
     const isPlaceOwed = place(this.#state) !== undefined || isPlaceNew(this.#state);
     return {
       receipt: { store, handled: fresh, gaps, ...(spot === undefined ? {} : { spot }) },

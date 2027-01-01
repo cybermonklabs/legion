@@ -62,7 +62,7 @@ test("the link to the Agents page for a machine is the address the page's own gr
     try {
       expect([name, linked.result.current.value[0]]).toEqual([
         name,
-        { groups: [], machines: [name], roles: [], search: "" },
+        { grouping: "state", groups: [], machines: [name], roles: [], search: "" },
       ]);
     } finally {
       linked.unmount();
@@ -89,6 +89,7 @@ test("a machine or a role holding a comma or a backslash links whole and reads b
   const linked = renderAddress(() => useAgentFilters(), [link ?? "/agents"]);
   try {
     expect(linked.result.current.value[0]).toEqual({
+      grouping: "state",
       groups: [],
       machines: ["relay,1", "C:\\host"],
       roles: ["a,b\\"],

@@ -76,7 +76,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.deliver.>", "notifications.envoy.deliver.>", writers(edge)},
 		{"notifications.envoy.relayreply.>", "notifications.envoy.relayreply.>", edge},
 		{"notifications.envoy.notice.>", "notifications.envoy.notice.>", writers([]string{"kind:catchup-store", "kind:role-storage", "kind:role-move"})},
-		{"notifications.legion.wake", "notifications.legion.wake", writers(nil, "kind:role-storage")},
+		{"notifications.legion.wake", "notifications.legion.wake", writers(nil, "kind:fanout", "kind:role-storage")},
 		{"notifications.legion.*.wake", "notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},
 		{"private.*.notifications.legion.*.wake", "private.*.notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},
 		{"private.*.notifications.legion.wake", "private.*.notifications.legion.wake", writers(nil, "kind:fanout", "kind:role-storage")},
@@ -179,6 +179,8 @@ func earlyFamilyName(label string) string {
 		return "kind:role-storage"
 	case "CatchupStore":
 		return "kind:catchup-store"
+	case "Fanout":
+		return "kind:fanout"
 	case "SessionMove":
 		return "kind:session-move"
 	}
@@ -329,13 +331,13 @@ func TestEarlyFamilyExports(t *testing.T) {
 	require.Equal(t, []string{
 		"AuditDrill", "AuditDrillControl", "AuditRead",
 		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "Daemon",
-		"Dispatch", "DispatchListener", "Edge",
+		"Dispatch", "DispatchListener", "Edge", "FanoutAnswer",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldClientsOperator", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "NativeSession", "OSSVFind", "OSSVFindConsumers",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier",
-		"RoleDispatch", "RoleListener", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern",
+		"RoleDispatch", "RoleListener", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern", "SessionWatch",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
-		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:role-storage", "kind:session-move",
+		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:fanout", "kind:role-storage", "kind:session-move",
 	}, names)
 	for _, row := range earlyFamilyRows() {
 		for _, builder := range builders {

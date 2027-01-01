@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -56,13 +57,13 @@ func (s *Server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, ar
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	changes, err := compareVersions(before, after, comparisonHooks{})
+	changes, err := compareVersions(r.Context(), before, after, comparisonHooks{})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	changes.ArtifactID, changes.From, changes.To = artifactID, from, to
-	core.WriteJSON(w, http.StatusOK, changes)
+	routing.WriteJSON(w, http.StatusOK, changes)
 }
 
 func (s *Server) twoVersions(ctx context.Context, artifactID string, from, to int) (versions.Stored, versions.Stored, error) {
@@ -137,10 +138,10 @@ type cutBlock struct {
 	node *pmdoc.Node
 }
 
-func compareVersions(before, after versions.Stored, hooks comparisonHooks) (documents.ArtifactChanges, error) {
+func compareVersions(ctx context.Context, before, after versions.Stored, hooks comparisonHooks) (documents.ArtifactChanges, error) {
 	changes := documents.ArtifactChanges{Sections: []documents.ArtifactSectionChange{}, Blocks: []documents.ArtifactBlockChange{}}
 	if before.Text != after.Text {
-		read, _, err := pmdoc.UnderOneSchema(func(pmdoc.Schema) ([2]cutVersion, error) {
+		read, _, err := pmdoc.UnderOneSchema(ctx, func(pmdoc.Schema) ([2]cutVersion, error) {
 			earlier, err := readCutVersion(before, hooks)
 			if err != nil {
 				return [2]cutVersion{}, err

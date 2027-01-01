@@ -1,0 +1,23 @@
+# nats-loss-kept-unread-is-unchecked: a person whose kept kind cannot be read is taken for one of whom nothing is kept, so a trade without a project goes on.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestAKeptKindThatCannotBeReadAllowsNoEmptyList/a_kind_that_nobody_knows_while_Dispatch_is_down
+# must fail: TestAKeptKindThatCannotBeReadAllowsNoEmptyList/no_kind_while_Dispatch_is_down
+# must fail: TestAKeptKindThatCannotBeReadAllowsNoEmptyList/a_failed_read_while_Dispatch_is_down
+# must fail: TestAKeptKindThatCannotBeReadAllowsNoEmptyList/a_failed_read_once_Dispatch_answers_a_page
+# package: ./internal/cipher/oauth/
+# must fail: TestAPersonWhoseKeptKindCannotBeReadStaysOutAfterARestart/a_kind_that_nobody_knows
+# must fail: TestAPersonWhoseKeptKindCannotBeReadStaysOutAfterARestart/no_kind
+# must fail: TestAPersonWhoseKeptKindCannotBeReadStaysOutAfterARestart/a_failed_read
+# package: ./internal/cipher/enroll/
+# must fail: TestARestrictedMembersSignInSessionMustNameItsProjects/the_kept_member_kind_cannot_be_read_while_Dispatch_is_down
+--- a/packages/envoy/internal/cipher/projectaccess/projectaccess.go
++++ b/packages/envoy/internal/cipher/projectaccess/projectaccess.go
+@@ -500,7 +500,7 @@
+ 	}
+ 	kind, err := a.MemberKind(AskedNow(ctx), person)
+ 	switch {
+-	case errors.Is(err, dispatchread.ErrBrokerRefused), errors.Is(err, ErrUnknownMemberKind), errors.Is(err, ErrKeptLimited), errors.Is(err, ErrKeptUnread):
++	case errors.Is(err, dispatchread.ErrBrokerRefused), errors.Is(err, ErrUnknownMemberKind), errors.Is(err, ErrKeptLimited):
+ 		return err
+ 	case err != nil:
+ 		return fmt.Errorf("%w: %w", ErrUnchecked, err)

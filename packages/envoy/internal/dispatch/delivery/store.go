@@ -1,7 +1,6 @@
 package delivery
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -226,20 +225,15 @@ func AdvanceBackfillProgress(ctx context.Context, pool *store.Pool, step, scope 
 const PullRequestColumns = `repo, number, title, url, author, created_at, merged_at, first_commit_at, merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial, unfetchable_at, unfetchable_reason, updated_at, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys`
 
 func ScanPullRequest(row pgx.Row) (DeliveryPullRequest, error) {
-	return scanPullRequest(row)
-}
-
-func scanPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
 	var pr DeliveryPullRequest
 	var inputs AttributionInputs
-	dest := []any{
+	if err := row.Scan(
 		&pr.Repo, &pr.Number, &pr.Title, &pr.URL, &pr.Author, &pr.CreatedAt, &pr.MergedAt,
 		&pr.FirstCommitAt, &pr.MergeCommitSHA, &pr.Additions, &pr.Deletions, &pr.Rework,
 		&pr.IssueKey, &pr.Sessions, &pr.Partial, &pr.UnfetchableAt, &pr.UnfetchableReason, &pr.UpdatedAt,
 		&inputs.TitleKeys, &inputs.CitedIssues, &inputs.BranchKeys, &inputs.CommitKeys,
 		&inputs.BodyTrailerKeys, &inputs.CommitTrailerKeys, &inputs.HeadRepo, &inputs.TitleOnlyKeys,
-	}
-	if err := row.Scan(append(dest, extra...)...); err != nil {
+	); err != nil {
 		return DeliveryPullRequest{}, err
 	}
 	if inputs.TitleKeys != nil {
@@ -370,46 +364,6 @@ func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string,
 	return nil
 }
 
-func ListPullRequestsWaitingAt(ctx context.Context, pool *store.Pool, deployRepo string, at time.Time) ([]DeliveryPullRequest, error) {
-	rows, err := pool.Query(ctx, pullRequestsWaitingAtQuery, deployRepo, at, maxPullRequestsPerWindow)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	waiting := []DeliveryPullRequest{}
-	for rows.Next() {
-		pr, err := scanShippedPullRequest(rows)
-		if err != nil {
-			return nil, err
-		}
-		waiting = append(waiting, pr)
-	}
-	return waiting, rows.Err()
-}
-
-var pullRequestsWaitingAtQuery = `
-		select ` + PullRequestColumns + `, ` + pullRequestShipColumns + `
-		from delivery_pull_requests pr
-		` + pullRequestShipJoin("pr") + `
-		where lower(pr.repo) = lower($1) and pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)
-		order by pr.merged_at, (pr.repo || '#' || pr.number) collate "C"
-		limit $3`
-
-func shippingJobs(repo, jobNames, applyStep string) string {
-	return `from delivery_runs r
-			join delivery_run_jobs j on j.repo = r.repo and j.run_id = r.run_id and j.name = any(` + jobNames + `)
-			where r.repo = ` + repo + ` and r.kind = 'deploy' and r.head_branch = 'main' and j.conclusion in (` + passingJobConclusionsSQL + `)
-				and (` + applyStep + `::text is null or j.apply_step is distinct from ` + applyStep + ` or j.apply_step_conclusion in (` + passingJobConclusionsSQL + `))`
-}
-
-func firstShipCompletion(repo, jobNames, applyStep, created string) string {
-	return `select j.completed_at
-			` + shippingJobs(repo, jobNames, applyStep) + `
-				and j.completed_at is not null and ` + runCreatedAt + ` ` + created + `
-			order by ` + runCreatedAt + `
-			limit 1`
-}
-
 // DeletePullRequest deletes the delivery row of repo's pull request number, which a read of GitHub
 // begun at readFrom, by the database's clock, judged outside the population of settings. It leaves
 // a row that was written since readFrom, and any row once newer settings are saved: it can hold
@@ -434,16 +388,6 @@ func MarkPullRequestUnfetchable(ctx context.Context, pool *store.Pool, repo stri
 		where repo = $1 and number = $2 and (partial or attribution_title_keys is null)
 	`, repo, number, reason)
 	return err
-}
-
-func CountUnfetchablePullRequests(ctx context.Context, pool *store.Pool) (int, error) {
-	var count int
-	err := pool.QueryRow(ctx, `select count(*) from delivery_pull_requests where unfetchable_at is not null`).Scan(&count)
-	return count, err
-}
-
-func ListUnfetchablePullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryPullRequest, error) {
-	return listPullRequests(ctx, pool, `select `+PullRequestColumns+` from delivery_pull_requests where unfetchable_at is not null`)
 }
 
 // ListPartialPullRequests lists the partial rows the repair may read at now: each row that is not
@@ -505,19 +449,13 @@ const RunColumns = `repo, run_id, kind, pr_number, head_sha, head_commit_at, sta
 const runCreatedAt = `coalesce(r.created_at, r.started_at)`
 
 func ScanRun(row pgx.Row) (DeliveryRun, error) {
-	return scanRun(row)
-}
-
-func scanRun(row pgx.Row, extra ...any) (DeliveryRun, error) {
 	var run DeliveryRun
 	var kind string
 	var conclusion *string
-	dest := make([]any, 0, 14+len(extra))
-	dest = append(dest,
+	if err := row.Scan(
 		&run.Repo, &run.RunID, &kind, &run.PRNumber, &run.HeadSHA, &run.HeadCommitAt,
 		&run.StartedAt, &run.CreatedAt, &run.CompletedAt, &conclusion, &run.URL, &run.HeadBranch, &run.Event, &run.RunAttempt,
-	)
-	if err := row.Scan(append(dest, extra...)...); err != nil {
+	); err != nil {
 		return DeliveryRun{}, err
 	}
 	run.Kind = DeliveryRunKind(kind)
@@ -819,10 +757,7 @@ func ListRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64
 
 const runJobsNamedForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2) and name = any($3)`
 
-var (
-	passingJobConclusionsSQL = jobConclusionLiterals(cievidence.ClassPass)
-	failingJobConclusionsSQL = jobConclusionLiterals(cievidence.ClassFail)
-)
+var passingJobConclusionsSQL = jobConclusionLiterals(cievidence.ClassPass)
 
 func jobConclusionLiterals(class cievidence.ConclusionClass) string {
 	conclusions := make([]string, 0, len(DeliveryJobConclusions))
@@ -834,10 +769,6 @@ func jobConclusionLiterals(class cievidence.ConclusionClass) string {
 	return store.QuoteLiterals(conclusions)
 }
 
-var runJobsFailedForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2) and conclusion in (` + failingJobConclusionsSQL + `) and name <> all($3)`
-
-const everyRunJobForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2)`
-
 func ListRunJobsForRuns(ctx context.Context, q store.Queryer, repo string, runIDs []int64, names []string) (map[int64][]DeliveryRunJob, error) {
 	if len(names) == 0 {
 		return make(map[int64][]DeliveryRunJob), nil
@@ -845,44 +776,11 @@ func ListRunJobsForRuns(ctx context.Context, q store.Queryer, repo string, runID
 	return runJobsByRun(ctx, q, runIDs, runJobsNamedForRunsQuery, repo, runIDs, names)
 }
 
-func listRunJobsFailedForRuns(ctx context.Context, pool *store.Pool, repo string, runIDs []int64, names []string) (map[int64][]DeliveryRunJob, error) {
-	return runJobsByRun(ctx, pool, runIDs, runJobsFailedForRunsQuery, repo, runIDs, nonNil(names))
-}
-
-func namedAndFailedJobs(runs []DeliveryRun, named, failed map[int64][]DeliveryRunJob) map[int64][]DeliveryRunJob {
-	jobs := make(map[int64][]DeliveryRunJob, len(runs))
-	for _, run := range runs {
-		id := run.RunID
-		own, failedOwn := named[id], failed[id]
-		switch {
-		case len(failedOwn) == 0 && len(own) == 0:
-			continue
-		case len(failedOwn) == 0:
-			jobs[id] = own
-		case len(own) == 0:
-			jobs[id] = failedOwn
-		default:
-			both := slices.Concat(own, failedOwn)
-			slices.SortFunc(both, compareRunJobs)
-			jobs[id] = both
-		}
-	}
-	return jobs
-}
-
-func listEveryRunJobForRuns(ctx context.Context, q store.Queryer, repo string, runIDs []int64) (map[int64][]DeliveryRunJob, error) {
-	return runJobsByRun(ctx, q, runIDs, everyRunJobForRunsQuery, repo, runIDs)
-}
-
 func runJobsByRun(ctx context.Context, q store.Queryer, runIDs []int64, query string, arguments ...any) (map[int64][]DeliveryRunJob, error) {
 	if len(runIDs) == 0 {
 		return make(map[int64][]DeliveryRunJob), nil
 	}
-	return collectJobsByRun(ctx, q, len(runIDs), query, arguments...)
-}
-
-func collectJobsByRun(ctx context.Context, q store.Queryer, runs int, query string, arguments ...any) (map[int64][]DeliveryRunJob, error) {
-	byRun := make(map[int64][]DeliveryRunJob, runs)
+	byRun := make(map[int64][]DeliveryRunJob, len(runIDs))
 	rows, err := q.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
@@ -905,76 +803,6 @@ func collectJobsByRun(ctx context.Context, q store.Queryer, runs int, query stri
 }
 
 const maxRunsPerWindow = 50_000
-
-var windowApplyRunsCreated = applyRunsCreated("$2", "$3")
-
-func applyRunsCreated(start, end string) string {
-	return runCreatedAt + ` >= ` + start + ` and ` + runCreatedAt + ` <= coalesce((
-			` + firstShipCompletion("$1", "$4", "$5", ">= "+end) + `
-		), 'infinity')`
-}
-
-var windowApplyRunsWhere = `r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main' and ` + windowApplyRunsCreated
-
-var windowApplyRunsQuery = `
-		select ` + RunColumns + `, true, false
-		from delivery_runs r
-		where ` + windowApplyRunsWhere + `
-		order by ` + runCreatedAt + `, r.run_id
-		limit $6`
-
-var windowRunsQuery = `
-		select ` + RunColumns + `, applies, started from (
-			select ` + RunColumns + `, true as applies, r.started_at >= $2 and r.started_at < $3 as started
-			from delivery_runs r
-			where ` + windowApplyRunsWhere + `
-			union all
-			select ` + RunColumns + `, ` + runCreatedAt + ` >= $2, true
-			from delivery_runs r
-			where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main' and r.started_at >= $2 and r.started_at < $3
-				and not (` + windowApplyRunsCreated + `)
-		) r
-		order by ` + runCreatedAt + `, r.run_id
-		limit $6`
-
-func listWindowRuns(ctx context.Context, pool *store.Pool, repo string, production Production, from, to time.Time, started bool) (windowRuns, error) {
-	query := windowApplyRunsQuery
-	if started {
-		query = windowRunsQuery
-	}
-	rows, err := pool.Query(ctx, query, repo, from, to, production.JobNames, production.ApplyStep, maxRunsPerWindow)
-	if err != nil {
-		return windowRuns{}, err
-	}
-	defer rows.Close()
-	listed := windowRuns{apply: []DeliveryRun{}, started: []DeliveryRun{}}
-	for rows.Next() {
-		var applies, inWindow bool
-		run, err := scanRun(rows, &applies, &inWindow)
-		if err != nil {
-			return windowRuns{}, err
-		}
-		listed.ids = append(listed.ids, run.RunID)
-		if applies {
-			listed.apply = append(listed.apply, run)
-		}
-		if inWindow {
-			listed.started = append(listed.started, run)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return windowRuns{}, err
-	}
-	slices.SortFunc(listed.started, func(a, b DeliveryRun) int {
-		return cmp.Or(a.StartedAt.Compare(b.StartedAt), cmp.Compare(a.RunID, b.RunID))
-	})
-	return listed, nil
-}
-
-type windowRuns struct {
-	apply, started []DeliveryRun
-	ids            []int64
-}
 
 func listRunsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) ([]DeliveryRun, error) {
 	rows, err := q.Query(ctx, `
@@ -1018,106 +846,13 @@ type RunsWithJobs struct {
 }
 
 func listRunsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, names []string) (RunsWithJobs, error) {
-	return runsWithJobsStartedIn(ctx, q, repo, kind, branch, event, from, to, func(runIDs []int64) (map[int64][]DeliveryRunJob, error) {
-		return ListRunJobsForRuns(ctx, q, repo, runIDs, names)
-	})
-}
-
-func listRunsWithEveryJobStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time) (RunsWithJobs, error) {
-	return runsWithJobsStartedIn(ctx, q, repo, kind, branch, event, from, to, func(runIDs []int64) (map[int64][]DeliveryRunJob, error) {
-		return listEveryRunJobForRuns(ctx, q, repo, runIDs)
-	})
-}
-
-func runsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, jobs func(runIDs []int64) (map[int64][]DeliveryRunJob, error)) (RunsWithJobs, error) {
 	runs, err := listRunsStartedIn(ctx, q, repo, kind, branch, event, from, to)
 	if err != nil {
 		return RunsWithJobs{}, err
 	}
-	byRun, err := jobs(runIDsOf(runs))
+	byRun, err := ListRunJobsForRuns(ctx, q, repo, runIDsOf(runs), names)
 	if err != nil {
 		return RunsWithJobs{}, err
 	}
 	return RunsWithJobs{Runs: runs, Jobs: byRun}, nil
-}
-
-const maxPullRequestsPerWindow = 50_000
-
-func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to time.Time) ([]DeliveryPullRequest, error) {
-	rows, err := q.Query(ctx, `
-		select `+PullRequestColumns+`, `+pullRequestShipColumns+`
-		from delivery_pull_requests `+pullRequestShipJoin("delivery_pull_requests")+`
-		where merged_at >= $1 and merged_at < $2
-		order by merged_at, (repo || '#' || number) collate "C"
-		limit $3
-	`, from, to, maxPullRequestsPerWindow)
-	return scanPullRequests(rows, err)
-}
-
-func scanPullRequests(rows pgx.Rows, err error) ([]DeliveryPullRequest, error) {
-	if err != nil {
-		return nil, err
-	}
-	return collectPullRequests(rows)
-}
-
-func collectPullRequests(rows pgx.Rows) ([]DeliveryPullRequest, error) {
-	defer rows.Close()
-	prs := []DeliveryPullRequest{}
-	for rows.Next() {
-		pr, err := scanShippedPullRequest(rows)
-		if err != nil {
-			return nil, err
-		}
-		prs = append(prs, pr)
-	}
-	return prs, rows.Err()
-}
-
-var openP0KeysQuery = openP0Descent + `select key from p0 where ` + openP0Rule
-
-func OpenP0Keys(ctx context.Context, pool *store.Pool) (map[string]struct{}, error) {
-	rows, err := pool.Query(ctx, openP0KeysQuery)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	keys := map[string]struct{}{}
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		keys[key] = struct{}{}
-	}
-	return keys, rows.Err()
-}
-
-func IssueAncestors(ctx context.Context, q store.Queryer, keys []string, maxDepth int) (map[string]struct{}, error) {
-	ancestors := map[string]struct{}{}
-	if len(keys) == 0 {
-		return ancestors, nil
-	}
-	rows, err := q.Query(ctx, `
-		with recursive chain(key, parent_key, project_key, depth) as (
-			select key, parent_key, project_key, 0 from issues where key = any($1)
-			union
-			select p.key, p.parent_key, c.project_key, c.depth + 1
-			from chain c join issues p on p.key = c.parent_key and p.project_key = c.project_key
-			where c.depth < $2
-		)
-		select distinct key from chain where depth > 0
-	`, keys, maxDepth)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		ancestors[key] = struct{}{}
-	}
-	return ancestors, rows.Err()
 }

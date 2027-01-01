@@ -104,7 +104,9 @@ func LinkSuccessor(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFu
 		if link.Resolves != "" {
 			r = r.WithContext(context.WithValue(r.Context(), core.SuccessorValuesKey{}, &answer.recorded))
 		}
+		defer answer.setLink(http.StatusInternalServerError)
 		handler(answer, r)
+		answer.setLink(http.StatusOK)
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type judgeReadDeadline struct {
@@ -24,7 +25,7 @@ func (c judgeReadDeadline) Deadline() (time.Time, bool) { return c.at, true }
 
 func TestAnUnarmedJudgeRunReadKeepsItsOwnTenSecondBound(t *testing.T) {
 	t.Parallel()
-	dispatch, err := judgeDispatch(config.JudgeDispatchSettings{JudgeDispatchURL: "https://dispatch.example", JudgeDispatchExchangeTokenFile: filepath.Join(t.TempDir(), "unused")}, "https://broker.example", judgeRoundTrip(func(*http.Request) (*http.Response, error) {
+	dispatch, err := judgeDispatch(config.JudgeDispatchSettings{JudgeDispatchURL: "https://dispatch.example", JudgeDispatchExchangeTokenFile: filepath.Join(t.TempDir(), "unused")}, "https://broker.example", roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("unexpected exchange")
 	}), nil)
 	if err != nil {
@@ -32,7 +33,7 @@ func TestAnUnarmedJudgeRunReadKeepsItsOwnTenSecondBound(t *testing.T) {
 	}
 	var deadline time.Time
 	var bounded bool
-	dispatch.reader.HTTP.Transport = judgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+	dispatch.reader.HTTP.Transport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		deadline, bounded = r.Context().Deadline()
 		return nil, errors.New("deadline inspected")
 	})
@@ -49,7 +50,7 @@ func TestAnUnarmedJudgeRunReadKeepsItsOwnTenSecondBound(t *testing.T) {
 	run := judgeReadDeadline{Context: controlled, at: runDeadline}
 	entered := make(chan context.Context, 1)
 	dispatch.reader.HTTP.Timeout = 0
-	dispatch.reader.HTTP.Transport = judgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+	dispatch.reader.HTTP.Transport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		entered <- r.Context()
 		<-r.Context().Done()
 		return nil, r.Context().Err()
@@ -110,14 +111,14 @@ func assertJudgeReadParent(t *testing.T, parent context.Context, cancel context.
 	if armed {
 		_, timers = testGiveUp(clock.DeadlineAt(time.Time{}, false))
 	}
-	dispatch, err := judgeDispatch(config.JudgeDispatchSettings{JudgeDispatchURL: "https://dispatch.example", JudgeDispatchExchangeTokenFile: filepath.Join(t.TempDir(), "unused")}, "https://broker.example", judgeRoundTrip(func(*http.Request) (*http.Response, error) {
+	dispatch, err := judgeDispatch(config.JudgeDispatchSettings{JudgeDispatchURL: "https://dispatch.example", JudgeDispatchExchangeTokenFile: filepath.Join(t.TempDir(), "unused")}, "https://broker.example", roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("unexpected exchange")
 	}), timers)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var seen context.Context
-	dispatch.reader.HTTP.Transport = judgeHTTP(judgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+	dispatch.reader.HTTP.Transport = judgeHTTP(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		seen = r.Context()
 		return nil, errors.New("deadline inspected")
 	}), timers).Transport
@@ -135,7 +136,7 @@ func assertJudgeReadParent(t *testing.T, parent context.Context, cancel context.
 	}
 	entered := make(chan context.Context, 1)
 	dispatch.reader.HTTP.Timeout = 0
-	dispatch.reader.HTTP.Transport = judgeHTTP(judgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+	dispatch.reader.HTTP.Transport = judgeHTTP(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		entered <- r.Context()
 		<-r.Context().Done()
 		return nil, r.Context().Err()

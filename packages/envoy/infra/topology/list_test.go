@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,12 +22,15 @@ import (
 type listing struct {
 	FileStore int64         `json:"fileStore"`
 	Stores    []listedStore `json:"stores"`
+	Readers   []struct {
+		Stream    string   `json:"stream"`
+		Consumers []string `json:"consumers"`
+	} `json:"readers"`
 }
 
 type listedStore struct {
 	Name      string   `json:"name"`
 	Kind      string   `json:"kind"`
-	Owner     string   `json:"owner"`
 	MaxBytes  int64    `json:"maxBytes"`
 	MaxMsgs   int64    `json:"maxMsgs"`
 	MaxAge    string   `json:"maxAge"`
@@ -52,10 +56,6 @@ func listTopology(t *testing.T, extra ...string) listing {
 	return got
 }
 
-// `list --json` prints, with no hub, the file store a hub member needs for every row's byte limit
-// with its Raft room, and every row in order with its kind, owner, limits, copies, durables and subjects;
-// the CI events row comes out with its 72-hour age, three copies, its byte limit and ClickHouse's
-// durable.
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -66,61 +66,82 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &keys))
 	require.NotContains(t, keys, "version")
 	require.NotContains(t, keys, "inputsDigest")
-	declared := slices.DeleteFunc(topology.Declared(), func(store topology.Store) bool {
-		return store.Name() == webhookHandledStream
-	})
+	declared := rowsOn(t, topology.LogServers)
 	require.Equal(t, reportedFileStore(listed.Stores), listed.FileStore)
 	require.Len(t, listed.Stores, len(declared))
 	for i, store := range declared {
 		require.Equal(t, store.Name(), listed.Stores[i].Name)
 		require.Equal(t, store.Config().MaxBytes, listed.Stores[i].MaxBytes, store.Name())
-		require.Equal(t, store.Config().Subjects, listed.Stores[i].Subjects, store.Name())
+		if config := store.Config(); config.Mirror == nil && len(config.Sources) == 0 {
+			require.NotEmpty(t, config.Subjects, "%s declares no subject, so a hub gives it its own name as one, and the list does not say so", store.Name())
+		}
+		require.Equal(t, append([]string{}, store.Config().Subjects...), listed.Stores[i].Subjects, store.Name())
 		switch listed.Stores[i].Name {
 		case "ENVOY_CI_REVISIONS", "ENVOY_NOTIFICATIONS", webhookHandledStream:
 			t.Errorf("topology list includes an unmanaged stream: %s", listed.Stores[i].Name)
 		}
 	}
+	var made, consumers []string
+	for _, line := range madeLines() {
+		if consumer, ok := strings.CutPrefix(line, "made consumer "); ok {
+			durable, stream, _ := strings.Cut(consumer, " on stream ")
+			made = append(made, stream+"."+durable)
+		}
+	}
+	for _, store := range listed.Stores {
+		for _, consumer := range store.Consumers {
+			consumers = append(consumers, store.Name+"."+consumer)
+		}
+	}
+	for _, readers := range listed.Readers {
+		require.False(t, slices.ContainsFunc(declared, func(store topology.Store) bool { return store.Name() == readers.Stream }), "readers names %s, a stream of stores", readers.Stream)
+		for _, consumer := range readers.Consumers {
+			consumers = append(consumers, readers.Stream+"."+consumer)
+		}
+	}
+	require.Equal(t, made, consumers, "the listing's consumers are not those that apply makes")
 	privateProjects := listed.Stores[3]
 	require.Equal(t, "KV_envoy_private_projects", privateProjects.Name)
 	require.Equal(t, "bucket", privateProjects.Kind)
 	require.Equal(t, "0s", privateProjects.MaxAge)
 	require.Equal(t, 3, privateProjects.Replicas)
-	require.NotEmpty(t, privateProjects.Owner)
 	require.Empty(t, privateProjects.Consumers)
-	ci := listed.Stores[5]
+	ci := listed.Stores[4]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, "stream", ci.Kind)
 	require.Equal(t, "72h0m0s", ci.MaxAge)
 	require.Equal(t, 3, ci.Replicas)
 	require.Positive(t, ci.MaxBytes)
-	require.NotEmpty(t, ci.Owner)
 	require.Equal(t, []string{"clickhouse-ci"}, ci.Consumers)
 	type row struct {
-		Name, Kind, Owner, MaxAge string
-		MaxBytes                  int64
-		Replicas                  int
-		Consumers                 []string
+		Name, Kind, MaxAge string
+		MaxBytes           int64
+		Replicas           int
+		Consumers          []string
 	}
 	var after []row
 	for _, store := range listed.Stores {
-		if slices.Contains([]string{"KV_envoy_merge_state", "KV_envoy_webhook_redelivery", "KV_envoy_presence", "KV_envoy_waiting_items"}, store.Name) {
-			after = append(after, row{store.Name, store.Kind, store.Owner, store.MaxAge, store.MaxBytes, store.Replicas, store.Consumers})
+		if slices.Contains([]string{"KV_envoy_merge_state", "KV_envoy_webhook_redelivery", "KV_envoy_presence"}, store.Name) {
+			after = append(after, row{store.Name, store.Kind, store.MaxAge, store.MaxBytes, store.Replicas, store.Consumers})
 		}
 	}
 	require.Equal(t, []row{
-		{"KV_envoy_merge_state", "bucket", "dispatch://INFRA-8494", "0s", -1, 3, []string{}},
-		{"KV_envoy_webhook_redelivery", "bucket", "dispatch://INFRA-7173", "72h0m0s", -1, 3, []string{}},
-		{"KV_envoy_presence", "stream", "dispatch://INFRA-7053", "1h0m0s", -1, 3, []string{}},
-		{"KV_envoy_waiting_items", "stream", "dispatch://INFRA-10021", "0s", 4 << 30, 3, []string{}},
+		{"KV_envoy_merge_state", "bucket", "0s", -1, 3, []string{}},
+		{"KV_envoy_webhook_redelivery", "bucket", "72h0m0s", -1, 3, []string{}},
+		{"KV_envoy_presence", "stream", "1h0m0s", -1, 3, []string{}},
 	}, after)
-	copies := listed.Stores[len(listed.Stores)-2]
+	byName := map[string]int{}
+	for i, store := range listed.Stores {
+		byName[store.Name] = i
+	}
+	copies := listed.Stores[byName["ENVOY_CI_COPIES"]]
 	require.Equal(t, "ENVOY_CI_COPIES", copies.Name)
 	require.Equal(t, "stream", copies.Kind)
 	require.Equal(t, "12h0m0s", copies.MaxAge)
 	require.Equal(t, 3, copies.Replicas)
 	require.Equal(t, int64(1_002_000_000_000), copies.MaxBytes)
 	require.Equal(t, []string{"dispatch-ci"}, copies.Consumers)
-	receipts := listed.Stores[len(listed.Stores)-1]
+	receipts := listed.Stores[byName["ENVOY_CI_RECEIPTS"]]
 	require.Equal(t, "ENVOY_CI_RECEIPTS", receipts.Name)
 	require.Equal(t, "72h0m0s", receipts.MaxAge)
 	require.Equal(t, 3, receipts.Replicas)
@@ -183,10 +204,10 @@ func TestTopologyListGivesEachRowItsSubjects(t *testing.T) {
 	t.Parallel()
 	data, err := command.ListingJSON([]topology.Store{
 		{Stream: &nats.StreamConfig{Name: "TWO", Subjects: []string{"a.>", "b.*"}}},
-		{Stream: &nats.StreamConfig{Name: "NONE"}},
+		{Stream: &nats.StreamConfig{Name: "NONE", Mirror: &nats.StreamSource{Name: "TWO"}}},
 		{Bucket: &nats.KeyValueConfig{Bucket: "kept"}},
 		{Object: &nats.ObjectStoreConfig{Bucket: "bodies"}},
-	})
+	}, nil)
 	require.NoError(t, err)
 	var listed struct {
 		Stores []struct {
@@ -228,10 +249,10 @@ func TestTopologyApplyRefusesGoogleAudienceWithAnyOtherCredential(t *testing.T) 
 func TestTopologyListPrintsTheCIEventsRowAtBothKindsLimit(t *testing.T) {
 	t.Parallel()
 	listed := listTopology(t)
-	ci := listed.Stores[5]
+	ci := listed.Stores[4]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, int64(134_836_387_840), ci.MaxBytes)
-	listed.Stores[5].MaxBytes = 106_184_048_640
+	listed.Stores[4].MaxBytes = 106_184_048_640
 	require.Equal(t, int64(31_517_573_120), listed.FileStore-reportedFileStore(listed.Stores))
 }
 

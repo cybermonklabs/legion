@@ -152,6 +152,10 @@ func (r *Reader) Issues(keys []string) (map[string]bool, error) {
 	return answer, nil
 }
 
+func (r *Reader) readIssuesAhead(bodies []string) {
+	_, _ = r.Issues(mentions.BareIssueKeys(bodies))
+}
+
 func (r *Reader) Questions() (mentions.Questions, error) {
 	source := r.source
 	if source.asked {
@@ -166,7 +170,7 @@ func (r *Reader) Questions() (mentions.Questions, error) {
 	if document == "" {
 		return mentions.Questions{}, nil
 	}
-	questions, err := questionMap(r.ctx, r.q, nil, document, defaultQuestionBlocksCache)
+	questions, err := questionMap(r.ctx, r.q, document, defaultQuestionBlocksCache)
 	if err != nil {
 		r.failed("read the question blocks a text's `#id` names", err)
 		return mentions.Questions{}, nil

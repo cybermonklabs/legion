@@ -416,12 +416,16 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 	peer.Barrier(t)
 	awaitLiveText(t, f.Handler, older.PrimaryArtifactID, "#browser-decision")
 	apitest.AwaitStoredUpdates(t, f.Database, older.PrimaryArtifactID, stored+1)
+	if err := f.Documents.Evict(context.Background(), older.PrimaryArtifactID); err != nil {
+		t.Fatalf("give up the room that the browser is in: %v", err)
+	}
+	peer.AwaitLetGo(t)
+	awaitLiveText(t, f.Handler, older.PrimaryArtifactID, "#browser-decision")
 	if id := apitest.FindBlockAsk(t, f.Handler, older.Key, older.PrimaryArtifactID, "browser-decision"); id != "" {
 		t.Fatalf("the browser's block is ask %s, want it unindexed", id)
 	}
 	closer := apitest.RepairActor("session-older-closer")
 	closeWithoutWithdrawing(t, f, older.Key, &closer, time.Now().Add(-time.Hour))
-	peer.AwaitLetGo(t)
 
 	if first := testserver.RepairNow(t, f); first != (issuekit.IssueAskRepair{Withdrawn: 1}) {
 		t.Fatalf("first repair = %+v, want the plain ask withdrawn", first)

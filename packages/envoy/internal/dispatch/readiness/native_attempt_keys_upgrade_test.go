@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -88,7 +89,8 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 			attemptKeyWrite(t, ctx, old.Pool, insertOldAttempt, row.args()...)
 		}
 		requireAttemptKeyRows(t, ctx, old.Pool, attemptKeysSource, first, historical, later)
-		requireAttemptKeyReadiness(t, ctx, old, "migration "+attemptKeysDDL, attemptKeysPass)
+		_, upgrade := attemptKeysMigrations(t)
+		requireAttemptKeyReadiness(t, ctx, old, append(upgrade, attemptKeysPass)...)
 		migrateAttemptKeysDDL(t, ctx, migrator)
 		requireAttemptKeyProgress(t, ctx, old, "", "", "", "", false)
 		requireAttemptKeyReadiness(t, ctx, old, attemptKeysPass)
@@ -479,18 +481,25 @@ func (r *attemptKeyRefusals) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data 
 	}
 }
 
-func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
+func attemptKeysMigrations(t *testing.T) (before []int, upgrade []string) {
 	t.Helper()
-	versions, err := store.EmbeddedVersions()
+	migrations, err := store.EmbeddedVersions()
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherVersions := make([]int, 0, len(versions)-1)
-	for _, migration := range versions {
-		if migration.Version != attemptKeysDDLVersion {
-			otherVersions = append(otherVersions, migration.Version)
+	for _, migration := range migrations {
+		if migration.Version == attemptKeysDDLVersion || migration.Baseline != nil && slices.ContainsFunc(migration.Baseline.Covers, func(covered pgmigrate.Covered) bool { return covered.Version == attemptKeysDDLVersion }) {
+			upgrade = append(upgrade, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
+		} else {
+			before = append(before, migration.Version)
 		}
 	}
+	return before, upgrade
+}
+
+func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
+	t.Helper()
+	otherVersions, _ := attemptKeysMigrations(t)
 	admin = storetest.OpenFrom(t, "before native attempt keys", func(dsn string) error {
 		ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 		defer cancel()
@@ -518,13 +527,13 @@ func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
 		alter schema public owner to %[1]s;
 		alter table public.schema_migrations owner to %[1]s;
 		alter table public.workflow_task_attempts owner to %[1]s;
-		grant select on public.projects, public.release_pass_receipts, public.workflow_step_fill to %[1]s`, role))
+		grant select on public.projects, public.workflow_step_fill to %[1]s;
+		grant execute on function public.dispatch_equal_request_roles(), public.dispatch_rule_is_false(pg_node_tree, boolean) to %[1]s`, role))
 	exec(t, admin, `
 		insert into public.projects (key, name, default_assignee) values ('SYN', 'Synthetic', 'owner');
 		insert into public.issues (key, project_key, number, title, created_by, rank)
 			values ('SYN-1', 'SYN', 1, 'First issue', '{"kind":"session","id":"older"}', 'U'),
 			       ('SYN-2', 'SYN', 2, 'Second issue', '{"kind":"session","id":"older"}', 'V')`)
-	recordBuildPassReceipts(t, admin, attemptKeysRelease)
 	if err := admin.FillWorkflowStepOrder(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -575,7 +584,7 @@ func seedAttemptKeySlots(t *testing.T, ctx context.Context, admin *store.Store, 
 
 func migrateAttemptKeysDDL(t *testing.T, ctx context.Context, migrator *store.Store) {
 	t.Helper()
-	if err := storetest.MigrateThrough(ctx, migrator, attemptKeysDDLVersion); err != nil {
+	if err := migrator.Migrate(ctx); err != nil {
 		t.Fatalf("install attempt key projection: %v", err)
 	}
 }

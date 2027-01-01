@@ -489,6 +489,7 @@ func TestThePageAndCountOfMyAnswersReadTheIndexAloneForAReaderWhoMayNotReadEvery
 		"body": "Hidden reply", "ask_id": apitest.CreateAnswerListAsk(t, f.handler, hidden, "Hidden question").ID,
 	}, "alice")
 	apitest.SeedExec(t, f.database, "a private project", `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`)
+	apitest.VacuumUntilAllVisible(t, f.database, "person_answers")
 	for _, route := range []string{"/api/v1/me/answers", "/api/v2/me/answers"} {
 		listed := apitest.DispatchRequest(t, f.handler, http.MethodGet, route+"?limit=10", nil, "alice")
 		apitest.RequireTaken(t, "GET "+route, listed, http.StatusOK)

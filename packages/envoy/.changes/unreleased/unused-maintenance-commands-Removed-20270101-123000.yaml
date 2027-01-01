@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The commands `envoy-dispatch backfill-block-ids`, `backfill-anchor-blocks`, `refill-issue-list-times` and `premortem-convert` are gone. Dispatch gives a document its missing block IDs when it saves the document, and a new comment gets its block when it is written. Database triggers keep the times that issue lists use. `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` still converts a pre-mortem.
+  If you need one of these commands, run it from `legion-envoy-v79.6.0`, which has it, as does each later release before this one. A write to `issues` that fires no trigger must now also write the rows of `issue_list_times` for its issues.
+time: 2027-01-01T12:30:00Z
+custom:
+  Issue: unused-maintenance-commands

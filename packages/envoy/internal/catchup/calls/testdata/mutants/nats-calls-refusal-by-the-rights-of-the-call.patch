@@ -1,0 +1,17 @@
+# nats-calls-refusal-by-the-rights-of-the-call: a refusal is judged by the rights of the call and not by those of the newest list.
+# package: ./internal/catchup/calls/
+# must fail: TestARefusalReadsNothingItNeedNotRead
+--- a/packages/envoy/internal/catchup/calls/refuse.go
++++ b/packages/envoy/internal/catchup/calls/refuse.go
+@@ -164,10 +164,7 @@
+ 	if entry.Gap != nil {
+ 		return "deny", nil
+ 	}
+-	scope, err := scopeOf(own)
+-	if err != nil {
+-		return "", &lists.TryAgain{Why: "the rights of the last list are unread", Err: err}
+-	}
++	scope := c.caller.Scope
+ 	known, err := c.settings.Keeper.Names(ctx, c.store, own.Session)
+ 	if err != nil {
+ 		return "", err
