@@ -418,7 +418,9 @@ Nothing delivers a mention it stores to a session until the intake processor run
 A session gets a mention only while the listener holds the list of private projects that Dispatch writes, since a
 Slack message names no project. Until that list stands, the mention waits. After 72 hours the stream drops it, and the session is not told.
 So a listener without Dispatch gives no session a mention, and `envoy_private_projects_absent` reads 1 there.
-The exception is a listener that connects as a static NATS user: its list is always empty, so it passes each mention on.
+The exception is a listener that connects as a static NATS user: its list is always empty, so it passes each mention on, and the gauge reads 0.
+Each waiting mention keeps one of the 1,024 places that a session has for messages it has not settled. A session with 1,024 mentions
+waiting gets no other mail until some of them expire.
 
 The two history scopes are what a thread read needs: Slack's `conversations.replies`, which an
 agent calls to read the thread of a mention posted inside one, needs
@@ -1618,7 +1620,12 @@ not decode.
 Each listener counts each no-project wake it decides, whether or not the publish succeeds.
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes, except while its last one still waits for NATS.
-The shared subject carries every wake and `listener_ready`.
+The shared subject carries every wake that a listener reports, and `listener_ready`.
+The stream also keeps a private project's own wake subject,
+`private.<project>.notifications.legion.wake`, which `-private-wake` reads. A listener stores nothing
+there: it reports the wakes of a private project on the same subjects as those of a public one. The
+role service, where it holds the project's roles, stores the wake of a private project's role there
+and on no other subject.
 The listener keeps these reports until NATS has them, however long NATS is away: the exceptions of
 messages it could not deliver, `listener_ready`, and the wakes that a send through its HTTP API
 raises.
@@ -1632,6 +1639,8 @@ It then logs one line that names the report and counts it on `envoy_listener_rep
 by `kind` and by `cause` (`refused`, `full` or `stopped`).
 The listener's publish route refuses every wake subject, the shared one and each
 `notifications.legion.<token>.wake` for any one token, with `400` naming the subject.
+It also refuses each topic that does not begin with `notifications.`, a private project's wake subject
+among them.
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
 

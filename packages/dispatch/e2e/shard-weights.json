@@ -5777,7 +5777,7 @@
         "a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox": 7.46,
         "a script from another origin that fails under an /assets/ path leaves the page alone": 1.01,
         "an entry chunk's reloads and a page chunk's share the tab's three": 1.63,
-        "the sidebar scrolls, so Sign out is reachable with a navigation taller than the viewport": 1.01
+        "the column scrolls, so Settings is reachable with a navigation taller than the viewport": 1.01
       },
       "smoke.stub.e2e.ts": {
         "an authenticated user sees their empty inbox": 0.89

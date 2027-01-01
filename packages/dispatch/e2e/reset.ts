@@ -167,6 +167,7 @@ const tables = [
   "session_reached_projects",
   "route_roster",
   "access_groups",
+  "access_losses",
   "machine_login_revocations",
   "dpop_proofs",
   "going_requests",

@@ -26,6 +26,7 @@ func TestLoginLevelRecordListenerCapture(t *testing.T) {
 		"notifications.envoy.kept.for.*.role.>", "notifications.envoy.kept.cursor.>", "notifications.envoy.kept.for.*.cursor.>", "notifications.envoy.kept.unseen", "notifications.envoy.resume.>", "notifications.envoy.takeover.>",
 		"notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.exceptions.notifications.team.>",
 		"notifications.legion.wake", "notifications.legion.*.wake",
+		"private.*.notifications.legion.wake",
 		"notifications.legion.*.input.v1.>", "notifications.envoy.github_rate.>",
 	}, captured,
 		"the stream captures a protected family for the first time: before a release that does, the hub of each stack needs the login level that natslevel.FirstDeny gives the family's deny; then add the family here")

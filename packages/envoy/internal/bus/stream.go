@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -180,7 +180,7 @@ func ListenerBuckets() []string {
 // CopiedBuckets lists the watcher-fed buckets that the operator provisions. It includes the
 // interest and role-claim buckets (internal/store), the session registry and the known-session
 // store (internal/session), and the CI state bucket (internal/cistore). No program of a
-// deployment creates one (EnsureKeyValue, CreateCopiedBucketsOn): a write one of them acknowledged
+// deployment creates one (EnsureKeyValue): a write one of them acknowledged
 // is lost when it is deleted and created again, and its writer was told it landed, so the operator
 // alone creates them, with `envoy-infra buckets create`, while writers run, since that creates
 // only a bucket the server reports missing (CreateMissingCopiedBucket), which loses nothing to a
@@ -307,6 +307,22 @@ func listenerStateToken(durable string) string {
 	return b.String()
 }
 
+var plainSessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// SessionKeyToken is the session's token in a delivery ledger key of ListenerStateBucket
+// (ListenerLedgerPrefix, internal/dedupe) and in its last-seen key of LastSeenBucket (LastSeenKey,
+// internal/session): the id itself when plainSessionID holds, so an operator reading the bucket
+// sees whose record it is, else "=" and the first 32 hex of the id's sha256, since an id can hold a
+// character a KV key refuses (a dot splits a token, `:` leaves nats.go's key alphabet) or run past
+// the key bound. A plain id holds no "=", so the two forms never meet.
+func SessionKeyToken(sessionID string) string {
+	if plainSessionID.MatchString(sessionID) {
+		return sessionID
+	}
+	sum := sha256.Sum256([]byte(sessionID))
+	return "=" + hex.EncodeToString(sum[:16])
+}
+
 // NotificationTopicPrefix begins every notification topic: the subjects the stream carries, the
 // role lanes and the exception lanes.
 const NotificationTopicPrefix = "notifications."
@@ -377,14 +393,19 @@ const (
 // callers (IsLegionWakeSubject).
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
-// IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, or a project's,
-// notifications.legion.<token>.wake for exactly one token, which is not empty, whatever the token,
+// IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, a project's,
+// notifications.legion.<token>.wake, or a private project's, private.<token>. before LegionWakeTopic
+// (PrivateLegionWakeSubjects). The token is exactly one, which is not empty, whatever the token,
 // a wildcard included: a message stored on notifications.legion.*.wake reaches each consumer that
 // filters that place with a wildcard, as a daemon reading every project's wakes would. A Legion
-// daemon acts on a report it reads on either, waking the pod it names, so the listener's publish
+// daemon acts on a report it reads on any of them, waking the pod it names, so the listener's publish
 // route refuses each to every caller. A topic with a token after the wake
 // (notifications.legion.wake.more) is another subject.
 func IsLegionWakeSubject(topic string) bool {
+	if rest, private := strings.CutPrefix(topic, contracts.PrivatePrefix); private {
+		token, wrapped, _ := strings.Cut(rest, ".")
+		return token != "" && wrapped == LegionWakeTopic
+	}
 	if topic == LegionWakeTopic {
 		return true
 	}
@@ -758,6 +779,7 @@ var streamSubjects = []string{
 	"notifications.github.>",
 	"notifications.slack.>",
 	"notifications.legion.>",
+	PrivateLegionWakeSubjects(),
 	"notifications.ghostwispr.>",
 	"notifications.whatsapp.>",
 	"notifications.team.>",
@@ -953,8 +975,9 @@ func OverlapsPrivateStreamSubject(topic string) bool {
 	return slices.ContainsFunc(privateStreamSubjects, func(private string) bool { return subjectsOverlap(topic, private) })
 }
 
-// StreamSubjects reports the notification subjects the stream carries (streamSubjects) and the two
-// envoy lanes it does not carry yet (streamFilterLanes). The listener's own kept, resume and
+// StreamSubjects reports the notification subjects the stream carries (streamSubjects), one of them
+// private (PrivateLegionWakeSubjects), and the two envoy lanes it does not carry yet
+// (streamFilterLanes). The listener's own kept, resume and
 // takeover lanes are not in it. The listener's durable takes every subject instead (cmd/listener
 // consumerFilterAll). The GitHub rate lane is not in it either, and a session can follow that lane
 // explicitly. The stream's own list is StreamCarriedSubjects.
@@ -978,19 +1001,27 @@ func StreamCapturableSubjects() []string {
 }
 
 // StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
-// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
-// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
-// the topic extends that prefix by at least one token, so no subject is split. A topic is read
+// compiles into the stream matches it. It allocates nothing, and no subject is split. A topic is read
 // literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
 // publishes it as.
 func StreamCaptures(topic string) bool {
-	for _, subject := range streamCarriedSubjects {
-		prefix := strings.TrimSuffix(subject, ">")
-		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
-			return true
+	return slices.ContainsFunc(streamCarriedSubjects, func(subject string) bool { return takesLiteral(subject, topic) })
+}
+
+func takesLiteral(subject, topic string) bool {
+	for {
+		literal, after, star := strings.Cut(subject, "*")
+		if !star {
+			prefix, open := strings.CutSuffix(literal, ">")
+			return strings.HasPrefix(topic, prefix) && (len(topic) > len(prefix)) == open
 		}
+		rest, begins := strings.CutPrefix(topic, literal)
+		token, _, _ := strings.Cut(rest, ".")
+		if !begins || token == "" {
+			return false
+		}
+		subject, topic = after, rest[len(token):]
 	}
-	return false
 }
 
 func subjectsCapture(subjects []string, topic string) bool {
@@ -1018,10 +1049,10 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-// streamConfigGeneration is stamped on the stream by every write of this build. From this
-// generation the writer keeps allow_batched as the stream holds it, which a writer of a lower
-// generation drops, so such a writer leaves the stream alone (newerBuild).
-const streamConfigGeneration = 10
+// streamConfigGeneration is stamped on the stream by every write of this build. From generation 10
+// the writer keeps allow_batched as the stream holds it, which a writer of a lower generation drops.
+// A writer leaves the stream of a higher generation alone (newerBuild).
+const streamConfigGeneration = 11
 
 const streamGenerationKey = "dispatch.stream-generation"
 
@@ -1035,24 +1066,30 @@ const (
 )
 
 func (c *Client) connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Conn) (bool, error) {
-	version, err := c.versionRead()(ctx, conn)
+	version, err := c.connectedVersion(ctx, conn)
 	if err != nil {
 		return false, err
 	}
 	return serverDefaultsAnUnsetCap(version), nil
 }
 
-func (c *Client) versionRead() func(context.Context, *nats.Conn) (string, error) {
-	if c.connectedVersion == nil {
-		return natsversion.ConnectedVersion
-	}
-	return c.connectedVersion
+func reportedVersion(_ context.Context, conn *nats.Conn) string {
+	return conn.ConnectedServerVersion()
 }
 
-// WithConnectedVersion supplies a test's stand-in for the connected server's version.
-// No program sets it.
+// WithConnectedVersion supplies a test's stand-in for the connected server's version. A batch takes
+// an error of read for a connection that reports no version. No program sets it.
 func WithConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.connectedVersion = read })
+	return clientOption(func(o *connectOpts) {
+		o.connectedVersion = read
+		o.batchGateVersion = func(ctx context.Context, conn *nats.Conn) string {
+			version, err := read(ctx, conn)
+			if err != nil {
+				return ""
+			}
+			return version
+		}
+	})
 }
 
 func serverDefaultsAnUnsetCap(serverVersion string) bool {
@@ -1129,15 +1166,16 @@ func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
 func consumerFilterSubjects(subjects []string) []string {
 	lanes := slices.Concat(listenerOwnStreamLanes, readerOwnStreamLanes)
 	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
-		return slices.ContainsFunc(lanes, func(lane string) bool {
+		return !strings.HasPrefix(subject, NotificationTopicPrefix) || slices.ContainsFunc(lanes, func(lane string) bool {
 			return subjectsOverlap(subject, lane)
 		})
 	})
 }
 
 // migrateLegacyConsumerFilters rewrites the filter of each consumer of the stream whose one filter
-// is notifications.>, which took the role lanes, to subjects without the listener's own lanes
-// (consumerFilterSubjects). It lists the stream's consumers first, every page through pages within
+// is notifications.>, which took the role lanes, to those of subjects that begin with notifications.,
+// which alone it took before, without the listener's own lanes (consumerFilterSubjects). It lists the
+// stream's consumers first, every page through pages within
 // ctx (listConsumerNames), and a page that fails fails the migration with that page's error before
 // any consumer is read or rewritten. Each listed consumer is then read and, when its filter is the
 // legacy one, updated through js, and the first read or update that fails, a refusal of a consumer
