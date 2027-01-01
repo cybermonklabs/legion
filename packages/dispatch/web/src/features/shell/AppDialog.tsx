@@ -18,7 +18,6 @@ export interface AppDialogProps
     | "padded"
     | "placement"
     | "render"
-    | "surface"
     | "width"
   > {
   readonly "data-testid"?: string;
