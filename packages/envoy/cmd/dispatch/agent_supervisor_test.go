@@ -35,6 +35,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
+var agentDefaultBounds = agentBoundsFor(memorybudget.SplitOf(0))
+
 func init() {
 	if startedAsAgent() && !startedByMemoryServer() {
 		os.Exit(standInAgent())

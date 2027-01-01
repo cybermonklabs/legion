@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, IconButton, TextButton } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { badgeHigh, textPrimaryOnSurface, unreadDotBg } from "../../../theme/classes";
@@ -63,39 +63,39 @@ export function RunChip({
       {...hold}
       role="status"
     >
-      <button
-        className="-m-px flex min-h-8 min-w-0 items-center gap-2 rounded-full px-3"
+      <TextButton
+        corner="full"
         data-testid="going-chip-open"
         onClick={onOpen}
         title="Open this run in the bar"
-        type="button"
+        tone="inherit"
+        wrap
       >
-        <ChipMark kind={kind} />
-        <span className="min-w-0 truncate" data-testid="going-chip-text">
-          {word} · {title}
-        </span>
-        {more === 0 ? null : (
-          <span className={`shrink-0 tabular-nums ${textMutedOnSurface}`}>
-            <span aria-hidden="true">+{more}</span>
-            <span className="sr-only"> and {more} more</span>
+        <span className="flex min-h-8 min-w-0 items-center gap-2 px-3">
+          <ChipMark kind={kind} />
+          <span className="min-w-0 truncate" data-testid="going-chip-text">
+            {word} · {title}
           </span>
-        )}
-      </button>
+          {more === 0 ? null : (
+            <span className={`shrink-0 tabular-nums ${textMutedOnSurface}`}>
+              <span aria-hidden="true">+{more}</span>
+              <span className="sr-only"> and {more} more</span>
+            </span>
+          )}
+        </span>
+      </TextButton>
       {notice === undefined ? null : (
         <Button onClick={onOpen} variant="secondary-compact">
           {notice}
         </Button>
       )}
       {onDismiss === undefined ? null : (
-        <button
-          aria-label="Hide this run"
-          className={`-m-px flex min-h-8 items-center rounded-full px-2 ${textMutedOnSurface}`}
+        <IconButton
           data-testid="going-chip-hide"
+          icon="close"
+          label="Hide this run"
           onClick={onDismiss}
-          type="button"
-        >
-          ×
-        </button>
+        />
       )}
     </p>
   );

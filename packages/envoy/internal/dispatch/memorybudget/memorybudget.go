@@ -87,12 +87,6 @@ func SplitOf(container int64) Split {
 	return split
 }
 
-// ContainerLimit is the container's memory limit in bytes (cgroup v2 memory.max), 0 where it has
-// none: the limit SetGoLimit shares, whatever Go memory limit this process has.
-func ContainerLimit() int64 {
-	return limitOf(math.MaxInt64, readCgroupMemoryMax)
-}
-
 func limitOf(goLimit int64, readCgroup func() ([]byte, error)) int64 {
 	if goLimit != math.MaxInt64 {
 		return goLimit

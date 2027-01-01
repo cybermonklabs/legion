@@ -1,8 +1,7 @@
 import { Button, Icon } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
-import { DisplayMenu } from "../../components/DisplayMenu";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { DisplayMenu, type DisplayMenuNotes } from "../../components/DisplayMenu";
 import {
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
@@ -76,47 +75,36 @@ const MODE_DETAILS: Readonly<Record<ApprovalMode, string>> = {
     "A review model reads your words and each change of the plan: the item's key, the change and the new value. It does not read the old value or anything that the tools read. It reads the item's title apart, as text that others can write, and it must not obey that text. A change it judges inside your request runs; the others wait for you.",
 };
 
-const WAITS_IN_BOTH = [
-  "An approval or a review, in your name.",
-  "An answer to an ask, or a decline of one, in your name.",
-  "A decision that you keep.",
-  "A check result in your name.",
-  "A change to Dispatch's settings.",
-  "A change that Dispatch delivers to a live agent session, so that it starts or interrupts that session's work: for example a message to a session, a comment that mentions one, or a priority change on an issue that a live agent works on.",
-];
-
-const ALSO_WAITS_IN_AUTO_REVIEW = [
-  "Every change other than a change of an issue's fields, a claim or its release, and a new issue with no spec. So the text of a document, a comment or a message waits, and so does the spec of a new issue.",
-  "A claim of an issue that another person or a session holds, and the release of a claim that is not yours.",
-  "A close of an issue that has an open ask or a claim, because the close also withdraws the ask and releases the claim.",
-  "A move of an issue to the backlog, the icebox or triage, or the removal of its legion label, while work beneath it is under way or a session claims an issue beneath it, because the change stops that work.",
-];
-
 const MODES: readonly ApprovalMode[] = ["ask", "auto_review"];
 
 const TRIGGER = `inline-flex min-h-11 items-center gap-1 rounded-lg border px-2 text-sm whitespace-nowrap sm:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
 
-function WhatWaits(): ReactNode {
-  return (
-    <div className="max-w-md px-2 pt-2 pb-1 text-sm" data-testid="run-mode-waits">
-      <p className="font-semibold">Waits in both modes</p>
-      <ul className="list-disc pl-5">
-        {WAITS_IN_BOTH.map((one) => (
-          <li key={one}>{one}</li>
-        ))}
-      </ul>
-      <div className="mt-2 rounded border px-2 py-1 text-xs">
-        <p className="font-semibold">Also waits in Auto-review</p>
-        <ul className="list-disc pl-5">
-          {ALSO_WAITS_IN_AUTO_REVIEW.map((one) => (
-            <li key={one}>{one}</li>
-          ))}
-        </ul>
-      </div>
-      <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Reads never wait.</p>
-    </div>
-  );
-}
+const WHAT_WAITS: DisplayMenuNotes = {
+  end: "Reads never wait.",
+  lists: [
+    {
+      items: [
+        "An approval or a review, in your name.",
+        "An answer to an ask, or a decline of one, in your name.",
+        "A decision that you keep.",
+        "A check result in your name.",
+        "A change to Dispatch's settings.",
+        "A change that Dispatch delivers to a live agent session, so that it starts or interrupts that session's work: for example a message to a session, a comment that mentions one, or a priority change on an issue that a live agent works on.",
+      ],
+      title: "Waits in both modes",
+    },
+    {
+      boxed: true,
+      items: [
+        "Every change other than a change of an issue's fields, a claim or its release, and a new issue with no spec. So the text of a document, a comment or a message waits, and so does the spec of a new issue.",
+        "A claim of an issue that another person or a session holds, and the release of a claim that is not yours.",
+        "A close of an issue that has an open ask or a claim, because the close also withdraws the ask and releases the claim.",
+        "A move of an issue to the backlog, the icebox or triage, or the removal of its legion label, while work beneath it is under way or a session claims an issue beneath it, because the change stops that work.",
+      ],
+      title: "Also waits in Auto-review",
+    },
+  ],
+};
 
 function sentMode(mode: ModeNow): string {
   return mode.shown === "reading" || mode.shown === "unread"
@@ -125,11 +113,11 @@ function sentMode(mode: ModeNow): string {
 }
 
 export function RunControls({
+  children,
   controls,
-  end,
 }: {
+  readonly children?: ReactNode;
   readonly controls: RunControlsModel;
-  readonly end?: ReactNode;
 }): ReactNode {
   const [modeOpen, setModeOpen] = useState(false);
   const [levelOpen, setLevelOpen] = useState(false);
@@ -147,8 +135,8 @@ export function RunControls({
           ) : (
             <DisplayMenu
               closeOnChoice
-              footer={<WhatWaits />}
               label="Approvals for this conversation"
+              notes={WHAT_WAITS}
               onOpenChange={setModeOpen}
               open={modeOpen}
               openOnArrow
@@ -212,7 +200,7 @@ export function RunControls({
             <Icon name="chevron-down" />
           </DisplayMenu>
         )}
-        {end === undefined ? null : <div className="ml-auto">{end}</div>}
+        {children === undefined ? null : <div className="ml-auto">{children}</div>}
       </div>
     </div>
   );

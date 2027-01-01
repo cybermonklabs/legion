@@ -59,7 +59,7 @@ function ChangesOf({ page, row }: { readonly page: PagePlan; readonly row: PlanR
   const lines = view.changes.length === 0 ? [undefined] : view.changes;
   return (
     <span
-      className={`inline-flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 rounded-md border border-dashed px-2 py-0.5 ${selectedCardBorder}`}
+      className={`inline-flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 rounded-md border border-dashed px-2 py-1 ${selectedCardBorder}`}
       data-planned-row={row.row}
     >
       <span className="shrink-0 text-xs font-semibold">Planned</span>
@@ -79,7 +79,7 @@ function NewIssueOf({ page, row }: { readonly page: PagePlan; readonly row: Plan
   const title = view.newIssue?.title;
   return (
     <span
-      className={`inline-flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 rounded-md border border-dashed px-2 py-0.5 ${selectedCardBorder}`}
+      className={`inline-flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 rounded-md border border-dashed px-2 py-1 ${selectedCardBorder}`}
       data-plan-row={row.row}
       data-testid="going-planned-new"
     >
@@ -106,7 +106,7 @@ function Drawn({
 }): ReactNode {
   return (
     <span
-      className={`mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 text-xs ${textMutedOnSurface}`}
+      className={`mt-1 flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 text-xs ${textMutedOnSurface}`}
       data-testid={testId}
     >
       {children}

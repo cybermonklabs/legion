@@ -74,7 +74,7 @@ function StateChip({ state }: { readonly state: ConversationState }): ReactNode 
   const tone = STATE_TONE[state];
   return (
     <span
-      className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs ${tone.bg} ${tone.text}`}
+      className={`inline-flex shrink-0 items-center rounded-full px-2 h-5 text-xs ${tone.bg} ${tone.text}`}
       data-conversation-state={state}
     >
       {STATE_WORDS[state]}
@@ -152,7 +152,7 @@ function ConversationGroups({
     const held = items.filter((conversation) => dayGroup(conversation.at, now) === group);
     if (held.length === 0) return null;
     return (
-      <section aria-label={group} className="mb-5 last:mb-0" key={group}>
+      <section aria-label={group} className="mb-6 last:mb-0" key={group}>
         <h2 className={`mb-2 text-xs font-semibold ${textMutedOnCanvas}`}>{group}</h2>
         <ul className={`overflow-hidden rounded-lg border ${card} ${borderDefault}`}>
           {held.map((conversation) => (
@@ -175,8 +175,8 @@ function ConversationList(): ReactNode {
       : items.filter((conversation) => conversation.title.toLowerCase().includes(words));
   return (
     <section aria-label={HISTORY_TITLE} data-testid="command-bar-history" onKeyDown={walkRows}>
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <h1 className={`text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
+      <header className={`mb-6 border-b pb-4 ${borderDefault}`}>
+        <h1 className={`text-xl font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
           {HISTORY_TITLE}
         </h1>
         <p className={`mt-1 text-sm ${textMutedOnCanvas}`}>
@@ -262,12 +262,12 @@ function ConversationView({ id }: { readonly id: string }): ReactNode {
   }, []);
   return (
     <section aria-label="Conversation with the command bar" data-testid="command-bar-conversation">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
+      <header className={`mb-6 border-b pb-4 ${borderDefault}`}>
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to={HISTORY_PATH}>
           {HISTORY_TITLE}
         </Link>
         <h1
-          className={`mt-1 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
+          className={`mt-1 text-xl font-semibold tracking-tight ${textPrimaryOnCanvas}`}
           data-testid="conversation-title"
         >
           {conversation?.title ?? ""}

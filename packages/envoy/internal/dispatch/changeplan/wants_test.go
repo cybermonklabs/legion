@@ -11,18 +11,18 @@ import (
 	"github.com/sjawhar/envoy/going/question"
 )
 
-func TestReadWantsReadsTheWordsWithThePlansOwnOperationQuestions(t *testing.T) {
+func TestTheFirstLineReadsTheWritesWithThePlansOwnOperationQuestions(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		words string
 		yes   map[string]bool
-		want  Wants
+		want  question.Writes
 	}{
-		{"close DEMO-4", map[string]bool{"op:status": true}, Wants{Change: true}},
-		{"a new bug for the csv cut", map[string]bool{"op:create": true}, Wants{Create: true}},
-		{"post a comment on DEMO-4 that it is fixed", map[string]bool{"beyond": true}, Wants{Change: true}},
-		{"draft a release note for DEMO-4", map[string]bool{"beyond": true, question.Drafts: true}, Wants{}},
-		{"csv export", nil, Wants{}},
+		{"close DEMO-4", map[string]bool{"op:status": true}, question.Writes{Change: true}},
+		{"a new bug for the csv cut", map[string]bool{"op:create": true}, question.Writes{Create: true}},
+		{"post a comment on DEMO-4 that it is fixed", map[string]bool{"beyond": true}, question.Writes{Change: true}},
+		{"draft a release note for DEMO-4", map[string]bool{"beyond": true, question.Drafts: true}, question.Writes{}},
+		{"csv export", nil, question.Writes{}},
 	} {
 		var asked []string
 		source := scripted{yes: row.yes}
@@ -32,12 +32,10 @@ func TestReadWantsReadsTheWordsWithThePlansOwnOperationQuestions(t *testing.T) {
 			}
 			return source.Decide(ctx, state, questions)
 		}
-		got, err := ReadWants(t.Context(), decide, Request{Words: row.words, Page: going.Page{Project: "DEMO"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got != row.want {
-			t.Errorf("%q reads as %+v, want %+v", row.words, got, row.want)
+		var kept survivals
+		got, _ := ReadLine(t.Context(), decide, Request{Words: row.words, Page: going.Page{Project: "DEMO"}}, kept.survive)
+		if got.Writes == nil || *got.Writes != row.want {
+			t.Errorf("%q reads the writes %+v, want %+v", row.words, got.Writes, row.want)
 		}
 		for _, operation := range operations {
 			if operation.id != "claim" && operation.id != "release" && !strings.Contains(strings.Join(asked, " "), "op:"+operation.id) {
