@@ -186,6 +186,7 @@ export interface ClaudeRecordRuntime {
   record<Kind extends HostRecordKind>(
     kind: Kind,
     payload: HostRecordPayloads[Kind],
+    recordedAt?: number,
   ): HostRecord<Kind>
   complete(identity: HandledIdentity, outcome: ConfirmedOutcome): Promise<void>
   card(identity: HandledIdentity, content: string): Promise<string>
@@ -416,8 +417,8 @@ export function createClaudeRecordRuntime(
   const appendIf = async (batch: readonly HostRecord[], may: MayWrite): Promise<boolean> =>
     (await ask(() => records.appendIf(binding, batch, may))).kind === "committed"
 
-  const record: ClaudeRecordRuntime["record"] = (kind, payload) =>
-    hostRecord(binding, kind, payload, now())
+  const record: ClaudeRecordRuntime["record"] = (kind, payload, recordedAt = now()) =>
+    hostRecord(binding, kind, payload, recordedAt)
 
   const savePerson = async (save: () => Promise<HostWrite> | undefined): Promise<void> => {
     await ask(() => {
@@ -1564,6 +1565,10 @@ export function createClaudeRecordDelivery(
 
       const admitted = Promise.withResolvers<void>()
       const run = admitting.then(async (): Promise<RecordedOutcome> => {
+        if ((await lifetime.isWanted?.()) === false) {
+          check()
+          return { kind: "passed-over", shown: false, reason: "this session does not follow it" }
+        }
         if (waits) {
           admitted.resolve()
           runtime.endWaitOfLost(identity)
