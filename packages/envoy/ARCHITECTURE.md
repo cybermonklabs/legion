@@ -4139,6 +4139,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where a mailbox goes, what the host has not been given of it is dropped, and its open calls, its gaps and its refusals stay, since the same mailbox can come back.
   A dropped message that the own mailbox has too is read again there.
 
+- A project that a `nativeclient` session loses takes its waiting mail along at once, whether the service's word, a page that counts for nothing or the rights of a sign-in say so first (`lostprojects.go`, `withheld.go`).
+  Such a message stays unfinished without its text, so no receipt passes it, and a reading from the confirmed place brings it once the project is back under the same rights.
+  Under rights without the project the service leaves it out, and its place is passed like that of each other hidden copy: then the host hears from when to when mail may be missing.
+  A word can be older than a right that came back since, so it takes the project only where its log number is above the first list under the present rights.
+  Each word leads to rights that were asked for after the host has saved it, and only a list that is stored under them settles it: a crash before that leaves it open, and the next start settles it.
+  A word is known by its id alone, since its time and the host's come from two clocks, and its number is confirmed once a saved record has the id.
+  What an answer to a list says of projects is taken in with the save of that list, and a loss that comes meanwhile after it, so each record fits the list beside it.
+
 - Mail that an operator gives again, or that a server brought late, stands beside the ordinary mail of a `nativeclient` session (`givenagain.go`).
   A message counts once for each time at which it was given, so its id and that time together are its key, and nothing of it touches a place, a number or a refusal.
   What was given at one time out of one mailbox is a stretch, for which the service keeps one number.

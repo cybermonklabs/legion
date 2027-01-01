@@ -141,6 +141,15 @@ func (g *givenMail) leaves(calls uint64, isLeft func(session string) bool) {
 	g.forgetsWhatNoStretchNames()
 }
 
+func (g *givenMail) withholds(calls uint64, isGone func(project string) bool) {
+	for _, i := range g.items {
+		if !i.isGone && i.state != open && isGone(i.copy.OriginProject) {
+			i.isGone, i.goneBy = true, calls
+		}
+	}
+	g.forgetsWhatNoStretchNames()
+}
+
 func (g *givenMail) endsStretches(calls uint64, isOver func(session string) bool) {
 	maps.DeleteFunc(g.stretches, func(name stretchID, _ []stretchCopy) bool { return isOver(name.session) })
 	g.leaves(calls, isOver)

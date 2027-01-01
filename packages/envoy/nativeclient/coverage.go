@@ -20,9 +20,12 @@ type coverageAnswer struct {
 	projects  []string
 	ownRights bool
 	bound, at time.Time
+	settles   []string
+	losses    []coverageWord
 }
 
 type coverage struct {
+	lostProjects
 	bound   time.Time
 	open    map[string]time.Time
 	heard   native.SessionListBase
@@ -31,11 +34,14 @@ type coverage struct {
 }
 
 type coverageRecord struct {
-	Open map[string]int64 `json:"open"`
+	Open     map[string]int64   `json:"open"`
+	Gone     []string           `json:"gone,omitempty"`
+	Projects []string           `json:"projects,omitempty"`
+	Removals map[string]removal `json:"removals,omitempty"`
 }
 
 func newCoverage(bound time.Time, record string) *coverage {
-	c := &coverage{bound: bound, open: map[string]time.Time{}}
+	c := &coverage{lostProjects: newLostProjects(coverageRecord{}), bound: bound, open: map[string]time.Time{}}
 	if record == "" {
 		return c
 	}
@@ -44,6 +50,7 @@ func newCoverage(bound time.Time, record string) *coverage {
 		c.words = []coverageWord{{}}
 		return c
 	}
+	c.lostProjects = newLostProjects(saved)
 	for project, since := range saved.Open {
 		c.open[project] = time.UnixMilli(since).UTC()
 	}
@@ -60,8 +67,12 @@ func (c *coverage) isChanged(answer uint64, list native.SessionListBase, lacks *
 	c.adopts(list, coverageAnswer{answer: answer, lacks: lacks, projects: projects, ownRights: ownRights, at: now})
 }
 
-func (c *coverage) isStored(answer uint64, list native.SessionListBase, projects []string, now time.Time) {
-	c.adopts(list, coverageAnswer{answer: answer, projects: projects, ownRights: true, at: now})
+func (c *coverage) isStored(answer, call uint64, list native.SessionListBase, projects []string, now time.Time) {
+	a := coverageAnswer{answer: answer, projects: projects, ownRights: true, at: now}
+	if call > c.signedBy && len(c.signed) > 0 {
+		a.settles, c.freshAt = slices.Clone(c.signed), listNumber{list.LogID, list.ListSeq}
+	}
+	c.adopts(list, a)
 }
 
 func (c *coverage) hasNoList(answer uint64, lacks *native.SessionListLacks) {
@@ -85,7 +96,7 @@ func (c *coverage) hears(a coverageAnswer) {
 
 func (c *coverage) waits() bool { return len(c.answers) > 0 }
 
-func (c *coverage) gives(answer uint64) (record string, words []coverageWord) {
+func (c *coverage) gives(answer uint64, now time.Time) (record string, words []coverageWord) {
 	through := 0
 	for through < len(c.answers) && c.answers[through].answer <= answer {
 		through++
@@ -93,11 +104,17 @@ func (c *coverage) gives(answer uint64) (record string, words []coverageWord) {
 	for _, a := range c.answers[:through] {
 		c.misses(a)
 		if a.ownRights {
+			c.last = slices.Clone(a.projects)
 			c.closes(a.projects, a.at)
 		}
+		c.settles(a.settles, a.projects, a.at)
+		for _, l := range a.losses {
+			c.isLost(l.project, l.since)
+		}
 	}
-	c.answers = c.answers[through:]
-	saved := coverageRecord{Open: map[string]int64{}}
+	c.answers, c.isUnsaved = c.answers[through:], false
+	c.forgetsRemovals(now)
+	saved := coverageRecord{Open: map[string]int64{}, Gone: slices.Sorted(maps.Keys(c.gone)), Projects: c.last, Removals: c.removals}
 	for project, since := range c.open {
 		saved.Open[project] = since.UnixMilli()
 	}
@@ -126,18 +143,20 @@ func (c *coverage) misses(a coverageAnswer) {
 
 func (c *coverage) closes(projects []string, now time.Time) {
 	for _, project := range slices.Sorted(maps.Keys(c.open)) {
-		if project == "" || len(projects) == 0 || slices.Contains(projects, project) {
-			c.tells(coverageWord{project, c.open[project], now})
-			delete(c.open, project)
+		if project == "" || names(projects, project) && !c.isUnsettled(project) {
+			c.comesBack(project, c.open[project], now)
 		}
 	}
 }
 
 func (c *coverage) tells(word coverageWord) {
 	at := slices.IndexFunc(c.words, func(w coverageWord) bool { return w.project == word.project && !w.until.IsZero() })
-	if at < 0 {
+	if at < 0 || word.until.IsZero() {
 		c.words = append(c.words, word)
 		return
 	}
-	c.words[at].until = word.until
+	if was := c.words[at].since; was.Before(word.since) {
+		word.since = was
+	}
+	c.words = append(slices.Delete(c.words, at, at+1), word)
 }

@@ -42,14 +42,14 @@ func (w *coverageCase) changed(seq uint64, lacks *native.SessionListLacks, proje
 
 func (w *coverageCase) stored(seq uint64, projects []string, clock string) uint64 {
 	w.answer++
-	w.c.isStored(w.answer, listAt(seq), projects, at(clock))
+	w.c.isStored(w.answer, w.answer, listAt(seq), projects, at(clock))
 	return w.answer
 }
 
 func (w *coverageCase) saves() { w.savesList(w.answer) }
 
 func (w *coverageCase) savesList(answer uint64) {
-	record, words := w.c.gives(answer)
+	record, words := w.c.gives(answer, w.bound)
 	w.record, w.told = record, append(w.told, words...)
 }
 
@@ -170,7 +170,7 @@ func TestCoverage_FO26_AFailedSaveAndARestartKeepTheStart(t *testing.T) {
 	w := newCoverageCase(t, "10:00:00")
 	w.stored(99, []string{"P"}, "10:00:05")
 	w.saves()
-	if _, words := w.c.gives(w.changed(100, lacking(false, "P"), []string{"P"}, true, "10:10:00")); len(words) != 1 {
+	if _, words := w.c.gives(w.changed(100, lacking(false, "P"), []string{"P"}, true, "10:10:00"), w.bound); len(words) != 1 {
 		t.Fatalf("the save brings %+v, want the one loss", words)
 	}
 	w.restarts()

@@ -60,8 +60,9 @@
 //     what it has not shown.
 //   - For the session's own mail it stores each SessionNews in one write, and hands on every change that it
 //     stored before that write before it answers it. A message that it knows it answers as it did before, also
-//     where it comes under another number. It signs in anew once it hears WordRightsWanted. It calls Stop where
-//     its program ends and the session goes on later, and End only where the session is over for good.
+//     where it comes under another number. It asks for new rights once it hears WordRightsWanted, and puts off
+//     what it has not shown of a project once it hears WordProjectGone. It calls Stop where its program ends and
+//     the session goes on later, and End only where the session is over for good.
 //   - It names the native path for an agent only in a build whose library carries both parts of session
 //     mail. The second part is the mail of a replaced session, a project that is taken away, CI events that
 //     come as references, and the move. For a role's agent the library has to carry role mail as well. This

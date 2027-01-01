@@ -44,7 +44,13 @@ type Events struct {
 }
 
 // Dial opens a connection under rights. It has subscribed the session's own subjects, and the server
-// has taken the subscriptions, when it returns.
+// has taken the subscriptions, when it returns. After an error the session dials again by itself, with pauses that
+// grow.
+//
+// A host's own Dial, around that of NATS, is where it gets the token for each try. It asks for a new one where NATS
+// has refused the last one, always for the same projects, also for one that was taken away: a shorter list is another
+// list, and NATS lets no second list of a session in beside the first. The answer to that request says why a token
+// is refused, and the host tells its agent.
 type Dial func(ctx context.Context, rights Rights, events Events) (Connection, error)
 
 // Rights are what one sign-in gave the session, as the contracts write them (NewRights). The zero Rights are

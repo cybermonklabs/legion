@@ -101,6 +101,8 @@ type readService struct {
 	replaced  map[string]native.SessionReplaced
 	inherited map[string]*inheritedBox
 	again     *stretchGivenAgain
+	sees      []string
+	hides     bool
 }
 
 type stretchGivenAgain struct{ givenAt, next, to uint64 }
@@ -280,6 +282,7 @@ func (s *readService) serve(q mailRequest, rights nativeclient.Rights) []byte {
 	if named := cmp.Or(q.mail.MailboxID, q.receipt.MailboxID, q.refuse.MailboxID); named != "" && named != s.store {
 		return names(q, s.store)
 	}
+	s.sees = rights.Projects
 	switch q.Verb {
 	case native.SessionCallVerbList:
 		return must(native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: q.id, Result: s.states(q.list, rights)}))
@@ -435,7 +438,8 @@ func (s *readService) page(r native.SessionMailRequest) *native.SessionMailPage 
 			break
 		}
 		through = native.SessionPlace{Seq: m.copy.Seq, LogID: m.copy.LogID, LogSeq: m.copy.LogSeq}
-		if !m.hidden && !m.refused {
+		isHidden := m.hidden || s.hides && !slices.Contains(s.sees, m.copy.OriginProject) && m.copy.Kind != native.SessionMailCopyKindProjectRemoved
+		if !isHidden && !m.refused {
 			c := m.copy
 			if c.Fault == "" {
 				c.HandledElsewhere = "no"

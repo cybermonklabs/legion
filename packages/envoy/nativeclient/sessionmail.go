@@ -46,7 +46,8 @@ type SessionMailHost interface {
 // SessionNews.ListWasAsked until a stored ListAskIsOver.
 //
 // ProjectRecord is the newest SessionNews.ProjectRecord. ProjectRecordLost says that there was one and the host has
-// it no more. Both are empty where there never was one.
+// it no more. Both are empty where there never was one. The session takes its Config.Rights as newer than all that the
+// record says, so the host asks for them at each start.
 //
 // IsNew says that the session's id starts for the first time: with an empty conversation, and with no list that the
 // service has stored for it.
@@ -174,7 +175,10 @@ type TopicNotice struct {
 }
 
 // MissingMail is a time in which mail of Project can be missing, or of projects that nobody can name where it is
-// empty. Without Since and Until it is the last 72 hours, since the record of projects was lost.
+// empty. Without Since and Until it is the last 72 hours, since the record of projects was lost. Without Until alone
+// the project was taken away at Since and is still gone. Since can be the service's time and Until is the program's,
+// so where Until is not the later one the host shows Since alone. A project can come twice, the second time with an
+// earlier Since.
 type MissingMail struct {
 	Project string
 	Since   time.Time

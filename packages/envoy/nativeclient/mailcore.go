@@ -25,6 +25,7 @@ type mailDue struct {
 	list        followDue
 	box         boxDue
 	save        *mailSave
+	gone        []string
 	lastHandled *native.SessionHandled
 }
 
@@ -32,11 +33,13 @@ type mailSave struct {
 	*followNews
 	projectRecord string
 	missing       []coverageWord
+	removals      []string
 }
 
 func newMailCore(list *follows, box *inbox, lost *coverage) *mailCore {
 	c := &mailCore{list: list, box: box, lost: lost}
 	box.isReplaced = list.names.has
+	box.isGone = func(project string) bool { return lost.blocked[project] }
 	c.settles()
 	return c
 }
@@ -44,11 +47,21 @@ func newMailCore(list *follows, box *inbox, lost *coverage) *mailCore {
 func (c *mailCore) connect(context string, projects []string, isRenewed bool, now time.Time) {
 	changed, isAsked := context != c.context, isRenewed && c.list.tokenAsked
 	c.context, c.projects = context, slices.Clone(projects)
+	c.lost.stands(projects, changed, now)
 	if changed || isAsked {
 		c.list.renewed(context, now)
 	}
+	if isAsked {
+		c.lost.hasRights(c.list.calls)
+	}
 	c.list.connect(changed, now)
 	c.box.connect(now)
+	c.settles()
+}
+
+func (c *mailCore) renewed(context string, now time.Time) {
+	c.list.renewed(context, now)
+	c.lost.hasRights(c.list.calls)
 	c.settles()
 }
 
@@ -106,6 +119,24 @@ func (c *mailCore) settles() {
 		c.box.shuts()
 	}
 	c.list.recordIsRead(c.box.isReadToTheEnd())
+	c.hearsRemovals()
+}
+
+func (c *mailCore) hearsRemovals() {
+	first := c.list.first
+	if at := c.lost.freshAt; at.logID == first.logID && at.seq > first.seq {
+		first = at
+	}
+	for _, r := range c.box.removals {
+		isAbove := first.logID != "" && r.copy.LogID == first.logID && r.copy.LogSeq > first.seq
+		if c.lost.hearsRemoval(r.copy, isAbove, r.isInTurn); c.lost.isRecorded(r.copy.MessageID) {
+			c.box.removalIsSaved(r.copy.MessageID)
+		}
+	}
+	c.box.removals = nil
+	if c.box.reads && c.box.reading == readingStands && !c.box.rests() {
+		c.lost.takesEarly()
+	}
 }
 
 func (c *mailCore) listed(number uint64, a *native.SessionCallAnswer[native.SessionListResult], now time.Time) {
@@ -118,7 +149,7 @@ func (c *mailCore) listed(number uint64, a *native.SessionCallAnswer[native.Sess
 	if c.list.answers != before && a.Result != nil {
 		switch r := a.Result; r.Status {
 		case native.SessionListStatusStored:
-			c.lost.isStored(c.list.answers, r.List.SessionListBase, c.projects, now)
+			c.lost.isStored(c.list.answers, number, r.List.SessionListBase, c.projects, now)
 			if anyIsTaken(r.Replaced) {
 				c.box.awaitsOthers()
 			}
@@ -141,6 +172,7 @@ func (c *mailCore) live(l liveCopy, whole native.SessionMailCopy, now time.Time)
 		c.settles()
 	}
 	c.box.live(l, whole, now)
+	c.hearsRemovals()
 }
 
 func (c *mailCore) paged(number uint64, a *native.SessionCallAnswer[native.SessionMailPage], now time.Time) error {
@@ -187,6 +219,10 @@ func (c *mailCore) isSaved(save uint64, now time.Time) {
 		return
 	}
 	gap := c.saving.gap
+	c.lost.recorded(c.saving.removals)
+	for _, id := range c.saving.removals {
+		c.box.removalIsSaved(id)
+	}
 	c.saving = nil
 	c.list.isSaved(save, now)
 	if gap != nil {
@@ -198,16 +234,28 @@ func (c *mailCore) isSaved(save uint64, now time.Time) {
 func (c *mailCore) isPutOff(save uint64, now time.Time) { c.list.isPutOff(save, now) }
 
 func (c *mailCore) next(now time.Time) mailDue {
+	if c.lost.isUnsaved && !c.list.hasNewsToCome() {
+		c.list.tell(followNews{hasLosses: true})
+	}
+	c.list.wantsToken = c.lost.wantsRights()
 	due := mailDue{list: c.list.next(now, c.list.state() == listWaitsToEnd && (c.awaitsRoles || c.isBusy()))}
 	if n := due.list.news; n != nil {
 		due.list.news = nil
 		if c.saving == nil || c.saving.number != n.number {
-			record, missing := c.lost.gives(n.answer)
-			c.saving = &mailSave{followNews: n, projectRecord: record, missing: missing}
+			record, missing := c.lost.gives(n.answer, now)
+			c.saving = &mailSave{followNews: n, projectRecord: record, missing: missing, removals: c.lost.unrecorded()}
 		}
 		due.save = c.saving
 	}
+	if due.list.token {
+		c.lost.asksForRights()
+	}
 	c.settles()
+	if c.lost.isBack {
+		c.lost.isBack = false
+		c.box.projectIsBack(now)
+	}
+	due.gone, c.lost.news = c.lost.news, nil
 	if !c.list.mail().hasEnded {
 		due.box = c.box.next(now)
 	}

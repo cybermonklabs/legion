@@ -214,6 +214,10 @@ func (m *ownMail) carriesOut(due mailDue, now time.Time) (some bool) {
 		some = true
 		m.saves(due.save)
 	}
+	for _, project := range due.gone {
+		some = true
+		m.s.tell(Word{Kind: WordProjectGone, Project: project})
+	}
 	if due.list.asksHost {
 		some = true
 		m.askAgain = time.Time{}
@@ -221,7 +225,7 @@ func (m *ownMail) carriesOut(due mailDue, now time.Time) (some bool) {
 	}
 	if due.list.token {
 		some = true
-		m.log().Info("the session's topics are stored under other rights, so the host has to bring new ones")
+		m.log().Info("the session's rights can be older than what the service says of them, so the host has to bring new ones")
 		m.s.tell(Word{Kind: WordRightsWanted})
 	}
 	if due.list.refused != "" {
@@ -494,7 +498,7 @@ func (m *ownMail) cut(change int) {
 func (m *ownMail) renewed(rights Rights) {
 	m.post(func() {
 		if m.core.list.tokenAsked {
-			m.core.list.renewed(rights.Context, m.now())
+			m.core.renewed(rights.Context, m.now())
 		}
 	})
 }
