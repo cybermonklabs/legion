@@ -602,3 +602,74 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 		})
 	}
 }
+
+// TestANameThePreviousDaemonGivesAtRunTimeRefuses runs check where the previous daemon's Go source
+// builds indexes of claims at run time, as store.BuildClaimIndexes does, and no migration creates
+// them. A CREATE TABLE with no schema of the name of each refuses with its finding, as one of a name
+// that the previous release's migrations leave in public does (runtimeNames): in public it fails, or
+// with IF NOT EXISTS does nothing, and where a schema comes before public it takes the name that the
+// previous daemon drops with no schema when it finds an invalid leftover of the index. So does the name
+// of an index that one string of the source creates and then drops, since the daemon can stop between
+// the two. The controls pass: a table of a new name, one of a name that the source only drops, and one
+// of a name that only a test file of the source creates. A previous daemon with no Go source fails the
+// check, which then cannot read these names.
+func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
+	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
+	const source = "package store\n\n" +
+		"var claimIndexes = []struct{ name, build, drop string }{{\n" +
+		"\tname:  \"claims_architect\",\n" +
+		"\tbuild: `create index concurrently if not exists claims_architect on claims (tree) where role = 'architect'`,\n" +
+		"\tdrop:  `drop index concurrently if exists claims_architect`,\n" +
+		"}, {\n" +
+		"\tname:  \"claims_release_stopped\",\n" +
+		"\tbuild: `create index concurrently if not exists claims_release_stopped on claims (project) where release_stopped`,\n" +
+		"\tdrop:  `drop index concurrently if exists claims_release_stopped`,\n" +
+		"}}\n\n" +
+		"const leftover = `drop index concurrently if exists claims_leftover`\n\n" +
+		"const rebuild = `create index claims_rebuilt on claims (token); drop index claims_rebuilt`\n"
+	const testOnly = "package store\n\nconst probe = `create table claims_probe (id integer)`\n"
+	const architect = "create table claims_architect (id integer);"
+	const stopped = "create table if not exists claims_release_stopped (id integer);"
+	const rebuilt = "create table claims_rebuilt (id integer);"
+	for _, tc := range []struct {
+		name, sql string
+		// source is whether the previous release has the Go source.
+		source  bool
+		refused []refusal
+		// want is an error that check fails with.
+		want string
+	}{
+		{"a table of the name of an index that the previous daemon builds", architect, true, []refusal{{"CREATE", architect, takesName("claims_architect")}}, ""},
+		{"a table of the name of another index that it builds", stopped, true, []refusal{{"CREATE", stopped, takesName("claims_release_stopped")}}, ""},
+		{"a table of the name of an index that one string creates and then drops", rebuilt, true, []refusal{{"CREATE", rebuilt, takesName("claims_rebuilt")}}, ""},
+		{"control: a table of a new name", "create table probe_rows (id integer);", true, nil, ""},
+		{"control: a table of a name that the source only drops", "create table claims_leftover (id integer);", true, nil, ""},
+		{"control: a table of a name that only a test of the source creates", "create table claims_probe (id integer);", true, nil, ""},
+		{"a previous daemon with no Go source", "create table probe_rows (id integer);", false, nil, "found no Go source in the previous daemon"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := map[string]string{previous: "create table claims (token text primary key);\n"}
+			if tc.source {
+				maps.Copy(before, claimsReader)
+				before[daemon+"/internal/store/claim_indexes.go"] = source
+				before[daemon+"/internal/store/claim_indexes_test.go"] = testOnly
+			}
+			gitRepository(t, before, map[string]string{recordedProbe: tc.sql + "\n"})
+			useRecords(t)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", false)
+			switch {
+			case tc.want != "":
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("check = %v with output %q, want an error that holds %q", err, out.String(), tc.want)
+				}
+			case len(tc.refused) == 0:
+				if err != nil {
+					t.Errorf("check = %v with output %q, want no refusal", err, out.String())
+				}
+			default:
+				assertRefusals(t, out.String(), err, tc.refused)
+			}
+		})
+	}
+}

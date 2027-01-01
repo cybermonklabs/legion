@@ -115,7 +115,8 @@ func classifyMigration(sql, earlier string) (migration, error) {
 // checked maps each column that one of them adds with a CHECK to the path of that migration. The
 // result's checked maps each such column after this migration, under its name then, and each column
 // this migration adds with a CHECK to "". existing holds the names of the relations and types that the
-// previous release has in public (previousNames).
+// previous release has in public: those its migrations leave there (previousNames) and those its
+// daemon's Go source gives at run time (runtimeNames).
 func classifyMigrationAfter(sql, earlier string, checked map[column]string, existing map[string]bool) (migration, error) {
 	parsed, err := pgquery.Parse(sql)
 	if err != nil {
@@ -805,11 +806,11 @@ func statementKind(stmt *pgquery.Node) string {
 // cannot know the role or the connection string, so a statement that creates a relation or type in a
 // schema it names other than public refuses (createdIn), with a finding that a record can accept
 // after an audit, and keeps its other refusals. So does a CREATE TABLE, VIEW or TYPE that names no
-// schema and creates a name that the previous release has in public, existing (previousNames): in
-// public it fails, or with IF NOT EXISTS does nothing, so it takes effect only where PostgreSQL finds
-// a schema before public, such as the role's own, made outside the migrations. A statement that
-// creates or renames a schema, or lets a role search or create in one, refuses with no finding in
-// classifyMigrationAfter (schemaChange).
+// schema and creates a name that the previous release has in public, existing (previousNames and
+// runtimeNames): in public it fails, or with IF NOT EXISTS does nothing, so it takes effect only where
+// PostgreSQL finds a schema before public, such as the role's own, made outside the migrations. A
+// statement that creates or renames a schema, or lets a role search or create in one, refuses with no
+// finding in classifyMigrationAfter (schemaChange).
 func classifyStatement(node *pgquery.Node, existing map[string]bool) (migration, error) {
 	var result migration
 	var err error

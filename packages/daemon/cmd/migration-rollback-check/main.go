@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -108,6 +109,15 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	if err != nil {
 		return err
 	}
+	sources, err := daemonSources(previous)
+	if err != nil {
+		return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
+	}
+	atRunTime, err := runtimeNames(sources)
+	if err != nil {
+		return fmt.Errorf("read the names that the previous daemon at %s gives at run time: %w", previous, err)
+	}
+	maps.Copy(existing, atRunTime)
 	var loaded []migration
 	var targets []columnChange
 	var indexes []indexCheck
@@ -148,7 +158,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	fmt.Fprintf(out, "Daemon rollback check compared %s with %s: %d new migrations, %d schema changes to check\n", previous, candidate, len(loaded), len(targets))
 	fmt.Fprint(out, accepted.String())
 	if len(targets) > 0 {
-		problems = append(problems, checkReferences(out, previous, loaded, targets))
+		problems = append(problems, checkReferences(out, sources, loaded, targets))
 	}
 	if replay {
 		if err := errors.Join(problems...); err != nil || len(loaded) == 0 {
@@ -195,11 +205,7 @@ type migration struct {
 	checked map[column]string
 }
 
-func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange) error {
-	sources, err := daemonSources(previous)
-	if err != nil {
-		return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
-	}
+func checkReferences(out io.Writer, sources map[string]string, loaded []migration, targets []columnChange) error {
 	reads, err := previousReads(sources, targets)
 	if err != nil {
 		return err
