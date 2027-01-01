@@ -605,7 +605,7 @@ def replay_closure(tree, checkout, deadline):
     def listing(where, roots, replayed=False):
         """List roots and what they reach, in the tree where; with their tests, and as the packages whose
         tests the replay runs, when replayed (Reviewer19718's n6 of round 3)."""
-        listed = go_values(go_list(os.path.join(where, directory), deadline, "list", "-e", "-deps", *(["-test"] if replayed else []),
+        listed = go_values(go_list(os.path.join(where, directory), deadline, "list", "-e", *(["-test"] if replayed else []),
                                    "-json=" + GO_LIST_FIELDS, *roots), "packages")
         matched = set()
         for package in listed:
