@@ -33,6 +33,9 @@ const (
 	againRole                              = "legion-seen-tester"
 )
 
+const fileOfSession = `insert into artifacts (session_id, slug, name, kind, created_by)
+	values ($1, 'photo-png', 'photo.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))`
+
 // newAgainRig lists a session of SEEN, one of OTHER and one that no project is recorded for, which makes each read of them
 // ask for the pod bindings. turn makes SEEN private.
 func newAgainRig(t *testing.T, reader *eventfulPodReader, database *store.Store) (f *testserver.SightFixture, read func(target string) string, turn func()) {
@@ -46,6 +49,7 @@ func newAgainRig(t *testing.T, reader *eventfulPodReader, database *store.Store)
 	testserver.CreateTestIssue(t, f.Rig.Handler, "OTHER", "An issue of another project")
 	for id, project := range map[string]string{againLeaves: apitest.SightSeen, againStays: "OTHER"} {
 		apitest.SeedExec(t, f.Rig.Database, "place a session in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`, id, project)
+		apitest.SeedExec(t, f.Rig.Database, "a file of a session, which makes it a known one", fileOfSession, id)
 	}
 	read = func(target string) string {
 		t.Helper()
@@ -188,12 +192,9 @@ func TestTheBindingsAreReadOnlyWhereAPodCanAddASession(t *testing.T) {
 	apitest.SeedExec(t, f.Rig.Database, "the stored owner of a session", `insert into session_owners (session_id, login) values ($1, $2)`, ofAnother, apitest.SightControl)
 	apitest.SeedExec(t, f.Rig.Database, "a project that a session used", `insert into agent_sessions (id, target_project_keys) values ($1, '{HIDDEN}')`, used)
 	apitest.SeedExec(t, f.Rig.Database, "the project of the ended session", `insert into session_projects (session_id, project_key) values ($1, $2)`, ended, apitest.SightHidden)
-	apitest.SeedExec(t, f.Rig.Database, "a file of the ended session", `insert into artifacts (session_id, slug, name, kind, created_by)
-		values ($1, 'photo-png', 'photo.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))`, ended)
-	for _, read := range []string{
-		"/api/v1/agents/states?id=", "/api/v2/agents/states?id=", "/api/v2/agents?ids=", "/api/v2/agents?include=pod&ids=",
-		"/api/v1/agents/pods?id=", "/api/v2/agents/pods?id=", "/api/v1/agents/known?id=", "/api/v2/known-sessions?id=",
-	} {
+	apitest.SeedExec(t, f.Rig.Database, "a file of the ended session", fileOfSession, ended)
+	check := func(t *testing.T, read string, sessions ...string) {
+		t.Helper()
 		answer := func(id string) (body string, asked int) {
 			t.Helper()
 			before := reader.bindingReads
@@ -205,7 +206,7 @@ func TestTheBindingsAreReadOnlyWhereAPodCanAddASession(t *testing.T) {
 		if asked != 0 {
 			t.Errorf("GET %s%s asks %d times which session runs in which pod, want 0", read, never, asked)
 		}
-		for _, id := range slices.Concat(listed, []string{ended}) {
+		for _, id := range sessions {
 			body, asked := answer(id)
 			if id == own {
 				if asked != 1 || !strings.Contains(body, `"`+own+`"`) {
@@ -217,6 +218,19 @@ func TestTheBindingsAreReadOnlyWhereAPodCanAddASession(t *testing.T) {
 				t.Errorf("GET %s%s asks %d times which session runs in which pod and answers %s, want 0 and %s", read, id, asked, body, unknown)
 			}
 		}
+	}
+	reads := []string{
+		"/api/v1/agents/states?id=", "/api/v2/agents/states?id=", "/api/v2/agents?ids=", "/api/v2/agents?include=pod&ids=",
+		"/api/v1/agents/pods?id=", "/api/v2/agents/pods?id=", "/api/v1/agents/known?id=", "/api/v2/known-sessions?id=",
+	}
+	for _, read := range reads {
+		check(t, read, own, apitest.SightHiddenSession, used, ended)
+	}
+	// Until the projects of every session are recorded, a session that is not placed is in no answer because of its
+	// project, and its stored owner says whether a pod can add it.
+	apitest.SeedExec(t, f.Rig.Database, "the projects of the sessions are not all recorded", `delete from session_projects_filled`)
+	for _, read := range reads {
+		check(t, read, own, ofAnother)
 	}
 }
 

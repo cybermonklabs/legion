@@ -417,14 +417,15 @@ func TestASendAsksAgainAfterItsReadWhileEveryProjectIsPublic(t *testing.T) {
 				}
 				return false
 			})
-			answer := rig.send(t, "/api/v2", apitest.UnlistedPerson, uuid.NewString(), "Anyone?", "vaulted")
+			key, keyOfMissing := uuid.NewString(), uuid.NewString()
+			answer := rig.send(t, "/api/v2", apitest.UnlistedPerson, key, "Anyone?", "vaulted")
 			tracer.broken.Store(false)
 			if fails && answer.Code < http.StatusInternalServerError {
 				t.Errorf("the send answers %d %s, want an error", answer.Code, answer.Body)
 			}
 			if !fails {
-				missing := rig.send(t, "/api/v2", apitest.UnlistedPerson, uuid.NewString(), "Anyone?", "ghost")
-				for _, difference := range apitest.AnswerDifferences(answer, missing, strings.NewReplacer("ghost", "vaulted")) {
+				missing := rig.send(t, "/api/v2", apitest.UnlistedPerson, keyOfMissing, "Anyone?", "ghost")
+				for _, difference := range apitest.AnswerDifferences(answer, missing, strings.NewReplacer("ghost", "vaulted", keyOfMissing, key)) {
 					t.Errorf("the send %s", difference)
 				}
 			}
