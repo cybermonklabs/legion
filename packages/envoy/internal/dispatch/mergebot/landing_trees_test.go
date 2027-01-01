@@ -232,6 +232,48 @@ func TestAStacksPartThatMergedAloneIsComparedOnce(t *testing.T) {
 	}
 }
 
+// GitHub can merge a pull request after it gave no answer to the merge call, while the bot posts
+// failure on its head. That merge is the bot's, so it is compared with the tested tree, also where the
+// landing ends before it counts the merge again.
+func TestAMergeThatGitHubMadeWhileTheBotPostedItsFailureIsCompared(t *testing.T) {
+	w := newTreeLanding(t, "tested-1", "tree")
+	mergeWhileTheBotPostsFailure(t, w)
+	holdNewStagings(w.stagingRig)
+	w.b.Modes[stagingRepo] = mergebot.ModeStage
+	for range 3 {
+		w.stepAfter(t, mergebot.MergeCallWait)
+	}
+	if w.open(t) {
+		t.Fatalf("setup: the landing did not end in stage mode: calls=%v\n%s", w.g.calls, w.logs.String())
+	}
+	got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "member=1", "tree=partial-1", "tested=tested-1")
+	if len(got) != 1 || len(logLines(w.logs.String(), untestedTreeLine)) != 1 {
+		t.Fatalf("%d errors name #1 and both trees, want 1 and no other:\n%s", len(got), w.logs.String())
+	}
+}
+
+func mergeWhileTheBotPostsFailure(t *testing.T, w *waitingLanding) {
+	t.Helper()
+	reads := 0
+	w.g.onPullRead = func(number int) {
+		if number != 1 || w.g.pulls[1].merged || !slices.Contains(w.g.calls, "merge #1 head-1") {
+			return
+		}
+		if reads++; reads == 2 {
+			sha := w.g.apply(1)
+			c := w.g.commits[sha]
+			c.Message += "\n\n" + w.g.messages[len(w.g.messages)-1]
+			w.g.commits[sha] = c
+		}
+	}
+	w.g.fail[1] = true
+	w.step(t)
+	rows, err := w.s.Merges(t.Context(), stagingRepo, w.staging)
+	if err != nil || len(rows) != 1 || rows[0].Action != mergebot.MergeFailurePosted || rows[0].Layers[0].Commit == "" {
+		t.Fatalf("setup: GitHub did not merge #1 while the bot posted its failure: rows=%+v (%v) calls=%v\n%s", rows, err, w.g.calls, w.logs.String())
+	}
+}
+
 // slowBuilder cannot build a member alone until ready, and ends the step's time at its second try.
 type slowBuilder struct {
 	*stagingBuilder
