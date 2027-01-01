@@ -186,6 +186,20 @@ func (s windowSettlement) evidence() []cistore.CheckRunRef {
 	return slices.Concat(windowAppRuns(s.Summary), s.RunsWithoutApp)
 }
 
+func (s *windowSettlement) UnmarshalJSON(data []byte) error {
+	var extra struct {
+		RunsWithoutApp []cistore.CheckRunRef `json:"check_runs_without_app"`
+	}
+	if err := json.Unmarshal(data, &s.Summary); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &extra); err != nil {
+		return err
+	}
+	s.RunsWithoutApp = extra.RunsWithoutApp
+	return nil
+}
+
 func windowSettlementAppRuns(settlement []byte) ([]cistore.CheckRunRef, error) {
 	var s windowSettlement
 	if err := json.Unmarshal(settlement, &s); err != nil {

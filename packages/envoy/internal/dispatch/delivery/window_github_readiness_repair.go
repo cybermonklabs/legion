@@ -202,9 +202,6 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 		}
 	}
 	r.logUnread(&cost)
-	if failure := readinessReadFailed(&cost); failure != nil {
-		errs = append(errs, failure)
-	}
 	if waits {
 		settleAt = earlierOf(settleAt, r.clock.Now().Add(windowReadinessRetryAfter))
 	}
@@ -213,6 +210,9 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 	}
 	if slices.ContainsFunc(errs, func(err error) bool { return !errors.Is(err, errReadinessIncomplete) }) {
 		settleAt = earlierOf(settleAt, r.clock.Now().Add(windowReadinessRetryAfter))
+	}
+	if failure := readinessReadFailed(&cost); failure != nil {
+		errs = append(errs, failure)
 	}
 	return settleAt, errors.Join(errs...)
 }
