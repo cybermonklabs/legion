@@ -157,6 +157,8 @@ func unlikeTheRoute(route, entry core.RouteRow) []string {
 	}{
 		{"Shape.NoETag", route.Shape.NoETag == "" && entry.Shape.NoETag != ""},
 		{"List", route.List != entry.List},
+		{"Orders", !reflect.DeepEqual(route.Orders, entry.Orders)},
+		{"OwnPage", (route.OwnPage == nil) != (entry.OwnPage == nil)},
 		{"NoSession", route.NoSession != entry.NoSession},
 		{"Body.Optional", entry.Body.Optional && readsJSON(route.Body) && !route.Body.Optional && !inBody(route, route.By.Value)},
 	} {
@@ -252,7 +254,7 @@ func (held *switchCase) reads(field string) bool {
 
 var (
 	columnsOfSwitch = rowColumns("Method", "Pattern", "Description", "Versions", "Internal", "Undecoded", "Resource", "Kind", "Key", "TimeFields", "Position", "CrossProject",
-		"Query", "Body", "Shape", "Refusals", "RefusalForm", "List", "CLI", "NoCommand", "DataChecks", "BodyLimit", "NoSession", "By", "Cases", "DryRun")
+		"Query", "Body", "Shape", "Refusals", "RefusalForm", "List", "Orders", "OwnPage", "CLI", "NoCommand", "DataChecks", "BodyLimit", "NoSession", "By", "Cases", "DryRun")
 	columnsThatMayDiffer = rowColumns("Handler", "Description", "CLI", "NoCommand", "Versions", "By", "Cases", "DryRun")
 )
 

@@ -5,6 +5,7 @@ package routes_test
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -90,6 +92,36 @@ func faultList() core.RouteRowForTest {
 			"issue": {Entry: faultEntry(http.MethodGet, "/issues/{key}/made-up-list", nil), Path: map[string]string{"key": "issue"}},
 		},
 	}
+}
+
+type faultPageQuery struct {
+	core.PageQueryForTest
+	PageToken *string `query:"page_token"`
+}
+
+type faultPagedListQuery struct {
+	faultPageQuery
+	Issue *string `query:"issue"`
+}
+
+// faultPagedList is a list with cases that the decoder pages in the orders of the route, or that its
+// query pages in a form of its own.
+func faultPagedList() core.RouteRowForTest {
+	row := faultList()
+	paged := func(stated *core.RouteRow) {
+		stated.List = testserver.MadeUpRow().List
+		stated.Orders = []keyset.Order{{Name: "made", Columns: []keyset.Column{{SQL: "made.id", Type: keyset.Text}}}}
+		stated.OwnPage = func(query url.Values) bool { return query.Has("offset") }
+	}
+	paged(&row)
+	row.Query = faultPagedListQuery{}
+	for name := range row.Cases {
+		changeCase(&row, name, func(stated *core.Case) {
+			paged(&stated.Entry)
+			stated.Entry.Query = faultPageQuery{}
+		})
+	}
+	return row
 }
 
 type faultOpen struct {
@@ -183,6 +215,7 @@ func TestTheServerStartsWithNoRouteWhoseCasesAreInDoubt(t *testing.T) {
 	requireCaseFaults(t, []caseFault{
 		{name: "the writes as they are", row: faultPosts},
 		{name: "the reads as they are", row: faultList},
+		{name: "a list paged in the orders that the route states", row: faultPagedList},
 		{name: "an entry equal to the row of its old address", row: faultPosts, beside: []core.RouteRowForTest{faultPosts().Cases["vote"].Entry}},
 		{name: "an entry whose old address takes a list in its query", row: faultList, beside: []core.RouteRowForTest{faultList().Cases["all"].Entry}},
 		{name: "an entry whose old address takes a body of several kinds", row: faultStates, beside: []core.RouteRowForTest{faultStates().Cases["state"].Entry}},
