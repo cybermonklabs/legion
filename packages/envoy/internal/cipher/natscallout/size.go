@@ -2,6 +2,7 @@ package natscallout
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
@@ -24,6 +25,8 @@ const answerLimit = 838_860
 const unencodable = math.MaxInt
 
 const measuredSession = "00000000-0000-7000-8000-000000000000"
+
+var measuredContext = strings.Repeat("0", sha256.Size*2)
 
 // A label is as long whatever its record's id is, so any id measures it.
 const measuredID = "measured"
@@ -100,7 +103,7 @@ func answerSizes(settings Settings, deps Deps, level int, issuer, xkey nkeys.Key
 	sizes := make([]answerSize, 0, len(admitted))
 	for _, a := range admitted {
 		a.decision.Expires = req.Received.Add(natsgrant.CalloutUserLife)
-		user, refused := admit(account, settings.Protected, level, req, a.decision, nil, req.Received)
+		user, refused := admit(account, settings.Protected, level, req, a.decision, nil, req.Received, nil)
 		if refused != nil {
 			return nil, fmt.Errorf("natscallout: the sign-in answer to %s cannot be measured: %w", a.subject, refused)
 		}
@@ -154,6 +157,11 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 	session := labels(sessionRecords(measuredLogin, measuredID)...)
 	clients := []admittedClient{{answerSubject{kind: credentialSession}, session, func(layout natslayout.Layout) (Decision, bool, error) {
 		decision, err := sessionDecision(measuredSession, layout)
+		if err != nil {
+			return Decision{}, false, err
+		}
+		sends, err := natsgrant.RoleSession(measuredSession, measuredContext)
+		decision.Grant = joined(decision.Grant, sends)
 		return decision, true, err
 	}}}
 	if deps.NativeGrant != nil {
@@ -163,7 +171,10 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 			if err != nil {
 				return Decision{}, false, err
 			}
-			decision.Grant, err = deps.NativeGrant(measuredSession)
+			if decision.Account == natslayout.ClientsAccount {
+				return Decision{}, false, nil
+			}
+			decision.Grant, err = deps.NativeGrant(measuredSession, measuredContext)
 			return decision, true, err
 		}})
 	}
@@ -197,18 +208,14 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 }
 
 // longestGrant is the longest grant that the service gives entry's client, and false where it admits
-// none. A daemon's projects do not depend on which of its issuers signed its token, and a connection
-// that names one consumer gets a part of the grant.
+// none. A daemon's projects do not depend on which of its issuers signed its token.
 func longestGrant(deps Deps, entry config.NATSService) (grant natsgrant.Permissions, admitted bool) {
-	if entry.Kind == config.NATSSessionMove {
-		return natsgrant.Permissions{}, false
-	}
 	issuers := entry.Issuers
 	if len(issuers) == 0 {
 		issuers = []string{""}
 	}
 	for _, issuer := range issuers {
-		if grant, err := entryGrant(deps, entry, issuer, ""); err == nil {
+		if grant, err := entryGrant(deps, entry, issuer); err == nil {
 			return grant, true
 		}
 	}

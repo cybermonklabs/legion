@@ -22,6 +22,24 @@ export function isLiveSocket(url: URL): boolean {
   return url.pathname.startsWith("/ws/");
 }
 
+export function issueAskReads(key: string) {
+  const path = `/api/v1/issues/${encodeURIComponent(key)}/asks`;
+  const any = (url: URL) => url.pathname === path;
+  const isList = (url: URL) =>
+    any(url) &&
+    (url.searchParams.get("state") ?? "all") === "all" &&
+    !url.searchParams.has("thread");
+  return {
+    any,
+    document: (id: string | null | undefined) => (url: URL) =>
+      id != null &&
+      isList(url) &&
+      url.searchParams.get("document") === id &&
+      url.searchParams.get("include_issue_open") === "1",
+    whole: (url: URL) => isList(url) && !url.searchParams.has("document"),
+  };
+}
+
 export function loadsDocument(page: Page, request: Request): boolean {
   return request.isNavigationRequest() && request.frame() === page.mainFrame();
 }
@@ -42,6 +60,7 @@ function frameOf(request: Request): Frame | null {
 function watchInFlight(page: Page): {
   count(): number;
   quietFor(ms: number): boolean;
+  restartQuiet(): void;
   started(): number;
 } {
   const inFlight = new Map<Request, Frame | null>();
@@ -90,6 +109,9 @@ function watchInFlight(page: Page): {
   return {
     count: () => inFlight.size,
     quietFor: (ms) => inFlight.size === 0 && Date.now() - lastSettledAt >= ms,
+    restartQuiet: () => {
+      lastSettledAt = Date.now();
+    },
     started: () => started,
   };
 }
@@ -97,7 +119,7 @@ function watchInFlight(page: Page): {
 export function watchTraffic(page: Page): Traffic {
   const gets: string[] = [];
   const issueReads = new Map<string, number>();
-  const { quietFor } = watchInFlight(page);
+  const { quietFor, restartQuiet } = watchInFlight(page);
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (request.method() !== "GET" || !url.pathname.startsWith("/api/")) return;
@@ -114,6 +136,7 @@ export function watchTraffic(page: Page): Traffic {
     quietFor,
     reset: () => {
       gets.length = 0;
+      restartQuiet();
     },
   };
 }

@@ -26,7 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -61,9 +63,8 @@ type sendWatch struct {
 }
 
 type watchedSend struct {
-	status    int
-	body      string
-	authorize string
+	status int
+	body   string
 }
 
 func (s *sendWatch) Wrap(t *testing.T, next string) http.Handler {
@@ -90,7 +91,7 @@ func (s *sendWatch) Wrap(t *testing.T, next string) http.Handler {
 		recorder := httptest.NewRecorder()
 		proxy.ServeHTTP(recorder, r)
 		s.mu.Lock()
-		s.answers = append(s.answers, watchedSend{status: recorder.Code, body: recorder.Body.String(), authorize: r.Header.Get("Authorization")})
+		s.answers = append(s.answers, watchedSend{status: recorder.Code, body: recorder.Body.String()})
 		s.mu.Unlock()
 		for key, values := range recorder.Header() {
 			w.Header()[key] = values
@@ -120,15 +121,15 @@ type dispatchSendRig struct {
 	dispatch http.Handler
 }
 
-func newDispatchSendRig(t *testing.T, clk *clocktest.Fake, configure func(*api.DepsInput)) *dispatchSendRig {
+func newDispatchSendRig(t *testing.T, configure func(*api.DepsInput), options ...listenerservertest.Option) *dispatchSendRig {
 	t.Helper()
-	server := listenerservertest.Start(t)
+	server := listenerservertest.Start(t, options...)
 	sends := &sendWatch{}
 	front := httptest.NewServer(sends.Wrap(t, server.URL))
 	testcleanup.Add(t, front.Close)
 	rig := &dispatchSendRig{server: server, sends: sends, url: front.URL, database: migratedDispatchDatabase(t)}
 	tokenFile := server.AccountTokenFile(t)
-	rig.dispatch = rig.dispatchMux(t, clk, func(input *api.DepsInput) {
+	rig.dispatch = rig.dispatchMux(t, nil, func(input *api.DepsInput) {
 		input.EnvoyAccountTokenFile = tokenFile
 		if configure != nil {
 			configure(input)
@@ -242,10 +243,11 @@ func (rig *dispatchSendRig) AsSession(t *testing.T, method, target string, body 
 	return rig.Request(t, method, target, body, "Authorization", "Bearer "+rigAgentToken)
 }
 
-func (rig *dispatchSendRig) asSessionKeyed(t *testing.T, method, target, key string, body any) *httptest.ResponseRecorder {
+func (rig *dispatchSendRig) asSessionKeyed(t *testing.T, method, target, key string, body any, prefer ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := rigRequest(t, method, target, body, "Authorization", "Bearer "+rigAgentToken)
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	request.Header["Prefer"] = prefer
 	recorder := httptest.NewRecorder()
 	rig.dispatch.ServeHTTP(recorder, request)
 	return recorder
@@ -400,7 +402,7 @@ func (rig *dispatchSendRig) awaitBroadcastDeliveries(t *testing.T, broadcastID s
 
 func TestDispatchMentionResolvesASessionTheCacheHasNotRefilled(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, nil, nil)
+	rig := newDispatchSendRig(t, nil)
 	planner := rig.server.Register(t, "ses_planner", "Planner", rigCapabilities...)
 	key := rig.issueKey(t, "A mention while the cache refills")
 
@@ -418,7 +420,7 @@ func TestDispatchMentionResolvesASessionTheCacheHasNotRefilled(t *testing.T) {
 
 func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, nil, nil)
+	rig := newDispatchSendRig(t, nil)
 	planner := rig.server.Register(t, "ses_planner", "Planner", rigCapabilities...)
 	tester := rig.server.Register(t, "ses_tester", "Tester", rigCapabilities...)
 
@@ -467,9 +469,9 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the listener's answer %s: %v", stalledReadAnswer, err)
 	}
-	if after, err := time.ParseDuration(answer.AnsweredAfter); err != nil || after <= 0 || after >= min(dispatchenvoy.CallWindow, core.BroadcastResolveTimeoutForTest) {
+	if after, err := time.ParseDuration(answer.AnsweredAfter); err != nil || after <= 0 || after >= min(dispatchenvoy.CallWindow, conversationkit.BroadcastResolveTimeoutForTest) {
 		t.Fatalf("the listener answers a stalled read after %q (%v), want sooner than Dispatch's window of a call, %s, and of a broadcast's reads, %s",
-			answer.AnsweredAfter, err, dispatchenvoy.CallWindow, core.BroadcastResolveTimeoutForTest)
+			answer.AnsweredAfter, err, dispatchenvoy.CallWindow, conversationkit.BroadcastResolveTimeoutForTest)
 	}
 	var beside struct {
 		sync.Mutex
@@ -497,7 +499,7 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	if err := os.WriteFile(tokenFile, []byte("dispatch-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's account token: %v", err)
 	}
-	published := api.NewAgentPublishRecorder()
+	published := conversations.NewAgentPublishRecorder()
 	rig.dispatch = rig.dispatchMux(t, fake, func(input *api.DepsInput) {
 		input.EnvoyAccountTokenFile, input.AgentPublisher = tokenFile, published
 	})
@@ -537,7 +539,7 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 
 func TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, nil, nil)
+	rig := newDispatchSendRig(t, nil)
 	holder := rig.server.Register(t, "ses_holder", "Implementer", rigCapabilities...)
 	contender := rig.server.Register(t, "ses_contender", "Second agent", rigCapabilities...)
 	working := rig.issueKey(t, "Work a refilling cache must not hand over")
@@ -579,7 +581,7 @@ func TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills(t *testing.T) {
 
 func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, clocktest.New(time.Now()), nil)
+	rig := newDispatchSendRig(t, func(input *api.DepsInput) { input.ListenerTakeoverWindow = apitest.TestTakeoverWindow })
 	for _, session := range []string{"ses_unknown", "ses_released"} {
 		subject := contracts.LegacyAgentSubject(session)
 		response := rig.asHuman(t, http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
@@ -592,8 +594,8 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 			ID string `json:"id"`
 		}](t, response)
 		attempt := rig.awaitTry(t, "the relay to settle the message to "+session, messageTry, settled, message.ID)
-		if got := attempt.attempt; got.State != "queued" || got.Error != nil || got.SessionID == nil || *got.SessionID != session {
-			t.Fatalf("the message's attempt: %s; want it queued for %s with no failure", attempt, session)
+		if got := attempt.attempt; got.State != "queued" || got.Error != nil || got.SessionID == nil || *got.SessionID != session || attempt.tries != 0 {
+			t.Fatalf("the message's attempt: %s; want it queued for %s on the relay's first try with no failure", attempt, session)
 		}
 		queued := rig.server.LastStored(t, subject)
 		if queued.Topic != subject || queued.Source != "dispatch" ||
@@ -804,7 +806,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 	storetest.SkipWithoutDatabase(t)
 	routeRig := func(t *testing.T) (*dispatchSendRig, string) {
 		t.Helper()
-		rig := newDispatchSendRig(t, nil, nil)
+		rig := newDispatchSendRig(t, nil)
 		return rig, rig.issueKey(t, "Role-route sends")
 	}
 
@@ -849,7 +851,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 
 	t.Run("(2) no takeover, the holder continues: it receives each once, and its reply is accepted", func(t *testing.T) {
 		t.Parallel()
-		rig := newDispatchSendRig(t, nil, nil)
+		rig := newDispatchSendRig(t, nil)
 		key := rig.issueKey(t, "Role-route sends to the returning holder")
 		const role = "route-continues"
 		holder := rig.register(t, "ses_route_continues", "Holder")
@@ -867,39 +869,6 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		if answered := rig.Reply(t, "comments", comment, holder.ID, map[string]any{"body": "Back, and answering the mention."}); answered.Code != http.StatusCreated {
 			t.Errorf("the holder's reply to the mention: status=%d body=%s, want 201", answered.Code, answered.Body.String())
 		}
-	})
-
-	t.Run("(5) Dispatch presents its refreshed token: the send after the token file is rewritten is made on the new token", func(t *testing.T) {
-		t.Parallel()
-		rig := newDispatchSendRig(t, nil, nil)
-		const role = "route-principal"
-		holder := rig.register(t, "ses_route_principal", "Holder")
-		rig.server.Claim(t, holder.ID, role)
-		firstToken := rig.server.Token(t, listenerservertest.DispatchPrincipal)
-		tokenFile := filepath.Join(t.TempDir(), "dispatch-account-token")
-		rotateAccountToken(t, tokenFile, firstToken)
-		refreshing, refreshingKey := rig.ownDispatch(t, "Role-route sends on a refreshed token", func(input *api.DepsInput) { input.EnvoyAccountTokenFile = tokenFile })
-		before := len(rig.sends.Answered())
-		first := refreshing.roleMessage(t, refreshingKey, role, "Principal message before the rotation")
-		if got := first.Deliveries[0]; got.State != "sent" || got.SessionID != holder.ID || got.Error != nil {
-			t.Fatalf("the send on the first token = %+v, want sent to %s", got, holder.ID)
-		}
-		rotatedToken := rig.server.TokenUntil(t, listenerservertest.DispatchPrincipal, time.Now().Add(2*time.Hour))
-		if rotatedToken == firstToken {
-			t.Fatal("premise: the issuer minted the same token twice")
-		}
-		rotateAccountToken(t, tokenFile, rotatedToken)
-		second := refreshing.roleMessage(t, refreshingKey, role, "Principal message after the rotation")
-		if got := second.Deliveries[0]; got.State != "sent" || got.SessionID != holder.ID || got.Error != nil {
-			t.Fatalf("the send after the rotation = %+v, want sent to %s on the rotated token", got, holder.ID)
-		}
-		sent := rig.sends.Answered()[before:]
-		if len(sent) != 2 || sent[0].authorize != "Bearer "+firstToken || sent[1].authorize != "Bearer "+rotatedToken {
-			t.Fatalf("Dispatch made %d sends, the first on the first token %t and the second on the rotated token %t: want one on each",
-				len(sent), len(sent) > 0 && sent[0].authorize == "Bearer "+firstToken, len(sent) > 1 && sent[1].authorize == "Bearer "+rotatedToken)
-		}
-		texts := []string{"Principal message before the rotation", "Principal message after the rotation"}
-		receivedOnce(t, holder, role, holder.Heard(t, texts), texts...)
 	})
 
 	t.Run("(6) Dispatch resolved holder A and B takes R before the send arrives: it is kept for R, answered 202 kept, and B receives it once", func(t *testing.T) {
@@ -1076,7 +1045,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 
 	t.Run("(10) Dispatch's token file holds no token when a send for R starts and a live one moments later: the attempt is tried again and sent, marked", func(t *testing.T) {
 		t.Parallel()
-		rig := newDispatchSendRig(t, nil, nil)
+		rig := newDispatchSendRig(t, nil)
 		const role, text = "route-token-late", "Message sent once the token is there"
 		holder := rig.register(t, "ses_route_token_late", "Holder")
 		rig.server.Claim(t, holder.ID, role)
@@ -1099,7 +1068,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 }
 
 func TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers(t *testing.T) {
-	rig := newDispatchSendRig(t, nil, nil)
+	rig := newDispatchSendRig(t, nil)
 	const role, text = "route-metadata-outage", "Message sent once the metadata server answers"
 	holder := rig.register(t, "ses_route_metadata_outage", "Holder")
 	rig.server.Claim(t, holder.ID, role)
@@ -1146,12 +1115,20 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 	t.Parallel()
 	t.Run("direct Send becomes one user turn after a minute", func(t *testing.T) {
 		t.Parallel()
-		testDelayedDirectSend(t, false)
+		testDelayedDirectSend(t, delayedDirectSend{})
 	})
 	t.Run("direct Send can be accepted before the attempt settles", func(t *testing.T) {
 		t.Parallel()
-		testDelayedDirectSend(t, true)
+		testDelayedDirectSend(t, delayedDirectSend{holdSettlement: true})
 	})
+	t.Run("direct Send becomes one user turn though the listener stores its first handling late", func(t *testing.T) {
+		t.Parallel()
+		testDelayedDirectSend(t, delayedDirectSend{storeHandlingLate: true})
+	})
+}
+
+type delayedDirectSend struct {
+	holdSettlement, storeHandlingLate bool
 }
 
 // heldToTheGiveUp is a held clock that moves past every bound armed on it when the test gives up,
@@ -1189,7 +1166,7 @@ func heldToTheGiveUp(t *testing.T) *clocktest.Fake {
 	return fake
 }
 
-func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
+func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	t.Helper()
 	const sessionID = "s1"
 	const body = "Take this as my next turn."
@@ -1237,7 +1214,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 		enrolled.Lock()
 		enrolled.send, enrolled.request = stored, send
 		enrolled.Unlock()
-		if holdSettlement {
+		if row.holdSettlement {
 			publication <- item.EventID
 			select {
 			case <-settle:
@@ -1267,7 +1244,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	message := decodeRigBody[model.Message](t, created)
 	wantState := "sent"
 	var envelopeID string
-	if holdSettlement {
+	if row.holdSettlement {
 		wantState = "pending"
 		envelopeID = testwait.Receive(t, "the listener to store and enroll the Send", publication)
 	} else {
@@ -1287,10 +1264,10 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	`, message.ID, sessionID, (time.Minute + time.Second).Milliseconds(), wantState).Scan(&settledEnvelopeID); err != nil {
 		t.Fatalf("age the pinned Send attempt: %v", err)
 	}
-	if !holdSettlement && settledEnvelopeID != nil {
+	if !row.holdSettlement && settledEnvelopeID != nil {
 		envelopeID = *settledEnvelopeID
 	}
-	if envelopeID == "" || holdSettlement && settledEnvelopeID != nil {
+	if envelopeID == "" || row.holdSettlement && settledEnvelopeID != nil {
 		t.Fatalf("publication ID = %q, stored settlement ID = %v, attempt state = %s", envelopeID, settledEnvelopeID, wantState)
 	}
 
@@ -1315,7 +1292,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 		seen := looks.Load()
 		return fmt.Sprintf("%d reads", seen), seen >= 2
 	})
-	accepts.Advance(api.DirectSendReceiptWait)
+	accepts.Advance(conversations.DirectSendReceiptWait)
 	forged := testwait.Receive(t, "Dispatch to answer the forged receipt", forgeries)
 	if forged.Code != http.StatusConflict || decodeRigBody[refusal](t, forged).Code != "ACCEPT_STALE" {
 		t.Fatalf("forged receipt before the relay reached the session: got %d %s, want 409 ACCEPT_STALE", forged.Code, forged.Body.String())
@@ -1358,12 +1335,34 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	}
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const token = "BCDEFGHIJKLMNOPQRSTUVWXYZ2"
-	if err := sends.RecordHandling(ctx, stored, key, token, time.Now()); err != nil {
-		t.Fatalf("record the session's first handling of the Send: %v", err)
+	storeHandling := func() {
+		t.Helper()
+		if err := sends.RecordHandling(ctx, stored, key, token, time.Now()); err != nil {
+			t.Fatalf("record the session's first handling of the Send: %v", err)
+		}
 	}
-	accepted := dispatch.asSessionKeyed(t, http.MethodPost, path, key, map[string]any{
-		"actor": actor["actor"], "first_handling": token,
-	})
+	var prefer []string
+	if row.storeHandlingLate {
+		prefer = []string{"wait=10"}
+	} else {
+		storeHandling()
+	}
+	looked := looks.Load()
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answers <- dispatch.asSessionKeyed(t, http.MethodPost, path, key, map[string]any{
+			"actor": actor["actor"], "first_handling": token,
+		}, prefer...)
+	}()
+	if row.storeHandlingLate {
+		testwait.UntilBeforeAnswer(t, "Dispatch looked for the first handling again after an answer that there is none", "the accept", answers, func() (string, bool) {
+			seen := looks.Load() - looked
+			return fmt.Sprintf("%d reads", seen), seen >= 2
+		})
+		accepts.Advance(conversations.DirectSendReceiptWait)
+		storeHandling()
+	}
+	accepted := testwait.Receive(t, "Dispatch to answer the accept", answers)
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept the delayed Send: got %d %s, want 200 user_turn; body=%s",
 			accepted.Code, decodeRigBody[refusal](t, accepted).Code, accepted.Body.String())

@@ -18,6 +18,25 @@ const keptArgumentSlots = 64
 
 const leftBehindKey = "dispatch.store.leftBehind"
 
+type leftBehind struct {
+	largeArguments bool
+	preparation    bool
+	statements     int
+	cached         int
+}
+
+func leftBehindOn(conn *pgx.Conn) *leftBehind {
+	custom := conn.PgConn().CustomData()
+	left, ok := custom[leftBehindKey].(*leftBehind)
+	if !ok {
+		left = &leftBehind{cached: conn.Config().StatementCacheCapacity}
+		custom[leftBehindKey] = left
+	}
+	return left
+}
+
+func (left *leftBehind) any() bool { return left.largeArguments || left.preparation }
+
 // ClearArguments is the text a tracer sees when a connection gives back, at its release or before a
 // COMMIT, what its statements left on it: a large statement's arguments, and the prepared statements
 // that an error ended or a full cache evicted. PostgreSQL never gets it: in QueryExecModeExec pgx
@@ -27,9 +46,9 @@ const leftBehindKey = "dispatch.store.leftBehind"
 //
 // pgx closes such a prepared statement only at the connection's next use, in a round trip on that
 // caller's context, and closes the connection where BEGIN or COMMIT then meets a context that ended
-// meanwhile. On a pool that serves requests (cancelOnRequestAbort) the release and Commit take that
-// round trip themselves, so no request loses the connection by leaving during it: the release within
-// AbortedStatementBound, and Commit on its caller's context, whose deadline it must not outlast and
+// meanwhile. On a pool that serves requests (cancelOnRequestAbort) the release and a transaction's Commit
+// take that round trip themselves, so no request loses the connection by leaving during it: the release
+// within AbortedStatementBound, and Commit on its caller's context, whose deadline it must not outlast and
 // whose client's end the abort handler meets. pgx tells no tracer that it evicted a statement, so each
 // of the two clears once the connection has sent more statements than its cache holds. The other pools
 // close a connection on an ended context anyway, and a health probe must not wait past its own bound.
@@ -56,7 +75,8 @@ func (argumentReleaser) TraceQueryStart(ctx context.Context, conn *pgx.Conn, dat
 	return ctx
 }
 
-func (argumentReleaser) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+func (argumentReleaser) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	noteCommitStored(ctx, data)
 	markFailedStatement(conn, data.Err)
 }
 
@@ -77,7 +97,7 @@ func (argumentReleaser) TraceBatchEnd(_ context.Context, conn *pgx.Conn, data pg
 }
 
 func (argumentReleaser) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) {
-	if _, marked := data.Conn.PgConn().CustomData()[leftBehindKey]; !marked {
+	if left, ok := data.Conn.PgConn().CustomData()[leftBehindKey].(*leftBehind); !ok || !left.any() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), AbortedStatementBound)
@@ -90,20 +110,19 @@ func (argumentReleaser) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseD
 }
 
 func clearConnection(ctx context.Context, conn *pgx.Conn, status byte) error {
-	custom := conn.PgConn().CustomData()
-	large, marked := custom[leftBehindKey].(bool)
-	if !marked || conn.IsClosed() || conn.PgConn().IsBusy() || conn.PgConn().TxStatus() != status {
+	left, ok := conn.PgConn().CustomData()[leftBehindKey].(*leftBehind)
+	if !ok || !left.any() || conn.IsClosed() || conn.PgConn().IsBusy() || conn.PgConn().TxStatus() != status {
 		return nil
 	}
 	args := []any{pgx.QueryExecModeExec}
-	if large {
+	if left.largeArguments {
 		args = append(args, make([]any, keptArgumentSlots)...)
 	}
 	args = append(args, unsentArgument{})
 	if _, err := conn.Exec(ctx, ClearArguments, args...); !errors.Is(err, errUnsent) {
 		return err
 	}
-	delete(custom, leftBehindKey)
+	left.largeArguments, left.preparation = false, false
 	return nil
 }
 
@@ -118,7 +137,7 @@ func largeArguments(args []any) bool {
 
 func markLargeArguments(conn *pgx.Conn, args []any) {
 	if largeArguments(args) {
-		conn.PgConn().CustomData()[leftBehindKey] = true
+		leftBehindOn(conn).largeArguments = true
 	}
 }
 
@@ -166,29 +185,23 @@ func knownArgumentBytes(arg any, elementBytes int) (int, bool) {
 }
 
 func markFailedStatement(conn *pgx.Conn, err error) {
-	custom := conn.PgConn().CustomData()
-	if _, serves := custom[requestAbortKey]; serves && err != nil {
-		markLeftPreparation(custom)
+	if err != nil && servesRequests(conn) {
+		leftBehindOn(conn).preparation = true
 	}
 }
 
 func markFullStatementCache(conn *pgx.Conn, statements int) {
-	custom := conn.PgConn().CustomData()
-	abort, serves := custom[requestAbortKey].(*requestAbort)
-	if !serves {
+	if !servesRequests(conn) {
 		return
 	}
-	if abort.statements == 0 {
-		abort.cached = conn.Config().StatementCacheCapacity
-	}
-	abort.statements += statements
-	if abort.statements > abort.cached {
-		markLeftPreparation(custom)
+	left := leftBehindOn(conn)
+	left.statements += statements
+	if left.statements > left.cached {
+		left.preparation = true
 	}
 }
 
-func markLeftPreparation(custom map[string]any) {
-	if _, marked := custom[leftBehindKey]; !marked {
-		custom[leftBehindKey] = false
-	}
+func servesRequests(conn *pgx.Conn) bool {
+	_, serves := conn.PgConn().CustomData()[requestAbortKey]
+	return serves
 }

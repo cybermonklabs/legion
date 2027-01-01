@@ -4,6 +4,8 @@ import {
   BLOCK_INDEX_OWED_RULE,
   type DispatchToolSpec,
   ISSUE_REFERENCE,
+  READ_MENTIONS_PAGE_LIMIT,
+  READ_REFERENCE_DIRECTIONS,
   READ_VIEWS,
   readValidation,
 } from "./shared";
@@ -38,7 +40,12 @@ export function dispatch_read() {
       "Each can be at most 3,750,000 bytes, and the read shows at most 10 MiB total. " +
       "Open pictures listed by reference with dispatch doc-read. For a picture over 3,750,000 bytes, use the printed download path with dispatch api --path. " +
       "Use --view plan with issue alone to read every page of its Plan in place of the issue summary. " +
-      "Each task line gives the task's issue, block and text. Tasks follow the tasks they need. Each issue has a line for its start and done positions.",
+      "Each task line gives the task's issue, block and text. Tasks follow the tasks they need. Each issue has a line for its start and done positions. " +
+      "Use --view conversation with issue alone to read every page of the issue's conversation tree as an outline before you write a requirement or check. " +
+      "Each node gives its kind, state, address, writer, revision where it has one, and words, indented under the node it stands under. " +
+      "An ask is open or answered, with the answer. A rejected requirement or check keeps its place, with what stands under it. " +
+      "In an issue summary, References and Referenced by list every link set on purpose, and at most the newest 50 mentions each way. " +
+      "Where there are more, a line gives their count and the command for the rest, which uses --references.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),
@@ -94,8 +101,20 @@ export function dispatch_read() {
         .describe(
           "Use plan with issue alone to read its Plan and the Plans of its descendants. " +
             "Each task appears once with its issue, after the tasks it needs. Each issue shows its start and done positions. " +
-            "The read groups and labels tasks in a cycle. Unscheduled tasks have no position."
+            "The read groups and labels tasks in a cycle. Unscheduled tasks have no position. " +
+            "Use conversation with issue alone to read the issue's conversation tree as an outline: its asks, comments and messages, and the requirements and checks under them."
         )
+        .optional(),
+      references: z
+        .enum(READ_REFERENCE_DIRECTIONS)
+        .describe(
+          `Use with issue alone to list up to ${READ_MENTIONS_PAGE_LIMIT} mentions, newest first: in for mentions of the issue, out for what it mentions. ` +
+            "A last line gives the command for the next page while more remain."
+        )
+        .optional(),
+      offset: z
+        .number({ int: true, min: 0 })
+        .describe("Mentions to skip before the page. The default is 0. Use with references.")
         .optional(),
       as_of: asOfArgument(
         z,

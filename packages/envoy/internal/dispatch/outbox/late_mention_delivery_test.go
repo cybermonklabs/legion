@@ -139,7 +139,7 @@ func TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn(t *testing.
 
 	routed := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-2"), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f20", IssueKey: new("T-2"), Body: "for the role"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f20", IssueKey: new("T-2"), Body: "for the role"}},
 	})
 	outbox.scan(ctx, unfenced{})
 	requirePublished(t, database, routed, true)
@@ -173,7 +173,7 @@ func TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn(t *testing.
 }
 
 // settleMention settles the pending attempt of commentID's mention of session as the API's sender
-// settles it once its send is answered (api's settleRelayIntent and settleDeliveryAttempt):
+// settles it once its send is answered (api's settleRelayIntentAttempt):
 // in one transaction, under the comment's owner lock, the row is set sent, or failed with
 // failure when that is not empty; the attempt's comment.delivery receipt is appended; and the
 // session a sent attempt reached is made a node under that receipt (graphstore.QueueReached). It

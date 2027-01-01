@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A process that has lost its room bus connection no longer rebuilds a document that it owns, because it can have missed a browser on another process, and a refused rebuild names its real cause and the next step.
+  A rebuild that rolled back no longer leaves its process counted as the document's owner, and a take and a give-up of one document no longer cross.
+  When a process stops and a compaction still runs after the time allowed for it, the process now also gives back the document that this compaction took.
+  Rooms that wait for a document's lock take turns, so a removed document's room closes while many others wait.
+  A cursor relayed from another process no longer opens a closed room again.
+time: 2026-12-30T14:00:00Z
+custom:
+  Issue: INFRA-7361

@@ -41,8 +41,9 @@ import (
 // for a token the release minted, release-cache for its scope's token another release minted),
 // type= (the secret's type), slot= (which of the name's values: a GitHub account's slot, or
 // "value"), what the release minted it from where it knows it (mintedFrom): app= (the GitHub
-// App's id) and account= (the GitHub account of the slot, or the service account the token was
-// minted as), the repositories= of that account and the permissions= the mint asked for (none of
+// App's id), client_id= (the Tailscale federated identity's client id) and account= (the GitHub
+// account of the slot, or the service account the token was minted as), the repositories= of that
+// account and the permissions= the mint asked for (none of
 // the three for a name whose github.value is app, whose JSON Web Token has no account, repository
 // or permission), and sha256=, the hex SHA-256 of the credential. No field holds the credential
 // or any part of it: the hash is what a scan of a pod's files compares against, to tell a minted
@@ -50,10 +51,12 @@ import (
 const MintMessage = "broker: a token was minted for a call"
 
 // mintedFrom is what a release minted a value from, as its MintMessage lines name it: the GitHub
-// App's id, which a github-app or github-app-kms secret's stored value names (app_id); the account,
+// App's id, which a github-app or github-app-kms secret's stored value names (app_id); the client
+// id, which a tailscale-federation secret's stored value names (client_id); the account,
 // which is the service account a google-service-account, anthropic-federation or userdata token
 // is minted as (the stored value's service_account, which must match the deployment's binding of
-// the secret), or the one GitHub account a scope of one account mints for; and the
+// the secret), the account slug a google-session assertion names (googleSessionRuntime), or the one
+// GitHub account a scope of one account mints for; and the
 // repositories and permissions of the GitHub scope the mint asked for (gitHubScope), the request's
 // target's where it named one. A scope whose value is githubname.ValueApp gives no account,
 // repository or permission: the App's JSON Web Token has none, whatever the profile names. None of
@@ -61,19 +64,19 @@ const MintMessage = "broker: a token was minted for a call"
 // value is a scope's token (scope_tokens.go), which the release minted or was served, and so one
 // other releases hand out too, which no give-back takes (giveBack).
 type mintedFrom struct {
-	app, account string
-	repositories []string
-	permissions  map[string]string
-	scope        scopeUse
+	app, clientID, account string
+	repositories           []string
+	permissions            map[string]string
+	scope                  scopeUse
 }
 
 // mintedFromOf is what a release of secretType minted from value, the stored value its minter was
 // given, under scope, the GitHub scope it asked for (nil for a type of no GitHub scope). The value
-// is read for its two fields that name no credential and no other: the minter has decoded it
+// is read for its three fields that name no credential and no other: the minter has decoded it
 // whole already, so a field it lacks names nothing. A scope whose value is githubname.ValueApp
 // leaves the account, repositories and permissions empty, since the JSON Web Token it mints has
 // none.
-func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFrom {
+func mintedFromOf(request secrets.MintRequest, scope *secrets.GitHubScope) mintedFrom {
 	var from mintedFrom
 	if scope != nil && scope.Value != githubname.ValueApp {
 		from.repositories, from.permissions = scope.Repositories, scope.Permissions
@@ -84,15 +87,22 @@ func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFr
 	var named struct {
 		AppID          string `json:"app_id"`
 		ServiceAccount string `json:"service_account"`
+		ClientID       string `json:"client_id"`
 	}
 	switch {
-	case policy.ActsAsGitHubApp(secretType):
-		if json.Unmarshal([]byte(value), &named) == nil {
+	case policy.ActsAsGitHubApp(request.Type):
+		if json.Unmarshal([]byte(request.Value), &named) == nil {
 			from.app = named.AppID
 		}
-	case secretType == policy.TypeGoogleServiceAccount || secretType == policy.TypeAnthropicFederation || secretType == policy.TypeUserData:
-		if json.Unmarshal([]byte(value), &named) == nil {
+	case request.Type == policy.TypeGoogleSession:
+		from.account = request.Runtime
+	case request.Type == policy.TypeGoogleServiceAccount || request.Type == policy.TypeAnthropicFederation || request.Type == policy.TypeUserData:
+		if json.Unmarshal([]byte(request.Value), &named) == nil {
 			from.account = named.ServiceAccount
+		}
+	case request.Type == policy.TypeTailscaleFederation:
+		if json.Unmarshal([]byte(request.Value), &named) == nil {
+			from.clientID = named.ClientID
 		}
 	}
 	return from
@@ -126,6 +136,9 @@ func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released re
 		if from.app != "" {
 			fields = append(fields, "app", from.app)
 		}
+		if from.clientID != "" {
+			fields = append(fields, "client_id", from.clientID)
+		}
 		if account != "" {
 			fields = append(fields, "account", account)
 		}
@@ -158,7 +171,7 @@ func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released re
 // What the command does not hold is what loggedCommand redacts (redact.go): each value this
 // release handed out of eight bytes or more, each string of eight bytes or more inside a stored
 // JSON value, each token inside a minted document, each airlock placeholder, and every credential
-// of a shape knownCredential matches, whatever its source. A secret that is none of these — a
+// of a form of credentialform, whatever its source. A secret that is none of these — a
 // value from another store, a password typed in, a token of a shape not listed — is logged as
 // the session typed it. A session passes its secrets in the command's environment, as the exec
 // form does, and never on its command line.
@@ -293,7 +306,6 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		}
 	}()
 	rules := checked.set.ProxyRules()
-	person := m.releasePerson(checked.enr)
 	for _, g := range checked.granted {
 		// The name's binding, nil for a name whose secret's proxy tag names no kind. Every kind
 		// binds at least one host (proxyrules.Validate), so a binding is a name the airlock holds
@@ -330,7 +342,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 			return nil, err
 		}
 		if entry != nil && !want.airlockOnly {
-			released, handled, err := m.airlockSlots(ctx, grantID, checked, g, served, person)
+			released, handled, err := m.airlockSlots(ctx, grantID, checked, g, served)
 			if err != nil {
 				return nil, err
 			}
@@ -339,7 +351,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 				continue
 			}
 		}
-		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, entry != nil, person)
+		minted, from, err := m.readValue(ctx, grantID, checked, g, served, entry != nil)
 		if err != nil {
 			if !secrets.MintUnanswered(err) {
 				m.dropGoogleTokenReservation(ctx, reservation)

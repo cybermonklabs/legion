@@ -5,8 +5,8 @@ import {
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
-  SEARCH_KIND_DEPTH,
   type SearchAsk,
   type SearchResponse,
   type SearchResult,
@@ -125,6 +125,10 @@ const searchDegradationNotice = new Map<string, string>([
     SEARCH_DEGRADED_INDEXES_BUILDING,
     "Search indexes are still being built after a deploy: keyword results may miss or misrank items.",
   ],
+  [
+    SEARCH_DEGRADED_MEANING_PARTIAL,
+    "Part of the meaning search did not run: some results were found by keyword only.",
+  ],
 ]);
 
 export function searchAnswer(
@@ -164,7 +168,7 @@ export function searchAnswer(
   const end = pageOffset + count;
   const cut =
     reachable < total || search.total_capped === true
-      ? `Each kind lists only its best ${SEARCH_KIND_DEPTH} matches, so ${reachable} of the ${counted} can be paged to; narrow the query or name a project to reach the rest.`
+      ? `The pages reach only the best matches, ${reachable} of the ${counted}; narrow the query or name a project to reach the rest.`
       : undefined;
   const broadened = search.query?.broadened === true ? SEARCH_BROADENED_NOTICE : undefined;
   const notes = [

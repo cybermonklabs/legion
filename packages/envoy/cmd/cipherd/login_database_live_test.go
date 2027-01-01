@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -85,7 +87,7 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 
 	for table, want := range map[string]int{
 		"nats_hold": 1, "nats_hold_log": 3, "connection_label_key": 1,
-		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "session_lists": 1, "nats_login_schema_migrations": 3,
+		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "session_lists": 1, "nats_cuts": 1, "nats_login_schema_migrations": 5,
 	} {
 		if got := rowsOf(t, login, table); got != want {
 			t.Errorf("the login's database holds %d rows of %s, want %d", got, table, want)
@@ -248,7 +250,7 @@ func TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong(t *testing.T) {
 			testwait.Receive(t, "the first connection to the login's database to go silent", first.process)
 			if row.poolsOpenBeforeThem {
 				testwait.Until(t, "the paths' pool to be refused the statements on its 8 connections, since no table is made", func() (refused int, all bool) {
-					refused = countRows(t, watch, `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and query ~ 'session_(paths|lists)'`)
+					refused = countRows(t, watch, `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and query ~ 'session_(paths|lists)|nats_cuts'`)
 					return refused, refused == 8
 				})
 				if _, err := watch.Exec(t.Context(), `select pg_advisory_unlock($1)`, migrationsLock); err != nil {
@@ -414,7 +416,7 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 	type opened struct{ paths, holds, others int }
 	count := func(t *testing.T, watch *pgx.Conn) (now opened) {
 		t.Helper()
-		if err := watch.QueryRow(t.Context(), `select count(*) filter (where query ~ 'session_(paths|lists)'), count(*) filter (where query like '%nats_hold%'), count(*)
+		if err := watch.QueryRow(t.Context(), `select count(*) filter (where query ~ 'session_(paths|lists)|nats_cuts'), count(*) filter (where query like '%nats_hold%'), count(*)
 			from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()`).Scan(&now.paths, &now.holds, &now.others); err != nil {
 			t.Fatal(err)
 		}
@@ -434,6 +436,44 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 			now := count(t, watch)
 			return now, now.paths == 3 && now.holds == 4
 		})
+	})
+	t.Run("a-hub-before-its-first-sign-in", func(t *testing.T) {
+		t.Parallel()
+		const opening = 2 * time.Second
+		loginURL := storetest.DatabaseURL(t)
+		slowToOpen, _ := storetest.Relay(t, loginURL, "disable", func(ctx context.Context, client, server net.Conn) {
+			if clock.Real().Sleep(ctx, opening) == nil {
+				(&databaseReads{}).pass(ctx, 0, client, server)
+			}
+		})
+		holdKey, holdPublic := holdKeyText(t)
+		s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+		cutToken := writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n"))
+		settings := func(loginURL string) []string {
+			return []string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + loginURL,
+				"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic,
+				"BROKER_NATS_SERVICES=operator/-/*=" + pathOperator + " session-move/-/*=" + pathMover + " connection-cut/-/*=" + cutBroker,
+				"BROKER_NATS_SERVER_NAMES=example-hub-0", natscred.ServiceTokenFileEnvVar + "=" + cutToken}
+		}
+		s.start(t, settings(loginURL))
+		s.holdWriters(t, holdKey)
+		p := s.session(t, "ses_first")
+
+		s.start(t, settings(slowToOpen))
+		var readEnds int
+		if err := connectTo(t, loginURL).QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database() and query ~ 'nats_(ended|cuts)'
+			and pid <> pg_backend_pid()`).Scan(&readEnds); err != nil {
+			t.Fatal(err)
+		}
+		if readEnds < endsPoolSize {
+			t.Errorf("a copy that serves has %d open connections for the read of the ended pods and accounts, want all %d, on a database that opens a connection in %s", readEnds, endsPoolSize, opening)
+		}
+		if !s.operatorMayWrite(t) {
+			t.Errorf("the operator who signs in first after a start has no right to write at the hub during a stop, on a database that opens a connection in %s", opening)
+		}
+		if _, told, problem := p.token(t, s.brokers[0]); told != "native" || problem != "" {
+			t.Errorf("the first token after a start names the path %q and the problem %q, want native and none, on a database that opens a connection in %s", told, problem, opening)
+		}
 	})
 	for name, settings := range map[string][]string{
 		"no-hub":                         nil,

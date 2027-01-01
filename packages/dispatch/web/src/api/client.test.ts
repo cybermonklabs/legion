@@ -57,6 +57,39 @@ function recordedSleep(): { sleep: (ms: number) => Promise<void>; waits: number[
   };
 }
 
+test("the machine logins and the sign-ins are read whole from /api/v2, and a revoke of one deletes it there", async () => {
+  const logins = Array.from({ length: 201 }, (_, index) => ({ credential_id: `cred-${index}` }));
+  const signIns = Array.from({ length: 201 }, (_, index) => ({ signin_id: `signin-${index}` }));
+  const pages = (rows: readonly object[]) =>
+    [0, 199].map(
+      (offset) => () =>
+        Response.json({ items: rows.slice(offset, offset + 200), limit: 200, offset, total: 201 })
+    );
+  const { fetch, requests } = scriptedFetch([
+    ...pages(logins),
+    ...pages(signIns),
+    () => new Response(null, { status: 204 }),
+    () => Response.json({ tokens_ended: 3 }),
+  ]);
+  const client = createApiClient(fetch);
+
+  expect((await client.getMachineLogins()).map(({ credential_id }) => ({ credential_id }))).toEqual(
+    logins
+  );
+  expect((await client.getSignIns()).map(({ signin_id }) => ({ signin_id }))).toEqual(signIns);
+  await client.revokeMachineLogin("cred/1", { key: "press-1" });
+  await client.revokeSignIn("signin/1", { key: "press-2" });
+
+  expect(requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+    ["GET", "/api/v2/machine-logins?limit=200&offset=0"],
+    ["GET", "/api/v2/machine-logins?limit=200&offset=199"],
+    ["GET", "/api/v2/me/signins?limit=200&offset=0"],
+    ["GET", "/api/v2/me/signins?limit=200&offset=199"],
+    ["DELETE", "/api/v2/machine-logins/cred%2F1"],
+    ["DELETE", "/api/v2/me/signins/signin%2F1"],
+  ]);
+});
+
 test("a no-route answer is sent again, and the next answer resolves the request", async () => {
   const stub = scriptedFetch([
     () => noRoute("GET", "/auth/whoami"),
@@ -70,6 +103,47 @@ test("a no-route answer is sent again, and the next answer resolves the request"
   expect(wait.waits).toHaveLength(1);
   expect(wait.waits[0]).toBeGreaterThanOrEqual(750);
   expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
+});
+
+const RUN_STREAM = "/api/v2/asks/a/rewrites/stream?at=2026-12-30T03%3A17%3A43.824174Z";
+
+test("a Rewrite stream refused by the old server retries with the same run selector", async () => {
+  const frame = 'event: draft\ndata: {"body":"Read the second run."}\n\n';
+  const stub = scriptedFetch([
+    () =>
+      Response.json(
+        { code: "QUERY_KEY_UNKNOWN", error: "Unknown query key", key: "at" },
+        { status: 400 }
+      ),
+    () => new Response(frame, { headers: { "Content-Type": "text/event-stream" } }),
+  ]);
+  const wait = recordedSleep();
+  const api = createApiClient(stub.fetch, undefined, wait.sleep);
+
+  const response = await api.readStream(RUN_STREAM, new AbortController().signal);
+  expect(await response.text()).toBe(frame);
+  expect(stub.requests.map(({ path }) => path)).toEqual([RUN_STREAM, RUN_STREAM]);
+  expect(wait.waits).toHaveLength(1);
+});
+
+test("a Rewrite stream that refuses another query key fails without a retry", async () => {
+  const stub = scriptedFetch([
+    () =>
+      Response.json(
+        { code: "QUERY_KEY_UNKNOWN", error: "Unknown query key", key: "unknown" },
+        { status: 400 }
+      ),
+  ]);
+  const wait = recordedSleep();
+  const api = createApiClient(stub.fetch, undefined, wait.sleep);
+  const path = `${RUN_STREAM}&unknown=1`;
+
+  await expect(api.readStream(path, new AbortController().signal)).rejects.toMatchObject({
+    code: "QUERY_KEY_UNKNOWN",
+    status: 400,
+  });
+  expect(stub.requests.map((request) => request.path)).toEqual([path]);
+  expect(wait.waits).toEqual([]);
 });
 
 function problem(
@@ -313,6 +387,16 @@ test("a large single fetch chunk reaches the response reader in bounded slices",
   }
   expect(received).toBe(bytes.length);
   expect(last).toBe(37);
+});
+
+test("a media reread can bypass the browser's immutable response cache", async () => {
+  const stub = scriptedFetch([
+    () => new Response("synthetic", { headers: { "Content-Disposition": "attachment" } }),
+  ]);
+  const api = createApiClient(stub.fetch);
+  await api.getArtifactVersion("artifact-1", 1, { cache: "no-store" });
+  expect(stub.requests).toHaveLength(1);
+  expect(stub.requests[0]?.init?.cache).toBe("no-store");
 });
 
 test("a hidden Inbox tab downloads an attachment without waiting for timers", async () => {

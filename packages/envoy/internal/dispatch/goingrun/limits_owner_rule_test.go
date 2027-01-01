@@ -72,7 +72,7 @@ func TestARunThatItsPersonNoLongerSeesCountsAgainstTheirLimits(t *testing.T) {
 		}
 
 		first := queue(t.Context(), system, "alice", "PUB", nil)
-		if err := Stop(t.Context(), system, first.ID, "alice", "stopped by its person"); err != nil {
+		if err := Stop(t.Context(), system, first.ID, atSignIn("alice"), "stopped by its person"); err != nil {
 			t.Fatal(err)
 		}
 		followUp := queue(t.Context(), system, "alice", "HID", &first.ID)

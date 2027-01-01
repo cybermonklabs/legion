@@ -1,6 +1,6 @@
 // Package githubreceipts reads the native-cost receipts that githubrate's ReceiptStream writes,
-// against a prospectively registered manifest and an independent membership census; the contract
-// is githubrate's native-cost.md. It is a package of its own so that the programs that write
+// against a prospectively registered manifest and an independent membership census. It is a
+// package of its own so that the programs that write
 // receipts, the Go legion among them, do not link the log reader it reads them through.
 package githubreceipts
 
@@ -10,21 +10,23 @@ import (
 	"cmp"
 	"encoding/json"
 	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/githubrate"
 )
 
-const MembershipSchema = "github-native-cost-membership/v1"
+const (
+	ManifestSchema   = "github-native-cost-manifest/v1"
+	MembershipSchema = "github-native-cost-membership/v1"
+)
 
 type NativeManifest struct {
 	Schema        string         `json:"schema"`
@@ -289,7 +291,7 @@ func nativeUnit(api string) string {
 
 func (r *costReader) validateManifest() map[budgetKey]NativeBudget {
 	m := r.manifest
-	if m.Schema != githubrate.ManifestSchema || m.Start.IsZero() || !m.End.After(m.Start) || m.Revision == "" ||
+	if m.Schema != ManifestSchema || m.Start.IsZero() || !m.End.After(m.Start) || m.Revision == "" ||
 		m.Registration == "" || m.ApprovedAt.IsZero() || !m.ApprovedAt.Before(m.Start) || m.App == "" ||
 		m.Caller == "" || len(m.Repositories) == 0 || len(m.Installations) == 0 || m.Population == "" ||
 		m.Membership == "" || len(m.Receipts) == 0 {
@@ -364,23 +366,39 @@ func (r *costReader) readReceipts(input io.Reader, name string) {
 			r.problem("%s:%d receipt line must be shorter than %d bytes before its newline", name, line, lineLimit)
 			continue
 		}
-		body = bytes.TrimSpace(body)
-		message, attrs, logErr := dispatchlog.JSONRecord(string(body))
-		if attrs == nil || logErr == nil && message != githubrate.ReceiptMsg {
-			r.problem("%s:%d malformed receipt", name, line)
-			continue
-		}
-		if err := dropSlogEnvelope(attrs); err != nil {
-			r.problem("%s:%d malformed receipt: %v", name, line, err)
-			continue
-		}
-		receipt, err := receiptFields(attrs)
+		receipt, err := receiptOf(string(bytes.TrimSpace(body)))
 		if err != nil {
 			r.problem("%s:%d malformed receipt: %v", name, line, err)
 			continue
 		}
 		r.receive(receipt)
 	}
+}
+
+func receiptOf(line string) (githubrate.Receipt, error) {
+	message, members, err := dispatchlog.JSONRecord(line)
+	_, cloud := members["message"]
+	switch {
+	case err == nil:
+		if message != githubrate.ReceiptMsg {
+			return githubrate.Receipt{}, fmt.Errorf("message %q is not %q", message, githubrate.ReceiptMsg)
+		}
+	case members == nil || cloud:
+		return githubrate.Receipt{}, err
+	default:
+		if err := dropSlogEnvelope(members); err != nil {
+			return githubrate.Receipt{}, err
+		}
+	}
+	object, err := jsonv2.Marshal(members, jsonv2.Deterministic(true))
+	if err != nil {
+		return githubrate.Receipt{}, err
+	}
+	var receipt githubrate.Receipt
+	if err := jsonv2.Unmarshal(object, &receipt, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return githubrate.Receipt{}, err
+	}
+	return receipt, nil
 }
 
 func dropSlogEnvelope(members map[string]jsontext.Value) error {
@@ -404,32 +422,6 @@ func dropSlogEnvelope(members map[string]jsontext.Value) error {
 		delete(members, name)
 	}
 	return nil
-}
-
-var receiptMembers = func() map[string][]int {
-	members := map[string][]int{}
-	for _, field := range reflect.VisibleFields(reflect.TypeFor[githubrate.Receipt]()) {
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if !field.Anonymous && name != "" && name != "-" {
-			members[name] = field.Index
-		}
-	}
-	return members
-}()
-
-func receiptFields(fields map[string]jsontext.Value) (githubrate.Receipt, error) {
-	var receipt githubrate.Receipt
-	into := reflect.ValueOf(&receipt).Elem()
-	for key, value := range fields {
-		index, known := receiptMembers[key]
-		if !known {
-			return githubrate.Receipt{}, fmt.Errorf("unknown field %q", key)
-		}
-		if err := json.Unmarshal(value, into.FieldByIndex(index).Addr().Interface()); err != nil {
-			return githubrate.Receipt{}, fmt.Errorf("field %s: %w", key, err)
-		}
-	}
-	return receipt, nil
 }
 
 func (r *costReader) receive(event githubrate.Receipt) {

@@ -22,6 +22,7 @@ const (
 	CatchupStoreAccount   = "CATCHUP_STORE"
 	ServingAccount        = "SERVING"
 	IntakeAccount         = "INTAKE"
+	MoveToolAccount       = "MOVETOOL"
 	BrokerWakeAccount     = "BROKER_WAKE"
 	MailboxesAccount      = "MAILBOXES"
 	LegacyAccount         = "LEGACY"
@@ -34,13 +35,13 @@ const (
 	StoreAccount          = "STORE"
 )
 
-// SystemAccount is nats-server's system account, which no step declares: the hold's census user
-// sits in it at every step.
+// SystemAccount is nats-server's system account, which no step declares: the hold's census user and
+// the connection-cut login sit in it at every step.
 const SystemAccount = "$SYS"
 
 // SourceGlobal is nats-server's global account, where every store and client sits with no layout.
-// It is only ever a move's source: an accounts block cannot declare it, and a layout places no user
-// in it, since it loses JetStream as soon as the render declares any account.
+// It is only ever a move's source: NATS's own releases refuse an accounts block that declares it, and a
+// layout places no user in it, since it loses JetStream as soon as the render declares any account.
 const SourceGlobal = "$G"
 
 const readerAccountPrefix = "READER_"
@@ -206,33 +207,30 @@ type ContextService struct {
 	Response       Response
 }
 
-// CatchupStorageCall is one call of catch-up's storage grant: Call, the subject of a request or a
-// stored publish; Target, the store it names (a bucket by its stream, KV_<bucket>) or the durable
-// it names, by its name; and the Response its answer takes.
+// CatchupStorageCall names the store for one request or stored publish. Target is its stream name,
+// including KV_<bucket> for a bucket; Response specifies how its answer crosses accounts. On the
+// records of session moves (native.TransfersBucket) Call is a read, since the move tool's account
+// alone writes them.
 type CatchupStorageCall struct {
 	Call, Target string
 	Response     topology.ResponseType
 }
 
-// Inputs are what a step's declaration takes beyond itself: the edge machines whose inbox prefixes
-// the delivery exports name, the context source's crossings and fan-out's readers, which the
-// topology's rows give (TopologyInputs), catch-up's live subjects, and catch-up's storage calls
-// with the subjects each of catch-up's target streams captures beyond those this module declares,
-// by the stream's name.
+// Inputs supplies edge-machine inboxes, context-source crossings, fan-out readers, and catch-up
+// storage calls. TopologyInputs derives production values from topology and the storage grant.
+// CatchupStreamSubjects supplies additional capture-validation facts, not stream provisioning.
 type Inputs struct {
 	EdgeMachines          []string
 	ContextSourceServices []ContextService
 	ContextSourceStreams  []ContextStream
 	FanoutReaders         []Reader
-	CatchupLiveSubjects   []string
 	CatchupStorageCalls   []CatchupStorageCall
 	CatchupStreamSubjects map[string][]string
 }
 
 // Layout is one step's declaration: its accounts in render order, the account the callout places
 // an occupant it has no placement for in, each occupant's placement, the stores the step moves,
-// the listed disjoint pairs, and the context source, readers and catch-up live subjects it was
-// built from.
+// the listed disjoint pairs, and the context source and readers it was built from.
 type Layout struct {
 	Step                  Step
 	CalloutAccount        string
@@ -243,7 +241,6 @@ type Layout struct {
 	ContextSourceServices []ContextService
 	ContextSourceStreams  []ContextStream
 	FanoutReaders         []Reader
-	CatchupLiveSubjects   []string
 }
 
 // Place is the account the layout places o in: its placement's, else CalloutAccount, which is ""
@@ -287,6 +284,20 @@ func (l Layout) GlobalSourceStores() []string {
 	return stores
 }
 
+// HolderAt is the account in which step declares stream: SourceGlobal at StepNone, and "" for a
+// stream that no step declares.
+func HolderAt(step Step, stream string) string {
+	table := stores()
+	i := slices.IndexFunc(table, func(st store) bool { return st.stream == stream })
+	switch {
+	case i < 0:
+		return ""
+	case step == StepNone:
+		return SourceGlobal
+	}
+	return table[i].holderAt(step)
+}
+
 // AccountWord is the word that names account in its operator user and its reply prefixes:
 // notifications for JETSTREAM, which holds the notification stream, and the account's name in
 // lower case for every other.
@@ -302,15 +313,24 @@ func OperatorUser(storeAccount string) string {
 	return natscred.OperatorUserPrefix + AccountWord(storeAccount)
 }
 
-// OperatorUsers are the operator users of every store account of every declared step.
-func OperatorUsers() []string {
-	var users []string
+// StoreAccountWords are the words (AccountWord) of every store account of every declared step.
+func StoreAccountWords() []string {
+	var words []string
 	for _, step := range []Step{StepFirstHold, StepContainment} {
 		for _, account := range storeAccountsOf(step) {
-			if user := OperatorUser(account); !slices.Contains(users, user) {
-				users = append(users, user)
+			if word := AccountWord(account); !slices.Contains(words, word) {
+				words = append(words, word)
 			}
 		}
+	}
+	return words
+}
+
+// OperatorUsers are the operator users of every store account of every declared step.
+func OperatorUsers() []string {
+	users := StoreAccountWords()
+	for i, word := range users {
+		users[i] = natscred.OperatorUserPrefix + word
 	}
 	return users
 }

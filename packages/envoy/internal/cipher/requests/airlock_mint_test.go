@@ -43,10 +43,13 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -162,6 +165,7 @@ func newMintRig(t *testing.T) *mintRig {
 		policytest.TypeSecret("INSTALLED_KEY", checkOperator, policy.TierAgent, policy.TypeGitHubInstallations, policytest.TypeValue(policy.TypeGitHubInstallations)),
 		policytest.Proxied(policytest.TypeSecret("LOGIN_KEY", checkOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)), "example"),
 		policytest.Proxied(policytest.TypeSecret("SA_KEY", checkOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount)), "example"),
+		policytest.Proxied(policytest.TypeSecret("SESSION_KEY", checkOperator, policy.TierAgent, policy.TypeGoogleSession, policytest.TypeValue(policy.TypeGoogleSession)), "example"),
 		policytest.Proxied(policytest.TypeSecret("DATA_KEY", checkOperator, policy.TierAgent, policy.TypeUserData, policytest.TypeValue(policy.TypeUserData)), "example"),
 		policytest.Proxied(policytest.TypeSecret("FED_KEY", checkOperator, policy.TierHuman, policy.TypeAnthropicFederation, policytest.TypeValue(policy.TypeAnthropicFederation)), "example"),
 		policytest.Proxied(policytest.TypeSecret("SLACK_KEY", checkOperator, policy.TierAgent, policy.TypeSlackLogin, policytest.TypeValue(policy.TypeSlackLogin)), "example"),
@@ -173,6 +177,7 @@ func newMintRig(t *testing.T) *mintRig {
 	appKey := mintRigAppKey(t)
 	r.kms = kmssigntest.Start(t)
 	r.kms.AddVersion(policytest.FixtureKMSKeyVersion, appKey)
+	r.kms.AddVersion(policytest.FixtureGoogleSessionKeyVersion, appKey)
 
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{githubname.APIHost, "127.0.0.1"}})
 	if err != nil {
@@ -291,6 +296,10 @@ func (r *mintRig) machine() *requests.Machine {
 	}
 	installations := secrets.GitHubInstallations{}
 	login := secrets.GoogleLogin{TokenURL: r.elsewhere.URL}
+	session := secrets.GoogleSession{
+		Signers: r.kms.Client(), PersonDomain: "example.com",
+		KeyVersions: map[string]string{"SESSION_KEY": policytest.FixtureGoogleSessionKeyVersion},
+	}
 	serviceAccount := &secrets.GoogleServiceAccount{BaseURL: r.elsewhere.URL, Accounts: map[string]string{"SA_KEY": boundServiceAccount}}
 	federation := &secrets.AnthropicFederation{
 		Accounts: map[string]string{"FED_KEY": boundServiceAccount},
@@ -306,6 +315,7 @@ func (r *mintRig) machine() *requests.Machine {
 	}
 	slack := &secrets.SlackLogin{Chains: r.st.SecretStoreDatabase(), Sealer: openSealer{}}
 	azure := secrets.AzureLogin{TokenFile: r.tokenFile, SecretName: "AZURE_KEY"}
+	tailscale := secrets.TailscaleFederation{TokenFile: r.tokenFile, TokenURL: r.elsewhere.URL}
 	m := &requests.Machine{
 		Store: r.st, Policy: r.policy, Secrets: r.local,
 		PendingTTL: 12 * time.Hour, Audience: checkAudience, Skew: time.Minute,
@@ -315,11 +325,13 @@ func (r *mintRig) machine() *requests.Machine {
 			policy.TypeGitHubAppKMS:         {Mint: app.MintKMS, Metadata: app.MetadataKMS},
 			policy.TypeGitHubInstallations:  {Mint: installations.Mint, Metadata: installations.Metadata},
 			policy.TypeGoogleLogin:          {Mint: login.Mint, Metadata: login.Metadata},
+			policy.TypeGoogleSession:        {Mint: session.Mint, Metadata: session.Metadata},
 			policy.TypeGoogleServiceAccount: {Mint: serviceAccount.Mint, Metadata: serviceAccount.Metadata},
 			policy.TypeAnthropicFederation:  {Mint: federation.Mint, Metadata: federation.Metadata},
 			policy.TypeSlackLogin:           {Mint: slack.Mint, Metadata: slack.Metadata},
 			policy.TypeUserData:             {Mint: userData.Mint, Metadata: userData.Metadata},
 			policy.TypeAzureLogin:           {Mint: azure.Mint, Metadata: azure.Metadata},
+			policy.TypeTailscaleFederation:  {Mint: tailscale.Mint, Metadata: tailscale.Metadata},
 		},
 		GiveBacks:       map[string]requests.GiveBack{policy.TypeGitHubApp: app.GiveBack, policy.TypeGitHubAppKMS: app.GiveBackKMS},
 		AirlockProxyURL: "http://127.0.0.1:13381",
@@ -330,6 +342,28 @@ func (r *mintRig) machine() *requests.Machine {
 	r.machines = append(r.machines, m)
 	r.mu.Unlock()
 	return m
+}
+
+func (r *mintRig) verifyVM(t *testing.T, m *requests.Machine) {
+	t.Helper()
+	const account = "fleet@acme-dev.iam.gserviceaccount.com"
+	fleet, err := google.New(google.Config{Machines: []google.GoogleEntry{{Account: account, Service: "fleet"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := identity.NewRegistry([]identity.Provider{fleet}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.Pool.Exec(t.Context(), `update launcher_credentials set service='fleet', subject=$2, host='acme-dev/us-central1-a/test-box'
+		where id = (select launcher_credential_id from enrollments where id=$1)`,
+		r.enrollmentID, google.PersonSubject(checkOperator, account, "fixture-key")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.Pool.Exec(t.Context(), `update enrollments set session_id='Airlock-Session' where id=$1`, r.enrollmentID); err != nil {
+		t.Fatal(err)
+	}
+	m.Subjects, m.Exchange = registry, registry.Policy()
 }
 
 // mintPod is one pod of the broker: its Machine, and the airlock proxy beside it, which reads its
@@ -552,7 +586,7 @@ type metadataRow struct {
 	installations map[string]secrets.Installation
 }
 
-// metadataRows is a row for every type of policy.Types and for a stored object. AUTO_KMS_READ is
+// metadataRows is a row for every type a kind can take (policy.WayOf) and for a stored object. AUTO_KMS_READ is
 // first: its App is APP_KEY's, so after a github-app row its release would answer from the listing
 // that row left held, and sign nothing with Cloud KMS.
 var metadataRows = []metadataRow{
@@ -585,6 +619,7 @@ var metadataRows = []metadataRow{
 	},
 	{name: "LOGIN_KEY", secretType: policy.TypeGoogleLogin, slots: []string{requests.SlotValue}},
 	{name: "SA_KEY", secretType: policy.TypeGoogleServiceAccount, slots: []string{requests.SlotValue}},
+	{name: "SESSION_KEY", secretType: policy.TypeGoogleSession, slots: []string{requests.SlotValue}, proxyRead: true},
 	{name: "FED_KEY", secretType: policy.TypeAnthropicFederation, slots: []string{requests.SlotValue}},
 	{name: "SLACK_KEY", secretType: policy.TypeSlackLogin, slots: []string{requests.SlotValue}},
 	{name: "DATA_KEY", secretType: policy.TypeUserData, slots: []string{requests.SlotValue}},
@@ -661,7 +696,7 @@ func pairDocument(t *testing.T, held requests.AirlockName) {
 	}
 }
 
-// TestEveryAirlockValueKindHasAMetadataRow: every type of policy.Types, and a stored object, has a
+// TestEveryAirlockValueKindHasAMetadataRow: every type a kind can take, and a stored object, has a
 // row of metadataRows, so TestSlotsComeFromEachTypesMetadata holds the slots of each; the rig's
 // broker has a minter and a metadata reader of each type, as cmd/cipherd's typeMinters does
 // (TestTheRequestMachineCarriesTheServicesByAccount); and the session's release of each row's name behind the airlock answers its
@@ -676,12 +711,13 @@ func TestEveryAirlockValueKindHasAMetadataRow(t *testing.T) {
 		covered[row.secretType] = true
 	}
 	for _, secretType := range append([]string{""}, policy.Types...) {
-		if !covered[secretType] {
-			t.Errorf("metadataRows has no row of type %q; want one of every type and of a stored object", secretType)
+		if _, proxied := policy.WayOf(proxyrules.Kind{Ways: proxyrules.Ways}, secretType); covered[secretType] != proxied {
+			t.Errorf("metadataRows has a row of type %q: %t; want one of every type a kind can take, and of a stored object", secretType, covered[secretType])
 		}
 	}
 	r := newMintRig(t)
 	m := r.machine()
+	r.verifyVM(t, m)
 	for _, secretType := range policy.Types {
 		if m.Minters[secretType].Mint == nil || m.Minters[secretType].Metadata == nil {
 			t.Errorf("the rig's broker has no minter or no metadata reader of %s", secretType)
@@ -701,6 +737,9 @@ func TestEveryAirlockValueKindHasAMetadataRow(t *testing.T) {
 			}
 			if row.secretType == policy.TypeGitHubAppKMS && len(r.kms.Asked()) == signed {
 				t.Fatalf("the release of %s had Cloud KMS sign nothing; want its first metadata read to sign the App's token, which this row's place first in metadataRows gives it", row.name)
+			}
+			if row.secretType == policy.TypeGoogleSession && len(r.kms.Asked()) != signed {
+				t.Fatal("the Google session metadata read asked Cloud KMS to sign")
 			}
 		})
 	}
@@ -767,6 +806,7 @@ func TestSlotsComeFromEachTypesMetadata(t *testing.T) {
 	t.Parallel()
 	r := newMintRig(t)
 	m := r.machine()
+	r.verifyVM(t, m)
 	for _, row := range metadataRows {
 		t.Run(row.name, func(t *testing.T) {
 			grantID := r.ask(t, m, row.name)

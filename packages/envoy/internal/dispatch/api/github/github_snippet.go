@@ -16,11 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/reponame"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type gitHubSnippetQuery struct {
@@ -96,7 +96,9 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	stop := core.AuthTimeOf(r.Context()).Span()
 	named, err := issues.ProjectsNameRepository(r.Context(), pool, viewer.Sees, repository)
+	stop()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -108,21 +110,20 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	owner, name, _ = strings.Cut(repository, "/")
 	warn := func(message string, err error) {
 		if !gitHubSnippetUnreadable(err) && !accesslog.ClosedByClient(w, err) {
-			slog.Warn(message, "repository", repository, "blob", query.Blob, "error", err)
+			slog.Warn(message, append([]any{"repository", repository, "blob", query.Blob}, apirefusal.LogFields(err)...)...)
 		}
 	}
 	reader, as, err := s.snippetReader(r, caller, human)
 	if err != nil {
 		warn("dispatch: the linked reader of a GitHub snippet could not be read, so it reads public source only", err)
-		reader, as = githubauthority.Reader{}, githubapp.Credential{}
+		reader, as = dispatchgithub.Reader{}, githubapp.Credential{}
 	}
-	backing := store.GitHubSnippets{Pool: pool}
-	authority, err := backing.Authority(r.Context(), repository, reader)
+	authority, err := snippetAuthority(r.Context(), pool, repository, reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if verdict, _ := githubauthority.Judge(authority.State); verdict == githubauthority.Deny {
+	if verdict, _ := dispatchgithub.Judge(authority.State); verdict == dispatchgithub.Deny {
 		core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
@@ -137,7 +138,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
-	var grant githubauthority.Grant
+	var grant dispatchgithub.Grant
 	for checks := 0; ; checks++ {
 		reader, err = s.currentSnippetReader(r.Context(), reader)
 		if err != nil {
@@ -145,21 +146,24 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
-		authority, err = backing.Authority(r.Context(), repository, reader)
+		authority, err = snippetAuthority(r.Context(), pool, repository, reader)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		verdict, evidence := githubauthority.Judge(authority.State)
-		if verdict == githubauthority.Serve {
+		verdict, evidence := dispatchgithub.Judge(authority.State)
+		if verdict == dispatchgithub.Serve {
 			grant = evidence
 			break
 		}
-		if verdict == githubauthority.Deny || checks >= 2 {
+		if verdict == dispatchgithub.Deny || checks >= 2 {
 			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
-		if err := s.recheckSnippetAuthority(r.Context(), pool, repository, owner, name, reader, as, verdict); err != nil {
+		endWait := s.TimeGitHubSnippetWait(snippetWaitRecheck)
+		err = s.recheckSnippetAuthority(r.Context(), pool, repository, owner, name, reader, as, verdict)
+		endWait()
+		if err != nil {
 			warn("dispatch: the authority of a GitHub snippet's repository could not be checked again", err)
 			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return

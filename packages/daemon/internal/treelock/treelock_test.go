@@ -196,6 +196,7 @@ func TestASavepointRolledBackForgetsItsTreeKeys(t *testing.T) {
 			if err := treelock.Take(ctx, tx, treelock.ForTrees("A")); err != nil {
 				return err
 			}
+			treelock.HoldIssue(ctx, "TEST-1", 3)
 			return innerFailure
 		})
 		if !errors.Is(err, innerFailure) {
@@ -204,6 +205,12 @@ func TestASavepointRolledBackForgetsItsTreeKeys(t *testing.T) {
 		}
 		if got := treelock.HeldOf(ctx).Mark(); got != before {
 			t.Errorf("held mark after rollback = %v, want %v", got, before)
+		}
+		if err := treelock.CheckIssueCopy(ctx, "TEST-1", 5, 5); err != nil {
+			t.Errorf("a copy of the row as it stands after the rollback: %v", err)
+		}
+		if err := treelock.CheckIssueCopy(ctx, "TEST-1", 4, 5); err == nil {
+			t.Error("a copy from before the row that the transaction found after the rollback was taken: it was compared with the forgotten one")
 		}
 		var held int
 		if err := tx.QueryRow(ctx, `select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and classid = 1208003 and granted`).Scan(&held); err != nil {

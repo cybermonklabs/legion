@@ -34,7 +34,7 @@ func controllerOrders(stdout, stderr io.Writer) []*cobra.Command {
 		controllerOrder("cancel-turn", "end the turn that an agent is in; its conversation stays", &defaultWait, cancelTurnOrder, stdout, stderr),
 		controllerOrder("compact", "shorten the conversation of an agent that is in no turn", &compactWait, compactOrder, stdout, stderr),
 		controllerOrder("new-conversation", "start an agent that is in no turn again, in a new conversation", &defaultWait, newConversationOrder, stdout, stderr),
-		controllerOrder("replace-pod", "have the pod of an issue replaced, after its agents were asked to push their work", &defaultWait, replacePodOrder, stdout, stderr),
+		controllerOrder("replace-pod", "have the pod of an issue replaced, once no agent in it is in a turn or has an unfinished task", &defaultWait, replacePodOrder, stdout, stderr),
 	}
 }
 
@@ -167,7 +167,7 @@ func replacePodOrder(c *controllerCall) clicmd.Action {
 			if err := decodeAnswer(answer, &update); err != nil {
 				return err
 			}
-			said := "opened round %s: %s. Legion asks the agents to push their work, and does not check that they did before it replaces the pod\n"
+			said := "opened round %s: %s. Legion replaces the pod once no agent in it is in a turn or has an unfinished task. Work that is not pushed by then is lost with the pod's disk\n"
 			if !update.Opened {
 				said = "round %s was open already: %s\n"
 			}

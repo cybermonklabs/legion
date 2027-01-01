@@ -5,6 +5,7 @@ import type { CommentThreadPage } from "@legion/contracts";
 
 import { getMyState, putIssueState } from "./api";
 import { type LargeConversation, seedLargeConversation } from "./conversation-large-seed";
+import { viewPanel } from "./issue-views";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
 import { sqlLiteral } from "./seed";
@@ -410,7 +411,7 @@ test.describe(() => {
       );
       await openIssue(page, seed);
       await pressConversation(page);
-      const panel = page.getByRole("tabpanel", { name: "Conversation" });
+      const panel = viewPanel(page, "All");
       await Promise.all([
         expect
           .soft(

@@ -98,10 +98,6 @@ func runLeased(ctx context.Context, c clock.Clock, logger *slog.Logger, leases L
 	}
 }
 
-func RunLeasedAfterEachPass(ctx context.Context, leases Leases, name string, interval time.Duration, pass func(context.Context, time.Duration) time.Duration) {
-	RunLeasedAfterEachPassOn(ctx, clock.Real(), nil, leases, name, interval, pass)
-}
-
 func RunLeasedAfterEachPassTo(ctx context.Context, logger *slog.Logger, leases Leases, name string, interval time.Duration, pass func(context.Context, time.Duration) time.Duration) {
 	RunLeasedAfterEachPassOn(ctx, clock.Real(), logger, leases, name, interval, pass)
 }

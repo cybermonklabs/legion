@@ -239,12 +239,12 @@ func (f *pullRequestFake) serve(t *testing.T, build string) string {
 
 func requireNoEligiblePartialPullRequests(t *testing.T, pool *store.Pool, when string) {
 	t.Helper()
-	partials, err := delivery.ListPartialPullRequests(testwait.Context(t), pool)
-	if err != nil {
+	var partials int
+	if err := pool.QueryRow(testwait.Context(t), `select count(*) from delivery_pull_requests where partial and unfetchable_at is null`).Scan(&partials); err != nil {
 		t.Fatalf("%s, read eligible partial pull requests: %v", when, err)
 	}
-	if len(partials) > 0 {
-		t.Fatalf("%s, %d eligible partial pull requests leave the reconcile's counted handling producer active, so no handling snapshot can be taken", when, len(partials))
+	if partials > 0 {
+		t.Fatalf("%s, %d eligible partial pull requests leave the reconcile's counted handling producer active, so no handling snapshot can be taken", when, partials)
 	}
 }
 
@@ -408,7 +408,10 @@ func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, ttl time.Duration,
 	if err != nil {
 		return fmt.Errorf("read the events intake's hold before its renewal: %w", err)
 	}
-	subject, _, _ := strings.Cut(token, " start=")
+	subject, _, err := parseIntakeHoldToken(token)
+	if err != nil {
+		return err
+	}
 	reading := testwait.ReadingContext(t)
 	var observationErr error
 	var lastBindingCheck time.Time
@@ -435,7 +438,11 @@ func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, ttl time.Duration,
 		if err != nil {
 			return fmt.Sprintf("read the events intake's hold during its renewal: %v%s", err, bindingRead), false
 		}
-		nowSubject, _, _ := strings.Cut(nowToken, " start=")
+		nowSubject, _, err := parseIntakeHoldToken(nowToken)
+		if err != nil {
+			observationErr = err
+			return "", true
+		}
 		if nowHolder != holder || nowSubject != subject {
 			observationErr = fmt.Errorf("the events intake's hold changed from holder %s token %q to holder %s token %q before its renewal", holder, token, nowHolder, nowToken)
 			return "", true
@@ -455,6 +462,7 @@ func TestIntakeHoldRenewalAllowsPositionChangesButRejectsANewHolderOrSubject(t *
 	}{
 		{name: "the same subject with an advanced position", token: "_INBOX.held start=20"},
 		{name: "another subject", token: "_INBOX.other start=20", wantRejection: true},
+		{name: "a saved start that is no number", token: "_INBOX.held start=2x", wantRejection: true},
 		{name: "another holder", token: "_INBOX.held start=20", changeHolder: true, wantRejection: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -795,6 +803,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	if renewalErr != nil {
 		t.Fatal(renewalErr)
 	}
+	builds.current().awaitLinesQueuedSoFar(t)
 	cursor := builds.current().Output.Len()
 	waitForIntakeDecision(t, builds.current(), cursor, "after the events intake's hold renewed past its original expiry", bindingChanged)
 	requireStandby()

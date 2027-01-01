@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -106,14 +108,11 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	keywordSettleDocument(t, handler, documents, issue.PrimaryArtifactID, "after-delete")
 	history.keep("the answered ask's block leaves the document")
 	if _, err := database.Pool.Exec(ctx, `
-		update asks
-		   set state = 'resolved', answer = null,
-		       resolution = jsonb_build_object(
+		select by_hand.settle($1, 'resolved', null, jsonb_build_object(
 		         'kind', 'retracted',
 		         'reason', 'removed from the document in version 9',
 		         'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'),
-		         'at', now())
-		 where id = $1`, askID); err != nil {
+		         'at', now()))`, askID); err != nil {
 		t.Fatalf("write the retraction an older build's settlement wrote: %v", err)
 	}
 	apitest.WantStatus(t, "write the answered ask's block back", apitest.DispatchRequest(t, handler, http.MethodPost,
@@ -205,7 +204,7 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	history.keep("after A's commit")
 	requireReversedPair(t, database, pair.ID, aEvent.ID)
 
-	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+	if err := filltest.ToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the keyword table: %v", err)
 	}
 	history.keep("the end, after the fill")
@@ -311,7 +310,7 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 			t.Fatalf("empty the keyword table, its marks and its cursor (%s): %v", statement, err)
 		}
 	}
-	if err := textversions.FillToHorizon(t.Context(), filled.database, events.NewHorizon(filled.database.Pool), versions.HeadForm); err != nil {
+	if err := filltest.ToHorizon(t.Context(), filled.database, events.NewHorizon(filled.database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the keyword table again on the quiet database: %v", err)
 	}
 	if _, err := textversions.SweepToEnd(t.Context(), filled.database); err != nil {
@@ -396,14 +395,14 @@ func runKeywordFill(t *testing.T, server keywordServer, leases *store.RawLeasePo
 	serving := make(chan struct{})
 	close(serving)
 	config := textversions.Config{
-		Leases:        leases,
-		Horizon:       events.NewHorizon(server.database.Pool),
-		LoadSignal:    textversions.NewLoadSignal(leases),
-		PauseBackends: textversions.DefaultPauseBackends,
-		Serving:       serving,
+		Leases:  leases,
+		Horizon: events.NewHorizon(server.database.Pool),
+		Serving: serving,
 	}
 	return textversionstest.StartFill(t, func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error {
 		config.Events, config.Logger = wake, logger
+		config.Pause = textversions.NewPause(textversions.NewLoadSignal(leases), textversions.DefaultPauseBackends, clock.Real(), logger,
+			textversions.PauseLines{Paused: "paused", Continues: "continues", ReadError: "could not read database load"})
 		return textversions.Run(ctx, config)
 	})
 }
@@ -620,14 +619,10 @@ func keywordRound(t *testing.T, server keywordServer, round int, wake func()) []
 	return answers
 }
 
-var (
-	keywordUUID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-	keywordTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
-	keywordTook = regexp.MustCompile(`("[a-z_]+_ms"):\d+`)
-)
+var keywordTook = regexp.MustCompile(`("[a-z_]+_ms"):\d+`)
 
 func keywordMasked(body string) string {
-	masked := keywordTime.ReplaceAllString(keywordUUID.ReplaceAllString(body, "<uuid>"), "<time>")
+	masked := apitest.KeywordTime.ReplaceAllString(apitest.KeywordUUID.ReplaceAllString(body, "<uuid>"), "<time>")
 	return keywordTook.ReplaceAllString(masked, "$1:<ms>")
 }
 

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/heard_errors.go
++++ b/packages/envoy/internal/bus/heard_errors.go
+@@ -121,7 +121,7 @@
+ 	watch.from = h.nextLocked()
+ 	switch {
+ 	case watch.before == nil:
+-		watch.behind = watch.down || handled.reconnects != watch.reconnects
++		watch.behind = watch.down
+ 	case errors.Is(watch.before, nats.ErrPermissionViolation):
+ 		watch.behind = !SameError(handled.refusal, watch.before)
+ 	}

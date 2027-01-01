@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -62,7 +63,7 @@ func TestAPausedWorkerRecordsEachWriteUnderItsOwnTransaction(t *testing.T) {
 					args = []any{issue.PrimaryArtifactID}
 				}
 				_, err := tx.Exec(t.Context(), statement, args...)
-				sqlState(t, err, "40001")
+				sqlState(t, err, pgerrcode.SerializationFailure)
 				must(t, tx.Rollback(t.Context()))
 				retry := begin(t, f, pgx.RepeatableRead)
 				exec(t, retry, statement, args...)
@@ -150,7 +151,7 @@ func TestAVersionWriteWaitingOnASlotFollowsItsPrimaryArtifact(t *testing.T) {
 	drain(t, w, f)
 
 	change := begin(t, f, pgx.ReadCommitted)
-	must(t, upkeep.LockSlots(t.Context(), change, upkeep.ItemSlot("issue", issue.Key)))
+	storetest.HoldUpkeepSlot(t, change, "issue", issue.Key)
 	replacement := begin(t, f, pgx.ReadCommitted)
 	var xid string
 	must(t, replacement.QueryRow(t.Context(), `select pg_current_xact_id()::text`).Scan(&xid))

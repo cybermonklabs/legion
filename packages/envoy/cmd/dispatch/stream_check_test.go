@@ -145,7 +145,9 @@ func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
 	p := checkDispatchStartsWithoutNATS(t, hold.URL())
 	testwait.Receive(t, "the proxy to hold a NATS handshake", held)
 	hold.Release()
-	outbox := p.loggedLineAt(t, logLine("envoy nats reconnect attempt failed", "name", "dispatch-outbox"))
+	dialGaveUp := logLine("envoy nats reconnect attempt failed", "name", "dispatch-outbox")
+	p.awaitLoggedLine(t, dialGaveUp)
+	outbox := p.loggedLineAt(t, dialGaveUp)
 	if checked := p.loggedLineAt(t, logLineStarting("dispatch: NATS did not answer at start")); outbox.After(checked) {
 		t.Fatalf("the outbox's first dial gave up %s after the start's stream check: the start waited for the two one after the other", outbox.Sub(checked))
 	}
@@ -292,25 +294,30 @@ func streamCheckBus(t *testing.T, url string) (*natsgo.Conn, natsgo.JetStreamCon
 	return conn, js
 }
 
+func provisionStreamsBesideNotifications(t *testing.T, js natsgo.JetStreamContext) {
+	t.Helper()
+	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
+		t.Fatalf("provision private-projects bucket: %v", err)
+	}
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
+		t.Fatalf("provision CI evidence streams: %v", err)
+	}
+}
+
 func waitForStreamHealthAndMetric(t *testing.T, p *dispatchProcess, missing []string, gauge int) {
 	t.Helper()
 	line := fmt.Sprintf("envoy_dispatch_nats_stream_missing{stream=%q} %d\n", testnatsstream.NotificationsStream, gauge)
-	var last string
-	if !testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
+	testwait.UntilPolling(t, 100*time.Millisecond, fmt.Sprintf("missing_streams = %q and the stream metric = %d", missing, gauge), func() (withOutput[string], bool) {
 		status, health := p.health(t)
 		if status != http.StatusOK || !health.OK || health.NATS == nil || !*health.NATS || health.MissingStreams == nil || !slices.Equal(*health.MissingStreams, missing) {
-			last = fmt.Sprintf("/healthz: %d %+v", status, health)
-			return false
+			return readWith(fmt.Sprintf("/healthz: %d %+v", status, health), p.Output), false
 		}
 		body := p.call(t, http.MethodGet, "/metrics", "", http.StatusOK)
 		if !strings.Contains(string(body), line) {
-			last = fmt.Sprintf("/metrics lacks %q", line)
-			return false
+			return readWith(fmt.Sprintf("/metrics lacks %q", line), p.Output), false
 		}
-		return true
-	}) {
-		t.Fatalf("missing_streams = %q and stream metric = %d did not appear within 15 s; last %s:\n%s", missing, gauge, last, p.Output)
-	}
+		return readWith("both", p.Output), true
+	})
 }
 
 type streamCheckEvent struct {

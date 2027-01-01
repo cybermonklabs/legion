@@ -2,7 +2,7 @@
   --proof-outline-size: 24px;
   --proof-outline-height: 24px;
   position: fixed;
-  z-index: 190;
+  z-index: var(--layer-popup);
   display: flex;
   width: var(--proof-outline-size);
   transform: translate(-100%, -50%);
@@ -36,9 +36,9 @@
 
 .proof-outline-drop-line {
   position: fixed;
-  z-index: 1000;
+  z-index: var(--layer-popup);
   height: 2px;
-  background: #2563eb;
+  background: var(--color-page-question);
   pointer-events: none;
 }
 

@@ -160,7 +160,7 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: selected, Title: "Fresh issue", ResolvedRepo: "acme/widgets", Status: "todo", Rank: "m", HandedOver: true, LastSeq: 2},
 		{Key: operatorTree, Title: "Existing operator tree", ResolvedRepo: "acme/widgets", Status: "todo", Rank: "n", HandedOver: true, LastSeq: 3},
-	}, 0, intake.DispatchConsumerPosition{Idle: true})
+	}, intake.NoBarrier(), intake.DispatchConsumerPosition{Idle: true})
 	if got := readIssue(t, pool, selected); got.Key != selected || got.Generation != 1 {
 		t.Fatalf("first Legion admission: %+v", got)
 	}
@@ -376,20 +376,18 @@ func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) 
 			}
 			before := machine.Claim()
 			launches := len(launchesSince(r.rt, owner.Token, 0))
-			_ = machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
-				Locator: *before.Locator, Kind: runtime.Gone, At: time.Now(),
-			}})
-			testwait.Returns(t, "the lost root architect's failure to settle", machine.Wait)
+			const refused = "session name not its own"
+			_ = machine.Handle(ctx, supervise.SessionConflict{Claim: owner.Token, Reason: refused})
+			testwait.Returns(t, "the root architect's failure to settle", machine.Wait)
 			failed, found, err := r.st.ClaimOfProject(ctx, owner.Project, owner.Token)
-			if err != nil || !found || failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseDied ||
-				failed.Budgets.LaunchFailures != 1 || failed.LastDeathCause != "gone" || failed.Failure != "launch failures ran out" ||
-				failed.Session != before.Session || failed.SessionFile != before.SessionFile {
-				t.Fatalf("lost architect: found=%t, error=%v, state=%s, cause=%s, launch failures=%d, death=%q, failure=%q, same session=%t",
-					found, err, failed.State, failed.FailureCause, failed.Budgets.LaunchFailures, failed.LastDeathCause, failed.Failure,
+			if err != nil || !found || failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseLaunchRefused ||
+				failed.Failure != refused || failed.Session != before.Session || failed.SessionFile != before.SessionFile {
+				t.Fatalf("failed architect: found=%t, error=%v, state=%s, cause=%s, failure=%q, same session=%t",
+					found, err, failed.State, failed.FailureCause, failed.Failure,
 					failed.Session == before.Session && failed.SessionFile == before.SessionFile)
 			}
 			if got := len(launchesSince(r.rt, owner.Token, 0)); got != launches {
-				t.Fatalf("the lost architect made %d more launches after spending its budget, want none", got-launches)
+				t.Fatalf("the failed architect made %d more launches, want none", got-launches)
 			}
 			r.drainFailedOwnerPrerequisite(t, owner, "worker-died")
 			r.notices.mu.Lock()
@@ -1353,7 +1351,7 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 		}
 		if key == selected {
 			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				_, err := record.NewStore().MarkProcessed(ctx, tx, codexAdmissionSource(cfg.Project), key)
+				_, err := record.NewStore().MarkProcessed(ctx, tx, CodexAdmissionSource(cfg.Project), key)
 				return err
 			}); err != nil {
 				t.Fatalf("record the selected issue's first admission: %v", err)

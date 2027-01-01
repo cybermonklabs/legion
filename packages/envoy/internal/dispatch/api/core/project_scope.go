@@ -8,11 +8,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,15 +30,67 @@ func (s *Server) BrokerCredentialActor(r *http.Request) (model.Actor, bool, erro
 	return actor, true, nil
 }
 
-func (s *Server) CallerProject(r *http.Request) (string, bool, error) {
+// ProjectTie is the one project that a credential is bound to. The zero value binds it to none. A
+// token that lost its project stays bound: every project is closed to it by the binding, and the
+// binding names none.
+type ProjectTie struct {
+	project string
+	gone    bool
+}
+
+// TiedTo binds a credential to project, and to none where project is empty.
+func TiedTo(project string) ProjectTie { return ProjectTie{project: project} }
+
+// Tied reports whether the credential is bound at all.
+func (tie ProjectTie) Tied() bool { return tie.gone || tie.project != "" }
+
+// Is reports whether the credential is bound to exactly this project. One that is bound to none
+// meets the empty project of a record that names none, and one that lost its project meets no
+// record at all.
+func (tie ProjectTie) Is(project string) bool { return !tie.gone && tie.project == project }
+
+// Allows reports whether the binding leaves this project open, as it does for a credential that is
+// bound to none.
+func (tie ProjectTie) Allows(project string) bool { return !tie.Tied() || tie.Is(project) }
+
+// Key is the bound project's key, empty where there is none to name.
+func (tie ProjectTie) Key() string { return tie.project }
+
+// Named is how a refusal says what the credential is bound to. It never names a lost project.
+func (tie ProjectTie) Named() string {
+	if tie.gone {
+		return "no project any more"
+	}
+	return "project " + tie.project
+}
+
+// Credential is what the binding covers for reader, the person of token as the request reads them. A
+// token that writes by its list alone (access.WritesByItsListAlone) reaches its project whether or not reader
+// sees it. Token is nil where reader already holds such a token's project (HoldListed).
+func (tie ProjectTie) Credential(reader model.Viewer, token *model.Credential) access.Credential {
+	if tie.gone {
+		return access.Credential{Lost: true, Restricted: reader.Restricted}
+	}
+	return access.CredentialOf(token, reader, tie.project)
+}
+
+// TieOf is the project that an admitted caller's credential is bound to. Of the tokens that lost
+// their projects a named one and a results one are, since no other was bound to its list.
+func TieOf(actor model.Actor) ProjectTie {
+	if token := actor.Credential; token != nil && token.LostProjects && (token.ProjectScope == cipheroauth.ProjectScopeNamed || token.ResultsOnly) {
+		return ProjectTie{gone: true}
+	}
+	return TiedTo(Deref(actor.Project))
+}
+
+// CallerProject is the project that the request's broker token is bound to. Every other
+// credential is bound to none.
+func (s *Server) CallerProject(r *http.Request) (ProjectTie, error) {
 	actor, broker, err := s.BrokerCredentialActor(r)
-	if err != nil {
-		return "", false, err
+	if err != nil || !broker {
+		return ProjectTie{}, err
 	}
-	if !broker || actor.Project == nil || *actor.Project == "" {
-		return "", false, nil
-	}
-	return *actor.Project, true, nil
+	return TieOf(actor), nil
 }
 
 func (s *Server) CallerSession(r *http.Request) (string, bool, error) {
@@ -65,29 +117,30 @@ func ProjectPathOf(stated ProjectPathForAPI, pattern string) ProjectPathForAPI {
 		}
 	}
 	switch {
-	case addresses(pattern, "/issues/{key}"):
+	case Addresses(pattern, "/issues/{key}"):
 		return ProjectPathIssueForAPI
-	case addresses(pattern, "/projects/{key}"):
+	case Addresses(pattern, "/projects/{key}"):
 		return ProjectPathProjectForAPI
-	case addresses(pattern, "/artifacts/{id}"):
+	case Addresses(pattern, "/artifacts/{id}"):
 		return ProjectPathArtifactForAPI
-	case addresses(pattern, "/asks/{id}"):
+	case Addresses(pattern, "/asks/{id}"):
 		return ProjectPathAskForAPI
-	case addresses(pattern, "/comments/{id}"):
+	case Addresses(pattern, "/comments/{id}"):
 		return ProjectPathCommentForAPI
-	case addresses(pattern, "/messages/{id}"):
+	case Addresses(pattern, "/messages/{id}"):
 		return ProjectPathMessageForAPI
-	case addresses(pattern, "/results/{id}"):
+	case Addresses(pattern, "/results/{id}"):
 		return ProjectPathResultForAPI
 	}
 	return ProjectPathNoneForAPI
 }
 
-func addresses(pattern, prefix string) bool {
+func Addresses(pattern, prefix string) bool {
 	return pattern == prefix || strings.HasPrefix(pattern, prefix+"/")
 }
 
 func IssueProject(ctx context.Context, q Queryer, key string) (project string, private bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
 	return ScanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
 		from public.issues i
@@ -96,27 +149,20 @@ func IssueProject(ctx context.Context, q Queryer, key string) (project string, p
 	`, key))
 }
 
-// isRowID says that value is an id in a spelling that a query may take as it stands. uuid.Parse
-// also takes a URN and any two characters around an id, and PostgreSQL refuses both.
-func isRowID(value string) bool {
-	_, err := uuid.Parse(value)
-	_, stored := access.CanonicalID(value)
-	return err == nil && stored
-}
-
-func CheckIssueProject(ctx context.Context, q Queryer, caller, checkIssue string) (string, bool, error) {
+func CheckIssueProject(ctx context.Context, q Queryer, caller ProjectTie, checkIssue string) (string, bool, error) {
 	project, private, err := IssueProject(ctx, q, checkIssue)
 	if err != nil {
 		return "", false, err
 	}
 	if project == "" {
 		return "", false, Errorf(apicode.ProjectScope,
-			"this request's credential names project %s, and the check's issue %s belongs to no project", caller, checkIssue)
+			"this request's credential names %s, and the check's issue %s belongs to no project", caller.Named(), checkIssue)
 	}
 	return project, private, nil
 }
 
 func ProjectVisibility(ctx context.Context, q Queryer, key string) (private, found bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
 	err = q.QueryRow(ctx, `select visibility = 'private' from projects where key = $1`, key).Scan(&private)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
@@ -147,21 +193,10 @@ func Unaddressed(err error) bool {
 // name and an invented one would say something about what exists. withinProjectScope answers it
 // (refuseRetractionOfUncoveredCheck), and planStatusChangeOn answers it for a named issue
 // whose project turned private after withinProjectScope, so each answers as for a target that does
-func OutsideProjectScopeError(covers string) *apicode.Refused {
+func OutsideProjectScopeError(covers ProjectTie) *apicode.Refused {
 	return Errorf(apicode.ProjectScope,
-		"this request's credential names project %s, and this write resolves to no project", covers)
-}
-
-func AddressesOneSession(route ApiRoute) bool {
-	return route.Scope == ScopeSessionForAPI && route.SessionPath != ""
-}
-
-func (s *Server) SignInRequired(r *http.Request) (string, bool, error) {
-	actor, broker, err := s.BrokerCredentialActor(r)
-	if err != nil || SignInRefusal(actor, broker) == nil {
-		return "", false, err
-	}
-	return *actor.Service, true, nil
+		"this request's credential names %s, and this write resolves to no project that it may write: the target does not exist, "+
+			"or the person the credential acts for is not on its project's list, which the project's owner can change", covers.Named())
 }
 
 func SignInRefusal(actor model.Actor, broker bool) error {
@@ -174,7 +209,7 @@ func SignInRefusal(actor model.Actor, broker bool) error {
 		*actor.Service)
 }
 
-var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic, ciphertoken.ProjectScopeDeploys}
+var writingServiceScopes = []string{cipheroauth.ProjectScopeNamed, cipheroauth.ProjectScopePublic, cipheroauth.ProjectScopeDeploys}
 
 func writesAsItsService(credential *model.Credential) bool {
 	return credential != nil && slices.Contains(writingServiceScopes, credential.ProjectScope)

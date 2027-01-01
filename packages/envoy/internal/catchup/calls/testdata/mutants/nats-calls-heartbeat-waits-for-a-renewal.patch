@@ -1,0 +1,15 @@
+# nats-calls-heartbeat-waits-for-a-renewal: a heartbeat asks for what only a list needs.
+# package: ./internal/catchup/calls/
+# must fail: TestOnlyARenewalLetsAHeartbeatPass
+# must fail: TestAListWaitsForEachSliceAndAHeartbeatDoesNot
+--- a/packages/envoy/internal/catchup/calls/stands.go
++++ b/packages/envoy/internal/catchup/calls/stands.go
+@@ -53,7 +53,7 @@
+ 
+ func (c *Calls) takeOff(ctx context.Context, conn *nats.Conn, store *stores.Store, session string) (lists.State, error) {
+ 	for {
+-		at, err := c.settings.Keeper.Settle(ctx, store, session, lists.Ask{})
++		at, err := c.settings.Keeper.Settle(ctx, store, session, lists.Ask{AllSlices: true})
+ 		if err != nil || at.Newest == nil || at.Newest.Kind != kindList || len(at.NewestList.Topics) == 0 {
+ 			return at, err
+ 		}

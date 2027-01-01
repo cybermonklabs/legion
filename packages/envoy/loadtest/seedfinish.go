@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,12 +29,13 @@ const (
 	seedEmbedLogEvery = 15 * time.Minute
 )
 
-const searchCoveragePath = "/api/v1/search/coverage"
+const searchCoveragePath = "/api/v2/search-coverage"
 
 const (
 	sqlUnpublishedEvents = "select count(*) from public.events where published_at is null"
 	sqlBlockIndexTables  = "select to_regclass('public.document_block_versions') is not null and to_regclass('public.block_grammar_owed') is not null"
 	sqlBlockIndexOwed    = "select (select count(*) from public.document_block_versions where version is null) + (select count(*) from public.block_grammar_owed)"
+	sqlWindowsTables     = "select coalesce(array_agg(attrelid::regclass::text order by attrelid), '{}') from pg_attribute where attrelid in (to_regclass('public.document_block_versions'), to_regclass('public.comment_block_state'), to_regclass('public.message_block_state'), to_regclass('public.ask_block_state')) and attname = 'windows_owed_at' and not attisdropped"
 	sqlVacuumAnalyze     = "vacuum analyze"
 	sqlRequestKeysTable  = "select to_regclass('public.request_keys') is not null"
 	sqlRequestKeysDel    = "delete from public.request_keys"
@@ -86,7 +88,7 @@ type seedFinishFlags struct {
 func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the seeded dispatch database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&f.pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
-	fs.DurationVar(&f.timeout, "timeout", 15*time.Minute, "how long each wait on a Postgres count may take before it fails, a count that does not answer included")
+	fs.DurationVar(&f.timeout, "timeout", 15*time.Minute, "how long a Postgres count that seed-finish waits on may go without a new lowest value before the wait fails, and how long one read may take")
 	fs.StringVar(&f.url, "url", "", "Dispatch base URL; with it, seed-finish also waits for meaning search to embed the seed")
 	fs.StringVar(&f.tokenFile, "token-file", "", "file holding the Dispatch agent bearer, required with -url")
 	f.tokenGiven.register(fs, "token", "-token-file")
@@ -164,8 +166,8 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 		return err
 	}
 	var indexed bool
-	if err := db.QueryRow(ctx, sqlBlockIndexTables).Scan(&indexed); err != nil {
-		return fmt.Errorf("%s: %w", sqlBlockIndexTables, err)
+	if err := f.read(ctx, db, time.Now().Add(f.timeout), sqlBlockIndexTables, "", &indexed); err != nil {
+		return err
 	}
 	if indexed {
 		f.lg.Print("waiting for Dispatch's block-index backfill to finish")
@@ -175,22 +177,23 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	} else {
 		f.lg.Print("no block-index tables (a build older than migration 0121): no backfill to wait for")
 	}
+	if err := f.waitWindows(ctx, db); err != nil {
+		return err
+	}
 	if err := f.waitEmbedded(ctx); err != nil {
 		return err
 	}
 	var keyed bool
-	if err := db.QueryRow(ctx, sqlRequestKeysTable).Scan(&keyed); err != nil {
-		return fmt.Errorf("%s: %w", sqlRequestKeysTable, err)
+	if err := f.read(ctx, db, time.Now().Add(f.timeout), sqlRequestKeysTable, "", &keyed); err != nil {
+		return err
 	}
 	if keyed {
 		f.lg.Print("deleting the seed's idempotency keys (request_keys)")
 		if _, err := db.Exec(ctx, sqlRequestKeysDel); err != nil {
 			return fmt.Errorf("%s: %w", sqlRequestKeysDel, err)
 		}
-		bounded, cancel := context.WithTimeout(ctx, f.timeout)
-		defer cancel()
-		left, err := f.count(bounded, db, sqlRequestKeysCount, "")
-		if err != nil {
+		var left int64
+		if err := f.read(ctx, db, time.Now().Add(f.timeout), sqlRequestKeysCount, "", &left); err != nil {
 			return err
 		}
 		if left != 0 {
@@ -211,38 +214,65 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	return nil
 }
 
+func (f seedFinisher) waitWindows(ctx context.Context, db pgSession) error {
+	var tables []string
+	if err := f.read(ctx, db, time.Now().Add(f.timeout), sqlWindowsTables, "", &tables); err != nil {
+		return err
+	}
+	if len(tables) == 0 {
+		f.lg.Print("no table has windows_owed_at (an older build): no search windows to wait for")
+		return nil
+	}
+	f.lg.Print("waiting for Dispatch to write the search windows it owes")
+	return f.waitZero(ctx, db, sqlWindowsOwed(tables), "Dispatch still owes the search windows of %d documents, comments, messages and asks")
+}
+
+func sqlWindowsOwed(tables []string) string {
+	counts := make([]string, len(tables))
+	for i, table := range tables {
+		counts[i] = "(select count(*) from " + table + " where windows_owed_at is not null)"
+	}
+	return "select " + strings.Join(counts, " + ")
+}
+
 func (f seedFinisher) waitZero(ctx context.Context, db pgSession, query, pending string) error {
-	bounded, cancel := context.WithTimeout(ctx, f.timeout)
-	defer cancel()
-	last := ""
+	deadline, least, last := time.Now().Add(f.timeout), int64(math.MaxInt64), ""
 	for {
-		n, err := f.count(bounded, db, query, last)
-		if err != nil {
+		var n int64
+		if err := f.read(ctx, db, deadline, query, last, &n); err != nil {
 			return err
 		}
 		if n == 0 {
 			return nil
 		}
+		if n < least {
+			least, deadline = n, time.Now().Add(f.timeout)
+		}
 		last = fmt.Sprintf(" (at the last answer, "+pending+")", n)
-		if !sleepUntil(bounded, time.Now().Add(f.poll)) {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			return fmt.Errorf(pending+" after %s", n, seconds(f.timeout))
+		next := time.Now().Add(f.poll)
+		if next.After(deadline) {
+			next = deadline
+		}
+		if !sleepUntil(ctx, next) {
+			return ctx.Err()
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf(pending+", and that number has not fallen below %d for %s", n, least, seconds(f.timeout))
 		}
 	}
 }
 
-func (f seedFinisher) count(bounded context.Context, db pgSession, query, last string) (int64, error) {
-	var n int64
-	err := db.QueryRow(bounded, query).Scan(&n)
+func (f seedFinisher) read(ctx context.Context, db pgSession, deadline time.Time, query, last string, dest any) error {
+	bounded, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	err := db.QueryRow(bounded, query).Scan(dest)
 	switch {
 	case err == nil:
-		return n, nil
+		return nil
 	case errors.Is(bounded.Err(), context.DeadlineExceeded):
-		return 0, fmt.Errorf("%s: no answer before the wait's %s ended%s: %w", query, seconds(f.timeout), last, err)
+		return fmt.Errorf("%s: no answer before the wait's %s ended%s: %w", query, seconds(f.timeout), last, err)
 	default:
-		return 0, fmt.Errorf("%s: %w", query, err)
+		return fmt.Errorf("%s: %w", query, err)
 	}
 }
 

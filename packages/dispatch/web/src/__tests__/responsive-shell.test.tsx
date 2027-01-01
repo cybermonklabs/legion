@@ -1,11 +1,11 @@
 import { afterEach, beforeAll, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import type { Agent, IssueDetails, UserAgentState, UserAgentStates } from "../api/types";
+import type { Agent, InboxRow, IssueDetails, UserAgentState, UserAgentStates } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
 import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
@@ -14,6 +14,7 @@ import { commentThreadPage } from "./comment-fixture";
 import { jump, onFakeClock, onRealTurns } from "./fake-clock";
 import { nextFrame } from "./frames";
 import { tabComesBackTo } from "./held-press";
+import { answerMyInbox } from "./network";
 import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
@@ -27,7 +28,6 @@ import { conversationPage, IDS, treeNode } from "../features/conversation-tree/t
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { treeRowPath } from "../features/refs/page-routes";
-import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
 import { userPreferenceStorageKey } from "../features/shell/userPreference";
 import { FIRST_BACKOFF_MS } from "../features/writes/keyed-write";
 
@@ -98,12 +98,13 @@ const issue: IssueDetails = {
 };
 
 const originalApi = {
-  getAsksWaitingCount: api.getAsksWaitingCount,
+  getInbox: api.getInbox,
   getCredentialPending: api.getCredentialPending,
   getIssue: api.getIssue,
   getIssueReferences: api.getIssueReferences,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
+  getMyInbox: api.getMyInbox,
   getMyState: api.getMyState,
   listAgentMessages: api.listAgentMessages,
   listAgentStates: api.listAgentStates,
@@ -118,20 +119,13 @@ const originalApi = {
   listProjects: api.listProjects,
   whoAmI: api.whoAmI,
 };
-const originalMatchMedia = window.matchMedia;
-
+const { happyDOM, innerWidth } = window as unknown as {
+  happyDOM: { setViewport(size: { width: number }): void };
+  innerWidth: number;
+};
 function setViewport(width: number): void {
-  window.matchMedia = ((query: string) =>
-    ({
-      addEventListener: () => {},
-      addListener: () => {},
-      dispatchEvent: () => true,
-      matches: query === COMPACT_VIEWPORT_QUERY && width < 1280,
-      media: query,
-      onchange: null,
-      removeEventListener: () => {},
-      removeListener: () => {},
-    }) as MediaQueryList) as typeof window.matchMedia;
+  window.dispatchEvent(new Event("resize"));
+  happyDOM.setViewport({ width });
 }
 
 function renderShellAt(
@@ -191,7 +185,7 @@ function renderShellAt(
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
   api.getIssue = readIssue;
-  api.getAsksWaitingCount = async () => ({ count: waiting });
+  api.getMyInbox = (query) => answerMyInbox(query, waiting);
   api.listProjects = async () => [
     {
       created_at: "2026-09-10T00:00:00Z",
@@ -226,8 +220,9 @@ function renderShellAt(
 afterEach(() => {
   cleanup();
   Object.assign(api, originalApi);
-  window.matchMedia = originalMatchMedia;
+  setViewport(innerWidth);
   window.sessionStorage.removeItem("dispatch.agents.open:alice");
+  window.localStorage.removeItem("dispatch.shell.sidebar:alice");
 });
 
 test("tablet uses the drawer and bottom-sheet controls instead of hidden desktop landmarks", async () => {
@@ -552,10 +547,131 @@ test("a phone finds the pinned agents in the sidebar sheet", async () => {
 
   await user.click(await screen.findByRole("button", { name: "Open navigation" }));
   const sheet = await screen.findByRole("dialog", { name: "Navigation" });
-  await within(sheet).findByRole("link", { name: "Planner" });
+  await within(sheet).findByRole("link", { name: "Running Planner" });
   expect(
     within(sheet).getByRole("button", { name: "Unpin Planner from the sidebar" })
   ).toBeTruthy();
+});
+
+function stubOutlineReads(): { mockRestore(): void }[] {
+  return [
+    ...stubReads(),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({
+      agents: [],
+      issue_key: issue.key,
+      legion_registry: "ok",
+      people: [],
+    }),
+  ];
+}
+
+function openMenuBeforeInbox(): { bar: () => HTMLElement | null; read: () => Promise<void> } {
+  const inbox = Promise.withResolvers<InboxRow[]>();
+  api.getInbox = () => inbox.promise;
+  renderShellAt(390, 0, 0, [], "/");
+  const bar = () =>
+    document.querySelector<HTMLElement>("[data-inbox-phone-bar] [aria-label='Open navigation']");
+  return {
+    bar,
+    read: async () => {
+      inbox.resolve([]);
+      await waitFor(() => expect(bar()).not.toBeNull());
+    },
+  };
+}
+
+async function opensDrawerAsSafari(user: UserEvent, opener: HTMLElement): Promise<void> {
+  opener.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+  await user.click(opener);
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Close navigation" })).toHaveFocus()
+  );
+}
+
+async function pressMenuAsSafari(user: UserEvent): Promise<void> {
+  await opensDrawerAsSafari(user, await screen.findByRole("button", { name: "Open navigation" }));
+  expect(document.querySelector("[data-inbox-phone-bar]")).toBeNull();
+}
+
+test.each([
+  { at: "/", bar: "[data-inbox-phone-bar]", on: "the Inbox" },
+  {
+    at: "/issues/CORE-1/conversation?issue_page=new",
+    bar: "[data-issue-header]",
+    on: "the new issue page",
+  },
+])(
+  "Open navigation on $on, pressed as Safari presses it, gets the focus back when Escape closes the drawer",
+  async ({ at, bar }) => {
+    const user = userEvent.setup();
+    api.getInbox = async () => [];
+    const reads = stubOutlineReads();
+    const opener = () =>
+      document.querySelector<HTMLElement>(`${bar} [aria-label='Open navigation']`);
+    try {
+      renderShellAt(390, 0, 0, [], at);
+      await waitFor(() => expect(opener()).not.toBeNull());
+      await opensDrawerAsSafari(user, opener() as HTMLElement);
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("button", { name: "Close navigation" })).toBeNull();
+      expect(opener()).toHaveFocus();
+    } finally {
+      cleanup();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
+
+test.each(["while the drawer is open", "once Escape has closed it"])(
+  "Menu, pressed as Safari presses it before the Inbox is read, gives the focus to the Inbox bar's Open navigation when the Inbox comes %s",
+  async (came) => {
+    const user = userEvent.setup();
+    const { bar, read } = openMenuBeforeInbox();
+    await pressMenuAsSafari(user);
+    if (came === "while the drawer is open") await read();
+    await user.keyboard("{Escape}");
+    await read();
+    expect(bar()).toHaveFocus();
+  }
+);
+
+test.each([1100, 390])(
+  "the drawer that a window of %i px opens again gives the focus back to the control that had it, not to the button of an earlier press",
+  async (width) => {
+    const user = userEvent.setup();
+    const { read } = openMenuBeforeInbox();
+    await pressMenuAsSafari(user);
+    await read();
+    act(() => setViewport(1300));
+    const skip = await screen.findByRole("link", { name: "Skip to content" });
+    act(() => skip.focus());
+    act(() => setViewport(width));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Close navigation" })).toHaveFocus()
+    );
+    await user.keyboard("{Escape}");
+    expect(skip).toHaveFocus();
+  }
+);
+
+test("Open navigation in the new issue page's rail, pressed as Safari presses it, gets the focus back when Escape closes the drawer", async () => {
+  const user = userEvent.setup();
+  const reads = stubOutlineReads();
+  try {
+    renderShellAt(1440, 0, 0, [], "/issues/CORE-1/conversation?issue_page=new");
+    const opener = within(await screen.findByTestId("icon-rail")).getByRole("button", {
+      name: "Open navigation",
+    });
+    await opensDrawerAsSafari(user, opener);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("button", { name: "Close navigation" })).toBeNull();
+    expect(opener).toHaveFocus();
+  } finally {
+    cleanup();
+    for (const read of reads) read.mockRestore();
+  }
 });
 
 test("a phone gives open agents their own sheet and sleeps a linked second pane", async () => {
@@ -598,6 +714,74 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
       name: "Unpin Planner from the sidebar",
     })
   ).toBeInTheDocument();
+});
+
+function expectRailControls(bar: HTMLElement, names: readonly string[]) {
+  for (const name of names) within(bar).getByRole("button", { name });
+  for (const button of within(bar).getAllByRole("button")) {
+    const name = button.getAttribute("aria-label") ?? button.textContent;
+    expect(button, `${name} is not the shared control`).toHaveAttribute("data-design-focus");
+    expect(button, `${name} is not on the rail palette`).toHaveAttribute("data-palette", "rail");
+  }
+}
+
+test("the phone header and its drawer draw their buttons with the shared controls in the rail's colours", async () => {
+  const user = userEvent.setup();
+  renderShellAt(390);
+  const opener = await screen.findByRole("button", { name: "Open navigation" });
+  const header = opener.closest("header");
+  if (header === null) throw new Error("Open navigation stands in no header");
+  expectRailControls(header, ["Peek at the inbox without leaving this page", "Open navigation"]);
+  await user.click(opener);
+  const drawer = screen.getByRole("dialog", { name: "Navigation" });
+  await within(drawer).findByRole("link", { name: "Core" });
+  expectRailControls(drawer, ["Close navigation", "Hide projects", "Search", "New issue"]);
+  expect(
+    within(drawer).getByRole("navigation", { name: "Navigation" }).closest("[data-palette]"),
+    "the drawer's own markup reads no palette"
+  ).toHaveAttribute("data-palette", "rail");
+});
+
+test("the column and the narrow rail draw their buttons with the shared controls in the rail's colours", async () => {
+  const user = userEvent.setup();
+  renderShellAt(1440);
+  const hide = await screen.findByRole("button", { name: "Hide sidebar" });
+  const column = hide.closest("aside");
+  if (column === null) throw new Error("Hide sidebar stands in no column");
+  expectRailControls(column, ["Dispatch", "Hide projects", "Hide sidebar"]);
+  expect(
+    within(column).getByRole("navigation", { name: "Navigation" }).closest("[data-palette]"),
+    "the column's own markup reads no palette"
+  ).toHaveAttribute("data-palette", "rail");
+  await user.click(hide);
+  expectRailControls(screen.getByTestId("sidebar-rail"), ["Show sidebar"]);
+});
+
+test("the Open agents button, an open agent's grip and open beside, and a pane's open beside draw their signs as shapes", async () => {
+  const drawn = (control: HTMLElement) => ({
+    shape: control.querySelector("svg")?.getAttribute("data-icon"),
+    text: control.textContent,
+  });
+  api.getMyAgentState = async () => ({});
+  api.listAgentMessages = async () => [];
+  renderShellAt(1440, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
+  const column = await screen.findByTestId("open-agents-column");
+  const button = (name: string) => within(column).findByRole("button", { name });
+  expect(drawn(await button("Drag to reorder Planner"))).toEqual({ shape: "grip", text: "" });
+  expect(drawn(await button("Open Planner to the side"))).toEqual({
+    shape: "square-plus",
+    text: "",
+  });
+  expect(drawn(await screen.findByRole("button", { name: "Open next agent to the side" }))).toEqual(
+    { shape: "square-plus", text: "" }
+  );
+
+  cleanup();
+  renderShellAt(1024, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
+  expect(drawn(await screen.findByRole("button", { name: "Open agents" }))).toEqual({
+    shape: "rows",
+    text: "",
+  });
 });
 
 test.each([
@@ -654,10 +838,6 @@ test("Open next agent to the side keeps the focus and says why when, on a wide w
     "dispatch.agents.open:alice",
     JSON.stringify(["planner-session", "reviewer-session"])
   );
-  const { happyDOM, innerWidth: windowWidth } = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
-    innerWidth: number;
-  };
   const sizes = installResizeObserver();
   let areaWidth = 1000;
   const rect = Element.prototype.getBoundingClientRect;
@@ -683,7 +863,7 @@ test("Open next agent to the side keeps the focus and says why when, on a wide w
 
     areaWidth = 700;
     act(() => {
-      happyDOM.setViewport({ width: windowWidth - 300 });
+      setViewport(1300);
       sizes.resize();
     });
     await waitFor(() =>
@@ -692,7 +872,6 @@ test("Open next agent to the side keeps the focus and says why when, on a wide w
     await act(() => nextFrame());
     expect(beside).toHaveFocus();
   } finally {
-    act(() => happyDOM.setViewport({ width: windowWidth }));
     boxes.mockRestore();
     sizes.restore();
   }
@@ -764,18 +943,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
       return answer.promise;
     }
   );
-  const outlineReads = [
-    ...stubReads(),
-    spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
-    spyOn(api, "listHandoffs").mockResolvedValue([]),
-  ];
-  const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [],
-    issue_key: issue.key,
-    legion_registry: "ok",
-    people: [],
-  });
+  const outlineReads = stubOutlineReads();
   try {
     await screen.findByText("Loading issue…");
     await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
@@ -805,7 +973,6 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
   } finally {
     cleanup();
     client.clear();
-    collaborators.mockRestore();
     for (const read of outlineReads) read.mockRestore();
   }
 });
@@ -819,9 +986,9 @@ function answerInboxAndSettings(): void {
   api.getDeliverySettings = async () => null;
   api.getLegionDaemon = async () => null;
   api.getPushPublicKey = async () => ({ public_key: null });
-  api.getSignIns = async () => ({ signins: [] });
+  api.getSignIns = async () => [];
   api.listAgentTokens = async () => [];
-  api.listArchitectureSources = async () => [];
+  api.listProjectArchitectureSources = async () => [];
   api.listProjectDefaultAssignees = async () => [];
 }
 

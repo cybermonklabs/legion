@@ -4,6 +4,7 @@
 
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { viewPanel } from "./issue-views";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -100,7 +101,7 @@ test("tree-child-issue: a child issue with an empty tree keeps today's Conversat
   await comment(held, `dispatch://${held}`, "A thought written in the child's tree.");
 
   await page.goto(`/issues/${empty}/conversation?conversation=tree`);
-  const panel = page.locator("#issue-conversation-panel");
+  const panel = viewPanel(page, "All");
   await expect(panel.getByRole("form", { name: "Comment composer" })).toBeVisible();
   await expect(panel.getByTestId("tree-tab"), "no tree on the empty child").toHaveCount(0);
   await expect(

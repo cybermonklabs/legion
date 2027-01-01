@@ -123,6 +123,53 @@ test("Escape pressed outside an open dialog still closes it", async () => {
   }
 });
 
+function Notice(): ReactNode {
+  return (
+    <section className="z-(--layer-notice)">
+      <button type="button">Reload</button>
+      <button type="button">Dismiss</button>
+    </section>
+  );
+}
+
+const focusedName = () => document.activeElement?.textContent;
+
+for (const nested of [false, true]) {
+  test(`Tab leads from ${nested ? "a dialog inside another" : "an open dialog"} through each control of the notice above it and back`, async () => {
+    const user = userEvent.setup();
+    const rename = (
+      <Dialog label="Rename" onClose={() => undefined} open>
+        <button type="button">Save</button>
+      </Dialog>
+    );
+    const view = render(
+      <KeymapProvider>
+        <button type="button">Behind</button>
+        {nested ? (
+          <Dialog label="Move" onClose={() => undefined} open>
+            {rename}
+          </Dialog>
+        ) : (
+          rename
+        )}
+        <Notice />
+      </KeymapProvider>
+    );
+    try {
+      act(() => view.getByRole("button", { name: "Save" }).focus());
+      const walked: unknown[] = [];
+      for (const shift of [false, false, false, true, true, true]) {
+        await user.tab({ shift });
+        walked.push(focusedName());
+      }
+      const first = "First control of Rename";
+      expect(walked).toEqual(["Reload", "Dismiss", first, "Dismiss", "Reload", "Save"]);
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
 test("Escape closes only the innermost of two nested open dialogs", async () => {
   const user = userEvent.setup();
   const closed = { picker: 0, sheet: 0 };
@@ -532,6 +579,50 @@ test("an Enter or a Space typed in the first frame of a dialog that names its Co
     view.unmount();
   }
 });
+
+function NamesAListOpener({ held, onSend }: { held: boolean; onSend: () => void }): ReactNode {
+  const opener = useRef<HTMLButtonElement>(null);
+  const dialog = useDialog<HTMLDivElement>({
+    initialFocusRef: opener,
+    onClose: () => {},
+    open: true,
+  });
+  return (
+    <div aria-label="New message" ref={dialog.containerRef} role="dialog">
+      <button onClick={onSend} type="button">
+        Send
+      </button>
+      <button aria-haspopup="listbox" disabled={held} ref={opener} type="button">
+        Recipients
+      </button>
+    </div>
+  );
+}
+
+for (const held of [false, true]) {
+  test(`a dialog that names a control which opens a list gives the focus ${held ? "to its first control with the frame where that one is disabled" : "to it as the dialog opens"}`, () => {
+    let sent = 0;
+    const frames = holdFrames();
+    const view = render(
+      <KeymapProvider>
+        <NamesAListOpener held={held} onSend={() => (sent += 1)} />
+      </KeymapProvider>
+    );
+    try {
+      const atOnce = held
+        ? view.getByRole("dialog")
+        : view.getByRole("button", { name: "Recipients" });
+      expect(document.activeElement).toBe(atOnce);
+      frames.run();
+      const after = view.getByRole("button", { name: held ? "Send" : "Recipients" });
+      expect(document.activeElement).toBe(after);
+      expect(sent).toBe(0);
+    } finally {
+      frames.restore();
+      view.unmount();
+    }
+  });
+}
 
 test("a focus moved off a dialog's named text field to the body before its first frame stays on the body", async () => {
   const user = userEvent.setup();

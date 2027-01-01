@@ -100,7 +100,7 @@ func TestTheControllerGivesItsOrdersWithTheSecretItWasStartedWith(t *testing.T) 
 		{"a new conversation", true, append([]string{"new-conversation"}, agent...), "/legion/v1/claims/fresh-session",
 			map[string]string{"claim": string(architectClaim)}, "started the agent in a new conversation\n"},
 		{"a replacement of a pod", true, []string{"replace-pod", "--issue", "LEGION-208"}, "/legion/v1/issues/pod-update",
-			map[string]string{"issue": "LEGION-208"}, "opened round round-1: the controller asked for it. Legion asks the agents to push their work, and does not check that they did before it replaces the pod\n"},
+			map[string]string{"issue": "LEGION-208"}, "opened round round-1: the controller asked for it. Legion replaces the pod once no agent in it is in a turn or has an unfinished task. Work that is not pushed by then is lost with the pod's disk\n"},
 		{"a replacement that was asked for before", false, []string{"replace-pod", "--issue", "LEGION-208"}, "/legion/v1/issues/pod-update",
 			map[string]string{"issue": "LEGION-208"}, "round round-1 was open already: the controller asked for it\n"},
 	} {

@@ -88,7 +88,12 @@ func TestTheLastReportOfAProgramThatDiedCountsBeforeItsLaunchIsRetired(t *testin
 	m.Wait()
 
 	runs := newTaskwayRuns()
-	runs.sends(savedReports{launches: st, dispatch: board, log: quietLogger()})
+	runs.sends(savedReports{
+		launches: st, dispatch: board, log: quietLogger(),
+		tellArchitect: func(context.Context, string, string, string) error { return nil },
+		now:           clock.Now, keepNotice: func(context.Context, string, string, string, time.Time) error { return nil },
+		noticeProcessed: func(context.Context, string) (bool, error) { return false, nil },
+	})
 	worker := runWorker(t, &roleDaemon{runs: runs, role: launch.Claim, open: make(chan struct{})})
 	answer := worker.save(savedReportFile(t, func(saved *launcherwire.SavedReport) { saved.Launch = 1 }))
 	worker.kill()
@@ -161,7 +166,7 @@ func (d *reportingDispatch) SubmitRunReportBody(_ context.Context, issue, run, _
 	}
 	d.events = append(d.events, fmt.Sprintf("report of launch %d: %s", sent.Launch, receipt.Status))
 	answer, err := json.Marshal(receipt)
-	return dispatch.ReportAnswer{Status: http.StatusOK, Body: answer, Echoed: true}, err
+	return dispatch.ReportAnswer{Status: http.StatusOK, Body: answer, Receipt: receipt, Echoed: true}, err
 }
 
 func (d *reportingDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
@@ -206,7 +211,7 @@ func (d *roleDaemon) StartTask(context.Context) (agentrun.StartAnswer, error) {
 
 func (d *roleDaemon) TurnEnded(context.Context, journal.End) error { return nil }
 
-func (d *roleDaemon) SendReport(ctx context.Context, file json.RawMessage) (int, string, error) {
+func (d *roleDaemon) SendReport(ctx context.Context, _ string, file json.RawMessage) (int, string, error) {
 	return d.runs.SendReport(ctx, d.role, file)
 }
 
@@ -225,8 +230,16 @@ type workerRun struct {
 	returned chan error
 }
 
-func runWorker(t *testing.T, daemon *roleDaemon) *workerRun {
+type workerDaemon interface {
+	agentrun.Daemon
+	worker() *roleDaemon
+}
+
+func (d *roleDaemon) worker() *roleDaemon { return d }
+
+func runWorker(t *testing.T, daemon workerDaemon) *workerRun {
 	t.Helper()
+	role := daemon.worker()
 	dir := testtmp.Dir(t, "agent.sock")
 	for _, name := range []string{"config", "work"} {
 		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
@@ -238,10 +251,10 @@ func runWorker(t *testing.T, daemon *roleDaemon) *workerRun {
 		t.Fatal(err)
 	}
 	settings := agentrun.Settings{
-		Agent: agentrun.Agent{Issue: custodyTestIssue, Role: string(daemon.role)}, Run: "g1",
+		Agent: agentrun.Agent{Issue: custodyTestIssue, Role: string(role.role)}, Run: "g1",
 		Directory: filepath.Join(dir, "work"), Environment: []string{"PATH=/usr/bin"},
 		SkillInstaller: "/opt/legion/bin/activate-role", RoleType: "implementer",
-		Socket: filepath.Join(dir, "agent.sock"), Journal: filepath.Join(dir, "journal"), Saved: filepath.Join(dir, "saved"),
+		Socket: filepath.Join(dir, "agent.sock"), Clients: filepath.Join(dir, "acp.sock"), Journal: filepath.Join(dir, "journal"), Saved: filepath.Join(dir, "saved"),
 		Log: quietLogger(),
 	}
 	program, err := claudecode.Prepare(claudecode.Settings{
@@ -264,7 +277,7 @@ func runWorker(t *testing.T, daemon *roleDaemon) *workerRun {
 		stop()
 		<-over
 	})
-	testwait.Receive(t, "the agent program runs", daemon.open)
+	testwait.Receive(t, "the agent program runs", role.open)
 	return run
 }
 

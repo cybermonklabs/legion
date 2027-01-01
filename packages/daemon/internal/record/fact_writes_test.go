@@ -279,7 +279,7 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 				must(t, store.PutDispatchIssue(ctx, tx, reading))
 				sql(`insert into dispatch_issue_refills (project) values ('LEGION') on conflict (project) do update set refilled_at = null`)(t, ctx, tx)
 			}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-				_, _, err := store.TakeDispatchRefill(ctx, tx, "LEGION")
+				_, _, err := store.TakeDispatchRefill(ctx, tx, "LEGION", nil)
 				must(t, err)
 			}, marks: true},
 		{name: "a root's ask", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {

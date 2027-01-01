@@ -1,6 +1,93 @@
 ---
 title: Backfills
 ---
+### Filling the keys of stored rows
+
+A row of Dispatch belongs to a project or to an owner, which its key columns name.
+A migration adds those columns empty, with a trigger that sets them on each later insert, and one background job of the server fills the rows stored before it (`store.FillKeysInBackground`).
+The job starts after boot and holds the lease `key-fill`, so one process fills at a time.
+On a database that already held rows when the job's control row was made, the job starts paused, and an operator starts it with one statement; on a new database it runs at once.
+It keeps to a share of the time and a write-ahead log rate, which `duty` and `wal_bytes_per_second` of the same row (`key_fill_control`) set.
+An operator changes them with one SQL statement, `update key_fill_control set duty = 0.125, wal_bytes_per_second = 1048576;`, and the job keeps to the new pace from its next batch, with no restart.
+Where `watched_until` of that row holds a time, a program watches the fill and moves the time on.
+Once the time has passed, the job stops on purpose, and it goes on by itself after that program is repaired or restarted.
+Empty, the default, asks for no watch.
+Before each commit the job checks that the batch changed nothing but keys; the counts that the server's triggers add to `embeddings_write_counts` for each write of `embeddings` are no fault.
+A batch that would change anything else is rolled back, and the job pauses itself with the reason in `stopped_because` of that row, until somebody has repaired the cause and cleared the stop with `envoy-dispatch key-fill clear-stop`.
+A step whose statement fails at every try stops the job in the same way.
+The [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#key-fill) has the operator's steps, and says what happens while the meaning vector fill runs too.
+It starts each table with batches of 64 blocks.
+A batch has half the connection's current PostgreSQL `deadlock_timeout` to take its progress-row lock, fill its rows and commit.
+The server's `transaction_timeout` bounds that whole span, including time between statements and the commit, rather than giving each statement a new budget.
+Before it prepares a statement that fills rows, and again before it runs the statement, the batch sets `statement_timeout` to nine tenths of the time that its transaction has left, so an overrun cancels the statement and keeps the connection.
+With less than 10 ms left it sets nothing, because a limit that rounds to 0 would be none.
+The fill retries from its committed progress at half the batch size, after a one-second pause.
+The first run of a fill statement on a connection takes longer than the later ones, because the server reads its catalog, plans the statement and compiles the triggers.
+The kept connection holds all that for the next try, so the fill also ends on a server where the first run alone takes longer than the limit.
+Only an overrun between two statements reaches `transaction_timeout`, which closes the connection.
+The batch also waits for a lock for a quarter of `deadlock_timeout` at most, so a row that another transaction holds is told from one that does not fit.
+When one block does not fit, the fill takes it in row-offset parts, narrowing those parts down to one row if needed.
+Each part commits its filled rows and its `stale` and `filled` counts together, while `next_block` stays at the unfinished block.
+After a completed block, the step grows toward 64 blocks only when the transaction used less than a third of its time limit, because a batch that took almost half of it would double into a cancellation again and again.
+When one row does not fit in eight tries, the job logs an error that names the row by its primary key and says how long the last try ran, and goes on with each table that takes no keys from that row's table, directly or through another one.
+One row of `search_items` gets more time, because a new key on a long text rebuilds the word indexes of the whole text: after its first try ran out of time, each later try has 5 seconds, with the same short wait for a lock, and the next row has the usual limit again.
+No other table has a longer limit, because a fill that asks for one more lock after such a long time could have a save that waits for the row cancelled as a deadlock, and the fill of `search_items` writes no other table than its progress.
+A write that waits for the row gets it in the pause after the try that it met.
+A row that another transaction holds is no such row: the job tries it again each second, for about a minute, before it does the same.
+The log line lists the tables left out, and the leased job tries them again later.
+Until the row is filled, `waits_for` in `key_fill_control` names it too, in a line such as `a row of comments, (12,3) {"id": "…"}, could not finish within half the server's deadlock_timeout; until it is filled, the fill leaves out comments and every table that takes keys from it`.
+The log line and `waits_for` leave out each column of a primary key that the role `dispatch_reader` may not read, such as `idempotency_key` in `request_keys`.
+That column has one line for each thing that the fill waits for, and `a migration` is another one.
+To see what holds the fill, run `select paused, stopped_because, waits_for from key_fill_control;`.
+`graph_tuples`, the largest table, comes last, so an operator can pause the job once every other table is done and fill this one at another time.
+Before each batch of that table the job waits until no mark in `session_tuple_marks` is left, which a worker of its own works off, and it logs each minute how many there are.
+A walk that found a row to fill is followed by another, and the table is done after a walk that found none.
+Where a row takes keys from another row of its table, as a reply does in a direct thread, the fill carries the keys on to the rows that it has already passed, in transactions of their own, so a long thread needs no walk for each reply.
+What a crash leaves out there, the next walk finds, because it compares each such row with its source.
+Chains of events that name events are short, so the fill carries no keys on there and leaves them to its next walk.
+
+Three steps fill `agent_sessions` before any other table, since other rows take their project from a session.
+The first walks `events` and stores a row for each agent session that wrote an entry before it had one, also after the table existed.
+The second, `agent_sessions_projects`, gives such a session the project of its earliest entry that notes one which still exists.
+It reads the entries of one session in pages, each in a transaction of its own, so a session with very many entries that note no project does not stop it.
+Its `filled` counts the sessions that it looked at, and a session whose entries note no project stays without one.
+At its end it logs `dispatch: the key fill leaves sessions without a project`: `sessions` counts them, and `wrote_in_the_last_30_days` counts the ones among them that wrote in that time.
+The third, `agent_sessions_keys`, fills the keys of the rows themselves.
+
+`key_fills` holds a row for each table, and for each further step over a table a row under the step's name: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `unsourced`, the rows whose source is not there or not known; `started_at`, when the step first began; and `done_at`, when it was done.
+A server that runs the job stores a row for every step that it knows when it starts, also while the job is paused, so the rows without a `done_at` are what is left to do.
+Such a row is no beginning: a step has begun once its row has a `started_at`.
+A further step also sets the `started_at` of its table's row, because the triggers of the table ask for that one.
+A server of an earlier release leaves the row of a step that it does not know as it is, and does not call the fill done while that row has no `done_at`; a server of the later release fills the step.
+A row can name a row that was deleted or is not saved yet, and the fill then marks it.
+While nothing is hidden, everybody reads a marked row as before.
+Once something is, only a person who sees every project reads it if it is a link, and nobody reads it if it holds words.
+If the missing row comes later, its insert takes the mark away and gives the row its keys, where the class list says that a row can be stored before that source (`Late`).
+Every other marked row keeps the mark until its next write, as a row that names an issue does.
+A row whose source is there but has no key yet never gets a mark.
+An entry that names no project, of an agent session that has no row yet, stays without keys until the fill of its table starts, and the fill then gives it the project of its session.
+If its session still has no row after that start, a new entry belongs to its session alone.
+A vector in `embeddings` of the kind `document` or `comment`, which Dispatch no longer writes, gets a mark too, although its item is there: no rule places such a vector, and it holds words.
+The record of a search by an agent session that has no row gets the project `*`, so that once something is hidden only a person who sees every project reads it, and that session.
+A row that names a source which nothing knows yet gets no mark and stays without keys, and the fill ends all the same.
+`unsourced` counts the marked rows, those records and the rows without keys, but not the rows that took the mark over from their source.
+It counts the whole table once `done_at` is set, and until then the blocks that this walk has passed; it is empty for a table whose fill counts none.
+Where two tables take keys from each other, it stays empty for the one that is filled first until the other one is done.
+Where it is not 0 at the end, the job also logs it, as `rows` in `dispatch: the key fill leaves rows without their source`.
+The number stops nothing.
+Before the first block of a table, the job commits `started_at` and waits until each transaction of this database that had begun to write by then has ended.
+It then waits a second time in the same way, because a row that was written during the first wait can have read its source before the source's first keys were committed.
+The server's other databases hold no row of its tables, so their transactions do not count, whether open or prepared.
+It holds no lock while it waits, and it waits again after a restart, so a long transaction delays the fill and the fill delays no request.
+A process that stops loses at most one uncommitted batch, and the next one repeats any unfinished block from its beginning.
+To see what is left, run this as the tables' owner:
+
+```sql
+select table_name, next_block, filled, unsourced, done_at from key_fills order by table_name;
+```
+
+The job logs `dispatch: key fill` with the table, the step's name in `key_fills`, its rows and its block once a minute, and when a table is done.
+
 ### Backfilling the node and tuple store
 
 Before its passes `envoy-dispatch backfill-graph-store` analyzes `node_kind` of `comments`, `document_blocks` and `block_refs` (`TestTheBackfillAnalyzesTheColumnsItsWalksReadBy`): with no statistics of those columns the planner guesses that a fraction of a percent of the rows name no node and reads every such row through a bitmap for each batch instead of one batch through the index.
@@ -58,9 +145,84 @@ The conversion refuses an issue when a section's reading reached no ask block, s
 An eventless conversation upload from a build that writes no node can appear as `missing` in the census until the periodic object pass reaches it.
 The orphan sweep leaves a document's block descendants alone because physical removal accepts no stored writing.
 
+### Deleting the copies of a document's project and visibility
+
+A block of a document once stored its document's project and visibility in `graph_tuples` too, one row for each and one more at each change.
+A block's first write now leaves out each value that its document's node already holds.
+A block that is written together with its document still gets such rows, and so does a block whose value differs from its document's.
+No read takes a block's project or visibility from these rows.
+`envoy-dispatch graph-copies` finds the rows that are left, and `envoy-dispatch graph-copies --delete` deletes the ones that the log can do without.
+
+A copy goes where its document's rows of the log still give the same value for the same moment: its document's row of the same event, or else its document's last row up to that time.
+All rows that a block has of one kind go together or stay together.
+They stay where one of them would lose its value, where the document took a value later that the block never got, where the address names no document, and where a row of the block came after the run began.
+The report counts the rows that stay by reason and names one block for each:
+
+| Reason | Why the row stays |
+| --- | --- |
+| `no_document` | The block's address names no document, as for a block of a comment, or has no `#`. |
+| `no_document_node` | The document has rows in the log and no node. |
+| `no_document_row_by_then` | The document has no row, or its first row is later than the block's. |
+| `another_value_of_the_event` | The document's row of the same event has another value. |
+| `another_value_at_the_time` | The document had another value at that time. |
+| `value_written_late` | The document had another value at that time, and a row with the block's value and an earlier time came into the log only afterwards. |
+| `later_row_of_event_0` | The block's row names no event, and the document has the value only in a later row that names no event. |
+| `two_document_rows_of_the_event` | The document has two rows of the same event. |
+| `document_took_it_back` | The document's row takes the value back. |
+| `copy_takes_it_back` | The block's row takes a value back. |
+| `later_document_value_missing` | The document got a later value that the block never got, or the newest rows of the two differ in value. |
+| `another_row_of_the_block_stays` | The row could go, and another row of the block of the same kind stays. |
+| `written_since_the_start` | The newest row of the block came after the first start of `--delete`. |
+
+A row kept as `written_since_the_start` stays for good, since a run judges each row once.
+Another `--delete` after the last batch only compares.
+A report after the first `--delete` judges only the rows up to that start and says so.
+After a finished run it finds no row that would go, with one exception: where a row stayed as `no_document`, `no_document_node`, `no_document_row_by_then` or `later_row_of_event_0`, its document can get its node or its rows afterwards with an earlier time.
+Such a row stays too, since no later run judges it again.
+
+Run it in this order, from the image that the servers run:
+
+1. Roll out the release whose blocks leave out their document's values to every process.
+
+2. Run `envoy-dispatch graph-copies`.
+   It writes nothing.
+   Read its counts.
+
+3. Read the state of the key fill of `graph_tuples` in `key_fills`.
+   It must have ended (`done_at` is set), or it must not have begun (`started_at` is empty) while `key_fill_control.paused` is true.
+   The command reads this again in each batch, and stops in any other state.
+
+4. Take a backup, and directly after it run `envoy-dispatch graph-copies --delete`.
+   Keep the backup until step 5 is done.
+   A copy that a server writes after the backup and before the first batch can be deleted, and the backup does not hold it.
+   The command deletes in batches of about 2,000 rows, each in a transaction of its own that also counts it in `graph_copies_run`, and rests after each batch for as long as the batch took.
+
+5. Reconcile its last counts with those of step 2.
+   They may differ by rows that a server wrote between the two commands.
+   They may also differ by the rows of a block that got a new one after the first start and before its batch: these stay, and move from the rows that go to `written_since_the_start` or `another_row_of_the_block_stays`.
+
+The first start waits for each transaction that has written to `graph_tuples` and is still open.
+It prints nothing while it waits; `pg_locks` names the sessions that it can wait for, which hold a `RowExclusiveLock` on that table.
+A stopped run goes on from its last batch when you start it again.
+After the last batch it compares the store with what the first start had counted and with what it had read of up to 200 documents, and starting it again compares once more.
+It leaves out each of these documents that a write has changed meanwhile, and says how many.
+Where it must leave out all of them, or deleted rows and had found no document to read, it has compared the counts alone: it says so and exits 1.
+A later start reads the same documents, so compare some documents with the backup yourself before step 5.
+
+It exits 0 when it is done, 1 when it found a difference, when it compared the counts alone as said above or when the key fill stops it, and 2 when it could not run.
+A batch that would delete another set of rows than it had judged, or a row that changed after it was judged, is rolled back.
+The counts that it prints are those of its committed batches, also where its last comparison cannot begin.
+If the connection ends while the last commit is answered, they can be one batch too low; `graph_copies_run` then holds the right counts, and the next start prints them.
+Where it cannot read what an earlier start had deleted, it prints no counts.
+Only the backup brings deleted rows back; no read needs them.
+
 ### Backfilling the file text of uploaded files
 
 The file text extractor claims the latest owed version first, so that a version inserted during the backfill does not wait for every older file.
+A version that the release before inserts during a roll has a lane of its own, so it is read at once.
+Where a search items worker of the release before takes that version's queue row first, search finds the file only after the roll, and only with `DISPATCH_FILE_SEARCH=all`.
+The backlog lane, which reads the files stored before this server started, pauses 30 s for each MiB of text so that it does not hold up other search writes; with thousands of files it takes days.
+Only with `DISPATCH_FILE_SEARCH=all` does that lane also bring into the search table each stored text file that the table lacks, a file that another process left out during a roll among them.
 
 ### The version pass
 
@@ -76,6 +238,7 @@ The pass works from owed marks, one row of `artifact_version_pass_owed` for each
 A call claims up to 16 owed documents, the oldest mark first, for 5 minutes, and plans at most 64 changes and reads at most 32 MiB of version text to compute deltas.
 A change is one version turned into a delta, or the repoint of one run, which counts as one change and updates every member of the run; each document the call reaches gets its first change even where that change passes what is left of either budget.
 It writes each document in one transaction under the document's room lock, reads the changed versions back in that transaction, and deletes the mark once the document has no change left; a document whose room another transaction holds, or that a save reached after the call read it, keeps its mark for a later call.
+Where it turns a version into a delta, it takes the search upkeep's slot of the document's issue before that lock.
 A document whose work an error rolls back is logged by its id and keeps its mark, and its claim lapses after its 5 minutes.
 
 The pass takes no lease and no connection of the lease pool: the claims keep two processes off the same document, so each such process makes its own calls and two of them share the work.

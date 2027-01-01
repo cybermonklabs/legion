@@ -93,6 +93,12 @@ func TestTheOwnerLockDoesNotTakeTheOwnerRow(t *testing.T) {
 	}{
 		{"LockOwner", []Owner{owners.issueA}, func(tx pgx.Tx) error { return LockOwner(ctx, tx, owners.issueA) }},
 		{"LockOwners", owners.all(), func(tx pgx.Tx) error { return LockOwners(ctx, tx, owners.all()...) }},
+		{"QueueLockOwners", owners.all(), func(tx pgx.Tx) error {
+			return RunWrite(ctx, tx, func(batch *WriteBatch) error {
+				QueueLockOwners(batch, "", owners.all()...)
+				return nil
+			})
+		}},
 		{"LockOwnerAndRead", []Owner{owners.issueA}, func(tx pgx.Tx) error {
 			var title string
 			return LockOwnerAndRead(ctx, tx, owners.issueA, `select title from issues where key = $1`, []any{owners.issueA.Key}, &title)
@@ -249,7 +255,7 @@ func TestConcurrentMultiOwnerWritersLoseNoUpdatesAndNeverDeadlock(t *testing.T) 
 			random.Shuffle(len(writeOrder), func(i, j int) { writeOrder[i], writeOrder[j] = writeOrder[j], writeOrder[i] })
 			go func() {
 				err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-					entered <- int32(tx.Conn().PgConn().PID())
+					entered <- int32(BackendPID(tx))
 					seen := make([]int, len(writeOrder))
 					readFrom := 0
 					if worker < 2 {
