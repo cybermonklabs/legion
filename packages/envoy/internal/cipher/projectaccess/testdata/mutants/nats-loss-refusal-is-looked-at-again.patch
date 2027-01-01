@@ -1,0 +1,14 @@
+# nats-loss-refusal-is-looked-at-again: a refusal that tells the caller nothing is looked at again, so a failed read of the counts tells that the request exists.
+# package: ./internal/cipher/api/
+# must fail: TestALossDuringTheCheckOfARequestLeavesItUnknown/a_request_that_is_hidden_from_the_session_all_along
+--- a/packages/envoy/internal/cipher/projectaccess/counts.go
++++ b/packages/envoy/internal/cipher/projectaccess/counts.go
+@@ -74,7 +74,7 @@
+ 	seen, _ := ctx.Value(lookKey{}).(*look)
+ 	for range 2 {
+ 		got, err := decide(ctx)
+-		if err != nil || !seen.moved() {
++		if !seen.moved() {
+ 			return got, err
+ 		}
+ 	}
