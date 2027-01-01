@@ -47,7 +47,7 @@ case ${1:-} in
     log=$out/summary-drifts.log
     git apply -- "$model/faults/summary-drifts.patch"
     rc=0
-    "${simulation[@]}" >"$log" 2>&1 || rc=$?
+    "${simulation[@]}" --step=summaryWitness >"$log" 2>&1 || rc=$?
     mapfile -t violated < <(sed -nE 's/^[[:space:]]*❌ (.*)$/\1/p' "$log")
     if [[ $rc != 1 || ${#violated[@]} != 1 || ${violated[0]} != Agrees ]] ||
        ! grep -Eq '^\[violation\] Found an issue\b' "$log" ||

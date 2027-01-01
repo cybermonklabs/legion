@@ -772,6 +772,16 @@ module agentsession {
 
   // Scripted runs. Each checks its path over the log, and ends with Agrees.
 
+  // Deliver a second input during a turn so the reply must clear the unseen flag.
+  action summaryWitness =
+    if (P::leaseEpoch == 0) acquire("d1")
+    else if (P::sends.get("u1") == 0) clientSend("u1")
+    else if (P::inputs.get("u1") == 0) gwCommit("u1")
+    else if (P::turns == 0) startTurn("d1")
+    else if (P::sends.get("u2") == 0) clientSend("u2")
+    else if (P::inputs.get("u2") == 0) gwCommit("u2")
+    else replyWith("d1", Set())
+
   run duplicateDeliveryTest =
     init
       .then(clientSend("u1"))

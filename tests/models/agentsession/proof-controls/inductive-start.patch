@@ -1,7 +1,7 @@
 # The start implication must reject a false NoSecondStart in agentsessionInd.
 --- a/tests/models/agentsession/agentsession.qnt
 +++ b/tests/models/agentsession/agentsession.qnt
-@@ -2636,21 +2636,21 @@ module agentsessionInd {
+@@ -2646,21 +2646,21 @@ module agentsessionInd {
  // the step check from any state IndInv allows.
  module agentsessionInd {
    import bounds.*

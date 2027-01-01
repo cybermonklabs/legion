@@ -336,7 +336,7 @@ module protocol_state {
       "session_cgroup"
     else "generations"
 
-  def logEmpty: bool = stopCount == 0 and DELIVERIES.forall(u => inputs.get(u) == 0)
+  def logEmpty: bool = rowSeq == 0
 
   action noteWrite(e: int): bool = all { maxEpoch' = max(maxEpoch, e), unfenced' = (unfenced or not(fenceOk(e))) }
 
