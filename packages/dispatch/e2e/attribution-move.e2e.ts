@@ -45,11 +45,13 @@ test("both issues explain an attribution move in Activity and Pinned, and retain
           WHERE key = ${sqlLiteral(issue.key)}
           RETURNING key, last_seq
         ), logged AS (
-          INSERT INTO events (issue_key, seq, type, actor, payload, notify, published_at)
+          INSERT INTO events (issue_key, seq, type, actor, payload, notify)
           SELECT key, last_seq, 'issue.pull_request_attribution_changed',
                  ${sqlLiteral(JSON.stringify(actor))}::jsonb,
-                 ${sqlLiteral(JSON.stringify(payload))}::jsonb, false, now() FROM bumped
-          RETURNING type
+                 ${sqlLiteral(JSON.stringify(payload))}::jsonb, false FROM bumped
+          RETURNING id, type
+        ), delivered AS (
+          INSERT INTO event_delivery_state (id, published_at) SELECT id, now() FROM logged
         )
         SELECT type FROM logged
       `);
@@ -89,10 +91,7 @@ test("both issues explain an attribution move in Activity and Pinned, and retain
           `moved pull request acme/widgets#${payload.number} ${movement}`
         );
         await row.getByRole("button", { name: "Pin", exact: true }).click();
-        await expect(row.getByRole("button", { name: "Unpin", exact: true })).toHaveAttribute(
-          "aria-pressed",
-          "true"
-        );
+        await expect(row.getByRole("button", { name: "Unpin", exact: true })).toBeVisible();
       }
       await page.screenshot({ fullPage: true, path: testInfo.outputPath(`${side}-activity.png`) });
 

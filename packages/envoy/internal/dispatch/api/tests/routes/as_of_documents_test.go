@@ -20,8 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -56,6 +57,12 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 		{name: "the document's blocks under its issue", route: "GET /api/v1/issues/{key}/artifacts/{slug}/blocks", target: "/api/v1/issues/" + issue.Key + "/artifacts/" + notes.Slug + "/blocks"},
 		{name: "the document itself", route: "GET /api/v1/artifacts/{id}", target: "/api/v1/artifacts/" + notes.ID},
 		{name: "the document's first version", route: "GET /api/v1/artifacts/{id}/versions/{number}", target: "/api/v1/artifacts/" + notes.ID + "/versions/1"},
+		{name: "the /api/v2 document", route: "GET /api/v2/artifacts/{id}", target: "/api/v2/artifacts/" + notes.ID},
+		{name: "the /api/v2 document with its text", route: "GET /api/v2/artifacts/{id}", target: "/api/v2/artifacts/" + notes.ID + "?include=text"},
+		{name: "the /api/v2 document with its blocks", route: "GET /api/v2/artifacts/{id}", target: "/api/v2/artifacts/" + notes.ID + "?include=blocks", blocks: "/blocks"},
+		{name: "the /api/v2 document with its text and blocks", route: "GET /api/v2/artifacts/{id}", target: "/api/v2/artifacts/" + notes.ID + "?include=text,blocks", blocks: "/blocks"},
+		{name: "the issue's /api/v2 documents with their blocks", route: "GET /api/v2/issues/{key}/artifacts", target: "/api/v2/issues/" + issue.Key + "/artifacts?include=blocks", blocks: "/items/*/blocks"},
+		{name: "the project's /api/v2 documents with their blocks", route: "GET /api/v2/projects/{key}/artifacts", target: "/api/v2/projects/ASDV/artifacts?include=blocks", blocks: "/items/*/blocks"},
 	}
 	then := make([]apitest.AsOfAnswer, len(reads))
 	for index, read := range reads {
@@ -63,7 +70,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 			t.Fatalf("GET %s at the cut: status=%d body=%s", read.target, then[index].Status, then[index].Body)
 		}
 	}
-	var thenText core.ArtifactTextForTest
+	var thenText documentkit.ArtifactTextForTest
 	if err := json.Unmarshal(then[1].Body, &thenText); err != nil {
 		t.Fatalf("decode the text read at the cut: %v", err)
 	}
@@ -75,7 +82,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	testcleanup.Add(t, peer.Close)
 	peer.AppendParagraph(t, "Typed after the cut and versioned by nobody.")
 	apitest.WaitForLiveText(t, documentService, notes.ID, "versioned by nobody")
-	var present core.ArtifactTextForTest
+	var present documentkit.ArtifactTextForTest
 	if err := json.Unmarshal(apitest.DocumentRead(t, handler, text+"?blocks=true").Body, &present); err != nil {
 		t.Fatalf("decode the present text: %v", err)
 	}
@@ -100,8 +107,18 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 			}
 			blocks, markdown := doc, thenText.Markdown
 			if read.blocks != "" {
-				blocks = doc.(map[string]any)["blocks"]
-				markdown, _ = doc.(map[string]any)["markdown"].(string)
+				document, _ := doc.(map[string]any)
+				if items, paged := document["items"].([]any); paged {
+					held := slices.IndexFunc(items, func(item any) bool { return item.(map[string]any)["id"] == notes.ID })
+					if held < 0 {
+						t.Fatalf("the page at the cut lacks the document %s: %s", notes.ID, apitest.AbbreviateAnswer(asOf.Body))
+					}
+					document, _ = items[held].(map[string]any)
+				}
+				blocks = document["blocks"]
+				if text, given := document["markdown"].(string); given {
+					markdown = text
+				}
 			}
 			listed, _ := blocks.([]any)
 			if len(listed) == 0 {
@@ -157,6 +174,39 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	}
 }
 
+// The index keeps the marker that a list had when its words last changed, and the version at the cut has the other one.
+func TestAListWhoseMarkerChangedGivesItsIDAtACut(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "ASDL", "Lists read at a cut", "# Spec\n\nThe spec.\n")
+	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "Intro.\n\n- One.\n- Two.\n\n* Three.\n").Artifact
+	testserver.EditIssueDocument(t, handler, issue.Key, notes.Slug, []map[string]any{{"op": "insert", "after": "Intro.", "markdown": "- Added."}})
+	text := "/api/v1/artifacts/" + notes.ID + "/text?blocks=true"
+	idsOf := func(what string, answer apitest.AsOfAnswer) map[string]string {
+		t.Helper()
+		var read documentkit.ArtifactTextForTest
+		if err := json.Unmarshal(answer.Body, &read); err != nil || answer.Status != http.StatusOK || read.Blocks == nil {
+			t.Fatalf("%s: status=%d, %v: %s", what, answer.Status, err, apitest.AbbreviateAnswer(answer.Body))
+		}
+		ids := map[string]string{}
+		for _, block := range *read.Blocks {
+			ids[read.Markdown[block.From:block.To]] = block.ID
+		}
+		return ids
+	}
+	present := idsOf("the present text", apitest.DocumentRead(t, handler, text))
+	for _, list := range []string{"- Added.", "* One.\n* Two.", "- Three."} {
+		if present[list] == "" {
+			t.Fatalf("the present text has the blocks %v, want a list %q", present, list)
+		}
+	}
+	cut := apitest.DatabaseCut(t, database)
+	apitest.AwaitDatabasePast(t, database, cut.Time())
+	if then := idsOf("the text at the cut", apitest.DocumentRead(t, handler, testserver.WithAsOf(t, text, cut))); !maps.Equal(then, present) {
+		t.Errorf("the blocks at the cut have the ids %v, want %v", then, present)
+	}
+}
+
 func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 	t.Parallel()
 	for _, variant := range []struct {
@@ -164,9 +214,10 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 		fileStore bool
 		status    int
 		code      string
+		codeV2    string
 	}{
-		{name: "with a file store", fileStore: true, status: http.StatusInternalServerError, code: "FILE_MISSING"},
-		{name: "with no file store", status: http.StatusServiceUnavailable, code: "FILE_STORE_UNAVAILABLE"},
+		{name: "with a file store", fileStore: true, status: http.StatusInternalServerError, code: "FILE_MISSING", codeV2: "FILE_MISSING"},
+		{name: "with no file store", status: http.StatusServiceUnavailable, code: "FILE_STORE_UNAVAILABLE", codeV2: "FILE_STORE_UNCONFIGURED"},
 	} {
 		t.Run(variant.name, func(t *testing.T) {
 			t.Parallel()
@@ -235,9 +286,9 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 			}
 			cut := apitest.DatabaseCut(t, database)
 
-			refused := func(t *testing.T, what string, answer apitest.AsOfAnswer) {
+			refused := func(t *testing.T, what string, answer apitest.AsOfAnswer, code string) {
 				t.Helper()
-				requireRefusedAtCut(t, what, answer, variant.status, variant.code)
+				requireRefusedAtCut(t, what, answer, variant.status, code)
 				if named := answer.Header.Get(contracts.DispatchAsOfHeader); named != "" {
 					t.Errorf("%s names the cut %s on a refusal", what, named)
 				}
@@ -257,27 +308,41 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 					text := "/api/v1/artifacts/" + c.document.ID + "/text"
 					blocks := "/api/v1/issues/" + c.issue + "/artifacts/" + c.document.Slug + "/blocks"
 					results := "/api/v1/issues/" + c.issue + "/results"
+					document := "/api/v2/artifacts/" + c.document.ID
 					read := func(target string) (string, apitest.AsOfAnswer) {
 						asOf := testserver.WithAsOf(t, target, cut)
 						return "GET " + asOf, apitest.DocumentRead(t, handler, asOf)
 					}
 					if c.typeless {
-						refused(t, "GET "+numbered+" now", apitest.DocumentRead(t, handler, numbered))
+						refused(t, "GET "+numbered+" now", apitest.DocumentRead(t, handler, numbered), variant.code)
 						for _, target := range []string{numbered, text, text + "?blocks=true", blocks, results} {
 							what, answer := read(target)
-							refused(t, what, answer)
+							refused(t, what, answer, variant.code)
+						}
+						for _, target := range []string{
+							document + "?include=text", document + "?include=blocks", document + "?include=text,blocks",
+							"/api/v2/issues/" + c.issue + "/artifacts?include=blocks", "/api/v2/projects/" + c.project + "/artifacts?include=blocks",
+						} {
+							what, answer := read(target)
+							refused(t, what, answer, variant.codeV2)
 						}
 						return
 					}
 
-					var version core.ArtifactVersionTextForTest
+					var version documents.ArtifactVersionTextForTest
 					what, answer := read(numbered)
 					answered(t, what, answer, &version)
-					var plain, withBlocks core.ArtifactTextForTest
+					var plain, withBlocks documentkit.ArtifactTextForTest
 					what, answer = read(text)
 					answered(t, what, answer, &plain)
 					what, answer = read(text + "?blocks=true")
 					answered(t, what, answer, &withBlocks)
+					var both documentkit.ArtifactV2
+					what, answer = read(document + "?include=text,blocks")
+					answered(t, what, answer, &both)
+					if core.DerefForTest(both.Markdown) != c.markdown || both.Markdown == nil || both.Blocks == nil || len(*both.Blocks) != len(*withBlocks.Blocks) {
+						t.Errorf("%s answers %s, want the stored %q with its blocks", what, apitest.AbbreviateAnswer(answer.Body), c.markdown)
+					}
 					var listed []json.RawMessage
 					what, answer = read(blocks)
 					answered(t, what, answer, &listed)
@@ -315,12 +380,12 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 						t.Errorf("at the cut the results route reads the checks %v, want %v", checks, want)
 					}
 
-					var now core.ArtifactVersionTextForTest
+					var now documents.ArtifactVersionTextForTest
 					if answer := apitest.DocumentRead(t, handler, numbered); answer.Status != http.StatusOK || json.Unmarshal(answer.Body, &now) != nil || now.Markdown != c.markdown {
 						t.Errorf("GET %s now answers %d %s, want 200 with the stored %q", numbered, answer.Status, apitest.AbbreviateAnswer(answer.Body), c.markdown)
 					}
 					if c.write == "" {
-						var live core.ArtifactTextForTest
+						var live documentkit.ArtifactTextForTest
 						if answer := apitest.DocumentRead(t, handler, text); answer.Status != http.StatusOK || json.Unmarshal(answer.Body, &live) != nil || live.Markdown != c.markdown {
 							t.Errorf("GET %s now answers %d %s, want 200 with the stored %q", text, answer.Status, apitest.AbbreviateAnswer(answer.Body), c.markdown)
 						}
@@ -331,9 +396,68 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 	}
 }
 
-// TestACopiedAskAtACutNamesItsSource: the text at a cut of a document that copies an ask block from
-// another document of its issue, or of its project where neither is on an issue, names the ask it
-// copies, open as it was then, though the ask was answered since.
+func TestAnAPIV2DocumentListRefusesAtACutWhatNoRecordAnswers(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewAsOfRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "ASDF", "Documents listed at a cut", "The spec.\n").Key
+	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "notes.md", "# Notes\n\nThe notes.\n")
+	rig.Settle(t)
+	cut := rig.Cut(t)
+	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
+	reader, token := rig.Callers(t)[0], rig.CutCaller(t, cut)
+	ofIssue, ofProject := "/api/v2/issues/"+issue+"/artifacts", "/api/v2/projects/ASDF/artifacts"
+	for _, form := range []struct{ target, named string }{
+		{ofIssue + "?include=text", "include=text"},
+		{ofIssue + "?include=text,blocks", "include=text"},
+		{ofIssue + "?slug=notes.md&include=blocks&include=text", "include=text"},
+		{ofProject + "?include=text", "include=text"},
+		{ofProject + "?issue=" + issue, "issue=<key>"},
+		{ofProject + "?reference=notes.md", "reference"},
+	} {
+		if now := rig.Read(t, reader, form.target, false); now.Status != http.StatusOK {
+			t.Errorf("GET %s now answers %d %s, want 200", form.target, now.Status, apitest.AbbreviateAnswer(now.Body))
+		}
+		for what, answer := range map[string]apitest.AsOfAnswer{
+			"with as_of":       rig.Read(t, reader, testserver.WithAsOf(t, form.target, cut), false),
+			"with a cut token": rig.Read(t, token, form.target, false),
+		} {
+			what = "GET " + form.target + " " + what
+			requireRefusedAtCut(t, what, answer, http.StatusBadRequest, contracts.DispatchAsOfNotServed)
+			var refusal apitest.RefusalAnswer
+			_ = json.Unmarshal(answer.Body, &refusal)
+			if !strings.HasPrefix(refusal.Error, form.named+": ") {
+				t.Errorf("%s is refused with %q, want a refusal that names %s", what, refusal.Error, form.named)
+			}
+		}
+	}
+}
+
+func TestAPrivateProjectsDocumentsAreMissingAtEveryCutToAPersonItDoesNotList(t *testing.T) {
+	t.Parallel()
+	rig := &testserver.PrivateDocumentRig{PrivateProjectRig: testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})}
+	rig.Private = rig.Place(t, apitest.PrivateTestProject)
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	whilePublic := apitest.DatabaseCut(t, rig.Database)
+	apitest.AwaitDatabasePast(t, rig.Database, whilePublic.Time())
+	rig.MakePrivate(t)
+	whilePrivate := apitest.DatabaseCut(t, rig.Database)
+	apitest.AwaitDatabasePast(t, rig.Database, whilePrivate.Time())
+	for when, cut := range map[string]asof.Cut{"while the project was public": whilePublic, "while the project was private": whilePrivate} {
+		for _, pattern := range []string{"/api/v2/artifacts/{id}", "/api/v2/issues/{key}/artifacts", "/api/v2/projects/{key}/artifacts"} {
+			target := testserver.WithAsOf(t, rig.Private.Path(pattern), cut)
+			for person, want := range map[string]int{apitest.BrokerTestPerson: http.StatusOK, apitest.UnlistedPerson: http.StatusNotFound} {
+				answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, person)
+				if answer.Code != want {
+					t.Errorf("GET %s by %s at a cut %s answers %d %s, want %d", target, person, when, answer.Code, apitest.AbbreviateAnswer(answer.Body.Bytes()), want)
+				}
+			}
+		}
+	}
+}
+
+// TestACopiedAskAtACutNamesItsSource: the text at a cut of a document that holds an ask block, on an
+// issue or on a project alone, shows its ask, open as it was then, though the ask was answered since.
+// The text of a document that copies the block names the ask it copies.
 func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clock.Real(), Settle: 20 * time.Millisecond})
@@ -352,19 +476,22 @@ func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 		apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 		apitest.AnswerDecisionBlock(t, handler, wave, "alice", []string{"Two"}, "", nil)
 		apitest.AwaitTextShows(t, handler, copied, "its answered source", apitest.Contains(`state="answered"`, `copied_from="`+wave+`"`), nil)
-		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+copied+"/text", cut), true)
-		asks := apitest.AskLines(apitest.DecodeBody[struct {
-			Asks []model.TextAsk `json:"asks"`
-		}](t, then).Asks)
-		if then.Code != http.StatusOK || !strings.Contains(asks, `#wave state="open" copied_from="`+wave+`"`) {
-			t.Errorf("the text of a copy on %s as of the cut: status=%d with these asks, want its block open and copied from %s:\n%s", owner, then.Code, wave, asks)
+		for document, want := range map[string]string{source: `#wave state="open"`, copied: `#wave state="open" copied_from="` + wave + `"`} {
+			then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+document+"/text", cut), true)
+			asks := apitest.AskLines(apitest.DecodeBody[struct {
+				Asks []model.TextAsk `json:"asks"`
+			}](t, then).Asks)
+			if then.Code != http.StatusOK || !strings.Contains(asks, want) {
+				t.Errorf("the text on %s as of the cut: status=%d with these asks, want %s:\n%s", owner, then.Code, want, asks)
+			}
 		}
 	}
 }
 
-// TestAMovedAskBlockStandsAtACutWhereItStoodThen: the decisions step moves an ask's block to another
-// document of its issue and leaves no event. The text at a cut before the move shows the ask in the
-// document that its newest event names, and in a copy of that document.
+// TestAMovedAskBlockStandsAtACutWhereItStoodThen: an ask's block can stand in another document of
+// its issue than the one its newest event names, with no event of the move. The text at a
+// cut before the move shows the ask in the document that its newest event names, and in a copy of
+// that document.
 func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Clock: clock.Real(), Settle: 20 * time.Millisecond})
@@ -477,6 +604,7 @@ func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 		"/api/v1/artifacts/" + scratch.ID + "/versions/1",
 		"/api/v1/issues/" + issue.Key + "/artifacts/" + scratch.Slug,
 		"/api/v1/issues/" + issue.Key + "/artifacts/" + scratch.Slug + "/blocks",
+		"/api/v2/artifacts/" + scratch.ID + "?include=text,blocks",
 	}
 	testserver.SettleServed(t, served)
 	then := make([]apitest.AsOfAnswer, len(lists))
@@ -604,6 +732,8 @@ func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *test
 	for _, read := range []struct{ name, target, list, absent string }{
 		{name: "the document's own read", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID, absent: "/approval/documents"},
 		{name: "the issue's documents", target: "/api/v1/issues/" + issue.Key + "/artifacts", absent: "/*/approval/documents"},
+		{name: "the document's own /api/v2 read", target: "/api/v2/artifacts/" + issue.PrimaryArtifactID, absent: "/approval/documents"},
+		{name: "the issue's /api/v2 documents", target: "/api/v2/issues/" + issue.Key + "/artifacts", list: "items", absent: "/items/*/approval/documents"},
 		{name: "the issue with its documents", target: "/api/v1/issues/" + issue.Key, list: "artifacts", absent: "/artifacts/*/approval/documents"},
 		{name: "the issue's approval gate", target: "/api/v1/issues/" + issue.Key, list: "approval_gate", absent: "/approval_gate/*/approval/documents"},
 		{name: "the Inbox's approval gate", target: "/api/v1/inbox?project=ASDA", list: "approval_gate", absent: "/*/approval_gate/*/approval/documents"},
@@ -747,6 +877,9 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 		{name: "the notes' own read", target: "/api/v1/artifacts/" + notes, holds: []string{notes}},
 		{name: "the notes by their slug", target: owner + "/artifacts/" + uploaded.Slug, holds: []string{notes}},
 		{name: "the issue's documents", target: owner + "/artifacts", prefix: "/*", holds: []string{spec, notes}},
+		{name: "the notes' own /api/v2 read", target: "/api/v2/artifacts/" + notes, holds: []string{notes}},
+		{name: "the issue's /api/v2 documents", target: "/api/v2/issues/" + issue.Key + "/artifacts", list: "items", prefix: "/items/*", holds: []string{spec, notes}},
+		{name: "the project's /api/v2 documents", target: "/api/v2/projects/ASDH/artifacts", list: "items", prefix: "/items/*", holds: []string{notes}},
 		{name: "the issue with its documents", target: owner, list: "artifacts", prefix: "/artifacts/*", holds: []string{spec, notes}},
 		{name: "the issue's approval gate", target: owner, list: "approval_gate", prefix: "/approval_gate/*", holds: []string{spec, notes}},
 		{name: "the Inbox's approval gate", target: "/api/v1/inbox?project=ASDH", list: "approval_gate", prefix: "/*/approval_gate/*", holds: []string{spec, notes}},
@@ -817,8 +950,10 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 
 	world.Settle(t)
 	newest := apitest.LastEventID(t, api.ServerDepsForTest(world.Served).Store)
-	if filled, err := docs.FillReviewContentHashes(ctx, pool); err != nil || filled != (docs.ReviewHashFill{Filled: 1, Unhashable: 0}) {
-		t.Fatalf("the fill = %+v, %v; want the notes' review alone filled and none left unhashable", filled, err)
+	if filled, err := pool.Exec(ctx, `
+		update artifact_reviews set content_sha256 = artifact_version_text_sha256(artifact_id, version)
+		where content_sha256 is null`); err != nil || filled.RowsAffected() != 1 {
+		t.Fatalf("the fill = %s, %v; want the notes' review alone filled", filled, err)
 	}
 	if after := apitest.LastEventID(t, api.ServerDepsForTest(world.Served).Store); after != newest {
 		t.Fatalf("the newest event was %d before the fill and is %d after it, want the fill to append none", newest, after)

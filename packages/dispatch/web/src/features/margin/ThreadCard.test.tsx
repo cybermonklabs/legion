@@ -3,7 +3,7 @@ import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { type ComponentProps, type ReactNode, useState } from "react";
+import { type ComponentProps, type ComponentType, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -19,6 +19,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { seedChunk } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { answerThreadReads } from "../../__tests__/send-answers";
@@ -31,16 +32,20 @@ import {
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type { Comment, DisplayTree } from "../../api/types";
 import { TurnFirstScreen } from "../../components/turn-first-screen";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
+import { runningAgent } from "../credentials/agent-fixture";
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { namesValues } from "../refs/agent-registry-data";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
 import type { Thread } from "./useMarginItems";
+import { useMarginReply } from "./useMarginReply";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -130,7 +135,8 @@ function renderCard(
   overrides: Partial<ComponentProps<typeof ThreadCard>> = {},
   queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  })
+  }),
+  wrapper?: ComponentType<{ children: ReactNode }>
 ) {
   return render(
     <MemoryRouter>
@@ -152,7 +158,8 @@ function renderCard(
           {...overrides}
         />
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper }
   );
 }
 
@@ -247,6 +254,133 @@ test("a collapsed preview flattens a list-only body onto one line with no nested
     view.unmount();
   }
 });
+
+test("a folded card says who wrote it and when above its words, once", async () => {
+  const editedRoot = comment("root-1", "Root comment", root.created_at, {
+    edited_at: "2026-09-10T00:04:00Z",
+  });
+  const view = renderCard(thread({ root: { comment: editedRoot, kind: "comment" } }), {
+    expanded: false,
+  });
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    const words = await within(card).findByText("Root comment");
+    const times = card.querySelectorAll(`time[datetime="${root.created_at}"]`);
+    expect(times, "the folded card draws its comment's time once").toHaveLength(1);
+    const byline = times[0]?.closest("p");
+    expect(byline, "the folded card draws no line with its comment's time").not.toBeNull();
+    expect(byline?.textContent).toStartWith("alice · ");
+    const quote = within(card).getByText("selected text");
+    for (const [what, below] of [
+      ["the quote", quote],
+      ["the words", words],
+    ] as const) {
+      expect(
+        byline?.compareDocumentPosition(below) ?? 0,
+        `the byline does not stand above ${what}`
+      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+    expect(card.textContent?.match(/edited/g) ?? []).toHaveLength(1);
+    expect(within(card).getByRole("button", { expanded: false })).toContainElement(byline ?? null);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a folded card names an agent's comment by the name the comment carries, with no read", async () => {
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agentRoot = comment("root-1", "Root comment", root.created_at, {
+    author: { id: "agent-1", kind: "session", origin: { session_title: "Reviewer" } },
+  });
+  const view = renderCard(thread({ root: { comment: agentRoot, kind: "comment" } }), {
+    expanded: false,
+  });
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    await within(card).findByText("Root comment");
+    const byline = card.querySelector(`time[datetime="${root.created_at}"]`)?.closest("p");
+    expect(byline?.textContent).toStartWith("Reviewer · ");
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(listAgentStates, "the folded card read its agent's live state").not.toHaveBeenCalled();
+    expect(listAgents, "the folded card read the list of agents").not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    listAgentStates.mockRestore();
+    listAgents.mockRestore();
+  }
+});
+
+for (const [where, wrapper, unnamed] of [
+  ["today's page", undefined, "session:01234567…"],
+  ["the new issue page", NoTooltips, "An agent"],
+] as const) {
+  for (const [whom, account, shown] of [
+    ["a person", { owner: "alice" }, " (for alice)"],
+    ["a service", { service: "system:serviceaccount:legion:dispatch" }, " (as legion/dispatch)"],
+  ] as const) {
+    test(`on ${where} a folded card says for whom an agent without a name wrote, for ${whom}`, async () => {
+      const agentRoot = comment("root-1", "Root comment", root.created_at, {
+        author: { id: "0123456789abcdef", kind: "session", ...account },
+      });
+      const view = renderCard(
+        thread({ root: { comment: agentRoot, kind: "comment" } }),
+        { expanded: false },
+        undefined,
+        wrapper
+      );
+      try {
+        const card = screen.getByTestId("margin-comment-root-1");
+        const byline = card.querySelector(`time[datetime="${root.created_at}"]`)?.closest("p");
+        expect(byline?.textContent).toStartWith(`${unnamed}${shown} · `);
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+}
+
+for (const [where, wrapper, tooltip] of [
+  ["today's page", undefined, "0123456789abcdef"],
+  ["the new issue page", NoTooltips, null],
+] as const) {
+  test(`on ${where} a folded card with no words of its own shows that its agent is running`, async () => {
+    const agentRoot = comment("root-1", "Hidden note.", root.created_at, {
+      anchor: null,
+      author: { id: "0123456789abcdef", kind: "session" },
+    });
+    const client = newQueryClient();
+    seedChunk(client, namesValues({ sessions: ["0123456789abcdef"] }), [
+      runningAgent({ session_id: "0123456789abcdef", title: "" }),
+    ]);
+    const view = renderCard(
+      thread({
+        anchor: null,
+        replies: [],
+        root: { comment: { ...agentRoot, body_tree: snippetTree("") }, kind: "comment" },
+      }),
+      { expanded: false },
+      client,
+      wrapper
+    );
+    try {
+      const card = screen.getByTestId("margin-comment-root-1");
+      const byline = card.querySelector<HTMLElement>(`p:has(time[datetime="${root.created_at}"])`);
+      await waitFor(() =>
+        expect(
+          within(byline ?? card).getByRole("img", { name: /^Running/ }),
+          "the folded card does not say that its agent is running"
+        ).toBeVisible()
+      );
+      const name = byline?.querySelector('[data-agent-name="0123456789abcdef"]');
+      expect(name?.getAttribute("title") ?? null).toBe(tooltip);
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
 test("a resolved comment thread names its resolver and exposes Reopen", async () => {
   const user = userEvent.setup();
   const onAction = spyOn({ call: () => {} }, "call");
@@ -407,6 +541,139 @@ test("Resolve is held while a write on its card is out: it keeps the focus, says
     expect(actions).toEqual(["resolve"]);
   } finally {
     idle.unmount();
+  }
+});
+
+test("an expanded text thread can keep its posts visible with Reply closed", async () => {
+  const user = userEvent.setup();
+  const onToggle = jest.fn();
+  const view = renderCard(undefined, {
+    onToggle,
+    reply: {
+      close: () => {},
+      isOpen: false,
+      mutationKey: undefined,
+      open: () => undefined,
+      post: undefined,
+    },
+  });
+  try {
+    expect(screen.getByText("Root comment")).toBeVisible();
+    expect(screen.getByText("First reply")).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Reply" }));
+    expect(onToggle).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+const NO_HELD_REPLIES: ReadonlySet<string> = new Set();
+
+function AgentThreadCard({ agentThread }: { agentThread: Thread }) {
+  const reply = useMarginReply(agentThread, {
+    expanded: true,
+    held: NO_HELD_REPLIES,
+    named: agentThread.key,
+  });
+  return (
+    <EditableCard
+      actionFailure={undefined}
+      artifactSlug="spec"
+      expanded
+      hovered={false}
+      isClosed={false}
+      onAction={() => {}}
+      onEdit={async () => undefined}
+      onOpenReply={() => reply.open(agentThread.key, { mentionAgent: true })}
+      onRetryAction={() => {}}
+      onToggle={reply.close}
+      owner={{ key: "CORE-1", kind: "issue" }}
+      pendingAction={false}
+      reply={reply}
+      thread={agentThread}
+      viewerLogin="alice"
+    />
+  );
+}
+
+for (const { kept, name, typed } of [
+  { kept: false, name: "that holds only the agent's mention is not kept", typed: "" },
+  { kept: true, name: "with words after the agent's mention is kept", typed: "go on" },
+]) {
+  test(`a cancelled reply ${name}`, async () => {
+    const user = userEvent.setup();
+    const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+    const agentRoot = comment("root-1", "Root comment", root.created_at, {
+      author: { id: "agent-1", kind: "session", origin: { session_title: "Reviewer" } },
+    });
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={newQueryClient()}>
+          <AgentThreadCard
+            agentThread={thread({ replies: [], root: { comment: agentRoot, kind: "comment" } })}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: "Reply" }));
+      const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+      expect(field.value).toBe("[@Reviewer](dispatch://agent/agent-1) ");
+      if (typed !== "") await user.type(field, typed);
+      await user.click(screen.getByRole("button", { name: "Cancel reply" }));
+      expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
+      expect(/is kept/.test(screen.getByTestId("margin-comment-root-1").textContent ?? "")).toBe(
+        kept
+      );
+    } finally {
+      view.unmount();
+      listAgents.mockRestore();
+    }
+  });
+}
+
+test("an edit that names an agent leaves the reader's open reply and their focus alone", async () => {
+  const user = userEvent.setup();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const queryClient = newQueryClient();
+  const page = (rootComment: Comment) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <AgentThreadCard
+          agentThread={thread({ replies: [], root: { comment: rootComment, kind: "comment" } })}
+        />
+        <textarea aria-label="Foot" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(page(root));
+  try {
+    await user.click(screen.getByRole("button", { name: "Reply" }));
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    await user.type(field, "My answer");
+    const foot = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Foot" });
+    await user.type(foot, "Then ");
+
+    view.rerender(
+      page({
+        ...root,
+        body: "Root comment for the reviewer",
+        edited_at: "2026-09-10T00:02:00Z",
+        mentions: [{ delivery: "steer", session_id: "agent-1", target: "session:agent-1" }],
+      })
+    );
+    await afterFrameAndTasks();
+    expect(document.activeElement, "the edit moved the focus").toBe(foot);
+    await user.keyboard("this");
+    expect({
+      foot: foot.value,
+      reply: screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }).value,
+      sameField: screen.getByRole("textbox", { name: "Reply" }) === field,
+    }).toEqual({ foot: "Then this", reply: "My answer", sameField: true });
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
   }
 });
 
@@ -1096,6 +1363,7 @@ test("a suggestion whose Accept was refused as already decided offers no Accept 
     actionFailure: {
       decided: true,
       id: suggested.root.comment.id,
+      kind: "accept",
       message: "This suggestion was already decided.",
       retryable: false,
     },
@@ -1156,6 +1424,28 @@ test("an orphaned suggestion shows its diff and Text changed but offers neither 
     } finally {
       view.unmount();
     }
+  }
+});
+
+test("an open suggestion card shows the words it replaces once, struck out beside the new words, and a comment keeps its quote", () => {
+  const suggested = renderCard(suggestionThread());
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    expect(card.querySelector("del")).toHaveTextContent("selected text");
+    expect(card.querySelector("ins")).toHaveTextContent("Replacement");
+    expect(
+      within(card).getAllByText("selected text"),
+      "the replaced words stand again as a quote above their struck-out copy"
+    ).toHaveLength(1);
+  } finally {
+    suggested.unmount();
+  }
+  const commented = renderCard(thread());
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    expect(card.querySelector("blockquote")).toHaveTextContent("selected text");
+  } finally {
+    commented.unmount();
   }
 });
 
@@ -1258,6 +1548,7 @@ test("a failed action shows its reason, with Retry only when a retry can succeed
     const view = renderCard(thread(), {
       actionFailure: {
         id: "comment-1",
+        kind: "resolve",
         message: 'ask block "a1" holds a second bullet list',
         retryable,
       },

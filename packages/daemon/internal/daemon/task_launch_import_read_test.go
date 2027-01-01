@@ -113,6 +113,47 @@ func launchOnTheBootStoreAlone(t *testing.T, queued claim.Token, imported bool) 
 	return st, launch
 }
 
+// An earlier release queued this attempt's start for its own claim, and that claim has failed since. Only
+// the first launch of an attempt the daemon took itself queues a failed claim again, so the imported start
+// leaves it failed and starts no process.
+func TestAnImportedQueuedStartLeavesItsFailedClaimFailed(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	queued := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	recordImportedQueuedStart(t, st, queued, claim.RoleImplementer, take.TeamRun)
+	failed := supervise.Claim{Token: queued, Project: "legion", Issue: custodyTestIssue, Tree: custodyTestIssue,
+		Role: claim.RoleImplementer, State: supervise.StateFailed, Generation: 1,
+		Failure: "launch failures ran out", FailureCause: supervise.CauseDied, FailedAt: time.Now().UTC()}
+	if _, err := st.PutClaim(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	w := &workflowRuntime{bootStore: st, dispatch: &taskConfirmationTestClient{team: take.TeamRun}, dispatchProject: "LEGION",
+		projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
+			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"}}}}
+	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	launchErr := w.launchSelectedTask(ctx, snapshot, slot)
+	after, found, err := st.ReadClaim(ctx, queued)
+	if err != nil || !found || after.State != supervise.StateFailed || after.Failure != failed.Failure {
+		t.Fatalf("after the imported start (launch error %v) the claim is %s failing with %q, found %t, %v; want it failed as it was",
+			launchErr, after.State, after.Failure, found, err)
+	}
+	if spawns := len(r.rt.CallsOf("Spawn")); spawns != 0 {
+		t.Fatalf("the imported start of a failed claim started %d processes, want none", spawns)
+	}
+}
+
 func recordImportedQueuedStart(t *testing.T, st *store.Store, queued claim.Token, role claim.Role, team string) {
 	t.Helper()
 	queuedAt := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
@@ -218,9 +259,11 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 		sealed       bool
 		matchBinding bool
 		podRuntime   bool
+		worktrees    bool
 	}{
 		{name: "sealed retained pull", sealed: true, matchBinding: true},
 		{name: "sealed retained pull with an older Sandbox runtime", sealed: true, matchBinding: true, podRuntime: true},
+		{name: "sealed retained pull with an assigned-worktree Sandbox", sealed: true, matchBinding: true, podRuntime: true, worktrees: true},
 		{name: "different binding", sealed: true},
 		{name: "native pull"},
 	} {
@@ -231,6 +274,9 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 			rig.sup.store, rig.sup.deps.Store = st, st
 			if row.podRuntime {
 				rig.sup.deps.Runtime = &productionPodRuntime{Runtime: rig.rt}
+				if row.worktrees {
+					rig.sup.deps.Runtime = &assignedTaskPodRuntime{productionPodRuntime{Runtime: rig.rt}}
+				}
 			}
 			rig.sup.deps.Specs = custodyPlacementSpecs{}
 			const task, repo, pull = "build", "acme/widgets", 41
@@ -282,7 +328,7 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 				t.Fatal(err)
 			}
 			spawns := len(rig.rt.CallsOf("Spawn"))
-			if row.matchBinding && !row.podRuntime {
+			if row.matchBinding && (!row.podRuntime || row.worktrees) {
 				if client.confirmations == 0 || spawns != 1 {
 					t.Fatalf("the retained pull reached %d confirmations and %d spawns, want a confirmed launch", client.confirmations, spawns)
 				}
@@ -305,6 +351,10 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 		})
 	}
 }
+
+type assignedTaskPodRuntime struct{ productionPodRuntime }
+
+func (*assignedTaskPodRuntime) SupportsTaskWorktrees() bool { return true }
 
 func TestTmuxRevisionlessImportRetiresWithoutChargingWorker(t *testing.T) {
 	t.Parallel()

@@ -1,10 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
+import type {
+  ArtifactBlock,
+  MyRepliesResponse,
+  MyReplyRow,
+  ReferenceTarget,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
-
 import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
@@ -12,12 +17,6 @@ import {
   issueResultsQuery,
   referenceTargetsQuery,
 } from "../../../api/queries";
-import type {
-  ArtifactBlock,
-  MyRepliesResponse,
-  MyReplyRow,
-  ReferenceTarget,
-} from "../../../api/types";
 import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
@@ -133,8 +132,8 @@ function renderViewRow(
 
 function drawnCounts(container: HTMLElement): Record<string, string> {
   return Object.fromEntries(
-    [...container.querySelectorAll<HTMLElement>("[data-preset-count]")].map((count) => [
-      count.dataset.presetCount ?? "",
+    [...container.querySelectorAll<HTMLElement>("[data-signal-count]")].map((count) => [
+      count.dataset.signalCount ?? "",
       count.textContent ?? "",
     ])
   );
@@ -265,7 +264,7 @@ test("the view row draws no count, unit word or flag while a read of the tree is
     expect(client.isFetching({ queryKey: ["asks", KEY] }), "the asks' read is not out").toBe(1);
     expect(drawnCounts(view.container), "the row drew a count with the asks' read out").toEqual({});
     expect(
-      view.container.querySelector("[data-preset-flag]"),
+      view.container.querySelector("[data-signal-flag]"),
       "the row drew a flag with the asks' read out"
     ).toBeNull();
     expect(

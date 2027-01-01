@@ -399,12 +399,14 @@ func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 		{"a record naming PUB written since an entry naming PRIV", entry("PRIV"), record(3_000, "PUB"), true, true},
 		{"an entry naming PUB after a record naming PRIV (control)", entry("PUB"), record(1_000, "PRIV"), true, false},
 		{"both naming PUB (control)", entry("PUB"), record(3_000, "PUB"), true, false},
+		{"a legacy entry with no machine naming PRIV after a record naming PUB", session.SessionEntry{Projects: []string{"PRIV"}, BrokerToken: true, UpdatedAt: 2_000, CredentialAt: 2_000}, record(1_000, "PUB"), true, true},
+		{"a legacy entry with a machine and no registration time naming PRIV under a record naming PUB", session.SessionEntry{MachineID: "other-machine", Projects: []string{"PRIV"}, BrokerToken: true}, record(1_000, "PUB"), true, true},
 		{"the entry alone naming PRIV", entry("PRIV"), session.KnownSession{}, false, true},
 		{"the record alone naming PRIV", session.SessionEntry{}, record(1_000, "PRIV"), true, true},
 		{"the record alone naming PUB (control)", session.SessionEntry{}, record(1_000, "PUB"), true, false},
 		{"a record no registration of this build scoped", session.SessionEntry{}, session.KnownSession{Principal: "p", PrincipalRecorded: true, LastSeen: 1_000}, true, true},
 	} {
-		scopes, held, err := stoppedScopes(rig.deps.known, row.entry, row.record, row.recorded)
+		scopes, held, err := stoppedScopes(rig.deps.known.Look(), row.entry, row.record, row.recorded)
 		if err != nil || !held {
 			t.Errorf("%s: stoppedScopes answered held %t, %v", row.name, held, err)
 			continue
@@ -413,10 +415,10 @@ func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 			t.Errorf("%s: hidden %t, %v; want %t", row.name, hidden, err, row.hidden)
 		}
 	}
-	if _, held, err := stoppedScopes(rig.deps.known, session.SessionEntry{}, session.KnownSession{}, false); err != nil || held {
+	if _, held, err := stoppedScopes(rig.deps.known.Look(), session.SessionEntry{}, session.KnownSession{}, false); err != nil || held {
 		t.Errorf("a session neither store holds: held %t, %v; want neither", held, err)
 	}
-	if _, _, err := stoppedScopes(nil, entry("PUB"), session.KnownSession{}, false); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+	if _, _, err := stoppedScopes((*session.KnownSessions)(nil).Look(), entry("PUB"), session.KnownSession{}, false); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 		t.Errorf("a store that does not answer: %v, want ErrKnownSessionsUnavailable", err)
 	}
 }
@@ -457,9 +459,7 @@ func TestARoleClaimWritesTheCredentialTheRelayHoldsTheSessionTo(t *testing.T) {
 			marker, _ := rig.storeEvent(t, infraEvent)
 			if row.withheld {
 				standIn.noneBefore(t, marker)
-				if got := rig.withheld(t, withheldPrivateProject); got != 1 {
-					t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, got)
-				}
+				rig.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's event")
 				return
 			}
 			if first := receiveFrames(t, standIn, 1)[0]; first.item.EventID != priv.EventID {
@@ -874,11 +874,9 @@ func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *t
 	}
 	marker, _ := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, marker)
-	requireCounts(t, rig.met, refused)
+	awaitCounts(t, rig.met, refused)
 	for reason, count := range withheld {
-		if got := rig.withheld(t, reason); got != count {
-			t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want %d", reason, got, count)
-		}
+		rig.awaitWithheld(t, reason, count, "the frames that no reader can place")
 	}
 }
 

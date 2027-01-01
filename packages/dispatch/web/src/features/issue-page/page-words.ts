@@ -1,7 +1,6 @@
-import type { DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
+import type { Actor, DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
-import type { Actor } from "../../api/types";
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
@@ -10,7 +9,7 @@ import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
 import { BLOCK_ATTRIBUTE_TEXT, CHECK_WHEN_TEXT } from "./attribute-words";
-import { NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
+import { NO_GITHUB_READER_REASON, NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
 import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
@@ -327,6 +326,7 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   closed: "This issue is closed.",
   other_change_saving: "Another change to this issue is being saved.",
   no_pull_request_on_branches: NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  no_github_reader: NO_GITHUB_READER_REASON,
   github_unreadable: "Details are unavailable for this repository.",
   names_unreadable: "Could not load the names this issue's rows cite.",
   coverage_unreadable: "Could not load which checks serve each statement.",
@@ -360,11 +360,12 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   handoff_missing: "No such handoff exists.",
   handoffs_unreadable: "Could not load the handoffs.",
   legion_unreadable: "Could not load the Legion status.",
+  steps_loading: "Loading Legion's runs…",
+  pin_event_loading: "Loading this event…",
+  pin_event_withheld: "You can no longer see this event.",
   references_loading: "Loading references…",
   references_unreadable: "Could not load the references.",
   change_not_sent: "Could not send the change.",
-  change_not_confirmed:
-    "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment.",
   change_interrupted: notSentText(DECISION_ACT_WORDS.stopped.change),
   no_level_above: "This list has no level above this row.",
   saving_close: "Closing…",
@@ -430,6 +431,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   add_label: "Add a label",
   add_priority: "Add a priority",
   advances_inherited: "inherited",
+  agents_following: "Agents following",
   also_under: "Also under",
   answer: "Answer",
   approval_document_criteria: "the verification",

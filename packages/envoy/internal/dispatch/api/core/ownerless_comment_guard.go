@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -48,14 +47,6 @@ func MissingMessageRefusal(ctx context.Context, q Queryer, id string, missing er
 		return ErrLaterPost, nil
 	}
 	return missing, nil
-}
-
-func (s *Server) RefuseMissingMessage(w http.ResponseWriter, r *http.Request, q Queryer, missing error) {
-	refusal, err := MissingMessageRefusal(r.Context(), q, r.PathValue("id"), missing)
-	if err == nil {
-		err = refusal
-	}
-	s.WriteMissingMessage(w, r, err)
 }
 
 func (s *Server) WriteMissingMessage(w http.ResponseWriter, r *http.Request, err error) {
@@ -104,17 +95,4 @@ func CheckCommentAfterBody(r *http.Request) error {
 	}
 	check.checked = true
 	return nil
-}
-
-type HeldRefusal struct {
-	refusal string
-}
-
-// HoldRefusal keeps the refusal's name until the buffered answer is sent to the request's log.
-func (a *HeldRefusal) HoldRefusal(name string) { a.refusal = name }
-
-func (a *HeldRefusal) NoteRefusal(w http.ResponseWriter) {
-	if a.refusal != "" {
-		accesslog.NoteRefusal(w, a.refusal)
-	}
 }

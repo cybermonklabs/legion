@@ -1,13 +1,13 @@
+import type { DisplayTree } from "@legion/contracts";
 import { type ReactNode, useId, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
-
-import type { DisplayTree } from "../../api/types";
 import { pageInkBg, pageStateText } from "../../theme/classes";
 import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { wordsOf } from "../refs/tree-fragment";
 import { drawnLine, firstLineOf, firstSentenceLength, LEADING_LABEL } from "./first-line";
 import { presetPath } from "./issue-address";
 import { isCheck, type TreeNode } from "./issue-tree";
+import { LineAct } from "./LineAct";
 import { NodeGlyph } from "./NodeGlyph";
 import { type LineNames, referenceStandIns } from "./one-line";
 import { authorText, pageChrome } from "./page-structure";
@@ -98,7 +98,7 @@ export function IssueThreeThings({
   return (
     <section
       className={`flex min-w-0 shrink-0 flex-col ${
-        spec ? "mb-4" : `border-b ${pageLineBorder} px-3.5 pt-3 pb-2.5`
+        spec ? "mb-4" : `border-b ${pageLineBorder} px-3 pt-3 pb-2`
       }`}
       data-testid="issue-three-things"
     >
@@ -106,11 +106,11 @@ export function IssueThreeThings({
         {CONTROL_LABELS.in_short}
       </h2>
       {sentences.length > 0 ? (
-        <ul className={`mt-1.5 mb-1 flex min-w-0 flex-col ${spec ? "gap-0.5" : ""}`}>
+        <ul className="mt-1 mb-2 flex min-w-0 flex-col gap-1">
           {sentences.map((sentence, index) => (
             <li
               className={`relative break-words ${pageInkText} ${
-                spec ? "pl-5 text-[15px] leading-6" : "mb-1 pl-3 text-sm leading-5"
+                spec ? "pl-4 text-sm leading-prose" : "pl-3 text-sm"
               }`}
               // biome-ignore lint/suspicious/noArrayIndexKey: a summary may say one sentence twice, and its place is what tells the two apart.
               key={`${index}:${sentence}`}
@@ -132,31 +132,25 @@ export function IssueThreeThings({
           ))}
         </ul>
       ) : null}
-      <div className="mt-2.5 grid gap-1.5">
-        <BriefRow
-          detail={counts === undefined ? undefined : <PlanCount plan={counts.plan} />}
-          filter="plan"
-          issueKey={issueKey}
-          label={CONTROL_LABELS.in_short_how}
-        />
-        <BriefRow
-          detail={counts === undefined ? undefined : <CheckCounts checks={counts.checks} />}
-          filter="verification"
-          issueKey={issueKey}
-          label={CONTROL_LABELS.in_short_shown}
-        />
+      <div className="mt-2 grid gap-2">
+        <BriefRow filter="plan" issueKey={issueKey} label={CONTROL_LABELS.in_short_how}>
+          {counts === undefined ? undefined : <PlanCount plan={counts.plan} />}
+        </BriefRow>
+        <BriefRow filter="verification" issueKey={issueKey} label={CONTROL_LABELS.in_short_shown}>
+          {counts === undefined ? undefined : <CheckCounts checks={counts.checks} />}
+        </BriefRow>
       </div>
     </section>
   );
 }
 
 function BriefRow({
-  detail,
+  children,
   filter,
   issueKey,
   label,
 }: {
-  detail: ReactNode | undefined;
+  children: ReactNode | undefined;
   filter: "plan" | "verification";
   issueKey: string;
   label: string;
@@ -164,28 +158,26 @@ function BriefRow({
   const id = useId();
   const navigate = useNavigate();
   return (
-    <button
-      aria-describedby={detail === undefined ? undefined : `${id}-counts`}
+    <LineAct
+      aria-describedby={children === undefined ? undefined : `${id}-counts`}
       aria-labelledby={`${id}-label`}
-      className={`group flex min-h-0! w-full flex-col items-start! text-left text-[13px] leading-[18px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink ${pageMutedText}`}
       data-brief-row={filter}
+      line={`group text-xs any-pointer-coarse:min-h-11 ${pageMutedText}`}
       onClick={() => navigate(presetPath(issueKey, filter))}
-      onMouseDown={(event) => event.preventDefault()}
-      type="button"
     >
       <span
-        className={`block font-semibold underline decoration-page-hair underline-offset-[3px] group-hover:decoration-page-ink group-focus-visible:decoration-page-ink ${pageInkText}`}
+        className={`block text-sm font-semibold underline decoration-page-hair underline-offset-[3px] group-hover:decoration-page-ink [[data-brief-row]:focus-visible_&]:decoration-page-ink ${pageInkText}`}
         id={`${id}-label`}
         {...pageChrome}
       >
         {label}
       </span>
-      {detail === undefined ? null : (
+      {children === undefined ? null : (
         <span className="block min-w-0" data-brief-counts="" id={`${id}-counts`}>
-          {detail}
+          {children}
         </span>
       )}
-    </button>
+    </LineAct>
   );
 }
 
@@ -209,12 +201,12 @@ function stateTone(state: CheckState): string {
 function CheckCounts({ checks }: { checks: BriefCounts["checks"] }): ReactNode {
   if (checks === undefined) return <span {...pageChrome}>{EMPTY_STATE_LINES.verification}</span>;
   return (
-    <span className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5">
+    <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <span data-brief-total="">
         <ChecksNumber count={checks.count} />
       </span>
       {checks.states.map(({ count, state }) => (
-        <span className="inline-flex items-center gap-[5px]" data-brief-state={state} key={state}>
+        <span className="inline-flex items-center gap-1" data-brief-state={state} key={state}>
           <NodeGlyph
             className={`size-3 shrink-0 ${stateTone(state)}`}
             token={GLYPH_TOKENS.states.check[state]}

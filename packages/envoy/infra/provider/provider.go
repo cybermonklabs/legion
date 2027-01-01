@@ -30,14 +30,22 @@ func New() (p.Provider, error) {
 			infer.ComponentF(gcp.NewClusteredNatsHub),
 			infer.ComponentF(gcp.NewDispatch),
 			infer.ComponentF(gcp.NewEventStore),
+			infer.ComponentF(gcp.NewFanout),
 		).
 		WithFunctions(
 			infer.Function(&DeclaredGraphDigest{}),
 		).
-		WithResources(infer.Resource(&Gate{})).
+		WithResources(infer.Resource(&Gate{}), infer.Resource(&AccountGate{})).
 		Build()
 	if err != nil {
 		return p.Provider{}, err
 	}
 	return refuseFractionalIntegers(spreadKnownLists(prov)), nil
+}
+
+func unechoed(failures []p.CheckFailure) []p.CheckFailure {
+	for i := range failures {
+		failures[i].Property = ""
+	}
+	return failures
 }

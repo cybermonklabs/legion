@@ -83,7 +83,7 @@ At the Dispatch commit it builds what CI's browser jobs run:
 - the connection limit of each browser stack's PostgreSQL, `go run ./internal/dispatch/store/cmd/connections`, the number `packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh` reads from the `connections` program of `//packages/envoy:dispatch_e2e_binaries`, which the specs get as `DISPATCH_E2E_PG_CONNECTIONS`
 
 At the listener commit it builds `packages/envoy/cmd/listener`, the cache profile's `DISPATCH_E2E_LISTENER_BIN`, with cgo off as `//packages/envoy:dispatch_e2e_verified_github_binaries` builds it, so the snippet cache's rows run against the listener code production serves even where the two commits differ.
-Where the Dispatch commit's `e2e/run-github-listener.sh` provisions the stack's bus, since no listener creates a key-value bucket it copies, the `fixturebuckets` it runs goes beside that listener.
+Where the Dispatch commit's `e2e/run-github-listener.sh` provisions the operator-managed buckets, the `fixturebuckets` it runs goes beside that listener.
 It is the listener commit's own where that commit holds `internal/testnats/cmd/fixturebuckets`, else a copy of the Dispatch commit's from the verified binaries, which the step's log names; the step fails, naming why, where neither exists.
 Where that script provisions nothing, the step places no `fixturebuckets`.
 The Go builds, `verified-binaries`, `listener` and `static-binaries`, print the SHA-256 of each binary they made.
@@ -98,7 +98,7 @@ The run reaches no production database, bus, listener or secret, and uses no cre
   Its unix socket is in a short directory of its own under `/tmp` (`mktemp -d /tmp/dgv-pg.XXXXXXXX`, made with `umask 077`), which the teardown removes with the work directory: a unix socket's path holds at most 107 bytes, and a long `TMPDIR` puts the work directory past it.
   Its settings are the words after `postgres` in what `.github/scripts/postgres-service-settings.sh --command` prints at the Dispatch commit, the file every CI PostgreSQL service's command line is held to; at `main` 8d2eb382 it prints `postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10`.
   At a commit without that file the run uses those five settings, and its `postgres` step's log says so.
-  The image holds no `en_US.utf8` locale, and `TestTheMigrationRefusesADatabaseItCannotRead` creates databases in it, as production's database uses it.
+  The image holds no `en_US.utf8` locale, which production's database uses.
   So the run compiles that locale with `localedef` into its work directory, names it to the server with `LOCPATH` beside the image's own `C.utf8`, and creates and drops a database in it before any test runs
 
 - each browser spec's stacks are the harness's own: their PostgreSQL from `DISPATCH_E2E_PG_BIN` (`/usr/lib/postgresql/18/bin`), their NATS bus, their fake GitHub and their issuer, all on loopback ports the harness picks.
@@ -146,20 +146,20 @@ The steps, by check:
 
 - `c-snippet`
 
-  `go-store`, `go test -tags testhooks -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestTheCheckRowsAgreeWithTheirGoCode$|^TestEveryPredicateCheckAgreesWithItsGoCode$' -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/ ./internal/dispatch/store/integration/`, which skips the one test its `Migration` also matches that `go-store-locale` runs on the same server (a serving commit without `store/integration` gets `./internal/dispatch/store/` alone);
-  `go-store-locale`, `go test -tags testhooks -count=1 -v -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/`;
-  `go-api-github`, `go test -tags testhooks -count=1 -v -run GitHub ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/delivery/ ./internal/dispatch/api/tests/github/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/legion/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/routes/`;
-  `go-api-read-class`, `go test -tags testhooks -count=1 -v -run 'EveryRead|ReadClass' ./internal/dispatch/api/tests/asks/ ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/conversations/ ./internal/dispatch/api/tests/documents/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/routes/`;
+  `go-store`, `go test -tags testhooks -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestTheCheckRowsAgreeWithTheirGoCode$|^TestEveryPredicateCheckAgreesWithItsGoCode$' ./internal/dispatch/store/ ./internal/dispatch/store/integration/` (a serving commit without `store/integration` gets `./internal/dispatch/store/` alone);
+  `go-github`, `go test -tags testhooks -count=1 -v ./internal/dispatch/githubapp/ ./internal/dispatch/github/`, both packages whole;
+  `go-api-github`, `go test -tags testhooks -count=1 -v -run GitHub ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/delivery/ ./internal/dispatch/api/tests/github/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/issuestate/ ./internal/dispatch/api/tests/legion/ ./internal/dispatch/api/tests/workflow/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/routes/`;
+  `go-api-read-class`, `go test -tags testhooks -count=1 -v -run 'EveryRead|ReadClass' ./internal/dispatch/api/tests/asks/ ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/conversations/ ./internal/dispatch/api/tests/artifacts/ ./internal/dispatch/api/tests/issuelists/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/projects/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/routes/`;
   `ui-list` and `ui`, `e2e/github-line-snippets.e2e.ts` under the verified profile;
   `cache-list` and `cache`, `e2e/github-snippet-cache.multiprocess.e2e.ts` under the cache profile;
   `places-list` and `places`, `e2e/github-snippet-places.e2e.ts` under the ordinary profile
 
 - `c-github-account`
 
-  `go-store` and `go-store-locale`, as above;
+  `go-store` and `go-github`, as above;
   `go-githuboauth`, `go test -tags testhooks -count=1 -v ./internal/dispatch/githuboauth/`;
   `go-routes`, `go test -tags testhooks -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/`;
-  `go-cmd-dispatch`, `go test -tags testhooks -count=1 -v -run 'Settings|README|GitHub' ./cmd/dispatch/`;
+  `go-cmd-dispatch`, `go test -tags testhooks -count=1 -v -run 'Settings|README|GitHub' -skip '^TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository$' ./cmd/dispatch/`, which skips the one test it matches that needs ClickHouse, since the driver starts none;
   `account-list` and `account`, `e2e/github-account-link.multiprocess.e2e.ts` under the verified profile, whose identity rows also run against the signed-IAP pair `DISPATCH_E2E_IAP_SERVER_BIN` names
 
 - `c-snippet-events`
@@ -168,7 +168,7 @@ The steps, by check:
 
 - `c-snippet-lifetimes`
 
-  `go-github-lifetimes`, `go test -tags testhooks -count=1 -v ./internal/dispatch/githubapp/ ./internal/dispatch/githubauthority/`, both packages whole with their exact-boundary deadline tests;
+  `go-github`, as above, with its exact-boundary deadline tests;
   `cache-list` and `cache`, whose lifetime rows run under both API versions
 
 - `c-sublist-editor`

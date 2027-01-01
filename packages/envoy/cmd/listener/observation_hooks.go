@@ -4,14 +4,22 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-var startObservation = func(lookup func(string) (string, bool), _ *logging.Logger) error {
-	for _, setting := range []string{observationAddrSetting, observationHoldSetting} {
+var relayLifecycleBuild string
+
+var startObservation = refuseProductionObservation
+
+func refuseProductionObservation(lookup func(string) (string, bool), _ *logging.Logger) error {
+	if relayLifecycleBuild != "" {
+		return fmt.Errorf("main.relayLifecycleBuild requires the listener's observation build")
+	}
+	for _, setting := range []string{observationAddrSetting, observationHoldSetting, observationClockStartSetting, observationKeptWalksSetting} {
 		if _, set := lookup(setting); set {
 			return fmt.Errorf("%s is a setting of the listener's observation build (the build tag envoy_observation_test), which only tests build; this build refuses it, so unset it", setting)
 		}
@@ -60,3 +68,11 @@ var observeStopAll = func(relayCancelReason) {}
 var observeGainStart = func(int) {}
 
 var presenceClock = func() clock.Clock { return clock.Real() }
+
+var keptWalksClock = func() clock.Clock { return clock.Real() }
+
+var relayTokenNow = func() func() time.Time { return nil }
+
+var configureRelaySocketObservation = func(*relaySockets) {}
+
+var newRelaySocketObservation func(*relaySocket) *relaySocketObservation

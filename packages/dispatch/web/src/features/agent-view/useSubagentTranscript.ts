@@ -2,6 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAgentHistoryNoAnswer } from "../../api/client";
 import {
+  backgroundRead,
+  promote,
+  type ReadContext,
+  readContext,
+  readingAs,
+} from "../../api/read-purpose";
+import {
   type AgentConversation,
   applyFrames,
   EMPTY_CONVERSATION,
@@ -140,7 +147,9 @@ export function useSubagentTranscript(
   const [readFor, setReadFor] = useState<string | null>(null);
   const [earlierLoad, setEarlierLoad] = useState<"error" | "idle" | "loading">("idle");
   const reading = useRef<AbortController | null>(null);
+  const readingFor = useRef<ReadContext | undefined>(undefined);
   const earlierRequest = useRef<AbortController | null>(null);
+  const followed = useRef(false);
   const heldNow = useRef(held);
   const hold = useCallback((change: (previous: HeldRows) => HeldRows) => {
     const next = change(heldNow.current);
@@ -150,20 +159,29 @@ export function useSubagentTranscript(
 
   const wanted = `${attempt}\n${entry}`;
   useEffect(() => {
-    if (!front || reading.current !== null || readFor === wanted) return;
+    if (!front) {
+      followed.current = false;
+      return;
+    }
+    if (reading.current !== null) {
+      if (!followed.current) promote(readingFor.current);
+      return;
+    }
+    const opened = !followed.current;
+    followed.current = true;
+    if (readFor === wanted) return;
     const request = new AbortController();
     reading.current = request;
-    void api
-      .getAgentStreamHistory(sessionId, cursor, request.signal)
-      .then((answer) => readHistoryPage(answer, sessionId))
-      .then((newest) =>
-        readBackToHeld(heldNow.current, newest, async (before) =>
-          readHistoryPage(
-            await api.getAgentStreamHistory(sessionId, before, request.signal),
-            sessionId
-          )
-        )
-      )
+    const automatic = !opened && readFor?.startsWith(`${attempt}\n`) === true;
+    const context = automatic ? backgroundRead() : readContext();
+    readingFor.current = context;
+    const pageAt = async (at: string) =>
+      readHistoryPage(
+        await readingAs(context, () => api.getAgentStreamHistory(sessionId, at, request.signal)),
+        sessionId
+      );
+    void pageAt(cursor)
+      .then((newest) => readBackToHeld(heldNow.current, newest, pageAt))
       .then(
         (newest) => {
           if (request.signal.aborted) return;
@@ -180,7 +198,7 @@ export function useSubagentTranscript(
         reading.current = null;
         setReadFor(wanted);
       });
-  }, [cursor, front, hold, readFor, sessionId, wanted]);
+  }, [attempt, cursor, front, hold, readFor, sessionId, wanted]);
 
   useEffect(
     () => () => {
@@ -233,6 +251,7 @@ export function useSubagentTranscript(
     [earlier, earlierLoad, loadEarlier]
   );
   const retry = useCallback(() => {
+    promote(readingFor.current);
     setRead("loading");
     setAttempt((count) => count + 1);
   }, []);

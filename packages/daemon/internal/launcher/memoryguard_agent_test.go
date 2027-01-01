@@ -208,21 +208,6 @@ func TestPodClassifierProtectsOnlyTheDirectCodexAppServer(t *testing.T) {
 	}
 }
 
-func TestControllerClassifierMarksNoAgent(t *testing.T) {
-	t.Parallel()
-	pod := controllerTree(t, nil)
-	m := &manager{role: "controller", child: &child{pid: ctlShim, agent: controllerOmp}}
-	classes := newControllerClassifier(m, &pidGuard{pids: map[int]bool{ctlHeld: true}}, guardSelf).classify(scanTable(t, pod))
-	if !classes[ctlOmp].Protected {
-		t.Fatalf("the controller's Oh My Pi is %+v, want it protected", classes[ctlOmp])
-	}
-	for pid, class := range classes {
-		if class.Agent {
-			t.Errorf("pid %d is %+v, want no agent in the controller's pod", pid, class)
-		}
-	}
-}
-
 func agentKillReport(sequence uint64, pid int) shimwire.LauncherMemoryKill {
 	r := guardKillReport(sequence, pid)
 	r.Cause = shimwire.MemoryKillCauseGuardAgent
@@ -482,6 +467,71 @@ const (
 	runNamespace     = "pid:[4026532400]"
 )
 
+// Oh My Pi has no adapter, so what it starts is a command and not the agent.
+func TestTheGuardKnowsOhMyPiOfARunOverACP(t *testing.T) {
+	t.Parallel()
+	const omp = "/opt/omp/bin/omp.real"
+	const (
+		initPID = 3300 + iota
+		ompPID
+		helperPID
+		commandPID
+		orphanPID
+	)
+	exe := launcherExe(t)
+	active := agentRunOf(initPID)
+	active.agent = omp
+	pod := newGuardPod(t)
+	pod.addLauncher(exe, 0)
+	pod.add(
+		guardProcess{pid: initPID, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", RoleInitSubcommand, "--role", "tester"}, ns: testerNamespace},
+		guardProcess{pid: ompPID, ppid: initPID, exe: omp, args: []string{omp, "acp"}, ns: testerNamespace},
+		guardProcess{pid: helperPID, ppid: ompPID, exe: omp, args: []string{omp, "__omp_worker_daemon_broker"}, ns: testerNamespace},
+		guardProcess{pid: commandPID, ppid: ompPID, exe: "/usr/bin/bash", args: []string{"bash", "-c", "make"}, ns: testerNamespace},
+		guardProcess{pid: orphanPID, ppid: initPID, exe: omp, args: []string{omp, "-p", "a question"}, ns: testerNamespace},
+	)
+	classes := newPodClassifier(t.TempDir(), []*manager{{role: "tester", child: active}}, &pidGuard{}, guardSelf).classify(scanTable(t, pod))
+	for pid, want := range map[int]memoryguard.Class{
+		ompPID:     {Role: "tester", Protected: true, Session: true, Agent: true},
+		helperPID:  {Role: "tester", Protected: true},
+		commandPID: {Role: "tester"},
+		orphanPID:  {Role: "tester"},
+	} {
+		if got := classes[pid]; got != want {
+			t.Errorf("pid %d: %+v, want %+v", pid, got, want)
+		}
+	}
+}
+
+// Oh My Pi's start script runs in the place of the agent until it starts Oh My Pi, and the guard must not end it.
+func TestTheGuardSparesTheStartScriptOfOhMyPiOverACP(t *testing.T) {
+	t.Parallel()
+	const (
+		initPID = 3400 + iota
+		scriptPID
+		setupPID
+	)
+	active := agentRunOf(initPID)
+	active.agent = "/opt/omp/bin/omp.real"
+	pod := newGuardPod(t)
+	exe := launcherExe(t)
+	pod.addLauncher(exe, 0)
+	pod.add(
+		guardProcess{pid: initPID, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", RoleInitSubcommand, "--role", "tester"}, ns: testerNamespace},
+		guardProcess{pid: scriptPID, ppid: initPID, exe: "/usr/bin/dash", args: []string{"/bin/sh", "-c", `make setup && exec "$@"`, "legion-start", active.agent, "acp"}, ns: testerNamespace},
+		guardProcess{pid: setupPID, ppid: scriptPID, exe: "/usr/bin/make", args: []string{"make", "setup"}, ns: testerNamespace},
+	)
+	classes := newPodClassifier(t.TempDir(), []*manager{{role: "tester", child: active}}, &pidGuard{}, guardSelf).classify(scanTable(t, pod))
+	for pid, want := range map[int]memoryguard.Class{
+		scriptPID: {Role: "tester", Protected: true, Session: true},
+		setupPID:  {Role: "tester"},
+	} {
+		if got := classes[pid]; got != want {
+			t.Errorf("pid %d: %+v, want %+v", pid, got, want)
+		}
+	}
+}
+
 func agentRunOf(pid int) *child { return &child{pid: pid, runEnded: make(chan struct{})} }
 
 func agentRunTree(t *testing.T, sizes map[int]uint64, controller bool) *guardPod {
@@ -553,38 +603,6 @@ func TestPodClassifierKnowsTheAgentThatTheLauncherRunsItself(t *testing.T) {
 	} {
 		if got := classes[tc.pid]; got != tc.want {
 			t.Errorf("%s (pid %d): %+v, want %+v", tc.what, tc.pid, got, tc.want)
-		}
-	}
-}
-
-func TestControllerClassifierKnowsTheAgentThatTheLauncherRunsItself(t *testing.T) {
-	t.Parallel()
-	pod := agentRunTree(t, nil, true)
-	m := &manager{role: "controller", child: agentRunOf(runAdapter)}
-	pids := &pidGuard{pids: map[int]bool{runDispatch: true, runHeldJJ: true}}
-	classes := newControllerClassifier(m, pids, guardSelf).classify(scanTable(t, pod))
-	for _, tc := range []struct {
-		pid                int
-		protected, session bool
-		what               string
-	}{
-		{runAdapter, true, true, "the adapter, the launcher's own child"},
-		{runClaude, true, false, "Claude Code, the adapter's child"},
-		{runToolServer, true, false, "Claude Code's tool server"},
-		{runCommand, false, false, "a command that Claude Code started"},
-		{runBuild, false, false, "the build under that command"},
-		{runClaudeUnderCommand, false, false, "a second Claude Code that the command started"},
-		{runFakeToolServer, false, false, "a lookalike of the tool server under the command"},
-		{runOrphan, false, false, "an orphan the launcher took over, with the adapter's own command line"},
-		{runOrphanChild, false, false, "that orphan's Claude Code"},
-		{runDispatch, true, false, "a command beside the program"},
-		{runDispatchChild, true, false, "what that command started"},
-		{runHeldJJ, true, false, "a jj of the launcher's own"},
-		{guardSelf, true, false, "the launcher"},
-	} {
-		want := memoryguard.Class{Role: "controller", Protected: tc.protected, Session: tc.session}
-		if got := classes[tc.pid]; got != want {
-			t.Errorf("%s (pid %d): %+v, want %+v", tc.what, tc.pid, got, want)
 		}
 	}
 }

@@ -1,0 +1,14 @@
+# nats-lists-no-answer-starts-the-count: a read without an answer counts like an empty one
+# package: ./internal/catchup/lists/
+# must fail: TestANumberIsLostTenMinutesAfterTheFirstEmptyLook
+--- a/packages/envoy/internal/catchup/lists/missing.go
++++ b/packages/envoy/internal/catchup/lists/missing.go
+@@ -44,7 +44,7 @@
+ 			m.order = slices.DeleteFunc(m.order, func(each mailrules.LogPosition) bool { return each == at })
+ 		}
+ 		return false
+-	case !errors.Is(err, bus.ErrNoMessage):
++	case false && !errors.Is(err, bus.ErrNoMessage):
+ 		return false
+ 	case counted:
+ 		return m.clock.Now().Sub(first) >= missingFor

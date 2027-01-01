@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
+import type { IssueSummary, IssueSummaryPage } from "@legion/contracts";
 import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
 import { turn } from "@legion/test-fixtures/fake-clock";
-
 import { issuePageOf } from "../features/project/issue-page-fixture";
 import { everyIssue } from "./issue-pages";
-import type { IssueSummary, IssueSummaryPage } from "./types";
 
 const rank = (place: number) => String(place).padStart(4, "0");
 const rankAfter = (place: number) => `${rank(place)}V`;
@@ -46,9 +45,9 @@ test.each([
   [0, 1],
   [1, 1],
   [249, 1],
-  [250, 1],
+  [250, 2],
   [251, 2],
-  [499, 2],
+  [499, 3],
   [5655, 23],
 ])("a list of %i issues comes back whole and in order from %i pages", async (count, pages) => {
   const list = issueList(count);

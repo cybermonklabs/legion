@@ -1,0 +1,23 @@
+# nats-calls-heartbeat-reads-a-way-once: a renewal between the two readings of a heartbeat makes the whole mail part unknown.
+# package: ./internal/catchup/calls/
+# must fail: TestAWayThatChangesBetweenItsReadingsIsReadAnew
+--- a/packages/envoy/internal/catchup/calls/stands.go
++++ b/packages/envoy/internal/catchup/calls/stands.go
+@@ -24,7 +24,7 @@
+ 	}
+ 	var at lists.State
+ 	unread := false
+-	behind, err := readAnew(func() (got inheritance, err error) {
++	behind, err := func() (got inheritance, err error) {
+ 		unread = false
+ 		if at, err = c.takeOff(ctx, conns, store, session); err != nil {
+ 			return got, err
+@@ -32,7 +32,7 @@
+ 		got, err = c.inherited(ctx, store, at)
+ 		unread = err != nil
+ 		return got, err
+-	})
++	}()
+ 	if unread {
+ 		c.settings.Found(ReplacedUnread, session)
+ 		return native.HeartbeatMail{}, nil, &lists.TryAgain{Why: "a replaced session is unread", Err: err}

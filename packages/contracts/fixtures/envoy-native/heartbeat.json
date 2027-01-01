@@ -340,17 +340,8 @@
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"known\",\"mailbox_id\":\"m\",\"log_id\":\"l\",\"list_seq\":90211,\"list_write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_read\":true,\"newest\":{\"ses_a\":48213},\"taken_off\":{\"no_right\":[\"notifications.private.>\"]},\"gaps\":false,\"given_again\":false,\"replaces_wanted\":false}}}"
       },
       {
-        "name": "known mail beside a record with no room for a gap, which counts for nothing",
-        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"known\",\"mailbox_id\":\"m\",\"log_id\":\"l\",\"list_seq\":90211,\"list_write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_read\":true,\"newest\":{\"ses_a\":48213},\"taken_off\":{\"no_right\":[\"notifications.private.>\"]},\"gaps\":false,\"given_again\":false,\"replaces_wanted\":false,\"gaps_full\":false}}}",
-        "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"known\",\"mailbox_id\":\"m\",\"log_id\":\"l\",\"list_seq\":90211,\"list_write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_read\":true,\"newest\":{\"ses_a\":48213},\"taken_off\":{\"no_right\":[\"notifications.private.>\"]},\"gaps\":false,\"given_again\":false,\"replaces_wanted\":false}}}"
-      },
-      {
-        "name": "unknown mail of a record with no room for a gap",
-        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"unknown\",\"retry_after_ms\":3000,\"gaps_full\":true}}}"
-      },
-      {
-        "name": "unknown mail of a record that has room for a gap, said so",
-        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"unknown\",\"retry_after_ms\":3000,\"gaps_full\":false}}}",
+        "name": "unknown mail beside a field that only a page and a refusal have, which counts for nothing",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"unknown\",\"retry_after_ms\":3000,\"gaps_full\":true}}}",
         "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"unknown\",\"retry_after_ms\":3000}}}"
       },
       {

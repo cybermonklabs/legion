@@ -12,6 +12,8 @@ import (
 	"sync"
 
 	"golang.org/x/net/html"
+
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
 const (
@@ -24,7 +26,7 @@ const (
 	compileWebAssembly = "'wasm-unsafe-eval'"
 )
 
-var conversationPagePath = regexp.MustCompile(`^/issues/[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*/conversation$`)
+var conversationPagePath = regexp.MustCompile(`^/issues/` + keyshape.IssueKeyShape + `/conversation$`)
 
 var policyHost = regexp.MustCompile(`^([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)(?::[0-9]+)?$`)
 
@@ -79,7 +81,7 @@ func setContentPolicy(h http.Header, host, scripts, frame string) {
 		scripts += " "
 	}
 	h.Set("Content-Security-Policy", "default-src 'self'; script-src "+scripts+assets+" "+pushLabel+
-		"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'"+
+		"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; font-src 'self'; connect-src 'self'"+
 		"; worker-src "+assets+" "+worker+
 		"; object-src 'none'; base-uri 'none'; form-action 'self'; report-uri "+cspReportsRoute+"; "+frame)
 	if named != nil {

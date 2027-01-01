@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  Dispatch's lock takes outside its store and API packages go through their rows of the advisory
+  lock registry (`internal/dispatch/store/advisorystore`), with the keys, modes and order they
+  took before, so the two builds of a roll still share every lock: delivery's change log and
+  session groups, document rooms, the conditional edit queue, copied asks,
+  Legion observations, duty leases, going runs, the merge window and merge bot, CI events,
+  the embed queue, the HNSW freeze, board and priority ranks, dashboard assets, files, access
+  groups, push waits, pull request link reads, the process registry, build announcements and the
+  event id raise. A registry take that waits for its lock lifts the session's default
+  `statement_timeout` for its wait alone and keeps a bound its transaction set of its own.
+  `/metrics` gives `envoy_dispatch_advisory_lock_wait_seconds{lock}`,
+  `envoy_dispatch_advisory_lock_hold_seconds{lock}` and
+  `envoy_dispatch_advisory_lock_cancelled_total{lock}` for these locks, labelled by the row's name.
+  A project document's settlement no longer waits for the project's copied-asks lock while it
+  holds the document's room: under the room it tries the lock, and when another transaction holds
+  it, the settlement runs again, taking the lock after the document's owner lock and before the
+  room.
+time: 2026-12-28T21:45:00Z
+custom:
+    Issue: INFRA-7303

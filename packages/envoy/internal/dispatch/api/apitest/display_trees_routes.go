@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type treeForm int
@@ -27,6 +29,7 @@ const (
 	TreeUpSibling
 	TreeHandoffFields
 	TreeEventEnvelope
+	TreeAttributeFields
 )
 
 type StoredTextField struct {
@@ -68,6 +71,8 @@ func (p StoredTextPath) TreeMember() string {
 		return "field_trees"
 	case TreeEventEnvelope:
 		return "trees"
+	case TreeAttributeFields:
+		return "attribute_trees"
 	}
 	return last + "_tree"
 }
@@ -92,7 +97,7 @@ func (p StoredTextPath) SchemaPath() string {
 	switch p.Entry.Form {
 	case TreeSiblingList:
 		steps = append(steps, "0")
-	case TreeHandoffFields:
+	case TreeHandoffFields, TreeAttributeFields:
 		steps = append(steps, "value")
 	}
 	return strings.Join(steps, ".")
@@ -147,10 +152,6 @@ var VariantKeys = []string{"include", "order", "thread", "blocks"}
 
 var ShapeVariants = map[string][]ReadVariant{
 	"GET /api/v1/issues": {{Name: "limit=50", Query: "limit=50"}},
-	"GET /api/v1/issues/{key}/references": {
-		{Name: "direction=out", Query: "direction=out"},
-		{Name: "direction=in", Query: "direction=in"},
-	},
 }
 
 type ReadVariant struct {
@@ -175,6 +176,7 @@ type StoredTextPlace struct {
 	Piece       bool
 	Trees, Want map[string]json.RawMessage
 	Where       string
+	Event       string
 }
 
 var textsNoReadFills = map[reflect.Type][]string{
@@ -184,66 +186,58 @@ var textsNoReadFills = map[reflect.Type][]string{
 
 var readsNeverFill = map[string]bool{noTextOnACitedDocument: true}
 
+var nodeTextsAReadFills = map[string][]string{
+	"GET /api/v1/references":             {"node.text"},
+	"GET /api/v2/references":             {"node.text"},
+	"GET /api/v1/issues/{key}/decisions": {"entries.[].shaped.[].to.text", "decisions.[].links.[].to.text"},
+	"GET /api/v2/issues/{key}/decisions": {"entries.[].shaped.[].to.text", "items.[].links.[].to.text"},
+}
+
 func (path StoredTextPath) NoReadFills(route string) bool {
+	if slices.Contains(nodeTextsAReadFills[route], path.At()) {
+		return false
+	}
 	return slices.Contains(textsNoReadFills[reflect.TypeOf(path.Entry.Row)], path.Entry.Field) ||
 		readsNeverFill[NoTextAtPath[route][path.At()]]
 }
 
 const (
 	noDocumentInAConversation = "an agent's conversation holds files and images alone " +
-		"(agent_artifacts.go's agentOwnsFilesOnly, and artifacts.go: \"it holds no document\"), " +
+		"(documents' agentOwnsFilesOnly, refused by its UploadKind), " +
 		"and a markdown, an approval and an ask block are a document's"
 	noBlockAboveARoot = "the rows are thread roots, which reply to nothing, and a reply_block is the block the " +
-		"post it replies to holds (hydrateThreadReplyBlocks, from in_reply_to_block)"
-	noAnswerOnAnOpenAsk = "the rows are open asks, which have neither an answer nor a resolution"
-	noThreadOnTheseAsks = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
-		"openIssueAsksV2 (v2_issues.go) completes its rows without one"
+		"post it replies to holds (conversations' HydrateThreadReplyBlocks, from in_reply_to_block)"
+	NoSuggestionInAReply = "a write that replies, to a comment or in an ask's thread, may suggest no replacement (comment_thread_target.go)"
+	noAnswerOnAnOpenAsk  = "the rows are open asks, which have neither an answer nor a resolution"
+	noThreadOnTheseAsks  = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
+		"usecases' openIssueAsksV2 completes its rows without one"
 	noRewriteOnTheseAsks = "these ask rows carry no rewrite: specOpenQuestions (decisions.go) attaches none, " +
 		"where the ask reads a person is shown read it (asks.Reads.Queue), " +
 		"/api/v2's decisions read among them"
 	noTextOnACitedDocument = "the document row is built from its artifact columns alone " +
-		"(newArtifactV2 through loadReferenceRowsV2 and citedArtifactV2, refs.Outgoing and loadArtifactsByRefKey), " +
-		"which read no approval, and a markdown and its asks are include=text's (artifactRowsV2)"
+		"(documentkit's NewArtifactV2 through loadReferenceRowsV2, refs.Outgoing and loadArtifactsByRefKey), " +
+		"which read no approval, and a markdown and its asks are include=text's (ArtifactRowsV2)"
 	noSnippetAcrossProjects = "other_projects holds the answered questions of the other projects alone " +
-		"(relatedOtherProjects reads asks), and an ask suggestion carries its state and no snippet " +
-		"(suggestions.go, suggestionFromResult)"
+		"(searchkit's RelatedOtherProjects reads asks), and an ask suggestion carries its state and no snippet " +
+		"(searchkit's suggestionFromResult)"
 	noTextOnTheIssuesDocuments = "the issue read builds its document rows with no include " +
-		"(v2_issues.go, artifactRowsV2 with artifactV2Include{}), and a markdown and its asks are include=text's"
+		"(ArtifactRowsV2 with an empty ArtifactV2Include), and a markdown and its asks are include=text's"
 	noBlockAboveABroadcastCopy = "each recipient's message is the copy the broadcast sent, which replies to " +
 		"nothing (broadcasts.go, which writes every copy with no in_reply_to)"
 	noBlockAboveAThreadRead = "the read answers the thread's root whatever message its path names " +
 		"(readableThreadAs, `select id::text from thread where in_reply_to is null`), and a root replies to nothing"
-	noAfterInTheWalk = "the walk sends no after, whose value is a cursor only an earlier read answers " +
-		"(listSessionAnswerChanges), so no reading reaches the changes it answers; each changed item is shaped by " +
-		"shapeSessionAnswers, as each item of the full read this walk reads is"
 )
 
 var NoTextAtPath = map[string]map[string]string{
 	"GET /api/v1/agents/{session_id}/artifacts":        {"[].approval.reason": noDocumentInAConversation},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {"approval.reason": noDocumentInAConversation},
-	"GET /api/v2/agents/{session_id}/artifacts": {
-		"items.[].approval.reason":  noDocumentInAConversation,
-		"items.[].markdown":         noDocumentInAConversation,
-		"items.[].asks.[].answer":   noDocumentInAConversation,
-		"items.[].asks.[].selected": noDocumentInAConversation,
-	},
-	"GET /api/v1/agents/{session_id}/answers": {
-		"changed.[].ask.question": noAfterInTheWalk,
-		"changed.[].selected":     noAfterInTheWalk,
-		"changed.[].text":         noAfterInTheWalk,
-	},
-	"GET /api/v1/agents/{session_id}/messages": {"[].message.reply_block.text": noBlockAboveARoot},
-	"GET /api/v2/agents/{session_id}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/agents/{session_id}/messages":         {"[].message.reply_block.text": noBlockAboveARoot},
 	"GET /api/v1/issues/{key}/messages": {
 		"[].message.reply_block.text":         noBlockAboveARoot,
 		"threads.[].message.reply_block.text": noBlockAboveARoot,
 	},
-	"GET /api/v2/issues/{key}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
 	"GET /api/v1/messages/{id}":         {"message.reply_block.text": noBlockAboveAThreadRead},
-	"GET /api/v2/messages/{id}":         {"reply_block.text": noBlockAboveAThreadRead},
 	"GET /api/v1/issues/{key}/comments": {"threads.[].comment.reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
-	"GET /api/v2/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
 	"GET /api/v1/inbox": {
 		"[].answer.selected":            noAnswerOnAnOpenAsk,
 		"[].answer.text":                noAnswerOnAnOpenAsk,
@@ -251,39 +245,10 @@ var NoTextAtPath = map[string]map[string]string{
 		"[].thread.answers.[].selected": noAnswerOnAnOpenAsk,
 		"[].thread.answers.[].text":     noAnswerOnAnOpenAsk,
 	},
-	"GET /api/v2/me/inbox": {
-		"items.[].ask.answer.selected":            noAnswerOnAnOpenAsk,
-		"items.[].ask.answer.text":                noAnswerOnAnOpenAsk,
-		"items.[].ask.resolution.reason":          noAnswerOnAnOpenAsk,
-		"items.[].ask.thread.answers.[].selected": noAnswerOnAnOpenAsk,
-		"items.[].ask.thread.answers.[].text":     noAnswerOnAnOpenAsk,
-	},
-	"GET /api/v2/asks": {
-		"items.[].answer.selected":            noAnswerOnAnOpenAsk,
-		"items.[].answer.text":                noAnswerOnAnOpenAsk,
-		"items.[].resolution.reason":          noAnswerOnAnOpenAsk,
-		"items.[].thread.answers.[].selected": noAnswerOnAnOpenAsk,
-		"items.[].thread.answers.[].text":     noAnswerOnAnOpenAsk,
-	},
 	"GET /api/v1/issues/{key}": {
 		"open_asks.[].answer.selected":   noAnswerOnAnOpenAsk,
 		"open_asks.[].answer.text":       noAnswerOnAnOpenAsk,
 		"open_asks.[].resolution.reason": noAnswerOnAnOpenAsk,
-	},
-	"GET /api/v2/issues/{key}": {
-		"open_asks.[].answer.selected":                                 noAnswerOnAnOpenAsk,
-		"open_asks.[].answer.text":                                     noAnswerOnAnOpenAsk,
-		"open_asks.[].resolution.reason":                               noAnswerOnAnOpenAsk,
-		"open_asks.[].thread.answers.[].selected":                      noThreadOnTheseAsks,
-		"open_asks.[].thread.answers.[].text":                          noThreadOnTheseAsks,
-		"open_asks.[].thread.edits.[].previous.options.[].description": noThreadOnTheseAsks,
-		"open_asks.[].thread.edits.[].previous.options.[].label":       noThreadOnTheseAsks,
-		"open_asks.[].thread.edits.[].previous.question":               noThreadOnTheseAsks,
-		"open_asks.[].thread.replies.[].body":                          noThreadOnTheseAsks,
-		"open_asks.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
-		"artifacts.[].markdown":                                        noTextOnTheIssuesDocuments,
-		"artifacts.[].asks.[].answer":                                  noTextOnTheIssuesDocuments,
-		"artifacts.[].asks.[].selected":                                noTextOnTheIssuesDocuments,
 	},
 	"GET /api/v1/issues/{key}/decisions": {
 		"open_questions.[].answer.selected":                                 noAnswerOnAnOpenAsk,
@@ -300,39 +265,9 @@ var NoTextAtPath = map[string]map[string]string{
 		"open_questions.[].thread.replies.[].body":                          noThreadOnTheseAsks,
 		"open_questions.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
 	},
-	"GET /api/v2/issues/{key}/decisions": {
-		"open_questions.[].answer.selected":                                 noAnswerOnAnOpenAsk,
-		"open_questions.[].answer.text":                                     noAnswerOnAnOpenAsk,
-		"open_questions.[].resolution.reason":                               noAnswerOnAnOpenAsk,
-		"open_questions.[].thread.answers.[].selected":                      noThreadOnTheseAsks,
-		"open_questions.[].thread.answers.[].text":                          noThreadOnTheseAsks,
-		"open_questions.[].thread.edits.[].previous.options.[].description": noThreadOnTheseAsks,
-		"open_questions.[].thread.edits.[].previous.options.[].label":       noThreadOnTheseAsks,
-		"open_questions.[].thread.edits.[].previous.question":               noThreadOnTheseAsks,
-		"open_questions.[].thread.replies.[].body":                          noThreadOnTheseAsks,
-		"open_questions.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
-	},
-	"GET /api/v1/issues/{key}/references": {"members.[].artifact.approval.reason": noTextOnACitedDocument},
-	"GET /api/v2/issues/{key}/references": {
-		"items.[].artifact.approval.reason":  noTextOnACitedDocument,
-		"items.[].artifact.markdown":         noTextOnACitedDocument,
-		"items.[].artifact.asks.[].answer":   noTextOnACitedDocument,
-		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
-	},
+	"GET /api/v1/issues/{key}/references":   {"members.[].artifact.approval.reason": noTextOnACitedDocument},
 	"GET /api/v1/artifacts/{id}/references": {"outgoing.[].artifact.approval.reason": noTextOnACitedDocument},
-	"GET /api/v2/artifacts/{id}/references": {
-		"items.[].artifact.approval.reason":  noTextOnACitedDocument,
-		"items.[].artifact.markdown":         noTextOnACitedDocument,
-		"items.[].artifact.asks.[].answer":   noTextOnACitedDocument,
-		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
-	},
-	"GET /api/v1/projects/{key}/related": {
-		"other_projects.[].snippet": noSnippetAcrossProjects,
-	},
 	RelatedRead: {
-		"other_projects.[].snippet": noSnippetAcrossProjects,
-	},
-	RelatedSearchesRead: {
 		"other_projects.[].snippet": noSnippetAcrossProjects,
 	},
 }
@@ -356,7 +291,7 @@ func snippetMarkdown(snippet string) string {
 func (place StoredTextPlace) Check(t *testing.T, read string, path StoredTextPath) {
 	t.Helper()
 	switch path.Entry.Form {
-	case TreeHandoffFields, TreeEventEnvelope:
+	case TreeHandoffFields, TreeEventEnvelope, TreeAttributeFields:
 		if !reflect.DeepEqual(place.Trees, place.Want) {
 			t.Errorf("%s %s %s =\n\t%v\nwant the tree of each stored text it holds\n\t%v",
 				read, place.Where, path.TreeMember(), place.Trees, place.Want)
@@ -367,7 +302,7 @@ func (place StoredTextPlace) Check(t *testing.T, read string, path StoredTextPat
 	if place.Piece {
 		markdown, as = pmdoc.PieceMarkdown(place.Text), "a piece"
 	}
-	want := SameShape(t, pmdoc.DisplayJSON(markdown, place.Mode))
+	want := SameShape(t, pmdoc.DisplayJSONWithout(markdown, place.Mode, nil))
 	if snippetFields[reflect.TypeOf(path.Entry.Row)] == path.Entry.Field {
 		want = SameShape(t, pmdoc.DisplaySnippetJSON(snippetMarkdown(place.Text), MarkStart, MarkEnd, place.Mode))
 	}
@@ -420,7 +355,7 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 	payload, _ := event["payload"].(map[string]any)
 	add := func(object map[string]any, prefix, field string, mode pmdoc.DisplayMode) {
 		if text, ok := object[field].(string); ok && text != "" {
-			want[prefix+"."+field] = SameShape(t, pmdoc.DisplayJSON(text, mode))
+			want[prefix+"."+field] = SameShape(t, pmdoc.DisplayJSONWithout(text, mode, nil))
 		}
 	}
 	child := func(object map[string]any, name string) map[string]any {
@@ -436,10 +371,33 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 			add(option, at, "description", pmdoc.DisplayLatest)
 		}
 	}
+	selected := func(object map[string]any, prefix string) {
+		labels, _ := object["selected"].([]any)
+		for index, raw := range labels {
+			if text, ok := raw.(string); ok && text != "" {
+				want[prefix+".selected."+strconv.Itoa(index)] = SameShape(t, pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil))
+			}
+		}
+	}
+	piece := func(object map[string]any, at, field string, mode pmdoc.DisplayMode) {
+		if text := MemberString(object, field); text != "" {
+			want[at+"."+field] = SameShape(t, pmdoc.DisplayJSONWithout(pmdoc.PieceMarkdown(text), mode, nil))
+		}
+	}
+	replyBlock := func() {
+		block := child(payload, "reply_block")
+		mode := ReplyBlockMode(nil, block)
+		if refs.ItemBodyBlock(refs.ReplyBlockOwner(MemberString(block, "node"))) {
+			piece(block, "payload.reply_block", "text", mode)
+			return
+		}
+		add(block, "payload.reply_block", "text", mode)
+	}
 	ask := func(object map[string]any, prefix string) {
 		add(object, prefix, "question", pmdoc.DisplayLatest)
 		options(object, prefix)
 		add(child(object, "answer"), prefix+".answer", "text", pmdoc.DisplayLatest)
+		selected(child(object, "answer"), prefix+".answer")
 		add(child(object, "resolution"), prefix+".resolution", "reason", pmdoc.DisplayLatest)
 	}
 	kind := MemberString(event, "type")
@@ -454,22 +412,48 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		ask(child(payload, "previous"), "payload.previous")
 		previousAnswer := child(payload, "previous_answer")
 		add(previousAnswer, "payload.previous_answer", "text", pmdoc.DisplayLatest)
-		selected, _ := previousAnswer["selected"].([]any)
-		for index, raw := range selected {
-			if text, ok := raw.(string); ok && text != "" {
-				at := "payload.previous_answer.selected." + strconv.Itoa(index)
-				want[at] = SameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
-			}
-		}
-	case "comment.created", "comment.edited":
+		selected(previousAnswer, "payload.previous_answer")
+	case "comment.created", "comment.edited", "suggestion.accepted", "suggestion.rejected":
 		add(payload, "payload", "body", pmdoc.DisplayBody)
+		add(child(payload, "suggestion"), "payload.suggestion", "replace_with", pmdoc.DisplayBody)
 		add(payload, "payload", "ask_question", pmdoc.DisplayLatest)
+		replyBlock()
 	case "message.answered", "message.created", "message.delivery", "message.edited":
 		add(payload, "payload", "body", pmdoc.DisplayBody)
-	case "architecture.synced", "artifact.approved", "artifact.changes_requested",
-		"artifact.created", "artifact.version", "handoff.recorded", "issue.closed",
-		"issue.created", "issue.pull_request_attribution_changed", "issue.role_holders_changed",
-		"issue.updated", "plan.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
+		if child(payload, "reply_block") != nil {
+			piece(payload, "payload", "reply_body", pmdoc.DisplayBody)
+		} else {
+			add(payload, "payload", "reply_body", pmdoc.DisplayBody)
+		}
+		replyBlock()
+	case "artifact.approved", "artifact.changes_requested":
+		add(payload, "payload", "reason", pmdoc.DisplayLatest)
+	case "artifact.renamed":
+		add(child(child(payload, "artifact"), "approval"), "payload.artifact.approval", "reason", pmdoc.DisplayLatest)
+	case "issue.closed", "issue.created", "issue.updated":
+		add(child(payload, "components"), "payload.components", "reason", pmdoc.DisplayLatest)
+		add(payload, "payload", "reason", pmdoc.DisplayBody)
+	case "plan.recorded":
+		tasks, _ := payload["tasks"].([]any)
+		for index, raw := range tasks {
+			task, _ := raw.(map[string]any)
+			at := "payload.tasks." + strconv.Itoa(index)
+			add(task, at, "text", pmdoc.DisplayLatest)
+			add(task, at, "role_prompt", pmdoc.DisplayLatest)
+		}
+	case "node.changed":
+		nodes, _ := payload["nodes"].([]any)
+		for index, raw := range nodes {
+			node, _ := raw.(map[string]any)
+			mode := pmdoc.DisplayLatest
+			if MemberString(node, "kind") == "comment" {
+				mode = pmdoc.DisplayBody
+			}
+			add(node, "payload.nodes."+strconv.Itoa(index), "text", mode)
+		}
+	case "architecture.synced", "artifact.created", "artifact.version", "check_in.changed", "check_in.reminded", "handoff.recorded",
+		"issue.pull_request_attribution_changed", "issue.role_holders_changed",
+		"priority.updated", "project.created", "project.updated", "pull_request.finalized",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
 		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated",
 		"workflow.task.changed", "workflow.report.accepted", "workflow.wait.declared":
@@ -550,4 +534,30 @@ func requireMemberInAnswerSchema(t *testing.T, document map[string]any, method, 
 		}
 		schema = child
 	}
+}
+
+var TargetNamesWithoutATree = map[string]string{
+	"issue":     "an issue's title is plain text",
+	"artifact":  "a document's name is plain text",
+	"component": "a component's title is plain text",
+	"block":     "text_tree draws the block the name is cut from",
+}
+
+var LoggedEventTexts = []string{
+	"artifact.approved payload.reason",
+	"artifact.changes_requested payload.reason",
+	"artifact.renamed payload.artifact.approval.reason",
+	"ask.answered payload.answer.selected.0",
+	"comment.created payload.reply_block.text",
+	"issue.closed payload.components.reason",
+	"issue.closed payload.reason",
+	"issue.created payload.components.reason",
+	"issue.updated payload.components.reason",
+	"issue.updated payload.reason",
+	"message.answered payload.reply_block.text",
+	"message.answered payload.reply_body",
+}
+
+func ReplyBlockMode(_, holder map[string]any) pmdoc.DisplayMode {
+	return texttrees.ModeOfKind(string(refs.ReplyBlockOwner(MemberString(holder, "node"))))
 }

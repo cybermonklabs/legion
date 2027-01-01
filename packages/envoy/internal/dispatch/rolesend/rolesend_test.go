@@ -2,7 +2,7 @@ package rolesend_test
 
 import (
 	"cmp"
-	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -144,14 +144,34 @@ func TestARoleSendsDecisionFollowsItsAnswer(t *testing.T) {
 			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: keyTaken + ", but an earlier try may have arrived", Own: true}},
 		{"maybe_stored, then the end by age", rolesend.Tell("", roleSend),
 			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: unconfirmed, Own: true}},
-		{"a receipt timeout, then a refusal of the listener", rolesend.Tell(timeout, "session s (S) does not advertise btw"),
-			rolesend.Account{Failure: timeout, Arrival: rolesend.MayHaveArrived, Why: "session s (S) does not advertise btw, but an earlier try may have arrived"}},
+		{"a receipt timeout, then a refusal of the listener", rolesend.Tell(timeout, "session s does not advertise btw"),
+			rolesend.Account{Failure: timeout, Arrival: rolesend.MayHaveArrived, Why: "session s does not advertise btw, but an earlier try may have arrived"}},
 		{"an unconfirmed store, then maybe_stored", rolesend.TellAnswer(store, rolesend.Answer{Outcome: "unavailable", Reason: "maybe_stored"}),
-			rolesend.Account{Failure: store, Arrival: rolesend.MayHaveArrived, Why: unconfirmed, Own: true}},
-		{"an expiry notice", rolesend.TellExpiry(false),
+			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: unconfirmed, Own: true}},
+		{"maybe_stored, then an unconfirmed store", rolesend.Tell(roleSend, store),
+			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: "Envoy did not confirm it, so it may have arrived", Own: true}},
+		{"an expiry notice", rolesend.TellExpiry("", false),
 			rolesend.Account{Failure: expiredNotice, Arrival: rolesend.NotDelivered, Why: expiredNotice, Own: true}},
-		{"an expiry notice with an unconfirmed forward", rolesend.TellExpiry(true),
+		{"an expiry notice after a try that may have arrived", rolesend.TellExpiry(roleSend, false),
+			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: expiredNotice + ", but an earlier try may have arrived", Own: true}},
+		{"an expiry notice with an unconfirmed forward", rolesend.TellExpiry("", true),
 			rolesend.Account{Failure: forward, Arrival: rolesend.MayHaveArrived, Why: "Envoy did not confirm it, so it may have arrived", Own: true}},
+		{"the notice of a post that was sent to a session", rolesend.KeptEnd{Sent: true}.Tell(""),
+			rolesend.Account{Failure: unread, Arrival: rolesend.NoReadRecorded, Why: "no session confirmed it in time (`expired`)", Own: true}},
+		{"the notice of a post that was sent to a session, with an unconfirmed forward", rolesend.KeptEnd{Sent: true, ForwardUnconfirmed: true}.Tell(""),
+			rolesend.Account{Failure: unread, Arrival: rolesend.NoReadRecorded, Why: "no session confirmed it in time (`expired`)", Own: true}},
+		{"the notice of a post that no session was sent", rolesend.KeptEnd{}.Tell(roleSend), rolesend.TellExpiry(roleSend, false)},
+		{"an event's copy past its limit", rolesend.TellCopyPastLimit(false, "forbidden_caller"),
+			rolesend.Account{Arrival: rolesend.NotDelivered, Why: "Envoy did not let Dispatch send to this role (`forbidden_caller`)", Own: true}},
+		{"an event's copy past its limit, with no reason", rolesend.TellCopyPastLimit(false, ""),
+			rolesend.Account{Arrival: rolesend.NotDelivered, Why: "no session took it within 72 hours of its first try (`hold_expired`)", Own: true}},
+		{"an event's copy past its limit, with a doubt", rolesend.TellCopyPastLimit(true, "forbidden_caller"),
+			rolesend.Account{Arrival: rolesend.MayHaveArrived, Why: "Envoy did not confirm whether a copy arrived (`maybe_stored`)", Own: true}},
+		{"an event's copy refused after a doubt", rolesend.TellCopyAnswer(true, rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"}),
+			rolesend.Account{Arrival: rolesend.MayHaveArrived,
+				Why: "Envoy already holds another message under its id (`key_taken`), and Envoy did not confirm whether a copy arrived", Own: true}},
+		{"an event's copy that Envoy ended after a doubt", rolesend.TellCopyAnswer(true, rolesend.Answer{Outcome: rolesend.EndedByEnvoy, Reason: "recipient_refused"}),
+			rolesend.TellAnswer("", rolesend.Answer{Outcome: rolesend.EndedByEnvoy, Reason: "recipient_refused"})},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -162,35 +182,25 @@ func TestARoleSendsDecisionFollowsItsAnswer(t *testing.T) {
 	}
 }
 
-func TestASecondIssueIsReadFromEveryFormOfAPayload(t *testing.T) {
+func TestTheEndOfAKeptCopyLeavesItsCause(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"comment.created", "result.recorded"} {
-		for _, tc := range []struct {
-			raw, key string
-			told     bool
-		}{
-			{`{"child_key":"KID-7","issue":"T-1"}`, "KID-7", true},
-			{`{"issue":"KID-7","future":1}`, "KID-7", true},
-			{`{"issue":null}`, "", true},
-			{`{"issue":7}`, "", true},
-			{`{"ISSUE":"KID-7"}`, "", false},
-			{`{"id":"c-1"}`, "", false},
-		} {
-			stored, err := model.DecodeEventPayload(kind, []byte(tc.raw))
-			if err != nil {
-				stored = model.UndecodedEventPayload(tc.raw)
-			}
-			var generic map[string]any
-			if err := json.Unmarshal([]byte(tc.raw), &generic); err != nil {
-				t.Fatal(err)
-			}
-			for name, payload := range map[string]any{
-				"stored": stored, "generic": generic, "raw": json.RawMessage(tc.raw), "undecoded": model.UndecodedEventPayload(tc.raw),
-			} {
-				if key, told := rolesend.SecondIssue(payload); key != tc.key || told != tc.told {
-					t.Errorf("%s %s %s: second issue = %q (%t), want %q (%t)", name, kind, tc.raw, key, told, tc.key, tc.told)
-				}
-			}
+	for end, want := range map[rolesend.KeptEnd]string{
+		{}:                                     model.KeptDeliveryExpiredError(false),
+		{ForwardUnconfirmed: true}:             contracts.KeptForwardUnconfirmedCause,
+		{Sent: true}:                           rolesend.UnreadCause,
+		{Sent: true, ForwardUnconfirmed: true}: rolesend.UnreadCause,
+	} {
+		if got := end.Failure(); got != want {
+			t.Errorf("the end %+v leaves the cause %q, want %q", end, got, want)
+		}
+	}
+}
+
+func TestEachTextOfAPostThatMayHaveArrivedSaysSo(t *testing.T) {
+	t.Parallel()
+	for _, text := range append([]string{model.MessageSupersededByModeChange}, rolesend.PossiblyDeliveredCauses...) {
+		if !strings.Contains(text, rolesend.PossiblyDeliveredWords) {
+			t.Errorf("the text %q does not say %q, by which the end of a later attempt knows it", text, rolesend.PossiblyDeliveredWords)
 		}
 	}
 }

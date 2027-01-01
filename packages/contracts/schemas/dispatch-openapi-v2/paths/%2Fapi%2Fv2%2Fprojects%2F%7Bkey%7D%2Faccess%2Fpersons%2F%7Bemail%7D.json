@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Name the person {email} on the project's list, as its owner or an administrator (DISPATCH_ADMINS), each a full member; an administrator's agent credential writes only a project its own list names. The person sees the project from then on, a restricted member included, once they have signed in. A person the list names already stays as they were. An email that names nobody is 400 PROJECT_ACCESS_INPUT, and a list of 500 already is 409 ACCESS_LIST_FULL. Appends project.access_changed naming the caller, and answers the project's access.",
+    "description": "Name the person {email} on the project's list, as its owner or an administrator (DISPATCH_ADMINS), each a full member; an administrator's agent credential writes only a project its own list names. The person sees the project from then on, a restricted member included, once they have signed in. A person the list names already stays as they were, and nothing is written. An email that names nobody is 400 PROJECT_ACCESS_INPUT, and a list of 500 already is 409 ACCESS_LIST_FULL. Adding a person appends project.access_changed naming the caller. Answers the project's access.",
     "operationId": "putApiV2ProjectsByKeyAccessPersonsByEmail",
     "parameters": [
       {
@@ -171,6 +171,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
@@ -180,7 +181,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   },
@@ -356,6 +358,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
@@ -365,7 +368,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

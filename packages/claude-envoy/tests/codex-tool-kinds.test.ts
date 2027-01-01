@@ -507,6 +507,45 @@ describe("what a Codex session keeps to describe its calls", () => {
     )
   })
 
+  test.each([
+    ["that is no longer kept", undefined, undefined],
+    ["with no record of its run", [], "incomplete"],
+    ["that Codex ended itself", [-1], "incomplete"],
+    ["that left with 0", [0], undefined],
+    ["that left with 1", [1], undefined],
+  ] as const)("a call %s, whose output is the words of a stopped call", (_call, ends, status) => {
+    const facts = new CodexToolFacts()
+    if (ends !== undefined) {
+      facts.event({
+        arguments: JSON.stringify({ cmd: "printf words" }),
+        at: 1,
+        callId: "printed",
+        id: "fc_printed",
+        kind: "tool-call",
+        name: "exec_command",
+      })
+    }
+    for (const exitCode of ends ?? []) {
+      facts.event({
+        at: 4,
+        callId: "printed",
+        endedAt: 3,
+        exitCode,
+        kind: "tool-item",
+        startedAt: 2,
+      })
+    }
+    const describer = codexToolDescriber((id) => facts.get(id))
+    for (const text of [
+      "aborted by user after 2.5s",
+      "Wall time: 0.1 seconds\naborted by user",
+      "aborted before dispatch",
+    ]) {
+      const ended = { ...outcome("printed", "exec_command"), content: [{ text, type: "text" }] }
+      expect(describer.result(ended).status).toBe(status)
+    }
+  })
+
   test("a plan made after a turn began on a finished plan removes nothing, and one after an unfinished plan does", () => {
     const facts = new CodexToolFacts()
     const describer = codexToolDescriber((id) => facts.get(id))
@@ -815,7 +854,33 @@ describe("a call that Codex runs inside a code-mode script", () => {
     }
   })
 
-  test("a subagent's start or a collaboration call inside a script, and a command the person ran in Codex's own shell, draw no row", async () => {
+  test("a subagent that the script started draws a spawn_agent call named by its task, and its result, where Codex recorded the start", async () => {
+    const started = "exec-25f44c0e-9c64-4a36-8943-e4cd02c99e3a"
+    const { live, replay } = await shown(lines("work-0.174.0-code-mode.jsonl"))
+    for (const frames of [live, replay]) {
+      expect(order(frames).filter((row) => row.endsWith(started))).toEqual([
+        `call ${started}`,
+        `result ${started}`,
+      ])
+      const call = calls(frames).get(started)
+      expect(call).toMatchObject({
+        kind: "subagent",
+        startedAt: 1_798_493_361_435,
+        toolName: "spawn_agent",
+        view: { kind: "subagent", tasks: [{ title: "code_child" }] },
+      })
+      expect(JSON.parse(call?.argsText ?? "")).toEqual({ task_name: "code_child" })
+      expect(results(frames).get(started)).toMatchObject({
+        endedAt: 1_798_493_361_436,
+        isError: false,
+        output: "",
+        status: "completed",
+        toolName: "spawn_agent",
+      })
+    }
+  })
+
+  test("a message to a subagent inside a script, and a command the person ran in Codex's own shell, draw no row", async () => {
     const rollout = [
       ...lines("work-0.174.0-followup-code-mode.jsonl"),
       itemLine({
@@ -829,8 +894,13 @@ describe("a call that Codex runs inside a code-mode script", () => {
       }),
     ]
     const { live } = await shown(rollout)
-    const direct = new Set(directCallIds(rollout))
-    expect(new Set(calls(live).keys())).toEqual(direct)
-    expect(new Set(results(live).keys())).toEqual(direct)
+    const started = rollout.flatMap((line) => {
+      const item = JSON.parse(line).payload?.item
+      return item?.type === "SubAgentActivity" && item.kind === "started" ? [item.id] : []
+    })
+    expect(started).not.toEqual([])
+    const drawn = new Set([...directCallIds(rollout), ...started])
+    expect(new Set(calls(live).keys())).toEqual(drawn)
+    expect(new Set(results(live).keys())).toEqual(drawn)
   })
 })

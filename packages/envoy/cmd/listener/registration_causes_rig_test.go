@@ -135,15 +135,16 @@ type causeHooks struct {
 }
 
 type causeRigConfig struct {
-	clientOptions  []bus.ConnectOption
-	storeOptions   []store.OpenOption
-	sessionOptions []session.SessionRegistryOption
-	knownOptions   []session.KnownSessionsOption
-	clientURL      string
-	interestURL    string
-	deliveryURL    string
-	relayClock     *clocktest.Fake
-	grantNow       func() time.Time
+	clientOptions   []bus.ConnectOption
+	storeOptions    []store.OpenOption
+	sessionOptions  []session.SessionRegistryOption
+	knownOptions    []session.KnownSessionsOption
+	clientURL       string
+	interestURL     string
+	deliveryURL     string
+	deliveryOptions []bus.ConnectOption
+	relayClock      *clocktest.Fake
+	grantNow        func() time.Time
 }
 
 const causePullExpires = time.Hour
@@ -239,7 +240,7 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	if cfg.deliveryURL != "" {
 		deliveryURL = cfg.deliveryURL
 	}
-	consumers := newSessionConsumerRigOnHarness(t, harness, url, deliveryURL, nil, []bus.ConnectOption{bus.WithPullExpires(causePullExpires)})
+	consumers := newSessionConsumerRigOnHarness(t, harness, url, deliveryURL, nil, append([]bus.ConnectOption{bus.WithPullExpires(causePullExpires)}, cfg.deliveryOptions...))
 	met := metrics.New()
 	counters := newProductionCheckCounters(met)
 	consumers.deps.checkCounters = counters
@@ -267,7 +268,7 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 		relay.relays.clock = cfg.relayClock
 	}
 	if owns {
-		relay.relays.setOwned(true)
+		relay.relays.setOwned(endlessTerm())
 	}
 	return &causeRig{relayRig: relay, met: met, known: known, hooks: hooks}
 }
@@ -356,7 +357,7 @@ func (c *causeCase) handOver(t *testing.T, s *causeSession, next *causeRig) {
 	t.Helper()
 	testwait.Returns(t, "the first listener's session relays to stop", func() { c.a.relays.stop(testwait.Context(t)) })
 	from := c.wire.syncRig(t, c.a.sessionConsumerRig)
-	next.relays.setOwned(true)
+	next.relays.setOwned(endlessTerm())
 	c.wire.awaitPull(t, s.consumer, from)
 	c.a = next
 }

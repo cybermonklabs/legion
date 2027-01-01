@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const (
@@ -43,7 +44,7 @@ func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 	}
 	intake := r.ctx.rumIntakeURL
 	if intake.Host == "" {
-		apirefusal.Write(w, req, routeRefusalForm(req), apicode.RUMDisabled, "RUM is not configured")
+		apirefusal.Write(w, req, routing.FormOfPath(req), apicode.RUMDisabled, "RUM is not configured")
 		return
 	}
 
@@ -70,7 +71,7 @@ func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
 			refuseRUMSize(w, req)
 		} else {
-			apirefusal.Write(w, req, routeRefusalForm(req), apicode.RequestBodyUnreadable, "could not read RUM request body")
+			apirefusal.Write(w, req, routing.FormOfPath(req), apicode.RequestBodyUnreadable, "could not read RUM request body")
 		}
 		return
 	}
@@ -87,17 +88,21 @@ func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 		}
 		if response, err := rumClient.Do(out); err == nil {
 			defer func() { _ = response.Body.Close() }()
+			if response.StatusCode >= http.StatusBadRequest {
+				apirefusal.WriteAt(w, req, routing.FormOfPath(req), apicode.RUMIntakeRefused, response.StatusCode, "the RUM intake refused the batch")
+				return
+			}
 			w.WriteHeader(response.StatusCode)
 			return
 		}
 	}
-	apirefusal.Write(w, req, routeRefusalForm(req), apicode.RUMIntakeUnavailable, "could not reach RUM intake")
+	apirefusal.Write(w, req, routing.FormOfPath(req), apicode.RUMIntakeUnavailable, "could not reach RUM intake")
 }
 
 func refuseRUMTarget(w http.ResponseWriter, req *http.Request) {
-	apirefusal.Write(w, req, routeRefusalForm(req), apicode.InvalidQuery, "ddforward must name /api/v2/rum exactly once, with no origin or fragment")
+	apirefusal.Write(w, req, routing.FormOfPath(req), apicode.InvalidQuery, "ddforward must name /api/v2/rum exactly once, with no origin or fragment")
 }
 
 func refuseRUMSize(w http.ResponseWriter, req *http.Request) {
-	apirefusal.Write(w, req, routeRefusalForm(req), apicode.RequestTooLarge, fmt.Sprintf("RUM request body exceeds %d bytes", maxRUMBodyBytes))
+	apirefusal.Write(w, req, routing.FormOfPath(req), apicode.RequestTooLarge, fmt.Sprintf("RUM request body exceeds %d bytes", maxRUMBodyBytes))
 }

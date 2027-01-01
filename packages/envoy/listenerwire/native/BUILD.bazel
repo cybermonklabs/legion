@@ -11,13 +11,14 @@ go_library(
         "budget.go",
         "catchup.go",
         "context.go",
-        "context_records.go",
         "copy_generated.go",
         "dead_letter.go",
+        "delivery_mode.go",
         "digest.go",
         "doc.go",
         "envelope_generated.go",
         "fanout_generated.go",
+        "follow.go",
         "forms.go",
         "frame.go",
         "frames_generated.go",
@@ -28,10 +29,10 @@ go_library(
         "json.go",
         "lane_message_id.go",
         "leaseread.go",
-        "marks.go",
-        "marks_generated.go",
-        "position.go",
+        "move_end.go",
+        "per_session_form.go",
         "presence.go",
+        "protected_projects.go",
         "publishersource.go",
         "records.go",
         "records_generated.go",
@@ -39,6 +40,7 @@ go_library(
         "role_calls_generated.go",
         "role_chain.go",
         "role_chain_generated.go",
+        "role_pass.go",
         "role_push.go",
         "role_service.go",
         "role_service_generated.go",
@@ -47,12 +49,20 @@ go_library(
         "session_list_generated.go",
         "session_mail.go",
         "session_mail_generated.go",
+        "session_mail_size.go",
+        "session_read.go",
+        "session_read_generated.go",
+        "session_read_page.go",
+        "session_words.go",
         "sizes.go",
+        "stored_copy.go",
         "subjects.go",
         "subjects_generated.go",
+        "task_subagent.go",
         "token_generated.go",
         "tokenanswer.go",
         "transfer.go",
+        "transfer_back.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire/native",
     visibility = ["//visibility:public"],
@@ -64,19 +74,20 @@ go_test(
         "agent_input_vectors_test.go",
         "budgets_vectors_test.go",
         "catchup_vectors_test.go",
-        "context_records_vectors_test.go",
         "context_vectors_test.go",
         "dead_letter_vectors_test.go",
+        "delivery_mode_test.go",
         "digest_vectors_test.go",
         "envelope_number_test.go",
         "envelope_vectors_test.go",
         "fanout_marker_vectors_test.go",
         "fanout_vectors_test.go",
+        "follow_test.go",
         "frames_vectors_test.go",
         "heartbeat_vectors_test.go",
         "lane_message_id_vectors_test.go",
-        "marks_vectors_test.go",
-        "position_vectors_test.go",
+        "member_test.go",
+        "move_end_test.go",
         "presence_fit_test.go",
         "presence_vectors_test.go",
         "publisher_source_vectors_test.go",
@@ -84,24 +95,28 @@ go_test(
         "role_chain_vectors_test.go",
         "role_lease_read_vectors_test.go",
         "role_pass_test.go",
+        "role_pass_vectors_test.go",
         "role_push_vectors_test.go",
         "role_service_vectors_test.go",
         "session_list_vectors_test.go",
+        "session_mail_size_test.go",
         "session_mail_vectors_test.go",
+        "session_read_page_test.go",
+        "session_read_vectors_test.go",
         "sizes_test.go",
-        "sourced_head_test.go",
+        "stored_copy_test.go",
         "subjects_vectors_test.go",
         "token_answer_vectors_test.go",
         "transfer_roundtrip_test.go",
         "transfer_vectors_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/listenerwire/native/native_test.tsv",
-    data = [
+    data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/envoy-native/agent-input.json",  # keep
         "//packages/contracts:fixtures/envoy-native/budgets.json",  # keep
         "//packages/contracts:fixtures/envoy-native/context.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
         "//packages/contracts:fixtures/envoy-native/dead-letter.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/delivery-mode.json",  # keep
         "//packages/contracts:fixtures/envoy-native/digest.json",  # keep
         "//packages/contracts:fixtures/envoy-native/envelope.json",  # keep
         "//packages/contracts:fixtures/envoy-native/fanout.json",  # keep
@@ -110,23 +125,25 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/heartbeat.json",  # keep
         "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
         "//packages/contracts:fixtures/envoy-native/lane-message-id.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/marks.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/position.json",  # keep
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
         "//packages/contracts:fixtures/envoy-native/publisher-source.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-calls.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-chain.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-pass.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-push.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-service.json",  # keep
         "//packages/contracts:fixtures/envoy-native/session-list.json",  # keep
         "//packages/contracts:fixtures/envoy-native/session-mail.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/session-read.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
         "//packages/contracts:fixtures/envoy-native/token-answer.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
     ],
     embed = [":native"],
+    shards = 1,  # keep
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire",
@@ -212,7 +229,6 @@ filegroup(
         "fanout_generated.go",
         "frames_generated.go",
         "heartbeat_generated.go",
-        "marks_generated.go",
         "records_generated.go",
         "role_calls_generated.go",
         "role_chain_generated.go",
@@ -220,6 +236,7 @@ filegroup(
         "roles_generated.go",
         "session_list_generated.go",
         "session_mail_generated.go",
+        "session_read_generated.go",
         "subjects_generated.go",
         "token_generated.go",
     ],

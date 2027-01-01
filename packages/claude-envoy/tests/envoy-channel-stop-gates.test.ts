@@ -5,7 +5,11 @@ import { dirname, join, resolve } from "node:path"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
-import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport"
+import {
+  createEnvoyClient,
+  EnvoyApiError,
+  EnvoyUnreachedError,
+} from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
@@ -23,6 +27,7 @@ import {
 } from "../src/envoy-channel-server"
 import { inboundOffChannelSession } from "../src/envoy-off"
 import { startLegionClaim } from "../src/legion-claim"
+import { readRecordedTakes } from "../src/recorded-takes"
 import {
   readPersistedRole,
   roleStateFile,
@@ -48,7 +53,6 @@ import { personSendFrame } from "./dispatch-frames"
 import { startFakeMod } from "./fake-mod"
 import { sessionModSocket } from "./mod-socket-scratch"
 import { isolatePaneEnvironment } from "./pane-environment"
-import { recordedTakes } from "./recorded-takes"
 import { ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
 import { reportReleaseFailures, rowReleases } from "./row-release"
 
@@ -67,7 +71,7 @@ function held(): { readonly promise: Promise<void>; readonly resolve: () => void
 
 const BOUND_MS = 300
 
-async function boundClaim() {
+async function boundClaim(unreachable: () => boolean = () => false) {
   const session = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
   const stateDirectory = scratchState()
   const configDir = scratchState()
@@ -86,7 +90,17 @@ async function boundClaim() {
   const booting = new AbortController()
   const deleting = held()
   const calls: string[] = []
+  const lines: string[] = []
+  let stops = 0
   const client = recordingClient(calls, {
+    subscribe: async ({ sessionID }) => {
+      if (unreachable()) {
+        throw new EnvoyUnreachedError("POST http://envoy.test got no answer: ECONNREFUSED")
+      }
+      calls.push(`subscribe ${sessionID}`)
+      return noInterest(sessionID)
+    },
+    getRole: async (role) => ({ role, holder: session, last_seen: 1, state: "live" }),
     unregisterSession: async ({ sessionID }) => {
       calls.push(`unregister ${sessionID}`)
       await deleting.promise
@@ -109,8 +123,10 @@ async function boundClaim() {
     client,
     session: channel,
     signal: booting.signal,
-    log: () => undefined,
-    stop: () => undefined,
+    log: (line) => lines.push(line),
+    stop: () => {
+      stops += 1
+    },
     onFirstTurn: () => undefined,
     env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: String(BOUND_MS) },
     pollMs: 5,
@@ -121,11 +137,61 @@ async function boundClaim() {
     booting,
     deleting,
     calls,
+    lines,
+    stops: () => stops,
     channel,
     claim,
     claimToken: String(registered["claimToken"]),
   }
 }
+
+test("a Legion claim made while the listener is unreachable registers the session before it claims, and claims once", async () => {
+  jest.useFakeTimers()
+  let down = true
+  const run = await boundClaim(() => down)
+  const written = () => run.calls.filter((call) => call !== "getInterest")
+  try {
+    await run.claim.booted
+    let ended = false
+    const claimed = run.claim.claimed.then(() => {
+      ended = true
+    })
+    const step = { each: () => jest.advanceTimersByTime(BOUND_MS) }
+    await turnsUntil(
+      "two failed tries, or the claim's end",
+      () => run.lines.length >= 2 || ended,
+      step,
+    )
+    expect(ended).toBe(false)
+    expect(written()).toEqual([])
+    for (const line of run.lines) expect(line).toContain("ECONNREFUSED")
+
+    down = false
+    await turnsUntil("the claim to land", () => ended, step)
+    await claimed
+    expect(run.stops()).toBe(0)
+    expect(written()[0]).toBe(`subscribe ${run.session}`)
+    expect(written().filter((call) => call.startsWith("setRole "))).toHaveLength(1)
+  } finally {
+    run.booting.abort()
+    run.deleting.resolve()
+    await run.channel.shutdown()
+  }
+})
+
+test("a channel session the listener registered is not registered again for a claim", async () => {
+  const run = await boundClaim()
+  try {
+    await waitSettled("the session's registration", run.channel.ensureRegistered())
+    const registered = run.calls.length
+    await run.channel.ensureRegistered()
+    expect(run.calls).toHaveLength(registered)
+  } finally {
+    run.booting.abort()
+    run.deleting.resolve()
+    await run.channel.shutdown()
+  }
+})
 
 test("the Legion claim's bound firing during shutdown() sends no claim and writes no role record", async () => {
   jest.useFakeTimers()
@@ -188,7 +254,7 @@ async function followingSession(session: string, topic: string) {
   return { deleting, calls, channel }
 }
 
-test("unfollow once the stop has begun drops nothing and sends no removal", async () => {
+test("unfollow once the stop has begun is refused and sends no removal", async () => {
   const session = "ses_unfollow_while_stopping"
   const topic = "notifications.dispatch.issue.DSP-7.>"
   const { deleting, calls, channel } = await followingSession(session, topic)
@@ -198,10 +264,11 @@ test("unfollow once the stop has begun drops nothing and sends no removal", asyn
     await waitFor(async () => calls.includes(`unregister ${session}`), "the stop's DELETE")
     const before = calls.length
 
-    const result = await channel.unfollow([topic])
+    await expect(channel.unfollow([topic])).rejects.toThrow(
+      "this session is stopping, so it unsubscribes nothing",
+    )
     await settled()
 
-    expect(result).toEqual({ removed: [] })
     expect(calls.slice(before)).toEqual([])
   } finally {
     deleting.resolve()
@@ -534,7 +601,7 @@ async function heldFrameSession() {
   }
 }
 
-test("a notice queued before the stop behind a frame still being written is shown to nobody once the stop has begun", async () => {
+test("a refused registration behind a frame still being written with the stop begun produces the frame and no notice", async () => {
   const session = await heldFrameSession()
   const stderr = stderrWrites()
   try {
@@ -552,7 +619,7 @@ test("a notice queued before the stop behind a frame still being written is show
   }
 })
 
-test("control: a notice queued behind a frame still being written with no stop begun is shown after it", async () => {
+test("control: a refused registration behind a frame still being written produces the frame and stderr but no model-visible notice", async () => {
   const session = await heldFrameSession()
   const stderr = stderrWrites()
   try {
@@ -561,7 +628,8 @@ test("control: a notice queued behind a frame still being written with no stop b
     expect(await delivered).toBe(true)
     await settled()
 
-    expect(session.written.map((write) => write.eventId ?? "notice")).toEqual(["evt-42", "notice"])
+    expect(session.written.map((write) => write.eventId ?? "notice")).toEqual(["evt-42"])
+    expect(stderr.written.some((line) => line.includes("this session receives nothing"))).toBe(true)
   } finally {
     stderr.restore()
     session.release()
@@ -630,6 +698,7 @@ function inboundOffClaim(stopsOnClaim: boolean) {
     },
   })
   return {
+    identity,
     session,
     record: roleStateFile(stateDirectory, identity.id),
     claim: () =>
@@ -657,6 +726,24 @@ test("control: inbound-off: an envoy_role_set claim the listener answers with no
   await claim()
   await session.rememberRole("reviewer")
   expect(await readPersistedRole(record)).toMatchObject({ role: "reviewer" })
+})
+
+test("inbound-off: an unsubscribe names the role as kept only in the session that took it", async () => {
+  const { identity, session } = inboundOffClaim(false)
+  const [first, next] = [identity.id, "ses_next_thread"]
+  const role = "notifications.role.reviewer"
+  await session.rememberRole("reviewer")
+  expect(await session.unfollow(undefined)).toEqual({
+    removed: [],
+    kept: [legacyAgentSubject(first), role],
+  })
+
+  identity.set(next)
+  expect(await session.unfollow(undefined)).toEqual({
+    removed: [],
+    kept: [legacyAgentSubject(next)],
+  })
+  expect(await session.unfollow([role])).toEqual({ removed: [], kept: [] })
 })
 
 test("the live view's reads the stop's close of the mod link ends say nothing on stderr", async () => {
@@ -732,7 +819,7 @@ test("control: a live view read that fails with no stop begun says so on stderr"
 
 test("a stop closes the mod link before it ends the session, so the error of a command that still runs is posted and its message recorded", async () => {
   useRowGuard(ROW_TIMEOUT_MS)
-  const sessionId = "ses_command_at_stop"
+  const sessionId = "33333333-3333-4333-8333-333333333333"
   const messageId = "44444444-4444-4444-8444-444444444444"
   const replies: string[] = []
   const errorPosted = Promise.withResolvers<void>()
@@ -764,6 +851,7 @@ test("a stop closes the mod link before it ends the session, so the error of a c
     sessionId,
     env: (stateDirectory) => ({
       CLAUDE_CODE_SESSION_ID: sessionId,
+      CLAUDE_CONFIG_DIR: stateDirectory,
       CLAUDE_PLUGIN_DATA: stateDirectory,
       DISPATCH_URL: dispatch.url.origin,
       DISPATCH_TOKEN: fixtureSecret("dsp"),
@@ -793,6 +881,7 @@ test("a stop closes the mod link before it ends the session, so the error of a c
       eventId: "evt-command-at-stop",
       messageId,
       body: "/compact",
+      issuedAt: Date.now(),
     }),
     reply: "_INBOX.1",
   })
@@ -809,5 +898,5 @@ test("a stop closes the mod link before it ends the session, so the error of a c
 
   expect(run.stderr()).not.toContain("session deregistration failed")
   expect(replies).toEqual([expect.stringContaining("mod link closed")])
-  expect(await recordedTakes(run.stateDirectory, sessionId)).toEqual(new Set([messageId]))
+  expect(await readRecordedTakes(run.stateDirectory, sessionId)).toEqual(new Set([messageId]))
 })

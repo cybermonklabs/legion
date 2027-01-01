@@ -19,7 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// Asks are the use cases on asks. Each returns the events that its caller publishes.
+// Asks are the use cases on asks. Each returns the events that its caller publishes and, where it
+// commits them itself, the time at which that commit returned (events.Broker.CommitReturned).
 type Asks struct {
 	Docs      docs.API
 	Reads     *asks.Reads
@@ -55,6 +56,10 @@ type Server interface {
 	RefuseDeletedScope(ctx context.Context, tx store.Tx, ask asks.Ask) error
 
 	PlaceUnder(ctx context.Context, tx store.Tx, issue string, under Under, askID string, at time.Time) (*asks.Under, error)
+
+	// ClaimQuoted claims the document that a new ask quotes, in the hold of the ask's write. It leaves
+	// a quote that Quote refuses to Quote.
+	ClaimQuoted(ctx context.Context, tx store.Tx, owner Owner, quote *model.AnchorInput) error
 
 	// Quote anchors a new ask on the text that it quotes.
 	Quote(ctx context.Context, tx store.Tx, ledger *docs.Ledger, owner Owner, quote *model.AnchorInput, askID string, who model.Actor) (Quoted, error)
@@ -92,11 +97,15 @@ type AskWrite int
 const (
 	// ToChange is a write that a closed issue and a deleted document refuse.
 	ToChange AskWrite = iota
+	// ToHandOn is ToChange for the person whom an ask asks, which leaves the ask's document alone.
+	ToHandOn
 	// ToReword is ToChange for the words of an ask.
 	ToReword
 	// ToRewordInRun is ToReword for a run of a model, which a deleted document refuses. The run
 	// judges by the ask whether its issue closed.
 	ToRewordInRun
+	// ToStartRun is ToRewordInRun for the start of the run, which leaves the ask's document alone.
+	ToStartRun
 	// ToFollow is a change of a follower, which neither refuses.
 	ToFollow
 )
@@ -116,53 +125,56 @@ func (a *Asks) readingBack(read ReadBack, askID *string) func(context.Context, s
 	return func(ctx context.Context, tx store.Tx) error { return read(ctx, a.Reads.In(tx), *askID) }
 }
 
-// Written is an ask that a use case wrote, with the events to publish. People are those whom its
-// words name and its writer may see.
+// Written is an ask that a use case wrote, with the events to publish and their commit's time.
+// People are those whom its words name and its writer may see.
 type Written struct {
-	Ask    asks.Ask
-	Events []model.Event
-	People []string
+	Ask         asks.Ask
+	Events      []model.Event
+	CommittedAt time.Time
+	People      []string
 	// Advice is Server.Advise's, for an ask that a session opened on an issue.
 	Advice *displaymodel.WriteAdvice
 	Under  string
+	// Sent is the actor that the request named, or nil.
+	Sent *model.Actor
 }
 
 func (a *Asks) withDocuments(
 	ctx context.Context, hold, back func(context.Context, store.Tx) error, write func(ctx context.Context, tx store.Tx, ledger *docs.Ledger) error,
-) error {
+) (committed time.Time, err error) {
 	tx, err := a.Server.BeginInTurn(ctx, hold)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
 	joined, ledger := a.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	if err := write(joined, tx, ledger); err != nil {
-		return err
+		return time.Time{}, err
 	}
-	if back == nil {
-		return ledger.Commit(ctx)
+	if err := ledger.CommitReading(ctx, back); err != nil {
+		return time.Time{}, err
 	}
-	return ledger.CommitReading(ctx, back)
+	return ledger.CommittedAt(), nil
 }
 
 func (a *Asks) withoutDocuments(
 	ctx context.Context, hold, back func(context.Context, store.Tx) error, write func(tx store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error,
-) error {
+) (committed time.Time, err error) {
 	tx, err := a.Server.BeginInTurn(ctx, hold)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
 	writes := writequeue.New(tx, writequeue.Hooks{})
 	defer writes.Discard()
 	if err := write(tx, writes, asks.NewUnsent(writes, a.Origins)); err != nil {
-		return err
+		return time.Time{}, err
 	}
-	if back == nil {
-		return writes.Commit(ctx)
+	if err := writes.CommitReading(ctx, back); err != nil {
+		return time.Time{}, err
 	}
-	return writes.CommitReading(ctx, back)
+	return a.Events.CommitReturned(), nil
 }
 
 func (a *Asks) holding(askID string, write AskWrite, lock *store.OwnerLock) func(context.Context, store.Tx) error {

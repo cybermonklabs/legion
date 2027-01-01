@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -14,9 +15,9 @@ func TestARunsGrantIsRecordedOnlyUnderItsOwnerRule(t *testing.T) {
 	execTest(t, database.Pool, `alter table going_run_grants enable row level security`)
 	requests := storetest.Request(t, database).Pool
 	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
-	rules := []store.OwnerRule{store.OwnerChecksGoingRunLimits, store.OwnerRecordsGoingRunGrant}
+	rules := []ownerrule.Rule{store.OwnerChecksGoingRunLimits, store.OwnerRecordsGoingRunGrant, store.OwnerStatesDerivedGraph}
 	for _, only := range rules {
-		alone := store.WithOwnerRules(ctx, "a route of this test", []store.OwnerRule{only})
+		alone := store.WithOwnerRules(ctx, "a route of this test", []ownerrule.Rule{only})
 		if _, err := createRun(alone, requests, "alice", nil); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 			t.Fatalf("a route that declares only the rule %q creates a run: %v", only, err)
 		}

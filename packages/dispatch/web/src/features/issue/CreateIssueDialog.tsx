@@ -2,7 +2,15 @@ import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError, api, type WriteBounds } from "../../api/client";
@@ -12,6 +20,7 @@ import { armHeldClick, heldField, useHeldThroughAnswer } from "../../components/
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -23,21 +32,24 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
-import { resetTextareaHistory } from "../conversation/textarea-history";
-import { useThreadsHere } from "../conversation-tree/tree-here";
-import { buildIssuePath, routeProjectOf } from "../refs/page-routes";
-import { useDialog } from "../shell/useDialog";
+import { useProjectHere } from "../conversation-tree/tree-here";
+import { buildIssuePath } from "../refs/page-routes";
+import { type EarlyWords, useTakeCaret } from "../shell/early-words";
+import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
+import { writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { RelatedItems } from "./RelatedItems";
 
 const createIssue = (input: CreateIssueInput, bounds: WriteBounds): Promise<Issue> =>
   api.createIssue(input, bounds);
 
 export function CreateIssueDialog({
+  early,
   onClose,
   createIssue: create = createIssue,
 }: {
+  early?: EarlyWords;
   onClose: () => void;
   createIssue?: (input: CreateIssueInput, bounds: WriteBounds) => Promise<Issue>;
 }): ReactNode {
@@ -47,15 +59,18 @@ export function CreateIssueDialog({
   const titleRef = useRef<HTMLInputElement>(null);
   const specRef = useRef<MentionFieldHandle | null>(null);
   const dialog = useDialog<HTMLFormElement>({ initialFocusRef: titleRef, onClose, open: true });
+  useTakeCaret(early, titleRef);
   const projects = useQuery(projectsQuery());
-  const here = useThreadsHere(location.pathname, location.search);
-  const routeProject = here.unknownToShell ? undefined : routeProjectOf(location.pathname);
+  const routeProject = useProjectHere(location.pathname, location.search);
   const [project, setProject] = useState<string | undefined>(undefined);
   const [projectListOpen, setProjectListOpen] = useState(false);
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(early?.text ?? "");
   const [spec, setSpec] = useState("");
   const [forcedDuplicateMessage, setForcedDuplicateMessage] = useState<string>();
   const submitGuard = useSubmitGuard();
+  const [owedTo, setOwedTo] = useState(early?.sendsTo);
+  const owed = owedTo !== undefined;
+  useCloseOnNavigation(owed, () => setOwedTo(undefined));
   const refusalId = useId();
   const mutation = useKeyedWrite({
     inline: true,
@@ -76,7 +91,19 @@ export function CreateIssueDialog({
       setSpec("");
     },
   });
-  const held = useHeldThroughAnswer(mutation.isPending);
+  const sending = useHeldThroughAnswer(mutation.isPending);
+  const held = sending || owed;
+  const duplicate =
+    mutation.error instanceof ApiError && mutation.error.code === "POSSIBLE_DUPLICATE"
+      ? mutation.error
+      : undefined;
+  const failure = writeFailure(
+    mutation,
+    "the new issue",
+    "made",
+    mutation.error instanceof ApiError ? mutation.error.message : "Could not create the issue.",
+    duplicate?.message
+  );
 
   const available = projects.data ?? [];
   const projectLabels = new Map(
@@ -91,26 +118,35 @@ export function CreateIssueDialog({
   const refusal =
     selectedProject === "" || trimmedTitle === "" ? "Pick a project and write a title." : null;
   const refused = refusal === null ? undefined : { id: refusalId, words: refusal };
-  const duplicate =
-    mutation.error instanceof ApiError && mutation.error.code === "POSSIBLE_DUPLICATE"
-      ? mutation.error
-      : undefined;
   const forcing = held && mutation.variables?.force === true;
-  const duplicateMessage =
-    forcing && !mutation.isError ? forcedDuplicateMessage : duplicate?.message;
+  const noticedDuplicate = duplicate === undefined ? undefined : failure.message;
+  const duplicateMessage = forcing && !mutation.isError ? forcedDuplicateMessage : noticedDuplicate;
   const showCreateAnyway = duplicateMessage !== undefined;
-  const submit = (force: boolean) => {
-    if (held || refusal !== null) return;
+  const send = (force: boolean) => {
     submitGuard.guard(() => {
-      setForcedDuplicateMessage(force ? duplicate?.message : undefined);
-      mutation.mutate({
-        project: selectedProject,
-        title: trimmedTitle,
-        ...(spec.trim() === "" ? {} : { spec }),
-        ...(force ? { force } : {}),
-      });
+      setForcedDuplicateMessage(force ? noticedDuplicate : undefined);
+      mutation.anew(
+        {
+          project: selectedProject,
+          title: trimmedTitle,
+          ...(spec.trim() === "" ? {} : { spec }),
+          ...(force ? { force } : {}),
+        },
+        force ? mutation.error : undefined
+      );
     });
   };
+  const submit = (force: boolean) => {
+    if (!held && refusal === null) send(force);
+  };
+  const sendOwed = useEffectEvent(() => {
+    setOwedTo(undefined);
+    if (selectedProject === owedTo && refusal === null) send(false);
+  });
+  const projectsRead = !projects.isPending;
+  useEffect(() => {
+    if (owed && projectsRead) sendOwed();
+  }, [owed, projectsRead]);
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     submit(false);
@@ -130,7 +166,9 @@ export function CreateIssueDialog({
           role="dialog"
         >
           <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>Create issue</h2>
-          <div className={`text-sm font-medium ${textSecondaryOnSurface}`}>
+          <div
+            className={`flex min-w-0 flex-col gap-1 text-sm font-medium ${textSecondaryOnSurface}`}
+          >
             <span aria-hidden="true">Project</span>
             <MultiSelect
               disabled={mutation.isPending}
@@ -150,7 +188,7 @@ export function CreateIssueDialog({
               optionLabel={(key) => projectLabels.get(key)}
               options={available.map((candidate) => candidate.key)}
               searchLabel="Search projects"
-              triggerClassName={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-left text-sm font-normal outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
+              triggerSizing="fill"
               value={selectedProject === "" ? undefined : selectedProject}
             >
               {selectedProject === ""
@@ -167,8 +205,9 @@ export function CreateIssueDialog({
           ) : null}
           {projects.isError ? (
             <QueryError
+              error={projects.error}
               message="Could not load projects."
-              onRetry={() => void projects.refetch()}
+              onRetry={() => projects.refetch()}
               retrying={projects.isFetching}
             />
           ) : null}
@@ -208,15 +247,15 @@ export function CreateIssueDialog({
             </p>
           ) : mutation.isError ? (
             <QueryError
-              message={
-                stoppedNote(mutation, "the new issue", "made") ??
-                (mutation.error instanceof ApiError
-                  ? mutation.error.message
-                  : "Could not create the issue.")
+              message={failure.message}
+              onRetry={
+                failure.retryable
+                  ? () => {
+                      if (!held && submitGuard.retryLast(mutation))
+                        setForcedDuplicateMessage(undefined);
+                    }
+                  : undefined
               }
-              onRetry={() => {
-                if (!held && submitGuard.retryLast(mutation)) setForcedDuplicateMessage(undefined);
-              }}
               retrying={mutation.isPending}
             />
           ) : null}

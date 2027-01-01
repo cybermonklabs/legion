@@ -1,0 +1,19 @@
+# nats-lists-age-is-the-copys-own-time: a list is as old as the last write of its copy, so a try that fails puts its renewal off.
+# package: ./internal/catchup/lists/
+# must fail: TestAFailedTryLeavesTheListAsOldAsItWas
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -49,9 +49,12 @@
+ // still stands. It ends by its age after that, or once its way leads nowhere. One that has to stand and that the log took
+ // more than 48 hours ago is HandoverOld, also where this renewal succeeds, since the one before it has not come.
+ func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string, seen Seen, replaced bool) (Outcome, error) {
+-	_, held, unread := store.ReadListCopy(ctx, session)
++	at, held, unread := store.ReadListCopy(ctx, session)
+ 	if unread == nil && held.Newest == nil {
+ 		return Outcome{}, nil
++	}
++	if unread == nil {
++		held.Newest.LoggedAt = at.Value.StoredAt.UnixMilli()
+ 	}
+ 	var kept Did
+ 	var unkept error

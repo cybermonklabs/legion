@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
+--- a/packages/envoy/internal/copyform/copyform.go
++++ b/packages/envoy/internal/copyform/copyform.go
+@@ -158,7 +158,7 @@
+ 	size, tooLarge := copyrules.FinishedText(text)
+ 	if tooLarge {
+ 		f.common.SourceProjects = nil
+-		return f.word(text, size, envelope)
++		return f.word(text, size, f.envelope)
+ 	}
+ 	return f.encode(native.SessionMailCopyKindMessage, string(text), envelope.MentionDedupeKeys)
+ }

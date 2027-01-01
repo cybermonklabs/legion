@@ -37,7 +37,7 @@ import {
 import type { TokenSource } from "./source";
 import { BrokerTokenClient, sleep } from "./token-client";
 import { TOKEN_FILE_VAR, TokenFileClient } from "./token-file";
-import { SCOPE_READ } from "./wire";
+import { SCOPE_READ, SUBJECT_TOKEN_TYPE_JWT } from "./wire";
 
 export const BROKER_URL_VAR = "AGENT_SECRETS_URL";
 export const IDENTITY_VAR = "AGENT_SECRETS_MACHINE_IDENTITY";
@@ -55,6 +55,7 @@ export const POOL_AUDIENCE_VAR = "AGENT_SECRETS_POOL_AUDIENCE";
 export const POOL_ACCOUNT_VAR = "AGENT_SECRETS_POOL_ACCOUNT";
 
 export const IDENTITY_KUBERNETES = "kubernetes";
+export const IDENTITY_OIDC = "oidc";
 export const IDENTITY_METADATA = "metadata";
 export const IDENTITY_POOL = "pool";
 export const IDENTITY_GITHUB_ACTIONS = "github-actions";
@@ -112,6 +113,12 @@ export function machineIdentity(env: BrokerEnvironment): TokenSource | undefined
       return undefined;
     case IDENTITY_KUBERNETES:
       return projectedToken(required(env, MACHINE_TOKEN_FILE_VAR, kind), MACHINE_TOKEN_FILE_VAR);
+    case IDENTITY_OIDC:
+      return projectedToken(
+        required(env, MACHINE_TOKEN_FILE_VAR, kind),
+        MACHINE_TOKEN_FILE_VAR,
+        SUBJECT_TOKEN_TYPE_JWT
+      );
     case IDENTITY_METADATA:
       return metadataIdentity(required(env, MACHINE_AUDIENCE_VAR, kind));
     case IDENTITY_POOL: {
@@ -140,7 +147,7 @@ export function machineIdentity(env: BrokerEnvironment): TokenSource | undefined
       return paneIdentity(required(env, PANE_REGISTRAR_VAR, kind), PANE_REGISTRAR_VAR);
     default:
       throw new SettingError(
-        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS}, ${IDENTITY_DEVICE_LOGIN} or ${IDENTITY_PANE}`
+        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_OIDC}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS}, ${IDENTITY_DEVICE_LOGIN} or ${IDENTITY_PANE}`
       );
   }
 }
@@ -199,11 +206,33 @@ export async function tokenFileClient(
   return new TokenFileClient(path, key, session, read);
 }
 
+export const PROCESS_KEY_FILE_VAR = "LEGION_PROCESS_KEY_FILE";
+
+export async function processKey(env: BrokerEnvironment): Promise<DpopKey> {
+  const file = env[PROCESS_KEY_FILE_VAR]?.trim() ?? "";
+  if (file !== "") {
+    const named = `the key file that ${PROCESS_KEY_FILE_VAR} names`;
+    let pem: string;
+    try {
+      pem = await readFile(file, "utf8");
+    } catch (error) {
+      throw new SettingError(`read ${named}: ${readErrorCode(error)}`);
+    }
+    return await importDpopKey(pem, named, SettingError);
+  }
+  const dir = value(env, KEY_DIR_VAR);
+  if (dir === "")
+    throw new SettingError(`neither ${PROCESS_KEY_FILE_VAR} nor ${KEY_DIR_VAR} is set`);
+  return await importDpopKey(await readRequiredRoleKeyPem(dir), ROLE_KEY_NAMED, SettingError);
+}
+
 async function machineKey(env: BrokerEnvironment, boxKey: DpopKey | undefined): Promise<DpopKey> {
   if (boxKey !== undefined) return boxKey;
   const dir = value(env, KEY_DIR_VAR);
   const identity = value(env, IDENTITY_VAR);
-  if (dir !== "" && (identity === IDENTITY_KUBERNETES || identity === IDENTITY_PANE)) {
+  const roleKey =
+    identity === IDENTITY_KUBERNETES || identity === IDENTITY_OIDC || identity === IDENTITY_PANE;
+  if (dir !== "" && roleKey) {
     return await importDpopKey(await readRequiredRoleKeyPem(dir), ROLE_KEY_NAMED, SettingError);
   }
   return await newDpopKey();

@@ -1,10 +1,11 @@
+//go:build testhooks
+
 package pmdoc
 
 import (
 	"cmp"
 	"fmt"
 	"hash/fnv"
-	"math"
 	"math/rand/v2"
 	"runtime"
 	"slices"
@@ -221,39 +222,23 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 	}
 }
 
-// The base is not in this package, so each shape is held against the same text uploaded over itself, whose blocks
-// all pair with no search; the service's cost test holds the shapes to twice the base.
-//
-//nolint:paralleltest // it holds a write parse's time to twice another parse's, which tests running beside it would stretch.
-func TestAWriteParseOfAReadingsSearchShapeTakesAtMostTwiceAnUnchangedReupload(t *testing.T) {
+func TestTheSearchOfAChangedShapeTakesAtMostFourTimesTheStepsOfTheUnchangedOne(t *testing.T) {
+	t.Parallel()
 	for _, shape := range []struct{ name, live, upload string }{
 		{name: "4,096 equal lines, all replaced", live: shortcutLines(4_096, shortcutText("a")), upload: shortcutLines(4_096, shortcutText("b"))},
 		{name: "32 rows, each with its status line changed", live: shortcutRows(32, shortcutText("Status: open")), upload: shortcutRows(32, shortcutText("Status: done"))},
 		{name: "256 rows, each with its status line changed", live: shortcutRows(256, shortcutText("Status: open")), upload: shortcutRows(256, shortcutText("Status: done"))},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
-			parsed := func(markdown string) *Node {
-				tree, err := ParseForWrite(markdown, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return tree
+			t.Parallel()
+			steps := func(over string, options alignOptions) int {
+				live, next := alignSample{shape.name, over, shape.upload}.trees(t)
+				return alignProbedForTest(live, next, writtenBlockIDs(next), alignBudget, options).charged
 			}
-			live, same := parsed(shape.live), parsed(shape.upload)
-			parse := func(over *Node) time.Duration {
-				started := time.Now()
-				if _, err := ParseForWrite(shape.upload, over); err != nil {
-					t.Fatal(err)
-				}
-				return time.Since(started)
-			}
-			written, unchanged := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
-			for range 5 {
-				written, unchanged = min(written, parse(live)), min(unchanged, parse(same))
-			}
-			t.Logf("the write parse over the live document took %v, over the same text %v", written, unchanged)
-			if written > 2*unchanged {
-				t.Errorf("the write parse over the live document took %v, more than twice the %v of the same text uploaded unchanged", written, unchanged)
+			changed, unchanged := steps(shape.live, alignOptions{}), steps(shape.upload, alignOptions{noCertainPairs: true})
+			t.Logf("the search over the live document took %d steps, over the same text %d", changed, unchanged)
+			if changed > 4*unchanged {
+				t.Errorf("the search over the live document took %d steps, more than four times the %d over the same text without its certain pairs", changed, unchanged)
 			}
 		})
 	}
@@ -478,7 +463,7 @@ func mostShortParagraphs(t *testing.T) int {
 	one, two := measure(1), measure(2)
 	elements, bytes := two.Elements-one.Elements, two.Bytes-one.Bytes
 	most := min((MaxDocumentElements-(one.Elements-elements))/elements, (MaxDocumentBytes-(one.Bytes-bytes))/bytes)
-	if size := measure(most); size.TooLong() || size.TooHeavy() {
+	if size := measure(most); size.Bytes > MaxDocumentBytes || size.TooHeavy() {
 		t.Fatalf("%d short paragraphs measure %+v, past what one upload may send", most, size)
 	}
 	return most

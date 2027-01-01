@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -28,6 +30,9 @@ func TestARestartWhoseDetachWaitGivesUpReadsNoConsumerAndWaitsForTheConnection(t
 		t.Fatalf("start the session relays: %v", err)
 	}
 	t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
+	relays.eventsMu.Lock()
+	relays.term = endlessTerm()
+	relays.eventsMu.Unlock()
 	fake := clocktest.New(time.Unix(0, 0))
 	relays.clock = fake
 	relays.restarts = make(chan struct{}, 1)
@@ -155,7 +160,7 @@ func restartStateOf(id uint64) restartState {
 			if strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "runtime.") {
 				continue
 			}
-			state.inConnectionWait = state.parked && state.underWaitConnected && strings.HasPrefix(line, "github.com/sjawhar/envoy/internal/bus.(*Client).ensureConnWithContext(")
+			state.inConnectionWait = state.parked && state.underWaitConnected && strings.HasPrefix(line, "github.com/sjawhar/envoy/internal/bus.(*Client).awaitConnChange(")
 			break
 		}
 		return state

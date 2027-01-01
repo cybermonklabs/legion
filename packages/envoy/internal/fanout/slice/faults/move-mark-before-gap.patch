@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
+--- a/packages/envoy/internal/fanout/slice/starting.go
++++ b/packages/envoy/internal/fanout/slice/starting.go
+@@ -148,7 +148,7 @@
+ 		return false
+ 	}
+ 	o.byID = true
+-	o.answered = func() { c.markStart(s, st, at, nil) }
++	o.answered = func() {}
+ 	o.refuse = func() {
+ 		s.open = slices.DeleteFunc(s.open, func(other *openCopy) bool { return other == o })
+ 		c.ask(s, look.Asked{Since: gap.Since}, last, nil)
+@@ -159,7 +159,7 @@
+ 		first = 1
+ 	}
+ 	s.open = slices.Insert(s.open, first, o)
+-	c.send(s)
++	c.markStart(s, st, at, nil)
+ 	return true
+ }
+ 

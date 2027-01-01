@@ -1,11 +1,11 @@
+import type { IssueDetails } from "@legion/contracts";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
-
 import { artifactBlocksQuery, issueAsksQuery } from "../../../api/queries";
-import type { IssueDetails } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
-import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
+import { EVENT_FRESH } from "../../refs/reference-queries";
+import { standsFailed } from "../../refs/reference-target";
 import { changeDocumentIds, decisionChanges } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
 import { treeContext } from "../target-naming";

@@ -470,6 +470,24 @@ function commentAuthor(comments: unknown, wanted: string): Record<string, string
   };
 }
 
+export async function mintAndRevoke(
+  ask: (method: string, path: string, body?: unknown) => Promise<Answer>
+): Promise<Record<string, string | number | null>> {
+  const minted = await ask("POST", "/api/v2/me/agent-tokens", {
+    name: `outside-e2e-probe-${randomUUID().slice(0, 8)}`,
+  });
+  if (minted.status >= 300) return flat(minted);
+  const id: unknown =
+    typeof minted.body === "object" && minted.body !== null
+      ? Reflect.get(minted.body, "id")
+      : undefined;
+  const revoke =
+    typeof id === "string"
+      ? await ask("DELETE", `/api/v2/tokens/${encodeURIComponent(id)}`).catch(() => undefined)
+      : undefined;
+  return { status: minted.status, code: null, detail: null, revoked: revoke?.status ?? null };
+}
+
 async function main(): Promise<void> {
   const [command, ...args] = Bun.argv.slice(2);
   switch (command) {
@@ -642,25 +660,9 @@ async function main(): Promise<void> {
       print(flat(await sendMessage(target, words.join(" "))));
       return;
     }
-    case "agent-token": {
-      const answer = await call("POST", dispatch("/api/v1/me/agent-tokens"), {
-        name: `outside-e2e-probe-${randomUUID().slice(0, 8)}`,
-      });
-      const made: unknown = answer.body;
-      const id: unknown =
-        typeof made === "object" && made !== null ? Reflect.get(made, "id") : undefined;
-      if (answer.status < 300) {
-        if (typeof id === "string") {
-          await call("DELETE", dispatch(`/api/v1/me/agent-tokens/${encodeURIComponent(id)}`)).catch(
-            () => undefined
-          );
-        }
-        print({ status: answer.status, code: null, detail: null, revoked: typeof id === "string" });
-        return;
-      }
-      print(flat(answer));
+    case "agent-token":
+      print(await mintAndRevoke((method, path, body) => call(method, dispatch(path), body)));
       return;
-    }
     case "trade": {
       try {
         const traded = await brokerTokenFor(env, session())(AbortSignal.timeout(callMs));

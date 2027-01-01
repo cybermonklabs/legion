@@ -1,11 +1,15 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "mentions",
     srcs = [
         "heads_kept.go",
         "mentions.go",
+        "nohooks.go",
         "runes.go",
+        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/text/mentions",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -24,13 +28,16 @@ go_test(
     srcs = [
         "code_test.go",
         "heads_kept_test.go",
+        "key_cases_test.go",
         "mentions_test.go",
         "origins_test.go",
         "refs_test.go",
+        "runes_hooks_test.go",
         "runes_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/text/mentions/mentions_test.tsv",
     data = [
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/head-refs.json",  # keep
     ],

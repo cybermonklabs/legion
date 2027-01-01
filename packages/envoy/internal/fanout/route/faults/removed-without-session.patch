@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/route/id.go b/packages/envoy/internal/fanout/route/id.go
+--- a/packages/envoy/internal/fanout/route/id.go
++++ b/packages/envoy/internal/fanout/route/id.go
+@@ -28,7 +28,6 @@
+ func projectRemovedID(session, project, writeID string) string {
+ 	w := copyform.NewIDWriter(markerIDTag)
+ 	w.Text(KindProjectRemoved)
+-	w.Text(session)
+ 	w.Text(project)
+ 	w.Text(writeID)
+ 	return w.Sum()

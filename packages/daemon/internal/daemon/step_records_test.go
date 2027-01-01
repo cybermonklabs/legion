@@ -542,7 +542,7 @@ func newHistoricalStepReader(t *testing.T) *stepRecordsRig {
 		t.Fatal(err)
 	}
 	r := &stepRecordsRig{liveProof: liveProof{t: t, cfg: cfg, project: project}, dispatch: board}
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Historical step records"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, "/api/v2/projects", map[string]string{"key": cfg.Project, "name": "Historical step records"}, http.StatusCreated, nil)
 	var created createdIssue
 	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": cfg.Project, "title": "Older step records"}, http.StatusCreated, &created)
 	r.walkIssue = walkIssue{key: created.Key, title: "Older step records"}

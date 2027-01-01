@@ -21,7 +21,7 @@ type bazelFailedTargetEvent struct {
 		Result    *configuredBazelTarget `json:"testResult"`
 		Completed *configuredBazelTarget `json:"targetCompleted"`
 	}
-	Summary *runner.BazelTestSummary `json:"testSummary"`
+	Summary *struct{ OverallStatus string } `json:"testSummary"`
 	Result  *struct {
 		ExecutionInfo struct{ ExitCode int32 }
 	} `json:"testResult"`
@@ -62,16 +62,6 @@ type bazelTestEvidence struct {
 	summary        string
 	otherSummaries []string
 	signal         int32
-}
-
-// FailedTargetsFromBEP keeps labels for failed tests or failed target builds.
-// Without source inputs, the labels cannot name a member or clear the group.
-func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
-	stream, err := ReadBazelFailureStream(r)
-	if err != nil {
-		return nil, err
-	}
-	return stream.File, nil
 }
 
 // BazelFailureStream describes one invocation. A complete event stream can

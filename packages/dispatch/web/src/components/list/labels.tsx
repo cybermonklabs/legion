@@ -1,6 +1,5 @@
+import type { IssueSummary } from "@legion/contracts";
 import { createContext, type ReactNode, useContext } from "react";
-
-import type { IssueSummary } from "../../api/types";
 import { pageLabelChip, surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { CappedGroup, type CappedGroupOpenState, type OpenedGroups } from "../CappedGroup";
@@ -51,7 +50,7 @@ export function LabelsInline({ labels }: { labels: readonly string[] }): ReactNo
 
 export type LabelChipShape = "default" | "details";
 
-const detailsChip = `rounded-md border px-[7px] text-xs leading-[18px] font-medium ${pageLabelChip}`;
+const detailsChip = `min-h-5 rounded-md border px-1 text-xs font-medium ${pageLabelChip}`;
 
 export function EditorLabels({
   chip = "default",

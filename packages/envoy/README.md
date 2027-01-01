@@ -4,19 +4,27 @@ The module `github.com/sjawhar/envoy` in `packages/envoy` holds the transport, t
 The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the Pulumi components that deploy them.
 `ARCHITECTURE.md` holds the components, their dependency rules and their architecture notes, and `AGENTS.md` holds the local checks and the traps of a change here.
 
+A kept message at the size limit, or so near it that the longer id past another message under its key does not fit, can arrive twice if its sender sends it again.
+One exception: a message whose key has the form that the listener mints, whether its sender or Envoy chose the key, and which is so near the limit that only a form under its event id would fit, ends at once with a letter that says it was too large.
+A repeat under any other key also arrives again where somebody deleted the copy that the holder got from the stream.
+
 ## The programs that ship
 
 | Program | Built from | Shipped in |
 | --- | --- | --- |
 | `envoy-listener` | [`cmd/listener`](cmd/listener/README.md#run-model-an-active-pod-and-standbys) | the Envoy image, and the `legion-envoy-<arch>` archives of each `legion-envoy-v` release |
+| `envoy-role-service` | `cmd/role-service` | the Envoy image |
 | `envoy-probe` | `cmd/envoy-probe` | the Envoy image |
-| `envoy-admin` | `cmd/envoy-admin` ([session mail](deploy/session-mail.md)) | the Envoy image |
+| `envoy-admin` | `cmd/envoy-admin` ([session mail](deploy/session-mail.md), [session move](deploy/session-move.md)) | the Envoy image |
 | `envoy-dispatch` | `cmd/dispatch` | the Envoy image |
 | `envoy-broker` | `cmd/cipherd` | the Envoy image |
 | `agent-secrets` | `cmd/cipher` | the Envoy image, and the `agent-secrets` archives of each `legion-envoy-v` release |
 | `agent-secrets-helper` | `cmd/cipher-helper` | the Linux `agent-secrets` archives of each `legion-envoy-v` release |
 | `event-jobs` | `cmd/event-jobs` | the Envoy image and the proof collector's image |
 | `envoy-audit-reader` | `cmd/audit-reader` ([its guide](cmd/audit-reader/README.md)) | the Envoy image |
+| `envoy-catchup` | `cmd/catchup` | the Envoy image |
+| `envoy-fanout` | `cmd/fanout` ([its guide](cmd/fanout/README.md)) | the Envoy image |
+| `envoy-merge-bot-fault-proxy` | `cmd/merge-bot-fault-proxy` (the fault proxy of the merge bot's rehearsal; its package comment has its flags, switches and log) | the Envoy image |
 | `envoy-merge-window` | `cmd/merge-window` | the merge window's image |
 | `envoy-infra` and `pulumi-resource-envoy-infra` | `infra/cmd/envoy-infra` and `infra/cmd/pulumi-resource-envoy-infra` | the archives of each `envoy-infra-v` release, from `.github/workflows/release-envoy-infra.yaml` |
 
@@ -43,7 +51,7 @@ Set `DUCKDB` to that program's absolute path, or `go test ./...` fails there: su
 Take the program from the row's `primary` tarball and check its sha256 against the row's `digest`; under Bazel, `//bazel/tools:duckdb` declares the same file and the test's env sets `DUCKDB`.
 
 The API tests live in `internal/dispatch/api/tests/<subject>`, with one test program per subject.
-Use the package and timeout described in `docs/testing/gos-package-deadline.md` at the repository root when running an API test directly.
+Use the package and timeout described in `AGENTS.md` when running an API test directly.
 
 Run the module's tests with `-tags testhooks`:
 a run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.
@@ -62,11 +70,27 @@ Without them most of those tests skip, and `go test` still prints `ok`.
 `scripts/dev-postgres.sh` starts a pgvector Postgres that allows 10 prepared transactions (`-c max_prepared_transactions=10`), which the event horizon's tests need, and prints its URL; it refuses to reuse a `dispatch-pg` whose server allows fewer, with the commands that move its databases to a new container (`docs/site/src/content/docs/dispatch/server/local-postgres.md` at the repository root).
 `scripts/database-skips.sh` (`scripts/README.md`) reads one package's `go test -json` report and fails on any skip its table does not expect.
 
+`TestListShortRuleModel` in `internal/catchup/mailrules` searches every order of a few small cases of the list rules.
+`ENVOY_LIST_RULE_MODEL=full go test -tags testhooks -timeout 0 -run '^TestListShortRuleModel$/^<row>$' ./internal/catchup/mailrules` searches a wider case; the longest ones take hours and tens of gigabytes.
+`ENVOY_LIST_RULE_STATES` raises its limit of 6,000,000 states.
+`ENVOY_LIST_RULE_MIRROR=check` also compares each state with its mirror image, in which the two programs have changed places, and `off` counts both.
+
 Build tags select suites that `go test ./...` does not build, including `natslive`, `smoke`, `multiprocess`, and Dispatch's `twobuild` and `memory` suites.
 A direct `-tags natslive` run of the listener's tests sets `TESTNATS_SERVER_2_15_4` to that server's absolute path; without it, each test that starts the server fails at once.
 For a direct `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
 A direct run of a test that starts a container through testcontainers-go, such as `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
-GitHub's `ci` job runs the affected `small` Bazel tests, on a pull request and on each of the merge bot's staging pushes, and the deployment runs the full suite, with the tests that need Docker.
+On a pull request, GitHub's `ci` job runs the small tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects.
+On each of the merge bot's staging pushes it runs the affected `small` tests, and the deployment runs the full suite, with the tests that need Docker.
+
+The listener's mode-dependent answer-order tests run full walks in the parts of `listener_order_norace_test`.
+Their race parts run the reduced scopes; `-short` is a developer cut, not the plain CI workload.
+Each worker reuses metric registrations only after the preceding order's work drains, reads real counter deltas, and keeps fresh relay state and absolute gauges for every order.
+Four larger full walks are split by disjoint layout or scope groups into additional top-level plain tests, and `orderSplits` deals the orders of each of the six largest walks to two tests.
+Each of the two lists every order in the same sequence and plays its own blocks of them; the digests of the list that they log are equal.
+The plain parts and `consumernames_found_none_walk_test` run with `GOGC=400`: a walk makes garbage at a high rate, and fewer collections shorten it.
+
+The last parts of `listener_order_norace_test` and `consumernames_found_none_walk_test` walk every short order of the calls that reach the restart count.
+[The walks of the restart count](docs/restart-walks.md) says how they work and lists what they leave out.
 
 `bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.
 `bazel test //packages/envoy/internal/smoke:smoke_test` runs the packaged listener and infrastructure tool against a declared JetStream service on loopback without Docker.
@@ -117,25 +141,30 @@ Recovery is an operator action, not a step the refused caller takes: the refusal
 So the owner asks an operator, and the operator decides.
 
 Before deleting anything, establish two things: that the person asking owns the name, and that you can keep every other eligible registration out for the whole window below.
-The broker holds the session name against a principal of its own, with an expiry, and this delete touches neither: read both with `select principal, expires_at from oauth_session_bindings where session = '<session-id>'` against the broker's database.
+The broker holds the session name against a principal of its own, with an expiry, and these deletes touch neither: read both with `select principal, expires_at from oauth_session_bindings where session = '<session-id>'` against the broker's database.
 Go on only where that row is still live, `expires_at` in the future, **and** its principal is the person asking (`person:<login>`, or a `named:` or `consented:` principal of that login).
 An expired row names its last holder and holds nothing: `bindSession` lets any principal take a row whose `expires_at` has passed (`internal/cipher/oauthstore/session_bindings.go`), so a matching principal on an expired row is no evidence of ownership.
-Then stop every process that registers that id except the one being restored, the old machine's session among them: a client that is still retrying is eligible to register, and the delete gives it the same opening it gives the owner.
+Then stop every process that registers that id except the one being restored, the old machine's session among them: a client that is still retrying is eligible to register, and the deletes give it the same opening they give the owner.
 
-The recovery is one command, run by an operator whose NATS user reaches the hub's `envoy_known_sessions` bucket:
+The recovery is two commands, run by an operator whose NATS user reaches the hub's `envoy_known_sessions` and `envoy_sessions` buckets:
 
 ```sh
 nats kv del envoy_known_sessions <session-id>
+nats kv del envoy_sessions <session-id>
 ```
 
-The session's next registration then records its new key and returns a fresh proof, and rebuilds the record's topics and scope from that registration.
-Delete the record; never write one by hand, since nothing verifies that a written copy is the session's last registration.
+The first deletes the known-session record, and the second the entry of the session's last registration.
+Where no record holds the session's key, the listener judges a caller by that entry, so while the entry stands a new key is answered `503` with `Retry-After: 1`.
+Two hours after the session's last registration or role claim the entry counts for nothing, and the second command then changes nothing.
 
-The delete removes the listener's key binding alone.
-The broker's own hold on the name stays, and the listener does not read it, so from the delete until the readback below agrees **any** caller whose broker token names that session id may take the key: the owner's restored process, the old machine still retrying, and a pod or box of another principal whose token names the id.
+The session's next registration then records its new key and returns a fresh proof, and rebuilds the record's topics and scope from that registration.
+Delete the record and the entry; never write one by hand, since nothing verifies that a written copy is the session's last registration.
+
+The two deletes remove the listener's key binding alone.
+The broker's own hold on the name stays, and the listener does not read it, so from the second delete until the readback below agrees **any** caller whose broker token names that session id may take the key: the owner's restored process, the old machine still retrying, and a pod or box of another principal whose token names the id.
 A member's promotion leaves the session's old token and its new one both live, so either can register.
 Nothing in the code fences that window, and the first registration to land does not close it: a later registration of the same person takes the key again with no proof, and a different eligible caller that lands first leaves the owner refused `403`.
-So this reset belongs to an operator who can establish exclusive registration of that session id and hold it from the delete until the readback agrees.
+So this reset belongs to an operator who can establish exclusive registration of that session id and hold it from the first delete until the readback agrees.
 An operator who cannot establish that deletes nothing: the session waits for a recovery that fences the window.
 
 Then check what the bucket's **leader** holds, which is the only authority on what landed.
@@ -159,13 +188,14 @@ Read the leader, not `nats kv get`: that sends a direct get, which a copy that i
 Where `nats kv get` is used for anything here it needs `--raw`, since without it the CLI prints `Showing first 120 bytes of <size>, use --raw for full data` and stops before both fields; it is still a direct get, so it decides nothing.
 
 `{"principal": ..., "key_thumbprint": ...}` is the answer to judge: `principal` must be the owner's and `key_thumbprint` the key the restored process now holds, and that process has the `registration_proof` its registration answered.
-`no_record` and `deleted_wait_for_registration` are neither success nor a taken window: the delete landed and the restored process has not registered yet.
+`no_record` and `deleted_wait_for_registration` are neither success nor a taken window: the first delete landed and the restored process has not registered yet.
 Hold the isolation, let it register, and read again; send no further delete for either.
+Where its registration is still answered `503` for an entry that names another caller, the entry's delete has not landed, and only that one is sent again.
 A recovery writes no `listener re-keyed a session's registration` line: that line records a key **replaced** on a record that held one, and this path leaves no record to replace.
 
 A record that names another principal or another key ends the procedure: stop, and delete nothing more.
 Never answer such a reading with another delete.
-Exclusivity was established before the first one, so this means either that assumption broke or this read came before the restored registration, and a delete on the second case throws away the key the owner has just restored.
+Exclusivity was established before the first two, so this means either that assumption broke or this read came before the restored registration, and a delete on the second case throws away the key the owner has just restored.
 Wait for the restored process's next registration and read the leader again.
 Only where the leader then still names another principal is the window taken: find that process, stop it, and start this procedure again from the holder check.
 
