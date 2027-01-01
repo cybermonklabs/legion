@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The state write of an issue, `PUT /api/v2/issues/{key}/state`, no longer takes Dispatch's
+  database connections while it waits for a busy issue, project or document. It waits for its
+  turn like the other changes of an issue, and it is judged by what it finds when its turn comes.
+  It tells the projects of all issues that wait for the same blocker, where before it could
+  answer `409 PARENT_CONTENDED` each time, and a close waits while Dispatch clears the room of a
+  document that it cannot read, where before it could answer `503 DOC_SERVICE_UNAVAILABLE`.
+time: 2027-01-01T13:30:00Z
+custom:
+  Issue: INFRA-7423
