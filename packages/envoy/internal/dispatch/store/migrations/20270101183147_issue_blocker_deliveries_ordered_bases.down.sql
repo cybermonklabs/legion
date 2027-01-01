@@ -104,51 +104,51 @@ begin
            ) or exists (
              select from pull_request_heads h
              join lateral (
-               with recursive merge_targets as (
-                 select 0 as depth, h.repo, h.number, h.base_ref, h.head_sha, h.state, h.merge_commit_sha,
-                        h.issue_key, h.merged_at, h.attribution_rule, h.pull_repository_id,
-                        (h.repo)::text as source_repo, coalesce(h.pull_repository_id, 0)::bigint as expected_repository_id,
-                        (false)::boolean as crossed, (false or lower(h.repo) <> lower(h.repo)) as renamed,
-                        h.pull_request_id, h.attribution_complete
-                 union all
-                 select h.depth + 1, candidate.*
-                 from merge_targets h
-                 cross join lateral (
-                   select other.repo, other.number, other.base_ref, other.head_sha, other.state, other.merge_commit_sha,
-                          other.issue_key, other.merged_at, other.attribution_rule, other.pull_repository_id,
-                          h.source_repo, h.expected_repository_id,
-                          h.crossed, (h.renamed or lower(other.repo) <> lower(h.source_repo)) as renamed,
-                          other.pull_request_id, other.attribution_complete
-                     from pull_request_heads other
-                    where (lower(other.repo) = lower(h.source_repo) or other.pull_repository_id = nullif(h.expected_repository_id, 0))
-                      and coalesce(case when h.crossed
-                        then coalesce(other.pull_repository_id, 0) > 0 and other.pull_repository_id = h.expected_repository_id
-                        else lower(other.repo) = lower(h.source_repo) end, false)
-                      and other.number <> h.number
-                      and other.base_ref = h.base_ref
-                      and other.head_sha = h.merge_commit_sha and h.merge_commit_sha <> ''
-                      and other.pull_repository_id = h.pull_repository_id and other.pull_request_id > 0
-                      and other.pull_request_id <> h.pull_request_id
-                    order by (other.state = 'merged') desc, (other.merge_commit_sha <> '') desc, other.number, other.repo
-                    limit 1
-                 ) candidate
-                 where h.depth < 8 and h.state = 'merged'
-               )
-               select h.repo, h.number, h.issue_key, h.head_sha, h.base_ref, h.pull_repository_id, h.pull_request_id, h.attribution_complete,
-                      case when h.state = 'merged' and h.merge_commit_sha <> '' and not exists (select 1 from pull_request_heads other
-                        where (lower(other.repo) = lower(h.source_repo) or other.pull_repository_id = nullif(h.expected_repository_id, 0))
-                          and coalesce(case when h.crossed
-                            then coalesce(other.pull_repository_id, 0) > 0 and other.pull_repository_id = h.expected_repository_id
-                            else lower(other.repo) = lower(h.source_repo) end, false)
-                          and other.number <> h.number
-                          and other.base_ref = h.base_ref
-                          and other.head_sha = h.merge_commit_sha and h.merge_commit_sha <> '')
-                        then h.merge_commit_sha else '' end as merge_commit_sha
-               from merge_targets h
-               where h.depth > 0
-               order by h.depth desc limit 1
+             	with recursive merge_targets as (
+             		select 0 as depth, h.repo, h.number, h.base_ref, h.head_sha, h.state, h.merge_commit_sha,
+             			h.issue_key, h.merged_at, h.attribution_rule, h.pull_repository_id,
+             			(h.repo)::text as source_repo, coalesce(h.pull_repository_id, 0)::bigint as expected_repository_id,
+             			(false)::boolean as crossed, (false or lower(h.repo) <> lower(h.repo)) as renamed,
+             			h.pull_request_id, h.attribution_complete
+             		union all
+             		select h.depth + 1, candidate.*
+             		from merge_targets h
+             		cross join lateral (
+             			select other.repo, other.number, other.base_ref, other.head_sha, other.state, other.merge_commit_sha,
+             				other.issue_key, other.merged_at, other.attribution_rule, other.pull_repository_id,
+             				h.source_repo, h.expected_repository_id,
+             				h.crossed, (h.renamed or lower(other.repo) <> lower(h.source_repo)) as renamed,
+             				other.pull_request_id, other.attribution_complete
+             			from pull_request_heads other
+             	where (lower(other.repo) = lower(h.source_repo) or other.pull_repository_id = nullif(h.expected_repository_id, 0))
+             		and coalesce(case when h.crossed
+             		then coalesce(other.pull_repository_id, 0) > 0 and other.pull_repository_id = h.expected_repository_id
+             		else lower(other.repo) = lower(h.source_repo) end, false)
+             		and other.number <> h.number
+             		and other.base_ref = h.base_ref
+             		and other.head_sha = h.merge_commit_sha and h.merge_commit_sha <> ''
+             				and other.pull_repository_id = h.pull_repository_id and other.pull_request_id > 0
+             				and other.pull_request_id <> h.pull_request_id
+             			order by (other.state = 'merged') desc, (other.merge_commit_sha <> '') desc, other.number, other.repo
+             			limit 1
+             		) candidate
+             		where h.depth < 8 and h.state = 'merged'
+             	)
+             	select h.repo, h.number, h.issue_key, h.head_sha, h.base_ref, h.pull_repository_id, h.pull_request_id, h.attribution_complete,
+             		case when h.state = 'merged' and h.merge_commit_sha <> '' and not exists (select 1 from pull_request_heads other
+             	where (lower(other.repo) = lower(h.source_repo) or other.pull_repository_id = nullif(h.expected_repository_id, 0))
+             		and coalesce(case when h.crossed
+             		then coalesce(other.pull_repository_id, 0) > 0 and other.pull_repository_id = h.expected_repository_id
+             		else lower(other.repo) = lower(h.source_repo) end, false)
+             		and other.number <> h.number
+             		and other.base_ref = h.base_ref
+             		and other.head_sha = h.merge_commit_sha and h.merge_commit_sha <> '')
+             			then h.merge_commit_sha else '' end as merge_commit_sha
+             	from merge_targets h
+             	where h.depth > 0
+             	order by h.depth desc limit 1
              ) landed on h.state = 'merged' and h.attribution_complete and h.pull_repository_id > 0 and h.pull_request_id > 0
-               and landed.merge_commit_sha <> '' and landed.attribution_complete and landed.issue_key is not null
+             	and landed.merge_commit_sha <> '' and landed.attribution_complete and landed.issue_key is not null
              where h.issue_key = slot.issue_key and h.pull_repository_id = slot.pull_repository_id
                and h.pull_request_id = slot.pull_request_id and slot.commit_id <> ''
                and (h.head_sha = slot.commit_id
