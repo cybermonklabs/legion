@@ -665,7 +665,7 @@ func (w *window) unread(i int) bool {
 		return false
 	}
 	maybe := !p.Draft || p.Queued || QueuePlaceUnread(p)
-	return maybe && (w.readiness[i].Unread != "" && !staleStackFact(w.readiness[i]) ||
+	return maybe && (w.readiness[i].Unread != "" ||
 		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i))) || w.botUnread(i) != ""
 }
 
