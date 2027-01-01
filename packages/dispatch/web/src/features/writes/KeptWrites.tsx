@@ -2,7 +2,6 @@ import { Button } from "@legion/design/ui";
 import { type ReactNode, type RefCallback, useCallback } from "react";
 
 import { focusableIn } from "../../components/focus-place";
-import { useItemPress } from "../../hooks/second-press";
 import { useHandOn } from "../../hooks/useFocusHandOff";
 import {
   dangerText,
@@ -12,6 +11,7 @@ import {
 } from "../../theme/shell-classes";
 import { discardWrite } from "./discard-write";
 import { endedWithoutVerdict, SendInterruptedError } from "./keyed-write";
+import { useItemPress } from "./second-press";
 import { EVERY_WRITE } from "./write-groups";
 import { useWriteSelection, useWrites, type Write, type Writes } from "./write-store";
 import { DISCARD_LABEL, notConfirmedRowText } from "./write-words";

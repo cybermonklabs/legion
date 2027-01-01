@@ -55,7 +55,6 @@ import { QueryError } from "../../components/QueryError";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import { focusListStop, SelectionBar, type SelectionOverflow } from "../../components/SelectionBar";
-import { useNotedPresses } from "../../hooks/second-press";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useNearScreen } from "../../hooks/useQueriesOnScreen";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
@@ -100,6 +99,7 @@ import { focusIsLoose } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
+import { useNotedPresses } from "../writes/second-press";
 import {
   isLive,
   ofKind,
@@ -121,6 +121,7 @@ import { askCardActions } from "./ask-card-keys";
 import { askOrdinals } from "./ask-name";
 import { InAskRowContext, useInboxWrites } from "./ask-writes";
 import { blockedOnYouCount, blockedOnYouText, waitingOnHuman } from "./BlockedOnYou";
+import { useBackToTheRow } from "./back-to-the-row";
 import { ComposeDialog } from "./ComposeDialog";
 import { DismissControl, type RowDismiss, RowDismissContext } from "./DismissControl";
 import {
@@ -1092,6 +1093,7 @@ function InboxBody({
     );
   }, []);
   const listRef = useRef<HTMLElement>(null);
+  useBackToTheRow(() => listRef.current, header.kind === "page");
   /** The list column, which scrolls in itself beside the reading column. It is drawn with no row
    *  as well, and it is the list's own stop for the selection bar's hand-off while the list is
    *  shown (`barStop`, `useLastMarkedPlace`). */

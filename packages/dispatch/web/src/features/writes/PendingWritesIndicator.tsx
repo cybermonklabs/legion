@@ -18,7 +18,6 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
-import { useItemPress, useNotedPresses } from "../../hooks/second-press";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   borderDefault,
@@ -43,6 +42,7 @@ import {
   SendInterruptedError,
 } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
+import { useItemPress, useNotedPresses } from "./second-press";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { EVERY_WRITE } from "./write-groups";
 import {
