@@ -1071,21 +1071,28 @@ A failed worker does not change its issue's phase. The claim's `state` is `faile
 `failure` beside it until the workflow starts it again. If the same step run reaches its restart
 limit, the architect receives `worker-restarts-stopped` and can ask a person in Dispatch for a retry after the cause is fixed.
 When a root's architect fails (`architect.state` is `failed to start` on the root), the daemon logs
-the failure and addresses the `worker-died` notice to that architect.
+the failure.
 A child's own architect
 that failed holds nothing and wakes no controller: the architect above it is told with a
 `worker-died` and takes the child's notices, and the child's next phase start starts it again.
-What brings a root's architect back depends on where its tree stands:
+What brings a root's architect back depends on its failure and on where its tree stands:
 
-- **Its tree runs, does not linger, and its root waits in `accepting` for that architect:** the
-  daemon starts it again. If the starts keep failing, read the claim's `failure` and the daemon log.
-- **Its tree runs, does not linger, and its root stands anywhere else:** nothing starts it again.
-  Its claim stays `failed to start`.
-  Once the cause is fixed, retry it (`legion claims retry --claim <token>`, with the token
-  `legion claims list` shows), as
+- **Its tree runs, does not linger, and the failure spent no failure budget:** the daemon starts it
+  again wherever the root stands, unless its task was stopped, and addresses the `worker-died`
+  notice to that architect. If the starts keep failing, read the claim's `failure` and the daemon log.
+- **Its tree runs, does not linger, and the failure ran out a failure budget:** nothing starts it
+  again, and its claim stays `failed to start`. The daemon sends no `worker-died`: it asks a person
+  one Dispatch question on the root, an issue message with `notify_assignee` that reaches the root's
+  assignee, or the project's default assignee where the root has none. The question names the
+  claim's token, its `failure` and two choices. Once the cause is fixed, retry it
+  (`legion claims retry --claim <token>`), as
   [A tree does not move after a restart](#a-tree-does-not-move-after-a-restart) shows.
   The daemon relaunches it with fresh budgets on the session it kept, or on a new one if that
   session is gone, and the tree carries on at the generation and phase it stands at.
+  Or park the root: move it to `backlog` or `icebox`. The question is asked once for each failed
+  claim, and a daemon restart does not ask it again. Where Dispatch can notify neither the root's
+  assignee nor the project's default, the daemon posts the same text on the root as a comment and
+  logs `outbox root architect ran-out question reached no person`.
 - **Its root is parked or lingers, or a person restarted the tree** (`backlog`, then the person's
   own `todo` once the root's claims have stopped):
   leave the claim as it is. The tree's re-admission retries
@@ -1515,6 +1522,7 @@ An architect of a child that fails at the child's acceptance is started again at
 Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.
 When a root's architect fails at its acceptance, the daemon starts it again and addresses the failure notice to that architect.
 If the starts keep failing, read the claim's `failure` and the daemon log.
+Once a failure runs out the claim's failure budget, the daemon stops starting it and asks the root's assignee one Dispatch question instead, as [An agent keeps failing](#an-agent-keeps-failing) describes.
 
 ## Which role made a commit
 

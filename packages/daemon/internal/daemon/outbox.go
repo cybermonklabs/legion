@@ -586,6 +586,20 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			}
 			break
 		}
+		if value.AssigneeDelivery != nil && value.AssigneeDelivery.RootRanOut != "" {
+			// Dispatch found neither the root's assignee nor the project's default assignee to notify, or the 24-hour
+			// receipt expired: the question is still posted on the root as an ordinary comment, which names no person.
+			comment, err := record.NewOutboxRow(row.Issue, record.MessagePost{Body: value.Body, NoticeFallback: true}, r.now().UTC())
+			if err != nil {
+				return err
+			}
+			follow = func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, comment) }
+			told = func() {
+				r.logger().Error("outbox root architect ran-out question reached no person; it is posted on the root as a comment",
+					"row", row.ID, "issue", row.Issue, "claim", value.AssigneeDelivery.RootRanOut, "error", kept)
+			}
+			break
+		}
 		if value.AssigneeDelivery != nil {
 			follow = func(ctx context.Context, tx pgx.Tx) error {
 				_, err := r.records.MarkProcessed(ctx, tx, "merge-read-upgrade-undelivered", row.Issue)
