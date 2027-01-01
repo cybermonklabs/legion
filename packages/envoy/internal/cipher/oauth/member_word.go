@@ -18,7 +18,6 @@ import (
 func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oauthwire.Claims, keyHolder string) (string, error) {
 	values, asked := form[oauthwire.FormMember]
 	person := cmp.Or(decided.Person, decided.HeldFor)
-	_, listed := p.exchange.Registry.Policy().Listed(keyHolder)
 	switch {
 	case !asked:
 		return "", nil
@@ -27,10 +26,17 @@ func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oaut
 	case decided.BindingID != "":
 		logNoWord(ctx, decided.Session, "it is an actor's token, whose renewal cannot ask for the word")
 		return "", nil
-	case person == "" && keyHolder != "" && !listed:
-		logNoWord(ctx, decided.Session, "the name of the session belongs to a machine that no exchange entry lists, so nobody can tell whom it acts for")
-		return "", nil
 	case person == "":
+		if keyHolder != "" {
+			set, err := p.policySet(ctx)
+			if err != nil {
+				return "", err
+			}
+			if listing, listed := p.exchange.Registry.Policy().Listed(keyHolder); !listed || !machineListed(set, listing) {
+				logNoWord(ctx, decided.Session, "the name of the session belongs to a machine that no exchange entry lists, so nobody can tell whom it acts for")
+				return "", nil
+			}
+		}
 		return string(rights.MemberFull), nil
 	}
 	memberOf := p.exchange.Member

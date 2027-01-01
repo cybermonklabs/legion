@@ -6,7 +6,7 @@ current="$scratch/current"
 : > "$previous"
 prior=0
 ready_metric='{"Name":"BrokerReady","Unit":"Count"}'
-policy_metrics='{"Name":"PolicyFresh","Unit":"Count"},{"Name":"UnservableSecrets","Unit":"Count"},{"Name":"RefusedRequests","Unit":"Count"},{"Name":"FailedRequests","Unit":"Count"}'
+policy_metrics='{"Name":"PolicyFresh","Unit":"Count"},{"Name":"UnservableSecrets","Unit":"Count"},{"Name":"RefusedRequests","Unit":"Count"},{"Name":"FailedRequests","Unit":"Count"},{"Name":"PendingRequests","Unit":"Count"}'
 
 while :; do
     ready=0
@@ -16,7 +16,11 @@ while :; do
     metrics="$ready_metric"
     values="\"BrokerReady\":$ready"
     if curl -fsS --max-time 5 --output "$current" "$BROKER_METRICS_URL" 2>/dev/null &&
-        policy=$(awk -v prior="$prior" -v age_limit="$BROKER_POLICY_AGE_LIMIT_SECONDS" '
+        policy=$(awk -v prior="$prior" -v age_limit="$BROKER_POLICY_AGE_LIMIT_SECONDS" \
+            -v excluded_codes="$BROKER_REFUSAL_EXCLUDED_CODES" -v pending_code="$BROKER_PENDING_REFUSAL_CODE" '
+            function has_code(series, pattern) {
+                return series ~ ("[,{]code=\"(" pattern ")\"[,}]")
+            }
             /^broker_policy_age_seconds[[:space:]]/ && FILENAME == ARGV[2] {
                 policy = 1
                 fresh = ($NF ~ /^[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?$/ && $NF + 0 < age_limit)
@@ -29,13 +33,23 @@ while :; do
                 if (FILENAME == ARGV[1]) {
                     last[series] = count
                 } else if (prior) {
-                    outcome = (series ~ /[,{]outcome="refused"[,}]/ ? "refused" : "failed")
+                    outcome = "failed"
+                    if (series ~ /[,{]outcome="refused"[,}]/) {
+                        if (has_code(series, pending_code)) {
+                            outcome = "pending"
+                        } else if (has_code(series, excluded_codes)) {
+                            next
+                        } else {
+                            outcome = "refused"
+                        }
+                    }
                     delta[outcome] += (count >= last[series] ? count - last[series] : count)
                 }
             }
             END {
                 if (!policy) exit 1
-                printf ",\"PolicyFresh\":%d,\"UnservableSecrets\":%d,\"RefusedRequests\":%.0f,\"FailedRequests\":%.0f", fresh, broken, delta["refused"], delta["failed"]
+                printf ",\"PolicyFresh\":%d,\"UnservableSecrets\":%d,\"RefusedRequests\":%.0f,\"FailedRequests\":%.0f,\"PendingRequests\":%.0f",
+                    fresh, broken, delta["refused"], delta["failed"], delta["pending"]
             }
         ' "$previous" "$current"); then
         metrics="$metrics,$policy_metrics"

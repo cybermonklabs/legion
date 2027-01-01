@@ -127,20 +127,12 @@ func TestEverySettingIsInADigestOrSaysWhyNot(t *testing.T) {
 		}
 	}
 
-	var explained []string
-	for _, setting := range accessDigestInputs {
+	emptyAccessDigest := accessDigest(func(setting string) string {
 		if !read[setting] {
-			t.Errorf("%s is expected to change access, but no configuration source names it outside the digest", setting)
-			continue
+			t.Errorf("%s is read by the access digest, but no configuration source names it outside the digest", setting)
 		}
-		both := env(map[string]string{setting: "kept dropped"})
-		one := env(map[string]string{setting: "kept"})
-		if accessDigest(both) == accessDigest(one) {
-			t.Errorf("changing %s leaves the access digest unchanged", setting)
-			continue
-		}
-		explained = append(explained, setting)
-	}
+		return ""
+	})
 
 	values := env(validEnv())
 	if _, err := Load(func(setting string) string {
@@ -152,8 +144,9 @@ func TestEverySettingIsInADigestOrSaysWhyNot(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var explained []string
 	for _, setting := range PolicySettings() {
-		if change, given := policySettingChanges[setting]; given && !slices.Contains(accessDigestInputs, setting) {
+		if change, given := policySettingChanges[setting]; given {
 			before, after := validEnv(), validEnv()
 			for name, value := range change.beside {
 				before[name], after[name] = value, value
@@ -175,7 +168,6 @@ func TestEverySettingIsInADigestOrSaysWhyNot(t *testing.T) {
 	for _, backend := range backends.All() {
 		explained = append(explained, backend.OpenVariables()...)
 	}
-	emptyAccessDigest := accessDigest(env(nil))
 	for why, settings := range outsideTheDigests {
 		for _, setting := range settings {
 			if !read[setting] {
@@ -189,10 +181,16 @@ func TestEverySettingIsInADigestOrSaysWhyNot(t *testing.T) {
 	}
 	var unexplained []string
 	for _, setting := range slices.Sorted(maps.Keys(read)) {
-		if !slices.Contains(accessDigestInputs, setting) && accessDigest(env(map[string]string{setting: "kept"})) != emptyAccessDigest {
-			t.Errorf("changing %s changes the access digest, but the setting does not give access", setting)
-		}
-		if !slices.Contains(explained, setting) {
+		one := accessDigest(env(map[string]string{setting: "kept"}))
+		both := accessDigest(env(map[string]string{setting: "kept dropped"}))
+		inAccessDigest := one != emptyAccessDigest || both != emptyAccessDigest
+		accountedFor := slices.Contains(explained, setting)
+		switch {
+		case inAccessDigest && accountedFor:
+			t.Errorf("changing %s changes the access digest, but the setting is classified outside it", setting)
+		case inAccessDigest && (one == emptyAccessDigest || both == emptyAccessDigest || one == both):
+			t.Errorf("setting and changing %s must each change the access digest", setting)
+		case !inAccessDigest && !accountedFor:
 			unexplained = append(unexplained, setting)
 		}
 	}
@@ -370,6 +368,27 @@ func TestAccessDigestTracksGrantSettings(t *testing.T) {
 	}
 }
 
+func TestAccessDigestTracksSessionAuthority(t *testing.T) {
+	const key = "SESSION=projects/fixture/locations/global/keyRings/sessions/cryptoKeys/federation/cryptoKeyVersions/"
+	for _, row := range []struct {
+		setting, before, after string
+		values                 func() map[string]string
+	}{
+		{"BROKER_SESSION_MOVE_LEGACY_ACCOUNT", "system:serviceaccount:example-legacy:old-session", "system:serviceaccount:example-legacy:new-session", personPodsEnv},
+		{"BROKER_GOOGLE_SESSION_SECRETS", key + "1", key + "2", validEnv},
+	} {
+		t.Run(row.setting, func(t *testing.T) {
+			values := row.values()
+			values[row.setting] = row.before
+			before := loadAccessDigestConfig(t, values).AccessDigest
+			values[row.setting] = row.after
+			if after := loadAccessDigestConfig(t, values).AccessDigest; after == before {
+				t.Errorf("changing %s from %q to %q left the loaded access digest unchanged", row.setting, row.before, row.after)
+			}
+		})
+	}
+}
+
 func TestDatabaseCredentialsAreOutsideTheAccessDigest(t *testing.T) {
 	values := validEnv()
 	values["BROKER_DATABASE_URL"] = "postgres://broker@database.example/broker"
@@ -380,37 +399,6 @@ func TestDatabaseCredentialsAreOutsideTheAccessDigest(t *testing.T) {
 	if loadAccessDigestConfig(t, values).AccessDigest != without {
 		t.Error("adding database credentials changed the access digest")
 	}
-}
-
-var accessDigestInputs = []string{
-	"BROKER_ACTOR_PILOT", "BROKER_AIRLOCK_CLUSTER_RANGES", "BROKER_API_ACCOUNTS",
-	"BROKER_AWS_MACHINE_ROLES", "BROKER_AWS_OIDC_AUDIENCE", "BROKER_AWS_OIDC_ISSUER", "BROKER_AZURE_ISSUER",
-	"BROKER_DIRECTORY_ACCOUNT", "BROKER_DIRECTORY_URL", "BROKER_DISPATCH_SIGNIN",
-	"BROKER_EXCHANGE_ACCOUNTS", "BROKER_EXCHANGE_DEPLOY_WORKFLOWS", "BROKER_EXCHANGE_GITHUB_AUDIENCE",
-	"BROKER_EXCHANGE_GITHUB_ISSUER", "BROKER_EXCHANGE_INTROSPECTORS", "BROKER_EXCHANGE_ISSUE_CREATE_PODS",
-	"BROKER_EXCHANGE_JOB_ACCOUNTS", "BROKER_EXCHANGE_JOB_WORKFLOWS", "BROKER_EXCHANGE_K8S_AUDIENCE",
-	"BROKER_EXCHANGE_K8S_ISSUER", "BROKER_EXCHANGE_READ_ACCOUNTS", "BROKER_EXCHANGE_RESULT_WORKFLOWS",
-	"BROKER_EXCHANGE_WORKFLOWS", "BROKER_GITHUB_APP_OPERATIONS", "BROKER_GITHUB_APP_REPOSITORIES",
-	"BROKER_GOOGLE_OIDC_AUDIENCE", "BROKER_GOOGLE_OIDC_ISSUER", "BROKER_HOLD_REQUIRES_DEADLINE",
-	"BROKER_JUDGE_DISPATCH_URL", "BROKER_JUDGE_MODEL", "BROKER_JUDGE_MODEL_URL",
-	"BROKER_K8S_OIDC_AUDIENCE", "BROKER_K8S_OIDC_ISSUER", "BROKER_KMS_APP_SECRETS",
-	"BROKER_NATS_ACCOUNT", "BROKER_NATS_AWS_AUDIENCE", "BROKER_NATS_CLICKHOUSE_ISSUER",
-	"BROKER_NATS_GOOGLE_AUDIENCE", "BROKER_NATS_HOLD_READ", "BROKER_NATS_HOLD_READERS",
-	"BROKER_NATS_HOLD_SIGNING_KEYS", "BROKER_NATS_K8S_AUDIENCE", "BROKER_NATS_LEGION_PROJECTS",
-	"BROKER_NATS_LISTENER_MACHINE_IDS", "BROKER_NATS_NATIVE_SESSIONS", "BROKER_NATS_NEW_SESSION_PATH",
-	"BROKER_NATS_SERVER_NAMES", "BROKER_NATS_SERVICES", "BROKER_NATS_SESSION_PROFILES", "BROKER_NATS_STREAMS_OPERATOR_MADE",
-	"BROKER_PANE_REGISTRARS", "BROKER_PERSON_CONTAINERS", "BROKER_PERSON_DOMAIN",
-	"BROKER_PERSON_POD_ACCOUNT", "BROKER_PERSON_POD_API", "BROKER_PERSON_POD_ATTESTED_AFTER",
-	"BROKER_PERSON_POD_ISSUER", "BROKER_PERSON_ROSTER_GROUPS", "BROKER_POD_OPERATORS",
-	"BROKER_POD_REGISTRATION_AUDIENCE", "BROKER_POD_REGISTRARS",
-	"BROKER_PROJECT_ACCESS_URL", "BROKER_PROJECT_REPOSITORIES_URL", "BROKER_PROXY_PRIVATE_UPSTREAM",
-	"BROKER_REQUESTER_PLACEMENTS", "BROKER_RESTRICTED_POD_SERVICES", "BROKER_SERVICES",
-	"BROKER_SERVICE_ACCOUNT_MINT_SOURCES", "BROKER_SERVICE_LOGINS", "BROKER_SESSION_ACCOUNT_PAIRS",
-	"BROKER_SESSION_HANDOVERS", "BROKER_SIGNIN_CLIENT_ID", "BROKER_SIGNIN_DEVICE_AUDIENCE",
-	"BROKER_SIGNIN_DOMAIN", "BROKER_SIGNIN_ISSUER", "BROKER_SIGNIN_WORKSPACE_DOMAINS",
-	"BROKER_SLACK_CHAIN_KMS_KEY", "BROKER_TAILSCALE_FEDERATION_SECRET",
-	"BROKER_VM_EXCHANGE_ACCOUNTS", "BROKER_VM_EXCHANGE_JOB_ACCOUNTS", "BROKER_VM_INSTANCES", "BROKER_VM_PROJECTS",
-	"BROKER_VM_SERVICES",
 }
 
 func TestPolicyInputsAndLoadShareOneResolvedDescriptor(t *testing.T) {

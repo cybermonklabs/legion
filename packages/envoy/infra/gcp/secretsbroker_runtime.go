@@ -50,6 +50,16 @@ func (s *googleBrokerSettings) resolveCertificate() error {
 	}
 }
 
+func (s googleBrokerSettings) mountedSignIn() (*SecretsBrokerSignInArgs, string) {
+	if s.SignIn != nil {
+		return s.SignIn, "signIn"
+	}
+	if s.PolicyActivation != nil {
+		return s.PolicyActivation.CandidateSignIn, "policyActivation.candidateSignIn"
+	}
+	return nil, ""
+}
+
 func (s googleBrokerSettings) resolveRuntimeFiles(runtime *brokersettings.BrokerRuntime) error {
 	if s.TrustedProxy != nil {
 		if err := s.TrustedProxy.check("trustedProxy"); err != nil {
@@ -64,9 +74,22 @@ func (s googleBrokerSettings) resolveRuntimeFiles(runtime *brokersettings.Broker
 			return core.InputErrorf("egressPeers", "give the TCP ports reachable on each pod peer")
 		}
 	}
-	if s.SignIn != nil {
+	if a := s.PolicyActivation; a != nil {
+		if a.CandidateSignIn != nil {
+			const field = "policyActivation.candidateSignIn"
+			if s.SignIn != nil || a.CandidateSettingsSecretVersion == nil {
+				return core.InputErrorf(field, "%s requires candidateSettingsSecretVersion and an active policy with sign-in off", field)
+			}
+			runtime.ProviderEnvironment["BROKER_SIGNIN"] = "off"
+		}
+		if a.CandidateAirlockCA != nil && s.Airlock == nil {
+			const field = "policyActivation.candidateAirlockCa"
+			return core.InputErrorf(field, "%s requires airlock", field)
+		}
+	}
+	if signIn, _ := s.mountedSignIn(); signIn != nil {
 		runtime.SignIn = &brokersettings.BrokerSignIn{
-			Issuer: s.SignIn.Issuer, ClientID: s.SignIn.ClientID, Domain: s.SignIn.Domain,
+			Issuer: signIn.Issuer, ClientID: signIn.ClientID, Domain: signIn.Domain,
 			SecretFile:       googleBrokerSignInPath + "/client-secret",
 			DeviceAudience:   s.RuntimeEnvironment["BROKER_SIGNIN_DEVICE_AUDIENCE"],
 			WorkspaceDomains: s.RuntimeEnvironment["BROKER_SIGNIN_WORKSPACE_DOMAINS"],
@@ -90,12 +113,15 @@ func (s googleBrokerSettings) resolveRuntimeFiles(runtime *brokersettings.Broker
 	for _, mount := range s.secretManagerMounts() {
 		for _, file := range mount.files {
 			if file.version == nil {
-				return core.InputErrorf(file.field, "supply a Secret Manager version")
+				return core.InputErrorf(file.field, "supply a Secret Manager version for %s", file.field)
 			}
 			if value, ok := file.version.(pulumi.String); ok {
 				if _, err := file.secretResourceName(string(value)); err != nil {
 					return err
 				}
+			}
+			if file.setting != "" {
+				runtime.ProviderEnvironment[file.setting] = mount.dir + "/" + file.filename
 			}
 		}
 	}
@@ -120,7 +146,7 @@ func (p SecretsBrokerPodPeerArgs) check(field string) error {
 }
 
 func (s googleBrokerSettings) checkSecretMounts() error {
-	mountNames := map[string]bool{"profiles": true, "airlock-ca": true, "tls": true, "tls-config": true, "broker-tokens": true, "azure-identity-token": true, "github-write-check-input": true, "github-write-check-rules": true}
+	mountNames := map[string]bool{"profiles": true, "airlock-ca": true, "tls": true, "tls-config": true, "broker-tokens": true, "azure-identity-token": true, "github-write-check-input": true, "github-write-check-rules": true, googleBrokerProcessLockVolume: true}
 	dirs := []string{googleBrokerTokenPath, path.Dir(secrets.DefaultAzureTokenFile), googleBrokerGitHubRulesPath}
 	for _, mount := range s.secretManagerMounts() {
 		mountNames[mount.volume] = true
@@ -190,7 +216,7 @@ func (s googleBrokerSettings) addLegacyRuntimeSettings(env map[string]string) er
 		}
 		switch key {
 		case "BROKER_SIGNIN_DEVICE_AUDIENCE", "BROKER_SIGNIN_SESSION_SECONDS", "BROKER_SIGNIN_WORKSPACE_DOMAINS":
-			if s.SignIn != nil {
+			if signIn, _ := s.mountedSignIn(); signIn != nil {
 				continue
 			}
 		case googleBrokerProxyHeader:

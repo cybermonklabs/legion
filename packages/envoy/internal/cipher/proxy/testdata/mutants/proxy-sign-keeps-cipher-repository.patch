@@ -6,9 +6,7 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -788,9 +788,9 @@
- 		if refused() || operationRefused() {
- 			return
+@@ -790,7 +790,7 @@
  		}
  		originalHeader = r.Header
  		r.Header = r.Header.Clone()

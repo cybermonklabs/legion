@@ -54,6 +54,12 @@ type schemaProperty struct {
 	} `json:"additionalProperties"`
 }
 
+type schemaObject struct {
+	Type       string                    `json:"type"`
+	Properties map[string]schemaProperty `json:"properties"`
+	Required   []string                  `json:"required"`
+}
+
 type schema struct {
 	PluginDownloadURL string `json:"pluginDownloadURL"`
 	Language          struct {
@@ -69,10 +75,7 @@ type schema struct {
 		Properties      map[string]schemaProperty `json:"properties"`
 		Required        []string                  `json:"required"`
 	} `json:"resources"`
-	Types map[string]struct {
-		Properties map[string]schemaProperty `json:"properties"`
-		Required   []string                  `json:"required"`
-	} `json:"types"`
+	Types map[string]schemaObject `json:"types"`
 }
 
 func servedSchema(t *testing.T) schema {
@@ -128,7 +131,6 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 		"envoy-infra:gcp:Dispatch",
 		"envoy-infra:gcp:EventStore",
 		"envoy-infra:gcp:NatsHub",
-		"envoy-infra:gcp:SecretsBroker",
 		"envoy-infra:host:Listener",
 		"envoy-infra:index:CensusGate",
 	})
@@ -149,16 +151,6 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 		"envoy-infra:aws:SecretsBrokerTailnet",
 		"envoy-infra:aws:TaskClient",
 		"envoy-infra:aws:User",
-		"envoy-infra:core:BrokerAccountBinding",
-		"envoy-infra:core:BrokerExchange",
-		"envoy-infra:core:BrokerExchangeAccount",
-		"envoy-infra:core:BrokerExchangeJobAccount",
-		"envoy-infra:core:BrokerExchangeReadAccount",
-		"envoy-infra:core:BrokerNATS",
-		"envoy-infra:core:BrokerPodRegistrar",
-		"envoy-infra:core:BrokerServiceBinding",
-		"envoy-infra:core:BrokerServiceEnroller",
-		"envoy-infra:core:BrokerSettings",
 		"envoy-infra:gcp:ClusteredHubGkeCluster",
 		"envoy-infra:gcp:ClusteredHubListener",
 		"envoy-infra:gcp:ClusteredHubRouteAuthorization",
@@ -195,23 +187,74 @@ func TestSchemaServesGoogleSecretsBrokerAdoptionAndCredentials(t *testing.T) {
 	require.True(t, broker.IsComponent)
 	require.Contains(t, broker.InputProperties, "adopt")
 	require.Contains(t, broker.Properties, "caConfigMapName")
-	require.Equal(t, "#/types/envoy-infra:core:BrokerSettings", broker.InputProperties["settings"].Ref)
-	require.NotContains(t, broker.RequiredInputs, "settings")
-	require.Empty(t, s.Types["envoy-infra:core:BrokerSettings"].Required)
-	inputProperty := func(input, field string) schemaProperty {
+	inputProperty := func(fields map[string]schemaProperty, name string) schemaProperty {
 		t.Helper()
-		group, exists := broker.InputProperties[input]
-		require.True(t, exists, "component input %s", input)
-		fields, exists := s.Types[strings.TrimPrefix(group.Ref, "#/types/")]
-		require.True(t, exists, "schema type for component input %s", input)
-		declared, exists := fields.Properties[field]
-		require.True(t, exists, "component input %s.%s", input, field)
+		property, exists := fields[name]
+		require.True(t, exists, "schema property %s", name)
+		return property
+	}
+	resolveObject := func(ref, path string) schemaObject {
+		t.Helper()
+		name, local := strings.CutPrefix(ref, "#/types/")
+		require.True(t, local, "%s must reference a type in the broker provider", path)
+		declared, exists := s.Types[name]
+		require.True(t, exists, "the schema resolves %s to %s", path, name)
+		require.Equal(t, "object", declared.Type, path)
 		return declared
 	}
-	require.False(t, inputProperty("database", "network").Plain, "an installer may pass a network output")
-	require.False(t, inputProperty("signIn", "secretVersion").Plain, "an installer may pass a secret version output")
-	require.True(t, inputProperty("airlock", "caPrivateKey").Secret)
-	require.False(t, inputProperty("airlock", "caCertificate").Secret)
+	inputField := func(input, field string) schemaProperty {
+		t.Helper()
+		property := inputProperty(broker.InputProperties, input)
+		return inputProperty(resolveObject(property.Ref, input).Properties, field)
+	}
+	settings := resolveObject(inputProperty(broker.InputProperties, "settings").Ref, "settings")
+	require.NotContains(t, broker.RequiredInputs, "settings")
+	require.Empty(t, settings.Required)
+	aws, exists := s.Resources["envoy-infra:aws:SecretsBroker"]
+	require.True(t, exists)
+	for _, binding := range []struct{ name, subject, grant string }{
+		{"apiAccountBindings", "account", "caller"},
+		{"serviceBindings", "account", "service"},
+		{"podRegistrars", "registrar", "pod"},
+		{"serviceEnrollers", "enroller", "service"},
+	} {
+		entry := inputProperty(settings.Properties, binding.name)
+		require.Equal(t, "array", entry.Type, binding.name)
+		awsEntry := inputProperty(aws.InputProperties, binding.name)
+		require.Equal(t, entry.Items.Ref, awsEntry.Items.Ref, binding.name)
+		require.Equal(t, "array", awsEntry.Type, binding.name)
+		fields := resolveObject(entry.Items.Ref, "settings."+binding.name+"[]")
+		for _, name := range []string{binding.subject, binding.grant} {
+			require.Equal(t, "string", inputProperty(fields.Properties, name).Type, binding.name)
+			require.Contains(t, fields.Required, name, binding.name)
+		}
+	}
+	exchange := inputProperty(settings.Properties, "exchange")
+	require.Equal(t, exchange.Ref, inputProperty(aws.InputProperties, "exchange").Ref)
+	exchangeFields := resolveObject(exchange.Ref, "settings.exchange")
+	require.Equal(t, "string", inputProperty(exchangeFields.Properties, "audience").Type)
+	for _, account := range []struct{ collection, target, targetType string }{
+		{"accounts", "person", "string"},
+		{"readAccounts", "session", "string"},
+		{"jobAccounts", "projects", "array"},
+	} {
+		entry := inputProperty(exchangeFields.Properties, account.collection)
+		require.Equal(t, "array", entry.Type, account.collection)
+		fields := resolveObject(entry.Items.Ref, "settings.exchange."+account.collection+"[]")
+		require.Equal(t, "string", inputProperty(fields.Properties, "account").Type, account.collection)
+		require.Equal(t, account.targetType, inputProperty(fields.Properties, account.target).Type, account.collection)
+		require.Contains(t, fields.Required, account.target, account.collection)
+	}
+	messaging := resolveObject(inputProperty(settings.Properties, "nats").Ref, "settings.nats")
+	for _, name := range []string{"legionProjects", "listenerMachineIds"} {
+		field := inputProperty(messaging.Properties, name)
+		require.Equal(t, "array", field.Type, name)
+		require.Equal(t, "string", field.Items.Type, name)
+	}
+	require.False(t, inputField("database", "network").Plain, "an installer may pass a network output")
+	require.False(t, inputField("signIn", "secretVersion").Plain, "an installer may pass a secret version output")
+	require.True(t, inputField("airlock", "caPrivateKey").Secret)
+	require.False(t, inputField("airlock", "caCertificate").Secret)
 
 	const (
 		project     = "example-broker"
@@ -224,6 +267,8 @@ func TestSchemaServesGoogleSecretsBrokerAdoptionAndCredentials(t *testing.T) {
 		version     = oauthSecret + "/versions/17"
 		versionURN  = resource.URN("urn:pulumi:s::p::gcp:secretmanager/secretVersion:SecretVersion::oauth-login-v17")
 		publicCA    = "dispatch-broker-ca"
+		service     = "fixture-reader"
+		account     = "system:serviceaccount:fixture-client:reader"
 	)
 	certificate, privateKey := brokerFixtureCA(t)
 	object := func(fields map[string]pproperty.Value) pproperty.Value {
@@ -243,6 +288,13 @@ func TestSchemaServesGoogleSecretsBrokerAdoptionAndCredentials(t *testing.T) {
 		"ingressClassName":   pproperty.New("private"),
 		"ingressNamespace":   pproperty.New("ingress"),
 		"existingKmsKey":     pproperty.New("projects/example-broker/locations/global/keyRings/broker/cryptoKeys/secrets"),
+		"kubernetesIssuer":   pproperty.New("https://issuer.example.org"),
+		"kubernetesAudience": pproperty.New("fixture-broker"),
+		"settings": object(map[string]pproperty.Value{
+			"serviceBindings": pproperty.New(pproperty.NewArray([]pproperty.Value{
+				object(map[string]pproperty.Value{"service": pproperty.New(service), "account": pproperty.New(account)}),
+			})),
+		}),
 		"adopt": object(map[string]pproperty.Value{
 			"databaseInstance": pproperty.New(oldSQL),
 			"deployment":       pproperty.New("former-root-broker"),
@@ -301,6 +353,21 @@ func TestSchemaServesGoogleSecretsBrokerAdoptionAndCredentials(t *testing.T) {
 	require.NotContains(t, database.RPC.GetPropertyDependencies()["settings"].GetUrns(), string(versionURN))
 
 	deployment := m.One(t, "kubernetes:apps/v1:Deployment")
+	pod := deployment.Inputs["spec"].ObjectValue()["template"].ObjectValue()["spec"].ObjectValue()
+	var bindings []string
+	for _, container := range pod["containers"].ArrayValue() {
+		fields := container.ObjectValue()
+		if fields["name"].StringValue() != "envoy-broker" {
+			continue
+		}
+		for _, entry := range fields["env"].ArrayValue() {
+			env := entry.ObjectValue()
+			if env["name"].StringValue() == "BROKER_SERVICES" {
+				bindings = append(bindings, strings.Fields(env["value"].StringValue())...)
+			}
+		}
+	}
+	require.Equal(t, []string{service + "=" + account}, bindings, "the broker receives the caller's declared service binding")
 	legacyRootAliases := 0
 	for _, alias := range deployment.RPC.GetAliases() {
 		spec := alias.GetSpec()

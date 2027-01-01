@@ -3,6 +3,7 @@ package aws_test
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -109,7 +110,12 @@ func TestSecretsBrokerDefaultsMakeWhatItRunsOn(t *testing.T) {
 		require.Contains(t, definitions, "?ephemeral=false&preauthorized=true")
 		require.Contains(t, definitions, `{"name": "TS_STATE_DIR", "value": "/var/lib/tailscale"}`)
 		require.Contains(t, definitions, `{"name": "BROKER_TRUSTED_PROXY_HEADER", "value": "X-Forwarded-For"}`)
-		require.Contains(t, task["volumes"].ArrayValue()[0].ObjectValue(), resource.PropertyKey("efsVolumeConfiguration"))
+		volumes := task["volumes"].ArrayValue()
+		tailnet := slices.IndexFunc(volumes, func(volume resource.PropertyValue) bool {
+			return volume.ObjectValue()["name"].StringValue() == "tsnet-state"
+		})
+		require.NotEqual(t, -1, tailnet, "the named Tailnet volume is present")
+		require.Contains(t, volumes[tailnet].ObjectValue(), resource.PropertyKey("efsVolumeConfiguration"))
 		service := children["agent-secrets-broker-service"]
 		require.Equal(t, 100.0, service.Inputs["deploymentMaximumPercent"].NumberValue())
 		require.Equal(t, 0.0, service.Inputs["deploymentMinimumHealthyPercent"].NumberValue())
@@ -192,7 +198,7 @@ func TestSecretsBrokerOnACertificateHasNoTailnetVolume(t *testing.T) {
 	certificate, err := runDefaultBroker(t, certificateBrokerArgs())
 	require.NoError(t, err)
 	require.NotContains(t, certificate, "agent-secrets-tsnet-efs")
-	require.NotContains(t, certificate["agent-secrets-broker-task"].Inputs, resource.PropertyKey("volumes"))
+	require.Equal(t, []any{map[string]any{"name": "broker-process"}}, inputsOf(t, certificate, "agent-secrets-broker-task")["volumes"])
 }
 
 // If this test fails because it is brittle, delete it.

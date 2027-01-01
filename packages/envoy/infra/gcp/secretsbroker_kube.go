@@ -163,6 +163,15 @@ func googleBrokerFiles(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerS
 			VolumeAttributes: pulumi.StringMap{"secretProviderClass": pulumi.String(className)},
 		}}, mount.volume, mount.dir)
 	}
+	profiles := s.Profiles
+	if s.Airlock != nil {
+		profiles = s.Airlock.Profiles
+	}
+	if profiles != nil {
+		if err := googleBrokerProfilesFile(ctx, comp, s, profiles, &f, ns); err != nil {
+			return f, err
+		}
+	}
 	if a := s.Airlock; a != nil {
 		if err := googleBrokerAirlockFiles(ctx, comp, s, a, &f, ns); err != nil {
 			return f, err
@@ -193,18 +202,28 @@ func googleBrokerFiles(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerS
 	for _, mount := range s.SecretMounts {
 		f.add(googleBrokerSecretVolume(mount.Name, mount.SecretName), mount.Name, mount.Path)
 	}
+	lockVolume := pulumi.String(googleBrokerProcessLockVolume)
+	f.volumes = append(f.volumes, &corev1.VolumeArgs{Name: lockVolume, EmptyDir: &corev1.EmptyDirVolumeSourceArgs{}})
+	f.mounts = append(f.mounts, &corev1.VolumeMountArgs{Name: lockVolume, MountPath: pulumi.String(googleBrokerProcessLockDir)})
 	return f, nil
 }
 
-func googleBrokerAirlockFiles(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSettings, a *SecretsBrokerAirlockArgs, f *googleBrokerMountedFiles, ns []pulumi.Resource) error {
-	profilesName, caName := s.physical("airlockProfiles"), cmp.Or(a.ExistingCASecret, s.physical("airlockCA"))
+func googleBrokerProfilesFile(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSettings, content pulumi.StringInput, f *googleBrokerMountedFiles, ns []pulumi.Resource) error {
+	profilesName := s.physical("airlockProfiles")
 	profiles, err := corev1.NewConfigMap(ctx, s.logical("airlockProfiles"), &corev1.ConfigMapArgs{
-		Metadata: objectMeta(profilesName, s.Namespace), Data: pulumi.StringMap{"profiles.json": a.Profiles},
+		Metadata: objectMeta(profilesName, s.Namespace), Data: pulumi.StringMap{"profiles.json": content},
 	}, s.options(comp, "airlockProfiles", pulumi.DependsOn(ns))...)
 	if err != nil {
 		return err
 	}
 	f.waits = append(f.waits, profiles)
+	f.annotations["envoy-infra/profiles-sha256"] = googleBrokerDigest(content)
+	f.add(&corev1.VolumeArgs{Name: pulumi.String("profiles"), ConfigMap: &corev1.ConfigMapVolumeSourceArgs{Name: pulumi.String(profilesName)}}, "profiles", googleBrokerProfilesDir)
+	return nil
+}
+
+func googleBrokerAirlockFiles(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSettings, a *SecretsBrokerAirlockArgs, f *googleBrokerMountedFiles, ns []pulumi.Resource) error {
+	caName := cmp.Or(a.ExistingCASecret, s.physical("airlockCA"))
 	checked := a.CACertificate.ToStringOutput().ApplyT(googleBrokerCertificateBundle).(pulumi.StringOutput)
 	certificate := pulumi.Unsecret(checked).(pulumi.StringOutput)
 	if a.CAPrivateKey != nil {
@@ -227,9 +246,7 @@ func googleBrokerAirlockFiles(ctx *pulumi.Context, comp *SecretsBroker, s google
 	}
 	f.waits = append(f.waits, caConfig)
 	f.proxyURL, f.caConfigMapName, f.caCertificate = a.ProxyURL, caConfigMapName, certificate
-	f.annotations["envoy-infra/profiles-sha256"] = googleBrokerDigest(a.Profiles)
 	f.annotations["envoy-infra/airlock-ca-sha256"] = googleBrokerDigest(certificate)
-	f.add(&corev1.VolumeArgs{Name: pulumi.String("profiles"), ConfigMap: &corev1.ConfigMapVolumeSourceArgs{Name: pulumi.String(profilesName)}}, "profiles", "/etc/broker/profiles")
 	f.add(googleBrokerSecretVolume("airlock-ca", caName), "airlock-ca", googleBrokerCAPath)
 	return nil
 }
@@ -297,13 +314,24 @@ func googleBrokerPod(s googleBrokerSettings, key pulumi.StringOutput, db googleB
 		command = pulumi.ToStringArray([]string{"/bin/sh", "-c", googleBrokerLoadExchangeAccounts, "broker-exchange-accounts",
 			googleBrokerExchangeDir + "/" + googleBrokerExchangeFile})
 	}
+	const (
+		preStopSeconds      = 5
+		markDrainingSeconds = 10
+		shutdownSeconds     = 60
+		unregisterSeconds   = 15
+		natsStopSeconds     = 20
+	)
+	grace := preStopSeconds + markDrainingSeconds + googleBrokerDrainSeconds + shutdownSeconds + unregisterSeconds
+	if s.NATS != nil {
+		grace += natsStopSeconds
+	}
 	broker := &corev1.ContainerArgs{
 		Name: pulumi.String("envoy-broker"), Image: pulumi.String(s.Image), Command: command,
 		Env: env, Ports: ports, VolumeMounts: f.mounts,
 		StartupProbe:    googleBrokerHTTPProbe(googleBrokerLive, googleBrokerMetrics, 5, 180),
 		LivenessProbe:   googleBrokerHTTPProbe(googleBrokerLive, googleBrokerMetrics, 10, 3),
 		ReadinessProbe:  googleBrokerHTTPProbe(googleBrokerReady, googleBrokerAPI, 5, 2),
-		Lifecycle:       &corev1.LifecycleArgs{PreStop: &corev1.LifecycleHandlerArgs{Sleep: &corev1.SleepActionArgs{Seconds: pulumi.Int(5)}}},
+		Lifecycle:       &corev1.LifecycleArgs{PreStop: &corev1.LifecycleHandlerArgs{Sleep: &corev1.SleepActionArgs{Seconds: pulumi.Int(preStopSeconds)}}},
 		SecurityContext: googleBrokerContainerSecurity(65532), Resources: googleBrokerResources("500m", "512Mi"),
 	}
 	proxy := &corev1.ContainerArgs{
@@ -321,7 +349,7 @@ func googleBrokerPod(s googleBrokerSettings, key pulumi.StringOutput, db googleB
 	pod := &corev1.PodSpecArgs{
 		ServiceAccountName: pulumi.String(s.physical("serviceAccount")), AutomountServiceAccountToken: pulumi.Bool(false),
 		SecurityContext:               &corev1.PodSecurityContextArgs{SeccompProfile: &corev1.SeccompProfileArgs{Type: pulumi.String("RuntimeDefault")}},
-		TerminationGracePeriodSeconds: pulumi.Int(90), Containers: corev1.ContainerArray{broker}, InitContainers: init,
+		TerminationGracePeriodSeconds: pulumi.Int(grace), Containers: corev1.ContainerArray{broker}, InitContainers: init,
 		Volumes: slices.Concat(f.volumes, tls.volumes),
 		TopologySpreadConstraints: corev1.TopologySpreadConstraintArray{&corev1.TopologySpreadConstraintArgs{
 			MaxSkew: pulumi.Int(1), TopologyKey: pulumi.String("topology.kubernetes.io/zone"),

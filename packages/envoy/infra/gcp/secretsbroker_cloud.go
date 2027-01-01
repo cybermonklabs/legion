@@ -29,16 +29,17 @@ type googleBrokerSecretManagerMount struct {
 
 type googleBrokerSecretManagerFile struct {
 	field, grant, filename string
+	setting                string
 	version                pulumi.StringInput
 	allowLatest            bool
 }
 
 func (s googleBrokerSettings) secretManagerMounts() []googleBrokerSecretManagerMount {
 	var mounts []googleBrokerSecretManagerMount
-	if s.SignIn != nil {
+	if signIn, input := s.mountedSignIn(); signIn != nil {
 		mounts = append(mounts, googleBrokerSecretManagerMount{
 			class: "signInClass", volume: "signin", dir: googleBrokerSignInPath,
-			files: []googleBrokerSecretManagerFile{{field: "signIn.secretVersion", grant: "signInGrant", filename: "client-secret", version: s.SignIn.SecretVersion}},
+			files: []googleBrokerSecretManagerFile{{field: input + ".secretVersion", grant: "signInGrant", filename: "client-secret", version: signIn.SecretVersion}},
 		})
 	}
 	if s.ExchangeAccountsSecretVersion != nil {
@@ -56,13 +57,45 @@ func (s googleBrokerSettings) secretManagerMounts() []googleBrokerSecretManagerM
 			},
 		})
 	}
+	if a := s.PolicyActivation; a != nil {
+		files := []googleBrokerSecretManagerFile{{
+			field: "policyActivation.candidateProfilesSecretVersion", grant: "candidateProfilesGrant",
+			setting: "BROKER_CANDIDATE_PROFILES_FILE", filename: "candidate-profiles.json", version: a.CandidateProfilesSecretVersion,
+		}}
+		if a.CandidateSettingsSecretVersion != nil {
+			files = append(files, googleBrokerSecretManagerFile{
+				field: "policyActivation.candidateSettingsSecretVersion", grant: "candidateSettingsGrant",
+				setting: "BROKER_CANDIDATE_POLICY_SETTINGS_FILE", filename: "candidate-policy-settings.json", version: a.CandidateSettingsSecretVersion,
+			})
+		}
+		if a.RequestSecretVersion != nil {
+			files = append(files, googleBrokerSecretManagerFile{
+				field: "policyActivation.requestSecretVersion", grant: "policyActivationRequestGrant",
+				setting: "BROKER_POLICY_ACTIVATION_FILE", filename: "request.json", version: a.RequestSecretVersion,
+			})
+		}
+		if ca := a.CandidateAirlockCA; ca != nil {
+			files = append(files,
+				googleBrokerSecretManagerFile{
+					field: "policyActivation.candidateAirlockCa.certificateSecretVersion", grant: "candidateAirlockCertificateGrant",
+					setting: "BROKER_CANDIDATE_AIRLOCK_CA_CERT_FILE", filename: "candidate-airlock.crt", version: ca.CertificateSecretVersion,
+				},
+				googleBrokerSecretManagerFile{
+					field: "policyActivation.candidateAirlockCa.keySecretVersion", grant: "candidateAirlockKeyGrant",
+					setting: "BROKER_CANDIDATE_AIRLOCK_CA_KEY_FILE", filename: "candidate-airlock.key", version: ca.KeySecretVersion,
+				})
+		}
+		mounts = append(mounts, googleBrokerSecretManagerMount{
+			class: "policyActivationClass", volume: "policy-activation", dir: "/var/run/secrets/broker-policy-activation", files: files,
+		})
+	}
 	return mounts
 }
 
 func (f googleBrokerSecretManagerFile) secretResourceName(version string) (string, error) {
 	parts := brokerVersionResourcePattern.FindStringSubmatch(version)
 	if parts == nil || (!brokerProjectPattern.MatchString(parts[1]) && !brokerProjectNumberPattern.MatchString(parts[1])) || (!f.allowLatest && parts[3] == "latest") {
-		return "", core.InputErrorf(f.field, "must identify a Secret Manager secret and a supported version")
+		return "", core.InputErrorf(f.field, "%s must identify a Secret Manager secret and a supported version", f.field)
 	}
 	return "projects/" + parts[1] + "/secrets/" + parts[2], nil
 }

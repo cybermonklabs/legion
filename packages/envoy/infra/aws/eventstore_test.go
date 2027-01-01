@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -19,6 +22,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/internals"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
@@ -212,7 +216,6 @@ func storeCloudConfig(t *testing.T, children map[string]pulumitest.Registration)
 
 func TestEventStoreUserDataMatchesItsGolden(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
-	require.Equal(t, readGolden(t, "eventstore-user-data.golden"), storeCloudConfig(t, children))
 	require.Equal(t, strings.TrimSpace(readGolden(t, "eventstore-user-data.gz.b64.golden")),
 		inputsOf(t, children, "example-store-instance")["userDataBase64"])
 	require.NotContains(t, inputsOf(t, children, "example-store-instance"), "userData")
@@ -339,22 +342,38 @@ func TestEventStoreCreatesItsDataVolumeFromPreparedMedia(t *testing.T) {
 	require.Equal(t, start.Name, resource.URN(inputDependencies[0]).Name())
 	grant := children["example-store-data-seed-upload-access"]
 	require.Equal(t, "aws:iam/rolePolicy:RolePolicy", grant.Type)
-	var uploadPolicy struct {
-		Statement []struct {
-			Action   []string
-			Resource string
-		}
-	}
+	var uploadPolicy struct{ Statement taskIAMStatements }
 	require.NoError(t, json.Unmarshal([]byte(grant.Inputs["policy"].StringValue()), &uploadPolicy))
-	var snapshotActions []string
-	for _, statement := range uploadPolicy.Statement {
-		require.Equal(t, "arn:aws:ec2:example-region-1::snapshot/snap-0123456789abcdef0", statement.Resource,
-			"the writer grant must apply to the returned snapshot only")
-		snapshotActions = append(snapshotActions, statement.Action...)
+	snapshot := "arn:aws:ec2:example-region-1::snapshot/" + storeSnapshotID
+	requests := []struct{ step, operation string }{
+		{"write a filesystem block", "PutSnapshotBlock"},
+		{"commit the uploaded filesystem", "CompleteSnapshot"},
+		{"enumerate stored blocks for verification", "ListSnapshotBlocks"},
+		{"read a stored block for verification", "GetSnapshotBlock"},
 	}
-	require.ElementsMatch(t, []string{
-		"ebs:PutSnapshotBlock", "ebs:CompleteSnapshot", "ebs:ListSnapshotBlocks", "ebs:GetSnapshotBlock",
-	}, snapshotActions)
+	region := map[string][]string{"aws:RequestedRegion": {"example-region-1"}}
+	for _, request := range requests {
+		t.Run(request.step, func(t *testing.T) {
+			action := "ebs:" + request.operation
+			rules := uploadPolicy.Statement
+			require.True(t, rules.allows(t, action, snapshot, region))
+			require.False(t, rules.allows(t, action, "arn:aws:ec2:example-region-1::snapshot/snap-11111111111111111", region))
+			require.False(t, rules.allows(t, action, snapshot, map[string][]string{"aws:RequestedRegion": {"example-region-2"}}))
+			require.False(t, rules.allows(t, action, snapshot, nil))
+		})
+	}
+	granted := 0
+	for _, rule := range uploadPolicy.Statement {
+		require.Equal(t, snapshot, rule.Resource, "the uploader grant must name the allocated snapshot")
+		actions := iamValues(rule.Action)
+		for _, action := range actions {
+			require.False(t, strings.ContainsAny(action, "*?"), "the grant must name individual operations")
+		}
+		granted += len(actions)
+	}
+	require.Equal(t, len(requests), granted, "the uploader needs only the exercised operations")
+	require.False(t, uploadPolicy.Statement.allows(t, "ebs:StartSnapshot", snapshot, region), "allocation has its own grant")
+	require.False(t, uploadPolicy.Statement.allows(t, "ec2:DeleteSnapshot", snapshot, region))
 	for _, name := range []string{
 		"example-store-data", "example-store-replica-data",
 		"example-store-keeper-1-data", "example-store-keeper-2-data", "example-store-keeper-3-data",
@@ -446,7 +465,7 @@ func TestEventStoreAmi(t *testing.T) {
 	require.Equal(t, latestArm64Ami, inputsOf(t, children, "example-store-instance")["ami"])
 	require.Equal(t, "m7g.large", inputsOf(t, children, "example-store-instance")["instanceType"])
 	require.ElementsMatch(t, []string{"ami", "userDataBase64"}, children["example-store-instance"].RPC.GetIgnoreChanges())
-	require.Contains(t, storeCloudConfig(t, children), "systemctl enable --now amazon-ssm-agent.service")
+	checkStoreCloudInitStartsSSM(t, storeCloudConfig(t, children))
 	require.False(t, children["example-store-instance"].Inputs["ami"].IsSecret(), "a public AMI id is no secret in a preview")
 
 	args := minimalStoreArgs()
@@ -464,6 +483,60 @@ func TestEventStoreAmi(t *testing.T) {
 	children, _, err = runStore(t, args)
 	require.NoError(t, err)
 	require.Equal(t, "ami-0fedcba9876543210", inputsOf(t, children, "example-store-instance")["ami"])
+}
+
+func checkStoreCloudInitStartsSSM(t *testing.T, rendered string) {
+	t.Helper()
+	header, _, _ := strings.Cut(rendered, "\n")
+	require.Equal(t, "#cloud-config", header)
+	var cloudConfig struct {
+		RunCommands []yaml.Node `yaml:"runcmd"`
+	}
+	require.NoError(t, yaml.Unmarshal([]byte(rendered), &cloudConfig))
+	require.NotEmpty(t, cloudConfig.RunCommands, "cloud-init must have commands to bring up Systems Manager")
+
+	dir := t.TempDir()
+	effects := filepath.Join(dir, "service-state")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "systemctl"), []byte(`#!/bin/sh
+set -eu
+operation=
+service=
+start=no
+for argument do
+    case "$argument" in
+        enable|start) test -z "$operation"; operation="$argument";;
+        --now) start=yes;;
+        amazon-ssm-agent.service) test -z "$service"; service="$argument";;
+        *) exit 2;;
+    esac
+done
+test -n "$operation" && test -n "$service" || exit 2
+if test "$start" = yes && test "$operation" != enable; then exit 2; fi
+if test "$operation" = enable; then printf 'enabled\n' >> "$SSM_EFFECTS"; fi
+if test "$operation" = start || test "$start" = yes; then printf 'started\n' >> "$SSM_EFFECTS"; fi
+`), 0o700))
+	for _, node := range cloudConfig.RunCommands {
+		var cmd *exec.Cmd
+		switch node.Kind {
+		case yaml.ScalarNode:
+			cmd = exec.CommandContext(t.Context(), "/bin/sh", "-c", node.Value)
+		case yaml.SequenceNode:
+			var argv []string
+			require.NoError(t, node.Decode(&argv))
+			require.NotEmpty(t, argv)
+			args := append([]string{"-c", `exec "$@"`, "runcmd"}, argv...)
+			cmd = exec.CommandContext(t.Context(), "/bin/sh", args...)
+		default:
+			t.Fatalf("cloud-init runcmd entry has unexpected YAML kind %v", node.Kind)
+		}
+		cmd.Env = []string{"PATH=" + dir, "SSM_EFFECTS=" + effects}
+		cmd.Dir = dir
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "runcmd: %s", output)
+	}
+	got, err := os.ReadFile(effects)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"enabled", "started"}, strings.Fields(string(got)))
 }
 
 func TestEventStoreGroupAdmitsOnlyItsClients(t *testing.T) {

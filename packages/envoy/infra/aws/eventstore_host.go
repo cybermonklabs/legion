@@ -156,7 +156,12 @@ func renderEventStoreCommand(files []hostFile, units []unitFile, service string,
 	}
 	var apply strings.Builder
 	fmt.Fprintln(&apply, `if ! command -v docker >/dev/null || ! command -v cmp >/dev/null || ! command -v resize2fs >/dev/null; then
-  dnf install -y docker diffutils e2fsprogs
+  for attempt in 1 2 3 4 5; do
+    dnf install -y docker diffutils e2fsprogs && break
+    status=$?
+    if [ "$attempt" -eq 5 ]; then exit "$status"; fi
+    sleep 60
+  done
 fi
 systemctl enable --now docker.service`)
 	for _, image := range images {

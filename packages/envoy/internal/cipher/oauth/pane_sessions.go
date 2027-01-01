@@ -221,8 +221,8 @@ func (p *Provider) heldForAnotherPerson(ctx context.Context, set *policy.Set, se
 // holdingPerson answers the person the identity holding a session name's binding acts for,
 // as held reads it. For a holder that last claimed the name through a pane's trade it is the
 // person the name's pane registration records, or, where it records none, the person its first
-// machine's entry supplies under set (entryPerson). For any other holder it is the person its own
-// entry names, or that of its own or Dispatch sign-in principal (oauthstore.KindOf), and "" for none.
+// machine's entry supplies under set (entryPerson). For other holders it is the person their
+// entry supplies under set, or that of their own or Dispatch sign-in principal (oauthstore.KindOf).
 func (p *Provider) holdingPerson(set *policy.Set, held oauthstore.SessionHolding) string {
 	if held.Pane {
 		if held.Person != "" {
@@ -230,8 +230,8 @@ func (p *Provider) holdingPerson(set *policy.Set, held oauthstore.SessionHolding
 		}
 		return p.entryPerson(set, held.Registrar)
 	}
-	if acting, _ := p.exchange.Registry.Policy().Listed(held.Holder); acting.Person != "" {
-		return acting.Person
+	if person := p.entryPerson(set, held.Holder); person != "" {
+		return person
 	}
 	_, person := oauthstore.KindOf(held.Holder)
 	return person

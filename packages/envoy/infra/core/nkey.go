@@ -6,9 +6,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/nats-io/nkeys"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const (
@@ -61,6 +65,63 @@ func UserSeedPublicKey(value []byte) (string, error) {
 
 func SeedRefusal(field string) error {
 	return errors.New(field + " holds an nkey seed (not echoed)")
+}
+
+// RefuseSeededPlainInputs reports a seed without echoing it. The provider supplies the type of
+// deferred inputs, whose values it checks separately when they resolve.
+func RefuseSeededPlainInputs(args any, inputType reflect.Type) error {
+	if path, ok := seededPlainInputPath("", reflect.ValueOf(args), inputType); ok {
+		return SeedRefusal(path)
+	}
+	return nil
+}
+
+func seededPlainInputPath(path string, v reflect.Value, inputType reflect.Type) (string, bool) {
+	if !v.IsValid() || v.Type().Implements(inputType) {
+		return "", false
+	}
+	switch v.Kind() {
+	case reflect.String:
+		return path, bus.HoldsSeed(v.String())
+	case reflect.Bool, reflect.Int, reflect.Float64:
+		return "", false
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			return "", false
+		}
+		return seededPlainInputPath(path, v.Elem(), inputType)
+	case reflect.Slice:
+		for i := range v.Len() {
+			if at, ok := seededPlainInputPath(fmt.Sprintf("%s[%d]", path, i), v.Index(i), inputType); ok {
+				return at, true
+			}
+		}
+		return "", false
+	case reflect.Map:
+		keys := v.MapKeys()
+		slices.SortFunc(keys, func(a, b reflect.Value) int { return strings.Compare(a.String(), b.String()) })
+		for _, key := range keys {
+			if bus.HoldsSeed(key.String()) {
+				return "a key of " + path, true
+			}
+			if at, ok := seededPlainInputPath(fmt.Sprintf("%s[%s]", path, key.String()), v.MapIndex(key), inputType); ok {
+				return at, true
+			}
+		}
+		return "", false
+	case reflect.Struct:
+		for i := range v.NumField() {
+			name, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("pulumi"), ",")
+			if path != "" {
+				name = path + "." + name
+			}
+			if at, ok := seededPlainInputPath(name, v.Field(i), inputType); ok {
+				return at, true
+			}
+		}
+		return "", false
+	}
+	panic(fmt.Sprintf("seed validation has no rule for %s input %s", v.Kind(), path))
 }
 
 const base32Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"

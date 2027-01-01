@@ -1,6 +1,11 @@
 package gcp_test
 
 import (
+	"flag"
+	"io"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -36,18 +41,72 @@ func TestGoogleSecretsBrokerBackupProbeIsolatedWorkload(t *testing.T) {
 	require.Len(t, containers, 1)
 	container := containers[0].(map[string]any)
 	require.Equal(t, inputs["image"].AsString(), container["image"])
-	require.Equal(t, []any{"/usr/local/bin/envoy-infra", "cloudsql-backup-probe", "--project", "fixture-sql", "--instance", "kept-sql-instance", "--backup-start-time", "19:30"}, container["command"])
+	var argv []string
+	for _, key := range []string{"command", "args"} {
+		if container[key] == nil {
+			continue
+		}
+		for _, value := range container[key].([]any) {
+			argv = append(argv, value.(string))
+		}
+	}
+	require.GreaterOrEqual(t, len(argv), 2)
+	require.Equal(t, "/usr/local/bin/envoy-infra", argv[0])
+	require.Equal(t, "cloudsql-backup-probe", argv[1])
+	flags := flag.NewFlagSet(argv[1], flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	targetProject := flags.String("project", "", "")
+	targetInstance := flags.String("instance", "", "")
+	startTime := flags.String("backup-start-time", "", "")
+	require.NoError(t, flags.Parse(argv[2:]))
+	require.Zero(t, flags.NArg(), "the backup probe accepts only options")
+	require.Equal(t, database["project"].AsString(), *targetProject)
+	require.Equal(t, database["instanceName"].AsString(), *targetInstance)
+	require.Equal(t, database["backupStartTime"].AsString(), *startTime)
 	require.Empty(t, container["volumeMounts"])
 
 	role := m.One(t, "gcp:projects/iAMCustomRole:IAMCustomRole")
 	require.Equal(t, "fixture-sql", role.Inputs["project"].StringValue())
-	require.Equal(t, []any{"cloudsql.backupRuns.list"}, normalizedProperty(role.Inputs["permissions"]))
 	grant := m.Named(t, "gcp:projects/iAMMember:IAMMember", "sample-broker-backup-probe-grant")
 	require.Equal(t, "fixture-sql", grant.Inputs["project"].StringValue())
 	require.Equal(t, "projects/fixture-sql/roles/"+role.Inputs["roleId"].StringValue(), grant.Inputs["role"].StringValue())
 	require.Equal(t, "principal://iam.googleapis.com/projects/700000000081/locations/global/workloadIdentityPools/sample-secrets.svc.id.goog/subject/ns/sample-tenant/sa/"+metadata["name"].(string), grant.Inputs["member"].StringValue())
-	require.Equal(t, `resource.service == "sqladmin.googleapis.com" && resource.type == "sqladmin.googleapis.com/Instance" && resource.name == "projects/fixture-sql/instances/kept-sql-instance"`,
-		grant.Inputs["condition"].ObjectValue()["expression"].StringValue())
+	var permissions []string
+	for _, permission := range role.Inputs["permissions"].ArrayValue() {
+		permissions = append(permissions, permission.StringValue())
+	}
+	require.Len(t, permissions, 1, "the backup inventory needs one Cloud SQL permission")
+	expression := grant.Inputs["condition"].ObjectValue()["expression"].StringValue()
+	const (
+		instance = "projects/fixture-sql/instances/kept-sql-instance"
+		sql      = "sqladmin.googleapis.com"
+		sqlType  = sql + "/Instance"
+	)
+	for _, request := range []struct {
+		name, operation, resource, service, kind string
+		allowed                                  bool
+	}{
+		{"list the configured instance's backups", "list", instance, sql, sqlType, true},
+		{"list a sibling instance's backups", "list", instance + "-other", sql, sqlType, false},
+		{"list a different project's backups", "list", "projects/other-project/instances/kept-sql-instance", sql, sqlType, false},
+		{"list every instance's backups", "list", "projects/fixture-sql/instances/-", sql, sqlType, false},
+		{"list a resource from another service", "list", instance, "compute.googleapis.com", sqlType, false},
+		{"list a different Cloud SQL resource kind", "list", instance, sql, sql + "/BackupRun", false},
+		{"read one backup by ID", "get", instance, sql, sqlType, false},
+		{"create a backup", "create", instance, sql, sqlType, false},
+		{"delete a backup", "delete", instance, sql, sqlType, false},
+		{"list without a resource name", "list", "", sql, sqlType, false},
+	} {
+		t.Run(request.name, func(t *testing.T) {
+			attributes := map[string]string{"resource.service": request.service, "resource.type": request.kind}
+			if request.resource != "" {
+				attributes["resource.name"] = request.resource
+			}
+			inScope := cloudSQLBackupConditionMatches(t, expression, attributes)
+			allowed := slices.Contains(permissions, "cloudsql.backupRuns."+request.operation) && inScope
+			require.Equal(t, request.allowed, allowed)
+		})
+	}
 	require.True(t, containsGoogleBrokerDependency(grant.RPC.GetDependencies(), role.Name))
 	for _, r := range m.Registrations() {
 		if r.Name != grant.Name && r.Inputs["member"].IsString() {
@@ -64,8 +123,25 @@ func TestGoogleSecretsBrokerBackupProbeIsolatedWorkload(t *testing.T) {
 	}
 }
 
+func cloudSQLBackupConditionMatches(t *testing.T, expression string, attributes map[string]string) bool {
+	t.Helper()
+	matches := true
+	for _, clause := range strings.Split(expression, "&&") {
+		field, value, ok := strings.Cut(clause, "==")
+		require.True(t, ok, "the fixture evaluates conjunctions of resource attribute equalities: %q", clause)
+		value = strings.TrimSpace(value)
+		require.True(t, strings.HasPrefix(value, `"`), "expected a string literal: %q", value)
+		want, err := strconv.Unquote(value)
+		require.NoError(t, err, "unsupported resource attribute equality: %q", clause)
+		got, present := attributes[strings.TrimSpace(field)]
+		matches = matches && present && got == want
+	}
+	return matches
+}
+
 func TestGoogleSecretsBrokerBackupProbeUsesAdoptedNamesAndUID(t *testing.T) {
 	inputs := googleBrokerInputs()
+	inputs["clusterLocation"] = property.New("us-central1-a")
 	inputs["workloadPrincipalByUid"] = property.New(true)
 	inputs["names"] = property.New(property.NewMap(map[string]property.Value{
 		"backupProbe":               property.New("adopted-sql-check"),
@@ -87,14 +163,77 @@ func TestGoogleSecretsBrokerBackupProbeUsesAdoptedNamesAndUID(t *testing.T) {
 
 	metric := m.Named(t, "gcp:logging/metric:Metric", "sample-broker-backup-probe-results")
 	require.Equal(t, "adopted-sql-results", metric.Inputs["name"].StringValue())
+	require.Equal(t, inputs["project"].AsString(), metric.Inputs["project"].StringValue())
+	job := cron.Inputs["spec"].ObjectValue()["jobTemplate"].ObjectValue()["spec"].ObjectValue()
+	template := job["template"].ObjectValue()
+	labels := template["metadata"].ObjectValue()["labels"].ObjectValue()
+	containers := template["spec"].ObjectValue()["containers"].ArrayValue()
+	require.Len(t, containers, 1)
+	record := map[string]string{
+		"resource.type":                  "k8s_container",
+		"resource.labels.project_id":     inputs["project"].AsString(),
+		"resource.labels.location":       inputs["clusterLocation"].AsString(),
+		"resource.labels.cluster_name":   inputs["clusterName"].AsString(),
+		"resource.labels.namespace_name": inputs["namespace"].AsString(),
+		"resource.labels.container_name": containers[0].ObjectValue()["name"].StringValue(),
+		`labels."k8s-pod/app"`:           labels["app"].StringValue(),
+		"jsonPayload.message":            "broker Cloud SQL backup probe",
+	}
 	filter := metric.Inputs["filter"].StringValue()
-	require.Contains(t, filter, `labels."k8s-pod/app"="adopted-sql-check"`)
-	require.Contains(t, filter, `jsonPayload.message="broker Cloud SQL backup probe"`)
-	require.Equal(t, "EXTRACT(jsonPayload.result)", metric.Inputs["labelExtractors"].ObjectValue()["result"].StringValue())
+	extractor := metric.Inputs["labelExtractors"].ObjectValue()["result"].StringValue()
+	field, open := strings.CutPrefix(extractor, "EXTRACT(")
+	field, close := strings.CutSuffix(field, ")")
+	require.True(t, open && close, "the result label must extract a log field")
+	for _, outcome := range []string{"ok", "missing", "not_due", "unknown"} {
+		record["jsonPayload.result"] = outcome
+		require.True(t, backupProbeLogMatches(t, filter, record), "the metric must count %s from the adopted probe", outcome)
+		require.Equal(t, outcome, record[field], "the alert must receive the probe outcome as its result label")
+	}
+	for field, other := range map[string]string{
+		"resource.type":                  "gce_instance",
+		"resource.labels.project_id":     "other-project",
+		"resource.labels.location":       "us-central1-b",
+		"resource.labels.cluster_name":   "other-cluster",
+		"resource.labels.namespace_name": "other-namespace",
+		"resource.labels.container_name": "sidecar",
+		`labels."k8s-pod/app"`:           "different-probe",
+		"jsonPayload.message":            "broker HTTPS probe",
+		"jsonPayload.result":             "unrecognized",
+	} {
+		foreign := maps.Clone(record)
+		foreign[field] = other
+		require.False(t, backupProbeLogMatches(t, filter, foreign), "the metric counted an unrelated %s", field)
+	}
+	delete(record, "jsonPayload.result")
+	require.False(t, backupProbeLogMatches(t, filter, record), "an unstructured log must not count as a result")
 	missing := m.Named(t, "gcp:monitoring/alertPolicy:AlertPolicy", "sample-broker-alert-backup-missing")
 	require.Equal(t, "previous-missing-backup", missing.RPC.GetAliases()[0].GetSpec().GetName())
 	require.True(t, containsGoogleBrokerDependency(missing.RPC.GetDependencies(), metric.Name))
 	require.False(t, containsGoogleBrokerDependency(missing.RPC.GetDependencies(), "sample-broker-backup-successes"))
+}
+
+func backupProbeLogMatches(t *testing.T, filter string, record map[string]string) bool {
+	t.Helper()
+	matches := true
+	for _, clause := range strings.Split(filter, " AND ") {
+		field, value, ok := strings.Cut(clause, "=")
+		require.True(t, ok, "the fixture evaluates conjunctions of Logging field equalities: %q", clause)
+		value = strings.TrimSpace(value)
+		if list, ok := strings.CutPrefix(value, "("); ok {
+			value, ok = strings.CutSuffix(list, ")")
+			require.True(t, ok, "invalid grouped Logging comparison: %q", clause)
+		}
+		actual, present := record[strings.TrimSpace(field)]
+		matchedValue := false
+		for _, option := range strings.Split(value, " OR ") {
+			require.True(t, strings.HasPrefix(option, `"`), "expected a Logging string literal: %q", option)
+			want, err := strconv.Unquote(option)
+			require.NoError(t, err, "expected a Logging string literal: %q", option)
+			matchedValue = matchedValue || strings.EqualFold(actual, want)
+		}
+		matches = matches && present && matchedValue
+	}
+	return matches
 }
 
 func TestGoogleSecretsBrokerBackupProbeLeavesExternalGrantsWithTheirOwner(t *testing.T) {

@@ -7,13 +7,13 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -1528,9 +1528,6 @@
+@@ -1538,9 +1538,6 @@
  	if !carried {
  		return &cutCall{http.StatusForbidden, codeNoValue, chosen.name + " is no longer a name of this grant"}
  	}
 -	if chosen.slot != "" && !slotReleased(secret, chosen.slot) {
 -		return &cutCall{http.StatusForbidden, codeNoValue, noSlotValue(chosen)}
 -	}
- 	if secret.Limited {
+ 	if secret.Limited && info.decided.operation != nil {
  		return info.decided.postRefusal(secret.Channels)
  	}

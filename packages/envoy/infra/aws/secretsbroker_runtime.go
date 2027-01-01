@@ -476,9 +476,7 @@ func (b *brokerBuild) runtimeVolumes() ecs.TaskDefinitionVolumeArray {
 	if len(b.args.runtimeFiles()) != 0 {
 		volumes = append(volumes, ecs.TaskDefinitionVolumeArgs{Name: pulumi.String(brokerFilesVolume)})
 	}
-	if b.args.ProfilesSecretVersionId != nil {
-		volumes = append(volumes, ecs.TaskDefinitionVolumeArgs{Name: pulumi.String(brokerProcessVolume)})
-	}
+	volumes = append(volumes, ecs.TaskDefinitionVolumeArgs{Name: pulumi.String(brokerProcessVolume)})
 	for _, token := range b.args.roleTokens() {
 		volumes = append(volumes, ecs.TaskDefinitionVolumeArgs{Name: pulumi.String(b.s.logical(token.name))})
 	}
@@ -552,9 +550,7 @@ func (b *brokerBuild) runtimeEnvironment(v map[string]string, files []brokerTask
 			env[file.setting] = path.Join(brokerFilesDir, file.name)
 		}
 	}
-	if a.ProfilesSecretVersionId != nil {
-		env[brokerProcessLockSetting] = brokerProcessDir
-	}
+	env[brokerProcessLockSetting] = brokerProcessDir
 	if len(a.AwsMachineRoles) != 0 {
 		roles, err := a.machineRoleBindings()
 		if err != nil {
@@ -566,38 +562,38 @@ func (b *brokerBuild) runtimeEnvironment(v map[string]string, files []brokerTask
 }
 
 func (b *brokerBuild) runtimeContainers(group, region string, v map[string]string, files []brokerTaskFile) ([]core.Object, []core.Object, []core.Object) {
-	var containers, mounts, waits []core.Object
+	name := b.s.logical("broker-files")
+	env := []core.Object{environment("AWS_REGION", region)}
+	var mounts, initMounts []core.Object
 	if len(files) != 0 {
-		name := b.s.logical("broker-files")
-		env := []core.Object{environment("AWS_REGION", region), environment("BROKER_FILES_DIR", brokerFilesDir), environment("BROKER_FILES_GID", brokerFilesGroup)}
-		script := brokerFilesScript
-		initMounts := []core.Object{mountAt(brokerFilesVolume, brokerFilesDir, false)}
+		env = append(env, environment("BROKER_FILES_DIR", brokerFilesDir))
+		initMounts = append(initMounts, mountAt(brokerFilesVolume, brokerFilesDir, false))
 		mounts = append(mounts, mountAt(brokerFilesVolume, brokerFilesDir, true))
-		if b.args.ProfilesSecretVersionId != nil {
-			env = append(env, environment(brokerProcessLockSetting, brokerProcessDir))
-			initMounts = append(initMounts, mountAt(brokerProcessVolume, brokerProcessDir, false))
-			mounts = append(mounts, mountAt(brokerProcessVolume, brokerProcessDir, false))
-		}
-		for i, file := range files {
-			variable := fmt.Sprintf("BROKER_FILE_ARN_%d", i)
-			env = append(env, environment(variable, v[file.setting]))
-			script += fmt.Sprintf("\nwrite_file \"$%s\" %s", variable, file.name)
-			if file.version != nil {
-				version := fmt.Sprintf("BROKER_FILE_VERSION_ID_%d", i)
-				env = append(env, environment(version, v[file.versionInput]))
-				script += fmt.Sprintf(" \"$%s\"", version)
-			}
-			script += "\n"
-		}
-		containers = append(containers, core.Object{
-			{Key: "name", Value: name}, {Key: "image", Value: awsCliImage}, {Key: "essential", Value: false},
-			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}}, {Key: "command", Value: []string{script}},
-			{Key: "environment", Value: env},
-			{Key: "mountPoints", Value: initMounts},
-			{Key: "logConfiguration", Value: awslogs(group, region, name)},
-		})
-		waits = append(waits, core.Object{{Key: "containerName", Value: name}, {Key: "condition", Value: "SUCCESS"}})
 	}
+	env = append(env, environment("BROKER_FILES_GID", brokerFilesGroup), environment(brokerProcessLockSetting, brokerProcessDir))
+	processMount := mountAt(brokerProcessVolume, brokerProcessDir, false)
+	initMounts = append(initMounts, processMount)
+	mounts = append(mounts, processMount)
+	script := brokerFilesScript
+	for i, file := range files {
+		variable := fmt.Sprintf("BROKER_FILE_ARN_%d", i)
+		env = append(env, environment(variable, v[file.setting]))
+		script += fmt.Sprintf("\nwrite_file \"$%s\" %s", variable, file.name)
+		if file.version != nil {
+			version := fmt.Sprintf("BROKER_FILE_VERSION_ID_%d", i)
+			env = append(env, environment(version, v[file.versionInput]))
+			script += fmt.Sprintf(" \"$%s\"", version)
+		}
+		script += "\n"
+	}
+	containers := []core.Object{{
+		{Key: "name", Value: name}, {Key: "image", Value: awsCliImage}, {Key: "essential", Value: false},
+		{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}}, {Key: "command", Value: []string{script}},
+		{Key: "environment", Value: env},
+		{Key: "mountPoints", Value: initMounts},
+		{Key: "logConfiguration", Value: awslogs(group, region, name)},
+	}}
+	waits := []core.Object{{{Key: "containerName", Value: name}, {Key: "condition", Value: "SUCCESS"}}}
 	var tokenMounts []roleTokenMount
 	for _, token := range b.args.roleTokens() {
 		name := b.s.logical(token.name)

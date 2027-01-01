@@ -37,6 +37,9 @@ func TestEveryRouteIsClassifiedForThePolicyLine(t *testing.T) {
 			"POST /v1/oauth/revoke",
 			"POST /v1/oauth/exchange/pane-sessions/release",
 		},
+		"Dispatch's notice ends the stored grants and tokens it names without consulting the current policy": {
+			"POST /v1/access-losses",
+		},
 		"a machine login read or ended by a caller no policy proves: ending one ends its grants, and no grant or decision changes its answer": {
 			"POST /v1/machine-logins/lookup",
 			"GET /v1/launcher-credentials",

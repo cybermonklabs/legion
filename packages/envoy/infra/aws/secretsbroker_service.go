@@ -35,6 +35,17 @@ const (
 	brokerBackupKeyPrefix      = "agent-secrets"
 )
 
+const brokerUnpinnedProcessHostname = `if envoy-infra ecs-task-arn --help >/dev/null 2>&1; then
+` + brokerProcessHostname + `else
+    case $? in
+        2|127) ;;
+        *)
+            printf '%s\n' 'envoy-infra could not check support for ecs-task-arn' >&2
+            exit 1 ;;
+    esac
+fi
+`
+
 const (
 	brokerTokenScript = "set -eu\numask 077\naws rds generate-db-auth-token --hostname \"$PGHOST\" --port \"$PGPORT\" --region \"$AWS_REGION\" --username \"$PGUSER\" > \"$AGENT_SECRETS_BACKUP_DUMP_DIR/pgpassword\"\n"
 	brokerDumpHead    = "set -eu\ncat > \"$PGSSLROOTCERT\" <<'PEM'\n"
@@ -487,10 +498,11 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 		for _, name := range slices.Sorted(maps.Keys(settings)) {
 			env = append(env, environment(name, settings[name]))
 		}
-		command, secrets := brokerStart, []core.Object{}
+		launcher := brokerUnpinnedProcessHostname
 		if args.ProfilesSecretVersionId != nil {
-			command = brokerProcessHostname + command
+			launcher = brokerProcessHostname
 		}
+		command, secrets := launcher+brokerStart, []core.Object{}
 		if args.SignInClientSecretArn != nil {
 			command = brokerSignInSetup + command
 			secrets = append(secrets, secretFrom(brokerSignInSecretVariable, str("signin")))
@@ -520,15 +532,13 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 			}},
 			{Key: "logConfiguration", Value: awslogs(group, region, s.logical("broker"))},
 		}
-		if len(files) != 0 {
-			container = append(container, core.Field{Key: "user", Value: "envoy:" + brokerFilesGroup})
-		}
-		if args.ProfilesSecretVersionId != nil {
-			container = append(container, core.Field{Key: "restartPolicy", Value: core.Object{
+		container = append(container,
+			core.Field{Key: "user", Value: "envoy:" + brokerFilesGroup},
+			core.Field{Key: "restartPolicy", Value: core.Object{
 				{Key: "enabled", Value: true},
 				{Key: "restartAttemptPeriod", Value: 60},
-			}})
-		}
+			}},
+		)
 		if len(mounts) != 0 {
 			container = append(container, core.Field{Key: "mountPoints", Value: mounts})
 		}

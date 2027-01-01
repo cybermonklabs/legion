@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -30,58 +29,7 @@ func refuseSeededName(typ, name string) error {
 }
 
 func seededPlainInput(args any) error {
-	if path, ok := seedPath("", reflect.ValueOf(args)); ok {
-		return core.SeedRefusal(path)
-	}
-	return nil
-}
-
-func seedPath(path string, v reflect.Value) (string, bool) {
-	if v.Type().Implements(inputType) {
-		return "", false
-	}
-	switch v.Kind() {
-	case reflect.String:
-		return path, bus.HoldsSeed(v.String())
-	case reflect.Bool, reflect.Int, reflect.Float64:
-		return "", false
-	case reflect.Pointer:
-		if v.IsNil() {
-			return "", false
-		}
-		return seedPath(path, v.Elem())
-	case reflect.Slice:
-		for i := range v.Len() {
-			if at, ok := seedPath(fmt.Sprintf("%s[%d]", path, i), v.Index(i)); ok {
-				return at, true
-			}
-		}
-		return "", false
-	case reflect.Map:
-		keys := v.MapKeys()
-		slices.SortFunc(keys, func(a, b reflect.Value) int { return strings.Compare(a.String(), b.String()) })
-		for _, key := range keys {
-			if bus.HoldsSeed(key.String()) {
-				return "a key of " + path, true
-			}
-			if at, ok := seedPath(fmt.Sprintf("%s[%s]", path, key.String()), v.MapIndex(key)); ok {
-				return at, true
-			}
-		}
-		return "", false
-	case reflect.Struct:
-		for i := range v.NumField() {
-			name, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("pulumi"), ",")
-			if path != "" {
-				name = path + "." + name
-			}
-			if at, ok := seedPath(name, v.Field(i)); ok {
-				return at, true
-			}
-		}
-		return "", false
-	}
-	panic(fmt.Sprintf("seedPath: an input of kind %s at %s, which no rule covers", v.Kind(), path))
+	return core.RefuseSeededPlainInputs(args, inputType)
 }
 
 func refuseSeedInputs(args any, component string) {

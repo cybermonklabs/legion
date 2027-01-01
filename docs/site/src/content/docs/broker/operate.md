@@ -5202,18 +5202,19 @@ the broker.
   refuses the secret: the secret became servable (its value or a tag fixed), it waits for its
   first value (`agent secret policy waiting for a value`, which is no refusal), or it left the
   store. Whether an incident closes when its series ends is a setting of the alert.
-- **A rise in refusals:** `broker_answers_total{outcome="refused",port!="edge"}`, the private
-  ports' refusals: the edge's come from anyone on the internet at any rate, so watch them, if at
-  all, in an alert of their own. Take the rate of each series, then sum across pods and
-  `caller_class`, grouped by `code`. A counter's series stays once written, unchanged while no
-  refusal of that code comes, and a pod that restarts counts from zero again, so alert on its rate
-  over a window and never on its value. One refused request, such as a `400 UNKNOWN_SECRET` for a
-  name the broker does not hold, is one refusal, and a caller that repeats it makes many, so this
-  alert is a ticket rather than a page. The `broker: answer refused` lines of the incident's code
-  say whom to fix ([Refusals and the answer id](#refusals-and-the-answer-id)): their `caller`, and
-  on the airlock's proxy port their `client_address` too, which is the one field that names the
-  client of a refusal before its proxy password proved a grant, such as `PROXY_CREDENTIAL_INVALID`
-  and `GRANT_NOT_LIVE`.
+- **A rise in refusals:** `broker_answers_total{outcome="refused",port!="edge"}`, excluding
+  `REQUEST_PENDING` and `PROXY_CREDENTIAL_INVALID`. An ordinary proxy authentication challenge
+  counts as `PROXY_CREDENTIAL_INVALID`. Alert separately on private `REQUEST_PENDING` answers
+  to see callers retrying requests that still await a decision. The edge's refusals come from
+  anyone on the internet at any rate, so watch them, if at all, in an alert of their own.
+  For a per-code alert, take the rate of each series, then sum across pods and `caller_class`,
+  grouped by `code`. A counter's series stays once written, unchanged while no refusal of that
+  code comes, and a pod that restarts counts from zero again, so alert on its rate over a
+  window. One refused request, such as a `400 UNKNOWN_SECRET` for a name the broker does not
+  hold, is one refusal, and a caller that repeats it makes many, so this alert is a ticket.
+  The `broker: answer refused` lines of the incident's code say whom to fix
+  ([Refusals and the answer id](#refusals-and-the-answer-id)). On the Airlock proxy port,
+  `client_address` names the client even when the refusal, such as `GRANT_NOT_LIVE`, has no caller.
 - **A NATS writer hold the broker does not know:** `broker_nats_callout_hold_unknown`, 1 while a
   pod's auth service last read the NATS writer hold's row as unknown ([Metrics](#metrics) lists
   the cases), and so refuses every client but the operator and the `connection-cut` login `hold_unknown`. Each pod reads the row

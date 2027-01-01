@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -164,8 +165,6 @@ func TestHelpNamesVersion(t *testing.T) {
 		"usage: envoy-infra accounts-compare --namespace <ns> --statefulset <name> --service <name>",
 		"usage: envoy-infra aws-role-token --audience <audience> --file <absolute path> [--owner <user>]",
 		"       envoy-infra aws-role-token --check --file <absolute path>",
-		"usage: envoy-infra cloudsql-backup-probe --project PROJECT --instance INSTANCE --backup-start-time HH:MM",
-		"usage: envoy-infra ecs-task-arn",
 	} {
 		if !strings.Contains(stderr.String(), line) {
 			t.Errorf("the usage lacks %q: %q", line, stderr.String())
@@ -177,6 +176,69 @@ func TestHelpNamesVersion(t *testing.T) {
 	if strings.Contains(stderr.String(), "the command is seed") {
 		t.Errorf("--help reports a usage error: %q", stderr.String())
 	}
+
+	rootHelp := stderr.String()
+	commandHelp := func(help, command string) []string {
+		for line := range strings.Lines(help) {
+			words := strings.Fields(line)
+			if i := slices.Index(words, command); i >= 0 {
+				return words[i:]
+			}
+		}
+		return nil
+	}
+	t.Run("Cloud SQL backup probe", func(t *testing.T) {
+		const command = "cloudsql-backup-probe"
+		rootFlags := commandHelp(rootHelp, command)
+		if len(rootFlags) == 0 {
+			t.Fatalf("root help does not advertise %s", command)
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{command, "--help"}, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t))
+		if code != 0 || stdout.Len() != 0 {
+			t.Fatalf("%s help exited %d, stdout %q, stderr %q", command, code, stdout.String(), stderr.String())
+		}
+		flags := commandHelp(stderr.String(), command)
+		args := []string{command}
+		for _, flag := range []struct{ name, value string }{
+			{"--project", "fixture-sql"}, {"--instance", "fixture-db"}, {"--backup-start-time", "25:00"},
+		} {
+			if !slices.Contains(rootFlags, flag.name) || !slices.Contains(flags, flag.name) {
+				t.Fatalf("%s help did not advertise %s", command, flag.name)
+			}
+			args = append(args, flag.name, flag.value)
+		}
+		stderr.Reset()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		code = run(ctx, args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t))
+		var result struct{ Result, Stage string }
+		err := json.Unmarshal(stdout.Bytes(), &result)
+		if code != 2 || stderr.Len() != 0 || err != nil || result.Result != "unknown" || result.Stage != "configuration" {
+			t.Fatalf("invalid time must reach the advertised probe's configuration check, got exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+		}
+	})
+	t.Run("ECS task ARN", func(t *testing.T) {
+		const command = "ecs-task-arn"
+		if len(commandHelp(rootHelp, command)) == 0 {
+			t.Fatalf("root help does not advertise %s", command)
+		}
+		t.Setenv("ECS_CONTAINER_METADATA_URI_V4", "")
+		for _, row := range []struct {
+			extra []string
+			code  int
+		}{
+			{[]string{"--help"}, 0},
+			{[]string{"fixture-unexpected-argument"}, 2},
+			{nil, 1},
+		} {
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append([]string{command}, row.extra...), &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t))
+			if code != row.code || stdout.Len() != 0 {
+				t.Fatalf("%s %v exited %d, want %d without a task ARN, stdout %q, stderr %q", command, row.extra, code, row.code, stdout.String(), stderr.String())
+			}
+		}
+	})
 }
 
 func TestHelpFindsAWSRoleToken(t *testing.T) {

@@ -255,7 +255,8 @@ The `metricNamespace` and `environment` identify the new time series.
 | Alarm suffix | Condition and trial input |
 | --- | --- |
 | `unservable-secrets` and existing `policy-refused` | Make a trial secret with a valid value but an invalid required owner or tier tag. Check the old transition log alarm and the new gauge alarm while the secret remains unservable. Fix the tag and observe recovery. |
-| `refusal-rate` | Send at least five refused calls per minute for three consecutive minutes to the API or Airlock. Use signed trial calls for a missing secret or account, and confirm an occasional single refusal does not alert. |
+| `refusal-rate` | Send at least five refused calls per minute for three consecutive minutes to the API or Airlock. Use signed trial calls for a missing secret or account. An occasional single refusal should leave the alarm quiet. Pending approvals (`REQUEST_PENDING`) and invalid proxy credentials (`PROXY_CREDENTIAL_INVALID`) are excluded. |
+| `pending-requests` | Produce at least 21 `REQUEST_PENDING` answers within 15 minutes on the private API or Airlock. Confirm that the pending alarm opens and that these answers do not affect `refusal-rate`. |
 | `stale-policy` | In a disposable trial, deny one replica's secret namespace refresh while it can still reach PostgreSQL. The alarm opens after three breaching periods. A period breaches when any reporting replica has a policy age of at least 600 seconds, has not validated its policy, or when no replica reports a policy sample. It clears when at least one replica reports and every reporting replica is fresh. |
 | `broker-unavailable` | Scale the trial service to zero for 15 minutes and observe the alarm and its recovery after restoring the desired count. In Tailnet mode the existing `no-running-task` alarm should also fire when enabled. |
 | Existing `broker-unhealthy-targets` and `broker-no-healthy-targets` | Take readiness away from a registered trial target and observe the first alarm. Take away every healthy target, or remove all registrations, and observe the second. Returning a ready task should clear both. |
@@ -266,6 +267,11 @@ The `metricNamespace` and `environment` identify the new time series.
 
 For the database outage trial, ECS may replace targets judged unhealthy by its load balancer even when the container liveness probe still answers.
 Read ECS service events and the separate readiness and liveness results when diagnosing a replacement.
+
+The component gives each task a writable volume at `/run/broker-process` and sets `BROKER_PROCESS_LOCK_DIR` to that path.
+A broker container that restarts in the same task can read its predecessor's lock file. A replacement task gets a separate volume.
+An unpinned task using an older image that lacks `envoy-infra ecs-task-arn` starts with its container hostname.
+When the image supports the command, the broker starts only after it reads the full ECS task ARN from task metadata.
 
 ## Change a policy generation
 

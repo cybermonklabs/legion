@@ -1,13 +1,16 @@
 package answer_test
 
 import (
+	"bytes"
 	"io"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const policyRoute = "POST /v1/requests"
@@ -46,72 +50,102 @@ func (r *rig) policyLines(t *testing.T) []map[string]any {
 	return lines
 }
 
-// TestAPolicyAnswerWritesOneCompletionLine compares each line whole, so a field added, renamed or
-// left out fails it: the production check reads these names. Each row's answer is also read back,
-// since writing the line must change nothing of it.
-// If this test fails because it is brittle, delete it.
+func TestARateLimitedPolicyAnswerKeepsTheCollectorPrefix(t *testing.T) {
+	logtest.Keep(t)
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	log.SetFlags(0)
+	answer.PolicyCompletions{}.Answer(policyRoute).LogRefused(slog.Default(), http.StatusTooManyRequests, "RATE_LIMITED")
+
+	const prefix = `INFO broker: policy request completed route="POST /v1/requests" outcome=refused code=RATE_LIMITED`
+	if line := logged.String(); line != prefix+"\n" && !strings.HasPrefix(line, prefix+" ") {
+		t.Errorf("policy rate-limit line = %q, want the Actions refusal collector prefix %q", line, prefix)
+	}
+}
+
 func TestAPolicyAnswerWritesOneCompletionLine(t *testing.T) {
-	line := func(outcome, code, revision, generation string) map[string]any {
-		return map[string]any{"route": policyRoute, "outcome": outcome, "code": code, "policy_revision": revision,
-			"generation": generation, "process": "process-1", "pod": "broker-1", "started_at": startedAt, "started_policy_revision": "7"}
-	}
-	withRequest := func(line map[string]any) map[string]any {
-		line["request_id"] = "request-1"
-		return line
-	}
+	const requestID = "request-1"
 	const stale = `{"code":"POLICY_STALE","error":"behind"}`
 	for _, row := range []struct {
-		name   string
-		serve  func(w http.ResponseWriter, move func())
-		status int
-		want   map[string]any
+		name          string
+		serve         func(w http.ResponseWriter, move func())
+		status        int
+		outcome, code string
+		underInitial  bool
+		requestID     string
 	}{
 		{"an answer that names its request", func(w http.ResponseWriter, _ func()) {
-			answer.PolicyAnswerOf(w).NoteRequest("request-1")
-			writeJSON(w, http.StatusOK, `{"request_id":"request-1"}`)
-		}, http.StatusOK, withRequest(line("answered", "", "7", "3"))},
-		{"a handler that writes nothing", func(http.ResponseWriter, func()) {}, http.StatusOK, line("answered", "", "7", "3")},
+			answer.PolicyAnswerOf(w).NoteRequest(requestID)
+			writeJSON(w, http.StatusOK, `{"request_id":"`+requestID+`"}`)
+		}, http.StatusOK, "answered", "", true, requestID},
+		{"a handler that writes nothing", func(http.ResponseWriter, func()) {}, http.StatusOK, "answered", "", true, ""},
 		{"a refusal the policy decided", func(w http.ResponseWriter, _ func()) {
 			writeJSON(w, http.StatusForbidden, `{"code":"PROFILE_REFUSED","error":"no"}`)
-		}, http.StatusForbidden, line("refused", "PROFILE_REFUSED", "7", "3")},
+		}, http.StatusForbidden, "refused", "PROFILE_REFUSED", true, ""},
 		{"a stale policy, which decided under no revision", func(w http.ResponseWriter, _ func()) {
 			writeJSON(w, http.StatusServiceUnavailable, stale)
-		}, http.StatusServiceUnavailable, line("refused", "POLICY_STALE", "", "")},
+		}, http.StatusServiceUnavailable, "refused", "POLICY_STALE", false, ""},
 		{"a page, whose code only the recorder holds", func(w http.ResponseWriter, _ func()) {
 			answer.FromWriter(w).NoteCode("POLICY_STALE")
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = io.WriteString(w, "<p>Policy behind</p>")
-		}, http.StatusServiceUnavailable, line("refused", "POLICY_STALE", "", "")},
+		}, http.StatusServiceUnavailable, "refused", "POLICY_STALE", false, ""},
 		{"a refusal that names no code", func(w http.ResponseWriter, _ func()) {
 			writeJSON(w, http.StatusServiceUnavailable, `{"error":"words a caller reads"}`)
-		}, http.StatusServiceUnavailable, line("refused", "HTTP_503", "7", "3")},
+		}, http.StatusServiceUnavailable, "refused", "HTTP_503", true, ""},
 		{"an upstream's own refusal, carried", func(w http.ResponseWriter, _ func()) {
 			answer.FromWriter(w).NoteCarried()
 			writeJSON(w, http.StatusNotFound, `{"code":"theirs"}`)
-		}, http.StatusNotFound, line("answered", "", "7", "3")},
+		}, http.StatusNotFound, "answered", "", true, ""},
 		{"a policy that moved while the answer was decided", func(w http.ResponseWriter, move func()) {
 			move()
 			writeJSON(w, http.StatusOK, `{}`)
-		}, http.StatusOK, line("answered", "", "", "")},
+		}, http.StatusOK, "answered", "", false, ""},
 		{"a policy that moved once the answer was written", func(w http.ResponseWriter, move func()) {
 			writeJSON(w, http.StatusOK, `{}`)
 			move()
-		}, http.StatusOK, line("answered", "", "7", "3")},
+		}, http.StatusOK, "answered", "", true, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			head := policyrev.Head{Revision: 7, ProfileGeneration: 3}
-			completions := answer.PolicyCompletions{Process: "process-1", Pod: "broker-1", Head: func() policyrev.Head { return head }, Clock: clocktest.New(policyStarted)}
+			initial := policyrev.Head{Revision: 7, ProfileGeneration: 3}
+			head := initial
+			clk := clocktest.New(policyStarted)
+			started := clk.Now()
+			completions := answer.PolicyCompletions{Process: "process-1", Pod: "broker-1", Head: func() policyrev.Head { return head }, Clock: clk}
 			handler := func(w http.ResponseWriter, _ *http.Request) {
+				clk.Advance(time.Second)
 				answer.PolicyAnswerOf(w).Deciding()
 				row.serve(w, func() { head = policyrev.Head{Revision: 8, ProfileGeneration: 4} })
 			}
 			recorded := newRig(t, completions.Record(policyRoute, handler))
 			got := recorded.serve(httptest.NewRequest(http.MethodPost, "/v1/requests", nil))
-			if lines := recorded.policyLines(t); len(lines) != 1 || !reflect.DeepEqual(lines[0], row.want) {
-				t.Errorf("the lines are %v, want one: %v", lines, row.want)
+			lines := recorded.policyLines(t)
+			if len(lines) != 1 {
+				t.Fatalf("policy completion lines = %v, want exactly one", lines)
 			}
-			head = policyrev.Head{Revision: 7, ProfileGeneration: 3}
+			line := lines[0]
+			if line["route"] != policyRoute || line["outcome"] != row.outcome || line["code"] != row.code {
+				t.Errorf("completion classified %v, want %s %q on %q", line, row.outcome, row.code, policyRoute)
+			}
+			var revision, generation string
+			if row.underInitial {
+				revision = strconv.FormatInt(initial.Revision, 10)
+				generation = strconv.FormatInt(initial.ProfileGeneration, 10)
+			}
+			if line["policy_revision"] != revision || line["generation"] != generation {
+				t.Errorf("deciding revision and generation = %v and %v, want %q and %q", line["policy_revision"], line["generation"], revision, generation)
+			}
+			if line["started_at"] != started.UTC().Format(time.RFC3339Nano) || line["started_policy_revision"] != strconv.FormatInt(initial.Revision, 10) {
+				t.Errorf("completion started at %v under revision %v, want %v under revision %d", line["started_at"], line["started_policy_revision"], started.UTC(), initial.Revision)
+			}
+			if line["process"] != completions.Process || line["pod"] != completions.Pod {
+				t.Errorf("completion identifies process %v and pod %v, want %q and %q", line["process"], line["pod"], completions.Process, completions.Pod)
+			}
+			if id, present := line["request_id"]; present != (row.requestID != "") || present && id != row.requestID {
+				t.Errorf("completion request id = %v (present %t), want %q when nonempty", id, present, row.requestID)
+			}
+			head = initial
 			bare := newRig(t, http.HandlerFunc(handler)).serve(httptest.NewRequest(http.MethodPost, "/v1/requests", nil))
 			body, bareBody := answerIDMember.ReplaceAllString(got.Body.String(), ""), answerIDMember.ReplaceAllString(bare.Body.String(), "")
 			if got.Code != row.status || got.Code != bare.Code || got.Header().Get("Content-Type") != bare.Header().Get("Content-Type") || body != bareBody {

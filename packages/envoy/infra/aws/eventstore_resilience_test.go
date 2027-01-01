@@ -483,6 +483,39 @@ func TestEventStoreRollbackResumesTheBackupTimer(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(root, service+".active"))
 }
 
+func TestEventStoreRetriesHostPackageInstallation(t *testing.T) {
+	children, _ := mustRunStore(t, exampleStoreArgs())
+	command := eventStoreCommand(t, children, "example-store")
+	const install = "install -y docker diffutils e2fsprogs\n"
+	const pause = "sleep 60\n"
+	for _, tc := range []struct {
+		name, failures, trace string
+		exitCode              int
+	}{
+		{"transient failure", "1", install + pause + install, 0},
+		{"attempts exhausted", "5", strings.Repeat(install+pause, 4) + install, 23},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, run := eventStoreShell(t, command)
+			err := run("PACKAGE_INSTALL_FAILURES=" + tc.failures)
+			got, readErr := os.ReadFile(filepath.Join(root, "package-install"))
+			require.NoError(t, readErr)
+			require.Equal(t, tc.trace, string(got), "host apply: %v", err)
+			revision := filepath.Join(root, "etc/event-store/applied-config")
+			if tc.exitCode == 0 {
+				require.NoError(t, err)
+				require.FileExists(t, revision)
+				return
+			}
+			var failed *exec.ExitError
+			require.ErrorAs(t, err, &failed)
+			require.Equal(t, tc.exitCode, failed.ExitCode())
+			require.NoFileExists(t, revision)
+			require.NoFileExists(t, filepath.Join(root, "stopped-units"))
+		})
+	}
+}
+
 func eventStoreShell(t *testing.T, script string) (string, func(...string) error) {
 	t.Helper()
 	root := t.TempDir()
@@ -495,7 +528,15 @@ func eventStoreShell(t *testing.T, script string) (string, func(...string) error
 	}
 	script = strings.NewReplacer("/etc/systemd/system", systemDir, "/etc/event-store", hostDir, "/run/lock", lockDir).Replace(script)
 	script = `#!/bin/sh
-sleep() { :; }
+command() {
+  if [ "$*" = "-v docker" ] && [ -n "${PACKAGE_INSTALL_FAILURES:-}" ] && [ ! -e "$FIXTURE/packages-installed" ]; then
+    return 1
+  fi
+  (unset -f command; command "$@")
+}
+sleep() {
+  if [ -n "${PACKAGE_INSTALL_FAILURES:-}" ]; then printf 'sleep %s\n' "$*" >> "$FIXTURE/package-install"; fi
+}
 curl() { return "${FAIL_PROBE:-0}"; }
 ` + strings.TrimPrefix(script, "#!/bin/sh\n")
 	for name, contents := range map[string]string{
@@ -503,6 +544,13 @@ curl() { return "${FAIL_PROBE:-0}"; }
 		"docker":  "#!/bin/sh\nexit 0\n",
 		"timeout": "#!/bin/sh\nexit 1\n",
 		"cp":      "#!/bin/sh\n[ \"${FAIL_STAGE:-0}\" = 0 ] || exit 43\nexec /usr/bin/cp \"$@\"\n",
+		"dnf": `#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$FIXTURE/package-install"
+attempts=$(grep -c '^install ' "$FIXTURE/package-install")
+if [ "$attempts" -le "$PACKAGE_INSTALL_FAILURES" ]; then exit 23; fi
+touch "$FIXTURE/packages-installed"
+`,
 		"systemctl": `#!/bin/sh
 set -eu
 operation=$1; shift

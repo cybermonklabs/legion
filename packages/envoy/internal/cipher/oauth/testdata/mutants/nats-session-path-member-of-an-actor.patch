@@ -3,13 +3,13 @@
 # must fail: TestTheRightsSayWhoIsLimited/actor
 --- a/packages/envoy/internal/cipher/oauth/member_word.go
 +++ b/packages/envoy/internal/cipher/oauth/member_word.go
-@@ -24,9 +24,6 @@
+@@ -23,9 +23,6 @@
  		return "", nil
  	case len(values) != 1 || values[0] != "true":
  		return "", oauth2.ErrInvalidRequest.WithHintf("Send %s=true exactly once to ask for the word member of the token's rights.", oauthwire.FormMember)
 -	case decided.BindingID != "":
 -		logNoWord(ctx, decided.Session, "it is an actor's token, whose renewal cannot ask for the word")
 -		return "", nil
- 	case person == "" && keyHolder != "" && !listed:
- 		logNoWord(ctx, decided.Session, "the name of the session belongs to a machine that no exchange entry lists, so nobody can tell whom it acts for")
- 		return "", nil
+ 	case person == "":
+ 		if keyHolder != "" {
+ 			set, err := p.policySet(ctx)

@@ -84,11 +84,9 @@ type containerResponse struct {
 //   - 409 CONTAINER_HELD: a secret of the name is there, or scheduled for deletion, and is not a
 //     container of the operator's of the kind's type, so the broker takes nothing over.
 //
-// The namespaces a profiles file declares, and the store and prefix a container is written under,
-// belong to one policy, the one at the committed head (shownPolicy), and the body can take as long
-// as its sender does to arrive. So once the body has passed, the refusals the policy decides are
-// asked again of the policy at the head, which the write then goes by: a process that cannot reach
-// it writes nothing, 500 INTERNAL.
+// The body may arrive after an activation, so the handler captures the committed policy again
+// before checking the operator's hold and namespace and selecting the store. It checks that the
+// generation still holds after the Dispatch read, since that read can also wait.
 //
 // It then writes with the broker's own store credential: a new container with the kind's tags
 // (policy.ContainerKind.Tags) and the value, or, for the operator's own, the tags where they
@@ -148,10 +146,13 @@ func (s *server) writePersonContainer(w http.ResponseWriter, r *http.Request, cr
 		writeInternal(w, "name a person's container", err)
 		return
 	}
-	if current := s.deps.policy(); current != nil {
-		if set, err = current.AtHeadGeneration(r.Context()); err != nil {
-			if !writePolicyUnusable(w, "write a person's container", err) {
-				writeInternal(w, "write a person's container", err)
+	const writeOp = "write a person's container"
+	current := s.deps.policy()
+	under := r.Context()
+	if current != nil {
+		if under, set, err = current.PinHeadGeneration(under); err != nil {
+			if !writePolicyUnusable(w, writeOp, err) {
+				writeInternal(w, writeOp, err)
 			}
 			return
 		}
@@ -161,9 +162,24 @@ func (s *server) writePersonContainer(w http.ResponseWriter, r *http.Request, cr
 		writeError(w, http.StatusForbidden, "PERSON_CONTAINERS_OFF", off)
 		return
 	}
+	if s.deps.Hold != nil && s.refuseHeld(w, r.WithContext(under), operator) {
+		return
+	}
 	if refusal := s.notYourContainer(set, operator, dotted); refusal != "" {
 		writeError(w, http.StatusForbidden, "NOT_YOUR_CONTAINER", refusal)
 		return
+	}
+	if current != nil && s.deps.Hold != nil {
+		holds, err := current.HoldsGeneration(under, set.Head)
+		if err == nil && !holds {
+			err = policy.ErrPolicyStale
+		}
+		if err != nil {
+			if !writePolicyUnusable(w, writeOp, err) {
+				writeInternal(w, writeOp, err)
+			}
+			return
+		}
 	}
 	created, ok := s.storeContainer(w, r, store.Writer, store.Prefix+slug, name, operator, kind, tier, body.Value)
 	if !ok {

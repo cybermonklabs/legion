@@ -3,6 +3,7 @@ package gcp
 import (
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp/logging"
 	"github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp/monitoring"
@@ -52,8 +53,10 @@ func registerGoogleBrokerMonitoring(ctx *pulumi.Context, comp *SecretsBroker, s 
 	age := `broker_policy_age_seconds{` + scope + `}`
 	queries := []struct{ key, display, query, duration, severity string }{
 		{"unservable", "secrets unservable", `max by (secret, reason) (broker_unservable_secrets{` + scope + `}) > 0`, "300s", "ERROR"},
-		{"refusals", "broker refusals rising", `sum by (code) (increase(broker_answers_total{` + scope + `,outcome="refused",port!="edge",code!~"PROXY_CREDENTIAL_INVALID|REQUEST_PENDING"}[15m])) > 20`, "60s", "WARNING"},
-		{"pending", "pending requests rising", `sum(increase(broker_answers_total{` + scope + `,outcome="refused",port!="edge",code="REQUEST_PENDING"}[15m])) > 20`, "60s", "WARNING"},
+		{"refusals", "broker refusals rising", fmt.Sprintf(`sum by (code) (increase(broker_answers_total{%s,outcome="refused",port!="edge",code!~%q}[15m])) > 20`,
+			scope, core.BrokerRefusalExcludedCodes), "60s", "WARNING"},
+		{"pending", "pending requests rising", fmt.Sprintf(`sum(increase(broker_answers_total{%s,outcome="refused",port!="edge",code=%q}[%dm])) > %d`,
+			scope, core.BrokerPendingRefusalCode, core.BrokerPendingRefusalWindow/time.Minute, core.BrokerPendingRefusalThreshold), "60s", "WARNING"},
 		{"serverErrors", "failed broker answers", `sum(increase(broker_answers_total{` + scope + `,outcome="failed",port!="edge"}[5m])) > 5`, "60s", "ERROR"},
 		{"policyAge", "stale broker policy", fmt.Sprintf(`max(%[1]s) >= %[2]d or count(%[1]s != %[1]s) > 0`, age, core.BrokerPolicyAgeLimitSeconds), "60s", "ERROR"},
 	}

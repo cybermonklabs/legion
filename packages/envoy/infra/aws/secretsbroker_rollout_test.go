@@ -400,16 +400,54 @@ broker_policy_age_seconds NaN
 	}
 	reports := scrapeBrokerMetrics(t, watch, scrapes)
 	for i, want := range []map[string]float64{
-		{"UnservableSecrets": 1, "RefusedRequests": 0, "FailedRequests": 0, "PolicyFresh": 1, "BrokerReady": 1},
+		{"UnservableSecrets": 1, "RefusedRequests": 0, "FailedRequests": 0, "PendingRequests": 0, "PolicyFresh": 1, "BrokerReady": 1},
 		{"BrokerReady": 1},
-		{"UnservableSecrets": 0, "RefusedRequests": 6, "FailedRequests": 1, "PolicyFresh": 0, "BrokerReady": 1},
-		{"UnservableSecrets": 0, "RefusedRequests": 2, "FailedRequests": 2, "PolicyFresh": 0, "BrokerReady": 0},
+		{"UnservableSecrets": 0, "RefusedRequests": 6, "FailedRequests": 1, "PendingRequests": 0, "PolicyFresh": 0, "BrokerReady": 1},
+		{"UnservableSecrets": 0, "RefusedRequests": 2, "FailedRequests": 2, "PendingRequests": 0, "PolicyFresh": 0, "BrokerReady": 0},
 		{"BrokerReady": 0},
 	} {
 		require.Equal(t, "SecretsBroker/agent-secrets", reports[i].namespace)
 		require.Equal(t, map[string]string{"Environment": "agent-secrets"}, reports[i].dimensions)
 		require.Equal(t, want, reports[i].samples, "scrape %d", i+1)
 	}
+}
+
+func TestSecretsBrokerSeparatesPendingFromRefusals(t *testing.T) {
+	children, err := runDefaultBroker(t, certificateBrokerArgs())
+	require.NoError(t, err)
+	watch := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-broker-metrics")
+	metrics := func(refused, pending, challenge, failed, edgePending int) string {
+		return fmt.Sprintf(`broker_policy_age_seconds 30
+broker_answers_total{outcome="refused",code="UNKNOWN_SECRET",caller_class="pod"} %d
+broker_answers_total{outcome="refused",code="REQUEST_PENDING",caller_class="pod"} %d
+broker_answers_total{outcome="refused",code="PROXY_CREDENTIAL_INVALID",caller_class="airlock"} %d
+broker_answers_total{outcome="failed",code="DATABASE",caller_class="pod"} %d
+broker_answers_total{outcome="refused",code="REQUEST_PENDING",port="edge",caller_class="pod"} %d
+`, refused, pending, challenge, failed, edgePending)
+	}
+	reports := scrapeBrokerMetrics(t, watch, []brokerScrape{
+		{metrics(200, 40, 30, 8, 100), true},
+		{metrics(202, 60, 80, 9, 200), true},
+		{metrics(202, 61, 180, 9, 300), true},
+		{metrics(202, 61, 300, 9, 400), true},
+	})
+	require.Equal(t, float64(2), reports[1].samples["RefusedRequests"], "a proxy challenge and pending requests do not count as refusals")
+	require.Equal(t, float64(1), reports[1].samples["FailedRequests"], "the database failure is counted separately")
+	require.Contains(t, reports[1].samples, "PendingRequests")
+	require.Equal(t, float64(20), reports[1].samples["PendingRequests"], "only private pending requests count")
+	require.Equal(t, float64(1), reports[2].samples["PendingRequests"])
+	require.Zero(t, reports[2].samples["RefusedRequests"], "further proxy challenges and pending requests cannot keep the refusal signal up")
+	require.Zero(t, reports[3].samples["PendingRequests"], "a flat private counter has no new pending requests")
+
+	pending := requireBrokerAlarm(t, children, "agent-secrets-pending-requests")
+	window := make([][]brokerMetricReport, 16)
+	window[0] = []brokerMetricReport{reports[1]}
+	window[14] = []brokerMetricReport{reports[2]}
+	window[15] = []brokerMetricReport{reports[3]}
+	require.False(t, brokerAlarmBreaches(t, pending, window[:14]), "twenty pending requests leave the alarm clear")
+	require.True(t, brokerAlarmBreaches(t, pending, window[:15]), "twenty-one pending requests over fifteen minutes trip the dedicated alarm")
+	require.False(t, brokerAlarmBreaches(t, pending, window), "the alarm clears after the pending requests age out")
+	require.False(t, brokerAlarmBreaches(t, pending, make([][]brokerMetricReport, 15)), "silence does not indicate pending traffic")
 }
 
 func TestSecretsBrokerStaleReplicaAlarms(t *testing.T) {
@@ -654,19 +692,19 @@ func brokerAlarmBreaches(t *testing.T, alarm resource.PropertyMap, minutes [][]b
 		toAlarm = int(value.NumberValue())
 	}
 	points := make(map[int][]float64)
+	lastMinute := len(minutes) - 1
 	for i, reports := range minutes {
 		for _, report := range reports {
 			if sample, ok := report.samples[name]; ok && report.namespace == namespace && maps.Equal(report.dimensions, dimensions) {
-				bucket := i * 60 / period
+				bucket := (lastMinute - i) * 60 / period
 				points[bucket] = append(points[bucket], sample)
 			}
 		}
 	}
 
 	breaches := 0
-	for bucket := (len(minutes) - 1) * 60 / period; bucket >= 0 && evaluations > 0; bucket-- {
+	for bucket := 0; bucket <= lastMinute*60/period && bucket < evaluations; bucket++ {
 		samples := points[bucket]
-		evaluations--
 		if len(samples) == 0 {
 			switch alarm["treatMissingData"].StringValue() {
 			case "breaching":
@@ -698,6 +736,10 @@ func brokerAlarmBreaches(t *testing.T, alarm resource.PropertyMap, minutes [][]b
 			}
 		case "GreaterThanOrEqualToThreshold":
 			if value >= threshold {
+				breaches++
+			}
+		case "GreaterThanThreshold":
+			if value > threshold {
 				breaches++
 			}
 		default:

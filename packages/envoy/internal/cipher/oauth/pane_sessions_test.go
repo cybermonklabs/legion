@@ -169,6 +169,39 @@ func TestALegacyPaneOwnerComesFromTheCommittedPolicy(t *testing.T) {
 	}
 }
 
+func TestANonPaneHolderComesFromTheCommittedPolicy(t *testing.T) {
+	t.Parallel()
+	registrar := google.GoogleEntry{Account: signInMachine, Service: signInFleet, Project: otherProject, Person: otherPerson}
+	retained := google.GoogleEntry{Account: secondMachine, Service: secondFleet, Project: project, Person: person}
+	f := newSignInFixtureWith(t, func(c *oauth.Config) {
+		c.Exchange.PaneRegistrars = []identity.Account{{Kind: google.Kind, Address: registrar.Account}}
+	}, listing(nil, nil, registrar, adasMachine, retained))
+	serving := map[string]string{registrar.Account: registrar.Service, adasMachine.Account: adasMachine.Service, retained.Account: retained.Service}
+	next := map[string]string{registrar.Account: registrar.Service, retained.Account: retained.Service}
+	activate := machineSwitch(t, f, serving, next)
+	const droppedName, retainedName = "removed-holder-pane", "retained-holder-pane"
+	f.machineEnrols(t, adasMachine, newKey(t), droppedName)
+	f.machineEnrols(t, retained, newKey(t), retainedName)
+
+	principal, jkt := google.Principal(registrar.Account), thumbprint(t, newKey(t))
+	refuses := func(session, account string) {
+		t.Helper()
+		stored, err := f.provider.RegisterPaneSession(t.Context(), principal, session, jkt, 1)
+		var held *oauthstore.PaneSessionHeldError
+		if stored.Applied || !errors.As(err, &held) || !held.Bound || held.Holder != google.Principal(account) || held.Person != person {
+			t.Fatalf("registering %s = %+v, %v; want the live binding held for %s to refuse the registration", session, stored, err, person)
+		}
+	}
+	refuses(droppedName, adasMachine.Account)
+	refuses(retainedName, retained.Account)
+	activate()
+	stored, err := f.provider.RegisterPaneSession(t.Context(), principal, droppedName, jkt, 1)
+	if err != nil || !stored.Applied || stored.JKT != jkt {
+		t.Errorf("registering %s after removing its holder = %+v, %v; want the pane key applied", droppedName, stored, err)
+	}
+	refuses(retainedName, retained.Account)
+}
+
 // listsPaneRegistrars sets BROKER_PANE_REGISTRARS (ExchangeConfig.PaneRegistrars) to the
 // ServiceAccounts accounts.
 func listsPaneRegistrars(c *oauth.Config, accounts ...string) {

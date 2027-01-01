@@ -92,7 +92,7 @@ go_library(
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cipher/requests",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/principal",

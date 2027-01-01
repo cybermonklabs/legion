@@ -19,15 +19,15 @@
  	values, asked := form[oauthwire.FormMember]
 -	person := cmp.Or(decided.Person, decided.HeldFor)
 +	person := decided.Person
- 	_, listed := p.exchange.Registry.Policy().Listed(keyHolder)
  	switch {
  	case !asked:
+ 		return "", nil
 @@ -27,7 +26,7 @@
- 	case decided.BindingID != "":
  		logNoWord(ctx, decided.Session, "it is an actor's token, whose renewal cannot ask for the word")
  		return "", nil
--	case person == "" && keyHolder != "" && !listed:
-+	case person == "" && decided.HeldFor == "" && keyHolder != "" && !listed:
- 		logNoWord(ctx, decided.Session, "the name of the session belongs to a machine that no exchange entry lists, so nobody can tell whom it acts for")
- 		return "", nil
  	case person == "":
+-		if keyHolder != "" {
++		if keyHolder != "" && decided.HeldFor == "" {
+ 			set, err := p.policySet(ctx)
+ 			if err != nil {
+ 				return "", err

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -36,13 +37,20 @@ const (
 	googleBrokerReady        = "/healthz"
 	googleBrokerLive         = "/livez"
 	googleBrokerSignInPath   = "/var/run/secrets/broker-signin"
-	googleBrokerProfilesPath = "/etc/broker/profiles/profiles.json"
+	googleBrokerProfilesDir  = "/etc/broker/profiles"
+	googleBrokerProfilesPath = googleBrokerProfilesDir + "/profiles.json"
 	googleBrokerCAPath       = "/etc/broker/airlock-ca"
 	googleBrokerTokenPath    = "/var/run/broker-tokens"
 	googleBrokerDatabaseEnv  = "BROKER_DATABASE_URL"
 	googleBrokerProxyHeader  = "BROKER_TRUSTED_PROXY_HEADER"
 	googleBrokerExchangeDir  = "/var/run/secrets/broker-exchange-accounts"
 	googleBrokerExchangeFile = "exchange-accounts"
+)
+
+const (
+	googleBrokerProcessLockDir    = "/run/broker-process"
+	googleBrokerProcessLockVolume = "broker-process-lock"
+	googleBrokerDrainSeconds      = 15
 )
 
 // SecretsBrokerArgs configures Cipher on an existing GKE cluster.
@@ -102,6 +110,9 @@ type SecretsBrokerArgs struct {
 	Settings         *brokersettings.BrokerSettings     `pulumi:"settings,optional"`
 
 	ExchangeAccountsSecretVersion pulumi.StringInput `pulumi:"exchangeAccountsSecretVersion,optional"`
+
+	Profiles         pulumi.StringInput                 `pulumi:"profiles,optional"`
+	PolicyActivation *SecretsBrokerPolicyActivationArgs `pulumi:"policyActivation,optional"`
 
 	KubernetesIssuer      string                         `pulumi:"kubernetesIssuer,optional"`
 	KubernetesAudience    string                         `pulumi:"kubernetesAudience,optional"`
@@ -212,6 +223,29 @@ type SecretsBrokerAirlockArgs struct {
 
 func (*SecretsBrokerAirlockArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "SecretsBrokerAirlock")
+}
+
+// SecretsBrokerPolicyActivationArgs mounts a candidate and an explicit activation request.
+type SecretsBrokerPolicyActivationArgs struct {
+	CandidateProfilesSecretVersion pulumi.StringInput                   `pulumi:"candidateProfilesSecretVersion"`
+	CandidateSettingsSecretVersion pulumi.StringInput                   `pulumi:"candidateSettingsSecretVersion,optional"`
+	RequestSecretVersion           pulumi.StringInput                   `pulumi:"requestSecretVersion,optional"`
+	CandidateSignIn                *SecretsBrokerSignInArgs             `pulumi:"candidateSignIn,optional"`
+	CandidateAirlockCA             *SecretsBrokerCandidateAirlockCAArgs `pulumi:"candidateAirlockCa,optional"`
+}
+
+func (*SecretsBrokerPolicyActivationArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "SecretsBrokerPolicyActivation")
+}
+
+// SecretsBrokerCandidateAirlockCAArgs mounts the candidate generation's Airlock authority.
+type SecretsBrokerCandidateAirlockCAArgs struct {
+	CertificateSecretVersion pulumi.StringInput `pulumi:"certificateSecretVersion"`
+	KeySecretVersion         pulumi.StringInput `pulumi:"keySecretVersion"`
+}
+
+func (*SecretsBrokerCandidateAirlockCAArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "SecretsBrokerCandidateAirlockCA")
 }
 
 // SecretsBrokerEdgeArgs configures a separate HTTPS listener behind callers' trusted load balancers.
@@ -451,13 +485,20 @@ func (s *googleBrokerSettings) resolveRuntime() error {
 		ExchangeAccountsFromFile: s.ExchangeAccountsSecretVersion != nil,
 		ListenAddr:               fmt.Sprintf("0.0.0.0:%d", googleBrokerAPI),
 		MetricsListenAddr:        fmt.Sprintf("0.0.0.0:%d", googleBrokerMetrics),
-		PublicURL:                s.origin, DrainSeconds: 15,
+		PublicURL:                s.origin, DrainSeconds: googleBrokerDrainSeconds,
+		ProviderEnvironment: map[string]string{"BROKER_PROCESS_LOCK_DIR": googleBrokerProcessLockDir},
 	}
 	if s.ProjectAccessAudience != "" {
 		runtime.ProjectAccessTokenFile = googleBrokerTokenPath + "/project-access"
 	}
 	if s.EnvoyAudience != "" {
 		runtime.EnvoyTokenFile = googleBrokerTokenPath + "/envoy"
+	}
+	if s.Profiles != nil {
+		if s.Airlock != nil {
+			return core.InputErrorf("profiles", "use airlock.profiles with Airlock and profiles for a broker without Airlock")
+		}
+		runtime.ProfilesFile = googleBrokerProfilesPath
 	}
 	networks := map[string][]string{"ingressCidrs": s.IngressCIDRs, "egressCidrs": s.EgressCIDRs, "blockedCidrs": s.BlockedCIDRs, "dnsCidrs": s.DNSCIDRs}
 	networks["podTlsProxyProtocolCidrs"] = s.PodTLSProxyProtocolCIDRs
@@ -508,7 +549,6 @@ func (s *googleBrokerSettings) resolveRuntime() error {
 	if s.Settings != nil {
 		settings = *s.Settings
 	}
-	runtime.ProviderEnvironment = map[string]string{}
 	if err := s.addLegacyRuntimeSettings(runtime.ProviderEnvironment); err != nil {
 		return err
 	}
@@ -554,7 +594,7 @@ func (s *googleBrokerSettings) resolveRuntime() error {
 
 var googleBrokerPhysicalKeys = []string{
 	"serviceAccount", "deployment", "service", "ingress", "ingressPolicy", "egressPolicy", "availabilityBudget",
-	"certificate", "tlsConfig", "databaseSecret", "signInClass", "exchangeAccountsClass", "natsClass",
+	"certificate", "tlsConfig", "databaseSecret", "signInClass", "exchangeAccountsClass", "natsClass", "policyActivationClass",
 	"airlockProfiles", "airlockCA", "airlockPublicCA", "probe", "podMonitoring",
 	"backupFailures", "backupSuccesses", "httpsProbeFailures", "httpsProbeRuns",
 	"backupProbe", "backupProbeServiceAccount", "backupProbeEgressPolicy", "backupProbeResults",
@@ -565,6 +605,8 @@ func googleBrokerAdoptionKey(key string) bool {
 		"namespace", "databaseInstance", "database", "databaseUser", "databasePassword", "keyRing", "key",
 		"secretManagerAgent", "secretManagerKeyGrant", "secretViewer", "secretAccessor", "signInGrant", "exchangeAccountsGrant",
 		"natsSeedGrant", "natsIssuerSeedGrant", "natsXkeySeedGrant", "sqlClient",
+		"candidateProfilesGrant", "candidateSettingsGrant", "policyActivationRequestGrant",
+		"candidateAirlockCertificateGrant", "candidateAirlockKeyGrant",
 		"alert-unservable", "alert-refusals", "alert-pending", "alert-serverErrors", "alert-policyAge",
 		"alert-backup", "alert-backup-missing", "alert-downtime", "alert-probeMissing",
 		"backupProbeRole", "backupProbeGrant", "alert-backup-probe-unavailable",
@@ -606,6 +648,9 @@ func (s googleBrokerSettings) options(comp *SecretsBroker, key string, more ...p
 func NewSecretsBroker(ctx *pulumi.Context, name string, args *SecretsBrokerArgs, opts ...pulumi.ResourceOption) (*SecretsBroker, error) {
 	if bus.HoldsSeed(name) {
 		return nil, fmt.Errorf("%s: %w", googleSecretsBrokerType, core.SeedRefusal("the component's name"))
+	}
+	if err := core.RefuseSeededPlainInputs(*args, reflect.TypeFor[pulumi.Input]()); err != nil {
+		return nil, fmt.Errorf("%s %s: %w", googleSecretsBrokerType, name, err)
 	}
 	s, err := resolveGoogleBroker(name, args)
 	if err != nil {

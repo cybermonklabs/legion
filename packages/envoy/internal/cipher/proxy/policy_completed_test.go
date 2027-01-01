@@ -30,6 +30,8 @@ import (
 // completionStarted is when every answer of these tests starts, on the clock of their completions.
 var completionStarted = time.Date(2026, time.November, 8, 2, 4, 5, 60, time.UTC)
 
+const policyReceiptMessage = "broker: policy request completed"
+
 // completionLine is one whole completion line of the rig's process, which publishes revision 7 of
 // generation 3 as each answer starts; revision and generation are "" for a refusal decided under
 // none, and request is "" for a request whose grant the proxy did not read.
@@ -43,50 +45,50 @@ func completionLine(route, outcome, code, revision, generation, request string) 
 	return line
 }
 
-// TestEachAnswerThatReadAGrantWritesOneCompletionLine drives the proxy port on the rig's fakes and
-// compares every completion line whole. Each row ends with an answer that writes a line, so a line
-// an earlier answer of the row should not have written would be read beside it.
-// If this test fails because it is brittle, delete it.
+// TestEachAnswerThatReadAGrantWritesOneCompletionLine compares the proxy's HTTP answers and
+// the completion receipts decoded from the broker's JSON log.
 func TestEachAnswerThatReadAGrantWritesOneCompletionLine(t *testing.T) {
 	stale := fmt.Errorf("%w: head revision 8", policy.ErrPolicyStale)
-	call := func(t *testing.T, r *rig, want int) {
+	requireAnswer := func(t *testing.T, got proxyAnswer, status int, code string) {
 		t.Helper()
-		got, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder)
-		if got.StatusCode != want {
-			t.Fatalf("the call answered %d %q, want %d", got.StatusCode, body, want)
+		if gotCode := got.header.Get("Cipher-Proxy-Code"); got.status != status || gotCode != code {
+			t.Fatalf("the command received %d, code %q, body %q; want %d and code %q", got.status, gotCode, got.body, status, code)
 		}
 	}
-	connected := completionLine(routeConnect, "answered", "", "7", "3", testRequest)
+	call := func(t *testing.T, r *rig, status int, code string) {
+		t.Helper()
+		response, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder)
+		requireAnswer(t, answeredBy(response, body), status, code)
+	}
+	connected := completionLine("airlock/connect", "answered", "", "7", "3", testRequest)
 	for _, row := range []struct {
 		name  string
 		drive func(t *testing.T, r *rig)
 		want  []map[string]any
 	}{
 		{"a call the released value goes into", func(t *testing.T, r *rig) {
-			call(t, r, http.StatusOK)
-		}, []map[string]any{completionLine(routeCall, "answered", "", "7", "3", testRequest), connected}},
+			call(t, r, http.StatusOK, "")
+		}, []map[string]any{completionLine("airlock/call", "answered", "", "7", "3", testRequest), connected}},
 		{"a call its service refuses", func(t *testing.T, r *rig) {
 			r.answerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return true
 			})
-			call(t, r, http.StatusServiceUnavailable)
-		}, []map[string]any{completionLine(routeCall, "answered", "", "7", "3", testRequest), connected}},
+			call(t, r, http.StatusServiceUnavailable, "")
+		}, []map[string]any{completionLine("airlock/call", "answered", "", "7", "3", testRequest), connected}},
 		{"a call whose release finds the policy stale", func(t *testing.T, r *rig) {
 			r.grants.refuseValues(stale)
-			call(t, r, http.StatusServiceUnavailable)
-		}, []map[string]any{completionLine(routeCall, "refused", codePolicyStale, "", "", testRequest), connected}},
+			call(t, r, http.StatusServiceUnavailable, "POLICY_STALE")
+		}, []map[string]any{completionLine("airlock/call", "refused", "POLICY_STALE", "", "", testRequest), connected}},
 		{"a CONNECT whose grant read finds the policy stale", func(t *testing.T, r *rig) {
 			r.grants.refuseConnection(workerPlaceholder, stale)
-			if got := connectAnswer(t, r, net.JoinHostPort(boundHost, "443"), basic(workerPlaceholder)); got.status != http.StatusServiceUnavailable {
-				t.Fatalf("the CONNECT answered %d %q, want 503", got.status, got.body)
-			}
-		}, []map[string]any{completionLine(routeConnect, "refused", codePolicyStale, "", "", "")}},
+			got := connectAnswer(t, r, net.JoinHostPort(boundHost, "443"), basic(workerPlaceholder))
+			requireAnswer(t, got, http.StatusServiceUnavailable, "POLICY_STALE")
+		}, []map[string]any{completionLine("airlock/connect", "refused", "POLICY_STALE", "", "", "")}},
 		{"plain http to a bound host", func(t *testing.T, r *rig) {
-			if got, body := r.get(r.client(workerPlaceholder), "http://"+boundHost+"/v1/things"); got.StatusCode != http.StatusForbidden {
-				t.Fatalf("plain http answered %d %q, want 403", got.StatusCode, body)
-			}
-		}, []map[string]any{completionLine(routeForward, "refused", codePlainHTTP, "7", "3", testRequest)}},
+			response, body := r.get(r.client(workerPlaceholder), "http://"+boundHost+"/v1/things")
+			requireAnswer(t, answeredBy(response, body), http.StatusForbidden, "PLAIN_HTTP_TO_BOUND_HOST")
+		}, []map[string]any{completionLine("airlock/forward", "refused", "PLAIN_HTTP_TO_BOUND_HOST", "7", "3", testRequest)}},
 		{"a tunnel, after a probe and a CONNECT with no credential, which read no grant", func(t *testing.T, r *rig) {
 			probe, err := http.DefaultClient.Do(r.healthzRequest(t))
 			if err != nil {
@@ -107,12 +109,19 @@ func TestEachAnswerThatReadAGrantWritesOneCompletionLine(t *testing.T) {
 				Clock: clocktest.New(completionStarted),
 				Head:  func() policyrev.Head { return policyrev.Head{Revision: 7, ProfileGeneration: 3} }}})
 			row.drive(t, r)
+			r.logs.linesAtLeast(t, policyReceiptMessage, len(row.want))
 			var got []map[string]any
-			for _, line := range r.logs.linesAtLeast(t, answer.PolicyCompletedMessage, len(row.want)) {
-				if line.level != slog.LevelInfo {
-					t.Errorf("a completion line is at %v, want INFO", line.level)
+			for _, line := range r.logs.writtenLines(t) {
+				if line["message"] != policyReceiptMessage {
+					continue
 				}
-				got = append(got, line.fields)
+				if line["severity"] != "INFO" {
+					t.Errorf("a completion receipt has severity %v, want INFO", line["severity"])
+				}
+				delete(line, "severity")
+				delete(line, "message")
+				delete(line, "time")
+				got = append(got, line)
 			}
 			// A CONNECT's line can come after the line of the first call on its connection.
 			slices.SortFunc(got, func(a, b map[string]any) int { return cmp.Compare(fmt.Sprint(a["route"]), fmt.Sprint(b["route"])) })

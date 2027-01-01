@@ -88,6 +88,65 @@ func TestGoogleSecretsBrokerPolicyAlertEvaluatesActualPromQL(t *testing.T) {
 	runGoogleBrokerPromtool(t, promtool, "StalePolicy", query, duration, cases.String())
 }
 
+func TestGoogleSecretsBrokerAnswerAlertsEvaluateActualPromQL(t *testing.T) {
+	promtool := googleBrokerPromtool(t)
+	m, _, err := constructGoogleBroker(t, googleBrokerInputs())
+	require.NoError(t, err)
+	for _, rule := range []struct {
+		suffix string
+		alert  string
+	}{
+		{"refusals", "GeneralRefusal"},
+		{"pending", "PendingRequests"},
+		{"server-errors", "FailedRequests"},
+	} {
+		t.Run(rule.suffix, func(t *testing.T) {
+			policy := m.Named(t, "gcp:monitoring/alertPolicy:AlertPolicy", "sample-broker-alert-"+rule.suffix)
+			condition := normalizedProperty(policy.Inputs["conditions"]).([]any)[0].(map[string]any)["conditionPrometheusQueryLanguage"].(map[string]any)
+			var cases strings.Builder
+			cases.WriteString("rule_files: [rules.yml]\nevaluation_interval: 30s\ntests:\n")
+			for _, scenario := range []struct {
+				edge    bool
+				outcome string
+				code    string
+				foreign bool
+				alert   string
+			}{
+				{false, "refused", "REQUEST_PENDING", false, "PendingRequests"},
+				{false, "refused", "PROXY_CREDENTIAL_INVALID", false, ""},
+				{false, "refused", "UNKNOWN_SECRET", false, "GeneralRefusal"},
+				{false, "failed", "DATABASE", false, "FailedRequests"},
+				{true, "refused", "REQUEST_PENDING", false, ""},
+				{true, "refused", "UNKNOWN_SECRET", false, ""},
+				{false, "refused", "REQUEST_PENDING", true, ""},
+			} {
+				job := "sample-broker-pod-monitoring"
+				if scenario.foreign {
+					job += "-foreign"
+				}
+				port := ""
+				if scenario.edge {
+					port = `,port="edge"`
+				}
+				cases.WriteString("- interval: 30s\n  input_series:\n")
+				fmt.Fprintf(&cases, "  - series: 'broker_answers_total{project_id=\"sample-secrets\",location=\"us-central1\",cluster=\"sample-cluster\",namespace=\"sample-tenant\",job=\"%s\",outcome=\"%s\",code=\"%s\"%s}'\n    values: '0+4x15 60+0x40'\n",
+					job, scenario.outcome, scenario.code, port)
+				fmt.Fprintf(&cases, "  alert_rule_test:\n  - eval_time: 7m\n    alertname: %s\n    exp_alerts:", rule.alert)
+				switch {
+				case scenario.alert != rule.alert:
+					cases.WriteString(" []\n")
+				case rule.alert == "GeneralRefusal":
+					fmt.Fprintf(&cases, "\n    - exp_labels: {code: %s}\n      exp_annotations: {}\n", scenario.code)
+				default:
+					cases.WriteString("\n    - exp_labels: {}\n      exp_annotations: {}\n")
+				}
+				fmt.Fprintf(&cases, "  - eval_time: 25m\n    alertname: %s\n    exp_alerts: []\n", rule.alert)
+			}
+			runGoogleBrokerPromtool(t, promtool, rule.alert, condition["query"].(string), condition["duration"].(string), cases.String())
+		})
+	}
+}
+
 func TestGoogleSecretsBrokerBackupAlertEvaluatesActualPromQL(t *testing.T) {
 	promtool := googleBrokerPromtool(t)
 	inputs := googleBrokerInputs()

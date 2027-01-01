@@ -186,6 +186,43 @@ func TestTheRightsSayWhoIsLimited(t *testing.T) {
 	}
 }
 
+func TestTheMemberWordUsesCommittedMachineListings(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, before string
+		holder       google.GoogleEntry
+		retained     bool
+		after        any
+	}{
+		{"removed person's machine", "limited", adasMachine, false, nil},
+		{"removed machine without a person", "full", google.GoogleEntry{Account: adasMachine.Account, Service: adasMachine.Service}, false, nil},
+		{"retained person's machine", "limited", adasMachine, true, "limited"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			b := newBoxUnder(t, row.holder)
+			serving := map[string]string{signInMachine: signInFleet, row.holder.Account: row.holder.Service}
+			next := map[string]string{signInMachine: signInFleet}
+			if row.retained {
+				next[row.holder.Account] = row.holder.Service
+			}
+			activate := machineSwitch(t, b.signInFixture, serving, next)
+			b.dispatch.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
+			trade := func() map[string]any {
+				form := b.boxTrade(t, signInMachine, b.session)
+				form.Set(oauthwire.FormMember, "true")
+				status, body := b.exchange(t, form, b.key)
+				accessTokenOf(t, status, body)
+				return body
+			}
+			requireMember(t, trade(), row.before)
+			activate()
+			requireMember(t, trade(), row.after)
+			b.requireHolder(t)
+		})
+	}
+}
+
 //nolint:paralleltest // logtest.SetDefault
 func TestARequestThatGetsNoWordIsLoggedWithTheReason(t *testing.T) {
 	const line = "broker: a token request asked for the word member and gets none, so its session counts as limited"

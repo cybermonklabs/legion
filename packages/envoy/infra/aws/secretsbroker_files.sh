@@ -1,11 +1,11 @@
 set -eu
 umask 077
-chgrp "$BROKER_FILES_GID" "$BROKER_FILES_DIR"
-chmod 0750 "$BROKER_FILES_DIR"
-if [ -n "${BROKER_PROCESS_LOCK_DIR:-}" ]; then
-    chgrp "$BROKER_FILES_GID" "$BROKER_PROCESS_LOCK_DIR"
-    chmod 0770 "$BROKER_PROCESS_LOCK_DIR"
+if [ -n "${BROKER_FILES_DIR:-}" ]; then
+    chgrp "$BROKER_FILES_GID" "$BROKER_FILES_DIR"
+    chmod 0750 "$BROKER_FILES_DIR"
 fi
+chgrp "$BROKER_FILES_GID" "$BROKER_PROCESS_LOCK_DIR"
+chmod 0770 "$BROKER_PROCESS_LOCK_DIR"
 
 write_file() {
     destination="$BROKER_FILES_DIR/$2"

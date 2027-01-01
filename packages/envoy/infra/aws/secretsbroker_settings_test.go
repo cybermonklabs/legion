@@ -188,6 +188,82 @@ func TestSecretsBrokerKeepsPreviousPolicyFilesReadableForRollback(t *testing.T) 
 	]}`, children["agent-secrets-broker-task-read-files"].Inputs["policy"].StringValue())
 }
 
+func TestSecretsBrokerRendersAProcessLockForEveryTask(t *testing.T) {
+	const (
+		taskName   = "agent-secrets-broker-task"
+		brokerName = "agent-secrets-broker"
+		initName   = "agent-secrets-broker-files"
+		processDir = "/run/broker-process"
+		profiles   = "arn:aws:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf"
+	)
+	for _, tc := range []struct {
+		name   string
+		inputs map[string]property.Value
+	}{
+		{name: "no profiles"},
+		{name: "unpinned profiles", inputs: map[string]property.Value{"profilesSecretArn": fromUpstream(profiles)}},
+		{name: "pinned profiles", inputs: map[string]property.Value{
+			"profilesSecretArn":       fromUpstream(profiles),
+			"profilesSecretVersionId": fromUpstream("00000000-0000-4000-8000-000000000001"),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _, err := constructBroker(t, tc.inputs, true)
+			require.NoError(t, err)
+			children := brokerConstructChildren(t, m)
+			broker := renderedContainerOf(t, children, taskName, brokerName)
+			assert.Equal(t, "envoy:10000", broker.User)
+			assert.Equal(t, processDir, broker.env()["BROKER_PROCESS_LOCK_DIR"])
+			assert.Contains(t, inputsOf(t, children, taskName)["volumes"], map[string]any{"name": "broker-process"})
+			definitions := make(map[string]map[string]any)
+			for _, c := range containerDefinitions(t, children, taskName) {
+				definitions[c["name"].(string)] = c
+			}
+			mount := map[string]any{"containerPath": processDir, "sourceVolume": "broker-process", "readOnly": false}
+			assert.Contains(t, definitions[brokerName]["mountPoints"], mount)
+			assert.Equal(t, map[string]any{"enabled": true, "restartAttemptPeriod": float64(60)}, definitions[brokerName]["restartPolicy"])
+			assert.Contains(t, definitions[brokerName]["dependsOn"], map[string]any{"containerName": initName, "condition": "SUCCESS"})
+			require.Contains(t, definitions, initName)
+			assert.Contains(t, definitions[initName]["mountPoints"], mount)
+			init := renderedContainerOf(t, children, taskName, initName)
+			assert.Equal(t, processDir, init.env()["BROKER_PROCESS_LOCK_DIR"])
+		})
+	}
+}
+
+func TestSecretsBrokerInitializesTheLockWithoutProfileFiles(t *testing.T) {
+	m, _, err := constructBroker(t, nil, false)
+	require.NoError(t, err)
+	init := renderedContainerOf(t, brokerConstructChildren(t, m), "agent-secrets-broker-task", "agent-secrets-broker-files")
+	env := init.env()
+	require.NotContains(t, env, "BROKER_FILES_DIR")
+	require.Equal(t, "10000", env["BROKER_FILES_GID"])
+
+	dir := t.TempDir()
+	process := filepath.Join(dir, "process")
+	require.NoError(t, os.Mkdir(process, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "aws"), []byte("#!/bin/sh\nexit 81\n"), 0700))
+	peer := filepath.Join(process, "peer")
+	require.NoError(t, os.WriteFile(peer, nil, 0600))
+	before, err := os.Stat(peer)
+	require.NoError(t, err)
+	env["PATH"] = dir + ":/usr/bin:/bin"
+	env["BROKER_FILES_GID"] = strconv.Itoa(os.Getgid())
+	env["BROKER_PROCESS_LOCK_DIR"] = process
+	cmd := exec.CommandContext(t.Context(), init.EntryPoint[0], append(slices.Clone(init.EntryPoint[1:]), init.Command...)...)
+	for key, value := range env {
+		cmd.Env = append(cmd.Env, key+"="+value)
+	}
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	info, err := os.Stat(process)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0770), info.Mode().Perm())
+	after, err := os.Stat(peer)
+	require.NoError(t, err)
+	require.True(t, os.SameFile(before, after), "initialization preserves the previous process's lock file")
+}
+
 func TestSecretsBrokerRunsVersionedPolicyFileInit(t *testing.T) {
 	const (
 		prefix           = "arn:aws:secretsmanager:us-west-2:123456789012:secret:example/"
@@ -336,11 +412,6 @@ printf '\n'
 func TestSecretsBrokerPinnedLauncherExportsTheFullTaskARN(t *testing.T) {
 	const taskName, brokerName = "agent-secrets-broker-task", "agent-secrets-broker"
 	const taskARN = "arn:aws:ecs:us-west-2:123456789012:task/trial/0123456789abcdef0123456789abcdef"
-	legacy, _, err := constructBroker(t, nil, true)
-	require.NoError(t, err)
-	legacyBroker := renderedContainerOf(t, brokerConstructChildren(t, legacy), taskName, brokerName)
-	require.Equal(t, []string{"exec /usr/local/bin/envoy-broker"}, legacyBroker.Command)
-
 	pinned, _, err := constructBroker(t, map[string]property.Value{
 		"profilesSecretArn":       fromUpstream("arn:aws:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf"),
 		"profilesSecretVersionId": fromUpstream("00000000-0000-4000-8000-000000000001"),
@@ -380,6 +451,62 @@ printf '%s\n' "$TEST_TASK_ARN"
 	out, err = run(taskARN)
 	require.NoError(t, err, "%s", out)
 	require.Equal(t, taskARN+"\n", string(out))
+}
+
+func TestSecretsBrokerUnpinnedLauncherKeepsOldImagesAndRequiresSupportedMetadata(t *testing.T) {
+	const taskName, brokerName = "agent-secrets-broker-task", "agent-secrets-broker"
+	const taskARN = "arn:aws:ecs:us-west-2:123456789012:task/trial/0123456789abcdef0123456789abcdef"
+	m, _, err := constructBroker(t, map[string]property.Value{
+		"profilesSecretArn": fromUpstream("arn:aws:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf"),
+	}, true)
+	require.NoError(t, err)
+	broker := renderedContainerOf(t, brokerConstructChildren(t, m), taskName, brokerName)
+	require.Len(t, broker.Command, 1)
+	program := strings.Replace(broker.Command[0], "/usr/local/bin/envoy-broker", `"$TEST_BROKER"`, 1)
+	const supported = `#!/bin/sh
+case "$*" in
+    "ecs-task-arn --help") printf '%s\n' checked > "$TEST_HELP";;
+    "ecs-task-arn")
+        [ -s "$TEST_HELP" ] || exit 81
+        [ -n "$TEST_TASK_ARN" ] || exit 1
+        printf '%s\n' "$TEST_TASK_ARN";;
+    *) exit 82;;
+esac
+`
+	for _, tc := range []struct {
+		name, helper, taskARN, want string
+		exit                        int
+	}{
+		{name: "supported metadata", helper: supported, taskARN: taskARN, want: taskARN},
+		{name: "metadata failure", helper: supported, exit: 1},
+		{name: "older operator", helper: "#!/bin/sh\nexit 2\n", want: "ecs-default-hostname"},
+		{name: "no operator", want: "ecs-default-hostname"},
+		{name: "operator probe fails", helper: "#!/bin/sh\nexit 1\n", exit: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.helper != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "envoy-infra"), []byte(tc.helper), 0700))
+			}
+			app := filepath.Join(dir, "broker")
+			require.NoError(t, os.WriteFile(app, []byte("#!/bin/sh\nprintf '%s\\n' \"$HOSTNAME\"\n"), 0700))
+			cmd := exec.CommandContext(t.Context(), broker.EntryPoint[0], append(slices.Clone(broker.EntryPoint[1:]), program)...)
+			cmd.Env = []string{
+				"PATH=" + dir, "HOSTNAME=ecs-default-hostname", "TEST_HELP=" + filepath.Join(dir, "help"),
+				"TEST_TASK_ARN=" + tc.taskARN, "TEST_BROKER=" + app,
+			}
+			out, err := cmd.Output()
+			if tc.exit != 0 {
+				var exit *exec.ExitError
+				require.ErrorAs(t, err, &exit)
+				require.Equal(t, tc.exit, exit.ExitCode())
+				require.Empty(t, out)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want+"\n", string(out))
+		})
+	}
 }
 
 func TestSecretsBrokerRefusesIncompleteOrInvalidPolicySecretReferences(t *testing.T) {
@@ -733,8 +860,10 @@ func testBrokerSeedFiles(t *testing.T, files renderedContainer, broker map[strin
 	dir := t.TempDir()
 	vault := filepath.Join(dir, "vault")
 	mount := filepath.Join(dir, "mount")
+	locks := filepath.Join(dir, "locks")
 	require.NoError(t, os.Mkdir(vault, 0700))
 	require.NoError(t, os.Mkdir(mount, 0700))
+	require.NoError(t, os.Mkdir(locks, 0700))
 	for _, seed := range []struct {
 		secret, setting string
 		key             func() (nkeys.KeyPair, error)
@@ -764,7 +893,10 @@ shift 4
 cat "$BROKER_TEST_VAULT/$name"
 `), 0700))
 	env := files.env()
+	require.Equal(t, broker["BROKER_PROCESS_LOCK_DIR"], env["BROKER_PROCESS_LOCK_DIR"])
+	require.NotEmpty(t, env["BROKER_PROCESS_LOCK_DIR"])
 	env["BROKER_FILES_DIR"] = mount
+	env["BROKER_PROCESS_LOCK_DIR"] = locks
 	env["BROKER_FILES_GID"] = strconv.Itoa(os.Getgid())
 	env["BROKER_TEST_VAULT"] = vault
 	env["PATH"] = dir + ":" + os.Getenv("PATH")

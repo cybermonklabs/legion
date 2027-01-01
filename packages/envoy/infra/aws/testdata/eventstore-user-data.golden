@@ -1,3 +1,0 @@
-#cloud-config
-runcmd:
-  - systemctl enable --now amazon-ssm-agent.service

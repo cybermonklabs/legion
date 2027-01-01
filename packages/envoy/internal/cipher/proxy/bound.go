@@ -1541,7 +1541,7 @@ func (s *Server) carryRefusal(now time.Time, info connInfo, chosen pair, present
 	if chosen.slot != "" && !slotReleased(secret, chosen.slot) {
 		return &cutCall{http.StatusForbidden, codeNoValue, noSlotValue(chosen)}
 	}
-	if secret.Limited {
+	if secret.Limited && info.decided.operation != nil {
 		return info.decided.postRefusal(secret.Channels)
 	}
 	return nil
