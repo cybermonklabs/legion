@@ -1556,6 +1556,15 @@ A role can supply its own route with `apiKeyHelper` or `ANTHROPIC_AUTH_TOKEN` wh
 Every Claude bridge launch defaults `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` to `65536` so Claude Code can include long Model Context Protocol (MCP) tool descriptions.
 A value supplied in the role's environment takes precedence.
 
+A Claude Code launch on a route that Legion holds reports its issue to the model gateway.
+On the route of `model_key_command` and on the route of `ANTHROPIC_API_KEY`, also for a role that the pod's launcher runs itself, Legion adds the line `x-litellm-tags: legion-project:<project>,legion-issue:<issue>` to `ANTHROPIC_CUSTOM_HEADERS` in Claude Code's environment when the role's `LEGION_ISSUE` is an issue key.
+On these two routes Claude Code reads that variable from its environment and from no settings file, so the repository's settings and the role's own settings cannot change or remove the line.
+Legion removes each `x-litellm-tags` line that the role's environment brings, in any letter case, and keeps the role's other lines, so a call on these two routes reports one issue, or none when `LEGION_ISSUE` is not an issue key.
+On a role's own route (its `apiKeyHelper` or `ANTHROPIC_AUTH_TOKEN`) Legion adds no line: the role's settings choose where those calls go, and the launch's issue does not go there. Legion does not hold that route, so the role's or the repository's settings can still set an `x-litellm-tags` header there.
+On the `ANTHROPIC_API_KEY` route, Claude Code leaves `ANTHROPIC_CUSTOM_HEADERS` out of the environment of its tool shells, as it leaves out its model credentials.
+On the `model_key_command` route its tool shells inherit the variable with the line, so an Anthropic SDK client that a role starts in one of them sends the launch's tag. On a role's own route they inherit the role's other lines and no `x-litellm-tags` line.
+The gateway writes the tags into the call's spend row, unless the call's body holds its own `tags` list.
+
 ### How a harness plugs in
 
 Every harness runs behind `legion worker-shim`, which speaks Oh My Pi's RPC frames to it
@@ -1694,7 +1703,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_PRIVATE_NAME_RULES_FILE` | sets | The file holding the deployment's private-name rules, which the pane's `legion gh` runs, written for that launch alone; told only where `private_name_rules_file`, or else the daemon's own `LEGION_PRIVATE_NAME_RULES_FILE`, names a rule file. |
 | `NATS_NKEY_SEED_FILE` | sets | The file holding the pane NATS nkey seed, the NATS user the pane's Envoy client connects as, written for that launch alone; told only where `nats_nkey_seed_file`, or else the daemon's own `NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`, names a seed. |
 | `LEGION_ROLE_IDENTITIES` | sets | The git identity of each of the issue's roles, as one JSON object, from which the push step of `legion jj` sets the author of a commit it pushes, by the role the commit's first `Legion-Role` trailer names; the controller's pane has none. |
-| `PI_CONFIG_FILES` | sets | The Oh My Pi overlays the pane loads, in order: `pi_config_files`, the pane's own role's, then each arm its unit was drawn into. |
+| `PI_CONFIG_FILES` | sets | The Oh My Pi overlays the pane loads, in order: on an Oh My Pi pane the daemon's own settings file, then `pi_config_files`, the pane's own role's, and each arm its unit was drawn into. A `PI_CONFIG_FILES` in an `.env` file, such as the checkout's or the operator's own `~/.env`, names no overlay: Oh My Pi reads it only where the list is empty. |
 | `PI_SHELL_PREFIX` | sets | What the agent's bash tool runs before each of its commands, built by the runtime from the launcher directory: it turns `set -e`, `set -u` and `set -o pipefail` off and puts the launcher directory first on `PATH` again, since the agent's shell replays the `PATH` the operator's rc file left. |
 | `PERSON_SIGNIN_TRADE` | sets | `off` on every pane: with no pane user, a pane inherits the operator's `HOME` and `XDG_STATE_HOME`, where a person's sign-in record lives, and would otherwise act in Dispatch as that person, and under a pane user, which gives a pane that user's `HOME` and none of the daemon's `XDG_*`, the runtime sets `off` all the same. |
 | `PUBLIC_LEAK_CHECK` | sets | Where the machine's shared public leak check is, resolved by the daemon once per launch in its own environment, so every pane runs the check the daemon's machine holds and not whatever the operator's shell names. |
@@ -1852,9 +1861,10 @@ A name in no row of this table is the pane's as the daemon holds it.
 - **`role_config_files`**, a top-level key beside the block, gives one role's panes overlays no
   other role's get (`role_config_files: {implementer: [/etc/legion-operator/fallback.yml]}`, the
   controller's pane under `controller: daemon` too). The runtime lists `pi_config_files` first,
-  then the role's own files, then any experiment overlays. For an Oh My Pi issue role, it stages
-  a pane-readable settings file and lists it last. The file sets `bash.autoBackground.enabled`
-  and `eval.autoBackground.enabled` to `true`, overriding any earlier values. Each configured
+  then the role's own files, then any experiment overlays. On an Oh My Pi pane the daemon's own
+  settings file stands before them all. It sets `tools.intentTracing` to `true`, and
+  `task.crossInstance` and `tools.textToolCalls` to `false`; a configured file that names one of
+  these keys wins (`docs/kubernetes/operator-configuration.md`, "Settings order"). Each configured
   path must be absolute; boot and `legion config check` refuse one the host does not hold
   as a file a pane can read, naming the role and the path, and a pane of a role the key
   leaves out is told what it was told without it.

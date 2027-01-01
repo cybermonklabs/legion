@@ -41,6 +41,13 @@ import (
 
 type callerRequest func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt
 
+func (built *callerBuilt) nameNewSession() string {
+	session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
+	built.target.session = session
+	return session
+}
+
 func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest {
 	t.Helper()
 	requests := map[string]callerRequest{}
@@ -224,9 +231,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			return func(t *testing.T) callerBuilt {
 				w.tour.Project(t)
 				built := made(t)
-				session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
-				built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
-				built.target.session = session
+				session := built.nameNewSession()
 				w.placeSession(t, session, built.target.project)
 				return built
 			}
@@ -250,9 +255,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				made := build(t, w, m)
 				return func(t *testing.T) callerBuilt {
 					built := made(t)
-					session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
-					built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
-					built.target.session = session
+					session := built.nameNewSession()
 					if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
 						t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
 					}
