@@ -2942,6 +2942,15 @@ case $verb in
         [ "$jobs" = outbox ] || printf '%s time=%s level=INFO msg="dispatch: decisions step finished tick" tick_started=%s backfill_status=not_run succeeded=%s error=<nil>\n' \
           "$at" "$at" "$at" "$([ "${FAKE_DECISIONS_STEP:-done}" = failed ] && echo false || echo true)"
         ;;
+      *" -c envoy-dispatch -since-time="*" -timestamps ")
+        since=${*##*-since-time=} jobs=outbox
+        since=${since%% *}
+        [ "${FAKE_DECISIONS_STEP:-done}" = absent ] || jobs="decision step, outbox"
+        at=$(date -u -d "@$(($(date -u -d "${since:-2026-12-22T10:00:00Z}" +%s) + 47))" +%FT%T.5Z)
+        printf '%s time=%s level=INFO msg="dispatch: jobs" jobs="room sync, %s"\n' "$at" "$at" "$jobs"
+        [ "$jobs" = outbox ] || printf '%s time=%s level=INFO msg="dispatch: decisions step finished tick" tick_started=%s backfill_status=not_run succeeded=%s error=<nil>\n' \
+          "$at" "$at" "$at" "$([ "${FAKE_DECISIONS_STEP:-done}" = failed ] && echo false || echo true)"
+        ;;
       *" -c envoy-dispatch -positions -timestamps -"* | *" -c envoy-dispatch -since-time="*)
         pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "logs") { print $(i + 1); exit } }' <<<"$*")
         live=$FAKE_DIR/livelog.$pod since="" tail=0 times=false positions=false from=0 follows=false most=0 how="" per_second=1
@@ -4345,7 +4354,7 @@ export LOADTEST_IMAGE=ghcr.io/example/loadtest@sha256:$(printf '%064d' 5) LOADTE
 export POD_UID=00000000-1111-2222-3333-444444444444 LEGION_ISSUE=TEST-1
 export PATH="$argument_checks:$bin:$PATH"
 unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
-  FAKE_FAST_SLEEP FAKE_TYPING_RC \
+  FAKE_FAST_SLEEP FAKE_TYPING_RC FAKE_DECISIONS_STEP \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD FAKE_SAMPLER_LOOKUP_GATE FAKE_DRIVING_SAMPLED \

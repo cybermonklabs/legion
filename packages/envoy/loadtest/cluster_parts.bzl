@@ -34,6 +34,7 @@ CLUSTER_TEST_PARTS = [
     "start-tables-refused",
     "start-tables-kinds",
     "start-tables-replay",
+    "start-tables-replay-decisions",
     "start-tables-replay-held",
     "start-tables-replay-other",
     "layout-samples",
