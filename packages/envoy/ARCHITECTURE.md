@@ -1510,6 +1510,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The worker that holds a run's lease reads without that condition (`ReadLeased`, `ReadContext`, `EarlierTurns`, `PlanOf`), because what the worker writes is held to whoever reads the run.
   `asked_by` names the personal token that asked, since every personal token of a person writes as the same author.
   In `going_requests` the server writes it for a personal token alone, and leaves it null for every other asker.
+  It stands only in the two tables: the graph has no such fact, so the fill and the guard of the next item leave it alone.
 
 - The reference graph is the one source of who asked the command bar, when, in which project and in which conversation.
   `going_requests` and `going_runs` repeat only what a list, a limit or the row's protection needs, and the database keeps these columns: it fills them from the graph at the insert, and at the end of the transaction it refuses a row that differs from the graph or has no node.
