@@ -108,7 +108,7 @@ export function Page() {
         </div>
       </Section>
       <Section heading="Loading">
-        <div aria-label="Loading the page" className="flex flex-col gap-3" role="status">
+        <div className="flex flex-col gap-3" data-testid="loading-bars">
           <Skeleton className="w-2/3" line="title" />
           <Skeleton />
           <Skeleton />

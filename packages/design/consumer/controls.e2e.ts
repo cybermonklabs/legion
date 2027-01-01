@@ -766,6 +766,20 @@ for (const scheme of SCHEMES) {
   });
 }
 
+test("loading bars pulse, and stand still for a reader who asks for less motion", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const motions = () =>
+    page
+      .getByTestId("loading-bars")
+      .locator("> *")
+      .evaluateAll((bars) => bars.map((bar) => getComputedStyle(bar).animationName));
+  expect(await motions()).toEqual(["pulse", "pulse", "pulse"]);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await motions()).toEqual(["none", "none", "none"]);
+});
+
 test("a refused button keeps its label and focus", async ({ page }) => {
   await open(page, 1440);
   const presses = page.getByRole("status");
