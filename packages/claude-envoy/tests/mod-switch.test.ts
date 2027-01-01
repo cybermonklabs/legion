@@ -1822,22 +1822,28 @@ test.each([
   await untilItComes(passes, next.connected)
   const kept = server.socketPath
   expect(kept).toBe(socketOf(NEXT_SESSION))
-  let isTaken = false
+  const firstModel = "the first terminal's model"
+  engine.session.model = async () => firstModel
+  let isWaitingForTake = true
   let poll: ReturnType<typeof holdsRequest> = { isHeld: () => false, goesOn: () => undefined }
   const stays = () => warned.filter((text) => text.includes(`stays at ${kept}`))
   try {
-    await Promise.all([
+    const [model] = await Promise.all([
       server.request("session.model", undefined, {
         taken: () => {
-          isTaken = true
+          if (!isWaitingForTake) return
+          isWaitingForTake = false
           poll = holdsRequest(engine, MOD_ROUTE_REQUESTS, kept)
         },
       }),
-      until("the first terminal's mod to take the request", () => {
-        if (!isTaken) passes(A_SECOND_MS)
-        return isTaken
-      }),
+      untilItComes(
+        (ms) => {
+          if (isWaitingForTake) passes(ms)
+        },
+        () => !isWaitingForTake,
+      ),
     ])
+    expect(model).toBe(firstModel)
     await until("the first terminal's next poll at the kept socket", () => poll.isHeld())
     await switches("resume", STARTED_SESSION)
     await until(
@@ -1868,6 +1874,7 @@ test.each([
     )
     expect({ told, path: server.socketPath }).toEqual({ told: isAway ? 1 : 0, path: kept })
   } finally {
+    isWaitingForTake = false
     poll.goesOn()
   }
 })
