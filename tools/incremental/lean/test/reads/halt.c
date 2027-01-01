@@ -1,6 +1,7 @@
 /* Stops one process at one call of the system, for `damage.py`: with `LD_PRELOAD` it stands before the C library. `HALT_CALL` names
-   the call: `write`, or `name`, which is each way in which a file gets its name (a rename or a link). `HALT_PATH` is a pattern for
-   the path of the file, and for `name` the new one. `HALT_BEGINS` is what the bytes of a write begin with.
+   the call: `write`; `name`, which is each way in which a file gets its name (a rename or a link); or `gone`, where a name goes
+   (an unlink). `HALT_PATH` is a pattern for the path of the file, and for `name` the new one. `HALT_BEGINS` is what the bytes of a
+   write begin with.
    `HALT_COUNT` says which of the calls that fit it is, from 1. `HALT_DOES` says what happens then:
 
    - `kill-before`, `kill-after`, `kill-half`: the process and all of its group get SIGKILL before the call, after it, or after half
@@ -132,10 +133,10 @@ ssize_t write(int to, const void *bytes, size_t size) {
     return done;
 }
 
-/* A call that gives a file the name `to`. */
-#define NAMES(to, real) \
+/* A call of the kind `which` at the name `to`. */
+#define AT(which, to, real) \
     do { \
-        int is = is_it("name", to, NULL, 0); \
+        int is = is_it(which, to, NULL, 0); \
         if (is) \
             now("before"); \
         int done = real, old = errno; \
@@ -149,7 +150,7 @@ int rename(const char *from, const char *to) {
     static int (*real)(const char *, const char *);
     if (!real)
         real = (int (*)(const char *, const char *))dlsym(RTLD_NEXT, "rename");
-    NAMES(to, real(from, to));
+    AT("name", to, real(from, to));
 }
 
 int renameat2(int from_dir, const char *from, int to_dir, const char *to, unsigned int flags) {
@@ -157,7 +158,7 @@ int renameat2(int from_dir, const char *from, int to_dir, const char *to, unsign
     char path[PATH_MAX];
     if (!real)
         real = (int (*)(int, const char *, int, const char *, unsigned int))dlsym(RTLD_NEXT, "renameat2");
-    NAMES(whole(to_dir, to, path), real(from_dir, from, to_dir, to, flags));
+    AT("name", whole(to_dir, to, path), real(from_dir, from, to_dir, to, flags));
 }
 
 int linkat(int from_dir, const char *from, int to_dir, const char *to, int flags) {
@@ -165,5 +166,20 @@ int linkat(int from_dir, const char *from, int to_dir, const char *to, int flags
     char path[PATH_MAX];
     if (!real)
         real = (int (*)(int, const char *, int, const char *, int))dlsym(RTLD_NEXT, "linkat");
-    NAMES(whole(to_dir, to, path), real(from_dir, from, to_dir, to, flags));
+    AT("name", whole(to_dir, to, path), real(from_dir, from, to_dir, to, flags));
+}
+
+int unlink(const char *path) {
+    static int (*real)(const char *);
+    if (!real)
+        real = (int (*)(const char *))dlsym(RTLD_NEXT, "unlink");
+    AT("gone", path, real(path));
+}
+
+int unlinkat(int dir, const char *name, int flags) {
+    static int (*real)(int, const char *, int);
+    char path[PATH_MAX];
+    if (!real)
+        real = (int (*)(int, const char *, int))dlsym(RTLD_NEXT, "unlinkat");
+    AT("gone", whole(dir, name, path), real(dir, name, flags));
 }
