@@ -305,6 +305,7 @@ test.describe("@machines-in-agents", () => {
 
   test.describe("by touch", () => {
     test.use({ hasTouch: true });
+    // SLOW(>=2s): Opens the page at each of two widths and reads the press of every name and fold there.
     test("at 1440 and 390 px, the name of each machine and its fold take a 44 px press that covers no words and meets no other control", async ({
       page,
     }) => {
