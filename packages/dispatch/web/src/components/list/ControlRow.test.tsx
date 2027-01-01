@@ -1565,6 +1565,22 @@ test("chips past the line's room are drawn behind one +N more, named for what it
   }
 });
 
+test("a line where one chip more fits beside +11 more and not beside the wider +10 more comes to rest on +11 more", () => {
+  const names = Array.from({ length: 12 }, (_, index) => `Chip ${index}`);
+  const restore = layOutLine(
+    { width: 278 },
+    { ...Object.fromEntries(names.map((name) => [name, 100])), "+10 more": 64, "+11 more": 60 }
+  );
+  const view = render(<ChipsBar names={names} />);
+  try {
+    expect(lineChips()).toEqual(["Chip 0"]);
+    expect(screen.getByRole("button", { name: "11 more filters" })).toHaveTextContent("+11 more");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 test("a drawn bar whose other controls leave the chips no width at all draws +N more alone", () => {
   const restore = layOutLine({ width: 0 }, FOUR, { width: 912 });
   const view = render(<ChipsBar names={["Alpha", "Beta"]} />);
