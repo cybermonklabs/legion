@@ -3573,3 +3573,172 @@ func TestMergeGroupNeedsNoRead(t *testing.T) {
 		requireUnreadPublication(t, x.h, x.p, "GitHub not read")
 	})
 }
+
+// Without a queue cap, the replay tries the stack of an upper layer whose stack is unread where it
+// may lend its rank to a layer below it that may hold the pull request judged, with that layer's
+// unread queue place and the merge bot's answer for it. #2 at rank 10 is the upper layer of stack 7
+// above #1 at rank 50, and #3 at rank 30 conflicts with #1; there is no queue cap. Where #2 reads
+// as a run on main and lands, #1 lands with #2's rank 10 and holds #3; where #2 reads as no stack
+// or does not land, #1 keeps rank 50, and #3 holds #1. Rows: #2's stack unread, so #3 is Not judged
+// on the stack of #2; with the merge bot taking #1 and #3, #2's stack unread and the bot's answer
+// for #2 not asked or unread, so #3 is Not judged on both; #2 with no approval, its stack and its
+// queue place unread, so #3 is Not judged on both. Controls: those facts read, so #3 is Held by #1
+// where #2 lands in a run on main, and Free where it does not.
+func TestWithoutACapTheReplayTriesTheStackOfALayerThatMayLendItsRank(t *testing.T) {
+	t.Parallel()
+	const stack, offer, queue = "the stack of #2", "whether the merge bot takes #2", "the queue of #2"
+	type edit = func(*mergewindow.PullRequest)
+	unread := func(p *mergewindow.PullRequest) { p.Stack, p.Unread = nil, []string{mergewindow.UnreadStack} }
+	noStack := func(p *mergewindow.PullRequest) { p.Stack = nil }
+	unapproved := func(p *mergewindow.PullRequest) { p.Approvals = nil }
+	queueUnread := func(p *mergewindow.PullRequest) { p.Unread = append(p.Unread, mergewindow.UnreadQueue) }
+	inQueue := func(p *mergewindow.PullRequest) { p.Queued, p.QueueHead = true, p.Head }
+	for _, row := range []struct {
+		name  string
+		two   []edit
+		bot   bool
+		take  *mergewindow.BotTake
+		want  mergewindow.VerdictKind
+		facts []string
+	}{
+		{"#2's stack unread", []edit{unread}, false, nil, mergewindow.NotJudged, []string{stack}},
+		{"control: #2's stack read as a run on main", nil, false, nil, mergewindow.Held, nil},
+		{"control: #2's stack read as no stack", []edit{noStack}, false, nil, mergewindow.Free, nil},
+		{"the bot: #2's stack unread, the bot not asked for #2", []edit{unread}, true, nil, mergewindow.NotJudged, []string{stack, offer}},
+		{"the bot: #2's stack unread, the bot's answer for #2 unread", []edit{unread}, true, &mergewindow.BotTake{Unread: offer}, mergewindow.NotJudged, []string{stack, offer}},
+		{"control: the bot takes #2 in a run on main", nil, true, &mergewindow.BotTake{Take: true}, mergewindow.Held, nil},
+		{"control: the bot refuses #2 in a run on main", nil, true, &mergewindow.BotTake{}, mergewindow.Free, nil},
+		{"the queue: #2 with no approval, its stack and queue place unread", []edit{unread, unapproved, queueUnread}, false, nil, mergewindow.NotJudged, []string{stack, queue}},
+		{"control: #2 with no approval in the queue in a run on main", []edit{unapproved, inQueue}, false, nil, mergewindow.Held, nil},
+		{"control: #2 with no approval out of the queue in a run on main", []edit{unapproved}, false, nil, mergewindow.Free, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := window(
+				pull(1, issueAt("ACME", 50), layerOf(7, "main")),
+				pull(2, issueAt("ACME", 10), append([]edit{layerOf(7, "b1")}, row.two...)...),
+				pull(3, issueAt("ACME", 30)),
+			)
+			if s.PullRequests[1].Queued {
+				s.Queue = []mergewindow.QueueEntry{{Number: 2, Head: headOf(2), Position: 1}}
+			}
+			if row.bot {
+				s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 3: {Take: true}}}
+				if row.take != nil {
+					s.Bot.Takes[2] = *row.take
+				}
+			}
+			e := mergewindow.Evaluate(s, answer(s, conflictEdges("h3", "h1")...))
+			h, v := verdictOf(t, e.Heads, 3)
+			missing := slices.DeleteFunc(slices.Clone(row.facts), func(f string) bool { return slices.Contains(v.Unread, f) })
+			if v.Kind != row.want || len(missing) > 0 {
+				t.Errorf("#3 = kind %d on %q held by %+v, title %q; want kind %d on %q", v.Kind, v.Unread, v.Holders, h.Title, row.want, row.facts)
+			}
+			if row.want == mergewindow.Held && !slices.ContainsFunc(v.Holders, func(x mergewindow.Holder) bool { return x.Number == 1 }) {
+				t.Errorf("#3 held by %+v; want #1 among its holders", v.Holders)
+			}
+			if row.want == mergewindow.NotJudged && slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
+				return a.Number == 3 && a.Kind == mergewindow.Free
+			}) {
+				t.Errorf("admissions %+v free #3", e.Admissions)
+			}
+		})
+	}
+}
+
+// The replay tries the unread stack of a layer that the run of a lending upper layer passes
+// through, where that loan may keep the judged pull request's run above a pull request that may
+// hold it, since where that layer reads in another stack, the upper layer lands no run through it
+// and lends nothing. #1 at rank 50 is the bottom of stack 7, #2 at rank 60 stands on it, #3 at rank
+// 10 stands on #2 in stack 7 and lends #1 its rank, and #4 at rank 30 conflicts with #1. Where #2
+// reads in stack 7, #1 holds by rank 10 and is Free; where it reads in stack 8, #3 lands no run, and
+// #4 holds #1. Rows: #2's stack unread, with or without an approval of #2 and a queue cap, so #1 is
+// Not judged on the stack of #2 and takes no free place. Controls: #2's stack read in stack 7, so
+// #1 is Free; read in stack 8, so #1 is Held by #4.
+func TestTheReplayTriesTheUnreadStackOfALayerThatALoanRunsThrough(t *testing.T) {
+	t.Parallel()
+	const fact = "the stack of #2"
+	for _, queueCap := range []int{0, 5} {
+		for _, approved := range []bool{true, false} {
+			for _, row := range []struct {
+				name  string
+				stack func(*mergewindow.PullRequest)
+				want  mergewindow.VerdictKind
+			}{
+				{"#2's stack unread", func(p *mergewindow.PullRequest) { p.Stack, p.Unread = nil, []string{mergewindow.UnreadStack} }, mergewindow.NotJudged},
+				{"control: #2 read in stack 7", func(*mergewindow.PullRequest) {}, mergewindow.Free},
+				{"control: #2 read in stack 8", layerOf(8, "b1"), mergewindow.Held},
+			} {
+				t.Run(fmt.Sprintf("queue cap %d, #2 approved %t, %s", queueCap, approved, row.name), func(t *testing.T) {
+					t.Parallel()
+					two := pull(2, issueAt("ACME", 60), layerOf(7, "b1"), row.stack)
+					if !approved {
+						two.Approvals = nil
+					}
+					s := window(pull(1, issueAt("ACME", 50), layerOf(7, "main")), two, pull(3, issueAt("ACME", 10), layerOf(7, "b2")), pull(4, issueAt("ACME", 30)))
+					s.QueueCap = queueCap
+					e := mergewindow.Evaluate(s, answer(s, conflictEdges("h1", "h4")...))
+					h, v := verdictOf(t, e.Heads, 1)
+					if v.Kind != row.want || slices.Contains(v.Unread, fact) != (row.want == mergewindow.NotJudged) {
+						t.Errorf("#1 = kind %d on %q held by %+v, title %q; want kind %d", v.Kind, v.Unread, v.Holders, h.Title, row.want)
+					}
+					if row.want == mergewindow.Held && !slices.Equal(holders(v), []int{4}) {
+						t.Errorf("#1 held by %v; want #4", holders(v))
+					}
+					if row.want == mergewindow.NotJudged && slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
+						return a.Number == 1 && a.Kind == mergewindow.Free
+					}) {
+						t.Errorf("admissions %+v free #1", e.Admissions)
+					}
+				})
+			}
+		}
+	}
+}
+
+// Without a queue cap, the replay tries the unread stack of an upper layer only where the rank that
+// layer lends could put the layer below it above the judged pull request's run. #1 at rank 10 is the
+// bottom of stack 7, #2 to #6 at ranks 202 to 206 stand on it with their stacks unread, and #7 at
+// rank 37 conflicts with #1. #1 holds #7 by its own rank whatever those stacks read, so #7 is Held by
+// #1 and the replay tries none of the five stacks. Control: #2 at rank 5, whose rank could put #1
+// above #7, so the replay tries the stack of #2 and no other, and #7 is still Held by #1.
+func TestWithoutACapTheReplayTriesNoStackOfALayerWhoseRankCannotHoldTheJudgedRun(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		two    int
+		stacks []string
+	}{
+		{"five upper layers below #7", 202, nil},
+		{"control: #2 at rank 5", 5, []string{"the stack of #2"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			prs := []mergewindow.PullRequest{pull(1, issueAt("ACME", 10), layerOf(7, "main"))}
+			for n := 2; n <= 6; n++ {
+				place := 200 + n
+				if n == 2 {
+					place = row.two
+				}
+				prs = append(prs, pull(n, issueAt("ACME", place), layerOf(7, "b1"), func(p *mergewindow.PullRequest) {
+					p.Stack, p.Unread = nil, []string{mergewindow.UnreadStack}
+				}))
+			}
+			s := window(append(prs, pull(7, issueAt("ACME", 37)))...)
+			a := answer(s, conflictEdges("h1", "h7")...)
+			h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 7)
+			if v.Kind != mergewindow.Held || !slices.Contains(holders(v), 1) {
+				t.Errorf("#7 = kind %d on %q held by %v, title %q; want Held by #1", v.Kind, v.Unread, holders(v), h.Title)
+			}
+			var stacks []string
+			for _, f := range mergewindow.ReplayedFacts(s, a, 7) {
+				if strings.HasPrefix(f, "the stack of ") {
+					stacks = append(stacks, f)
+				}
+			}
+			if !slices.Equal(stacks, row.stacks) {
+				t.Errorf("the replay for #7 tries the stacks %q; want %q", stacks, row.stacks)
+			}
+		})
+	}
+}
