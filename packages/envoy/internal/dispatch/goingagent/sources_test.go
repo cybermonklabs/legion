@@ -16,10 +16,10 @@ import (
 func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) {
 	t.Parallel()
 	reads := map[string]string{
-		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
-		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
-		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
-		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+		"/api/v2/projects?limit=200&offset=0": `{"items":[{"key":"DEMO","name":"Demo"}],"total":1}`,
+		"/api/v2/users?limit=200&offset=0":    `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":               `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":        `{"labels":["wontfix"]}`,
 	}
 	yes := map[string]bool{"op:label_add": true}
 	for _, tc := range []struct {
@@ -79,10 +79,10 @@ func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) 
 func TestAPlanWritesTheRowsAutoReviewApprovedAndWaitsOnlyForTheRest(t *testing.T) {
 	t.Parallel()
 	reads := map[string]string{
-		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
-		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
-		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
-		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+		"/api/v2/projects?limit=200&offset=0": `{"items":[{"key":"DEMO","name":"Demo"}],"total":1}`,
+		"/api/v2/users?limit=200&offset=0":    `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":               `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":        `{"labels":["wontfix"]}`,
 	}
 	yes := map[string]bool{"op:label_add": true}
 	for _, tc := range []struct {
@@ -138,10 +138,10 @@ func TestAPlanWritesTheRowsAutoReviewApprovedAndWaitsOnlyForTheRest(t *testing.T
 func TestAnEarlierQuestionReachesThePlannerAsNoPartOfTheRequest(t *testing.T) {
 	t.Parallel()
 	reads := map[string]string{
-		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
-		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
-		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
-		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+		"/api/v2/projects?limit=200&offset=0": `{"items":[{"key":"DEMO","name":"Demo"}],"total":1}`,
+		"/api/v2/users?limit=200&offset=0":    `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":               `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":        `{"labels":["wontfix"]}`,
 	}
 	yes := map[string]bool{"op:label_add": true}
 	var intent []string

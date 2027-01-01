@@ -64,8 +64,9 @@ type Filter struct {
 
 // Source reads for the person whose request it is, asks the two models, and shows each step. Read
 // answers a read the catalogue offers, at path with query, as the person, and whether it found what
-// the path names. People answers too whether the person may list every person: a restricted member
-// lists only some.
+// the path names. People and Projects answer too whether they are every person and every project that
+// the person may see: a restricted member may list only some, and a read of many pages stops at a
+// bound.
 type Source interface {
 	Issue(ctx context.Context, key string) (Issue, bool, error)
 	Issues(ctx context.Context, filter Filter) (found []Issue, total int, err error)
@@ -73,7 +74,7 @@ type Source interface {
 	Closest(ctx context.Context, project, words string) ([]string, error)
 	Text(ctx context.Context, key string) (string, error)
 	People(ctx context.Context) (people []Person, everyone bool, err error)
-	Projects(ctx context.Context) ([]string, error)
+	Projects(ctx context.Context) (projects []string, whole bool, err error)
 	Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error)
 	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
 	Write(ctx context.Context, system, input string) (string, error)
@@ -336,7 +337,7 @@ func (p *planner) noteEmpty() error {
 
 func (p *planner) read() error {
 	var err error
-	if p.projects, err = p.source.Projects(p.ctx); err != nil {
+	if p.projects, _, err = p.source.Projects(p.ctx); err != nil {
 		return err
 	}
 	if p.people, p.everyone, err = p.source.People(p.ctx); err != nil {

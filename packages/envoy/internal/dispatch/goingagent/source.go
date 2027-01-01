@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
@@ -32,7 +33,6 @@ const (
 	pageLimit    = 200
 	issuesMax    = 5000
 	pageReads    = 4
-	peopleReads  = 3
 	closestMax   = 100
 	searchLimit  = 50
 	queryUnits   = 500
@@ -41,6 +41,7 @@ const (
 	projectsPath = "/api/v2/projects"
 
 	namedProjectsRead = 8
+	projectPages      = 25
 )
 
 var _ changeplan.Source = (*Work)(nil)
@@ -375,83 +376,51 @@ func (w *Work) comments(ctx context.Context, key string, offset int) (readCommen
 	return found, err
 }
 
-// People reads the people the person may list, and whether they may list every person. A row can move
-// or leave between two pages, so each page after the first starts at the last row of the page before
-// it, and a reading counts only where nothing moved; it is made again otherwise, peopleReads times at
-// most. The list of people refuses a restricted member (403 RESTRICTED_MEMBER): for one they are the
-// member and the people that the access record of each project of sight names, the project's owner.
+// People reads every page of the people the person may list (changeplan.ReadPeople), and whether it
+// read them all. The list of people refuses a restricted member (403 RESTRICTED_MEMBER): for one they
+// are the member and the people that the access record of each project of the run names, the
+// project's owner.
 func (w *Work) People(ctx context.Context) ([]changeplan.Person, bool, error) {
-	for range peopleReads {
-		people, whole, restricted, err := w.readPeople(ctx)
-		switch {
-		case restricted:
-			seen, err := w.sight(ctx)
-			return seen.people, false, err
-		case err != nil || whole:
-			return people, true, err
-		}
-	}
-	return nil, false, fmt.Errorf("the list of people changed in each of the %d times that it was read", peopleReads)
-}
-
-func (w *Work) readPeople(ctx context.Context) (people []changeplan.Person, whole, restricted bool, err error) {
-	seen, total := make(map[string]bool), 0
-	for {
-		var answer struct {
-			Items []struct {
-				Login string  `json:"login"`
-				Name  *string `json:"name"`
-			} `json:"items"`
-			Total int `json:"total"`
-		}
-		listed, restricted, err := w.readList(ctx, "/api/v2/users",
-			url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(max(len(people)-1, 0))}}, &answer)
-		if err != nil || !listed {
-			return people, true, restricted, err
-		}
-		added := answer.Items
-		if len(people) == 0 {
-			total = answer.Total
-		} else {
-			if len(added) == 0 || added[0].Login != people[len(people)-1].Email {
-				return nil, false, false, nil
-			}
-			added = added[1:]
-		}
-		for _, user := range added {
-			seen[user.Login] = true
-			person := changeplan.Person{Email: user.Login}
-			if user.Name != nil {
-				person.Name = *user.Name
-			}
-			people = append(people, person)
-		}
-		switch {
-		case answer.Total != total || len(seen) != len(people) || len(people) > total:
-			return nil, false, false, nil
-		case len(people) == total:
-			return people, true, false, nil
-		case len(added) == 0:
-			return nil, false, false, nil
-		}
-	}
-}
-
-// Projects reads the projects the person may list. The list of projects refuses a restricted member
-// (403 RESTRICTED_MEMBER): for one they are the projects that the run's page or words name and whose
-// access record (GET /api/v2/projects/{key}/access) the member reads.
-func (w *Work) Projects(ctx context.Context) ([]string, error) {
-	var answer struct{ Items []struct{ Key, Name string } }
-	_, restricted, err := w.readList(ctx, projectsPath, url.Values{"limit": {strconv.Itoa(pageLimit)}}, &answer)
-	if restricted {
+	read, restricted := w.listReader()
+	people, whole, err := changeplan.ReadPeople(ctx, read)
+	if *restricted {
 		seen, err := w.sight(ctx)
-		return seen.projects, err
+		return seen.people, false, err
 	}
-	keys := make([]string, len(answer.Items))
-	for i, project := range answer.Items {
+	return people, whole, err
+}
+
+// Projects reads every page of the projects the person may list, up to projectPages, and whether it
+// read them all. The list of projects refuses a restricted member (403 RESTRICTED_MEMBER): for one
+// they are the projects that the run's page or words name and whose access record (GET
+// /api/v2/projects/{key}/access) the member reads.
+func (w *Work) Projects(ctx context.Context) ([]string, bool, error) {
+	read, restricted := w.listReader()
+	projects, whole, err := question.ReadList(ctx, read, question.PagedList[listedProject]{Path: projectsPath, Limit: pageLimit, Pages: projectPages,
+		Key: func(project listedProject) string { return project.Key }})
+	if *restricted {
+		seen, err := w.sight(ctx)
+		return seen.projects, false, err
+	}
+	keys := make([]string, len(projects))
+	for i, project := range projects {
 		keys[i] = strings.TrimSpace(project.Key + " " + project.Name)
 	}
-	return keys, err
+	return keys, whole, err
+}
+
+type listedProject struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
+}
+
+func (w *Work) listReader() (func(ctx context.Context, path string, into any) (bool, error), *bool) {
+	restricted := new(bool)
+	return func(ctx context.Context, path string, into any) (bool, error) {
+		listed, refused, err := w.readList(ctx, path, nil, into)
+		*restricted = *restricted || refused
+		return listed, err
+	}, restricted
 }
 
 // Decide asks the server's decision model the typed questions of one step.

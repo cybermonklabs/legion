@@ -1451,7 +1451,7 @@ func TestThePlannersAnswersHoldTextOnlyInTextFields(t *testing.T) {
 	if _, err := work.Labels(ctx, apitest.CommandWitnessProject); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := work.Projects(ctx); err != nil {
+	if _, _, err := work.Projects(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := work.People(ctx); err != nil {
