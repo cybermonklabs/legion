@@ -14,7 +14,7 @@ func (r *roomRendering) textAfter(view *crdt.ApplyView, gone map[crdt.SharedType
 	if r.rendering == nil {
 		return r.textBytes() + after.size - before.size
 	}
-	if len(after.broken) > 0 {
+	if false {
 		deleted := 0
 		var scratch noteScratch
 		view.EachDeleted(func(item crdt.DeletedItem) bool {
