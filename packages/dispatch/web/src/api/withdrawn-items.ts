@@ -34,6 +34,7 @@ export function useWithdrawnItems<Row>({
   const [subscribe] = useState(() => (changed: () => void) => reads.subscribe(changed));
   const held = useRef<ReadonlyMap<string, Row>>(new Map());
   const heldReads = useRef<readonly ItemQuery[] | undefined>(undefined);
+  const heldNow = useRef<readonly ItemQuery[]>([]);
   const [, redraw] = useReducer((count: number) => count + 1, 0);
   useSyncExternalStore(refusals.subscribe, refusals.version);
   useSyncExternalStore(subscribe, () => reads.getCurrentResult());
@@ -43,6 +44,18 @@ export function useWithdrawnItems<Row>({
     heldReads.current = undefined;
     reads.setQueries(queries.map((query) => ({ ...query, refetchOnMount: "always" as const })));
   });
+  useEffect(
+    () => () => {
+      for (const { queryKey } of heldNow.current) {
+        const item = itemOfRead(queryKey);
+        const read = client.getQueryState(queryKey);
+        if (item !== undefined && read !== undefined && read.fetchStatus !== "idle") {
+          refusals.leave(item);
+        }
+      }
+    },
+    [client, refusals]
+  );
   const itemOf = (row: Row | undefined): string | undefined => {
     const query = row === undefined ? undefined : itemQuery(row);
     return query === undefined ? undefined : itemOfRead(query.queryKey);
@@ -64,6 +77,7 @@ export function useWithdrawnItems<Row>({
       }
       held.current = now;
       heldReads.current = [...queries.values()];
+      heldNow.current = heldReads.current;
       if ([...now].some(([id, row]) => !before.has(id) && refused(row))) redraw();
     },
     withdrawn: (id) => {
