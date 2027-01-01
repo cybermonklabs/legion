@@ -129,27 +129,24 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
-	within, lines := verdict(migrationCount(set), blocks, inForce.Figure(calibration.Mark), inForce.Bound())
+	exit, lines := verdict(migrationCount(set), blocks, inForce.Figure(calibration.Mark), inForce.Bound())
 	for _, line := range lines {
 		_, _ = fmt.Fprintln(stdout, line)
 	}
-	if !within {
-		return exitOver
-	}
-	return exitWithin
+	return exit
 }
 
 func migrationCount(set []pgmigrate.Migration) int {
 	return pgmigrate.PlanRun(set, nil, pgmigrate.Through(math.MaxInt)).Len()
 }
 
-func verdict(migrations int, blocks, due, bound int64) (bool, [2]string) {
+func verdict(migrations int, blocks, due, bound int64) (int, [2]string) {
 	measured := fmt.Sprintf("cold migration: %d migrations of Dispatch's set hit or read %d blocks on an empty database; a new baseline is due at %d, the %d s figure, and the bound is %d",
 		migrations, blocks, due, calibration.Mark, bound)
 	if blocks <= bound {
-		return true, [2]string{measured, "cold migration: ok"}
+		return exitWithin, [2]string{measured, "cold migration: ok"}
 	}
-	return false, [2]string{measured, fmt.Sprintf("cold migration: OVER THE BOUND: %d blocks is above %d. A new baseline makes room: %s", blocks, bound, calibration.HowToCut)}
+	return exitOver, [2]string{measured, fmt.Sprintf("cold migration: OVER THE BOUND: %d blocks is above %d. A new baseline makes room: %s", blocks, bound, calibration.HowToCut)}
 }
 
 func migrate(ctx context.Context, databaseURL string, apply func(*store.Store) error) (time.Duration, error) {
