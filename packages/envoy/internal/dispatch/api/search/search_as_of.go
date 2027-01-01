@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -13,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *Server) startSearchAtItsTime(w http.ResponseWriter, r *http.Request, parameters core.SearchParameters) (core.SearchParameters, bool) {
+func (s *Server) startSearchAtItsTime(w http.ResponseWriter, r *http.Request, parameters searchkit.SearchParameters) (searchkit.SearchParameters, bool) {
 	ctx := r.Context()
-	parameters, err := s.StartSearch(ctx, parameters)
+	parameters, err := searchkit.Of(s.Server).StartSearch(ctx, parameters)
 	cut, atCut := asof.CutFrom(ctx)
 	if err == nil && atCut {
 		var versions store.TextVersions
@@ -27,7 +28,7 @@ func (s *Server) startSearchAtItsTime(w http.ResponseWriter, r *http.Request, pa
 		parameters.Versions = &versions
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, s.searchRefusal(ctx, s.SearchSpan(ctx), err))
+		s.WriteHandlerError(w, r, s.searchRefusal(ctx, searchkit.Of(s.Server).SearchSpan(ctx), err))
 		return parameters, false
 	}
 	return parameters, true

@@ -34,6 +34,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -146,13 +149,13 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 							} else if response.Code != http.StatusOK {
 								t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 							}
-							var rows []core.SubscriberForTest
+							var rows []conversationkit.SubscriberForTest
 							switch {
 							case !listener.filters:
 							case version == "v2":
-								rows = apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, response).Items
+								rows = apitest.DecodeBody[core.PageForTest[conversationkit.SubscriberForTest]](t, response).Items
 							default:
-								rows = apitest.DecodeBody[[]core.SubscriberForTest](t, response)
+								rows = apitest.DecodeBody[[]conversationkit.SubscriberForTest](t, response)
 							}
 							counts := map[string]int{}
 							for _, row := range rows {
@@ -222,7 +225,7 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	if !ok {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	got := make(map[string]core.SubscriberForTest, len(rows))
+	got := make(map[string]conversationkit.SubscriberForTest, len(rows))
 	for _, row := range rows {
 		got[row.SessionID] = row
 	}
@@ -273,11 +276,11 @@ func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) 
 	}
 	sessionsOf := func(t *testing.T, response *httptest.ResponseRecorder, v2 bool) []string {
 		t.Helper()
-		rows := []core.SubscriberForTest(nil)
+		rows := []conversationkit.SubscriberForTest(nil)
 		if v2 {
-			rows = apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, response).Items
+			rows = apitest.DecodeBody[core.PageForTest[conversationkit.SubscriberForTest]](t, response).Items
 		} else {
-			rows = apitest.DecodeBody[[]core.SubscriberForTest](t, response)
+			rows = apitest.DecodeBody[[]conversationkit.SubscriberForTest](t, response)
 		}
 		sessions := make([]string, 0, len(rows))
 		for _, row := range rows {
@@ -641,12 +644,12 @@ func (rig unsubscribeRig) press(t *testing.T, place unsubscribePlace, session st
 	return apitest.DispatchRequest(t, rig.handler, http.MethodDelete, place.removePath+"/"+session, nil, "alice")
 }
 
-func (rig unsubscribeRig) Rows(t *testing.T, place unsubscribePlace) []core.SubscriberForTest {
+func (rig unsubscribeRig) Rows(t *testing.T, place unsubscribePlace) []conversationkit.SubscriberForTest {
 	t.Helper()
 	return rig.rowsAs(t, place, "alice")
 }
 
-func (rig unsubscribeRig) rowsAs(t *testing.T, place unsubscribePlace, reader string) []core.SubscriberForTest {
+func (rig unsubscribeRig) rowsAs(t *testing.T, place unsubscribePlace, reader string) []conversationkit.SubscriberForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, rig.handler, http.MethodGet, place.path, nil, reader)
 	if response.Code != http.StatusOK {
@@ -654,14 +657,14 @@ func (rig unsubscribeRig) rowsAs(t *testing.T, place unsubscribePlace, reader st
 	}
 	if strings.HasPrefix(place.path, "/api/v2/") {
 		rig.contract.Hold(t, place.list, response)
-		return apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, response).Items
+		return apitest.DecodeBody[core.PageForTest[conversationkit.SubscriberForTest]](t, response).Items
 	}
-	return apitest.DecodeBody[[]core.SubscriberForTest](t, response)
+	return apitest.DecodeBody[[]conversationkit.SubscriberForTest](t, response)
 }
 
-func (rig unsubscribeRig) rowsOf(t *testing.T, place unsubscribePlace, session string) []core.SubscriberForTest {
+func (rig unsubscribeRig) rowsOf(t *testing.T, place unsubscribePlace, session string) []conversationkit.SubscriberForTest {
 	t.Helper()
-	return slices.DeleteFunc(rig.Rows(t, place), func(row core.SubscriberForTest) bool { return row.SessionID != session })
+	return slices.DeleteFunc(rig.Rows(t, place), func(row conversationkit.SubscriberForTest) bool { return row.SessionID != session })
 }
 
 type subscriptionEvent struct {
@@ -747,7 +750,7 @@ func TestAnUnsubscribeStoresOneRequestAndTheListKeepsTheSessionMarked(t *testing
 			if left := rig.follows(session); !slices.Equal(left, []string{"notifications.agent." + session}) {
 				t.Fatalf("the listener's record holds %v, want only the session's own subject", left)
 			}
-			want := []core.SubscriberForTest{{
+			want := []conversationkit.SubscriberForTest{{
 				SessionID: session, Title: "planner", Live: true, State: envoy.StateLive, LastSeen: 200,
 				Topics: []string{place.topic}, Removable: true, UnsubscribeRequested: true,
 			}}
@@ -803,14 +806,14 @@ func TestTheListTellsNothingOfASessionThatItsReaderMayNotSee(t *testing.T) {
 	rig.Follow("ses_leaving", topics...)
 	for _, place := range rig.places {
 		t.Run(place.name, func(t *testing.T) {
-			row := func(session string, lastSeen int64) core.SubscriberForTest {
-				return core.SubscriberForTest{
+			row := func(session string, lastSeen int64) conversationkit.SubscriberForTest {
+				return conversationkit.SubscriberForTest{
 					SessionID: session, Topics: []string{place.topic, place.second}, LastSeen: lastSeen,
 					Removable: true, UnsubscribeRequested: true,
 				}
 			}
-			listed := func(session string, lastSeen int64, requested bool) core.SubscriberForTest {
-				return core.SubscriberForTest{
+			listed := func(session string, lastSeen int64, requested bool) conversationkit.SubscriberForTest {
+				return conversationkit.SubscriberForTest{
 					SessionID: session, Topics: []string{place.topic}, LastSeen: lastSeen, Removable: true, UnsubscribeRequested: requested,
 				}
 			}
@@ -821,11 +824,11 @@ func TestTheListTellsNothingOfASessionThatItsReaderMayNotSee(t *testing.T) {
 			registered.Title, registered.State, registered.Live = "Private plan", envoy.StateLive, true
 			stopped.Title, stopped.State = "Private report", envoy.StateStopped
 			seen.Title, seen.State, seen.Live = "Public plan", envoy.StateLive, true
-			if rows, want := rig.rowsAs(t, place, "alice"), []core.SubscriberForTest{following, leaving, registered, stopped, seen}; !reflect.DeepEqual(rows, want) {
+			if rows, want := rig.rowsAs(t, place, "alice"), []conversationkit.SubscriberForTest{following, leaving, registered, stopped, seen}; !reflect.DeepEqual(rows, want) {
 				t.Errorf("a member of the private project reads %+v, want %+v", rows, want)
 			}
 			asked := newest.UnixMilli()
-			hidden := []core.SubscriberForTest{
+			hidden := []conversationkit.SubscriberForTest{
 				listed("ses_leaving", asked, true), row("ses_registered", asked), row("ses_stopped", asked), seen, listed("ses_following", 0, false),
 			}
 			if rows := rig.rowsAs(t, place, "bob"); !reflect.DeepEqual(rows, hidden) {
@@ -1395,7 +1398,7 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 	rig.Follow("ses_listed", topics...)
 	rig.Follow("ses_wide", broader...)
 	rig.Follow("ses_both", slices.Concat(topics, broader)...)
-	readsOf := func(t *testing.T, place unsubscribePlace) ([]core.SubscriberForTest, []string, [][]string) {
+	readsOf := func(t *testing.T, place unsubscribePlace) ([]conversationkit.SubscriberForTest, []string, [][]string) {
 		t.Helper()
 		rig.listener.Mu.Lock()
 		rig.listener.Requests = nil
@@ -1439,8 +1442,8 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 	}
 	for _, place := range rig.places {
 		t.Run(place.name, func(t *testing.T) {
-			live := func(id, title string, lastSeen int64, topics ...string) core.SubscriberForTest {
-				return core.SubscriberForTest{
+			live := func(id, title string, lastSeen int64, topics ...string) conversationkit.SubscriberForTest {
+				return conversationkit.SubscriberForTest{
 					SessionID: id, Title: title, Live: true, State: envoy.StateLive, LastSeen: lastSeen, Topics: topics,
 					Removable: true, UnsubscribeRequested: true,
 				}
@@ -1451,7 +1454,7 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 			wide.Via = place.broader
 			both := live("ses_both", "Both", 100, place.topic, place.broader)
 			both.Via = place.broader
-			want := []core.SubscriberForTest{
+			want := []conversationkit.SubscriberForTest{
 				follower,
 				live("ses_working", "Working", 500, place.topic, place.second),
 				live("ses_listed", "Listed", 400, place.topic),
@@ -1803,7 +1806,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 	rig := unsubscribeRig{
 		handler: brokered.Handler, database: brokered.Database, deps: brokered.Deps, listener: listener,
 		contract: testserver.NewTourContract(t),
-		places:   unsubscribePlaces(t, fixture.Issue, apitest.DecodeBody[core.ArtifactReadForTest](t, read).Artifact),
+		places:   unsubscribePlaces(t, fixture.Issue, apitest.DecodeBody[documentkit.ArtifactReadForTest](t, read).Artifact),
 	}
 	const session, another = apitest.BrokerTestSession, "ses_another"
 	caller := testserver.NewBrokerCaller(t)
@@ -2318,7 +2321,7 @@ func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the project document %s: status=%d body=%s", fixture.Document, read.Code, read.Body.String())
 	}
-	document := apitest.DecodeBody[core.ArtifactReadForTest](t, read)
+	document := apitest.DecodeBody[documentkit.ArtifactReadForTest](t, read)
 	issueTopic := contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")
 	documentTopic := contracts.DispatchDocumentSubject(document.Project, document.Slug, ">")
 	listener.Mu.Lock()
@@ -2478,7 +2481,7 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 	if agentFile.Code != http.StatusCreated {
 		t.Fatalf("create agent-owned control: status=%d body=%s", agentFile.Code, agentFile.Body.String())
 	}
-	agentID := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, agentFile).Artifact.ID
+	agentID := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, agentFile).Artifact.ID
 	if response := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "HIDE", "name": "Hidden subscriber notes",
 	}); response.Code != http.StatusCreated {
@@ -2579,7 +2582,7 @@ func TestSubscribersListMarksOnlySessionsWithOpenUnsubscribeRequest(t *testing.T
 		}, time.Time{})
 	}
 
-	checkRows := func(t *testing.T, what string, rows []core.SubscriberForTest, members []map[string]json.RawMessage) {
+	checkRows := func(t *testing.T, what string, rows []conversationkit.SubscriberForTest, members []map[string]json.RawMessage) {
 		t.Helper()
 		requested, carried := map[string]bool{}, map[string]bool{}
 		for index, row := range rows {
@@ -2615,10 +2618,10 @@ func TestSubscribersListMarksOnlySessionsWithOpenUnsubscribeRequest(t *testing.T
 			}
 			if target.v2Route != "" {
 				contract.Hold(t, testserver.TableRoute(t, target.v2Route), resp)
-				checkRows(t, target.what, apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, resp).Items,
+				checkRows(t, target.what, apitest.DecodeBody[core.PageForTest[conversationkit.SubscriberForTest]](t, resp).Items,
 					apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, resp).Items)
 			} else {
-				checkRows(t, target.what, apitest.DecodeBody[[]core.SubscriberForTest](t, resp),
+				checkRows(t, target.what, apitest.DecodeBody[[]conversationkit.SubscriberForTest](t, resp),
 					apitest.DecodeBody[[]map[string]json.RawMessage](t, resp))
 			}
 		})

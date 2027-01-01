@@ -7,12 +7,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func issueSubjects(project, key string) []core.EventSubject {
-	subjects := []core.EventSubject{func(typ string) string { return contracts.LegacyDispatchIssueSubject(key, typ) }}
+func issueSubjects(project, key string) []conversationkit.EventSubject {
+	subjects := []conversationkit.EventSubject{func(typ string) string { return contracts.LegacyDispatchIssueSubject(key, typ) }}
 	if project != "" {
 		subjects = append(subjects, func(typ string) string { return contracts.DispatchIssueSubject(project, key, typ) })
 	}
@@ -25,7 +26,7 @@ func (s *Server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	subscribers, ok := s.OwnerSubscribersForAPI(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
+	subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
 	if !ok {
 		return
 	}
