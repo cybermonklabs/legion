@@ -226,6 +226,9 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 				at  time.Time
 				err error
 			}
+			stats.Release()
+			h.awaitCluster(t)
+			t.Log("early STATSZ restored real three-copy placement before SIGSTOP")
 			resumed := make(chan resumeResult, 1)
 			continueAfter := h.stop(t, i, func(at time.Time, err error) {
 				if err == nil {
