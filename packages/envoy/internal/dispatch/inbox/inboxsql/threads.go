@@ -163,6 +163,15 @@ func ThreadVisible(project, viewer string) string {
 // tables for each agent. roots holds every conversation that the statement asks ConversationSeen
 // about: one that it lacks is answered as not seen.
 func SeenConversations(roots, viewer string) string {
+	return seenConversations(roots, access.PartyClause("h.parties", viewer))
+}
+
+// SeenConversationsAmongAsked is SeenConversations for a statement that holds access.AskedSessions.
+func SeenConversationsAmongAsked(roots, viewer string) string {
+	return seenConversations(roots, access.PartyClauseAmongAsked("h.parties", viewer))
+}
+
+func seenConversations(roots, passes string) string {
 	return `seen_conversations as materialized (
 		` + roots + `,
 		held as materialized (
@@ -170,7 +179,7 @@ func SeenConversations(roots, viewer string) string {
 			from (select root_id, ` + access.ConversationPartiesSQL("root_id") + ` as parties from roots) r
 			group by r.parties
 		)
-		select unnest(h.root_ids) as root_id from held h where ` + access.PartyClause("h.parties", viewer) + `
+		select unnest(h.root_ids) as root_id from held h where ` + passes + `
 	)`
 }
 
