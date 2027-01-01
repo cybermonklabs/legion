@@ -13,12 +13,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type repairViewOracle struct{ pool *store.Pool }
-
 const (
-	longestWait     = 6 * time.Hour
-	maxListingPages = 30
+	longestWait = 6 * time.Hour
+	silentRun   = 9
 )
+
+const uncoveredReceipt = `exists (select 1 from ci_receipt_uncovered c where
+	(c.repo, c.head_sha, c.kind, c.object_id, c.context, c.attempt, c.stream_epoch, c.delivery_guid) =
+	(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid))`
+
+func recoveryOwes(wait, answersThrough string) string {
+	return `(u.claimed_through >= u.raw_seq and (u.claimed_at is distinct from 'infinity'
+		or u.answer_after + ` + wait + `::bigint * interval '1 microsecond' > ` + answersThrough + `::timestamptz
+		or exists (select 1 from ci_repair_outbox o where o.repo = u.repo and o.head_sha = u.head_sha and o.kind = u.kind
+			and o.object_id = u.object_id and o.context = u.context and o.attempt = u.attempt
+			and o.stream_epoch = u.stream_epoch and o.raw_stream = u.raw_stream and o.claimed_through >= u.raw_seq))
+	or ` + unclaimedReceipt + `
+	and (exists (select 1 from ci_loss_recovery l where l.stream_epoch = u.stream_epoch
+			and l.phase in ('waiting', 'ready') and u.raw_seq between l.first_seq and l.last_seq)
+		or exists (select 1 ` + uncapturedPurgeGaps + ` and g.stream_epoch = u.stream_epoch
+			and u.raw_seq between g.first_seq and g.last_seq)))`
+}
 
 type owed struct {
 	object    lanerepair.Object
@@ -37,25 +52,14 @@ func (n owed) key() lanerepair.Object {
 	return receiptObjectKey(o)
 }
 
-func withinBudget(chosen []owed, budget int) []owed {
-	spent := 0
-	for i, n := range chosen {
-		if spent+n.requests > budget {
-			return chosen[:i]
-		}
-		spent += n.requests
-	}
-	return chosen
-}
-
-func (s repairViewOracle) dueNeeds(ctx context.Context, cutoff, now time.Time) ([]owed, error) {
-	rows, err := s.pool.Query(ctx, `select kind, object_id, object_name, repo, head_sha, suite_id, attempt, need,
+func (s *RepairStep) dueNeeds(ctx context.Context, q store.Queryer, cutoff, answersThrough, now time.Time) ([]owed, error) {
+	rows, err := q.Query(ctx, `select kind, object_id, object_name, repo, head_sha, suite_id, attempt, need,
 			origin, due, never_read, can_hold, requests
 		from (
 			select n.*, (n.read_at is null or n.read_at < n.origin) as never_read,
 				case when n.read_at is null or n.read_at < n.origin then
 					n.origin + case n.need
-						when 4 then interval '0' when 5 then interval '0'
+						when 4 then interval '0' when 5 then interval '0' when 12 then interval '0'
 						when 6 then $3::bigint * interval '1 microsecond'
 						when 9 then ($2::bigint + $1::bigint) * interval '1 microsecond'
 						else $2::bigint * interval '1 microsecond' end
@@ -67,19 +71,16 @@ func (s repairViewOracle) dueNeeds(ctx context.Context, cutoff, now time.Time) (
 		where d.due <= $4
 			and (d.need <> 9 or d.head_last_delivery_at is null
 				or d.head_last_delivery_at + $1::bigint * interval '1 microsecond' <= $4)
-			and not exists (select 1 from ci_receipt_debts r
-				where r.repo = lower(d.repo) and r.head_sha = d.head_sha and r.kind = d.kind
-					and r.object_id = d.object_id and r.context = d.object_name and r.attempt = d.attempt
-					and d.origin <= r.received_at
-					and (r.claimed_through >= r.raw_seq or
-						r.received_at <= $7 and r.stream_epoch =
-							(select stream_epoch from ci_event_positions where durable = 'dispatch-ci' and worker = 0)
-						and exists (select 1 from ci_receipt_uncovered u where
-							(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
-							(r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.stream_epoch, r.delivery_guid))))
+			and (d.need <> 12 or not `+gapCanGrow+` and not `+receiptsUnmatched+`)
+			and (d.need = 12 or not exists (select 1 from ci_receipt_debts u
+				where u.repo = lower(d.repo) and u.head_sha = d.head_sha
+					and (u.kind <> 'status' or d.kind = 'status' and u.context = d.object_name)
+					and u.raw_stream = $7
+					and u.stream_epoch = (select stream_epoch from ci_event_positions where durable = $8 and worker = 0)
+					and `+uncoveredReceipt+` and `+recoveryOwes("$1", "$9")+`))
 		order by d.never_read desc, d.due, d.need`,
-		(10 * time.Minute).Microseconds(), (2 * time.Minute).Microseconds(), (2 * time.Minute).Microseconds(), cutoff, now,
-		longestWait.Microseconds(), cutoff.Add(-12*time.Hour))
+		s.Waits.W.Microseconds(), s.Waits.G.Microseconds(), s.Waits.GJob.Microseconds(), cutoff, now,
+		longestWait.Microseconds(), s.Publisher.CopyStream(), copyPositionKey(s.Publisher.CopyStream()), answersThrough)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +92,7 @@ func (s repairViewOracle) dueNeeds(ctx context.Context, cutoff, now time.Time) (
 		err := row.Scan(&kind, &n.object.ID, &n.object.Name, &n.object.Repo, &n.object.HeadSHA, &n.suiteID, &attempt,
 			&n.need, &n.origin, &n.due, &n.neverRead, &n.canHold, &requests)
 		n.object.Kind, n.object.Attempt = kind, int(attempt)
-		n.requests = min(max(int(requests), 1), maxListingPages)
+		n.requests = min(max(int(requests), 1), suiteRunsMaxPages)
 		return n, err
 	})
 }
@@ -99,14 +100,16 @@ func (s repairViewOracle) dueNeeds(ctx context.Context, cutoff, now time.Time) (
 func choose(due []owed) []owed {
 	earliest := map[lanerepair.Object]owed{}
 	for _, n := range due {
-		if held, ok := earliest[n.key()]; !ok || n.due.Before(held.due) || n.due.Equal(held.due) && n.need < held.need {
+		held, ok := earliest[n.key()]
+		sooner := n.due.Before(held.due) || n.due.Equal(held.due) && n.need < held.need
+		if !ok || silentLast(n, held) < 0 || silentLast(n, held) == 0 && sooner {
 			earliest[n.key()] = n
 		}
 	}
 	quiet := map[string]owed{}
 	var chosen []owed
 	for _, n := range earliest {
-		if n.need != 9 {
+		if n.need != silentRun {
 			chosen = append(chosen, n)
 			continue
 		}
@@ -120,6 +123,8 @@ func choose(due []owed) []owed {
 	}
 	slices.SortFunc(chosen, func(a, b owed) int {
 		switch {
+		case silentLast(a, b) != 0:
+			return silentLast(a, b)
 		case a.neverRead != b.neverRead:
 			if a.neverRead {
 				return -1
@@ -133,6 +138,16 @@ func choose(due []owed) []owed {
 		return strings.Compare(fmt.Sprint(a.key()), fmt.Sprint(b.key()))
 	})
 	return chosen
+}
+
+func silentLast(a, b owed) int {
+	switch {
+	case a.need == b.need || a.need != silentRun && b.need != silentRun:
+		return 0
+	case a.need == silentRun:
+		return 1
+	}
+	return -1
 }
 
 func quietFirst(a, b owed) bool {
