@@ -206,9 +206,20 @@ func (s *DispatchSessions) Read(ctx context.Context, request listenerwire.SendsR
 	}
 }
 
+// resolve refuses for a send, acts, the outcome of a read. That tells nothing of a hand-off that the
+// endpoint may have made.
 func (s *DispatchSessions) resolve(ctx context.Context, request any, id string, acts bool) (listenerwire.SendsResolveAnswer, error) {
 	return callDispatch(ctx, s, native.DispatchEndpointSendsResolve, request, acts, listenerwire.DecodeSendsResolveAnswer, func(a listenerwire.SendsResolveAnswer) error {
-		return dispatchAnswerError(id, a.RequestID, a.Outcome, a.Reason, a.Error, a.RetryAfterMs)
+		err := dispatchAnswerError(id, a.RequestID, a.Outcome, a.Reason, a.Error, a.RetryAfterMs)
+		if err != nil || !acts {
+			return err
+		}
+		switch a.Outcome {
+		case listenerwire.DispatchOutcomeConnected, listenerwire.DispatchOutcomeNoReceiver, listenerwire.DispatchOutcomeStopped, listenerwire.DispatchOutcomeHandedOff,
+			listenerwire.DispatchOutcomeUnknown, listenerwire.DispatchOutcomeRefused, listenerwire.DispatchOutcomeOutsideProjects:
+			return nil
+		}
+		return fmt.Errorf("the outcome %q answers no send", a.Outcome)
 	})
 }
 

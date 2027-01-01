@@ -26,7 +26,7 @@ import (
 func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 	t.Parallel()
 	for _, operation := range []string{"Follows", "Resolve"} {
-		for _, cause := range []string{"nobody listening", "refilling", "too_large", "busy", "bad_request", "timeout", "lost connection", "undecodable", "another request_id", "refused replies"} {
+		for _, cause := range []string{"nobody listening", "refilling", "too_large", "busy", "bad_request", "timeout", "lost connection", "undecodable", "another request_id", "the outcome of a read", "refused replies"} {
 			t.Run(operation+"/"+cause, func(t *testing.T) {
 				t.Parallel()
 				seed, public := testnats.User(t)
@@ -74,6 +74,8 @@ func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 							answer["error"] = "wrong request"
 						case "bad_request":
 							answer["outcome"], answer["error"] = "bad_request", "the endpoint refused these fields"
+						case "the outcome of a read":
+							answer["outcome"] = "not_found"
 						default:
 							answer["outcome"], answer["reason"], answer["error"], answer["retry_after_ms"] = "unavailable", cause, "the endpoint's words", 1234
 						}
@@ -110,7 +112,7 @@ func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 				case cause == "bad_request":
 					require.ErrorAs(t, err, &bad)
 					require.Equal(t, "the endpoint refused these fields", bad.Words)
-				case operation == "Resolve" && (cause == "timeout" || cause == "lost connection" || cause == "undecodable" || cause == "another request_id"):
+				case operation == "Resolve" && (cause == "timeout" || cause == "lost connection" || cause == "undecodable" || cause == "another request_id" || cause == "the outcome of a read"):
 					require.ErrorAs(t, err, &maybe)
 				default:
 					require.ErrorAs(t, err, &unavailable)
