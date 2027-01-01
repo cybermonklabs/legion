@@ -96,6 +96,7 @@ const windowReadinessDue = `with open_pulls as (
 		w.repo is not null and coalesce(w.github_readiness_census_failures, 0) = 0
 			and coalesce(` + windowReadinessLastAttempt + `, '-infinity') <= statement_timestamp() - $4::interval as recovery_owed,
 		coalesce(w.github_readiness_retry_at > statement_timestamp(), false) as census_backoff,
+		` + windowReadinessLastAttempt + ` as census_at, w.github_readiness_retry_at as census_retry_at,
 		coalesce(f.github_readiness->>'non_candidate' = 'true' and f.github_readiness->>'review' = 'REVIEW_REQUIRED'
 			and f.github_readiness#>'{rules,required}' not in ('[]'::jsonb, 'null'::jsonb)
 			and f.github_readiness->>'repository_id' = h.pull_repository_id::text
@@ -136,8 +137,10 @@ const windowReadinessDue = `with open_pulls as (
 				then coalesce(pending_merge_at, read_at) + $3::interval
 				when evidence->>'non_candidate' is distinct from 'true' or mergeability_retried is not true
 				then read_at + $2::interval end end,
-		case when review_policy and (census_backoff or not (listing_owed or recovery_owed))
-			then date_bin($2::interval, read_at, timestamptz '2000-01-01 00:00:00+00') + $2::interval end,
+		case when review_policy and census_backoff then
+				case when read_at + $2::interval <= census_retry_at - $2::interval then read_at + $2::interval end
+			when review_policy and not (listing_owed or recovery_owed)
+			then date_bin($2::interval, read_at, coalesce(census_at, timestamptz '2000-01-01 00:00:00+00')) + $2::interval end,
 		case when not listing_owed and empty_at > coalesce(read_at, '-infinity') then empty_at + $2::interval end,
 		case when read_at < invalidated_at + $2::interval then invalidated_at + $2::interval end
 	) as due_at from observations o
@@ -381,10 +384,7 @@ func (r *WindowReconcile) refreshGitHubReadinessPass(ctx context.Context, repos 
 	defer stopWrites()
 	ctx = context.WithValue(ctx, readinessWriteContextKey{}, writes)
 	cost := windowPassCost{lane: githubapp.GraphQLTargeted, queryShare: windowReadinessEventShare}
-	if r.clock.Now().Before(r.readinessCarryAt.Add(windowReadinessSweepInterval)) {
-		cost.readinessRules = r.readinessRuleCarry
-	}
-	r.readinessRuleCarry = nil
+	cost.readinessRules = r.carriedReadinessRules(ctx)
 	var errs []error
 	var progress readinessRepairProgress
 	for i, full := range repos {
@@ -430,12 +430,35 @@ func (r *WindowReconcile) refreshGitHubReadinessPass(ctx context.Context, repos 
 		errs = append(errs, failure)
 	}
 	if progress.more || progress.resumeRepo != "" {
-		maps.DeleteFunc(cost.readinessRules, func(_ windowReadinessRuleKey, result windowReadinessRuleResult) bool {
-			return result.err != nil
-		})
-		r.readinessRuleCarry, r.readinessCarryAt = cost.readinessRules, r.clock.Now()
+		r.readinessRuleCarry = make(map[windowReadinessRuleKey]windowReadinessRuleResult, len(cost.readinessRules))
+		for key, result := range cost.readinessRules {
+			if result.err == nil {
+				result.carried = true
+				r.readinessRuleCarry[key] = result
+			}
+		}
 	}
 	return progress, errors.Join(errs...)
+}
+
+func (r *WindowReconcile) carriedReadinessRules(ctx context.Context) map[windowReadinessRuleKey]windowReadinessRuleResult {
+	carry := r.readinessRuleCarry
+	r.readinessRuleCarry = nil
+	policyAt := make(map[string]time.Time)
+	for key, result := range carry {
+		at, ok := policyAt[key.repo]
+		if !ok {
+			_, read, err := r.readReadinessPolicies(ctx, key.repo)
+			if err != nil {
+				return nil
+			}
+			at, policyAt[key.repo] = read, read
+		}
+		if !at.Equal(result.policyAt) {
+			delete(carry, key)
+		}
+	}
+	return carry
 }
 
 func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full string, cost *windowPassCost) (more, waits bool, err error) {

@@ -63,6 +63,7 @@ type windowReadinessRuleResult struct {
 	err      error
 	started  time.Time
 	policyAt time.Time
+	carried  bool
 }
 
 func (c *windowPassCost) rememberReadinessRules(repo windowRepo, rules windowRulesRead, err error, started, policyAt time.Time) windowReadinessRuleResult {
@@ -279,6 +280,9 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	}
 	ref := windowReadinessRulesRef(p)
 	result, ok := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]
+	if ok && result.carried && !started.Before(result.started.Add(windowReadinessSweepInterval)) {
+		ok = false
+	}
 	if !ok {
 		rulesStarted, err := r.windowClock(ctx)
 		if err != nil {
