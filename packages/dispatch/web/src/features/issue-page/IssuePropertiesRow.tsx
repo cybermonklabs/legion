@@ -1,3 +1,4 @@
+import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
@@ -13,7 +14,6 @@ import {
   pageWaitingChip,
 } from "../../theme/classes";
 import {
-  focusVisibleRing,
   pageInkText,
   pageLineBorder,
   pageMutedText,
@@ -67,7 +67,7 @@ export function IssuePropertiesRow({
 
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b px-3.5 pt-1 pb-2.5 text-sm leading-5 min-[761px]:gap-x-3 min-[761px]:px-7 min-[761px]:pt-0.5 min-[761px]:pb-[7px] ${pageLineBorder} ${pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1 text-sm min-[761px]:gap-x-3 min-[761px]:px-6 md:any-pointer-coarse:gap-y-2 md:any-pointer-coarse:pb-2 ${pageLineBorder} ${pageMutedText}`}
       data-testid="issue-state-actions"
     >
       {}
@@ -98,7 +98,7 @@ export function IssuePropertiesRow({
         <WaitingCount count={waiting.length} issueKey={issue.key} />
       ) : agentsTurn > 0 && knowsWhoseTurn ? (
         <span
-          className={`inline-flex shrink-0 items-center text-xs leading-[22px] font-semibold ${pageQuietText}`}
+          className={`inline-flex shrink-0 items-center text-xs font-semibold ${pageQuietText}`}
           data-testid="issue-whose-turn"
           {...pageChrome}
         >
@@ -146,19 +146,28 @@ export function IssuePropertiesRow({
 function WaitingCount({ count, issueKey }: { count: number; issueKey: string }): ReactNode {
   const press = useWaitingPress(issueKey);
   return (
-    <button
-      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs leading-[22px] font-semibold ${pageWaitingChip} ${focusVisibleRing}`}
-      data-testid="issue-whose-turn"
-      onClick={press}
-      type="button"
-      {...pageChrome}
-    >
-      <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${pageWaitingBg}`} />
-      {}
-      <span>
-        {PROPERTY_LABELS.waiting_on_you} (<span {...authorText}>{count}</span>)
+    <PaletteScope name="page">
+      <span
+        className={`inline-flex min-h-9 max-w-full shrink-0 rounded-full border text-xs font-semibold md:min-h-7 any-pointer-coarse:my-1 ${pageWaitingChip}`}
+      >
+        <TextButton
+          corner="full"
+          data-testid="issue-whose-turn"
+          onClick={press}
+          tone="inherit"
+          wrap
+          {...pageChrome}
+        >
+          <span className="flex items-center gap-1 px-2">
+            <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${pageWaitingBg}`} />
+            {}
+            <span>
+              {PROPERTY_LABELS.waiting_on_you} (<span {...authorText}>{count}</span>)
+            </span>
+          </span>
+        </TextButton>
       </span>
-    </button>
+    </PaletteScope>
   );
 }
 
@@ -196,7 +205,7 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
     CONTROL_LABELS.count_done,
   ].join(" ");
   return (
-    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 min-[761px]:contents">
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 min-[761px]:contents any-pointer-coarse:-my-1">
       {}
       <span
         aria-label={childrenName}
@@ -209,10 +218,10 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
           {CONTROL_LABELS.children} <span {...authorText}>{done}</span> {CONTROL_LABELS.count_of}{" "}
           <span {...authorText}>{childIssues.length}</span>
         </span>
-        <span aria-hidden="true" className="inline-flex w-12 shrink-0 gap-0.5 min-[761px]:w-16">
+        <span aria-hidden="true" className="inline-flex w-12 shrink-0 gap-px min-[761px]:w-16">
           {childIssues.length > MOST_SEGMENTS ? (
             <span
-              className={`relative block h-2 flex-1 overflow-hidden rounded-sm ${pageSegmentBg}`}
+              className={`relative block h-2 flex-1 overflow-hidden rounded-full ${pageSegmentBg}`}
             >
               <span
                 className={`absolute inset-y-0 left-0 block ${pageSegmentDoneBg}`}
@@ -222,7 +231,7 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
           ) : (
             childIssues.map((child, index) => (
               <span
-                className={`block h-2 flex-1 rounded-sm ${
+                className={`block h-2 flex-1 rounded-full ${
                   index < done
                     ? pageSegmentDoneBg
                     : index < done + moving
@@ -237,7 +246,7 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
       </span>
       <span
         aria-label={subtreeName}
-        className={`shrink-0 text-xs leading-5 ${pageMutedText}`}
+        className={`shrink-0 text-xs ${pageMutedText}`}
         data-testid="issue-progress-subtree"
         role="img"
         {...pageChrome}
@@ -257,7 +266,7 @@ export function HeaderLabels({
   onOpenAll: () => void;
 }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
-  const count = useRef<HTMLButtonElement>(null);
+  const count = useRef<HTMLSpanElement>(null);
   const key = labels.join("\n");
   const [fit, setFit] = useState<KeyedLabelsFit | null>(null);
   const drawn = fit?.key === key ? fit : null;
@@ -362,32 +371,33 @@ export function HeaderLabels({
     <>
       {}
       <div
-        className={`flex h-[20px] min-w-0 flex-[1_1_0] flex-wrap gap-1.5 overflow-hidden ${measuring ? "invisible" : ""}`}
+        className={`flex h-5 min-w-0 flex-[1_1_0] flex-wrap gap-1 overflow-hidden ${measuring ? "invisible" : ""}`}
         data-testid="issue-header-labels"
         ref={box}
         style={drawn?.boxMinWidth === undefined ? undefined : { minWidth: drawn.boxMinWidth }}
       >
-        <span aria-hidden="true" className="-mr-1.5 h-[20px] w-0 shrink-0" />
+        <span aria-hidden="true" className="-mr-1 h-5 w-0 shrink-0" />
         {labels.slice(0, drawn?.shown ?? labels.length).map((label) => (
           <HeaderLabelChip key={label} label={label} words={PAGE_WORDS} />
         ))}
       </div>
       {left === 0 ? null : (
-        <button
-          className={`inline-flex min-h-6 shrink-0 items-center text-xs leading-5 font-semibold tabular-nums underline underline-offset-[3px] ${pageInkText} ${focusVisibleRing} ${measuring ? "invisible" : ""}`}
+        <span
+          className={`inline-flex min-h-6 shrink-0 text-xs font-semibold tabular-nums any-pointer-coarse:my-2 md:any-pointer-coarse:my-1 ${pageInkText} ${measuring ? "invisible" : ""}`}
           data-testid="issue-labels-left"
-          onClick={onOpenAll}
           ref={count}
           style={drawn?.countWidth === undefined ? undefined : { minWidth: drawn.countWidth }}
-          type="button"
-          {...pageChrome}
         >
-          {}
-          <span>
-            +<span {...authorText}>{left}</span>{" "}
-            {left === 1 ? CONTROL_LABELS.labels_left_one : CONTROL_LABELS.labels_left_many}
-          </span>
-        </button>
+          <PaletteScope name="page">
+            <TextButton onClick={onOpenAll} tone="inherit" wrap {...pageChrome}>
+              {}
+              <span className="underline underline-offset-[3px]">
+                +<span {...authorText}>{left}</span>{" "}
+                {left === 1 ? CONTROL_LABELS.labels_left_one : CONTROL_LABELS.labels_left_many}
+              </span>
+            </TextButton>
+          </PaletteScope>
+        </span>
       )}
     </>
   );

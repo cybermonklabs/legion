@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The listener no longer sends a session up to 72 hours of its mail again when NATS answers with an old end of the stream. It took an end before the session's position for lost messages after one second. Where the stream has more than one copy, it now keeps the session's consumer, goes on delivering from it and asks again every five seconds. It starts at the oldest message only once a stored message shows that the stream lost messages, or once the end has not moved for two minutes. A registration that needs a new consumer meanwhile is answered `503 consumer_error`, and the client sends it again. A registration that finds its consumer is told of missing messages only once the loss is known. Where the listener starts the session at the oldest message by itself, the first message that comes tells the session of the gap.
+time: 2026-12-30T22:00:00Z
+custom:
+  Issue: INFRA-7368

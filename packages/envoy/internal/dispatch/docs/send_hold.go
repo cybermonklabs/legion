@@ -93,6 +93,12 @@ func (instance *roomInstance) deliverableLocked(position, parked uint64) bool {
 	return !slices.ContainsFunc(delivery.repairs, func(repair openRepair) bool { return repair.seq <= position })
 }
 
+func (instance *roomInstance) storedThrough(position uint64) bool {
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	return instance.delivery.failure == nil && instance.deliverableLocked(position, 0)
+}
+
 func (instance *roomInstance) deliveryFailure() error {
 	if instance == nil {
 		return nil

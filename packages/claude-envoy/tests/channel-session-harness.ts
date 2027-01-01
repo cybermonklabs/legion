@@ -1,4 +1,4 @@
-import { test } from "bun:test"
+import { afterEach, test } from "bun:test"
 import { randomBytes } from "node:crypto"
 import { appendFile, mkdir } from "node:fs/promises"
 import { join } from "node:path"
@@ -460,7 +460,12 @@ export function observedClient(client: FakeClient): {
   }
 }
 
+const hostWrites = new Set<Promise<void>>()
+
 export function useScratchState(): TemporaryDirectoryMaker {
+  afterEach(async () => {
+    await Promise.allSettled(hostWrites)
+  })
   return temporaryDirectories("claude-envoy-state")
 }
 
@@ -573,8 +578,16 @@ function writesRows(
         uuid: notification.inputUuid ?? crypto.randomUUID(),
         message: { role: "user", content: notification.content },
       }
-      await mkdir(project, { recursive: true })
-      await appendFile(join(project, `${sessionId}.jsonl`), `${JSON.stringify(row)}\n`)
+      const write = (async () => {
+        await mkdir(project, { recursive: true })
+        await appendFile(join(project, `${sessionId}.jsonl`), `${JSON.stringify(row)}\n`)
+      })()
+      hostWrites.add(write)
+      try {
+        await write
+      } finally {
+        hostWrites.delete(write)
+      }
       return outcome
     },
   }
@@ -602,10 +615,8 @@ export function optionsWithoutRecords(
   return { ...baseOptions(identity, stateDirectory), ...extra }
 }
 
-export function sessionOptions(
-  ...args: Parameters<typeof optionsWithoutRecords>
-): UnrecordedOptions {
-  return optionsWithoutRecords(...args)
+export function sessionOptions(...args: Parameters<typeof optionsWithRecords>): RecordedOptions {
+  return optionsWithRecords(...args)
 }
 
 export const PATHS = [

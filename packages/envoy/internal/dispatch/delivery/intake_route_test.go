@@ -14,7 +14,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -185,7 +184,9 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 		})
 	})
 	natsClient := intakeTestClient(t)
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake.mergedHeadRecords = recordsOfOneSuccess()
+	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
 	topic := contracts.GithubResourceSubject("acme", "widgets", "pr", "7")
@@ -216,7 +217,7 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 }
 
 // If this test fails because it is brittle, delete it.
-func TestIntakeWarnsOfAWorkflowRunWhoseRunIDIsNotAString(t *testing.T) {
+func TestIntakeGivesUpAWorkflowRunWhoseRunIDIsNotAString(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -231,18 +232,9 @@ func TestIntakeWarnsOfAWorkflowRunWhoseRunIDIsNotAString(t *testing.T) {
 		`{"kind":"workflow","action":"completed","repo":"acme/widgets","path":".github/workflows/deploy.yml","run_id":["1"]}`)
 	awaitAcknowledged(t, natsClient)
 
-	warned := false
-	for _, record := range logs() {
-		if record["level"] == "WARN" && record["msg"] == "dispatch delivery: process event" && record["subject"] == topic &&
-			strings.HasPrefix(fmt.Sprint(record["error"]), `workflow envelope: malformed run_id ""`) {
-			warned = true
-		}
-		if record["level"] == "ERROR" && strings.HasPrefix(fmt.Sprint(record["msg"]), "dispatch delivery:") {
-			t.Errorf("intake logged an ERROR for a workflow run whose run_id is not a string: %v", record)
-		}
-	}
-	if !warned {
-		t.Errorf("no WARN \"dispatch delivery: process event\" naming the malformed run_id for %s; logged %v", topic, logs())
+	if lost := messagesOf(logs(), eventGivenUpLine); len(lost) != 1 || lost[0]["level"] != "ERROR" || lost[0]["part"] != string(partDeployRun) || lost[0]["subject"] != topic ||
+		!strings.HasPrefix(fmt.Sprint(lost[0]["error"]), errMalformedPayload.Error()+": the run_id of a workflow run of acme/widgets: ") {
+		t.Errorf("the lines of what was given up are %v, want one ERROR of the deploy run that names %s and the malformed run_id; logged %v", lost, topic, logs())
 	}
 	settings, err := GetSettings(ctx, pool)
 	if err != nil {
@@ -276,12 +268,12 @@ func TestIntakeLogsAMalformedEnvelopePayload(t *testing.T) {
 
 			logged := false
 			for _, record := range logs() {
-				if record["level"] == "ERROR" && record["msg"] == "dispatch delivery: decode envelope payload" && record["subject"] == topic {
+				if record["level"] == "ERROR" && record["msg"] == eventGivenUpLine && record["part"] == string(partEnvelope) && record["subject"] == topic {
 					logged = true
 				}
 			}
 			if !logged {
-				t.Errorf("no ERROR \"dispatch delivery: decode envelope payload\" for %s; logged %v", topic, logs())
+				t.Errorf("no ERROR %q of the envelope for %s; logged %v", eventGivenUpLine, topic, logs())
 			}
 			settings, err := GetSettings(ctx, pool)
 			if err != nil {
@@ -466,7 +458,7 @@ func TestReviewIntakeRecordsTheSameDeliveryOnlyForAnEnrolledRepository(t *testin
 			if err != nil || ack.Sequence == 0 || ack.Duplicate {
 				t.Fatalf("the fresh stream did not store the review: %+v, %v", ack, err)
 			}
-			stored, err := client.JS().GetMsg(bus.Stream, ack.Sequence)
+			stored, err := client.JS().GetMsg(testnatsstream.NotificationsStream, ack.Sequence)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -598,8 +590,8 @@ func TestAMalformedWindowEventReturnsItsSourceWithoutParking(t *testing.T) {
 	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	envelope := &contracts.Envelope{SourceEventID: "delivery-no-review-id", Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice"}`}
 	for range 2 {
-		if handled, err := in.route(ctx, nil, envelope); !errors.Is(err, errWindowMalformed) || handled {
-			t.Fatalf("route of a review the window cannot record = %t, %v; want not handled and malformed", handled, err)
+		if handled, failures := in.route(ctx, nil, envelope); !errors.Is(joined(failures), errWindowMalformed) || handled {
+			t.Fatalf("route of a review the window cannot record = %t, %v; want not handled and malformed", handled, failures)
 		}
 	}
 	var gaps int

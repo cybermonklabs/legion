@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
@@ -24,10 +25,6 @@ func routeOwnRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 		codes = append(codes, apicode.ActorKind)
 	}
 	return codes
-}
-
-func handlerRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
-	return append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
 }
 
 func handlerOnlyRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
@@ -52,23 +49,24 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 		return nil
 	}
 	p, facts := mountedPolicy(route), routeFactsOf(route)
+	handlerCodes := append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
 	return &apirefusal.RoutePolicy{
 		Route:        route.Method + " " + route.Pattern,
-		HandlerCodes: apicode.NewSet(append(handlerRefusalCodes(p, facts), apicode.DatabaseUnavailable)...),
+		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable)...),
 		LayerCodes: apicode.NewSet(slices.Concat(operationCodes(p, facts), []apicode.Code{
 			apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
 		}, slowWriteLayerCodes())...),
 		CheckLayer: true,
-		Report:     routePolicyReport,
+		Hooks:      routePolicyHooks(),
 	}
 }
 
 func planWritePolicy(route core.ApiRoute, policy *apirefusal.RoutePolicy) *apirefusal.RoutePolicy {
-	if policy == nil || !goingWriteRoute(route.Method, route.Pattern) {
+	if policy == nil || !apigoing.GoingWriteRoute(route.Method, route.Pattern) {
 		return policy
 	}
 	planned := *policy
-	planned.HandlerCodes = policy.HandlerCodes.With(apicode.GoingPlanChanged)
+	planned.HandlerCodes = policy.HandlerCodes.With(apicode.GoingPlanChanged, apicode.IssueChanged, apicode.NotFound)
 	return &planned
 }
 
@@ -77,5 +75,3 @@ func withinHandlerScope(handler http.HandlerFunc) http.HandlerFunc {
 		handler(w, r.WithContext(apirefusal.WithHandlerScope(r.Context())))
 	}
 }
-
-var routePolicyReport func(apirefusal.Violation)

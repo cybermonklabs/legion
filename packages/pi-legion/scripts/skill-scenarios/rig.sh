@@ -259,7 +259,7 @@
 # URLs name, which the batch uses and leaves running: that is how a batch runs where there is no
 # docker. The two Optional entries below say what each given server must be: the Postgres on this
 # machine, and a NATS of the batch's own on this machine's loopback, which the batch provisions
-# with every bucket a listener copies before its listener starts (fixturebuckets). Each run gets
+# with the operator-managed buckets before its listener starts (fixturebuckets). Each run gets
 # a Dispatch of its own (own_dispatch): a database named after the run's directory (run_<id>) in
 # the batch's Postgres, and the e2e harness's real Go Dispatch server
 # (packages/dispatch/e2e/run-server.sh) on that database, seeded and read back through its API
@@ -402,8 +402,8 @@
 #                                 of the batch's own: the listener, every tester-proof run's agent
 #                                 (as ENVOY_NATS_URL) and a forward run's Dispatch for a world with
 #                                 comments get this URL, so never give a pod's own ENVOY_NATS_URL
-#                                 or a shared hub here. The batch provisions it with every bucket a
-#                                 listener copies before its listener starts (fixturebuckets), so
+#                                 or a shared hub here. The batch provisions the operator-managed
+#                                 buckets before its listener starts (fixturebuckets), so
 #                                 it must name one server, with no `,` list nats.go would dial any
 #                                 server of, on this machine's loopback
 # Set both and the batch starts no container, so it needs neither docker nor a docker daemon. It
@@ -1558,17 +1558,19 @@ current_prebuilt() {
 }
 
 rig_program() {
-  local into=$1 name=$2 checkout=$3 output=$4 pkg=$5 locked=${6:-} log=${7:-} supplied tags=()
+  local into=$1 name=$2 checkout=$3 output=$4 pkg=$5 locked=${6:-} log=${7:-} supplied helper flags=()
   supplied=${!name:-}
-  [ "$pkg" = ./cmd/dispatch ] && tags=(-tags testhooks)
+  [ "$pkg" = ./cmd/dispatch ] && flags=(-tags testhooks)
   if { [ -n "$supplied" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$checkout"; then
     [ -n "$supplied" ] && [ -x "$supplied" ] || { echo "skill-scenarios: $name is missing or not executable: $supplied" >&2; return 1; }
     printf -v "$into" '%s' "$supplied"
   else
+    helper=$checkout/packages/envoy/scripts/nats-server-stamp.sh
+    [ "$pkg" != ./internal/testnats/cmd/fixturebuckets ] || [ ! -f "$helper" ] || mapfile -t flags < <("$helper")
     if [ "$locked" = locked ]; then
-      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${tags[@]}" "$pkg") 2>>"$log" || return 1
+      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${flags[@]}" "$pkg") 2>>"$log" || return 1
     else
-      (cd "$checkout/packages/envoy" && go build -o "$output" "${tags[@]}" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && go build -o "$output" "${flags[@]}" "$pkg") || return 1
     fi
     printf -v "$into" '%s' "$output"
   fi
@@ -1579,7 +1581,7 @@ listener_up() {
   rig_program listener_binary SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$S/envoy-listener" ./cmd/listener
   rig_program fixture_binary SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS "$root" "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
   FIXTUREBUCKETS_URL=$nats_url "$fixture_binary" >"$S/logs/fixturebuckets.log" 2>&1 ||
-    fail "fixturebuckets could not provision the NATS at $nats_at with the buckets a listener copies; see $S/logs/fixturebuckets.log"
+    fail "fixturebuckets could not provision the NATS at $nats_at with the operator-managed buckets; see $S/logs/fixturebuckets.log"
   openssl rand -hex 24 | owner_only "$S/envoy-token"
   printf 'e2e-token\n' | owner_only "$S/dispatch-token"
   start_listener
@@ -1656,8 +1658,8 @@ start_dispatch() {
     DISPATCH_E2E_SERVER_BIN="$server" \
     start_listening dispatch "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
     'dispatch: listening".*["=]127\.0\.0\.1:([0-9]+)' dispatch_port bash "$checkout/packages/dispatch/e2e/run-server.sh"
-  await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v1/whoami" \
-    curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v1/whoami"
+  await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v2/me" \
+    curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v2/me"
 }
 
 start_broker() {
@@ -1786,9 +1788,9 @@ services_up() {
       fail "SKILL_SCENARIOS_POSTGRES_URL is a URL pg-url.sh refuses, for the reason on the line above: pg_sql and safe_url take its password out with pg-url.sh, so the batch could neither reach that server nor name it"
     run_database_url_env run_url SKILL_SCENARIOS_POSTGRES_URL run_placeholder "each run's Dispatch opens its database there" || fail "$run_url"
     [[ $SKILL_SCENARIOS_NATS_URL != *,* ]] ||
-      fail "SKILL_SCENARIOS_NATS_URL names a list of servers (it holds a ','), and nats.go would dial any of them: the batch provisions one NATS of its own with every bucket a listener copies, so give it that server alone"
+      fail "SKILL_SCENARIOS_NATS_URL names a list of servers (it holds a ','), and nats.go can dial any of them. Give the batch the one server where fixturebuckets will create the operator-managed buckets."
     endpoint=$(nats_endpoint "$SKILL_SCENARIOS_NATS_URL") ||
-      fail "SKILL_SCENARIOS_NATS_URL must name one server on this machine's loopback (127.0.0.1, localhost or ::1), and it names none the batch can read as one: the batch provisions that server with every bucket a listener copies (fixturebuckets), which provisions only a server on this machine's loopback"
+      fail "SKILL_SCENARIOS_NATS_URL must name one server on this machine's loopback (127.0.0.1, localhost or ::1) so fixturebuckets can create the operator-managed buckets there."
     endpoint_host=${endpoint% *} nats_port=${endpoint##* }
     nats_at=$endpoint_host:$nats_port
     [[ $endpoint_host != *:* ]] || nats_at="[$endpoint_host]:$nats_port"

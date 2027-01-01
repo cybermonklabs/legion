@@ -29,10 +29,20 @@ lines_in() { printf '%s\n' "$1" | sed '/^$/d' | wc -l; }
 
 cleanup() {
   local status=$? ended
+  trap '' INT TERM
   ended=$(run_status "$status")
-  docker rm -f "$cluster-driver" >/dev/null 2>&1 || true
-  kind_sandbox_teardown "$ended" "$evidence"
-  rm -rf "$work"
+  if ! kind_sandbox_remove_container "$cluster-driver" && run_passed "$status"; then
+    check="the removal of container $cluster-driver"
+    status=1
+  fi
+  if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "shared clone kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "shared clone kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
@@ -41,13 +51,14 @@ trap cleanup EXIT
 
 worker_image() {
   if [ -n "${LEGION_E2E_IMAGE:-}" ]; then
-    echo "$LEGION_E2E_IMAGE"
+    image=$LEGION_E2E_IMAGE
     return
   fi
   local head
   head=$(git -C "$root" rev-parse HEAD)
-  kind_sandbox_worker_image "$head" ||
+  kind_sandbox_worker_image "$head" >/dev/null ||
     fail "No worker image for $head. Run gh workflow run release.yaml --ref main -f source_commit=$head and wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
+  image=$kind_sandbox_image
 }
 
 begin prerequisites
@@ -62,13 +73,13 @@ else
 fi
 note "kind $("$kind_bin" version)${kind_node_image:+, node image $kind_node_image}"
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar has no --zstd; install GNU tar 1.31 or later"
-image=$(worker_image)
+worker_image
 [[ $image == *@sha256:* ]] || fail "LEGION_E2E_IMAGE must name the worker image by digest (<image>@sha256:<64 hex>)"
 note "worker image $image, for $(git -C "$root" rev-parse HEAD)"
 pass
 
 begin binaries
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/shared-clone.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/shared-clone.test" ./internal/daemon
 pass
 
 begin cluster

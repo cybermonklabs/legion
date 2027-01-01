@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -17,53 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func openSessionTuplesStore(t *testing.T) (*Store, RowSecurityList) {
-	t.Helper()
-	database := openTestStore(t)
-	classes := graphPropagationClasses()
-	installPropagation(t, database, classes, graphRowSecurityTables...)
-	setSessionHistory(t, database, "-infinity")
-	for _, project := range []string{"ALPHA", "BETA"} {
-		plant(t, database, "projects", map[string]any{"key": project})
-	}
-	applySessionTuplesControl(t, database, classes)
-	return database, classes
-}
-
 func sessionTupleNode(t *testing.T, database *Store, kind, id string) {
 	t.Helper()
 	changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		values ($1::text, $2::text, $1::text, 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`, kind, id)
-}
-
-func sessionTupleSeed(t *testing.T, database *Store, session string, incoming, outgoing, values int) {
-	t.Helper()
-	changeRow(t, database, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select 'person', 'carol', 'mentions', 'session', $1::text, '2026-12-27'::timestamptz + n * interval '1 microsecond', '{"kind":"user","id":"carol"}', 0
-		from generate_series(1, $2::integer) n`, session, incoming)
-	changeRow(t, database, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select 'session', $1::text, 'mentions', 'person', 'carol', '2026-12-27'::timestamptz + n * interval '1 microsecond', '{"kind":"user","id":"carol"}', 0
-		from generate_series(1, $2::integer) n`, session, outgoing)
-	changeRow(t, database, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select 'session', $1::text, 'attribute', 'value', n::text, now(), '{"kind":"user","id":"carol"}', 0
-		from generate_series(1, $2::integer) n`, session, values)
-}
-
-func sessionTupleUse(t *testing.T, database *Store, session, project string) {
-	t.Helper()
-	settled, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: session, Person: "carol", Project: project, Projects: []string{project}, Broker: true})
-	if err != nil || !settled {
-		t.Fatalf("record session %s: settled=%t error=%v", session, settled, err)
-	}
-}
-
-func sessionTupleMarked(t *testing.T, database *Store, session string) bool {
-	t.Helper()
-	var marked bool
-	if err := database.Pool.QueryRow(t.Context(), "select "+SessionTuplesMarkedSQL("$1"), session).Scan(&marked); err != nil {
-		t.Fatal(err)
-	}
-	return marked
 }
 
 func drainSessionTupleTest(t *testing.T, database *Store, session string, rows int) int {
@@ -94,34 +53,40 @@ func requireSessionTupleProject(t *testing.T, database *Store, session, project 
 	}
 }
 
-func TestSessionTuplesProof01LargeSessionCommitsBeforeAndAfterFill(t *testing.T) {
-	for _, filled := range []bool{false, true} {
-		t.Run(fmt.Sprint(filled), func(t *testing.T) {
-			database, _ := openSessionTuplesStore(t)
-			if filled {
-				changeRow(t, database, `insert into key_fills(table_name, started_at, done_at) values ('graph_tuples', now(), now())`)
-			}
-			sessionTupleSeed(t, database, "crowded", 14000, 0, 0)
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-			defer cancel()
-			if _, err := RecordSessionUse(ctx, database.Pool, SessionUse{Session: "crowded", Person: "carol"}); err != nil {
-				t.Fatalf("first use with 14000 tuples: %v", err)
-			}
-			projectCtx, cancelProject := context.WithTimeout(t.Context(), time.Second)
-			defer cancelProject()
-			settled, err := RecordSessionUse(projectCtx, database.Pool, SessionUse{Session: "crowded", Person: "carol", Project: "ALPHA", Projects: []string{"ALPHA"}, Broker: true})
-			if err != nil || !settled {
-				t.Fatalf("first project with 14000 tuples: settled=%t error=%v", settled, err)
-			}
-			if !sessionTupleMarked(t, database, "crowded") {
-				t.Fatal("large first placement committed without its mark")
-			}
-			if got := drainSessionTupleTest(t, database, "crowded", 100); got != 14000 {
-				t.Fatalf("walk updated %d tuples, want 14000", got)
-			}
-			requireSessionTupleProject(t, database, "crowded", "ALPHA")
-		})
+//nolint:paralleltest // each use of its session must commit within 1 s of real time, a wall-clock bound the load of parallel tests could push past.
+func TestSessionTuplesProof01LargeSessionCommitsBeforeFill(t *testing.T) {
+	requireLargeSessionCommits(t, false)
+}
+
+//nolint:paralleltest // each use of its session must commit within 1 s of real time, a wall-clock bound the load of parallel tests could push past.
+func TestSessionTuplesProof01LargeSessionCommitsAfterFill(t *testing.T) {
+	requireLargeSessionCommits(t, true)
+}
+
+func requireLargeSessionCommits(t *testing.T, filled bool) {
+	database, _ := openSessionTuplesStore(t)
+	if filled {
+		changeRow(t, database, `insert into key_fills(table_name, started_at, done_at) values ('graph_tuples', now(), now())`)
 	}
+	sessionTupleSeed(t, database, "crowded", 14000, 0, 0)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := RecordSessionUse(ctx, database.Pool, SessionUse{Session: "crowded", Person: "carol"}); err != nil {
+		t.Fatalf("first use with 14000 tuples: %v", err)
+	}
+	projectCtx, cancelProject := context.WithTimeout(t.Context(), time.Second)
+	defer cancelProject()
+	settled, err := RecordSessionUse(projectCtx, database.Pool, SessionUse{Session: "crowded", Person: "carol", Project: "ALPHA", Projects: []string{"ALPHA"}, Broker: true})
+	if err != nil || !settled {
+		t.Fatalf("first project with 14000 tuples: settled=%t error=%v", settled, err)
+	}
+	if !sessionTupleMarked(t, database, "crowded") {
+		t.Fatal("large first placement committed without its mark")
+	}
+	if got := drainSessionTupleTest(t, database, "crowded", 100); got != 14000 {
+		t.Fatalf("walk updated %d tuples, want 14000", got)
+	}
+	requireSessionTupleProject(t, database, "crowded", "ALPHA")
 }
 
 func TestASessionTupleStepEndsWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *testing.T) {
@@ -370,7 +335,7 @@ func TestSessionTuplesStepRequiresPositiveTestRows(t *testing.T) {
 func TestSessionTuplesMarksAreServerOnly(t *testing.T) {
 	database := openTestStore(t)
 	changeRow(t, database, `insert into session_tuple_marks(session_id) values('server-only')`)
-	request, err := OpenRequestPool(t.Context(), database.Pool)
+	request, err := openRequestPoolAtItsShare(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,42 +380,60 @@ func TestSessionTuplesIndexCursorUsesAllKindsAndBothDirections(t *testing.T) {
 	requireSessionTupleProject(t, database, "order", "ALPHA")
 }
 
-func TestSessionTuplesBackgroundPacesPublicMarksOnly(t *testing.T) {
-	for _, privacy := range []string{"public", "private", "preparing", "limited", "limited without a control row"} {
-		t.Run(privacy, func(t *testing.T) {
+func TestTheSessionWorkerKeepsThePaceUnlessAPersonIsLimited(t *testing.T) {
+	for _, state := range []struct {
+		name, enter string
+		limited     bool
+	}{
+		{name: "public", enter: `select 1`},
+		{name: "a private project", enter: `update projects set visibility = 'private' where key = 'BETA'`},
+		{name: "a project being made private", enter: `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+			values ('BETA', 1, 'preparing', 'carol', now())`},
+		{name: "a limited member", limited: true, enter: `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`},
+		{name: "a limited member without a control row", limited: true, enter: `with gone as (delete from key_fill_control)
+			insert into people (email, member_kind) values ('limited@example.com', 'restricted')`},
+	} {
+		t.Run(state.name, func(t *testing.T) {
 			database, _ := openSessionTuplesStore(t)
 			sessionTupleSeed(t, database, "paced", 201, 0, 0)
 			sessionTupleUse(t, database, "paced", "ALPHA")
-			switch privacy {
-			case "private":
-				changeRow(t, database, `update projects set visibility='private' where key='BETA'`)
-			case "preparing":
-				changeRow(t, database, `insert into project_privacy_preparations(project_key,revision,state,asked_by,asked_at) values('BETA',1,'preparing','carol',now())`)
-			case "limited", "limited without a control row":
-				plant(t, database, "people", map[string]any{"email": "limited@example.com", "member_kind": "restricted"})
-			}
 			changeRow(t, database, `insert into key_fills (table_name, started_at) values ('graph_tuples', now())`)
-			changeRow(t, database, `update key_fill_control set paused = $1`, privacy != "public")
-			if privacy == "limited without a control row" {
-				changeRow(t, database, `delete from key_fill_control`)
-			}
+			changeRow(t, database, `update key_fill_control set paused = true`)
+			changeRow(t, database, state.enter)
 			clock := clocktest.New(time.Unix(0, 0))
 			clock.MoveAtEachArm(t)
-			waited := 0
-			if err := database.DrainSessionTuplesInBackground(t.Context(), discardLog, clock, func(float64, int64, time.Duration, int64) time.Duration {
-				waited++
-				return time.Second
-			}); err != nil {
+			drain := func() (waited int) {
+				t.Helper()
+				if err := database.DrainSessionTuplesInBackground(t.Context(), discardLog, clock, func(float64, int64, time.Duration, int64) time.Duration {
+					waited++
+					return time.Second
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return waited
+			}
+			if waited := drain(); waited != 0 || sessionTupleMarked(t, database, "paced") == state.limited {
+				t.Fatalf("while the fill is paused the worker waited %d times and the mark is there: %t, want 0 and %t", waited, sessionTupleMarked(t, database, "paced"), !state.limited)
+			}
+			if state.limited {
+				return
+			}
+			changeRow(t, database, `update key_fill_control set paused = false`)
+			if waited := drain(); waited == 0 || sessionTupleMarked(t, database, "paced") {
+				t.Errorf("once the fill goes on the worker waited %d times and the mark is there: %t, want a wait for each step and the mark gone", waited, sessionTupleMarked(t, database, "paced"))
+			}
+			var turn string
+			if err := database.Pool.QueryRow(t.Context(), `select coalesce(rest_by, 'nobody') from key_fill_control`).Scan(&turn); err != nil {
 				t.Fatal(err)
 			}
-			if sessionTupleMarked(t, database, "paced") || (waited > 0) != (privacy == "public") {
-				t.Fatalf("privacy=%s paced steps=%d mark=%t", privacy, waited, sessionTupleMarked(t, database, "paced"))
+			if turn != database.sessionTuplesTurn() {
+				t.Errorf("the last batch was the turn of %s, want %s: a step without a turn gives way to no migration", turn, database.sessionTuplesTurn())
 			}
 		})
 	}
 }
 
-func TestTheSessionWorkerWaitsForTheKeyFillWhileEverythingIsPublic(t *testing.T) {
+func TestTheSessionWorkerWaitsForTheKeyFillWhileNobodyIsLimited(t *testing.T) {
 	database, _ := openSessionTuplesStore(t)
 	drain := func() (steps int) {
 		t.Helper()

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -32,7 +33,7 @@ func openRequestProbe(t *testing.T) (*Store, *Pool) {
 	} {
 		execFixture(t, ctx, system, "seed request probe", statement)
 	}
-	request, err := OpenRequestPool(ctx, system.Pool)
+	request, err := openRequestPoolAtItsShare(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,6 +248,37 @@ func (r *roundTrips) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.Tra
 func (r *roundTrips) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 func (r *roundTrips) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
 
+//nolint:paralleltest // its rollback takes 1.5 s of the 3 s that AbortedStatementBound gives it, a wall-clock bound parallel tests' load could push past.
+func TestAFailedStatementUnderAViewerKeepsItsConnectionWhenItsRollbackTakesLongerThanASecond(t *testing.T) {
+	var slowed *atomic.Int64
+	system := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.MaxConns = 1
+		slowed = aborttest.SlowRollbacks(t, config, 1500*time.Millisecond)
+	})
+	request, err := OpenRequestPoolForTest(t.Context(), system.Pool)
+	if err != nil {
+		t.Fatalf("open the request pool: %v", err)
+	}
+	viewed := WithViewer(t.Context(), Viewer{Sees: []string{"PUB"}})
+	backendOf := func(what string) (backend uint32) {
+		t.Helper()
+		if err := request.QueryRow(viewed, `select pg_backend_pid()`).Scan(&backend); err != nil {
+			t.Fatalf("run the request pool's %s statement: %v", what, err)
+		}
+		return backend
+	}
+	before, held := backendOf("first"), slowed.Load()
+	if _, err := request.Exec(viewed, `select 1/0`, pgx.QueryExecModeDescribeExec); err == nil {
+		t.Fatal("a division by zero answered no error")
+	}
+	if slowed.Load() == held {
+		t.Fatal("no rollback was held for longer than a second, so this test reads nothing")
+	}
+	if next := backendOf("next"); next != before {
+		t.Errorf("the next statement ran on backend %d, want %d, the one the failed statement ran on", next, before)
+	}
+}
+
 func TestAStatementUnderAViewerCostsOneRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -310,7 +342,7 @@ func TestRequestPoolKeepsUTCAndCancellation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	system := openTestStore(t)
-	request, err := OpenRequestPool(ctx, system.Pool)
+	request, err := openRequestPoolAtItsShare(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,4 +362,15 @@ func TestRequestPoolKeepsUTCAndCancellation(t *testing.T) {
 	if err := request.QueryRow(viewed, `select 1`).Scan(new(int)); err != nil {
 		t.Fatalf("connection after cancellation: %v", err)
 	}
+}
+
+// OpenRequestPoolForTest bounds the request pool by the test's own system pool ceiling.
+func OpenRequestPoolForTest(ctx context.Context, system *Pool) (*Pool, error) {
+	request, _ := system.SharedParts()
+	return OpenRequestPool(ctx, system, min(request, int(system.Config().MaxConns)))
+}
+
+func openRequestPoolAtItsShare(ctx context.Context, system *Pool) (*Pool, error) {
+	request, _ := system.SharedParts()
+	return OpenRequestPool(ctx, system, request)
 }

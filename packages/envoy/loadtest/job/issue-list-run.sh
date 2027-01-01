@@ -38,11 +38,7 @@
 #                 memory (its cgroup, at the start and at the end of the step), both commits and
 #                 the runtime, which report.md's head names: the Go release that built Dispatch's
 #                 server and the one that built loadgen (go version of each binary) and the kernel
-#                 (uname -sr: gVisor's or the node's). It writes the request lines the judge's
-#                 group test reads from the step's dispatch.log,
-#                 hosts and addresses made placeholders: at the base the priority page's lines, as
-#                 issue-list-base-advances.txt; at the head the forms' lines with first_byte_ms,
-#                 stream_end, status=499 or query_keys, as issue-list-stack.txt.
+#                 (uname -sr: gVisor's or the node's).
 #                 Its Job runs on build-nosandbox with its scratch on an emptyDir of the node's local
 #                 SSD (render_mode's disk). After stack.sh setup, disk.txt names the data
 #                 directory's device and pg_test_fsync.txt holds pg_test_fsync on it, and a device
@@ -284,8 +280,8 @@
 #   v1-tenfold    c-v1-tenfold, the /api/v1 list at ten times the data, in three parts, each of which
 #                 runs alone with ISSUE_LIST_V1_PART=1, 2 or 3, and one after another without it.
 #                 Part 1, at ISSUE_LIST_SIDE's commit in load's Job shape: v2-tenfold's seed, whose
-#                 template seed-finish vacuums and analyzes, Dispatch's shared pool set to 51
-#                 connections, and load's step with routes-INFRA-7548-v1-tenfold.txt, its rows taken
+#                 template seed-finish vacuums and analyzes, DISPATCH_POOL_SIZE_SHARED set to
+#                 51 (six of them the background index builds'), and load's step with routes-INFRA-7548-v1-tenfold.txt, its rows taken
 #                 in turn, load's sessions, writes and warm-up and a 30-minute window, in whose last
 #                 5 minutes four readers more take the largest project's list at 1 MB a second each.
 #                 The load client reads each body to its last byte and counts its issues. After the
@@ -303,7 +299,7 @@
 #                 and, for part 3, at the base; they write no-statistics.md and pairs.md. Part 3's
 #                 servers reach PostgreSQL through loadgen's latency proxy, 1 ms a round trip as in
 #                 load's stack, and pairs.md counts the round trips of each list.
-#   check-stream  c-stream. Builds the D/api/tests/issues test binary at ISSUE_LIST_COMMIT and runs it against
+#   check-stream  c-stream. Builds the D/api/tests/issuelists test binary at ISSUE_LIST_COMMIT and runs it against
 #                 the Job's own PostgreSQL 18 (an initdb of its own, with pgvector, collating under
 #                 en_US.UTF-8 with the libc provider as CI's does (start_test_pg), started with the
 #                 settings of CI's Postgres services, .github/scripts/postgres-service-settings.sh
@@ -330,7 +326,7 @@
 #                 tools/quality/cmd/quality and runs its report --tools golangci-lint on the two
 #                 commits, and reads its golangci-lint row.
 #   scale-tests   the issue list's scale tests: the test binaries of
-#                 internal/dispatch/api/tests/issues, internal/dispatch/store/storetest/issuelistseed and
+#                 internal/dispatch/api/tests/issuelists, internal/dispatch/store/storetest/issuelistseed and
 #                 loadtest, built at ISSUE_LIST_COMMIT, each run once against the Job's own
 #                 PostgreSQL 18 (start_test_pg, as check-stream's) with
 #                 DISPATCH_ISSUE_LIST_SCALE_TESTS=1, without which they skip: the api binary runs
@@ -380,6 +376,10 @@
 #                 at its first snapshot of the heap of issues, a base run with none of an index of
 #                 issues the base has, and a head run with none of such an index it has, are
 #                 refused (exit 2), each naming its run (and kind or size). Touches no cluster.
+#   kinds-corpus FILE
+#                 exits 0 when FILE, a seed's issue-list-corpus.json, names a largest project that
+#                 is a project key and lists issue keys alone, which the kinds phase writes into
+#                 its SQL, and 1 when not, naming what it found. Touches no cluster.
 #   v2-start-state STEP_DIR
 #                 run-step.sh's, through job/v2-tenfold-start-state.sh, in v2-tenfold's Job,
 #                 with STEP_DIR the step's directory and the stack that LOADTEST_ROOT's stack.json
@@ -501,6 +501,8 @@ set -Eeuo pipefail
 
 job_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 hex40='^[0-9a-f]{40}$'
+project_key='[A-Z][A-Z0-9]{1,9}'
+issue_key="$project_key-[1-9][0-9]*"
 bucket_re='^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)*$'
 run_re='^[A-Za-z0-9._-]+$'
 pg_bin=/usr/lib/postgresql/18/bin
@@ -527,7 +529,7 @@ seed_scale_tests=(TestTheProductionProfileHoldsProductionsShape TestTheScaleProf
 loadtest_scale_tests=(TestTheIssueListSeedWritesProductionsShape TestTheV2TenfoldCountsCountWhatTheFormsKeep)
 blocks=(250 500 1000)
 api_rel=packages/envoy/internal/dispatch/api
-api_test_rel=$api_rel/tests/issues
+api_test_rel=$api_rel/tests/issuelists
 seed_rel=packages/envoy/internal/dispatch/store/storetest/issuelistseed
 loadtest_rel=packages/envoy/loadtest
 dispatch_rel=packages/envoy/cmd/dispatch
@@ -1002,7 +1004,7 @@ EOF
 build_api_test() { build_test_binary "$1" "$api_test_rel" "$2" "$3"; }
 
 build_test_binary() {
-  (cd -- "$1/packages/envoy" && GOWORK=off go test -tags testhooks -c -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
+  (cd -- "$1/packages/envoy" && GOWORK=off go test -tags testhooks -c $(nats_server_stamp .) -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
 }
 
 
@@ -1146,11 +1148,11 @@ run_check_stream() {
   : >"$verdicts"
   start_test_pg
   mkdir -p -- "$work/bin"
-  block_default=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockSize[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issue_list_stream.go")
-  [[ $block_default =~ ^[0-9]+$ ]] || fail "$api_rel/issue_list_stream.go names no single defaultIssueStreamBlockSize at $head_commit"
-  block_cap=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockCap[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issue_list_stream.go")
-  [[ $block_cap =~ ^[0-9]+$ ]] || fail "$api_rel/issue_list_stream.go names no single defaultIssueStreamBlockCap at $head_commit"
-  build_api_test "$src" "$work/bin/api-head.test" head-api || fail "the D/api/tests/issues test binary did not build at $head_commit (head-api.build.log)"
+  block_default=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockSize[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issues/issue_list_stream.go")
+  [[ $block_default =~ ^[0-9]+$ ]] || fail "$api_rel/issues/issue_list_stream.go names no single defaultIssueStreamBlockSize at $head_commit"
+  block_cap=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockCap[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issues/issue_list_stream.go")
+  [[ $block_cap =~ ^[0-9]+$ ]] || fail "$api_rel/issues/issue_list_stream.go names no single defaultIssueStreamBlockCap at $head_commit"
+  build_api_test "$src" "$work/bin/api-head.test" head-api || fail "the D/api/tests/issuelists test binary did not build at $head_commit (head-api.build.log)"
   run_tests "$work/bin/api-head.test" "$src/$api_test_rel" head-stream "${stream_tests[@]}"
   run_tests "$work/bin/api-head.test" "$src/$api_test_rel" head-heap "$heap_test"
   run_tests "$work/bin/api-head.test" "$src/$api_test_rel" head-harness "${harness_tests[@]}"
@@ -1202,7 +1204,7 @@ run_scale_tests() {
   ((${#api_tests[@]} > 0)) || fail "$api_test_rel/test_membership/issue_list_scale names no test at $head_commit"
   start_test_pg
   mkdir -p -- "$work/bin"
-  build_api_test "$src" "$work/bin/api.test" api || fail "the D/api/tests/issues test binary did not build at $head_commit (api.build.log)"
+  build_api_test "$src" "$work/bin/api.test" api || fail "the D/api/tests/issuelists test binary did not build at $head_commit (api.build.log)"
   build_test_binary "$src" "$seed_rel" "$work/bin/seed.test" seed || fail "the issuelistseed test binary did not build at $head_commit (seed.build.log)"
   build_test_binary "$src" "$loadtest_rel" "$work/bin/loadtest.test" loadtest || fail "the loadtest test binary did not build at $head_commit (loadtest.build.log)"
   run_tests "$work/bin/api.test" "$src/$api_test_rel" api "${api_tests[@]}"
@@ -1714,36 +1716,6 @@ explain_pass() {
 
 
 
-capture_fixture() {
-  local file pages
-  if [ "$side" = base ]; then
-    file=$out/issue-list-base-advances.txt
-    pages=$(jq -r 'select(.priority_page) | .form' "$forms" | paste -sd '|' -)
-    [ -n "$pages" ] || fail "loadgen issue-list-forms names no form of the priority page ($forms)"
-    request_lines "$step/dispatch.log" | awk -v pages="^($pages)\$" 'match($0, / user_agent="?(loadgen\/1 [^ ]+ [0-9]+ )?loadgen-issue-list\/[^ "]+/) { form = substr($0, RSTART, RLENGTH); sub(/^.*loadgen-issue-list\//, "", form); if (form ~ pages && ++n <= 20) print }' >"$file.raw"
-  else
-    file=$out/issue-list-stack.txt
-    request_lines "$step/dispatch.log" | awk '/ user_agent="?(loadgen\/1 [^ ]+ [0-9]+ )?loadgen-issue-list\// {
-        keep = 0
-        if (index($0, " first_byte_ms=") && first++ < 5) keep = 1
-        if (index($0, " stream_end=") && ended++ < 5) keep = 1
-        if (index($0, " status=499 ") && left++ < 5) keep = 1
-        if (index($0, " query_keys=") && keys++ < 5) keep = 1
-        if (keep) print
-      }' >"$file.raw"
-  fi
-  sed -E 's/ host=[^ ]+/ host=<name>.<tailnet>.ts.net/; s/ address=[^ ]+/ address=192.0.2.1/; s/ peer=[^ ]+/ peer=192.0.2.1/' "$file.raw" >"$file"
-  rm -f -- "$file.raw"
-  [ -s "$file" ] || fail "the step's dispatch.log holds no line for $(basename -- "$file")"
-  upload "$file"
-}
-
-
-
-
-
-
-
 
 
 
@@ -1946,10 +1918,6 @@ run_load() {
   load_setup routes-INFRA-7548.txt production
   explain_forms "" "$(basename -- "$mix")" "$forms"
   load_step
-  capture_fixture
-
-
-
   from=$(jq -er .window_start "$step/meta.json") || fail "the step's meta.json names no window_start"
   to=$(jq -er .window_end "$step/meta.json") || fail "the step's meta.json names no window_end"
   judge=(-log "$step/dispatch.log" -from "$from" -to "$to" -mix "$mix" -summary "$step/summary.json" -samples "$step/samples.json" -judge)
@@ -2861,16 +2829,23 @@ kind_write() {
 
 
 
+kinds_corpus() {
+  local found
+  found=$(jq -ser --arg project "\\A$project_key\\z" --arg key "\\A$issue_key\\z" 'select(length == 1 and (.[0] | type == "object"
+      and (.largest_project | type == "string" and test($project))
+      and (.keys | type == "array" and length > 0 and all(.[]; type == "string" and test($key)))))
+      | .[0] | .largest_project, (.keys | join(","))' "$1" 2>/dev/null) ||
+    { note "$1 names no largest project that is a project key, or lists no issue keys, or a value that is no issue key"; return 1; }
+  { read -r kinds_project && read -r kinds_keys; } <<<"$found"
+}
+
 kinds_pick() {
-  local keys picked from=""
-  kinds_project=$(jq -r '.largest_project // ""' "$1")
-  keys=$(jq -r '.keys // [] | join(",")' "$1")
-  [[ $kinds_project =~ ^[A-Z][A-Z0-9]*$ ]] || fail "$1 names no largest project of the form [A-Z][A-Z0-9]*: '$kinds_project'"
-  [[ $keys =~ ^[A-Z][A-Z0-9]*-[0-9]+(,[A-Z][A-Z0-9]*-[0-9]+)*$ ]] || fail "$1 lists no issue keys of the form <project>-<number>"
+  local picked from=""
+  kinds_corpus "$1" || fail "$1 names no project and issues for the kinds phase"
   picked=$(stack_psql dispatch -F ' ' -c "select key, status, parent_key is null and not exists (
         select 1 from issues c where c.parent_key = i.key and c.status <> 'done')
       from issues i where project_key = '$kinds_project' and status <> 'done' and not ('legion' = any(labels))
-      order by key = any('{$keys}'::text[]) desc, number limit 1000") || fail "could not read the open issues of $kinds_project"
+      order by key = any('{$kinds_keys}'::text[]) desc, number limit 1000") || fail "could not read the open issues of $kinds_project"
   kinds_status_key="" kinds_append_key="" kinds_rank_key="" kinds_rank_anchor=""
   read -r kinds_status_key from < <(awk '$3 == "t" && ($2 == "todo" || $2 == "backlog") { print $1, $2; exit }' <<<"$picked") || true
   case $from in
@@ -3072,7 +3047,7 @@ claims_pick() {
       and claimed_by is null and not ('legion' = any(labels))
       and key not in ('$kinds_append_key', '$kinds_status_key', '$kinds_rank_key', '$kinds_rank_anchor')
       order by number limit 1") || fail "could not read an open unclaimed issue of $kinds_project for the claims phase"
-  [[ $claims_key =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] || fail "$kinds_project holds no open unclaimed issue for the claims phase"
+  [ -n "$claims_key" ] || fail "$kinds_project holds no open unclaimed issue for the claims phase"
 }
 
 claim_write() {
@@ -3778,7 +3753,7 @@ run_v1_load() {
   logged report "$lt/stack.sh" loadgen accesslog "${judge[@]}" || verdict=$?
   {
     report_head "c-v1-tenfold's load," " ($from to $to)"
-    printf "Dispatch's shared pool: %s connections. The seeded template every reset clones: %s issues in its statistics.\n\n" "$v1_pool" "$analyzed"
+    printf "Dispatch's shared pool: DISPATCH_POOL_SIZE_SHARED is %s, less the background index builds' six connections. The seeded template every reset clones: %s issues in its statistics.\n\n" "$v1_pool" "$analyzed"
     printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
     [ -z "$step_set_aside" ] || printf '%s\n\nThe rows below judge the answers of the base, which is the control. They prove nothing of the load it was given.\n\n' "$step_set_aside"
     # shellcheck disable=SC2016 # Markdown's code span, not a command substitution
@@ -3857,6 +3832,11 @@ case $mode in
     heap_only_judge "$@"
     exit
     ;;
+  kinds-corpus)
+    shift
+    kinds_corpus "$@"
+    exit
+    ;;
   v2-start-state)
     shift
     v2_start_state "$@"
@@ -3864,7 +3844,7 @@ case $mode in
     ;;
   load | heap-only | v2-explain | v2-tenfold | v1-tenfold | check-stream | lint-counts | scale-tests) ;;
   *)
-    printf 'issue-list-run: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, v1-tenfold, check-stream, lint-counts, scale-tests, render, heap-only-judge, v2-start-state and help\n\n' "$mode" >&2
+    printf 'issue-list-run: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, v1-tenfold, check-stream, lint-counts, scale-tests, render, heap-only-judge, kinds-corpus, v2-start-state and help\n\n' "$mode" >&2
     usage >&2
     exit 2
     ;;
@@ -3941,6 +3921,8 @@ v1_part_refusal "$mode" "$v1_part" "$side" || fail "$v1_part_refused"
 [[ $kind_writes =~ ^[1-9][0-9]*$ ]] || fail "ISSUE_LIST_KIND_WRITES='$kind_writes' is not a whole number of writes above 0"
 src=$(git -C "$job_dir" rev-parse --show-toplevel) || fail "this script's directory $job_dir is in no git tree"
 [ "$(git -C "$src" rev-parse HEAD)" = "$head_commit" ] || fail "the tree $src is at $(git -C "$src" rev-parse HEAD), not $head_commit"
+# shellcheck source=scripts/e2e/lib/nats-server.sh
+source "$src/scripts/e2e/lib/nats-server.sh"
 if [ ! -x "$pg_bin/postgres" ] || [ ! -x "$pg_bin/psql" ]; then fail "the image has no PostgreSQL 18 in $pg_bin"; fi
 command -v gcloud >/dev/null || fail "the image has no gcloud, which copies the results to $bucket"
 

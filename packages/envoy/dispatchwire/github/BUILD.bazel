@@ -2,7 +2,7 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "github",
-    srcs = ["account.go"],
+    srcs = ["installation.go"],
     importpath = "github.com/sjawhar/envoy/dispatchwire/github",
     visibility = ["//visibility:public"],
 )

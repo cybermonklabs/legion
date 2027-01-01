@@ -2,12 +2,14 @@ import { expect, jest, onTestFinished, spyOn, test } from "bun:test"
 import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { digestOfWords } from "@legion/envoy-client/host/identity"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import { memoryRoot } from "@legion/test-fixtures/memory-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled as settledBeforeDeadline, until } from "@legion/test-fixtures/wait"
+import type { CameBy } from "../src/came-by-move"
 import { type CodexCommand, CodexQueueRefusedError } from "../src/codex/codex-cli"
 import type { SettleHelp } from "../src/codex/codex-delivery"
 import { codexHostRecordsFile, createCodexHostRecords } from "../src/codex/codex-host-records"
@@ -684,10 +686,14 @@ async function movedSession(given: Partial<CodexTakeOptions> = {}, directory = s
     if (store === undefined) throw new Error(`no records of ${thread}`)
     return store
   }
-  const itemFor = (sessionId: string, eventId = MOVED): CodexInboxItem => ({
+  const itemFor = (
+    sessionId: string,
+    eventId = MOVED,
+    cameBy: CameBy = "session",
+  ): CodexInboxItem => ({
     content: `envoy:\n  id: ${eventId}\n  message: The build is green.`,
     eventId,
-    cameByMove: true,
+    cameBy,
     cardIdentity: {
       sessionId,
       source: "agent",
@@ -728,7 +734,7 @@ async function movedSession(given: Partial<CodexTakeOptions> = {}, directory = s
     calls,
     item,
     recordsOf,
-    leaves: () => before.note(LEFT, HOOK_THREAD, (publish) => publish()),
+    leaves: (role?: string) => before.note(LEFT, HOOK_THREAD, (publish) => publish(), role),
     breaks: (): (() => void) => {
       isBroken = true
       return () => {
@@ -760,8 +766,9 @@ async function movedSession(given: Partial<CodexTakeOptions> = {}, directory = s
       await until("the add to run", () => existsSync(began))
       return { refused, refuse: () => writeFileSync(refuse, "") }
     },
-    settle: (help: SettleHelp = settleAlone, eventId = MOVED) =>
-      takes.settle(HOOK_THREAD, itemFor(HOOK_THREAD, eventId), { ...help }),
+    settleLeft: () => takes.settle(LEFT, item, settleAlone),
+    settle: (help: SettleHelp = settleAlone, eventId = MOVED, cameBy?: CameBy) =>
+      takes.settle(HOOK_THREAD, itemFor(HOOK_THREAD, eventId, cameBy), { ...help }),
     async close() {
       for (const rollout of rollouts) rollout.close()
       for (const store of stores.values()) await store.close()
@@ -1031,6 +1038,29 @@ test.each(["shutdown", "connection close"] as const)(
   interruptedDeparture,
 )
 
+test.each([
+  ["moved with the session", "team.keeper", "stays"],
+  ["is another one than the session before held", "team.other", "given"],
+  ["came to a session whose session before held none", undefined, "given"],
+] as const)(
+  "after /new a role's copy of what the session before showed, where the role %s",
+  async (_, heldBefore, expected) => {
+    const moved = await movedSession()
+    try {
+      await moved.saves()
+      moved.rollout?.append(...inputRows(moved.item.content))
+      await moved.leaves(heldBefore)
+      const by = { roleTopic: `${ROLE_TOPIC_PREFIX}team.keeper` }
+      const settled = moved.settle(settleAlone, MOVED, by)
+      if (expected === "given") {
+        expect(await settled).toEqual({ kind: "give", wasGiven: false })
+      } else await expect(settled).rejects.toBeInstanceOf(HeldElsewhereError)
+    } finally {
+      await moved.close()
+    }
+  },
+)
+
 test("after /new a message that Codex refuses for the session before goes to the next session", async () => {
   const moved = await movedSession()
   try {
@@ -1147,11 +1177,11 @@ test("while a place of the session itself cannot be read, a message waits, lets 
   const moved = await movedSession({
     lookAgainMs: 1,
     lookAgainMaxMs: 4,
-    outage: {
+    outageOf: () => ({
       waits: () => told.push("waits"),
       refused: () => told.push("refused"),
       answered: () => told.push("answered"),
-    },
+    }),
   })
   const waiting = join(codexInboxDirectory(moved.directory, HOOK_THREAD), "waiting")
   try {
@@ -1171,6 +1201,70 @@ test("while a place of the session itself cannot be read, a message waits, lets 
     rmSync(waiting)
     expect(await settled).toEqual({ kind: "give", wasGiven: false })
     expect(told.filter((each) => each !== "refused")).toEqual(["waits", "answered"])
+  } finally {
+    await moved.close()
+  }
+})
+
+test("a message that is given back before its place could be read ends no outage, and the place that can be read again does", async () => {
+  const told: string[] = []
+  const moved = await movedSession({
+    lookAgainMs: 1,
+    lookAgainMaxMs: 4,
+    outageOf: () => ({
+      waits: () => undefined,
+      refused: () => undefined,
+      answered: () => told.push("answered"),
+    }),
+  })
+  const waiting = join(codexInboxDirectory(moved.directory, HOOK_THREAD), "waiting")
+  try {
+    await mkdir(dirname(waiting), { recursive: true })
+    symlinkSync(waiting, waiting)
+    const left = new Error("the session was left")
+    const givenBack = moved.settle({
+      ...settleAlone,
+      waits: () => {
+        throw left
+      },
+    })
+    expect(await givenBack.catch((error: unknown) => error)).toBe(left)
+    expect(told).toEqual([])
+    rmSync(waiting)
+    await until("the end of the outage", () => told.length > 0)
+    expect(told).toEqual(["answered"])
+  } finally {
+    await moved.close()
+  }
+})
+
+test("an outage is over for the session whose place can be read again, while another session's place cannot", async () => {
+  const refused = new Set<string>()
+  const answered: string[] = []
+  const moved = await movedSession({
+    lookAgainMs: 1,
+    lookAgainMaxMs: 4,
+    outageOf: (thread) => ({
+      waits: () => undefined,
+      refused: () => refused.add(thread),
+      answered: () => answered.push(thread),
+    }),
+  })
+  const waitingOf = (thread: string): string =>
+    join(codexInboxDirectory(moved.directory, thread), "waiting")
+  try {
+    for (const waiting of [LEFT, HOOK_THREAD].map(waitingOf)) {
+      await mkdir(dirname(waiting), { recursive: true })
+      symlinkSync(waiting, waiting)
+    }
+    const settled = { left: moved.settleLeft(), own: moved.settle() }
+    await until("both places to be refused", () => refused.size === 2)
+    rmSync(waitingOf(HOOK_THREAD))
+    await settled.own
+    expect(answered).toEqual([HOOK_THREAD])
+    rmSync(waitingOf(LEFT))
+    await settled.left
+    expect(answered).toEqual([HOOK_THREAD, LEFT])
   } finally {
     await moved.close()
   }

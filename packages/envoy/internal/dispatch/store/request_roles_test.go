@@ -46,6 +46,12 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		{"public.dispatch_issue_search_keys(tsquery,text,bigint)", true},
 		{"public.dispatch_privacy_active()", true},
 		{"public.dispatch_viewer_projects()", true},
+		{"public.embedding_windows_enqueue(text,text,jsonb)", true},
+		{"public.embedding_windows_dequeue(text,text,text[])", true},
+		{"public.search_upkeep_touch_slots(integer[])", true},
+		{"public.search_upkeep_slot(text,text)", true},
+		{"public.search_upkeep_issue_classes(text[])", true},
+		{"public.search_upkeep_kept_triggers_stand()", true},
 	} {
 		var public, reader, request bool
 		if err := system.Pool.QueryRow(ctx, `select has_function_privilege('public'::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($2::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($3::name, $1::regprocedure, 'EXECUTE')`, function.signature, LimitedReaderRole, RequestRole).Scan(&public, &reader, &request); err != nil {
@@ -167,7 +173,7 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 	if err := system.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text order by c.relname), '{}') from pg_catalog.pg_class c where c.relnamespace = 'public'::regnamespace and not exists (select from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') and case when c.relkind in ('r', 'p', 'v') then not (has_table_privilege($1, c.oid, 'SELECT') and has_table_privilege($1, c.oid, 'INSERT') and has_table_privilege($1, c.oid, 'UPDATE') and has_table_privilege($1, c.oid, 'DELETE')) when c.relkind = 'S' then not has_sequence_privilege($1, c.oid, 'USAGE') else false end`, RequestRole).Scan(&without); err != nil {
 		t.Fatal(err)
 	}
-	if closed := []string{"key_fill_control", "question_document_removals", "session_history_complete", "session_tuple_marks"}; !slices.Equal(without, closed) {
+	if closed := []string{"graph_copies_run", "key_fill_control", "question_document_removals", "session_history_complete", "session_tuple_marks"}; !slices.Equal(without, closed) {
 		t.Fatalf("request role lacks table or sequence privileges: %v, want %v alone, which only functions of the owner use", without, closed)
 	}
 	var creates bool

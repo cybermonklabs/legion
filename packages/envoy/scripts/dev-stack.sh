@@ -221,10 +221,14 @@ if [ "$PROJECT_ACCESS" = true ]; then
   STACK_ENTRIES+=(dev-airlock-stands=./cmd/dev-proxy-stands)
 fi
 STACK_PACKAGES=()
+STACK_SERVER_PACKAGES=()
 STACK_BINARIES=()
 for stack_entry in "${STACK_ENTRIES[@]}"; do
   STACK_BINARIES+=("${stack_entry%%=*}")
-  STACK_PACKAGES+=("${stack_entry#*=}")
+  case "${stack_entry%%=*}" in
+    natsd | fixturebuckets) STACK_SERVER_PACKAGES+=("${stack_entry#*=}") ;;
+    *) STACK_PACKAGES+=("${stack_entry#*=}") ;;
+  esac
 done
 
 if [ -n "$BINARIES_OPTION" ]; then
@@ -468,6 +472,7 @@ else
   (
     cd "$ENVOY_DIR"
     GOTOOLCHAIN=auto go build -o "$BIN_DIR/" "${STACK_PACKAGES[@]}"
+    GOTOOLCHAIN=auto go build $(scripts/nats-server-stamp.sh) -o "$BIN_DIR/" "${STACK_SERVER_PACKAGES[@]}"
   )
   for stack_entry in "${STACK_ENTRIES[@]}"; do
     built="${stack_entry#*=}"
@@ -574,7 +579,7 @@ start_natsd() {
 provision_buckets() {
   local -a private_args=()
   [ "$PRIVATE_PROJECTS_BUCKET" != true ] || private_args=(-private-projects)
-  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" "${private_args[@]}" >"$FIXTUREBUCKETS_LOG" 2>&1; then
+  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" -ci-evidence "${private_args[@]}" >"$FIXTUREBUCKETS_LOG" 2>&1; then
     echo "dev-stack: fixturebuckets could not provision $1; see $FIXTUREBUCKETS_LOG" >&2
     exit 1
   fi
@@ -748,7 +753,7 @@ start_with_only "$DISPATCH_LOG" "${dispatch_settings[@]}" -- \
 DISPATCH_PID=$started_pid
 await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_LOG" 'the address it serves on' dispatch_addr_in
 DISPATCH_URL="http://$awaited"
-await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_URL/api/v1" 'its route index answering' answered_at
+await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_URL/healthz" 'a healthy /healthz' answered_at
 echo "dev-stack: dispatch $DISPATCH_URL" >&2
 
 cat >"$METADATA_SCRIPT" <<PY

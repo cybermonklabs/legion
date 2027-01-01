@@ -13,9 +13,11 @@ import {
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressWithoutConnection } from "../../__tests__/held-press";
 import {
   dwellOn,
   type IntersectionControl,
@@ -27,6 +29,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
+import { accessSensitiveReads } from "../../api/event-refresh";
 import {
   askThreadQuery,
   handoffQuery,
@@ -37,6 +40,7 @@ import {
   userStateQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { refreshQueries } from "../../api/query-refresh";
 import type {
   AskRead,
   CommentRead,
@@ -56,7 +60,11 @@ import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
 import messageRootBody from "../issue-page/threads/fixtures/message-root.json";
 import messagesInBody from "../issue-page/threads/fixtures/messages-in.json";
 import agentMessagesBody from "../issue-page/threads/fixtures/messages-none.json";
+import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
+import { PanelShown } from "../shell/KeptPanel";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { issueThreadRow } from "./issue-thread-rows";
 import ThreadsTab from "./ThreadsTab";
 import { threadEventsQuery } from "./thread-events";
@@ -69,7 +77,13 @@ import {
   useIssueThreads,
 } from "./useIssueThreads";
 
-const ISSUE = { key: "CORE-1", title: "Threads of one issue" };
+const ISSUE = {
+  key: "CORE-1",
+  priority: null,
+  priority_from: null,
+  resolved_priority: null,
+  title: "Threads of one issue",
+};
 const CURSOR = "2026-11-26T11:38:06.000000Z,00000000-0000-0000-0000-000000000001";
 const COMMENTS = (commentsBody as unknown as CommentThreadPage).threads ?? [];
 const AGENT_MESSAGES = (agentMessagesBody as unknown as MessageThreadPage).threads ?? [];
@@ -207,7 +221,12 @@ test("a first page whose threads the daemon started still offers the next page, 
   render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
       <QueryClientProvider client={client}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -336,7 +355,12 @@ test("a thread whose own record fails to load keeps every row of Waiting on me a
         initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=waiting&type=reply`]}
       >
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -355,7 +379,12 @@ function drawWaiting(client: QueryClient, search = ""): void {
       initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=waiting${search}`]}
     >
       <QueryClientProvider client={client}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -522,7 +551,12 @@ test("Agents keeps its agent threads when its handoff read fails, says so in one
     render(
       <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=agents`]}>
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -556,7 +590,12 @@ test("the tab counts a handoff as Closed: State Closed lists it and State Open l
         initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=agents&state=${state}`]}
       >
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -709,7 +748,12 @@ test("one failed read of the list keeps the rows the other reads returned and sa
     render(
       <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -973,7 +1017,7 @@ test("a page of older threads keeps every entry already drawn as the same object
   });
 
   expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4"]);
-  act(() => list.current.more?.());
+  await act(async () => list.current.more?.());
   expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4", "c-3"]);
   expect(list.current.rows[0]).toBe(drawn[0]);
   expect(list.current.rows[1]).toBe(drawn[1]);
@@ -1085,7 +1129,12 @@ test("with every page read, Show more counts the threads left to draw", () => {
   render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
       <QueryClientProvider client={client}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1106,7 +1155,12 @@ test("Retry after one failed read keeps the rows the other reads returned and th
     render(
       <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
         <QueryClientProvider client={client}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -1141,7 +1195,7 @@ test("Retry after one failed read keeps the rows the other reads returned and th
     await waitFor(() => expect(list.current.partFailed).toBe(true));
     const askedHandoffs = lostHandoffs.mock.calls.length;
     lostHandoffs.mockReturnValue(handoffAnswer.promise);
-    act(() => list.current.retry());
+    act(() => void list.current.retry());
     await waitFor(() => expect(lostHandoffs.mock.calls.length).toBeGreaterThan(askedHandoffs));
     expect([list.current.pending, list.current.partFailed, list.current.retrying]).toEqual([
       false,
@@ -1191,7 +1245,7 @@ test("Retry after a lost read whose answer has older pages offers Show more and 
     });
     const asked = read.mock.calls.length;
 
-    act(() => list.current.retry());
+    act(() => void list.current.retry());
     await waitFor(() => expect(list.current.partFailed).toBe(false));
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -1434,6 +1488,7 @@ function openThreadClient(kind: OpenKind): QueryClient {
     ...ask,
     ask: { ...ask.ask, id: "open", issue_key: ISSUE.key },
   });
+  client.setQueryData(["subscribers", ISSUE.key], []);
   return client;
 }
 
@@ -1461,7 +1516,7 @@ test.each(["comment", "message", "ask"] as const)(
       render(
         <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads/open?threads=1`]}>
           <QueryClientProvider client={client}>
-            <ThreadsTab issueKey={ISSUE.key} record="open" title={ISSUE.title} />
+            <ThreadsTab issueKey={ISSUE.key} priorities={ISSUE} record="open" title={ISSUE.title} />
           </QueryClientProvider>
         </MemoryRouter>
       );
@@ -1503,11 +1558,12 @@ test.each(["comment", "message", "ask"] as const)(
 test("a row far from the screen is held as a line of its subject until it comes near, a row on the screen stays drawn, a row that goes far is held again at its drawn height, the newest row is always drawn, and a row keeps its element while it is held and drawn", async () => {
   const control = installIntersectionObserver();
   const measure = Element.prototype.getBoundingClientRect;
+  let onScreen: string | undefined = "reply:far-21";
   Element.prototype.getBoundingClientRect = function (this: Element) {
     if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 600);
     const row = this.getAttribute("data-inbox-row");
     if (row === null) return measure.call(this);
-    return new DOMRect(0, row === "reply:far-21" ? 100 : 1_000, 800, 73);
+    return new DOMRect(0, row === onScreen ? 100 : 1_000, 800, 73);
   };
   try {
     const threads = Array.from({ length: 30 }, (_, index) =>
@@ -1516,7 +1572,12 @@ test("a row far from the screen is held as a line of its subject until it comes 
     render(
       <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
         <QueryClientProvider client={seededClient({ comments: threads })}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -1550,6 +1611,7 @@ test("a row far from the screen is held as a line of its subject until it comes 
     const scroller = document.querySelector("[data-issue-threads-scroller]");
     if (scroller === null) throw new Error("the list has no scroller");
     const drawnRow = rowOf("far-1");
+    onScreen = undefined;
     act(() => {
       control.away(rowOf("far-0"), 5, scroller);
       control.away(rowOf("far-1"), 5, scroller);
@@ -1573,7 +1635,12 @@ function drawThreadsTab(count: number): void {
   render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
       <QueryClientProvider client={seededClient({ comments: threads })}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1640,6 +1707,65 @@ test("a held row stays in the accessibility tree, a held row that takes the focu
   }
 });
 
+test("a row that is on the screen again before the list drew it as gone far stays drawn", async () => {
+  const control = installIntersectionObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  let onScreen = "";
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 600);
+    const row = this.getAttribute("data-inbox-row");
+    if (row === null) return measure.call(this);
+    return new DOMRect(0, row === onScreen ? 100 : 1_000, 800, 73);
+  };
+  try {
+    drawThreadsTab(30);
+    await waitFor(() => expect(heldRows()).toHaveLength(10));
+    const scroller = document.querySelector("[data-issue-threads-scroller]");
+    if (scroller === null) throw new Error("the list has no scroller");
+    act(() => {
+      control.away(threadsRow("far-1"), 5, scroller);
+      control.away(threadsRow("far-2"), 5, scroller);
+      onScreen = "reply:far-1";
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(heldRows(), "the row that stayed far").toContain("reply:far-2");
+    expect(heldRows(), "the row on the screen again").not.toContain("reply:far-1");
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    control.restore();
+  }
+});
+
+test("Home draws a row that was put away before the next frame, also when the observer reports the row near before the scroll event", async () => {
+  const control = installIntersectionObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  let scrolled = 2_000;
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 600);
+    if (!this.hasAttribute("data-inbox-row")) return measure.call(this);
+    const index = [...(this.parentElement?.children ?? [])].indexOf(this);
+    return new DOMRect(0, index * 73 - scrolled, 800, 73);
+  };
+  try {
+    drawThreadsTab(30);
+    await waitFor(() => expect(heldRows()).toHaveLength(7));
+    const scroller = document.querySelector("[data-issue-threads-scroller]");
+    if (scroller === null) throw new Error("the list has no scroller");
+    const second = threadsRow("far-1");
+    act(() => control.away(second, 5, scroller));
+    expect(heldRows(), "the row that was put away").toContain("reply:far-1");
+    act(() => {
+      scrolled = 0;
+      control.show(second);
+      scroller.dispatchEvent(new Event("scroll"));
+      expect(heldRows(), "the row in the frame after the jump").not.toContain("reply:far-1");
+    });
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    control.restore();
+  }
+});
+
 test("a held row takes the height of the rows drawn at the list's new width once the list's width changes", async () => {
   const control = installIntersectionObserver();
   const sizes = installResizeObserver();
@@ -1672,6 +1798,94 @@ test("a held row takes the height of the rows drawn at the list's new width once
   }
 });
 
+test("a scroll leaves no held row on the screen when the rows it draws are lower than the room they were given", async () => {
+  const control = installIntersectionObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  const tall = (element: Element) => {
+    if (element.hasAttribute("data-issue-threads-read")) return 0;
+    return element.hasAttribute("data-inbox-row-held") ? 73 : 40;
+  };
+  const scrollerOf = () => document.querySelector<HTMLElement>("[data-issue-threads-scroller]");
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 100);
+    const list = this.parentElement;
+    if (list?.getAttribute("aria-label") !== "Threads") return measure.call(this);
+    let top = -(scrollerOf()?.scrollTop ?? 0);
+    for (const row of Array.from(list.children)) {
+      if (row === this) break;
+      top += tall(row);
+    }
+    return new DOMRect(0, top, 800, tall(this));
+  };
+  try {
+    drawThreadsTab(30);
+    await waitFor(() => expect(heldRows()).toHaveLength(10));
+    const scroller = scrollerOf();
+    if (scroller === null) throw new Error("the list has no scroller");
+    const rows = () => Array.from(scroller.querySelectorAll('ul[aria-label="Threads"] > li'));
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 100 });
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      get: () => rows().reduce((sum, row) => sum + tall(row), 0),
+    });
+    act(() => {
+      scroller.scrollTop = 800;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    const heldInView = rows()
+      .filter((row) => {
+        const box = row.getBoundingClientRect();
+        return row.hasAttribute("data-inbox-row-held") && box.bottom > 0 && box.top < 100;
+      })
+      .map((row) => row.getAttribute("data-inbox-row"));
+    expect(heldInView).toEqual([]);
+    expect(scroller.scrollTop, "the scroller stays where the reader put it").toBe(800);
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    control.restore();
+  }
+});
+
+test("a scroll over rows that stay held after they are drawn looks once more and ends", async () => {
+  const control = installIntersectionObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  const hasAttribute = Element.prototype.hasAttribute;
+  const inList = (element: Element) =>
+    element.parentElement?.getAttribute("aria-label") === "Threads";
+  const scrollerOf = () => document.querySelector<HTMLElement>("[data-issue-threads-scroller]");
+  let looks = 0;
+  try {
+    drawThreadsTab(30);
+    await waitFor(() => expect(heldRows()).toHaveLength(10));
+    const scroller = scrollerOf();
+    if (scroller === null) throw new Error("the list has no scroller");
+    Element.prototype.hasAttribute = function (this: Element, name: string) {
+      return (name === "data-inbox-row-held" && inList(this)) || hasAttribute.call(this, name);
+    };
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      if (this === scroller) {
+        looks += 1;
+        if (looks > 50) throw new Error("the scroll looks at its rows without end");
+        return new DOMRect(0, 0, 800, 100);
+      }
+      if (!inList(this)) return measure.call(this);
+      const at = Array.from(this.parentElement?.children ?? []).indexOf(this);
+      return new DOMRect(0, 40 * at - scroller.scrollTop, 800, 40);
+    };
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 100 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1_200 });
+    act(() => {
+      scroller.scrollTop = 800;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(looks).toBe(2);
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    Element.prototype.hasAttribute = hasAttribute;
+    control.restore();
+  }
+});
+
 test("a scroll draws the held rows on the screen and two screens above it before it returns and leaves the scroller where the reader put it, a scroll that reached the end keeps the end in view, and Home and End go to the top and the end at once", async () => {
   const control = installIntersectionObserver();
   const measure = Element.prototype.getBoundingClientRect;
@@ -1698,7 +1912,12 @@ test("a scroll draws the held rows on the screen and two screens above it before
     render(
       <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
         <QueryClientProvider client={seededClient({ comments: threads })}>
-          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+          <ThreadsTab
+            issueKey={ISSUE.key}
+            priorities={ISSUE}
+            record={undefined}
+            title={ISSUE.title}
+          />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -1734,6 +1953,22 @@ test("a scroll draws the held rows on the screen and two screens above it before
     });
     expect(held()).toEqual([]);
     expect(scroller.scrollTop, "the end stays in view").toBe(scroller.scrollHeight);
+
+    act(() => {
+      scroller.scrollTop = 0;
+      scroller.dispatchEvent(new Event("scroll"));
+      for (const id of ["far-28", "far-29"]) control.away(threadsRow(id), 5, scroller);
+      scroller.scrollTop = scroller.scrollHeight - 100;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    const heldInView = rows().filter((row) => {
+      const box = row.getBoundingClientRect();
+      return row.hasAttribute("data-inbox-row-held") && box.bottom > 0 && box.top < 100;
+    });
+    expect(
+      heldInView,
+      "a row that went far on a jump to the top is drawn when the reader is back at the end before it is held"
+    ).toEqual([]);
 
     const row = scroller.querySelector("[data-inbox-row]");
     if (row === null) throw new Error("the list has no row");
@@ -1913,10 +2148,32 @@ function drawThreads(client: QueryClient, search = "") {
   return render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1${search}`]}>
       <QueryClientProvider client={client}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
+}
+
+function shownJump(): HTMLElement | null {
+  const jump = document.querySelector<HTMLElement>("button[data-issue-threads-jump]");
+  for (let at: HTMLElement | null = jump; at !== null; at = at.parentElement) {
+    if (at.style.visibility === "hidden") return null;
+  }
+  return jump;
+}
+
+async function jumpDrawn(label: RegExp): Promise<HTMLElement> {
+  return await waitFor(() => {
+    const jump = shownJump();
+    if (jump === null) throw new Error("the list shows no Jump to latest");
+    expect(jump.textContent).toMatch(label);
+    return jump;
+  });
 }
 
 function othersAsk(id: string, minute: number) {
@@ -1933,6 +2190,12 @@ function othersAsk(id: string, minute: number) {
     last_reply: null,
     thread: { ...read, replies: [] },
   };
+}
+
+function askWithOptions(id: string, minute: number) {
+  const ask = othersAsk(id, minute);
+  const options = [{ label: "Leave them out" }, { label: "Keep them" }];
+  return { ...ask, options, thread: { ...ask.thread, ask: { ...ask.thread.ask, options } } };
 }
 
 test("All draws the issue read mark's unread dot on an ask row as on a thread row, with the same words, and the records the pane opens carry no mark", async () => {
@@ -2284,6 +2547,141 @@ test("under Agents, a refresh of the handoffs that fails keeps every handoff row
   }
 });
 
+test("under Agents, a lost connection takes only the handoffs out of the list until they are read again, and the row in focus keeps its place", async () => {
+  const message = AGENT_MESSAGES[0];
+  if (message === undefined) throw new Error("the recorded page holds no agent thread");
+  const again = Promise.withResolvers<HandoffSummary[]>();
+  const reads = spyOn(api, "listHandoffs").mockImplementation(() => again.promise);
+  try {
+    const handoffs = [handoff("handoff-5", "2026-11-26T12:05:00Z")];
+    const client = seededClient({ handoffs });
+    readSeeds(client);
+    drawThreads(client, "&section=agents");
+    await rowDrawn("handoff:handoff-5");
+    const row = await rowDrawn(`reply:${message.message.id}`);
+    act(() => row.focus());
+
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() =>
+      expect(document.querySelector('[data-inbox-row="handoff:handoff-5"]')).toBeNull()
+    );
+    expect(screen.queryByText("Loading threads…")).toBeNull();
+    expect(await rowDrawn(`reply:${message.message.id}`)).toBe(row);
+    expect(row).toHaveFocus();
+
+    await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
+    await act(async () => again.resolve(handoffs));
+    await rowDrawn("handoff:handoff-5");
+    expect(row).toHaveFocus();
+  } finally {
+    reads.mockRestore();
+  }
+});
+
+test("under Agents, an open handoff leaves the list with the others when the connection is lost, also when they cannot be read again", async () => {
+  const again = Promise.withResolvers<HandoffSummary[]>();
+  const reads = spyOn(api, "listHandoffs").mockImplementation(() => again.promise);
+  try {
+    const client = seededClient({ handoffs: [handoff("handoff-5", "2026-11-26T12:05:00Z")] });
+    const list = renderHook(
+      () => useIssueThreads(ISSUE, "agents", "alice", "handoff-5"),
+      within(client)
+    ).result;
+    const records = () => list.current.rows.map(entryRecord);
+    expect(records()).toContain("handoff-5");
+
+    act(() => refreshQueries(client, accessSensitiveReads));
+    expect(records()).toEqual(AGENT_MESSAGES.map((thread) => thread.message.id));
+    expect(list.current.pending).toBe(false);
+
+    await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
+    await act(async () => again.reject(absent()));
+    await waitFor(() => expect(list.current.partFailed).toBe(true));
+    expect(records()).toEqual(AGENT_MESSAGES.map((thread) => thread.message.id));
+  } finally {
+    reads.mockRestore();
+  }
+});
+
+const NEWEST_HANDOFFS = Array.from({ length: 20 }, (_, index) =>
+  handoff(`handoff-${index + 5}`, `2026-11-26T12:${String(59 - index).padStart(2, "0")}:00Z`)
+);
+
+for (const [name, { empty, handoffs, messages = true, search = "" }] of Object.entries<{
+  readonly empty: string;
+  readonly handoffs: readonly HandoffSummary[];
+  readonly messages?: boolean;
+  readonly search?: string;
+}>({
+  "a list of nothing but handoffs": {
+    empty: "No thread between agents on this issue.",
+    handoffs: NEWEST_HANDOFFS.slice(0, 1),
+    messages: false,
+  },
+  "a list whose newest rows are all handoffs": {
+    empty: "No thread between agents on this issue.",
+    handoffs: NEWEST_HANDOFFS,
+  },
+  "a search that only a handoff matches": {
+    empty: "Nothing matches this text",
+    handoffs: NEWEST_HANDOFFS.slice(0, 1),
+    search: "&q=implementer",
+  },
+})) {
+  test(`under Agents, ${name} shows that it loads while the handoffs are read again, not that it is empty`, async () => {
+    const again = Promise.withResolvers<HandoffSummary[]>();
+    const reads = spyOn(api, "listHandoffs").mockImplementation(() => again.promise);
+    try {
+      const client = seededClient({ handoffs });
+      if (!messages) {
+        client.setQueryData(
+          issueMessageThreadsQuery(ISSUE.key, { person: "none" }).queryKey,
+          page([], false)
+        );
+      }
+      readSeeds(client);
+      drawThreads(client, `&section=agents${search}`);
+      await rowDrawn("handoff:handoff-5");
+
+      act(() => refreshQueries(client, accessSensitiveReads));
+      await waitFor(() => expect(document.querySelectorAll("[data-inbox-row]")).toHaveLength(0));
+      expect(screen.queryByText("Loading threads…")).toBeVisible();
+      expect(screen.queryByText(empty)).toBeNull();
+
+      await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
+      await act(async () => again.resolve([...handoffs]));
+      await rowDrawn("handoff:handoff-5");
+      expect(screen.queryByText("Loading threads…")).toBeNull();
+    } finally {
+      reads.mockRestore();
+    }
+  });
+}
+
+test("under Agents, an open handoff whose list is lost at once leaves the list too", () => {
+  const client = seededClient({ handoffs: [handoff("handoff-5", "2026-11-26T12:05:00Z")] });
+  const list = renderHook(
+    () => useIssueThreads(ISSUE, "agents", "alice", "handoff-5"),
+    within(client)
+  ).result;
+  expect(list.current.rows.map(entryRecord)).toContain("handoff-5");
+
+  const read = client.getQueryCache().find({ queryKey: handoffsQuery(ISSUE.key).queryKey });
+  act(() =>
+    read?.setState({
+      data: undefined,
+      error: absent(),
+      errorUpdateCount: 1,
+      fetchStatus: "idle",
+      status: "error",
+    })
+  );
+  expect(list.current.partFailed).toBe(true);
+  expect(list.current.rows.map(entryRecord)).toEqual(
+    AGENT_MESSAGES.map((thread) => thread.message.id)
+  );
+});
+
 test("away from the top of the list, Jump to latest counts the rows since the issue was read and takes the reader back to the newest", async () => {
   const client = seededClient({
     comments: [commentThread("c-5", 5), commentThread("c-4", 4), commentThread("c-3", 3)],
@@ -2300,13 +2698,13 @@ test("away from the top of the list, Jump to latest counts the rows since the is
   if (scroller === null) throw new Error("the tab has no list scroller");
   const scrolledTo: unknown[] = [];
   scroller.scrollTo = ((options: unknown) => scrolledTo.push(options)) as typeof scroller.scrollTo;
-  expect(screen.queryByRole("button", { name: /^Jump to latest/u })).toBeNull();
+  expect(shownJump()).toBeNull();
 
   Object.defineProperty(scroller, "scrollTop", { configurable: true, value: 600 });
   act(() => {
     scroller.dispatchEvent(new Event("scroll"));
   });
-  const jumpTo = await screen.findByRole("button", { name: "Jump to latest · 2 new" });
+  const jumpTo = await jumpDrawn(/^Jump to latest · 2 new$/u);
   act(() => jumpTo.click());
 
   expect(scrolledTo).toEqual([{ top: 0 }]);
@@ -2315,9 +2713,7 @@ test("away from the top of the list, Jump to latest counts the rows since the is
   act(() => {
     scroller.dispatchEvent(new Event("scroll"));
   });
-  await waitFor(() =>
-    expect(screen.queryByRole("button", { name: /^Jump to latest/u })).toBeNull()
-  );
+  await waitFor(() => expect(shownJump()).toBeNull());
 });
 
 test("while one read of the list has failed, All draws no read mark and marks nothing read", async () => {
@@ -2405,7 +2801,7 @@ test("sorted by Type, the newest thread's row is the one watched for the read ma
   act(() => {
     scroller.dispatchEvent(new Event("scroll"));
   });
-  const jumpTo = await screen.findByRole("button", { name: /^Jump to latest/u });
+  const jumpTo = await jumpDrawn(/^Jump to latest/u);
   act(() => jumpTo.click());
   expect(document.activeElement).toBe(newest);
 });
@@ -2453,7 +2849,605 @@ test("with the issue's newest thread filtered out, Jump to latest takes the read
   act(() => {
     scroller.dispatchEvent(new Event("scroll"));
   });
-  const jumpTo = await screen.findByRole("button", { name: /^Jump to latest/u });
+  const jumpTo = await jumpDrawn(/^Jump to latest/u);
   act(() => jumpTo.click());
   expect(document.activeElement).toBe(await rowDrawn("reply:shown-newest"));
+});
+
+for (const press of [
+  "with a connection",
+  "without a connection",
+  "twice without a connection, after a page that failed,",
+]) {
+  test(`Show more pressed ${press} hands the focus on once the last page is in`, async () => {
+    const failed = press.includes("failed");
+    const lastPage = { before: null, remaining: 0, threads: [commentThread("c-3", 3)] };
+    const next = spyOn(api, "listCommentThreads");
+    if (failed) next.mockRejectedValue(absent());
+    else next.mockResolvedValue(lastPage);
+    const client = seededClient({
+      comments: [commentThread("c-5", 5), commentThread("c-4", 4)],
+      more: true,
+    });
+    try {
+      render(
+        <main>
+          <MemoryRouter initialEntries={["/issues/CORE-1/threads?threads=1"]}>
+            <QueryClientProvider client={client}>
+              <ThreadsTab
+                priorities={ISSUE}
+                issueKey={ISSUE.key}
+                record={undefined}
+                title={ISSUE.title}
+              />
+            </QueryClientProvider>
+          </MemoryRouter>
+        </main>
+      );
+      const user = userEvent.setup();
+      const more = await screen.findByRole("button", { name: "Show more" });
+      if (failed) {
+        await user.click(more);
+        await screen.findByText("Could not load more threads.");
+        next.mockReset().mockResolvedValue(lastPage);
+      }
+      if (press === "with a connection") {
+        act(() => more.focus());
+        await user.keyboard("{Enter}");
+      } else {
+        await pressWithoutConnection(user, more, "Show more", failed ? 2 : 1);
+      }
+      await waitFor(() => expect(more).not.toBeInTheDocument());
+      expect(next).toHaveBeenCalledTimes(1);
+      await afterFrameAndTasks();
+      expect(document.activeElement?.closest("[data-inbox-row]")).toBe(await rowDrawn("reply:c-4"));
+    } finally {
+      next.mockRestore();
+    }
+  });
+}
+
+function KeyedThreads({
+  editLabels,
+  setPriority,
+}: {
+  readonly editLabels: () => void;
+  readonly setPriority: () => void;
+}): ReactNode {
+  const { pathname } = useLocation();
+  const route = parseIssuePath(pathname);
+  useKeymapScope("issue");
+  useKeymapScope("threads");
+  useKeymap("issue", [
+    { effect: "moves the reader", id: "labels", keys: "l", label: "Edit labels", run: editLabels },
+    {
+      effect: "moves nothing",
+      id: "priority",
+      keys: ["0", "1", "2", "3"],
+      label: "Set the priority",
+      run: setPriority,
+    },
+  ]);
+  return (
+    <>
+      <p data-testid="address">{pathname}</p>
+      <ThreadsTab
+        issueKey={ISSUE.key}
+        priorities={ISSUE}
+        record={route?.kind === "threads" ? route.record : undefined}
+        title={ISSUE.title}
+      />
+    </>
+  );
+}
+
+async function drawKeyedThreads(
+  width: number,
+  {
+    asks = [],
+    record,
+    shown = true,
+    unread = [],
+  }: {
+    readonly asks?: readonly ReturnType<typeof othersAsk>[];
+    readonly record?: string;
+    readonly shown?: boolean;
+    readonly unread?: readonly string[];
+  } = {}
+) {
+  const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.hasAttribute("data-issue-threads") ? width : (real?.get?.call(this) ?? 0);
+    },
+  });
+  const fourth = commentThread("c-4", 4);
+  const client = seededClient({
+    comments: [
+      commentThread("c-5", 5),
+      { ...fourth, comment: { ...fourth.comment, body: "Only the fourth says cabbage" } },
+      commentThread("c-3", 3),
+    ],
+  });
+  readSeeds(client);
+  client.setQueryData(issueQuery(ISSUE.key).queryKey, {
+    closed_at: null,
+    key: ISSUE.key,
+    title: ISSUE.title,
+  } as unknown as IssueDetails);
+  client.setQueryData(["subscribers", ISSUE.key], []);
+  const readThread = (id: string) => {
+    const read = commentBody as unknown as CommentRead;
+    client.setQueryData(commentQuery(id).queryKey, {
+      ...read,
+      comment: { ...read.comment, id, issue_key: ISSUE.key },
+    });
+  };
+  for (const id of ["c-5", "c-4", "c-3", "c-old"]) if (!unread.includes(id)) readThread(id);
+  client.setQueryData(issueAskThreadsQuery(ISSUE.key).queryKey, page([...asks], false));
+  for (const ask of asks) {
+    client.setQueryData(askThreadQuery(ask.id).queryKey, { ...ask.thread, ask });
+  }
+  const editLabels = jest.fn();
+  const setPriority = jest.fn();
+  render(
+    <MemoryRouter
+      initialEntries={[
+        `/issues/${ISSUE.key}/threads${record === undefined ? "" : `/${record}`}?threads=1`,
+      ]}
+    >
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <PanelShown value={shown}>
+            <KeyedThreads editLabels={editLabels} setPriority={setPriority} />
+          </PanelShown>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  if (record === undefined || width >= 1_000) await rowDrawn("reply:c-3");
+  return {
+    editLabels,
+    focused: () =>
+      document.activeElement?.getAttribute("data-inbox-row") ??
+      document.activeElement?.getAttribute("data-testid") ??
+      document.activeElement?.tagName,
+    opened: () => parseIssuePath(screen.getByTestId("address").textContent ?? ""),
+    readThread: (id: string) => act(() => readThread(id)),
+    restore: () => {
+      if (real !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
+    },
+    setPriority,
+    user: userEvent.setup(),
+  };
+}
+
+function openThread(record?: string): IssueRoute {
+  return { key: ISSUE.key, kind: "threads", ...(record === undefined ? {} : { record }) };
+}
+
+// SLOW(>=2s): it opens three threads beside the list with the keys.
+test("beside the list, the Inbox's keys walk the threads, enter the open one and its reply box, and come back to its row", async () => {
+  const page = await drawKeyedThreads(1_440);
+  try {
+    const { user } = page;
+    await user.keyboard("j");
+    expect(page.opened()).toEqual(openThread("c-5"));
+    expect(page.focused()).toBe("reply:c-5");
+    await user.keyboard("jj");
+    expect(page.opened()).toEqual(openThread("c-3"));
+    await user.keyboard("j");
+    expect(page.opened(), "j on the last thread").toEqual(openThread("c-3"));
+    await user.keyboard("k");
+    expect(page.opened()).toEqual(openThread("c-4"));
+    await user.keyboard("{ArrowUp}");
+    expect(page.opened(), "ArrowUp in the list").toEqual(openThread("c-5"));
+    await user.keyboard("{ArrowDown}");
+    expect(page.opened(), "ArrowDown in the list").toEqual(openThread("c-4"));
+    expect(page.focused()).toBe("reply:c-4");
+
+    await user.keyboard("l");
+    expect(page.focused()).toBe("inbox-pane-scroller");
+    expect(page.editLabels).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(page.focused()).toBe("reply:c-4");
+    await user.keyboard("{Escape}");
+    expect(page.focused()).toBe("BODY");
+    await user.keyboard("l");
+    expect(page.editLabels, "l with the focus outside the threads").toHaveBeenCalledTimes(1);
+
+    await user.keyboard("r");
+    const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    expect(document.activeElement).toBe(box);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement, "Escape in an empty reply box").toBe(box);
+    await user.keyboard("jkrolfy{Escape}");
+    expect(box.value).toBe("jkrolfy");
+    expect(document.activeElement).toBe(box);
+    expect(page.opened()).toEqual(openThread("c-4"));
+  } finally {
+    page.restore();
+  }
+});
+
+// SLOW(>=2s): it opens and leaves two threads in the list's place with the keys.
+test("in the single-item layout, j and k move the focus, Enter and r open the focused thread, and Escape comes back to its row", async () => {
+  const page = await drawKeyedThreads(700);
+  try {
+    const { user } = page;
+    await user.keyboard("jjk{ArrowDown}");
+    expect(page.focused()).toBe("reply:c-4");
+    expect(page.opened()).toEqual(openThread());
+    await user.keyboard("{Enter}");
+    expect(page.opened()).toEqual(openThread("c-4"));
+    await waitFor(() => expect(page.focused()).toBe("inbox-pane-scroller"));
+    await user.keyboard("j");
+    expect(page.opened()).toEqual(openThread("c-3"));
+    await waitFor(() => expect(page.focused()).toBe("inbox-pane-scroller"));
+    await user.keyboard("{Escape}");
+    expect(page.opened()).toEqual(openThread());
+    await waitFor(() => expect(page.focused()).toBe("reply:c-3"));
+    await user.keyboard("kr");
+    expect(page.opened()).toEqual(openThread("c-4"));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Reply" }))
+    );
+  } finally {
+    page.restore();
+  }
+});
+
+test("the keys of Threads do nothing while another tab of the issue is shown", async () => {
+  const page = await drawKeyedThreads(1_440, { shown: false });
+  try {
+    await page.user.keyboard("jfo");
+    expect(page.opened()).toEqual(openThread());
+    expect(page.focused()).toBe("BODY");
+    await page.user.keyboard("l");
+    expect(page.editLabels).toHaveBeenCalledTimes(1);
+  } finally {
+    page.restore();
+  }
+});
+
+test("Escape from the search box goes to the first row left when the search hides the open thread", async () => {
+  const page = await drawKeyedThreads(1_440);
+  try {
+    const { user } = page;
+    await user.keyboard("j");
+    expect(page.opened()).toEqual(openThread("c-5"));
+    await user.keyboard("f");
+    const search = screen.getByRole("searchbox", { name: "Search threads" });
+    expect(document.activeElement).toBe(search);
+    await user.keyboard("cabbage");
+    await waitFor(() => expect(document.querySelector('[data-inbox-row="reply:c-5"]')).toBeNull());
+    await user.keyboard("{Escape}");
+    expect(page.focused()).toBe("reply:c-4");
+    expect(page.opened()).toEqual(openThread("c-5"));
+    await user.keyboard("l");
+    expect(page.focused()).toBe("inbox-pane-scroller");
+    expect(page.editLabels).not.toHaveBeenCalled();
+  } finally {
+    page.restore();
+  }
+});
+
+test("a reply box that comes late takes the caret only from the reader who still waits for it", async () => {
+  const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  const page = await drawKeyedThreads(1_440, { unread: ["c-4"] });
+  try {
+    const { user } = page;
+    const row = await rowDrawn("reply:c-4");
+    act(() => row.focus());
+    await user.keyboard("r");
+    expect(page.opened()).toEqual(openThread("c-4"));
+    await user.keyboard("jk");
+    expect(page.opened()).toEqual(openThread("c-4"));
+    expect(page.focused()).toBe("reply:c-4");
+    page.readThread("c-4");
+    await screen.findByRole("textbox", { name: "Reply" });
+    expect(page.focused(), "after a walk away and back").toBe("reply:c-4");
+  } finally {
+    held.mockRestore();
+    page.restore();
+  }
+});
+
+test("r on a thread whose read is slow puts the caret in its reply box once it is drawn", async () => {
+  const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  const page = await drawKeyedThreads(1_440, { unread: ["c-4"] });
+  try {
+    const row = await rowDrawn("reply:c-4");
+    act(() => row.focus());
+    await page.user.keyboard("r");
+    expect(page.focused()).toBe("reply:c-4");
+    page.readThread("c-4");
+    const box = await screen.findByRole("textbox", { name: "Reply" });
+    await waitFor(() => expect(document.activeElement).toBe(box));
+  } finally {
+    held.mockRestore();
+    page.restore();
+  }
+});
+
+test("r reaches the reply box of an open thread that the list has not loaded", async () => {
+  const others = [
+    spyOn(api, "getAsk").mockRejectedValue(absent()),
+    spyOn(api, "getMessage").mockRejectedValue(absent()),
+    spyOn(api, "getHandoff").mockRejectedValue(absent()),
+  ];
+  const page = await drawKeyedThreads(1_440, { record: "c-old" });
+  try {
+    const box = await screen.findByRole("textbox", { name: "Reply" });
+    await page.user.keyboard("r");
+    expect(document.activeElement).toBe(box);
+  } finally {
+    for (const spy of others) spy.mockRestore();
+    page.restore();
+  }
+});
+
+test("in the single-item layout, Enter opens a question at its answer box", async () => {
+  const page = await drawKeyedThreads(700, { asks: [othersAsk("ask-1", 6)] });
+  try {
+    await rowDrawn("ask-1");
+    await page.user.keyboard("j{Enter}");
+    expect(page.opened()).toEqual(openThread("ask-1"));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Your answer" }))
+    );
+  } finally {
+    page.restore();
+  }
+});
+
+test("Escape from a question's answer box goes to its row beside the list, and types nothing", async () => {
+  const page = await drawKeyedThreads(1_440, { asks: [othersAsk("ask-1", 6)] });
+  try {
+    await rowDrawn("ask-1");
+    await page.user.keyboard("j{Enter}");
+    const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+    expect(document.activeElement).toBe(box);
+    await page.user.keyboard("jk{Escape}");
+    expect(page.focused()).toBe("ask-1");
+    expect(box.value).toBe("jk");
+    expect(page.opened()).toEqual(openThread("ask-1"));
+  } finally {
+    page.restore();
+  }
+});
+
+test.each([
+  { focus: "ask-1", layout: "beside the list, goes to its row", width: 1_440 },
+  { focus: "TEXTAREA", layout: "in the single-item layout, keeps the caret", width: 700 },
+])(
+  "Escape in an answered question's Reply box, $layout, and keeps the words",
+  async ({ focus, width }) => {
+    const page = await drawKeyedThreads(width, {
+      asks: [{ ...othersAsk("ask-1", 6), state: "answered" }],
+      record: "ask-1",
+    });
+    try {
+      const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+      await page.user.click(box);
+      await page.user.keyboard("jkrolfyh{Escape}");
+      expect(page.focused()).toBe(focus);
+      expect(box.isConnected).toBe(true);
+      expect(box.value).toBe("jkrolfyh");
+      expect(page.opened()).toEqual(openThread("ask-1"));
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test("a reply box that comes late leaves the caret of a reader who went to the search box and came back", async () => {
+  const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  const page = await drawKeyedThreads(1_440, { unread: ["c-4"] });
+  try {
+    const row = await rowDrawn("reply:c-4");
+    act(() => row.focus());
+    await page.user.keyboard("r");
+    act(() => screen.getByRole("searchbox", { name: "Search threads" }).focus());
+    act(() => row.focus());
+    page.readThread("c-4");
+    await screen.findByRole("textbox", { name: "Reply" });
+    expect(page.focused()).toBe("reply:c-4");
+  } finally {
+    held.mockRestore();
+    page.restore();
+  }
+});
+
+test.each([
+  { layout: "beside the list", width: 1_440 },
+  { layout: "in the single-item layout", width: 700 },
+])(
+  "y on a question's row opens it and copies that question's address, $layout",
+  async ({ width }) => {
+    const page = await drawKeyedThreads(width, { asks: [othersAsk("ask-1", 2)] });
+    try {
+      const row = await rowDrawn("ask-1");
+      act(() => row.focus());
+      await page.user.keyboard("y");
+      expect(page.opened()).toEqual(openThread("ask-1"));
+      await waitFor(async () => expect(await navigator.clipboard.readText()).toContain("ask-1"));
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test.each([
+  { layout: "beside the list", width: 1_440 },
+  { layout: "in the single-item layout", width: 700 },
+])(
+  "a digit on a question's row picks an answer and leaves the issue's priority alone, $layout",
+  async ({ width }) => {
+    const page = await drawKeyedThreads(width, { asks: [askWithOptions("ask-1", 6)] });
+    try {
+      const row = await rowDrawn("ask-1");
+      act(() => row.focus());
+      await page.user.keyboard("7");
+      expect(page.opened(), "a digit past the last option").toEqual(openThread());
+      await page.user.keyboard("2");
+      expect(page.opened()).toEqual(openThread("ask-1"));
+      const second = () => screen.getByRole<HTMLInputElement>("radio", { name: /Keep them/ });
+      await waitFor(() => expect(second().checked).toBe(true));
+      expect(page.setPriority).not.toHaveBeenCalled();
+      expect(page.focused()).toBe(width < 1_000 ? "inbox-pane-scroller" : "ask-1");
+      await page.user.keyboard("1");
+      expect(second().checked).toBe(false);
+      expect(page.setPriority).not.toHaveBeenCalled();
+      if (width < 1_000) return;
+      act(() => screen.getByRole("button", { name: "New thread" }).focus());
+      await page.user.keyboard("1");
+      expect(page.setPriority).toHaveBeenCalledTimes(1);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test("in the single-item layout, j from the Next button opens the next thread and leaves the focus on the button", async () => {
+  const page = await drawKeyedThreads(700, { record: "c-5" });
+  try {
+    const next = await screen.findByRole("button", { name: /^next/i });
+    act(() => next.focus());
+    await page.user.keyboard("j");
+    expect(page.opened()).toEqual(openThread("c-4"));
+    await screen.findByRole("textbox", { name: "Reply" });
+    expect(document.activeElement).toBe(next);
+  } finally {
+    page.restore();
+  }
+});
+
+test.each([
+  { layout: "beside the list", width: 1_440 },
+  { layout: "in the single-item layout", width: 700 },
+])("the digit after a question's last option picks Other, $layout", async ({ width }) => {
+  const page = await drawKeyedThreads(width, { asks: [askWithOptions("ask-1", 6)] });
+  try {
+    const row = await rowDrawn("ask-1");
+    act(() => row.focus());
+    await page.user.keyboard("3");
+    expect(page.opened()).toEqual(openThread("ask-1"));
+    await waitFor(() =>
+      expect(screen.getByRole<HTMLInputElement>("radio", { name: /other/i }).checked).toBe(true)
+    );
+    expect(page.setPriority).not.toHaveBeenCalled();
+  } finally {
+    page.restore();
+  }
+});
+
+test("in the single-item layout, a question that o opened takes its keys at once", async () => {
+  const page = await drawKeyedThreads(700, { asks: [askWithOptions("ask-1", 6)] });
+  try {
+    const row = await rowDrawn("ask-1");
+    act(() => row.focus());
+    await page.user.keyboard("o");
+    const keep = await screen.findByRole<HTMLInputElement>("radio", { name: /Keep them/ });
+    expect(page.focused()).toBe("inbox-pane-scroller");
+    await page.user.keyboard("2");
+    expect(keep.checked).toBe(true);
+    expect(page.setPriority).not.toHaveBeenCalled();
+    await page.user.keyboard("n");
+    expect(await screen.findByRole("dialog", { name: /declin/i })).not.toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
+test("a digit on another row than the open question's belongs to that row, and leaves the open question's answer", async () => {
+  const page = await drawKeyedThreads(1_440, {
+    asks: [askWithOptions("ask-1", 6), askWithOptions("ask-2", 2)],
+  });
+  try {
+    const row = await rowDrawn("ask-1");
+    act(() => row.focus());
+    await page.user.keyboard("2");
+    const keep = () => screen.getByRole<HTMLInputElement>("radio", { name: /Keep them/ });
+    await waitFor(() => expect(keep().checked).toBe(true));
+    const comment = await rowDrawn("reply:c-4");
+    act(() => comment.focus());
+    await page.user.keyboard("1");
+    expect(page.opened()).toEqual(openThread("ask-1"));
+    expect(keep().checked, "the open question's answer").toBe(true);
+    expect(page.setPriority, "a thread without options").toHaveBeenCalledTimes(1);
+    const other = await rowDrawn("ask-2");
+    act(() => other.focus());
+    await page.user.keyboard("2");
+    expect(page.opened()).toEqual(openThread("ask-2"));
+    await waitFor(() => expect(keep().checked).toBe(true));
+    expect(page.setPriority).toHaveBeenCalledTimes(1);
+  } finally {
+    page.restore();
+  }
+});
+
+test("once the open thread has left the list, j and k go on from the place where it stood", async () => {
+  const page = await drawKeyedThreads(1_440);
+  try {
+    const { user } = page;
+    await user.keyboard("jj");
+    expect(page.opened()).toEqual(openThread("c-4"));
+    await user.keyboard("fFiller");
+    await waitFor(() => expect(document.querySelector('[data-inbox-row="reply:c-4"]')).toBeNull());
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    act(() => scroller.focus());
+    await user.keyboard("j");
+    expect(page.opened()).toEqual(openThread("c-3"));
+  } finally {
+    page.restore();
+  }
+});
+
+test("with the focus in the list, the open question's own keys act on it", async () => {
+  const page = await drawKeyedThreads(1_440, { asks: [othersAsk("ask-1", 6)] });
+  try {
+    await rowDrawn("ask-1");
+    await page.user.keyboard("j");
+    expect(page.focused()).toBe("ask-1");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await page.user.keyboard("n");
+    expect(await screen.findByRole("dialog", { name: /declin/i })).not.toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
+test("o opens the focused thread, a question without its caret, and leaves the open one as it is", async () => {
+  const page = await drawKeyedThreads(700, { asks: [othersAsk("ask-1", 6)] });
+  try {
+    await rowDrawn("ask-1");
+    await page.user.keyboard("jo");
+    expect(page.opened()).toEqual(openThread("ask-1"));
+    await waitFor(() => expect(page.focused()).toBe("inbox-pane-scroller"));
+    await page.user.keyboard("o");
+    expect(page.opened()).toEqual(openThread("ask-1"));
+    await page.user.keyboard("{Escape}");
+    await waitFor(() => expect(page.focused()).toBe("ask-1"));
+    await page.user.keyboard("jo");
+    expect(page.opened()).toEqual(openThread("c-5"));
+  } finally {
+    page.restore();
+  }
+});
+
+test("beside the list, o opens another thread that holds the focus", async () => {
+  const page = await drawKeyedThreads(1_440);
+  try {
+    await page.user.keyboard("j");
+    expect(page.opened()).toEqual(openThread("c-5"));
+    const other = await rowDrawn("reply:c-3");
+    act(() => other.focus());
+    await page.user.keyboard("o");
+    expect(page.opened()).toEqual(openThread("c-3"));
+    expect(page.focused()).toBe("reply:c-3");
+  } finally {
+    page.restore();
+  }
 });

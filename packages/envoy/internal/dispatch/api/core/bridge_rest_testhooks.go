@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 
+	pgx "github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"time"
 )
 
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
@@ -48,7 +50,9 @@ const DelegationResolveForTest = DelegationResolveForAPI
 
 var DuplicateNamesAnotherIssueForTest = duplicateNamesAnotherIssue
 
-const DuplicateTitleKeyPatternForTest = duplicateTitleKeyPattern
+var ChildEventIssueKeyPatternForTest = childEventIssueKeyPattern
+
+var DuplicateTitleKeysForTest = duplicateTitleKeys
 
 var ErrJSONTooLargeForTest = ErrJSONTooLarge
 
@@ -59,6 +63,10 @@ var ErrTransactionPastBoundForTest = ErrTransactionPastBound
 var EventPageForTest = EventPage
 
 var GitHubCommitRefForTest = gitHubCommitRef
+
+type GoingRouteMutationForTest = GoingRouteMutation
+
+func HeadCIRecordsReadErrForTest(v *HeadCIRecords) error { return v.ReadErr }
 
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
@@ -98,7 +106,7 @@ var LockSpecTermsForTest = lockSpecTerms
 
 const MarksBesideTheInboxForTest = MarksBesideTheInbox
 
-const MessageReplyChainsQueryForTest = messageReplyChainsQuery
+var MessageReplyChainsQueryForTest = messageReplyChainsQuery
 
 var MissingRowV1ForTest = MissingRowV1
 
@@ -156,6 +164,8 @@ var ProofStoreFaultForTest = proofStoreFault
 
 var QueueOwnAgentReplyRootLockForTest = queueOwnAgentReplyRootLock
 
+var ReadHeadCIRecordsForTest = ReadHeadCIRecords
+
 var ReadJSONBodyForTest = ReadJSONBody
 
 type ReasoningEndForTest = ReasoningEnd
@@ -184,8 +194,6 @@ var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
 
 const ScopeProjectInBodyForTest = ScopeProjectInBodyForAPI
 
-var ScopedMessageReplyChainsQueryForTest = scopedMessageReplyChainsQuery
-
 var SearchFailedForTest = SearchFailed
 
 const SearchTermRefreshStatementTimeoutForTest = searchTermRefreshStatementTimeout
@@ -196,14 +204,27 @@ var SocketRouteForTest = SocketRoute
 
 type StatusChangeRefusalForTest = StatusChangeRefusal
 
+type TestHookCallForTest = TestHookCall
+
+var TestHookFanoutHeardForTest = (*TestHookFanout).heard
+
+var TestHookFanoutUnansweredForTest = (*TestHookFanout).unanswered
+
+type TestHookPartsForTest = TestHookParts
+
 const TestHookTimeoutForTest = testHookTimeout
 
 type TestHookWaitForTest = TestHookWait
+
+const TestHooksChannelForTest = TestHooksChannel
+
 type TransactionBoundKeyForTest = TransactionBoundKey
 
 var UnaddressedForTest = Unaddressed
 
-const UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE
+var UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE("")
+
+var UnreadDirectRepliesCTEOfForTest = UnreadDirectRepliesCTE
 
 var V2BodyArmForTest = V2BodyArm
 
@@ -216,3 +237,37 @@ func V2RequestMembersForTest(v *V2Request) map[string]json.RawMessage { return v
 var V2UploadForTest = v2Upload
 
 var ArtifactKindForTest = artifactKind
+
+// What the tests of rest alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const DefinitionClaimWaitForTest = definitionClaimWait
+
+var ErrSweepCutoffForTest = ErrSweepCutoff
+
+var OwnTimeErrorForTest = func(err error) error { return ownTimeError{err} }
+
+const SettleSentSideQuestionSQLForTest = settleSentSideQuestionSQL
+
+const SettleUnsentSideQuestionSetForTest = SettleUnsentSideQuestionSet
+
+type SettlementTxFieldsForTest struct {
+	Tx     pgx.Tx
+	Cutoff SweepCutoff
+}
+
+func SideQuestionClaimAtForTest(v *SideQuestionClaim) *time.Time { return &v.at }
+
+type SideQuestionClaimForTest = SideQuestionClaim
+
+func SideQuestionClaimIdForTest(v *SideQuestionClaim) string { return v.id }
+
+func SideQuestionClaimQuestionForTest(v *SideQuestionClaim) string { return v.question }
+
+func SideQuestionClaimWriterForTest(v *SideQuestionClaim) string { return v.writer }
+
+const SweepCutOffLineForTest = sweepCutOffLine
+
+var SweepPassErrorForTest = SweepPassError
+
+var WithSweepCutoffForTest = WithSweepCutoff

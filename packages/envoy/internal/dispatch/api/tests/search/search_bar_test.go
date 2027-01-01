@@ -13,7 +13,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -77,15 +78,14 @@ func TestSearchLeadsWithTheIssueTheQueryNamesInEveryForm(t *testing.T) {
 
 	t.Run("the number alone across every project", func(t *testing.T) {
 		body := apitest.SearchResponse(t, handler, url.Values{"q": {"1042"}}.Encode())
-		if len(body.Results) < 3 {
-			t.Fatalf("results = %#v, want both issues of number 1042 and the comment naming it", body.Results)
+		want := []string{"issue " + twin, "issue " + named, "issue " + citing, "comment " + comment}
+		got := make([]string, 0, len(body.Results))
+		for _, result := range body.Results {
+			got = append(got, result.Kind+" "+result.ID)
 		}
-		if body.Results[0].ID != twin || body.Results[1].ID != named {
-			t.Fatalf("results = %s then %s, want %s then %s: every matching issue heads the list, in project order",
-				body.Results[0].ID, body.Results[1].ID, twin, named)
-		}
-		if body.Results[2].Kind != "comment" || body.Results[2].ID != comment {
-			t.Fatalf("results[2] = %#v, want the comment %s, which both issues outrank", body.Results[2], comment)
+		if len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
+			t.Fatalf("results = %v, want %v first: every issue of number 1042 heads the list, in project order, "+
+				"then the issue whose title names %s, then the comment that names 1042", got, want, named)
 		}
 	})
 }
@@ -657,20 +657,32 @@ func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 
 func TestSearchFiltersNarrowEachLegRatherThanThePage(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	searchFiltersNarrowEachLegRatherThanThePage(t, kindLists, contracts.SearchKindDepth)
+}
+
+// TestSearchFiltersNarrowEachLegRatherThanThePageOnTheOneKeywordList puts the filtered comment past the
+// depth of the one list of DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestSearchFiltersNarrowEachLegRatherThanThePageOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	searchFiltersNarrowEachLegRatherThanThePage(t, oneList, core.SearchKeywordListRows)
+}
+
+func searchFiltersNarrowEachLegRatherThanThePage(t *testing.T, lists core.SearchKeywordListsForTest, depth int) {
+	t.Helper()
+	handler, _, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Astrolabe survey", "")
 	weakest := apitest.SearchComment(t, handler, issue.Key, "bob", "A quiet astrolabe.")
-	for range contracts.SearchKindDepth {
+	for range depth {
 		apitest.SearchComment(t, handler, issue.Key, "alice", "The astrolabe astrolabe astrolabe.")
 	}
 
-	for offset := 0; offset <= contracts.SearchKindDepth; offset += api.SearchMaxLimitForTest {
+	for offset := 0; offset <= depth; offset += search.SearchMaxLimitForTest {
 		page := apitest.SearchResponse(t, handler, url.Values{
 			"q": {"astrolabe"}, "limit": {"50"}, "offset": {strconv.Itoa(offset)},
 		}.Encode())
-		if page.Reachable != contracts.SearchKindDepth+1 {
-			t.Fatalf("reachable = %d, want %d: one comment must be past the depth its kind is read to",
-				page.Reachable, contracts.SearchKindDepth+1)
+		if page.Reachable != depth+1 {
+			t.Fatalf("reachable = %d, want %d: one comment must be past the depth its list is read to",
+				page.Reachable, depth+1)
 		}
 		if apitest.SearchResultOf(page, "comment", weakest) != nil {
 			t.Fatalf("unfiltered page at offset %d holds bob's comment %s, so the filter below proves nothing",
@@ -694,7 +706,7 @@ func TestSearchRefusesAFilterItCannotRead(t *testing.T) {
 		"q=astrolabe&author=":                 "INVALID_AUTHOR",
 		"q=astrolabe&author=alice&author=bob": "INVALID_AUTHOR",
 		"q=astrolabe&author=two+people":       "INVALID_AUTHOR",
-		"q=astrolabe&author=" + strings.Repeat("a", api.SearchAuthorMaxForTest+1): "INVALID_AUTHOR",
+		"q=astrolabe&author=" + strings.Repeat("a", search.SearchAuthorMaxForTest+1): "INVALID_AUTHOR",
 		"q=astrolabe&updated_since=":          "INVALID_UPDATED_SINCE",
 		"q=astrolabe&updated_since=yesterday": "INVALID_UPDATED_SINCE",
 		"q=astrolabe&updated_since=2026-01-01T00:00:00Z&updated_since=2026-02-01T00:00:00Z": "INVALID_UPDATED_SINCE",

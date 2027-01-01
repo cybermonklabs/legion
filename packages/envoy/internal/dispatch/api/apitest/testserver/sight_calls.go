@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
@@ -92,9 +93,30 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 		if parsed, err := url.ParseQuery(query); err == nil {
 			for _, named := range parsed {
 				values = append(values, named...)
+				if route.Pattern == "/api/v1/references" || route.Pattern == "/api/v2/references" {
+					for _, value := range named {
+						values = append(values, strings.TrimPrefix(value, "dispatch://"))
+					}
+				}
 			}
 		}
 		calls = append(calls, apitest.SightCall{Target: path + "?" + query, Sent: values})
+	}
+	if strings.HasSuffix(route.Pattern, "/reference-reads") && route.Version == core.ApiV2ForTest {
+		for _, single := range []struct{ read, value string }{
+			{"/api/v2/asks/", of.Ask},
+			{"/api/v2/asks?source=ask:", of.Ask},
+			{"/api/v2/comments/", of.Comment},
+			{"/api/v2/issues/", of.Issue},
+			{"/api/v2/messages/", of.Message},
+			{"/api/v2/projects/" + of.Key + "/architecture", ""},
+			{"/api/v2/projects/" + of.Key + "/artifacts?issue=none&slug=", f.Lookup(`select slug from artifacts where id = $1::uuid`, of.Document)},
+			{"/api/v2/reference-targets?ref=dispatch://", of.Issue},
+			{"/api/v2/references?to=dispatch://", of.Issue},
+		} {
+			read := single.read + single.value
+			calls = append(calls, apitest.SightCall{Target: path + "?" + url.Values{"read": {read}}.Encode(), Sent: []string{read, single.value}})
+		}
 	}
 	if route.ProjectOf == core.ProjectPathArtifactForTest && of.Key == apitest.SightHidden && f.HiddenFile != "" && strings.Contains(path, of.Document) {
 		file := strings.Replace(path, of.Document, f.HiddenFile, 1)
@@ -139,6 +161,10 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 	now := time.Now().UTC().Truncate(time.Second)
 	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)}}.Encode()
 	switch pattern := route.Pattern; {
+	case pattern == "/api/v1/issues/resolve":
+		return []string{url.Values{"ref": {of.Issue}}.Encode()}
+	case pattern == "/api/v1/near-copy-checks":
+		return []string{"project=" + of.Key}
 	case strings.HasSuffix(pattern, "/changes"):
 		if core.ApiRouteColumnsForTest(&route) {
 			return []string{"version_from=1&version_to=2"}
@@ -148,13 +174,31 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 		return []string{url.Values{"read": {"/api/v1/comments/" + of.Comment, "/api/v1/issues/" + of.Issue + "/summary"}}.Encode()}
 	case strings.HasSuffix(pattern, "/reference-rows"), strings.HasSuffix(pattern, "/reference-row-count"):
 		return []string{apitest.ReferenceRowsQuery("dispatch://"+of.Issue, "header").Encode()}
+	case pattern == "/api/v1/references", pattern == "/api/v2/references":
+		return []string{url.Values{"to": {"dispatch://" + of.Issue}}.Encode(), url.Values{"from": {"dispatch://" + of.Issue}}.Encode()}
+	case pattern == "/api/v1/references/questions":
+		return []string{url.Values{"kind": {"artifact"}, "id": {of.Document}}.Encode(), url.Values{"kind": {"ask"}, "id": {of.Ask}}.Encode()}
+	case strings.HasSuffix(pattern, "/reference-targets"):
+		return []string{url.Values{"ref": {"dispatch://" + of.Issue, "dispatch://" + of.Issue + "/comment/" + of.Comment}}.Encode()}
+	case pattern == "/api/v2/issues/{key}/nodes":
+		return []string{"state=" + graphstore.StateProposed}
+	case strings.HasSuffix(pattern, "/block-links"):
+		document := "dispatch://" + of.Key + "/artifact/" + f.Lookup(`select slug from artifacts where id::text = $1`, of.Document)
+		return []string{url.Values{"from": {document}, "to": {"dispatch://" + of.Issue + "/spec"}}.Encode()}
 	case strings.HasSuffix(pattern, "/handoffs/bodies"):
 		handoff := uuid.NewString()
 		if of.Key == apitest.SightHidden {
 			handoff = f.HiddenHandoff
 		}
 		return []string{"ids=" + handoff}
-	case strings.HasSuffix(pattern, "/projects/{key}/results"):
+	case strings.HasSuffix(pattern, "/agents/known"), strings.HasSuffix(pattern, "/known-sessions"):
+		session := "session-of-nobody"
+		if of.Key == apitest.SightHidden {
+			session = f.HiddenSession
+		}
+		return []string{"id=" + session}
+	case strings.HasSuffix(pattern, "/projects/{key}/results"), strings.HasSuffix(pattern, "/spec-check-run-reads"),
+		strings.HasSuffix(pattern, "/spec-check-results") && route.Method == http.MethodGet:
 		return []string{"commit=" + apitest.HeadCommit}
 	case strings.HasSuffix(pattern, "/projects/{key}/related"):
 		return []string{url.Values{"title": {f.Lookup(`select name from projects where key = $1`, of.Key) + " work"}, "text": {"A passage."}}.Encode()}

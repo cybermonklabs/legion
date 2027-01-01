@@ -86,16 +86,6 @@ func (s SentStatement) ConnectHook() bool {
 	return s.ConnectionFirst && s.SQL == store.RecordDefaultStatementTimeoutQuery
 }
 
-// ArgumentBytes is the size of s's arguments on the wire. It holds those of a batch that the store
-// encodes itself at a cut (store.SendBatchInOneTrip), which reach no tracer.
-func (s SentStatement) ArgumentBytes() int {
-	size := 0
-	for _, value := range s.values {
-		size += len(value)
-	}
-	return size
-}
-
 func (s SentStatement) Text(index int) (string, bool) {
 	if index >= len(s.values) || s.values[index] == nil {
 		return "", false

@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
 
@@ -76,6 +78,9 @@ func ScaleCorpus(n int) storetest.From {
 		if err := template.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate the template of %s: %w", profile, err)
 		}
+		if _, err := template.Pool.Exec(ctx, facts.HandWrittenRows); err != nil {
+			return fmt.Errorf("give the hand-written rows of %s their facts: %w", profile, err)
+		}
 		corpus, err := issuelistseed.Seed(ctx, template.Pool, profile)
 		if err != nil {
 			return err
@@ -109,4 +114,29 @@ func advanceEveryIssue(ctx context.Context, tx pgx.Tx, corpus issuelistseed.Corp
 		       last_seq, last_event_at, last_event_at_seq, rank, created_at
 		from issues`, ScaleEveryPriority)
 	return err
+}
+
+func PlanSpills(t *testing.T, plan json.RawMessage) (float64, int) {
+	t.Helper()
+	type node struct {
+		TempWrittenBlocks float64 `json:"Temp Written Blocks"`
+		SortSpaceType     string  `json:"Sort Space Type"`
+		Plans             []node  `json:"Plans"`
+	}
+	var root node
+	if err := json.Unmarshal(plan, &root); err != nil {
+		t.Fatalf("decode the plan: %v", err)
+	}
+	diskSorts := 0
+	var walk func(node)
+	walk = func(n node) {
+		if n.SortSpaceType == "Disk" {
+			diskSorts++
+		}
+		for _, child := range n.Plans {
+			walk(child)
+		}
+	}
+	walk(root)
+	return root.TempWrittenBlocks, diskSorts
 }

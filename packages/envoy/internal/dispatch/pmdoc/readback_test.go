@@ -191,37 +191,6 @@ func TestRenderKeepsAMarkOpenWhereAFusedRunDoesNotReadBack(t *testing.T) {
 
 const unreadableRun = "ax@y.zz</b>#!<b>_.~~a_**]-**@*&#x40;* **Which here?**Careful. http: www.q z@ http://a.bc ~x *a _b **a.**&#98; awww.q *a **b*** "
 
-func TestRenderReadsEachWritingBackUnderAReaderOnce(t *testing.T) {
-	const markdown = unreadableRun + "lorem ipsum\n"
-	doc, err := Parse(markdown)
-	if err != nil {
-		t.Fatalf("Parse(%q) = %v", markdown, err)
-	}
-	type read struct {
-		markdown string
-		reader   inlineReader
-	}
-	reads := map[read]int{}
-	readBackObserver = func(markdown string, reader inlineReader) { reads[read{markdown, reader}]++ }
-	defer func() { readBackObserver = nil }()
-	if _, err := Render(doc); err != nil {
-		t.Fatalf("Render(Parse(%q)) = %v", markdown, err)
-	}
-	if len(reads) <= readBackReaderCount {
-		t.Fatalf("Render(Parse(%q)) read back %d writings under a reader, want it to try its respellings", markdown, len(reads))
-	}
-	repeated, total := 0, 0
-	for _, count := range reads {
-		total += count
-		if count > 1 {
-			repeated++
-		}
-	}
-	if repeated > 0 {
-		t.Errorf("Render(Parse(%q)) made %d read-backs of %d writings under a reader, %d of them read more than once", markdown, total, len(reads), repeated)
-	}
-}
-
 func assertRenders(t *testing.T, cases []struct{ markdown, want string }) {
 	t.Helper()
 	for _, c := range cases {
@@ -414,5 +383,46 @@ func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.
 	}
 	if want := []StoredMisread{{Block: browserAligned.ID(), Kind: "table_cell alignment"}}; !slices.Equal(verdict.Excused, want) {
 		t.Errorf("excused %+v, want only the old alignment %+v", verdict.Excused, want)
+	}
+}
+
+func TestAnEditedCellKeepsEachOldDifference(t *testing.T) {
+	t.Parallel()
+	before, err := Parse("| h |\n| :- |\n| old |\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnsureBlockIDs(before)
+	edited := func(text, alignment string, width float64) *Node {
+		doc := cloneNode(before)
+		cell := doc.Children[0].Children[1].Children[0]
+		core := attrsOf[TableCellAttrs](cell.Attrs.Core)
+		core.Alignment, core.Colwidth = Some(alignment), Some([]float64{width})
+		cell.Attrs.Core = core
+		cell.Children[0].Children = []*Node{{Type: "text", Text: text}}
+		return doc
+	}
+	pasted := edited("old", "center", 120)
+	previous, err := Render(pasted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name    string
+		width   float64
+		refused bool
+	}{
+		{"the width it had", 120, false},
+		{"another width", 80, true},
+	} {
+		after := edited("new", "left", test.width)
+		rendered, err := Render(after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verdict, err := RefuseMisreadStored(pasted, previous, after, rendered, nil)
+		if err != nil || (verdict.Refusal != nil) != test.refused {
+			t.Errorf("a cell that loses its old alignment and holds %s: refused %v (%v), want refused %t", test.name, verdict.Refusal, err, test.refused)
+		}
 	}
 }

@@ -2,12 +2,17 @@
 
 package cistore
 
-import "github.com/sjawhar/envoy/internal/bus"
+import (
+	"cmp"
+
+	"github.com/sjawhar/envoy/internal/bus"
+)
 
 type storeTestHooks struct {
 	casHook         func(key string)
 	queueHook       func(key string)
 	summaryObserver SummaryObserver
+	recordBound     int
 }
 
 type SummaryObserver interface {
@@ -19,6 +24,17 @@ type SummaryObserver interface {
 // passes. It does not request or reschedule passes; nil leaves the loop unobserved.
 func WithSummaryObserver(observer SummaryObserver) Option {
 	return func(o *openOpts) { o.summaryObserver = observer }
+}
+
+// WithRecordBound sets the byte bound of each head's record that the store writes, in place of
+// maxRecordBytes, so a test can take a head past its bound with a shorter record, which each write
+// and each read decodes whole. A bound of zero or less keeps maxRecordBytes.
+func WithRecordBound(n int) Option {
+	return func(o *openOpts) { o.recordBound = max(n, 0) }
+}
+
+func (h *storeTestHooks) recordLimit(limit int) int {
+	return cmp.Or(h.recordBound, limit)
 }
 
 // WithWriterBucketWrap has OpenWriter hand the bucket handle it opens to wrap and keep what wrap
@@ -55,6 +71,7 @@ func (h *storeTestHooks) summaryPassEnded() {
 type revisionsTestHooks struct {
 	attaching func()
 	watching  func(from uint64)
+	ended     func(err error)
 }
 
 func (h *revisionsTestHooks) beforeAttach() {
@@ -66,6 +83,12 @@ func (h *revisionsTestHooks) beforeAttach() {
 func (h *revisionsTestHooks) beforeWatch(from uint64) {
 	if h.watching != nil {
 		h.watching(from)
+	}
+}
+
+func (h *revisionsTestHooks) afterWatch(err error) {
+	if h.ended != nil {
+		h.ended(err)
 	}
 }
 

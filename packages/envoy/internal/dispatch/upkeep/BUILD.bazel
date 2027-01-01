@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "upkeep",
     srcs = [
@@ -11,8 +13,10 @@ go_library(
         "issue_queue.go",
         "issue_text.go",
         "marks.go",
+        "nohooks.go",
         "run.go",
         "slots.go",
+        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/upkeep",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -38,16 +42,21 @@ go_test(
         "counts_test.go",
         "coverage_test.go",
         "demoted_version_test.go",
+        "export_hooks_test.go",
+        "export_nohooks_test.go",
         "export_test.go",
         "fill_lock_test.go",
         "gate_test.go",
         "has_text_test.go",
         "issue_queue_test.go",
+        "item_state_test.go",
         "legion_outage_test.go",
         "lock_waits_test.go",
         "mixed_test.go",
         "reconcile_test.go",
         "replay_test.go",
+        "request_writer_test.go",
+        "settled_row_versions_test.go",
         "testhelpers_test.go",
         "windows_test.go",
     ],
@@ -92,6 +101,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",

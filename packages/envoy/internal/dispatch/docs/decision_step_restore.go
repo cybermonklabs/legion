@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -52,10 +53,11 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 			return pass, err
 		}
 	}
-	work, err := graphcensus.ReadRestoreWork(ctx, s.database.Pool)
-	if err != nil {
+	snapshot := decisionRestoreWork{service: s}
+	if err := snapshot.refresh(ctx); err != nil {
 		return pass, err
 	}
+	work := snapshot.work
 	keys := make([]string, 0, len(work))
 	byIssue := map[string][]graphcensus.RestoreWork{}
 	for _, ask := range work {
@@ -95,7 +97,7 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 		if err := ctx.Err(); err != nil {
 			return pass, err
 		}
-		result, err := s.restoreIssue(ctx, issue, byIssue[issue], convert, dryRun)
+		result, err := s.restoreIssueSnapshot(ctx, issue, &snapshot, convert, dryRun)
 		if errors.Is(err, ErrAnotherBuildLive) {
 			s.log().Info("dispatch: decisions step stopped its third phase: a process of another build went live during the pass",
 				"issue", issue, "touched", len(pass.Done), "dry_run", dryRun)
@@ -129,6 +131,9 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 				"asks", superseded.Asks, "nodes", superseded.Nodes)
 		}
 		for _, rebuilt := range result.Rebuilt {
+			if !dryRun {
+				continue
+			}
 			s.log().Info("dispatch: decisions step rebuilt a document's history past the decode cap",
 				"issue", issue, "room", rebuilt.Artifact, "removed_updates", rebuilt.RemovedUpdates,
 				"removed_snapshots", rebuilt.RemovedSnapshots, "head", rebuilt.Head,
@@ -139,14 +144,52 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 	return pass, nil
 }
 
-// kept for one release: decisions-step
-func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
+type decisionRestoreWork struct {
+	service *DecisionStep
+	schema  pmdoc.Schema
+	work    []graphcensus.RestoreWork
+	byIssue map[string][]graphcensus.RestoreWork
+}
+
+func (read *decisionRestoreWork) refresh(ctx context.Context) error {
+	if read.schema == pmdoc.ServedSchema() {
+		return nil
+	}
+	made, schema, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) ([]graphcensus.RestoreWork, error) {
+		return graphcensus.ReadRestoreWork(ctx, read.service.database.Pool)
+	})
+	if errors.Is(err, pmdoc.ErrSchemaChangedTwice) {
+		return ErrSchemaChangedDuringWrite
+	}
+	if err != nil {
+		return err
+	}
+	read.schema, read.work = schema, made
+	read.byIssue = make(map[string][]graphcensus.RestoreWork)
+	for _, work := range read.work {
+		read.byIssue[work.Issue] = append(read.byIssue[work.Issue], work)
+	}
+	return nil
+}
+
+func (s *DecisionStep) restoreIssueSnapshot(ctx context.Context, issue string, snapshot *decisionRestoreWork, convert, dryRun bool) (DecisionIssue, error) {
+	return UnderTransactionSchema(ctx, func(ctx context.Context) (DecisionIssue, error) {
+		if err := snapshot.refresh(ctx); err != nil {
+			return DecisionIssue{Issue: issue}, err
+		}
+		work := snapshot.byIssue[issue]
+		return s.restoreIssueAttempt(ctx, issue, work, convert, dryRun)
+	})
+}
+
+func (s *DecisionStep) restoreIssueAttempt(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
 	began := time.Now()
 	tx, err := s.database.Pool.Begin(ctx)
 	if err != nil {
 		return DecisionIssue{Issue: issue}, fmt.Errorf("begin the restore of %s: %w", issue, err)
 	}
 	defer tx.Rollback(context.Background())
+	tx = FenceTransactionSchema(ctx, tx)
 	if other, err := s.anotherBuildLive(ctx, tx); err != nil || other {
 		if err == nil {
 			err = ErrAnotherBuildLive
@@ -211,7 +254,7 @@ func (s *DecisionStep) RunByHand(ctx context.Context, project string, convert, d
 		return DecisionPass{}, err
 	}
 	defer conn.release(s.logger)
-	if _, err := conn.lock(ctx, decisionStepLock, true); err != nil {
+	if _, err := conn.lock(ctx, &stepPhasesLock, true); err != nil {
 		return DecisionPass{}, fmt.Errorf("take the decision step's lock: %w", err)
 	}
 	owed, err := graphcensus.ObjectsOwed(ctx, s.database)

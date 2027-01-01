@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -32,8 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
-
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 func answered(err error) <-chan error {
@@ -42,13 +39,13 @@ func answered(err error) <-chan error {
 	return answer
 }
 
-type publishOnly struct{ bustest.NoBatches }
+type publishOnly struct{ envoybustest.NoBatches }
 
 func (publishOnly) Request(subject string, _ contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no Request (to %q)", subject))
 }
 
-func (publishOnly) PublishStoredAsync(subject string, _ contracts.Envelope, _ string) <-chan error {
+func (publishOnly) PublishStoredAsync(subject string, _ contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no stored publish (to %q)", subject))
 }
 
@@ -63,11 +60,11 @@ type deadlineWindow struct {
 	deadline func() time.Time
 }
 
-func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
 	if w.passed() {
-		answer := make(chan bus.BatchOutcome, 1)
-		answer <- bus.BatchOutcome{Err: fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline)}
-		return bustest.FanOutBatch(len(items), answer)
+		answer := make(chan envoybustest.BatchOutcome, 1)
+		answer <- envoybustest.BatchOutcome{Err: fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline)}
+		return envoybustest.FanOutBatch(len(items), answer)
 	}
 	return w.Sender.PublishBatchAsync(ctx, items)
 }
@@ -92,21 +89,30 @@ func (w deadlineWindow) Request(subject string, item contracts.Envelope, opts en
 	return w.Sender.Request(subject, item, opts)
 }
 
-func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
 	if w.passed() {
 		return answered(fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline))
 	}
-	return w.Sender.PublishStoredAsync(subject, item, msgID)
+	return w.Sender.PublishStoredAsync(subject, item, msgID, identity)
 }
 
-func relayBatch(sends bus.BatchSends, act func(bus.BatchOutcome)) bus.BatchSends {
-	outcome := make(chan bus.BatchOutcome, 1)
+func storedEnvelopes(items []envoybustest.BatchItem) []contracts.Envelope {
+	stored := make([]contracts.Envelope, len(items))
+	for i, item := range items {
+		stored[i] = item.Item
+		stored[i].Topic = item.Subject
+	}
+	return stored
+}
+
+func relayBatch(sends envoybustest.BatchSends, act func(envoybustest.BatchOutcome)) envoybustest.BatchSends {
+	outcome := make(chan envoybustest.BatchOutcome, 1)
 	go func() {
 		answered := <-sends.Outcome
 		act(answered)
 		outcome <- answered
 	}()
-	return bus.BatchSends{Answers: sends.Answers, Outcome: outcome}
+	return envoybustest.BatchSends{Answers: sends.Answers, Outcome: outcome}
 }
 
 var fixtureTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -2051,7 +2057,7 @@ func runDeps(t *testing.T, deps Deps) func() {
 	return runOn(t, New(deps))
 }
 
-func runOn(t *testing.T, outbox *Outbox) func() {
+func runOn(t testing.TB, outbox *Outbox) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -2228,10 +2234,10 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(outboxTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(storetest.Main(m))
+	os.Exit(holdKeptCopiesFixture(storetest.Main(m)))
 }
 
-func waitFor(t *testing.T, what string, condition func() bool) {
+func waitFor(t testing.TB, what string, condition func() bool) {
 	t.Helper()
 	testwait.Until(t, what, func() (struct{}, bool) { return struct{}{}, condition() })
 }

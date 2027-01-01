@@ -171,6 +171,7 @@ const RULE_TOKENS: readonly TokenRow[] = [
   ["mark-insert", "var(--color-green-500)"],
   ["mark-delete", "var(--color-red-500)"],
   ["mark-delete-ink", "var(--color-slate-500)"],
+  ["disclosure", "light-dark(var(--color-slate-600), var(--color-slate-400))"],
 ];
 
 const TINT_CONSUMERS: readonly (readonly [
@@ -272,10 +273,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › disclosureButtonText": [
     "hover:text=slate-700/slate-300",
     "text=slate-400/slate-600",
-  ],
-  "shell-classes.ts › dismissButtonText": [
-    "hover:text=slate-900/slate-100",
-    "text=slate-700/slate-300",
   ],
   "shell-classes.ts › focusVisibleRing": ["focus-visible:ring=sky-600/sky-400"],
   "shell-classes.ts › inputClasses(true)": [
@@ -413,7 +410,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › connectionDotFailed": ["bg=rose-500/rose-400"],
   "classes.ts › connectionDotOffline": ["bg=slate-400/slate-500"],
   "classes.ts › controlHoverBorder": ["hover:border=sky-500/sky-400"],
-  "classes.ts › dangerHoverBorder": ["hover:border=rose-300/rose-800"],
   "classes.ts › dangerHoverText": ["hover:text=rose-900/rose-300"],
   "classes.ts › decisionUnsureAccent": ["border-l=amber-700/amber-400", "text=amber-800/amber-300"],
   "classes.ts › decisionUnsureBorder": ["border-l=amber-700/amber-400"],
@@ -487,11 +483,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "border=page-ink/slate-100",
     "text=page-paper/slate-950",
   ],
-  "classes.ts › pageComposer.field": [
-    "bg=transparent/transparent",
-    "placeholder:text=page-quiet/slate-400",
-    "text=page-ink/slate-100",
-  ],
+  "classes.ts › pageComposer.field": ["text=page-ink/slate-100"],
   "classes.ts › pageComposer.option": [
     "aria-pressed:bg=page-waiting-tint/orange-950",
     "aria-pressed:text=page-ink/slate-100",
@@ -580,9 +572,9 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › pageRowBorder": ["border=page-line/slate-800"],
   "classes.ts › pageRowHoverBg": ["hover:bg=page-mark/slate-800"],
   "classes.ts › pageRowOption": [
-    "aria-pressed:bg=page-waiting-tint/orange-950",
-    "aria-pressed:text=page-ink/slate-100",
-    "hover:bg=page-waiting-tint/orange-950",
+    "has-aria-pressed:before:bg=page-waiting-tint/orange-950",
+    "has-aria-pressed:text=page-ink/slate-100",
+    "hover:before:bg=page-waiting-tint/orange-950",
   ],
   "classes.ts › pageSegmentBg": ["bg=page-hair/slate-700"],
   "classes.ts › pageSegmentProgressBg": ["bg=page-in-progress/amber-400"],
@@ -1061,7 +1053,7 @@ describe("the colour tokens of the web app's classes", () => {
   test("every script-read, tint, prose, and CSS-rule token matches styles.css light and dark declarations", () => {
     expect(
       [SCRIPT_READ_TOKENS, TINT_TOKENS, PROSE_TOKENS, RULE_TOKENS].map(({ length }) => length)
-    ).toEqual([6, 9, 12, 18]);
+    ).toEqual([6, 9, 12, 19]);
     const problems = [
       ...SCRIPT_READ_TOKENS.flatMap(([token, light, dark]) =>
         tokenProblems(token, "@theme static", light, dark)

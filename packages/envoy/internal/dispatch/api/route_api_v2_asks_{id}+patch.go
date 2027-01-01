@@ -23,7 +23,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A body naming both, or neither, is 400 INVALID_ASK. A bearer names its session in actor on a reword; a hand-on " +
 			"is the person's act, recorded as the person the credential acts for, and a token the secrets broker minted " +
 			"for a person's pod, which acts for its person but is not the person, is refused it, 403 PERSON_POD_TOKEN. " +
-			"Answers the ask as GET /api/v2/asks/{id} reads it. An ask that is not open is 409 ASK_NOT_OPEN, an approval " +
+			"Answers the ask as GET /api/v2/asks/{id} reads it, with the words_revision of its words. words_revision in " +
+			"the body of a reword names the revision of the words it was made over, as " +
+			"GET /api/v2/issues/{key}/tree?view=conversation or the last reword answered it: where the ask has another " +
+			"one now, the reword is 409 NODE_CHANGED with the ask's address in node and its words_revision now in " +
+			"current_words_revision, and nothing is written. Without it the reword is written over whatever the ask " +
+			"holds. A hand-on changes no words, so one that names words_revision is 400 INVALID_ASK. " +
+			"An ask that is not open is 409 ASK_NOT_OPEN, an approval " +
 			"request's wording 409 ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED. 404 ASK_NOT_FOUND for an " +
 			"id no ask has and, before every rule over what the stored ask holds, for an ask the caller may not read: " +
 			"one of a project it does not read, or of an agent's conversation that the conversation's rule does not " +
@@ -32,16 +38,19 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			(&server{Server: s}).askRoutes().EditV2(w, r, core.V2Body[askroutes.EditAskV2Input](r))
 		},
 		Resource: "asks", Kind: core.KindItemForAPI, Key: "{id}",
-		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.EditAskV2Input{}},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.AskWriteV2{}},
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.EditAskV2Input{}},
+		Shape: core.RouteShape{
+			Status: http.StatusOK, Response: displaymodel.AskEditV2{},
+			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.WordsChangedBody{}}},
+		},
 		Authorities: []core.AuthorityRuleForAPI{askAskedOfAuthority},
 		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
 		WritesContent: true,
 		IDs:           v2AskIDs(),
-		Refusals: core.DocumentRefusals(
+		Refusals: core.DocumentWriteRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.AssigneeNotSignedInRefusal, core.ValuePastBoundRefusal,
 			core.IssueClosedRefusal, core.DocumentDeletedRefusal, askBlockMissingRefusal, core.DocumentPastSizeBoundRefusal, core.AskInvalidRefusal,
-			core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal,
+			core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.DeleteCountNotReadRefusal, core.WordsChangedRefusal,
 			apicode.Refusal{Condition: apicode.AskNotOpenToEdit, Code: apicode.AskNotOpen},
 			apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed},
 			apicode.Refusal{Condition: apicode.AskBlockUnrepresentable, Code: apicode.AskBlockText},

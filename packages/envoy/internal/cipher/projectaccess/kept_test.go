@@ -509,6 +509,44 @@ func TestOnlyAReadDispatchDidNotAnswerReadsTheKeptKind(t *testing.T) {
 	})
 }
 
+type waitingKeeper struct {
+	projectaccess.Keeper
+	reading chan<- context.Context
+}
+
+func (k waitingKeeper) KeptMemberKind(ctx context.Context, _ string) (store.MemberKind, bool, error) {
+	k.reading <- ctx
+	<-ctx.Done()
+	return store.MemberKind{}, false, ctx.Err()
+}
+
+func TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller(t *testing.T) {
+	t.Parallel()
+	stalled, _ := stalledDispatch(t)
+	reading := make(chan context.Context, 1)
+	r := newKeptRig(stalled, "token", waitingKeeper{reading: reading})
+	whole, end := context.WithCancel(t.Context())
+	defer end()
+	asking, cancel := context.WithTimeout(whole, 0)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.client.MemberKind(projectaccess.KeptKindWithin(asking, whole), keptAda)
+		done <- err
+	}()
+	read := testwait.Receive(t, "the kept kind to be read once the question is over", reading)
+	if err := read.Err(); err != nil {
+		t.Fatalf("the read of the kept kind begins with %v, want the rest of its caller's time", err)
+	}
+	end()
+	if read.Err() == nil {
+		t.Error("the kept kind is still read after the whole time of its caller")
+	}
+	if err := testwait.Receive(t, "the caller's answer", done); !projectaccess.Unanswered(err) {
+		t.Errorf("MemberKind(%s) whose kept kind could not be read in time = %v, want the failure of a read Dispatch did not answer", keptAda, err)
+	}
+}
+
 func TestEveryOutageStatusIsAnsweredFromTheKeptKind(t *testing.T) {
 	for _, outage := range []struct {
 		status int
@@ -517,8 +555,9 @@ func TestEveryOutageStatusIsAnsweredFromTheKeptKind(t *testing.T) {
 		{http.StatusRequestTimeout, `{"code":"REQUEST_TIMEOUT","error":"not taken in time"}`},
 		{http.StatusTooManyRequests, `{"code":"RATE_LIMITED","error":"later"}`},
 		{http.StatusServiceUnavailable, `{"error":"a gateway's page"}`},
+		{http.StatusServiceUnavailable, `{"code":"DATABASE_BUSY","error":"later"}`},
 	} {
-		t.Run(strconv.Itoa(outage.status), func(t *testing.T) {
+		t.Run(strconv.Itoa(outage.status)+" "+outage.body, func(t *testing.T) {
 			st := storetest.Open(t)
 			dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
 			r := keepingClientOf(dispatch, st)

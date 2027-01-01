@@ -14,12 +14,11 @@ import (
 )
 
 // TestARowsPolicyKeepsEachGate holds, for every row and every route file's declaration, each field
-// of each apiRoute the table mounts for it, before applyApprovePolicy stamps the approve-only
-// admission and applyDelegationPolicy the delegation grant, to the field routeFromPolicy builds
-// from the route's Policy: a gate fact the Policy does not carry would be lost to every route built
-// from one. It holds each fact a route file's declaration states to the field the table mounts too,
-// so v1Route cannot leave one out. Each field of apiRoute is either compared or excluded by name, so
-// a field added later fails here until it is one or the other.
+// of each apiRoute the table mounts for it to the field routeFromPolicy builds from the route's
+// Policy: a gate fact the Policy does not carry would be lost to every route built from one. It
+// holds each fact a route file's declaration states to the field the table mounts too, so v1Route
+// cannot leave one out. Each field of apiRoute is either compared or excluded by name, so a field
+// added later fails here until it is one or the other.
 func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	t.Parallel()
 	compared := map[string]bool{
@@ -31,8 +30,9 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"IDs": true, "Read": true, "CallerIntrospection": true, "CLI": true, "NoCommand": true,
 		"DataChecks": true, "BodyLimit": true, "RefusesClosedOwner": true, "NoRequestKey": true, "RequiresRequestKey": true, "NoWriteRecipients": true, "NoSession": true,
 		"Resumes": true, "AnswerHoldsSecret": true, "DocumentOwner": true, "StatusChangeForm": true,
-		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true, "OwnerRules": true,
+		"RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true, "OwnerRules": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
+		"ApproveOnly": true, "ApproveStates": true, "ApproveApprovalAsks": true, "Delegation": true, "DelegationState": true,
 		"DelegationRead": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
 		"TargetsPathIssue": true, "SendsOnLaterPost": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
 	}
@@ -45,11 +45,6 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"RefuseKey":              "a keyed hook that takes the server",
 		"KeyedFor":               "a keyed hook of the row",
 		"Successor":              "where the route moves, which the mount decides",
-		"ApproveOnly":            "stamped by applyApprovePolicy",
-		"ApproveStates":          "stamped by applyApprovePolicy",
-		"ApproveApprovalAsks":    "stamped by applyApprovePolicy",
-		"Delegation":             "stamped by applyDelegationPolicy",
-		"DelegationState":        "stamped by applyDelegationPolicy",
 		"StoresNothing":          "computed by routes() across rows",
 		"Columns":                "which kind of declaration mounted the route",
 		"TestHook":               "stamped by testHookRoutes",
@@ -76,7 +71,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	walked := 0
 	hold := func(mounted core.ApiRouteForTest, policy core.Policy, query any, body core.RequestBodyForTest, response any) {
 		walked++
-		built := api.RouteFromPolicyForTest(mounted.Method, mounted.Pattern, policy, query, body, reflect.TypeOf(response))
+		built := routeFromPolicy(mounted.Method, mounted.Pattern, policy, query, body, reflect.TypeOf(response))
 		name := mounted.Method + " " + mounted.Pattern
 		want, got := reflect.ValueOf(mounted), reflect.ValueOf(built)
 		for field := range compared {
@@ -123,6 +118,38 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	if walked == 0 {
 		t.Fatal("the walk held no route")
 	}
+}
+
+func routeFromPolicy(method, pattern string, p core.Policy, query any, body core.RequestBodyForAPI, out reflect.Type) core.ApiRoute {
+	row := core.RouteRow{
+		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, OwnerRules: p.OwnerRules, VariesOnAsks: p.VariesOnAsks,
+		Versions: p.Versions, OfINFRA979: p.OfINFRA979, Resource: p.Resource, Kind: p.Kind,
+		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
+		Query: query, Body: body, Refusals: p.Refusals, RefusalForm: p.RefusalForm, List: p.List,
+		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach,
+		Authorities: p.Authorities, CreatesCredential: p.CreatesCredential,
+		CreatesCredentialStates: p.CreatesCredentialStates, Scope: p.Scope, ProjectOf: p.ProjectOf,
+		SessionPath: p.SessionPath, IDs: p.IDs, HidesRow: p.HidesRow, Read: p.Read, CallerIntrospection: p.CallerIntrospection,
+		CLI: p.CLI, NoCommand: p.NoCommand, DataChecks: p.DataChecks, BodyLimit: p.BodyLimit,
+		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, NoSession: p.NoSession, Resumes: p.Resumes,
+		RequiresRequestKey: p.RequiresRequestKey, NoWriteRecipients: p.NoWriteRecipients,
+		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
+		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm,
+		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields,
+		ApproveOnly: p.ApproveOnly, ApproveStates: p.ApproveStates, ApproveApprovalAsks: p.ApproveApprovalAsks,
+		Delegation: p.Delegation, DelegationState: p.DelegationState, DelegationRead: p.DelegationRead,
+		Judge: p.Judge, PublisherReads: p.PublisherReads, ResultsScope: p.ResultsScope, DeploysScope: p.DeploysScope,
+		TargetsPathIssue: p.TargetsPathIssue, SendsOnLaterPost: p.SendsOnLaterPost, OutsideTeam: p.OutsideTeam, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
+	}
+	if out != nil {
+		row.Shape.Response = reflect.New(out).Elem().Interface()
+	}
+	row.BodyLimit = row.BodyLimitForAPI()
+	version := core.ApiV1
+	if strings.HasPrefix(pattern, core.VersionPrefix(core.ApiV2)+"/") || pattern == core.VersionPrefix(core.ApiV2) {
+		version = core.ApiV2
+	}
+	return core.ApiRoute{RouteRow: row, Version: version}
 }
 
 func routeFieldsOf(route reflect.Type) []string {

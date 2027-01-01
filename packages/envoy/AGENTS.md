@@ -70,6 +70,10 @@ Run each command from `packages/envoy`, unless it names another directory.
   - A change of an issue's status or parent, or a new issue under a parent: does it ask the parent's rule first (`ParentStatusConflictOf`, or `createParentConflict` for a new issue, both in `internal/dispatch/api/core/parent_status_rule.go`), as `writeIssueAttempt` does (`internal/dispatch/api/core/issue_patch.go`)?
     Otherwise a child can break that rule.
 
+  - A write that changes a column which a read at a past time takes from the row (`internal/dispatch/asof`): does it append the event that dates the change, or does the same change teach the view to date it?
+    For a column of `issues` that `IssueUnchangedAfter` allows (`internal/dispatch/asof/shadows_issues.go`), does it raise `updated_at` too?
+    Otherwise past answers change.
+
   - A write that can take a label off an issue: does it ask `checkLegionLabelRemoval` first (`internal/dispatch/api/core/issue_status_rights.go`)?
     Otherwise it can take the issue out of Legion.
 
@@ -100,7 +104,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Otherwise an old listener drops the message.
 
   - A change or a deletion of a comment, a message or an ask: can one of two changes made at once be lost?
-    Compare `lockedComment` (`internal/dispatch/api/comment_actions.go`), which takes the lock of the item's owner and then reads what it changes.
+    Compare `lockedComment` (`internal/dispatch/api/conversations/comment_actions.go`), which takes the lock of the item's owner and then reads what it changes.
 
   - A route that writes and stands outside the API's route table (`internal/dispatch/api/routes_table.go`): can a repeat of its request do harm?
     Compare `keyedWrites` (`internal/dispatch/api/request_keys.go`).
@@ -113,4 +117,4 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `refs.FirstLine` and `refs.BlockExcerpt` (`internal/dispatch/refs/heads.go`).
 
   - A link or a node of the graph that ends: does every row of `graph_nodes` and `graph_tuples` stay, so that a past time still reads as it was?
-    Compare the removal of a document (`internal/dispatch/api/artifact_removal.go`).
+    Compare the removal of a document (`internal/dispatch/api/documents/artifact_removal.go`).

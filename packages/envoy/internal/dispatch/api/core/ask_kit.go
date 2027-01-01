@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -35,6 +37,11 @@ func (k AskKit) Refuse(w http.ResponseWriter, r *http.Request, err error) {
 	k.WriteHandlerError(w, r, err)
 }
 
+func (k AskKit) LogUnread(r *http.Request, what string, code apicode.Code, err error) {
+	k.Log().Warn("dispatch: "+what+" could not be read",
+		append([]any{"operation", RouteName(r.Context()), "code", code.Name()}, apirefusal.LogFields(err)...)...)
+}
+
 func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {
 	actor, human, ok := AdmittedCallerOf(r)
 	if !ok {
@@ -57,6 +64,18 @@ func (k AskKit) Writer(r *http.Request, supplied *model.Actor) (writer model.Act
 	return k.ResolveRecordedActor(r, caller, human, supplied)
 }
 
+func (k AskKit) WriterOrPerson(r *http.Request, supplied *model.Actor) (writer model.Actor, session string, err error) {
+	caller, human, ok := AdmittedCallerOf(r)
+	if !ok {
+		return model.Actor{}, "", ErrNoAdmittedCaller
+	}
+	if human {
+		return caller.Recorded(), "", nil
+	}
+	actor, noted, err := k.resolveSessionOfAnyLength(r, caller, supplied)
+	return actor.Recorded(), noted, err
+}
+
 func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Actor) error {
 	caller, _, ok := AdmittedCallerOf(r)
 	if !ok {
@@ -66,11 +85,7 @@ func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Ac
 }
 
 func (k AskKit) ChargeActing(r *http.Request, session string) error {
-	caller, _, ok := AdmittedCallerOf(r)
-	if !ok {
-		return ErrNoAdmittedCaller
-	}
-	return k.actThroughSession(r, caller, session)
+	return k.ActThroughSession(r, session)
 }
 
 func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {
@@ -82,7 +97,7 @@ func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {
 }
 
 func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session string) error {
-	return k.mayNameSession(ctx, person, session)
+	return PathSessionPersonRefusal(ctx, k.Database(), person, session)
 }
 
 func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error) {

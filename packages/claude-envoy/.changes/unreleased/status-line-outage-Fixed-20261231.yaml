@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Codex: a session that has read "Envoy inbound unavailable" now reads "Envoy inbound restored" too,
+  also where a person left the session and went back to it before the outage ended. A session that
+  never read about an outage of its records no longer reads "restored" alone, and a hook that was
+  killed no longer brings back the advice to remove a record file that was put right since.
+time: 2026-12-31T12:00:00Z
+custom:
+  Issue: INFRA-8612

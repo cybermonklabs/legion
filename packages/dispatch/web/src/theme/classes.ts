@@ -201,7 +201,6 @@ export const SUCCESS_TEXT = THEME_COLORS.success;
 export const SUCCESS_HOVER_TEXT = THEME_COLORS["success-hover"];
 
 export const dangerHoverText = "hover:text-danger-hover";
-export const dangerHoverBorder = "hover:border-danger-hover-line";
 export const successText = "text-success";
 export const hoverToDangerText = "hover:text-danger";
 
@@ -595,9 +594,6 @@ registerText(
   THEME_COLORS["selection-bar"]
 );
 
-export const growingField =
-  "field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!";
-
 registerText("rail primary text", THEME_COLORS["rail-ink"], THEME_COLORS.rail);
 registerText("rail secondary text", THEME_COLORS["rail-ink-secondary"], THEME_COLORS.rail);
 registerText("rail muted text", THEME_COLORS["rail-ink-muted"], THEME_COLORS.rail);
@@ -746,6 +742,11 @@ export const pageStateText = {
   waiting: "text-page-waiting-text",
 } as const;
 
+export const lineBoxLimit = "[--growing-limit:150px]";
+export const lineBoxFlush = `[--growing-pad:0px] [--growing-focus-offset:-1px] ${lineBoxLimit}`;
+export const overPageBoxLimit = "[--growing-limit:20dvh]";
+export const pageLineField = `min-w-0 flex-1 pb-px text-sm leading-prose text-page-ink ${lineBoxLimit}`;
+
 export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-waiting",
@@ -760,8 +761,7 @@ export const pageComposer = {
     comment: "border-page-ink bg-page-ink text-page-paper",
   },
   controls: "flex flex-none flex-wrap items-center gap-[5px] pb-px",
-  field:
-    "block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 bg-transparent py-px text-[15px] leading-6 text-page-ink outline-none placeholder:truncate placeholder:text-page-quiet max-[761px]:group-focus-within:basis-full",
+  field: `${pageLineField} max-[761px]:group-focus-within:basis-full`,
   foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
   line: "flex min-w-0 items-end gap-2 max-[761px]:group-focus-within:flex-wrap",
   option:
@@ -781,7 +781,7 @@ export const pageRowActs =
   "flex min-w-0 flex-wrap items-center gap-x-4 text-xs leading-6 font-medium text-page-muted";
 export const pageRowAct = "hover:text-page-ink hover:underline";
 export const pageRowOption =
-  "-ml-1.5 flex w-[calc(100%+6px)] items-baseline gap-2 rounded-[5px] px-1.5 text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink";
+  "relative -ml-1 before:absolute before:inset-0 before:rounded-md hover:before:bg-page-waiting-tint any-pointer-coarse:before:inset-y-1 md:any-pointer-coarse:before:inset-y-2 has-aria-pressed:font-semibold has-aria-pressed:text-page-ink has-aria-pressed:before:bg-page-waiting-tint";
 
 export const pageMenu =
   "min-w-[260px]! rounded-[10px]! border-page-hair! p-1.5! shadow-[0_12px_30px_var(--color-menu-shadow)]!";
@@ -870,6 +870,7 @@ registerText(
   pageColor("page-ink"),
   pageColor("page-waiting-tint")
 );
+registerText("danger text on page-paper", DANGER_TEXT, pageColor("page-paper"));
 registerText(
   "page-waiting-text text on page-paper",
   pageColor("page-waiting-text"),

@@ -15,15 +15,16 @@ import (
 // SessionTuplesPollInterval is the idle interval of the persistent session tuple worker.
 const SessionTuplesPollInterval = time.Second
 
-const everythingIsPublic = `not public.dispatch_privacy_active() and not exists (select from public.people where member_kind is distinct from 'full')`
+const sessionTuplesPaced = `not exists (select from public.people where member_kind is distinct from 'full')`
 
-// DrainSessionTuplesInBackground drains marked sessions. While everything is public it takes turns with the key fill: it
+// DrainSessionTuplesInBackground drains marked sessions. While nobody is a limited member it takes turns with the key fill: it
 // begins once the fill has reached its last table, graph_tuples, or ended, it stops while the fill is paused, and it calls
 // wait after each step and rests as long, with the workers of every other process. A watch of the fill that has ended stops it too, but only while a fill is left to do, since a
 // session can be marked long after that. The fill writes no batch of that table while a mark is left, so one pace holds
 // both. A step writes each tuple of its session, and the fill passes over one that has its key, so together they write a
-// tuple once. A privacy preparation, a private project or a restricted member ends both the waiting and the pace.
-// While everything is public a step also takes its turn with the batches of the fill and gives way to a migration
+// tuple once. A limited member ends both the waiting and the pace, and a private project neither, since the server's own
+// checks hold what it answers and no answer reads the keys yet.
+// While it keeps the pace a step also takes its turn with the batches of the fill and gives way to a migration
 // (takeBatchTurn). The caller runs another pass at SessionTuplesPollInterval.
 func (s *Store) DrainSessionTuplesInBackground(ctx context.Context, log *slog.Logger, c clock.Clock, wait KeyFillWait) error {
 	ctx = WithSystemWork(ctx)
@@ -39,34 +40,34 @@ func (s *Store) DrainSessionTuplesInBackground(ctx context.Context, log *slog.Lo
 		}
 		steps := keyFillSteps()
 		for {
-			var public, fills bool
+			var paced, fills bool
 			var duty float64
 			var walBytesPerSecond int64
 			var start string
-			if err := s.Pool.QueryRow(ctx, `select `+everythingIsPublic+`,
+			if err := s.Pool.QueryRow(ctx, `select `+sessionTuplesPaced+`,
 				coalesce(not control.paused, false) and exists (select from public.key_fills where table_name = $2 and started_at is not null)
 					and (not `+keyFillUnwatched+` or not exists (select `+fromKeyFillStepsLeft+`)),
 				coalesce(control.duty, 1), coalesce(control.wal_bytes_per_second, 1), pg_current_wal_insert_lsn()::text
 				from (select) one left join public.key_fill_control control on true`, steps, filledLast).
-				Scan(&public, &fills, &duty, &walBytesPerSecond, &start); err != nil {
+				Scan(&paced, &fills, &duty, &walBytesPerSecond, &start); err != nil {
 				return fmt.Errorf("read whether the key fill lets a session tuple step begin: %w", err)
 			}
-			if public && !fills {
+			if paced && !fills {
 				return nil
 			}
 			turn := ""
-			if public {
+			if paced {
 				turn = s.sessionTuplesTurn()
 			}
 			began := c.Now()
 			state, stepErr := s.stepSessionTuples(ctx, session, turn)
 			elapsed := c.Now().Sub(began)
 			var walBytes int64
-			if err := s.Pool.QueryRow(ctx, `select `+everythingIsPublic+`,
-				pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`, start).Scan(&public, &walBytes); err != nil {
+			if err := s.Pool.QueryRow(ctx, `select `+sessionTuplesPaced+`,
+				pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`, start).Scan(&paced, &walBytes); err != nil {
 				return errors.Join(stepErr, err)
 			}
-			if public {
+			if paced {
 				pause := max(wait(duty, walBytesPerSecond, elapsed, walBytes), elapsed)
 				if err := s.restForAll(ctx, turn, pause, stepErr); err != nil {
 					return errors.Join(stepErr, err)

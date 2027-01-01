@@ -92,7 +92,7 @@ func (s *Server) computeWriteAdvice(
 	row *adviceIssueRow,
 ) (*displaymodel.WriteAdvice, error) {
 	advice := &displaymodel.WriteAdvice{YourOpenAsks: []displaymodel.AdviceAsk{}, IssueStatus: status}
-	if err := s.runAdviceQueryHook(ctx, tx, "session_writes_since_human"); err != nil {
+	if err := s.Hooks.beforeAdviceQuery(ctx, tx, "session_writes_since_human"); err != nil {
 		return nil, &adviceQueryError{query: "session_writes_since_human", err: err}
 	}
 	count := 0
@@ -103,7 +103,7 @@ func (s *Server) computeWriteAdvice(
 		count = min(count+1, contracts.SessionWritesSinceHumanMax)
 	}
 	advice.SessionWritesSinceHuman = &count
-	if err := s.runAdviceQueryHook(ctx, tx, "your_open_asks"); err != nil {
+	if err := s.Hooks.beforeAdviceQuery(ctx, tx, "your_open_asks"); err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
 	rows, err := tx.Query(ctx, `
@@ -145,7 +145,7 @@ func (s *Server) computeWriteAdvice(
 func (s *Server) legionManagedStatusAdvice(ctx context.Context, tx pgx.Tx, route, issueKey string, row *adviceIssueRow) (*bool, error) {
 	var managed bool
 	readErr, lostErr := ReadOnSavepoint(ctx, tx, func(walk pgx.Tx) error {
-		if err := s.runAdviceQueryHook(ctx, walk, "legion_managed_status"); err != nil {
+		if err := s.Hooks.beforeAdviceQuery(ctx, walk, "legion_managed_status"); err != nil {
 			return err
 		}
 		var err error
@@ -196,7 +196,7 @@ func declinedAskHead(body string) string {
 const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
 
 func (s *Server) readDeclinedAsks(ctx context.Context, tx pgx.Tx, issueKey string) ([]displaymodel.AdviceDeclinedAsk, error) {
-	if err := s.runAdviceQueryHook(ctx, tx, "declined_asks"); err != nil {
+	if err := s.Hooks.beforeAdviceQuery(ctx, tx, "declined_asks"); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `
@@ -223,13 +223,6 @@ func (s *Server) readDeclinedAsks(ctx context.Context, tx pgx.Tx, issueKey strin
 		return nil, err
 	}
 	return declined, nil
-}
-
-func (s *Server) runAdviceQueryHook(ctx context.Context, tx pgx.Tx, query string) error {
-	if s.AdviceQueryHook == nil {
-		return nil
-	}
-	return s.AdviceQueryHook(ctx, tx, query)
 }
 
 func (s *Server) WriteAdvice(
@@ -393,13 +386,16 @@ func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID st
 		return nil, fmt.Errorf("read the design gates this document records: %w", err)
 	}
 	defer rows.Close()
+	seen := IssueKeySeen(ctx)
 	var gates []displaymodel.SupersededApprovalGate
 	for rows.Next() {
 		var gate displaymodel.SupersededApprovalGate
 		if err := rows.Scan(&gate.Issue, &gate.Step); err != nil {
 			return nil, err
 		}
-		gates = append(gates, gate)
+		if seen(gate.Issue) {
+			gates = append(gates, gate)
+		}
 	}
 	return gates, rows.Err()
 }
@@ -422,6 +418,29 @@ func supersededBy(review *model.ArtifactReview, version int) *displaymodel.Super
 		Version:         version,
 		ApprovedBy:      review.Actor.ID,
 	}
+}
+
+func (s *Server) answeredAsksRevertingAdvice(
+	ctx context.Context,
+	tx pgx.Tx,
+	route string,
+	issueKey string,
+	artifactID string,
+	edit docs.EditOutcome,
+) []displaymodel.AdviceAsk {
+	var reverting []displaymodel.AdviceAsk
+	readErr, lostErr := ReadOnSavepoint(ctx, tx, ReadUnderBound(ctx, s.boundAdvice(), func(adviceTx pgx.Tx) error {
+		reworded, err := edit.RewordedAnsweredAsks(ctx, adviceTx, artifactID)
+		for _, ask := range reworded {
+			reverting = append(reverting, displaymodel.AdviceAsk{ID: ask.ID, Question: ask.Question})
+		}
+		return err
+	}))
+	if err := errors.Join(readErr, lostErr); err != nil {
+		s.logAdviceError(route, issueKey, "answered_asks_reverting", err)
+		return nil
+	}
+	return reverting
 }
 
 func (s *Server) movedApprovalRequestAdvice(

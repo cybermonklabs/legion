@@ -39,6 +39,8 @@ var ChangedAfterCursorForTest = changedAfterCursor
 
 const ChangedAfterSinceWaitForTest = changedAfterSinceWait
 
+type ClaimAnswerForTest = ClaimAnswer
+
 var ClaimBlockedByForTest = ClaimBlockedBy
 
 var CloneActorForTest = cloneActor
@@ -122,6 +124,10 @@ const GroupInWorkForTest = groupInWork
 
 const GroupNotStartedForTest = groupNotStarted
 
+func FootnotesCalledInForTest[K comparable](parse footnoteParse, texts map[K]DrawnText) map[K]BlockTreeSource {
+	return footnotesCalledIn(parse, texts)
+}
+
 var HoldClosedIssueForTest = holdClosedIssue
 
 type HolderLivenessFieldsForTest struct {
@@ -184,6 +190,8 @@ var IssueStatusCaseForTest = IssueStatusCase
 
 var IssueSummaryColumnsForTest = IssueSummaryColumns
 
+var ReadFootnoteParseForTest = readFootnoteParse
+
 type IssueSummaryDocumentForTest = IssueSummaryDocument
 
 type IssueSummaryForTest = IssueSummary
@@ -225,6 +233,8 @@ type JudgementFieldsForTest struct {
 }
 
 type JudgementForTest = Judgement
+
+const KeptRefusalTextForTest = keptRefusalText
 
 var LabelFilterLimitForTest = LabelFilterLimit
 
@@ -349,6 +359,8 @@ var ResolveIssueWaitsForTest = resolveIssueWaits
 type RiskTextsForTest = RiskTexts
 
 func RosterCacheBuiltSentForTest(v *RosterCache) *time.Time { return &v.built.sent }
+
+func RosterCacheFetchedForTest(v *RosterCache) *RouteRoster { return &v.fetched }
 
 func RosterCacheFetchForTest(v *RosterCache) *rosterFetch { return v.fetch }
 
@@ -483,8 +495,6 @@ func V2IssueListTextKeyFiltersForTest(v *v2IssueListTextKey) v2IssueFilterSet { 
 
 type V2IssueListTextKeyForTest = v2IssueListTextKey
 
-func V2IssueListTextKeyContinuedForTest(v *v2IssueListTextKey) bool { return v.continued }
-
 func V2IssueListTextKeyRoutesForTest(v *v2IssueListTextKey) bool { return v.routes }
 
 type V2OrderForTest = v2Order
@@ -554,3 +564,8 @@ func VerifiedCloseDeploysForTest(read *verifiedCloseCheckRead, repo string) Clos
 func VerifiedCloseReadsExactBranchesForTest(read *verifiedCloseCheckRead) bool {
 	return read.readsExactBranches()
 }
+
+// What the tests of issues alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+type LensKindReadForTest = LensKindRead

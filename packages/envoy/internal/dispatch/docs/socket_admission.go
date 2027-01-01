@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -145,7 +146,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	room := socketRoom(r)
 	if signIn != nil {
-		refuseSignIn(w, signIn)
+		refuseSignIn(w, r, signIn)
 		return
 	}
 	if _, carried := model.SocketReader(r.Context()); !carried {
@@ -205,13 +206,22 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	admission.joining.Store(true)
-	if !s.reserveConnection() {
+	if err := s.awaitRoomRetirement(r.Context(), room); err != nil {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	if !s.reserveRoom(room) {
+	if !s.reserveConnection() {
+		s.refuseBusy(w, r, room, unreadCharge)
+		return
+	}
+	charge, fits, err := s.reserveRoom(r.Context(), room)
+	if !fits {
 		s.releaseConnection()
-		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		if err != nil {
+			http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		s.refuseBusy(w, r, room, charge)
 		return
 	}
 	admission.earlierPage, admission.deletes = earlier, deletes
@@ -225,9 +235,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.releaseConnection()
 		}
 	}()
-	if s.afterSocketIssueRead != nil {
-		s.afterSocketIssueRead(room)
-	}
+	s.serviceSeams.runAfterSocketIssueRead(room)
 	switches := s.schemaSwitches.Load()
 	withdraw, liveSince, err := s.admitDocument(ctx, room)
 	if errors.Is(err, ErrDocNewerContent) {
@@ -245,9 +253,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer withdraw()
 	connection.admission.liveSince = liveSince
 	ctx = context.WithValue(ctx, connectionContextKey{}, connection)
-	if s.afterSocketAdmitted != nil {
-		s.afterSocketAdmitted(room)
-	}
+	s.serviceSeams.runAfterSocketAdmitted(room)
 	defer s.holdDocumentSocket(cancel)()
 	if s.schemaSwitches.Load() != switches {
 		s.refuseSwitchedAdmission(w, r, room)
@@ -265,7 +271,14 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	defer connection.page.leave()
-	s.srv.ServeHTTP(writer, r.WithContext(ctx))
+	r = r.WithContext(ctx)
+	config, admitted := s.authorize(r)
+	if !admitted {
+		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	connection.config = config
+	s.srv.ServeHTTP(writer, r)
 }
 
 func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, room string) bool {
@@ -293,9 +306,9 @@ func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
 	documentNotFound(w)
 }
 
-func refuseSignIn(w http.ResponseWriter, err error) {
+func refuseSignIn(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, identity.ErrSignInUnavailable) {
-		identity.WriteError(w, err)
+		identity.WriteError(w, r, apirefusal.V1, err)
 		return
 	}
 	http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -402,9 +415,7 @@ func (s *Service) admitUnder(ctx context.Context, room string, schema pmdoc.Sche
 	tree, loaded, err := s.loadTree(ctx, room)
 	rendered := admissionRendering{tree: tree}
 	if err == nil && tree != nil && verdict != verdictInsideSchema {
-		if s.admissionRendered != nil {
-			s.admissionRendered(room)
-		}
+		s.serviceSeams.runAdmissionRendered(room)
 		var renderErr error
 		rendered.rendering, renderErr = layoutRenderingOf(schema, tree)
 		if errors.Is(renderErr, ErrDocOutsideSchema) || errors.Is(renderErr, ErrDocNewerContent) {
@@ -432,10 +443,7 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 		_, lost = s.preloads.LoadOrStore(room, preload)
 	}
 	s.unlockState(room, state)
-	if s.afterSocketPreload != nil {
-		result := loaded.loadResult()
-		s.afterSocketPreload(room, &result)
-	}
+	s.serviceSeams.runAfterSocketPreload(room, loaded)
 	if resident || lost {
 		return func() {}
 	}
@@ -444,6 +452,14 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 			preload.release()
 		}
 	}
+}
+
+func admittedConfig(r *http.Request) (websocket.ConnectionConfig, bool) {
+	connection, _ := r.Context().Value(connectionContextKey{}).(*connectionState)
+	if connection == nil {
+		return websocket.ConnectionConfig{}, false
+	}
+	return connection.config, true
 }
 
 func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) {
@@ -483,13 +499,15 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	state.recordIssueLocked(connection.issue)
 	open := !state.closed
 	admission := connection.admission
-	writable := connection.caller.Actor.Kind == "user" && !connection.caller.ReadOnly && open && fleet.admits(page, admission.liveSince)
+	mayWrite := connection.caller.Actor.Kind == "user" && !connection.caller.ReadOnly && open
+	admitted := fleet.admits(page, admission.liveSince)
+	writable := mayWrite && admitted
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
 	connection.added = true
 	s.registerConnectionLocked(state, connection.id, connection.caller.Actor, writable, open, admission.cancel)
 	s.unlockState(room, state)
-	s.schemaAdmissions.decide(admission, key, page, writable)
+	s.schemaAdmissions.decide(admission, key, page, writable, mayWrite && !admitted)
 	if s.liveInstance(room).deliveryFailure() != nil {
 		return websocket.ConnectionConfig{}, false
 	}

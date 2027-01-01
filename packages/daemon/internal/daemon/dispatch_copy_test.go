@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -106,19 +107,27 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		}
 	})
 	t.Run("the first boot's listing", func(t *testing.T) {
+		const typed = "CAPTURE-5"
 		pool := isolatedOutboxPool(t)
-		w := copyRuntime(t, pool, &copyBoard{listing: []map[string]any{
+		w := copyRuntime(t, pool, &copyBoard{noWorkflowRoute: true, listing: []map[string]any{
 			boardSummary(waiter, "todo", 4, []string{"legion"}, "A", blocker),
+			boardSummary(typed, "todo", 3, []string{"legion"}, "D", blocker),
 			boardSummary(blocker, "in_progress", 6, []string{}, "B"),
-		}}, 1)
+			boardSummary(other, "done", 5, []string{}, "C", "OTHER-1"),
+		}, workflows: map[string]map[string]any{typed: {
+			"issue": typed, "project": "CAPTURE", "revision": 3, "open": true, "labeled": true, "status": "todo",
+			"admission": map[string]any{"eligible": false, "blocked_by": []string{blocker}},
+		}}}, 1)
 		w.consumers = bootClaimConsumers(t, pool)
+		w.taskIssues = &taskIssueQueue{work: w}
 		seedWaitingRoot(t, pool, waiter, "A")
+		seedWaitingRoot(t, pool, typed, "D")
 		if _, err := pool.Exec(context.Background(), `insert into dispatch_issue_refills (project) values ($1)`, "CAPTURE"); err != nil {
 			t.Fatalf("mark CAPTURE for the refill: %v", err)
 		}
 
-		if err := w.reconcile(context.Background()); err != nil {
-			t.Fatalf("the boot's reconcile of the listing: %v", err)
+		if err := w.reconcileTaskAdmissionAtBoot(context.Background()); err != nil {
+			t.Fatalf("the production boot's reconcile of the listing: %v", err)
 		}
 
 		if got := copied(t, pool, waiter); !slices.Equal(got.blockers, []string{blocker}) || got.blockersSeq != 4 {
@@ -126,6 +135,14 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		}
 		if got := copied(t, pool, blocker); got.status != "in_progress" || got.statusSeq != 6 {
 			t.Fatalf("the copy holds %s %q at %d, want in_progress at the listed 6", blocker, got.status, got.statusSeq)
+		}
+		if got := copied(t, pool, typed); len(got.blockers) != 0 || got.blockersSeq != 0 {
+			t.Fatalf("the copy holds %s waiting on %q at %d, want no blockers: the boot asked Dispatch, which gives typed admission",
+				typed, got.blockers, got.blockersSeq)
+		}
+		if got := copied(t, pool, other); got.status != "done" || !slices.Equal(got.blockers, []string{"OTHER-1"}) || got.blockersSeq != 5 {
+			t.Fatalf("the copy holds %s %q waiting on %q at %d, want done waiting on OTHER-1 at the listed 5: the boot asked Dispatch nothing of it, so the refill keeps the listing's blockers",
+				other, got.status, got.blockers, got.blockersSeq)
 		}
 		if marks := refillMarks(t, pool); marks["CAPTURE"] == "" {
 			t.Fatalf("the refill marks = %q, want CAPTURE's stamped by the boot that refilled", marks)
@@ -294,6 +311,7 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 type copyBoard struct {
 	listing         []map[string]any
 	issues          map[string]map[string]any
+	workflows       map[string]map[string]any
 	noWorkflowRoute bool
 }
 
@@ -308,11 +326,13 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 		}
 		var body any
 		switch issue := b.issues[key]; {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
-			body = b.listing
-		case r.Method == http.MethodGet && !v2 && strings.HasSuffix(key, "/events") &&
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
+			body = dispatchtest.Page(r.URL.Query(), b.listing)
+		case r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/events") &&
 			slices.ContainsFunc(b.listing, func(row map[string]any) bool { return row["key"] == strings.TrimSuffix(key, "/events") }):
-			body = []json.RawMessage{}
+			body = dispatchtest.Page(r.URL.Query(), []json.RawMessage{})
+		case r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/workflow") && b.workflows[strings.TrimSuffix(key, "/workflow")] != nil:
+			body = b.workflows[strings.TrimSuffix(key, "/workflow")]
 		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
 			body = issue
 		case r.Method == http.MethodGet && v2 && b.noWorkflowRoute && strings.HasSuffix(key, "/workflow"):

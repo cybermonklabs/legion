@@ -64,8 +64,8 @@ func TestAnAgentsAnswerReviewAndSnoozeAreRecordedAsThePersonWithItsActBesideThem
 	apitest.RequirePersonActor(t, "the review's", review.Actor, "alice")
 	apitest.RequireActingToken(t, "the review's", review.Actor.Act, apitest.ActingSession, token, model.ScopePerson, model.ScopeApprove)
 
-	snoozed := apitest.AgentRequest(t, handler, http.MethodPut,
-		"/api/v1/me/asks/"+named+"/snooze?session="+apitest.ActingSession,
+	snoozed := apitest.AgentRequest(t, handler, http.MethodPatch,
+		"/api/v2/me/marks/ask/"+named+"?session="+apitest.ActingSession,
 		map[string]any{"snoozed_until": testserver.DatabaseNow(t, database.Pool).Add(apitest.PastTheRun).UTC().Format(time.RFC3339)}, token.Token)
 	if snoozed.Code != http.StatusOK {
 		t.Fatalf("snooze with a personal token: status=%d body=%s", snoozed.Code, snoozed.Body.String())
@@ -385,7 +385,7 @@ func TestAMessageAnAgentSentForItsPersonIsRecordedWithItsActAndRefusedByTheAccep
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 
-	created := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages?session="+apitest.ActingSession, map[string]any{
+	created := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages?session="+apitest.ActingSession, map[string]any{
 		"body": "Where is the dashboard?", "delivery": "aside",
 	}, token.Token)
 	if created.Code != http.StatusCreated {
@@ -424,7 +424,7 @@ func TestACommentUnderAPersonalTokenIsStillTheSessionsOwnWrite(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "ACT", "Comments are unchanged", "A spec")
 	token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 
-	commented := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+	commented := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "The session's own comment.", "actor": map[string]any{"kind": "session", "id": apitest.ActingSession},
 	}, token.Token)
 	if commented.Code != http.StatusCreated {

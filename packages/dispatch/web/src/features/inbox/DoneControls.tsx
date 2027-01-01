@@ -1,10 +1,17 @@
 import { Button, Icon } from "@legion/design/ui";
-import { useQueryClient } from "@tanstack/react-query";
-import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 
 import { agreementRequest } from "../../api/client";
 import type { Result } from "../../api/paths";
-import { myAgreementsKey } from "../../api/queries";
 import type { MyAnswerRow, MyAnswerToken } from "../../api/types";
 import { controlPadding } from "../../components/control-names";
 import { heldPress } from "../../components/held-press";
@@ -19,7 +26,9 @@ import {
 } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { AgentName } from "../refs/AgentName";
-import { refusedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { refusedNote, useDrawn, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
+import { useWrites } from "../writes/write-store";
+import { type AgreePress, agreeWrite } from "./agree-write";
 import {
   answeredThroughApproveToken,
   handledWord,
@@ -96,31 +105,68 @@ export function DoneControl({ done, onPress }: { done: boolean; onPress: () => v
   );
 }
 
-interface AgreePress {
-  readonly agreed: boolean;
-  readonly askId: string;
-  readonly eventId: number;
+function useClaimedRefusal(
+  owns: (key: string) => boolean,
+  standing: "here" | "left" | "saved"
+): (how: "settle" | "unclaim") => void {
+  const writes = useWrites();
+  const end = useCallback(
+    (how: "settle" | "unclaim"): void => {
+      for (const row of writes.rows()) {
+        if (row.status === "refused" && row.claimed && owns(row.pressedKey)) writes[how](row.id);
+      }
+    },
+    [owns, writes]
+  );
+  useLayoutEffect(() => {
+    if (standing === "left") end("unclaim");
+    if (standing === "saved") end("settle");
+  }, [end, standing]);
+  useLayoutEffect(() => () => end("unclaim"), [end]);
+  return end;
 }
 
 function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }): ReactNode {
   const view = useContext(DoneViewContext);
-  const queryClient = useQueryClient();
-  const write = useKeyedWrite<Result<"/api/v1/asks/{id}/agreement", "put">, AgreePress>({
-    inline: true,
+  const drawn = useDrawn(true);
+  const write = useKeyedWrite<
+    Result<"/api/v1/asks/{id}/agreement", "put">,
+    AgreePress,
+    unknown,
+    AgreePress,
+    AgreePress
+  >({
+    ...agreeWrite,
+    inline: () => drawn.current === true && "claim",
     label: (press) => (press.agreed ? "Answer agreed" : "Agree taken off"),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: myAgreementsKey }),
     request: (press) =>
       agreementRequest(press.askId, { agreed: press.agreed, answer_event_id: press.eventId }),
-    target: (press) => `agreement:${press.askId}`,
   });
   const stood = view?.marks.byEvent.get(answer.event_id)?.current === true;
-  const agreed = write.isPending && write.variables !== undefined ? write.variables.agreed : stood;
-  const press = heldPress(write.isPending || view?.marks.known === false, () =>
-    write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.event_id })
+  const pressedHere = (sent: AgreePress) => sent.eventId === answer.event_id;
+  const standingOf = (sent: AgreePress) => {
+    if (!pressedHere(sent)) return "left";
+    if (view?.marks.known !== true) return "here";
+    const saved = sent.agreed ? stood : !view.marks.byEvent.has(sent.eventId);
+    return saved ? "saved" : "here";
+  };
+  const endClaim = useClaimedRefusal(
+    write.owns,
+    write.isError && write.variables !== undefined ? standingOf(write.variables) : "here"
   );
+  const refused = useRefusalOfSubject(write, (sent) => standingOf(sent) === "here");
+  const out = write.isPending ? write.variables : undefined;
+  const agreed = out !== undefined && pressedHere(out) ? out.agreed : stood;
+  const earlierOut = out !== undefined && !pressedHere(out);
+  const waitingId = useId();
+  const press = heldPress(write.isPending || view?.marks.known === false, () => {
+    endClaim("settle");
+    write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.event_id });
+  });
   return (
     <>
       <button
+        aria-describedby={earlierOut ? waitingId : undefined}
         aria-disabled={press["aria-disabled"]}
         aria-pressed={agreed}
         className={`relative flex h-9 shrink-0 items-center gap-1 rounded-md border px-3 text-sm font-medium xl:any-pointer-coarse:before:absolute xl:any-pointer-coarse:before:inset-x-0 xl:any-pointer-coarse:before:-inset-y-2.25 md:h-7 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${agreed ? surfaceMutedBg : ""}`}
@@ -135,7 +181,12 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
         ) : null}
         {agreed ? DONE_WORDS.agreed : DONE_WORDS.agree}
       </button>
-      {write.isError ? (
+      {earlierOut ? (
+        <span className={`text-xs ${textSecondaryOnCanvas}`} id={waitingId}>
+          {DONE_WORDS.agreeWaiting}
+        </span>
+      ) : null}
+      {refused ? (
         <div className="basis-full">
           <QueryError message={refusedNote("change the Agree mark", write.error)} />
         </div>
@@ -181,7 +232,7 @@ export function DoneActLine({
       data-done-act-line=""
     >
       {answer.current && eventId !== undefined ? (
-        <AgreeControl answer={{ ...answer, event_id: eventId }} />
+        <AgreeControl answer={{ ...answer, event_id: eventId }} key={answer.ask_id} />
       ) : null}
       {changeSlot}
     </div>

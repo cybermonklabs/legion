@@ -20,6 +20,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -200,6 +201,8 @@ func (l *recordingListener) find(remote string) *serverSocket {
 }
 
 type socketWrite struct {
+	writer     uint64
+	deadline   time.Time
 	startedAt  time.Time
 	afterClose bool
 	asked      []byte
@@ -212,6 +215,7 @@ type serverSocket struct {
 	read     atomic.Int64
 	mu       sync.Mutex
 	writes   []socketWrite
+	deadline time.Time
 	closedAt time.Time
 	hold     chan struct{}
 	held     int
@@ -223,10 +227,18 @@ func (s *serverSocket) Read(buffer []byte) (int, error) {
 	return n, err
 }
 
+func (s *serverSocket) SetWriteDeadline(at time.Time) error {
+	s.mu.Lock()
+	s.deadline = at
+	s.mu.Unlock()
+	return s.Conn.SetWriteDeadline(at)
+}
+
 func (s *serverSocket) Write(payload []byte) (int, error) {
+	writer := goroutinetest.ID()
 	s.mu.Lock()
 	at := len(s.writes)
-	s.writes = append(s.writes, socketWrite{startedAt: time.Now(), afterClose: !s.closedAt.IsZero(), asked: append([]byte(nil), payload...)})
+	s.writes = append(s.writes, socketWrite{writer: writer, deadline: s.deadline, startedAt: time.Now(), afterClose: !s.closedAt.IsZero(), asked: append([]byte(nil), payload...)})
 	s.mu.Unlock()
 	n, err := s.Conn.Write(payload)
 	s.mu.Lock()

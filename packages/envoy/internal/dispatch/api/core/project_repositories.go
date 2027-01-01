@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const projectRepositoriesPattern = "/access/projects/{key}/repositories"
-
 var ErrServiceTokenOffItsRoute = Errorf(apicode.Unauthorized, "invalid bearer token")
 
 // ServiceSubject identifies a verified service account by subject and issuer name. The issuer

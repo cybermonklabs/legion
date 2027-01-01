@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read the run's newest accepted, returned or applied receipt if one exists, or its newest historical receipt. Only the issue's own proven daemon or the receipt's proven worker can read it. A run with no report answers 404.",
+    "description": "Read the run's newest accepted, returned or applied receipt if one exists, or its newest historical receipt. Only the issue's own proven daemon or the receipt's proven worker can read it. A run with no report answers 404. With Dispatch-Trees: 1, field_trees holds the display trees of the body as a handoff read does.",
     "operationId": "getApiV2IssuesByKeyRunsByRunReport",
     "parameters": [
       {
@@ -30,7 +30,7 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -41,9 +41,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -62,7 +62,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/Receipt"
+              "$ref": "#/components/schemas/ReceiptWithTrees"
             }
           }
         }
@@ -91,14 +91,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -111,6 +111,7 @@
       "no_command": "program-only:run-report"
     },
     "x-refusal-codes": {
+      "ACTOR_KIND": 400,
       "APPROVE_ONLY_TOKEN": 403,
       "AS_OF_TOKEN_NOT_SERVED": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -129,8 +130,10 @@
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_SCOPE": 403,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "RUN_REPORT_FORBIDDEN": 403,
       "RUN_REPORT_INPUT": 400,
