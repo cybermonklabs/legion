@@ -1009,7 +1009,7 @@ var RowSecurityClasses = RowSecurityList{
 	"doc_settlements_pending":              {Class: RowSecurityServer, Holds: "a document whose settlement is owed, and who last edited it", Requests: true, ClosedLater: "every edit of a document owes a settlement there"},
 	"document_scope_questions":             {Class: RowSecurityServer, Holds: "a document, and the asks that its questions lead to", Surface: "content"},
 	"dpop_proofs":                          {Class: RowSecurityServer, Holds: "a request's URL"},
-	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to", ClosedLater: "a later release has each write of an event store its recipients there, and has the answers of an agent read them"},
+	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to", ClosedLater: "each write of an event stores its recipients there, and the answers of an agent read them", Requests: true},
 	"event_recipients_catch_up":            {Class: RowSecurityNone},
 	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. The write adds its own event, and no request reads one", Requests: true},
 	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the kind of its failure", Requests: true},

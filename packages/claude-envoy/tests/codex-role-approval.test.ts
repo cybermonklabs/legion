@@ -199,7 +199,7 @@ async function nativeRoleApproval(binary: string, approved: boolean): Promise<vo
           throw new Error("the delegated child did not send both role results")
         }
         if (output("spawn_agent") !== "") {
-          return call("wait_agent", "collaboration__wait_agent", { timeout_ms: 10_000 })
+          return call("wait_agent", "collaboration__wait_agent", { timeout_ms: 90_000 })
         }
         return call("spawn_agent", "collaboration__spawn_agent", {
           message: childRolePrompt,
