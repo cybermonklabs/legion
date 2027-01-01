@@ -51,6 +51,7 @@ type landingGitHub struct {
 	autoMerge     map[int]bool
 	onPost        func(githubapp.CheckRunPost)
 	onPullRead    func(number int)
+	onCommitRead  func(sha string)
 	checkReadFail map[string]bool
 	checkReads    []string
 	unpaged       map[string]bool
@@ -188,6 +189,9 @@ func (g *landingGitHub) BranchHead(_ context.Context, _ string, branch string) (
 func (g *landingGitHub) Commit(_ context.Context, _ string, sha string) (mergebot.Commit, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.onCommitRead != nil {
+		g.onCommitRead(sha)
+	}
 	c, ok := g.commits[sha]
 	if number := 0; !ok {
 		if _, err := fmt.Sscanf(sha, "sha-%d", &number); err != nil || g.pulls[number] == nil {

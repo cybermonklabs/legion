@@ -45,19 +45,24 @@ func TestALandingGoesOnWhereAMergeGivesATreeThatNoStagingTested(t *testing.T) {
 	}
 }
 
-// After a merge that gave another tree, each later one is compared by its own change on its own parent.
-// So a second change that nobody tested is told too, and a tree that only holds the first one is not.
-func TestALandingReportsEachMergeWhoseOwnChangeNoStagingTested(t *testing.T) {
+// After a merge that gave another tree, each later merge is still compared with its staging commit
+// (plan task t-landing-wait (5)): the bot and GitHub merged on the chain that the staging tested. So a
+// later merge that differs is told too, and a last one that brings the tested tree back is not, also
+// where its own change differs from the tested one.
+func TestALandingComparesEachMergeWithItsStagingCommitAfterADifference(t *testing.T) {
 	w := newTreeLanding(t, "tested-1", "tested-2", "tree")
-	w.builder.changeTree = "tested-change"
+	w.builder.changeTree = "own-change"
 	w.landSteps(t, w.g, 3)
 	w.step(t)
 	var told []int
 	for _, n := range w.told {
 		told = append(told, n.Number)
 	}
-	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine); len(got) != 3 || !slices.Equal(told, []int{1, 2, 3}) || !landed(t, w.stagingRig) {
-		t.Fatalf("landed=%t, %d errors, told %v; want one of each for #1, #2 and #3:\n%s", landed(t, w.stagingRig), len(got), told, w.logs.String())
+	errs := logLines(w.logs.String(), "level=ERROR", untestedTreeLine)
+	second := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "member=2", "tree=partial-2", "tested=tested-2")
+	if len(errs) != 2 || len(second) != 1 || !slices.Equal(told, []int{1, 2}) || !landed(t, w.stagingRig) {
+		t.Fatalf("landed=%t, %d errors (%d of #2 against its staging commit), told %v; want one of each for #1 and #2 and none for #3:\n%s",
+			landed(t, w.stagingRig), len(errs), len(second), told, w.logs.String())
 	}
 }
 
@@ -119,10 +124,9 @@ func TestALandingComparesATreeOnceGitHubAnswersIt(t *testing.T) {
 	}
 }
 
-// While GitHub does not answer one staging commit, the bot does not know whether that merge differed.
-// So it compares each later one by its own change. A last merge that brings the tested tree back can
-// still hold a change that nobody tested, and it is told.
-func TestALandingComparesTheChangeOfAMergeAfterOneThatItCannotCompare(t *testing.T) {
+// While GitHub does not answer one staging commit, the later merges are still compared with theirs:
+// a merge that the bot could not compare yet changes nothing for them.
+func TestALandingComparesTheMergesAfterOneThatItCannotCompareWithTheirStagingCommits(t *testing.T) {
 	w := newTreeLanding(t, "tested-1", "tree")
 	delete(w.g.commits, "member-commit-1")
 	w.builder.changeTree = "own-change"
@@ -130,9 +134,8 @@ func TestALandingComparesTheChangeOfAMergeAfterOneThatItCannotCompare(t *testing
 	for range 2 {
 		w.stepAfter(t, mergebot.MergeCallWait)
 	}
-	got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "member=2", "tree=tree", "tested=own-change")
-	if len(got) != 1 || len(logLines(w.logs.String(), untestedTreeLine)) != 1 {
-		t.Fatalf("%d errors name #2, want 1 and no other:\n%s", len(got), w.logs.String())
+	if got := logLines(w.logs.String(), untestedTreeLine); len(got) != 0 || !landed(t, w.stagingRig) {
+		t.Fatalf("landed=%t, %d errors; want none, since #2 gave its tested tree:\n%s", landed(t, w.stagingRig), len(got), w.logs.String())
 	}
 }
 
@@ -276,23 +279,31 @@ func mergeWhileTheBotPostsFailure(t *testing.T, w *waitingLanding) {
 
 // Two rows of the journal can hold one merge: the row of a call whose failure the bot posted while
 // GitHub merged, and the row that then counts that merge. The merge is compared and told once, also
-// where the later row was compared first, since the earlier row's staging commit was not read then.
+// where the later row was compared first, since GitHub answered the earlier row's read of the staging
+// commit only later.
 func TestAMergeThatTwoRowsHoldIsToldOnce(t *testing.T) {
 	w := newTreeLanding(t, "tested-1", "tree")
 	mergeWhileTheBotPostsFailure(t, w)
 	tested := w.g.commits["member-commit-1"]
 	delete(w.g.commits, "member-commit-1")
 	w.step(t)
-	w.builder.changeTree = "another"
+	reads := 0
+	w.g.onCommitRead = func(sha string) {
+		if sha == "member-commit-1" {
+			if reads++; reads == 2 {
+				w.g.commits[sha] = tested
+			}
+		}
+	}
 	w.now = w.now.Add(mergebot.MergeCallWait)
 	w.landSteps(t, w.g, 1)
+	w.g.onCommitRead = nil
 	rows, err := w.s.Merges(t.Context(), stagingRepo, w.staging)
 	of1 := func() []string { return logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "member=1") }
-	if err != nil || len(rows) < 2 || rows[0].Layers[0].TestedTree != "" || rows[1].Layers[0].TestedTree != "another" || len(of1()) != 1 {
-		t.Fatalf("setup: want #1's later row compared by its own change and the earlier one not: rows=%+v (%v)\n%s", rows, err, w.logs.String())
+	if err != nil || len(rows) < 2 || rows[0].Layers[0].TestedTree != "" || rows[1].Layers[0].TestedTree != "tested-1" || len(of1()) != 1 {
+		t.Fatalf("setup: want #1's later row compared and the earlier one not: rows=%+v (%v)\n%s", rows, err, w.logs.String())
 	}
 	w.g.commits["member-commit-1"] = tested
-	w.builder.changeTree = ""
 	for range 3 {
 		w.stepAfter(t, mergebot.MergeCallWait)
 	}
