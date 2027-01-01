@@ -41,7 +41,7 @@ func DependencyEventAfter(t *testing.T, tour *RouteTour, issue, kind string, aft
 
 func RunTaskDependencyOutbox(t *testing.T, tour *RouteTour) *envoybustest.Client {
 	t.Helper()
-	client, err := envoybustest.ConnectOwningStream([]string{testnats.URL(t)}, envoybustest.WithReplicas(1))
+	client, err := envoybustest.ConnectOwningStream([]string{testnats.URL(t)}, envoybustest.WithReplicas(1), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect to the test notification stream: %v", err)
 	}
