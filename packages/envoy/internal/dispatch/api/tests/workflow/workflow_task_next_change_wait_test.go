@@ -3,7 +3,9 @@
 package workflow_test
 
 import (
-	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -96,22 +98,22 @@ func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
 	}
 }
 
-// R22 beside a standing join: api, runner, the review of each, the join of both and the review of the
-// join passed, and the join has not merged. shipped, which merges by itself, merged, and a review of
-// it then failed, which records a defect. A plan version drops runner from the join and adds x, which
-// fixes the defect, and accept, which needs runner's review and x. The join's result still holds
-// runner's work, so the gate holds the join's merge for accept, and accept waits for x. x is ready
-// while the change is held, as the input of a check that an undelivered current merge waits for;
-// held, x would wait for the join's merge and the join's merge for x. Control: the same version after
-// a join that never held runner's work; the gate asks for no accept, and x waits for the join's merge.
+// A defect fix can start while a standing join waits for an unfinished acceptance of the work it
+// recorded. A fix waits for the join to merge if the join never held the work or a standing pass
+// already satisfies the acceptance or its prerequisite.
 func TestAFixThatACheckOfAStandingJoinsRecordedWorkNeedsStartsBeforeTheJoinMerges(t *testing.T) {
 	t.Parallel()
 	for _, edge := range []string{"attests", "needs"} {
-		for _, held := range []bool{true, false} {
-			name := edge + "_join_held_runner"
-			if !held {
-				name = edge + "_control_join_never_held_runner"
-			}
+		for _, tc := range []struct {
+			name                                     string
+			held, acceptanceStood, prerequisiteStood bool
+		}{
+			{name: "join held runner", held: true},
+			{name: "join never held runner"},
+			{name: "acceptance already stands", held: true, acceptanceStood: true},
+			{name: "acceptance prerequisite already stands", held: true, prerequisiteStood: true},
+		} {
+			name := edge + "/" + tc.name
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				plan := func(inputs ...string) []map[string]any {
@@ -127,14 +129,27 @@ func TestAFixThatACheckOfAStandingJoinsRecordedWorkNeedsStartsBeforeTheJoinMerge
 					}
 				}
 				first := plan("api")
-				if held {
+				if tc.held {
 					first = plan("api", "runner")
+				}
+				if tc.acceptanceStood {
+					first = append(first, map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"runner-review"}})
+				}
+				if tc.prerequisiteStood {
+					first = append(first, map[string]any{"id": "signoff", "role": "acceptance"})
 				}
 				f := joinedInputFixture(t, first...)
 				holdInputPull(t, f, apiPull)
 				shipped := nextChangeWork{head: apitest.LifecycleNextHead, merge: strings.Repeat("e", 40), pull: apiPull + 1}
 				openNextChangePulls(t, f, shipped)
+				setRootTree := serveNextChangeJoinEvidence(t, f)
 				passJoinedInputTasks(t, f, "api", "runner", "api-review", "runner-review", "join", "join-review")
+				if tc.acceptanceStood {
+					passJoinedAcceptance(t, f, "accept")
+				}
+				if tc.prerequisiteStood {
+					passJoinedAcceptance(t, f, "signoff")
+				}
 				work, workBinding, worker := shipped.launch(t, f, "shipped", "session-shipped")
 				f.ReportFor(t, work, workBinding, worker, shipped.published("shipped is ready"))
 				review, reviewBinding, reviewer := shipped.launch(t, f, "shipped-review", "session-shipped-review")
@@ -148,23 +163,45 @@ func TestAFixThatACheckOfAStandingJoinsRecordedWorkNeedsStartsBeforeTheJoinMerge
 					t.Fatalf("UNKNOWN: setup wants shipped merged with defect %+v and the join's pass standing and not merged: defects %+v, join %+v",
 						defect, recorded.Defects, join)
 				}
-				f.SetPlan(t, append(plan("api"), map[string]any{"id": "x", "role": "reviewer", "fixes_defect": defect.Receipt},
-					map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"runner-review", "x"}})...)
-				// The default branch is protected here, so the gate's read asks GitHub for contents that the
-				// fixture does not serve. The gate's decision holds those reads as carried and applies the
-				// same acceptance rule.
-				if passed := joinMergeAccepted(t, f, "after the version"); passed == held {
-					t.Fatalf("after the version, the gate says that accept passed %t; want %t, since the join held runner's work %t and accept has not started",
-						passed, !held, held)
+				tasks := append(plan("api"), map[string]any{"id": "x", "role": "reviewer", "fixes_defect": defect.Receipt})
+				needs := []string{"runner-review", "x"}
+				if tc.prerequisiteStood {
+					tasks = append(tasks, map[string]any{"id": "signoff", "role": "acceptance", "needs": []string{"x"}})
+					needs = []string{"runner-review", "signoff"}
 				}
-				x := apitest.TaskSlotIn(t, f.Workflow(t), "x")
-				t.Logf("after the version: x ready %t, launch-ready %t, attempt %q", x.Ready, x.LaunchReady, x.Attempt)
-				if held && !x.Ready {
-					t.Errorf("x is not ready while the join's merge waits for accept, which needs x: %+v; want x to start before the join merges", x)
+				f.SetPlan(t, append(tasks, map[string]any{"id": "accept", "role": "acceptance", "needs": needs})...)
+				updated := f.Workflow(t)
+				if tc.acceptanceStood || tc.prerequisiteStood {
+					task := "accept"
+					if tc.prerequisiteStood {
+						task = "signoff"
+					}
+					before := apitest.TaskSlotIn(t, recorded, task)
+					after := apitest.TaskSlotIn(t, updated, task)
+					if after.Attempt != before.Attempt || !apitest.TaskAttemptIn(t, updated, after.Attempt).PassStands {
+						t.Fatalf("the plan revision did not preserve the standing pass of %s: %+v", task, after)
+					}
 				}
-				if !held && (x.Ready || x.LaunchReady || x.Attempt != "") {
-					t.Errorf("control: x is ready %t, launch-ready %t, attempt %q while the standing join is unfinished and its merge waits for no accept; want it held (R22)",
-						x.Ready, x.LaunchReady, x.Attempt)
+				if !tc.held && edge == "needs" {
+					setRootTree("")
+					gate := apidelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+					result, err := gate.ResultsAt(t.Context(), f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementRepo,
+						nextChangePullBase, apitest.SettlementPull)
+					if err == nil || !strings.Contains(err.Error(), "no whole root tree") || result.Read {
+						t.Fatalf("without a root tree the gate reports %+v, err=%v, want an unread result", result, err)
+					}
+					setRootTree(strings.Repeat("d", 40))
+				}
+				if passed, want := joinMergeAccepted(t, f, join.ID), !tc.held || tc.acceptanceStood; passed != want {
+					t.Fatalf("the gate reports acceptance passed %t, want %t", passed, want)
+				}
+				x := apitest.TaskSlotIn(t, updated, "x")
+				wantEarly := tc.held && !tc.acceptanceStood && !tc.prerequisiteStood
+				if wantEarly && !x.Ready {
+					t.Errorf("x is not ready while the join's merge waits for accept, which needs x: %+v", x)
+				}
+				if !wantEarly && (x.Ready || x.LaunchReady || x.Attempt != "") {
+					t.Errorf("x can start while the join is undelivered and does not wait for x: %+v", x)
 				}
 			})
 		}
@@ -614,10 +651,12 @@ type nextChangeWork struct {
 	pull        int
 }
 
+const nextChangePullBase = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
 func openNextChangePulls(t *testing.T, f testserver.TaskSettlementFixture, pulls ...nextChangeWork) {
 	t.Helper()
 	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now()) on conflict (repo) do nothing`, apitest.SettlementRepo, strings.Repeat("b", 40))
+		values ($1, 'main', $2, '{}', now()) on conflict (repo) do nothing`, apitest.SettlementRepo, nextChangePullBase)
 	for _, pull := range pulls {
 		f.ServeTaskPullIdentity(apitest.SettlementRepo, pull.pull)
 		apitest.WriteHead(t, f.Database, apitest.SettlementRepo, pull.pull, pull.head, "open", f.Issue.Key)
@@ -661,31 +700,72 @@ func (w nextChangeWork) merged(t *testing.T, f testserver.TaskSettlementFixture)
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, w.pull)
 }
 
-type carriedEverywhere struct{}
-
-func (carriedEverywhere) Carries(context.Context, string, string) (bool, error) { return true, nil }
-
-func (carriedEverywhere) JoinedContains(context.Context, string, string, string) (bool, error) {
-	return true, nil
-}
-
-func (carriedEverywhere) JoinedTree(context.Context, string, string, []workflowstore.JoinedContentScope) (string, error) {
-	return "", nil
-}
-
-func joinMergeAccepted(t *testing.T, f testserver.TaskSettlementFixture, when string) bool {
+func serveNextChangeJoinEvidence(t *testing.T, f testserver.TaskSettlementFixture) func(string) {
 	t.Helper()
+	const repo, head, base = apitest.SettlementRepo, apitest.TaskWorkflowHead, nextChangePullBase
+	apitest.SeedExec(t, f.Database, "freeze the reviewed base on the joined pulls", `
+		update pull_request_heads set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref,
+			base_sha_event_at = event_at, base_sha_unordered = false
+		where repo = $1 and issue_key = $2 and head_sha = $4`, repo, f.Issue.Key, base, head)
+	repositoryID, _ := apitest.TestPullIDs(repo, 0)
+	f.Github.Answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", apitest.TourInstallation), func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Repositories []int64 `json:"repository_ids"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil && err != io.EOF {
+			http.Error(w, "invalid token request", http.StatusBadRequest)
+			return
+		}
+		expires := time.Now().Add(time.Hour).Format(time.RFC3339)
+		if len(request.Repositories) == 0 {
+			core.WriteJSON(w, http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": expires})
+			return
+		}
+		if !slices.Equal(request.Repositories, []int64{repositoryID}) {
+			http.Error(w, "wrong repository in contents token request", http.StatusBadRequest)
+			return
+		}
+		core.WriteJSON(w, http.StatusCreated, map[string]any{"token": "ghs_join_contents", "expires_at": expires,
+			"permissions": map[string]string{"contents": "read"}, "repository_selection": "selected",
+			"repositories": []map[string]any{{"id": repositoryID, "full_name": repo}}})
+	})
+	for _, comparison := range []struct{ from, to, status, common string }{
+		{head, head, "identical", head},
+		{base, head, "ahead", base},
+		{head, base, "behind", base},
+	} {
+		f.Github.Answer(http.MethodGet, "/repos/"+repo+"/compare/"+comparison.from+"..."+comparison.to,
+			func(w http.ResponseWriter, _ *http.Request) {
+				core.WriteJSON(w, http.StatusOK, map[string]any{"status": comparison.status,
+					"merge_base_commit": map[string]string{"sha": comparison.common}})
+			})
+	}
+	setRootTree := func(tree string) {
+		f.Github.Answer(http.MethodGet, "/repos/"+repo+"/git/commits/"+head, func(w http.ResponseWriter, _ *http.Request) {
+			core.WriteJSON(w, http.StatusOK, map[string]any{"sha": head, "tree": map[string]string{"sha": tree}})
+		})
+	}
+	setRootTree(strings.Repeat("d", 40))
+	return setRootTree
+}
+
+func joinMergeAccepted(t *testing.T, f testserver.TaskSettlementFixture, join string) bool {
+	t.Helper()
+	const head, repo, pull = apitest.TaskWorkflowHead, apitest.SettlementRepo, apitest.SettlementPull
 	gate := apidelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
 	snapshot, err := api.ServerReadIssueWorkflowForTest(api.GateReaderSForTest(gate), t.Context(), f.Issue.Key)
 	if err != nil || snapshot.TaskWorkflow == nil {
-		t.Fatalf("%s: the gate's workflow read %+v, err=%v", when, snapshot.TaskWorkflow, err)
+		t.Fatalf("read the gate's workflow: %+v, err=%v", snapshot.TaskWorkflow, err)
 	}
-	decided, err := snapshot.TaskWorkflow.MergeEvidence(t.Context(), carriedEverywhere{}, apitest.TaskWorkflowHead,
-		apitest.SettlementRepo, "", apitest.SettlementPull)
-	if err != nil || decided.Producer == nil {
-		t.Fatalf("%s: the gate's decision %+v, err=%v; want the join to bind the pull", when, decided, err)
+	if producer := snapshot.TaskWorkflow.MergeProducer(repo, pull); producer == nil || producer.ID != join || !producer.PassStands {
+		t.Fatalf("the pull request's producer is %+v, want the standing join attempt %s", producer, join)
 	}
-	return decided.Accepted
+	result, err := gate.ResultsAt(t.Context(), f.Issue.Key, head, repo, nextChangePullBase, pull)
+	if err != nil || !result.Read || !result.AcceptanceRequired || result.EvidenceHead != head ||
+		len(result.Failing) != 0 || len(result.MissingEvidence) != 0 {
+		t.Fatalf("the gate has missing evidence besides acceptance or could not read the join at %s: %+v, err=%v", head, result, err)
+	}
+	return result.AcceptancePassed
 }
 
 func nextChangeMergerOf(t *testing.T, w workflowstore.TaskWorkflow, task string) workflowstore.TaskSlot {
