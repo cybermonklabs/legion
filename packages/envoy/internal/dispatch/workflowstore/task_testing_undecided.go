@@ -23,9 +23,9 @@ type TestingWait struct {
 
 // TestingWaitOf visits the check targets that TestingDecision visits and judges each applicable
 // check alone by the rule it applies (testingCheckVerdicts), so a target whose scope is not known
-// still leaves the checks known elsewhere named.
-func (w *TaskWorkflow) TestingWaitOf(a *TaskAttempt, placement *report.Placement, commit string) TestingWait {
-	wait := TestingWait{Head: TestedHead(placement, commit)}
+// still leaves the checks known elsewhere named. It reads the commit the report's decision reads.
+func (w *TaskWorkflow) TestingWaitOf(a *TaskAttempt, placement *report.Placement) TestingWait {
+	wait := TestingWait{Head: testedHead(a, placement)}
 	wait.Bound = w.visitTestingCheckTargets(a, placement, wait.Head, func(repo string, pull *TaskPull, number int) {
 		target := repo
 		if number > 0 {
@@ -51,7 +51,7 @@ func (w *TaskWorkflow) TestingWaitOf(a *TaskAttempt, placement *report.Placement
 			}
 		}
 		for _, id := range ids {
-			if waiting, _ := testingCheckVerdicts(set, []string{id}); waiting && !slices.Contains(wait.Undecided, id) {
+			if waiting, _, _ := testingCheckVerdicts(set, []string{id}); waiting && !slices.Contains(wait.Undecided, id) {
 				wait.Undecided = append(wait.Undecided, id)
 			}
 		}

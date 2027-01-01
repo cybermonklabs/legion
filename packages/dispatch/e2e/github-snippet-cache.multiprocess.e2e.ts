@@ -47,7 +47,6 @@ import {
   repositoryEvent,
   repositoryTopic,
   republishWithoutDedupe,
-  stackBusConnection,
   storedEnvelope,
   waitForApplied,
   waitForIntakeAck,
@@ -79,6 +78,7 @@ import {
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { expandedComment } from "./reference-surfaces";
+import { stackBusConnection } from "./stack-bus";
 import { expect, test } from "./test";
 import { dispatchOrigin, verifiedPeople } from "./verified-identity";
 
@@ -465,7 +465,7 @@ test("a dead read claimant cannot publish after replacement", async ({ page }) =
       version: 1,
     });
     await expect.poll(() => claimed.arrived(), "Dispatch A's claimed read at GitHub").toBe(1);
-    await ageGithubState({ kind: "read_claim", repository: source.repo });
+    await ageGithubState({ kind: "read_claim" });
     const moved = { ".dispatch/architecture/moved.md": "main moved on" };
     await patchFakeGithubRepo(source.repo, { files: moved });
     const head = branchHeadOf(moved);
@@ -800,7 +800,6 @@ test("browser gets only remaining lifetime", async ({ page }) => {
       await page.clock.fastForward(minutes(58));
       await expect((await redrawComment(page, drawn)).locator(figure)).toHaveCount(1);
       expect(asked.length, "reads of a kept answer inside its remaining hour").toBe(1);
-      await page.clock.fastForward(minutes(3));
       const gate = Promise.withResolvers<void>();
       let held = 0;
       const sourceRoute = (url: URL) =>
@@ -811,6 +810,7 @@ test("browser gets only remaining lifetime", async ({ page }) => {
         await route.fallback();
       };
       await page.route(sourceRoute, hold);
+      await page.clock.fastForward(minutes(3));
       const card = await redrawComment(page, drawn);
       const drawnWhileHeld = await watchDrawsOf(page, href);
       try {
@@ -1232,7 +1232,7 @@ async function disconnectListener(
     locked = true;
     await sql(
       `create function ${gate}() returns event_trigger language plpgsql as $$ begin ` +
-        "if current_setting('application_name') not like 'dispatch-%' then " +
+        "if current_setting('application_name') !~ '^dispatch-|-github-graphql-' then " +
         "perform set_config('lock_timeout', '30s', true); " +
         `perform pg_advisory_lock_shared(${key}); perform pg_advisory_unlock_shared(${key}); ` +
         "end if; end $$",

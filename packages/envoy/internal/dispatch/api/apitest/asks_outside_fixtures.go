@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const OutsideOddsSession = "session-asks-at-odds"
@@ -27,7 +28,7 @@ func (caller OutsideCaller) Actor() OutsideActor {
 	return OutsideActor{Kind: "user", ID: caller.person}
 }
 
-func (caller OutsideCaller) Send(t *testing.T, handler http.Handler, method, target string, body map[string]any) *httptest.ResponseRecorder {
+func (caller OutsideCaller) Send(t testing.TB, handler http.Handler, method, target string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	if caller.session == "" {
 		return DispatchRequest(t, handler, method, target, body, caller.person)
@@ -40,7 +41,7 @@ func (caller OutsideCaller) Send(t *testing.T, handler http.Handler, method, tar
 	return SessionRequest(t, handler, method, target, body)
 }
 
-func (caller OutsideCaller) Must(t *testing.T, handler http.Handler, method, target string, body map[string]any, status int) *httptest.ResponseRecorder {
+func (caller OutsideCaller) Must(t testing.TB, handler http.Handler, method, target string, body map[string]any, status int) *httptest.ResponseRecorder {
 	t.Helper()
 	response := caller.Send(t, handler, method, target, body)
 	if response.Code != status {
@@ -49,7 +50,7 @@ func (caller OutsideCaller) Must(t *testing.T, handler http.Handler, method, tar
 	return response
 }
 
-func OutsideRead[T any](t *testing.T, handler http.Handler, target string) T {
+func OutsideRead[T any](t testing.TB, handler http.Handler, target string) T {
 	t.Helper()
 	return DecodeBody[T](t, OutsidePerson("alice").Must(t, handler, http.MethodGet, target, nil, http.StatusOK))
 }
@@ -120,11 +121,16 @@ type OutsideAskPage struct {
 	Total int          `json:"total"`
 }
 
-func OutsideAsksOf(t *testing.T, handler http.Handler, issue, state string) []OutsideAsk {
+func OutsideAsksOf(t testing.TB, handler http.Handler, issue, state string) []OutsideAsk {
 	t.Helper()
 	page := OutsideRead[OutsideAskPage](t, handler, "/api/v2/issues/"+issue+"/asks?limit=20&include=thread&state="+state)
-	if len(page.Items) != page.Total {
+	if page.Items == nil || len(page.Items) != page.Total {
 		t.Fatalf("the %s asks of %s: %d items of a total of %d, want one page", state, issue, len(page.Items), page.Total)
+	}
+	for _, ask := range page.Items {
+		if ask.Thread == nil {
+			t.Fatalf("the %s asks of %s: the ask %s holds no thread", state, issue, ask.ID)
+		}
 	}
 	return page.Items
 }
@@ -140,7 +146,7 @@ func CreateOutsideIssue(t *testing.T, handler http.Handler, project, title, spec
 		map[string]any{"key": project, "name": project + " project"}); project.Code != http.StatusCreated && project.Code != http.StatusConflict {
 		t.Fatalf("create the project: status=%d body=%s", project.Code, project.Body.String())
 	}
-	return DecodeBody[OutsideIssue](t, OutsidePerson("alice").Must(t, handler, http.MethodPost, "/api/v1/issues",
+	return DecodeBody[OutsideIssue](t, OutsidePerson("alice").Must(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": project, "title": title, "spec": spec, "force": true}, http.StatusCreated))
 }
 
@@ -191,10 +197,11 @@ type asksAtOdds struct{ ClosedIssue, OpenRow, OpenNode askAtOdds }
 
 func PutAsksAtOdds(t *testing.T, database *store.Store, decided, open string) {
 	t.Helper()
+	facts.LetRowsDiffer(t, database.Pool)
 	moved, err := database.Pool.Exec(t.Context(), `
 		update graph_tuples set from_id = $2
 		where from_kind = 'ask' and from_id = $1
-			and kind in ('answer_state', 'answer', 'answered_at', 'answered_by', 'selected', 'resolution', 'decided_by')
+			and kind in ('answer_state', 'answer', 'answered_at', 'answer_act', 'answered_by', 'selected', 'resolution', 'decided_by')
 	`, decided, open)
 	if err != nil || moved.RowsAffected() == 0 {
 		t.Fatalf("move the decision on the node of %s to %s: %d tuples moved, %v", decided, open, moved.RowsAffected(), err)

@@ -1,0 +1,14 @@
+# nats-account-gate-takes-a-statefulset-made-again-for-the-same: the generation alone is compared, so a StatefulSet that somebody deleted and made again passes at the generation of the first one.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -54,7 +54,7 @@
+ }
+ 
+ func (p Passed) sees(hub *appsv1.StatefulSet) bool {
+-	return p.UID == string(hub.UID) && p.Generation == hub.Generation
++	return p.Generation == hub.Generation
+ }
+ 
+ var (

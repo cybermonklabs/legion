@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -261,7 +261,7 @@
+ func (w *Writer) startLocked() {
+ 	kept := w.ready[:0]
+ 	for _, s := range w.ready {
+-		quiet := !s.held && (s.at == 0 || time.Since(time.Unix(0, s.at)) > 2*time.Minute)
++		quiet := s.at == 0 || time.Since(time.Unix(0, s.at)) > 2*time.Minute
+ 		if quiet && w.quiet >= w.cfg.QuietOpen {
+ 			kept = append(kept, s)
+ 			continue

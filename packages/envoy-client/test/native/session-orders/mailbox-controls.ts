@@ -8,7 +8,7 @@ export const MAILBOX_CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "  return { ...receipt, shown, named: [...(receipt.named ?? []), ...named] };\n",
+        "  return { ...receipt, shown, named };\n",
         "  return { ...receipt, shown };\n",
       ],
     ],
@@ -52,13 +52,7 @@ export const MAILBOX_CONTROLS: readonly Control[] = [
   },
   {
     name: "132 a page that brings nothing ends a standstill",
-    edits: [
-      [
-        "session-answers.ts",
-        'next.kind === "page" && (isFurther || next.copies.some(isUnasked))',
-        'next.kind === "page"',
-      ],
-    ],
+    edits: [["session-answers.ts", 'next.kind === "page" && isProgress', 'next.kind === "page"']],
     expects: /^silence: the reads stand still for two minutes, and the host does not hear of it/,
     isAlone: true,
   },
@@ -79,12 +73,12 @@ export const MAILBOX_CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "    if (one.seq > state.number.seq || isUnfinished(state, one)) break;\n    place = spotOf(one);\n",
-        "    if (one.seq > state.number.seq) break;\n    if (isUnfinished(state, one)) {\n      if (place !== undefined && one.seq > place.seq + 1n)\n        place = { ...place, seq: one.seq - 1n, log_seq: one.log_seq - 1n };\n      break;\n    }\n    place = spotOf(one);\n",
+        "    if (one.seq > state.number.seq || isUnfinished(state, one)) break;\n    place = placeOf(one);\n",
+        "    if (one.seq > state.number.seq) break;\n    if (isUnfinished(state, one)) {\n      if (place !== undefined && one.seq > place.seq + 1n)\n        place = { ...place, seq: one.seq - 1n, log_seq: one.log_seq - 1n };\n      break;\n    }\n    place = placeOf(one);\n",
       ],
       [
         "mailbox.ts",
-        "  if (own === undefined || own.log_seq !== candidate.log_seq || own.log_id !== candidate.log_id)\n    return false;\n",
+        "  if (own?.log_seq !== candidate.log_seq || own.log_id !== candidate.log_id) return false;\n",
         "",
       ],
     ],
@@ -179,8 +173,8 @@ export const MAILBOX_CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "seq <= state.number.seq && !isPassed(state, id)",
-        "seq < 0n && !isPassed(state, id)",
+        "seq <= state.number.seq &&\n      (!isPassed(state, id)",
+        "seq < 0n &&\n      (!isPassed(state, id)",
       ],
     ],
     expects: /^calls: no read goes over a message that only a dropped copy/,

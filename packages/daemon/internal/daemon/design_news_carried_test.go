@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -407,6 +408,12 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 				flag.id.Store(0)
 			}
 			r.wantTold("after the news task's result and acknowledgement", pathRoot, record.AudienceHolder, 4, false)
+			if looks := r.run(ofKind(record.OutboxKindDesignChanges)); len(looks) != 1 {
+				t.Fatalf("%d looks at the news follow the task that the reviewer took, want one", len(looks))
+			}
+			if again := r.held(startOf(pathRoot, claim.RoleReviewer, true)); len(again) != 0 {
+				t.Fatalf("that look queued %d starts of news, want none: the reviewer took version 4", len(again))
+			}
 			r.sweepNews()
 			if rows := r.held(ofKind(record.OutboxKindDesignChanges)); len(rows) != 0 {
 				t.Fatalf("the sweep queued %d reconciles of the tree's news, want none: the reviewer took version 4 once", len(rows))
@@ -482,12 +489,12 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 		t.Fatalf("the reviewer's role messages = %q, want the opened message last", published)
 	}
 
-	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
+	r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
 		if pair.ArtifactID == pathDoc && pair.To == 5 {
-			return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
+			return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
 		}
-		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
-			Sections: []dispatch.SectionChange{{Heading: "Checks", Change: dispatch.ChangeChanged}}}, nil
+		return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
+			Sections: []documents.ArtifactSectionChange{{Heading: "Checks", Change: documents.ChangeChanged}}}, nil
 	}
 	mark, before := r.lastRowID(), len(conn.Prompts())
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)

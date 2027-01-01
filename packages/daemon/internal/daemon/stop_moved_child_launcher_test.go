@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -119,12 +118,8 @@ func (r *smlRig) cancel() []int64 {
 	t := r.t
 	t.Helper()
 	r.board.setStatus(smlCancelled, record.DoneStatus)
-	engine, ok := r.queue.lifecycleHandlers[0].(*workflow.Engine)
-	if !ok {
-		t.Fatalf("premise: the issue worker's lifecycle handler is %T, want the workflow engine", r.queue.lifecycleHandlers[0])
-	}
 	applyFact(t, r.pool, "dispatch", "cancelled-close-"+smlCancelled, intake.DispatchIssue{Key: smlCancelled, Seq: 2, Type: "issue.closed",
-		Status: record.DoneStatus, Title: smlCancelled, Parent: gcParent, Rank: "V1", CancelledCloseSeq: 2, StatusChanged: true}, engine)
+		Status: record.DoneStatus, Title: smlCancelled, Parent: gcParent, Rank: "V1", CancelledCloseSeq: 2, StatusChanged: true}, r.engine)
 	return r.endRows(smlCancelled)
 }
 
@@ -458,7 +453,8 @@ func TestAnOutsideTeamKeepsItsOriginalAttemptOfAGrandchildsTaskThroughItsGrandpa
 	t.Cleanup(server.Close)
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	work := &workflowRuntime{pool: r.pool, bootStore: r.trees, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
-		outbox: r.runner, taskIssues: &taskIssueQueue{client: client}, log: quietLogger()}
+		outbox: r.runner, log: quietLogger()}
+	work.taskIssues = &taskIssueQueue{work: work, client: client}
 	r.runner.releaseOutsideForTeam = func(ctx context.Context, row record.OutboxRow, mayClose bool) error {
 		mu.Lock()
 		reached[row.Issue]++

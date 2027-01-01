@@ -28,6 +28,7 @@ import type { ParsedBody, ParseRequest } from "./markdown-parse.worker";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { isPartyRoute } from "./party-references";
 import { keyMayNameIssue } from "./project-keys";
+import type { reconcileMarkdown } from "./reconcile-markdown";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -54,6 +55,7 @@ export interface MarkdownEngine {
   draw(tree: DisplayTree): ProseMirrorNode | undefined;
   serialize(document: ProseMirrorNode): string;
   parse(markdown: string, softBreaks?: SoftBreaks, rawHtml?: RawHtml): ProseMirrorNode | undefined;
+  readonly reconcile: typeof reconcileMarkdown;
 }
 
 let loadingEngine: Promise<MarkdownEngine> | undefined;
@@ -515,6 +517,9 @@ function plainLines(
   taskComments: TaskCommentScope,
   localizeAgentTimestamps: boolean
 ): ProjectedText[] {
+  if (typeof __DISPATCH_TEST_HOOKS__ !== "undefined" && __DISPATCH_TEST_HOOKS__) {
+    window.__taskDrawingProbe?.("plainLines", doc, taskComments);
+  }
   const drawn = drawnTree(doc, taskComments);
   const lines: ProjectedText[] = [];
   let words = "";

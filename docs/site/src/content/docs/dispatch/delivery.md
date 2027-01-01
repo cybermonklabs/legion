@@ -1,13 +1,15 @@
 ---
 title: Delivery
-description: What Dispatch records of merges and deploys, the live socket's delivery views, and the merge window.
+description: What Dispatch records of merges and deploys, the live socket, and the merge window.
 sidebar:
   order: 7
 ---
 
 Dispatch records how work reaches production: every merge, deploy and failed run, kept from what
-GitHub reports. **Settings → Delivery timeline** names the deploy repository, its
-workflows, its production jobs, and whose merged pull requests count.
+GitHub reports.
+It keeps this record only in a deployment that has stored delivery settings.
+They name the deploy repository, its workflows, its production jobs, and whose merged pull requests count.
+No page and no `dispatch config` setting shows or changes them.
 Dispatch has no page that shows this record. An old `/delivery` address opens the Inbox, and an old
 `/projects/<KEY>/delivery` or `/projects/<KEY>/pipeline` address opens the project's **Issues** tab.
 
@@ -20,7 +22,7 @@ The five-minute reconcile does the work of each kept delivery: a pull request's 
 Only a deploy run and a merge's row of this record need the settings, so without settings the reconcile does the rest, and a kept deploy run waits.
 While the settings cannot be read, or the App has no access to the deploy repository, the reconcile stores the head of each kept pull request's event, and a merge waits for its row of this record.
 A merge of the deploy repository by a population author that has neither the `task` nor the `non-task` label is saved at once when only the label is missing.
-If its head row or the CI of its head cannot be stored either, the delivery goes back to NATS first.
+If its head row cannot be stored either, the delivery goes back to NATS first.
 An event that the merge window cannot apply is parked, for a repair that reads from GitHub what it names, only once the rest of its delivery has its last answer: if another part goes back, nothing is parked.
 If the park fails, the delivery goes back too, however often it has come.
 The reconcile retries an unlabeled merge until it has one of the labels, and stores it when the label is `non-task`.
@@ -34,135 +36,59 @@ Dispatch does not count a merge delivery superseded by a reopen with a later Git
 
 Dispatch stores the jobs of a deploy run when the run ends, so a deploy shows then and not when its production job finishes.
 
-A deploy run on `main` that concluded with success and holds no job named in **Production jobs**
-never counts as a deploy, and neither does one whose production job lists no step named in
-**Production apply step**. Each reconcile pass logs a warning for such a run of the last 28 days,
+A deploy run on `main` that concluded with success and holds no production job of the settings
+never counts as a deploy, and neither does one whose production job lacks the production apply step
+that the settings name. Each reconcile pass logs a warning for such a run of the last 28 days,
 once for each run and configuration, from five minutes after the run completed. A renamed production
 job shows there first.
 
-## The delivery views
+A deploy is a run of the deploy workflow on `main` whose production job succeeded: a job that the
+stored delivery settings name as one (a renamed job has its old and new names there) and, when they
+name a production apply step, one whose step of that name succeeded too, so a run that stood down
+without applying is no deploy.
 
-The live socket ([below](#the-live-socket)) answers three views computed from that record:
-`timeline`, `measures` and `pipeline`. No page opens them, and no other route answers them. Any
-signed-in person or agent token may subscribe.
-
-`timeline` and `measures` take a window, a preset of 7, 14, 28 or 84 days that rolls or a `from` and
-`to` at most 84 days apart, and a `query` of URL parameters: `q` for the words of a title or a pull
-request's id, and any of `repo`, `parent_agent`, `session`, `issue`, `priority`, `component`,
-`author`, `rework` and `deployed`, repeated for several values, such as
-`repo=acme/widgets&priority=P0`. `priority` is the priority that a pull request's Dispatch issue
-works at: its own, or the one it inherits from the nearest issue above it that has one (see
-[Priority](/legion/dispatch/issues-and-projects/#priority)). `timeline` carries the `measures` of its
-own window and query. `pipeline` takes an optional `at` (RFC 3339), which names the day its seven
-days end on and the moment its failing jobs look back from; left out, it is now.
-
-While a project is private, and for a limited member at any time, a view leaves out what its reader
-may not see: a pull request that an issue of such a project holds or links, or that names one in its
-title or branch, with what is counted from it, and an unowned P0 of such a project. Three bare
-numbers still tell of such pull requests: `unfetchable_count` counts those that Dispatch could not
-fetch too, and `deploys_with_prs` and `with_prs_per_day` of `measures` count a deploy that shipped
-one merged before the window. `pipeline` leaves out the check runs of such a pull request, a run
-whose own branch names an issue of such a project, a run of a pull request that Dispatch has not
-stored and that no issue the reader sees links, and a run without a pull request number unless a
-pull request that Dispatch has stored has its commit or its branch. A priority that comes from such
-an issue stays without the issue's key. A session that the reader may not see is shown by its id,
-also where it made or changed a session group, and a session group that holds one is left out; its
-other sessions stand under their own titles. The last error of the reconcile, which can name any
-issue, is given as `The last delivery reconcile failed.` to a reader who does not see every project.
-When a reader's access changes, the next answer of an open view follows it. An open view that shows
-a pull request keeps it when an issue of such a project links it, until the view is read again.
-
-A pull request's Parent agent is the first agent session that wrote it, shown by the session's
-title. A stored session group gives its sessions one Parent agent, `group:<id>`, and the timeline's
-`session_groups` lists every group with its name and sessions. No route writes a group.
-
-`measures` judges each figure against its target: met, missed, or no data when the window holds
-nothing to measure. Its `measures.daily` gives the per-day figures; a day the window only partly
-covers is marked partial. `flags_source` says whether recorded flags fed the change failure rate;
-`none` means no flags are recorded yet.
-
-- **Deploy**: a run of the deploy workflow on `main` whose production job succeeded: a job named
-  in **Production jobs** in **Settings → Delivery timeline** (a renamed job lists its old and new
-  names) and, when **Production apply step** names a step, one whose step of that name succeeded
-  too, so a run that stood down without applying is no deploy. A run counts on the day it started.
-  Runs on other branches count in no figure.
-- **Deploys a day**: deploys in the window divided by the window's length in days.
-- **Lead time**: from a pull request's merge to the first deploy of its repository, recorded and
-  deployed at or after the merge, whose commit holds the merge commit. Dispatch asks GitHub once
-  for each pair of a deploy and a merge, and keeps the answer, so a pull request merged just before
-  a deploy can read as waiting for up to a few reconcile passes. A rollback deploys no pull request
-  again. A pull request merged before its repository's first recorded deploy reads deployed but
-  counts no lead time, since Dispatch has no record of the deploy that shipped it first: its
-  row says `lead_timed: false`. The view answers the median, the 90th percentile and the
-  longest, and the time from the first commit and from opening the pull request.
-- **Pull request open → merge**: the median and 90th percentile, over every pull request merged in
-  the window.
-- **Change failure rate**: confirmed failed changes over deploys and over pull requests. Only a
-  flag the dora role holder has confirmed counts; pending flags are counted separately, as the rate
-  if every one were confirmed. Until flags are recorded the rate is zero, and `flags_source` is
-  `none`.
-- **Time to restore**: the median time from a broken pull request's deploy to its fix's deploy,
-  over confirmed flags.
-- **Rework share**: pull requests whose title starts with `fix`, `revert` or `hotfix`, over all
-  pull requests merged in the window.
-- **Deploy runs reaching production**: runs that reached the production job, over runs that
-  concluded success or failure. A cancelled run is not an attempt, and the view counts it apart.
-- **P0 issues with no owner**: open issues that work at P0, by a priority of their own or one they
-  inherit from an issue above them, with neither a claim nor a route, in every project. It follows
-  neither the window nor the filters.
-
-The query narrows every figure drawn from pull requests: lead time, rework share and the per-pull
-request failure rate. Deploys and runs follow the window alone, and a deploy counts as one that
-shipped a pull request when it is, for at least one pull request, the first production deploy that
-contains it, whenever that pull request merged and whatever the query.
-
-| Figure | Target |
-| --- | --- |
-| Deploys a day | at least 20 |
-| Change failure rate, per deploy | under 5% |
-| Merge → production, for every change | under 45 minutes |
-| Pull request open → merge, median | under 60 minutes |
-| Deploy runs reaching production | at least 90% |
-| P0 issues with no owner | 0 |
-
-"Under" is met strictly below the target. "At least" is met at the target.
+A pull request is deployed by the first deploy of its repository, recorded and deployed at or after
+the merge, whose commit holds the merge commit. Dispatch asks GitHub once for each pair of a deploy
+and a merge, and keeps the answer, so a pull request merged just before a deploy can wait for its
+deploy for up to a few reconcile passes. A rollback deploys no pull request again.
 
 ## The live socket
 
 `GET /ws/live` is the one websocket each browser tab keeps open for all of its live views.
 A signed-in person's upgrade must carry a nonempty `web_build` query parameter; otherwise Dispatch refuses it before upgrading with HTTP 400 `WEB_BUILD_REQUIRED`.
 The browser supplies its build; a signed-in probe may use `web_build=dev`.
+The browser also names itself and its tab in `web_browser` and `web_tab`, which the access log shows and no rule reads.
 The shared agent bearer, personal `dsp_` tokens, broker-issued DPoP session tokens and Kubernetes service tokens do not need that parameter.
 Browser cookies are not exempt.
 Only a person may subscribe to an agent conversation.
 Every client message is one JSON object:
 
 ```json
-{"type":"subscribe","sub":"<client id>","view":{"kind":"timeline","window":{"preset":28},"query":""}}
+{"type":"subscribe","sub":"<client id>","view":{"kind":"legion_issue","issue":"<KEY>-<number>"}}
 ```
 
 `sub` identifies that subscription in every response. `unsubscribe` with the same `sub` ends it.
-A delivery view is `timeline` or `measures` with its window and query, or `pipeline` with
-optional `at` ([The delivery views](#the-delivery-views)); it may resume with `{"seq":"…","revs":{…}}`. An event-feed view is
+A Legion view is `{"kind":"legion","project":"<KEY>"}`, the project's Legion board, or
+`{"kind":"legion_issue","issue":"<KEY>-<number>"}`, what Dispatch knows of Legion's work on one issue;
+it may resume with `{"seq":"…","revs":{…}}`. An event-feed view is
 `{"kind":"events"}` and resumes with `{"since":"<event id>"}`. An agent view is
 `{"kind":"agent","session_id":"<uuid>"}` and never has a resume. A resume of the wrong shape, or
 a resume that carries a member its view does not take, is an `INVALID_FRAME` error. Any other
 member a frame does not declare is ignored, so a page of a newer build can reach this build.
 
-Dispatch answers a delivery view with:
+A page of an older build can still ask for `timeline`, `measures` or `pipeline`. It is answered
+`UNKNOWN_VIEW`, and the socket stays open. Any other view that this build does not know is an
+`INVALID_FRAME` error, on which the page opens another socket, since a newer build can serve it.
 
-- a `snapshot`: the view's body for the window resolved now, the change it reflects
-  (`seq`), when that change was recorded (`changed_at`), and a revision for every key it holds;
-- then only `delta` frames: the pull requests, runs and session groups that changed (`items`,
-  each list's `upsert` and the ids it `remove`s), the map entries and counts that changed (`maps`
-  and `counts`, null for a key that left), and the fields replaced whole (`set`, which carries
-  `window` whenever it moved, never alone);
-- `freshness`, the whole freshness verdict - the `freshness` object the snapshot carries (the last
-  event, the last reconcile, its error and how many pull requests cannot be fetched) and the
-  `stale` source list - sent right after a subscription's first answer when Dispatch
-  holds one, so a socket opened or resumed after the verdict changed still gets it, and to every
-  subscriber whenever it changes;
-- `error`, with the code `INVALID_QUERY`, `DELIVERY_NOT_CONFIGURED` or `INVALID_FRAME`; and
+Dispatch answers a Legion view with:
+
+- a `snapshot`: the view's body, the change it reflects (`seq`), when that change was recorded
+  (`changed_at`), and a revision for every field it holds (`revs.fields`). The log of those changes has
+  the ones of every project, so for a reader who does not see each project `seq` is `0` and
+  `changed_at` is null, here and in each `delta`;
+- then only `delta` frames, with the fields that changed, whole (`set`), and their revisions;
+- `error`, with the code `INVALID_FRAME`, `INVALID_PROJECT`, `PROJECT_NOT_FOUND`, `NOT_FOUND` or
+  `LEGION_NOT_CONFIGURED`; and
 - `heartbeat`, every 15 seconds. While nothing the view shows changes, the heartbeat is the only
   frame sent.
 
@@ -193,13 +119,20 @@ project goes only to those who see the project.
 While a project is private, and for a limited member at any time, an events view leaves out what its
 reader may not see, in the replay as well. An event needs a reader who sees its project, and also the
 project of the second issue that a child or check-result event names. An event of a conversation with
-an agent needs a reader who may read that agent's conversation. A `user_agent_state.updated` needs a
-reader who sees the agent, and the person who made the mark always gets it, in the browser or with a
-token that holds the person scope. A limited member gets a `user_state.updated` or a
+an agent needs a reader who may read that agent's conversation. An event that tells what became of a
+delivery to a role (`comment.delivery`, `message.delivery`, `message.accepted`, `message.withdrawn`)
+needs a reader who sees each project that the role's name gives, or the session that the delivery
+reached. A `user_agent_state.updated` needs a
+reader who sees the agent. The person who made the mark also gets it at their own sign-in, and their
+agents get it only as any other reader does. A limited member gets a `user_state.updated` or a
 `user_thread_state.updated` only for their own mark. Every full member gets `priority.updated`, and
 everybody gets `github_repository.invalidated`. Any other event of no project goes only to a full
 member who sees every project, and so do `role.undelivered` and an event of a type for which Dispatch
 has no rule yet. An event that is left out does not make a replay incomplete.
+
+No events view sends a `controller.feed` event, to any reader, live or in a replay: Dispatch sends
+each one only to the controller role of its project, and the event log (`GET /api/v1/events/log`,
+`GET /api/v2/events`) leaves them out too. They do not count toward a replay's bounds.
 
 An agent whose conversation the reader may not read answers as one that does not exist: a `responder`
 that is not `responding`, and no history. A token sees a private project only where its list names it,
@@ -216,10 +149,11 @@ holds once, at the next `events_start`, unless that start says its replay is com
 refusal is terminal for that view (`OAUTH_SCOPE_REQUIRED`, `SESSION_ID_INPUT`, or
 `STREAM_UNAVAILABLE`).
 
-A client that reconnects subscribes a delivery view again with `"resume": {"seq", "revs"}`, the
+A client that reconnects subscribes a Legion view again with `"resume": {"seq", "revs"}`, the
 last change it applied and the revisions it holds, and is sent a delta of what changed since. A
-snapshot answers a resume from before the day of changes that Dispatch keeps, and for `timeline`,
-`measures` and `pipeline` each resume by a reader who does not see every project.
+snapshot answers a resume from before the day of changes that Dispatch keeps, so also one from the
+`0` of a reader who does not see every project. The `items`, `maps` and `counts` of a snapshot's
+`revs` and of a delta are always empty.
 
 Reconnect every subscription when the socket closes. A 4001 `max age` close is routine: Dispatch
 chooses an age in [30, 60) minutes, and the page reconnects at once without refreshing. Dispatch
@@ -240,7 +174,7 @@ bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
 ```
 
 It subscribes under the token in the file, writes one JSON line per frame (`at`, `type`, `bytes`,
-and the pull requests, runs, map keys, counts and `set` fields the frame carries), applies each
+`seq`, `changed_at` and the `set` fields the frame carries), applies each
 frame as the page does, and reconnects and resumes as the page does. It writes an `open` line each
 time a connection it holds opens and a `close` line each time one it holds closes, whether
 Dispatch closed it or the probe replaced it as silent; the one it holds when the watch ends, open
@@ -255,7 +189,7 @@ connection that is refused or does not open is dialled again, as the page does. 
 is up, the probe writes an `end` line, `{ at, type: "end" }`; a signal, a refusal or a failure
 writes none. `--compare` takes a `legion` view alone. When the time is up, it reads the project's
 Legion board (`GET /api/v1/projects/<KEY>/legion/board`) and writes whether it equals what the
-probe holds; it exits 1 when it does not, when no snapshot arrived to compare, or when a read
+probe holds, with the path of each value that differs in `differ`; it exits 1 when it does not, when no snapshot arrived to compare, or when a read
 receives nothing for `--read-within <seconds>`, a time that starts over as each piece of the answer
 arrives; without that flag a read has the page's own request deadline, `REQUEST_DEADLINE_MS` (30 s).
 `--body-file <file>` writes the body it holds.
@@ -285,8 +219,10 @@ and one that is not a number are refused; and the usage error's text after
 
 The merge window posts a `merge-window` check at the head of each open pull request it judges.
 A merge that would add a conflict to a ready pull request of higher delivery rank must wait.
-For priority outside the queue, a pull request must not belong to an issue in Backlog and, where no approval check decides instead, a standing review must approve its current head, or an earlier commit from which only verified merges of the default branch lead to the head.
-See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for approved reviews and queue protection, and [`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK`](/legion/dispatch/reference/configuration/#dispatch_merge_window_approval_check) for trusted approval checks.
+For priority outside the queue, a pull request must not belong to an issue in Backlog.
+The window judges readiness only from GitHub's facts at the current head and base: the review decision, the required checks with the App each must come from, and the conflict result.
+After a push to the default branch the last facts count until a newer read replaces them.
+See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for readiness and queue protection.
 The window reads the same delivery-rank order as `POST /api/v2/delivery-rank` in the [HTTP API reference](/legion/dispatch/reference/api/).
 
 An issue's own rank is its board rank compared as bytes, the smaller higher, then its creation

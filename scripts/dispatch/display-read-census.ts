@@ -286,6 +286,7 @@ async function get<T>(config: DispatchConfig, path: string, rate: Rate, spend: S
       last = `${response.status} ${body}`;
     } catch (error) {
       if (error instanceof HttpError) throw error;
+      if (error instanceof SyntaxError) throw new HttpError(0, `GET ${path}: ${error}`);
       last = String(error);
     }
     await Bun.sleep(Math.min(30_000, 500 * 2 ** attempt));

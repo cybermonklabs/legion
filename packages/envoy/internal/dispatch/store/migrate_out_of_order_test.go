@@ -198,14 +198,14 @@ func TestHealthyAnswersAcrossTheWideningOfTheVersionColumn(t *testing.T) {
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	databaseFromBeforeTheWidening(t, store)
-	if got, err := store.Pool.Healthy(ctx); err != nil || got != int(oooVersion(t, oooNumbered)) {
+	if got, err := store.Pool.HealthyOn(ctx, nil); err != nil || got != int(oooVersion(t, oooNumbered)) {
 		t.Fatalf("Healthy before the widening = %d, %v; want %d", got, err, oooVersion(t, oooNumbered))
 	}
 
 	if err := store.migrate(ctx, oooSet(oooNumbered, oooT1)); err != nil {
 		t.Fatalf("migrate a database whose version column is an integer: %v", err)
 	}
-	got, err := store.Pool.Healthy(ctx)
+	got, err := store.Pool.HealthyOn(ctx, nil)
 	if err != nil {
 		t.Fatalf("Healthy after the widening: %v", err)
 	}

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The probe's session on the native path, which dials each server of its list alone, reads each one as
+  the whole list does, as the probe's other connections do. A server without a scheme in a `ws` or
+  `wss` list is dialled as a websocket; before, it was read as `nats`, and its dial timed out. Where one
+  server of the list is written with `tls` or `wss`, each is asked for TLS; before, the session's token
+  could go in clear text to one that is not.
+time: 2027-01-01T00:45:00Z
+custom:
+  Issue: INFRA-9477

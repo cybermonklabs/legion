@@ -97,7 +97,7 @@ func TestAMentionAnEditAddsToAnAnswerHoldsNoLaterMention(t *testing.T) {
 				added := requireCommittedIntents(t, rig.database, answer, 1)[0]
 				next := requireCommittedIntents(t, rig.database, later, 1)[0]
 				if _, err := rig.database.Pool.Exec(t.Context(), `
-					update events set attempt_count = 1, next_attempt_at = now(), publish_error = 'no rows in result set' where id = $1
+					update event_delivery_state set attempt_count = 1, next_attempt_at = now(), publish_error = 'no rows in result set' where id = $1
 				`, *added.EventID); err != nil {
 					t.Fatalf("back the edit's event off as a build that could not send it left it: %v", err)
 				}
@@ -149,7 +149,7 @@ func TestAMentionWhoseFrameCannotBeBuiltEndsWithItsDay(t *testing.T) {
 	later := mentionOn(t, rig, comments, "And this one?", named)
 	waitFor(t, "the edit's event to be backed off", func() bool {
 		var tries int
-		if err := rig.database.Pool.QueryRow(context.Background(), `select attempt_count from events where id = $1`, *added.EventID).Scan(&tries); err != nil {
+		if err := rig.database.Pool.QueryRow(context.Background(), `select attempt_count from event_delivery where id = $1`, *added.EventID).Scan(&tries); err != nil {
 			t.Fatalf("read the tries of the edit's event: %v", err)
 		}
 		return tries > 0
@@ -183,8 +183,9 @@ func TestAMentionFirstTriedAfterItsDayWhoseFrameCannotBeBuiltEndsWithItsReceipt(
 	comment, later := mentionOn(t, rig, comments, "The first.", named), mentionOn(t, rig, comments, "The later one.", named)
 	first := requireCommittedIntents(t, rig.database, comment, 1)[0]
 	next := requireCommittedIntents(t, rig.database, later, 1)[0]
-	execOne(t, rig, "publish the comment's event with an actor that no build decodes",
-		`update events set published_at = now(), actor = '{"kind": 5}' where id = $1`, *first.EventID)
+	execOne(t, rig, "give the comment's event an actor that no build decodes",
+		`update events set actor = '{"kind": 5}' where id = $1`, *first.EventID)
+	execOne(t, rig, "publish the comment's event", `update event_delivery_state set published_at = now() where id = $1`, *first.EventID)
 	ageIntent(t, rig.database, first.ID, 30*time.Hour)
 
 	rig.runRelay(t, nil)
@@ -341,7 +342,7 @@ func TestAnUnreadableAttemptAnotherSenderHoldsEndsOnceItsClaimLapses(t *testing.
 
 	waitFor(t, "a try that could not decode the held attempt's comment", func() bool {
 		var failure *string
-		if err := rig.database.Pool.QueryRow(context.Background(), `select publish_error from events where id = $1`, *intent.EventID).Scan(&failure); err != nil {
+		if err := rig.database.Pool.QueryRow(context.Background(), `select publish_error from event_delivery where id = $1`, *intent.EventID).Scan(&failure); err != nil {
 			t.Fatalf("read the failure of the comment's event: %v", err)
 		}
 		return strings.Contains(columnText(failure), "cannot unmarshal number")
@@ -378,7 +379,7 @@ func TestAnIntentPastItsWindowTriesAgainAfterTheDatabaseFailedOnce(t *testing.T)
 		`create sequence settle_tries`,
 		`create function fail_first_settle() returns trigger language plpgsql as $$ begin
 			if nextval('settle_tries') = 1 then
-				raise exception 'the server is shutting down' using errcode = '57P01';
+				raise exception 'the server is shutting down' using errcode = 'admin_shutdown';
 			end if;
 			return new;
 		end $$`,

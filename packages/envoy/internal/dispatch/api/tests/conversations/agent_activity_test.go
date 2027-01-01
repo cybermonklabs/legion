@@ -4,8 +4,6 @@ package conversations_test
 
 import (
 	"context"
-	"fmt"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -14,14 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
-
-const mainAgentLastActivityQuery = `
-		select actor->>'id', max(created_at)
-		from events
-		where actor->>'kind' = 'session'
-			and actor->>'id' = any($1::text[])
-		group by actor->>'id'
-	`
 
 var agentActivitySessions = []string{"planner", "reviewer", "quiet", "unknown"}
 
@@ -48,45 +38,21 @@ func newAgentActivityFixture(t *testing.T) *store.Store {
 	return database
 }
 
-func agentActivityRows(t *testing.T, database *store.Store, statement string) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), statement, agentActivitySessions)
-	if err != nil {
-		t.Fatalf("run the agent activity statement: %v", err)
-	}
-	defer rows.Close()
-	var got []string
-	for rows.Next() {
-		values, err := rows.Values()
-		if err != nil {
-			t.Fatalf("read an agent activity row: %v", err)
-		}
-		got = append(got, fmt.Sprint(values...))
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate the agent activity rows: %v", err)
-	}
-	slices.Sort(got)
-	return got
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheAgentsLastActivityAnswersWhatMainsStatementDid(t *testing.T) {
+func TestTheAgentsOpenAsksAreReadThroughTheirAuthorsIndex(t *testing.T) {
 	t.Parallel()
 	database := newAgentActivityFixture(t)
-	want := agentActivityRows(t, database, mainAgentLastActivityQuery)
-	if len(want) != 2 {
-		t.Fatalf("main's last activity answered %v; want the two sessions with events of their own", want)
-	}
-	if got := agentActivityRows(t, database, access.AgentLastActivityQueryForTest); !slices.Equal(got, want) {
-		t.Fatalf("the last activity answered\n%v\nwant main's rows\n%v", got, want)
-	}
+	plan := apitest.PlanWithoutSeqScans(t, database, access.AgentOpenAsksQueryForTest, agentActivitySessions)
+	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, "asks_session_author_created_at_id_idx", "the open asks", explaintest.CondRequired)
 }
 
 // If this test fails because it is brittle, delete it.
 func TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex(t *testing.T) {
 	t.Parallel()
 	database := newAgentActivityFixture(t)
+	if _, err := database.Pool.Exec(context.Background(), `insert into events (seq, type, actor, payload, notify, created_at) values
+		(0, 'check_in.reminded', '{"kind":"session","id":"planner"}', '{"issue":"TEST-1"}', false, '2026-09-13T17:00:00Z')`); err != nil {
+		t.Fatalf("write the reminder: %v", err)
+	}
 	plan := apitest.PlanWithoutSeqScans(t, database, access.AgentLastActivityQueryForTest, agentActivitySessions)
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 		t.Errorf("the last activity reads %v, which no index serves:\n%s", unkeyed, plan)

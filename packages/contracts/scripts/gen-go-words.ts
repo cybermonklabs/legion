@@ -57,6 +57,14 @@ function goRawString(text: string): string {
   return text.includes("`") ? JSON.stringify(text) : `\`${text}\``;
 }
 
+/** The Go string of `text`, whose characters are of the basic plane, in printable ASCII alone. */
+export function goASCIIString(text: string): string {
+  return JSON.stringify(text).replace(
+    /[^ -~]/g,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`
+  );
+}
+
 export function goRegexp(pattern: RegExp): string {
   return `regexp.MustCompile(${goRawString(flaglessSource(pattern))})`;
 }

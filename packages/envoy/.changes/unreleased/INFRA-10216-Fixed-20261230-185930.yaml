@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The merge window moves a base branch by the `forced` flag of a push whose body was too large for one message, where the envelope's fields are that same push's. An ordinary push sent that way no longer drops the saved file lists of every pull request on the branch as an uncertain move, and a branch deletion sent that way, of either object format, drops them with the force flag and push time its fields carry.
+  The merge window moves a base branch by the `forced` flag of a push whose body was too large for one message, where the envelope's fields are that same push's. An ordinary push sent that way no longer records an uncertain invalidation of the branch, and a branch deletion sent that way, of either object format, records its invalidation with the force flag and push time its fields carry.
 time: 2026-12-30T18:59:30Z
 custom:
   Issue: INFRA-10216

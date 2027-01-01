@@ -66,7 +66,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     async function issueOfItsOwn(title: string): Promise<string> {
-      const issue = await asPerson<{ key: string }>("POST", "/api/v1/issues", {
+      const issue = await asPerson<{ key: string }>("POST", "/api/v2/issues", {
         project: PROJECT,
         title,
         force: true,

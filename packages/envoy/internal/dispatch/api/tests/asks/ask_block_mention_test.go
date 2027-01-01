@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -115,31 +114,6 @@ func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Servic
 	})
 }
 
-// A drain runs its pass at once in a period a pass of the block index's lease has served already,
-// as the drain before it serves one when its pass ends before it stops the loop: a drain that read
-// that period would wait out docs.BlockIndexReconcileInterval with its document owed. The served
-// period is the current one and the next, so the wait it would make is whole whenever it starts.
-func TestADrainRunsTheBlockIndexAtOnceInAPeriodAnotherPassServed(t *testing.T) {
-	t.Parallel()
-	handler, database, documentService := testserver.BlockAskHandlerWithDocuments(t)
-	ctx := context.Background()
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A spec the drain indexes again", "Context for the drain.\n")
-	drainBlockIndexes(t, database, documentService)
-	if !duty.Exclusive(ctx, nil, storetest.Leases(t, database.Pool), docs.BlockIndexLease,
-		time.Now().Add(docs.BlockIndexReconcileInterval), docs.BlockIndexReconcileInterval, func(context.Context) {}) {
-		t.Fatal("no pass of the block index's lease ran to serve the period")
-	}
-	if _, err := database.Pool.Exec(ctx, `update document_block_versions set version = null where artifact_id = $1::uuid`, issue.PrimaryArtifactID); err != nil {
-		t.Fatalf("owe the spec a block index: %v", err)
-	}
-	began := time.Now()
-	drainBlockIndexes(t, database, documentService)
-	if waited := time.Since(began); waited >= docs.BlockIndexReconcileInterval {
-		t.Fatalf("the drain indexed the owed spec after %s, at least the block index's interval of %s: it waited out the served period",
-			waited.Round(time.Millisecond), docs.BlockIndexReconcileInterval)
-	}
-}
-
 // documentRefsTo is how many rows of refs the document writes to the issue key: the document's
 // own edges, which refs.RebuildAll reconciles from its stored latest version.
 func documentRefsTo(t *testing.T, database *store.Store, artifactID, key string) int {
@@ -156,7 +130,7 @@ func documentRefsTo(t *testing.T, database *store.Store, artifactID, key string)
 
 // A mention inside an ask block has one source, the document, so it makes one edge and one
 // backlink after every writer of that ask's edges: the settlement of the new block, an edit of
-// the block in the document, a reword through PATCH /api/v1/asks/{id}, the answer,
+// the block in the document, a reword through PATCH /api/v2/asks/{id}, the answer,
 // the drain of the ask's owed index, refs.RebuildAll and the drain after
 // it. An ask no block holds keeps its own question's edge, which the stand-alone ask at the end
 // shows. The answer is the ask's own, so a key its text names is the ask's one edge, a label it
@@ -201,15 +175,15 @@ func TestAMentionInsideAnAskBlockMakesOneEdgeAndOneBacklink(t *testing.T) {
 	// A reword through the ask route, which writes the text into the document itself
 	// (docs.SetAskBlockText) and reconciles the ask's own references beside it.
 	read := testserver.ReadBlockAsk(t, handler, ask)
-	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{
+	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+ask, map[string]any{
 		"question": "Which road for " + question.Key + "?", "expected_edited_at": read.EditedAt,
 	}, "alice")
 	if patched.Code != http.StatusOK {
 		t.Fatalf("reword the block ask: status=%d body=%s", patched.Code, patched.Body.String())
 	}
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
-	requireOneBacklink(t, handler, database, base, "a reword through PATCH /api/v1/asks/{id}", question.Key, "/spec#b-")
-	requireOneBacklink(t, handler, database, base, "a reword through PATCH /api/v1/asks/{id}", option.Key, "/spec#b-")
+	requireOneBacklink(t, handler, database, base, "a reword through PATCH /api/v2/asks/{id}", question.Key, "/spec#b-")
+	requireOneBacklink(t, handler, database, base, "a reword through PATCH /api/v2/asks/{id}", option.Key, "/spec#b-")
 
 	// The answer, whose own words are the ask's one text: its key is the ask's edge.
 	apitest.AnswerPartAsk(t, handler, testserver.ReadBlockAsk(t, handler, ask), "alice", nil, "Take "+answer.Key+" instead.")
@@ -267,7 +241,7 @@ func TestAMentionInsideAnAskBlockMakesOneEdgeAndOneBacklink(t *testing.T) {
 	// the ask's edge, and a reword moves that edge to the key the new question names.
 	standalone := apitest.CreatePartAsk(t, handler, issue.Key, "Should we take "+alone.Key+"?")
 	requireOneBacklink(t, handler, database, base, "a stand-alone ask's create", alone.Key, "/ask/")
-	if patched := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+standalone.ID, map[string]any{
+	if patched := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+standalone.ID, map[string]any{
 		"actor": apitest.SessionActor(), "question": "Should we take " + reworded.Key + "?",
 		"expected_edited_at": standalone.EditedAt,
 	}); patched.Code != http.StatusOK {

@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/comments/{id}/corrections", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/comments/{id}/corrections", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/comments/{id}/history"),
 		Description: "Every body an edit or a delete of this comment replaced, each with the actor that replaced it " +
 			"and the time, beside the comment's own deleted_at and deleted_by, null on " +
@@ -19,12 +20,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"edit lists one, and a deleted comment answers every body empty. " +
 			postCorrectionsText + " 404 COMMENT_NOT_FOUND for an id no comment has.",
 		Handler:  (&Server{Server: s}).listCommentCorrectionsV2,
-		Resource: "corrections", Kind: core.KindLogForAPI, Position: correctionPosition,
-		Query:       postCorrectionsV2Query{},
-		List:        core.ListBoundsForAPI{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
-		IDs:         V2CommentIDs(),
-		Refusals:    core.ListRefusals(core.PositionRefusal, CommentMissingRefusal),
-		RefusalForm: core.RefusalProblem,
+		Resource: "corrections", Kind: routing.KindLog, Position: correctionPosition,
+		Query:    postCorrectionsV2Query{},
+		List:     routing.ListBounds{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
+		IDs:      V2CommentIDs(),
+		Refusals: core.ListRefusals(core.PositionRefusal, CommentMissingRefusal),
 	}
 })

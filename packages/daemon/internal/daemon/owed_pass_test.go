@@ -3,9 +3,11 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -221,7 +223,7 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r.appliedAt("the owed pass after a rest twice the last pass", owedPassStart.Add(6*time.Second), last)
 	})
 
-	t.Run("5: a failed apply stays owed, warns with its count of failures in a row, and applies again after the rest", func(t *testing.T) {
+	t.Run("5: a failed apply stays owed, warns at its first failure, applies again after a rest that doubles for each failure in a row, and logs its recovery", func(t *testing.T) {
 		t.Parallel()
 		r := newOwedPassRig(t, "boot-a")
 		last := r.passed(tick, 0, 0)
@@ -234,8 +236,11 @@ func TestTheOwedPassTimer(t *testing.T) {
 		})
 		r.owe(1)
 		first := r.next("the first apply, which fails")
-		second := r.appliedAt("the apply after the rest from the first failure", first.at.Add(owedPassRest), last)
-		third := r.appliedAt("the apply after the rest from the second failure", second.at.Add(owedPassRest), last)
+		second := r.appliedAt("the apply 2 s, the rest, after the first failure", first.at.Add(2*time.Second), last)
+		if armed := r.clock.AwaitArmed(t, "the timer after the second failure", 1); !armed[0].Equal(second.at.Add(4 * time.Second)) {
+			t.Fatalf("after the second failure the timer is armed %s after it, want 4 s, twice the rest", armed[0].Sub(second.at))
+		}
+		third := r.appliedAt("the apply 4 s, twice the rest, after the second failure", second.at.Add(4*time.Second), last)
 		if first.eventID != second.eventID || second.eventID != third.eventID {
 			t.Fatalf("the applies of one owed count went under event ids %q, %q and %q, want one", first.eventID, second.eventID, third.eventID)
 		}
@@ -246,14 +251,13 @@ func TestTheOwedPassTimer(t *testing.T) {
 		if n := r.count(); n != 3 {
 			t.Fatalf("the loop applied %d times, want two failures and the apply that paid", n)
 		}
-		lines := linesOf(t, r.logs, loadOwedFailedMsg)
-		if len(lines) != 2 {
-			t.Fatalf("the loop wrote %d lines %q, want one for each failure: %s", len(lines), loadOwedFailedMsg, r.logs.String())
+		warned := linesOf(t, r.logs, loadOwedFailedMsg)
+		if len(warned) != 1 || warned[0]["level"] != "WARN" || warned[0]["failures"] != float64(1) || warned[0]["error"] != "the database refused apply 1" {
+			t.Fatalf("the loop wrote %d lines %q, want one warning at the first failure, naming its error: %s", len(warned), loadOwedFailedMsg, r.logs.String())
 		}
-		for i, line := range lines {
-			if line["level"] != "WARN" || line["failures"] != float64(i+1) || line["error"] != fmt.Sprintf("the database refused apply %d", i+1) {
-				t.Fatalf("failure %d's line is %v, want a warning naming its error and %d failures in a row", i+1, line, i+1)
-			}
+		recovered := linesOf(t, r.logs, owedPassRecoveredMsg)
+		if len(recovered) != 1 || recovered[0]["level"] != "INFO" || recovered[0]["failures"] != float64(2) || recovered[0]["by"] != "the owed pass" {
+			t.Fatalf("the loop wrote %d lines %q, want one, naming the two failures in a row before the owed pass's apply that paid: %s", len(recovered), owedPassRecoveredMsg, r.logs.String())
 		}
 	})
 
@@ -595,6 +599,387 @@ func TestFailedPassAndRecoveryBothCountInNextRest(t *testing.T) {
 	wantEventID(t, next, "boot-a", 2, listed.Ended)
 }
 
+// TestAnOwedPassThatKeepsFailingWaitsADoublingRestUpToFiveMinutes counts the tries of an owed pass whose apply fails
+// each time, as a transition outside a fact's settle failed 4,586 times in 90 s (INFRA-9179). Each try waits the rest,
+// 2 s here, doubled for each failure in a row before it, up to five minutes, and the loop keeps trying every five
+// minutes while the pass stays owed. In the first ten minutes that is nine tries, not one each rest. Its log holds one
+// warning at the first failure, one error once the wait reaches five minutes, and one line when a try applies again.
+func TestAnOwedPassThatKeepsFailingWaitsADoublingRestUpToFiveMinutes(t *testing.T) {
+	t.Parallel()
+	r := newOwedPassRig(t, "boot-a")
+	last := r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	var applies atomic.Bool
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		if applies.Load() {
+			return r.ran(apply)
+		}
+		return intake.Result{}, fmt.Errorf("apply engine transition for LEGION-2: try %d", n)
+	})
+	r.owe(1)
+	first := r.next("the first try, which fails")
+	tries := []time.Duration{0}
+	for {
+		at := r.clock.AwaitArmed(t, "the timer of the next try", 1)[0]
+		if at.Sub(first.at) > 10*time.Minute {
+			break
+		}
+		r.clock.Set(at)
+		tries = append(tries, r.next("a try in the first ten minutes").at.Sub(first.at))
+	}
+	want := []time.Duration{0, 2 * time.Second, 6 * time.Second, 14 * time.Second, 30 * time.Second, 62 * time.Second,
+		126 * time.Second, 254 * time.Second, 510 * time.Second}
+	if !slices.Equal(tries, want) {
+		t.Fatalf("%d tries in the first ten minutes, at %v after the first; want %d, at %v: the rest of 2 s, doubled for each failure in a row",
+			len(tries), tries, len(want), want)
+	}
+	tenth := r.appliedAt("the tenth try, five minutes after the ninth", first.at.Add(810*time.Second), last)
+	applies.Store(true)
+	r.appliedAt("the eleventh try, five minutes after the tenth, which applies", tenth.at.Add(5*time.Minute), last)
+	r.quiet()
+	r.unarmed("the timer once the eleventh try paid the count")
+	r.end()
+	if n := r.count(); n != 11 {
+		t.Fatalf("the loop tried %d times, want ten failures and the try that paid", n)
+	}
+	warned := linesOf(t, r.logs, loadOwedFailedMsg)
+	if len(warned) != 1 || warned[0]["level"] != "WARN" || warned[0]["failures"] != float64(1) {
+		t.Fatalf("the loop wrote %d lines %q, want one warning, at the first failure: %s", len(warned), loadOwedFailedMsg, r.logs.String())
+	}
+	capped := linesOf(t, r.logs, owedPassCappedMsg)
+	if len(capped) != 1 || capped[0]["level"] != "ERROR" || capped[0]["failures"] != float64(9) || capped[0]["error"] != "apply engine transition for LEGION-2: try 9" ||
+		capped[0]["every"] != float64(5*time.Minute) {
+		t.Fatalf("the loop wrote %d lines %q, want one error, once the ninth failure in a row made the wait five minutes: %s", len(capped), owedPassCappedMsg, r.logs.String())
+	}
+	recovered := linesOf(t, r.logs, owedPassRecoveredMsg)
+	if len(recovered) != 1 || recovered[0]["level"] != "INFO" || recovered[0]["failures"] != float64(10) || recovered[0]["by"] != "the owed pass" {
+		t.Fatalf("the loop wrote %d lines %q, want one, naming the ten failures in a row before the owed pass's try that paid: %s", len(recovered), owedPassRecoveredMsg, r.logs.String())
+	}
+}
+
+// TestAnOwedPassWhoseRestIsOverFiveMinutesRetriesAfterFiveMinutes: an owed pass whose apply takes 3 min and fails
+// rests twice that, 6 min, longer than five minutes. Its retry waits five minutes from the failure, not the rest: the
+// interval between retries is at most five minutes (INFRA-3570 R39). The error line that the wait reached its longest
+// comes at the first failure and names five minutes.
+func TestAnOwedPassWhoseRestIsOverFiveMinutesRetriesAfterFiveMinutes(t *testing.T) {
+	t.Parallel()
+	r := newOwedPassRig(t, "boot-a")
+	last := r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		if n == 1 {
+			r.clock.Advance(3 * time.Minute)
+			return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+		}
+		return r.ran(apply)
+	})
+	r.owe(1)
+	failed := r.next("the apply that takes 3 min and fails")
+	retryAt := failed.at.Add(3 * time.Minute).Add(5 * time.Minute)
+	r.armedAt("the retry five minutes after the failure, though the failed pass's rest is 6 min", retryAt)
+	capped := linesOf(t, r.logs, owedPassCappedMsg)
+	if len(capped) != 1 || capped[0]["level"] != "ERROR" || capped[0]["failures"] != float64(1) || capped[0]["every"] != float64(5*time.Minute) {
+		t.Fatalf("the loop wrote %d lines %q (%v), want one error naming one failure and the wait of five minutes: %s", len(capped), owedPassCappedMsg, capped, r.logs.String())
+	}
+	r.appliedAt("the retry five minutes after the failure", retryAt, last)
+}
+
+// TestAnOwedPassWhoseCountAnotherPassPaysEndsItsFailuresThere: an owed pass fails three times in a row, and then a rank
+// read's pass pays the count it failed on before its next try. Its failures end there: the loop writes the one line that
+// ends them, naming the other pass, and the next owe rests the rest from that pass's end, not the wait of a fourth
+// failure in a row (INFRA-9179: the loop stopped with no line and kept its failures for the next owe).
+func TestAnOwedPassWhoseCountAnotherPassPaysEndsItsFailuresThere(t *testing.T) {
+	t.Parallel()
+	r := newOwedPassRig(t, "boot-a")
+	last := r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		if n <= 3 {
+			return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+		}
+		return r.ran(apply)
+	})
+	r.owe(1)
+	first := r.next("the first apply, which fails")
+	second := r.appliedAt("the apply 2 s, the rest, after the first failure", first.at.Add(2*time.Second), last)
+	third := r.appliedAt("the apply 4 s, twice the rest, after the second failure", second.at.Add(4*time.Second), last)
+	r.armedAt("the try 8 s after the third failure", third.at.Add(8*time.Second))
+	r.clock.Set(third.at.Add(time.Second))
+	paid := r.passed("admit.Recover", 0, 1)
+	r.quiet()
+	r.unarmed("the timer once the rank read's pass paid the count")
+	ended := linesOf(t, r.logs, owedPassRecoveredMsg)
+	if len(ended) != 1 || ended[0]["level"] != "INFO" || ended[0]["failures"] != float64(3) || ended[0]["by"] != "another pass" {
+		t.Fatalf("the loop wrote %d lines %q once another pass paid the count, want one, naming the three failures in a row and the other pass: %s",
+			len(ended), owedPassRecoveredMsg, r.logs.String())
+	}
+	r.owe(2)
+	if armed := r.clock.AwaitArmed(t, "the timer of the next owe", 1); !armed[0].Equal(paid.Ended.Add(2 * time.Second)) {
+		t.Fatalf("the next owe is armed %s after the pass that paid the count, want 2 s, the rest: the failures ended when that pass paid",
+			armed[0].Sub(paid.Ended))
+	}
+	r.appliedAt("the next owe's apply, the rest after the pass that paid", paid.Ended.Add(2*time.Second), paid)
+	r.quiet()
+	r.unarmed("the timer once the next owe's apply paid it")
+	r.end()
+	if n := r.count(); n != 4 {
+		t.Fatalf("the loop applied %d times, want three failures and the apply that paid the next owe", n)
+	}
+	if lines := linesOf(t, r.logs, owedPassRecoveredMsg); len(lines) != 1 {
+		t.Fatalf("the loop wrote %d lines %q, want the one when the other pass paid: the apply of the next owe followed no failure: %s",
+			len(lines), owedPassRecoveredMsg, r.logs.String())
+	}
+	if lines := linesOf(t, r.logs, loadOwedFailedMsg); len(lines) != 1 {
+		t.Fatalf("the loop wrote %d lines %q, want one warning, at the first failure: %s", len(lines), loadOwedFailedMsg, r.logs.String())
+	}
+	if lines := linesOf(t, r.logs, owedPassCappedMsg); len(lines) != 0 {
+		t.Fatalf("the loop wrote %d lines %q, want none: no wait reached five minutes: %s", len(lines), owedPassCappedMsg, r.logs.String())
+	}
+}
+
+// TestAnOwedPassWhoseCountAnotherPassPaysWhileATryOfANewerCountRunsEndsItsFailuresThere: the owed pass fails on count
+// 1, count 2 is owed, and while the try of count 2 runs, a rank read's pass pays count 1. That try fails too. The
+// failures on count 1 end there, with the line that names the other pass, and the failure on count 2 starts a new run
+// of one failure: its warning names one failure, and its retry waits the rest, 2 s, not twice that.
+func TestAnOwedPassWhoseCountAnotherPassPaysWhileATryOfANewerCountRunsEndsItsFailuresThere(t *testing.T) {
+	t.Parallel()
+	r := newOwedPassRig(t, "boot-a")
+	last := r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	paid := make(chan admit.PassReport, 1)
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		switch n {
+		case 1:
+			return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+		case 2:
+			paid <- r.passed("admit.Recover", 0, 1)
+			return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+		}
+		return r.ran(apply)
+	})
+	r.owe(1)
+	first := r.next("the try of count 1, which fails")
+	r.owe(2)
+	second := r.appliedAt("the try of count 2, the rest after the first failure", first.at.Add(2*time.Second), last)
+	if count := r.countOf(second.eventID); count != 2 {
+		t.Fatalf("the second try pays count %d, want 2", count)
+	}
+	rank := testwait.Receive(t, "the rank read's pass that paid count 1", paid)
+	r.armedAt("the retry of count 2, the rest after its failure", second.at.Add(2*time.Second))
+	ended := linesOf(t, r.logs, owedPassRecoveredMsg)
+	if len(ended) != 1 || ended[0]["failures"] != float64(1) || ended[0]["by"] != "another pass" {
+		t.Fatalf("the loop wrote %d lines %q once another pass paid count 1 during the next try, want one, naming the one failure and the other pass: %s",
+			len(ended), owedPassRecoveredMsg, r.logs.String())
+	}
+	warned := linesOf(t, r.logs, loadOwedFailedMsg)
+	if len(warned) != 2 || warned[0]["failures"] != float64(1) || warned[1]["failures"] != float64(1) {
+		t.Fatalf("the loop wrote %d lines %q (%v), want one warning at the first failure of each run: %s", len(warned), loadOwedFailedMsg, warned, r.logs.String())
+	}
+	r.appliedAt("the retry of count 2, which applies", second.at.Add(2*time.Second), rank)
+	r.quiet()
+	r.unarmed("the timer once the retry paid count 2")
+	r.end()
+	if lines := linesOf(t, r.logs, owedPassRecoveredMsg); len(lines) != 2 || lines[1]["failures"] != float64(1) || lines[1]["by"] != "the owed pass" {
+		t.Fatalf("the loop wrote %d lines %q, want the second to name the one failure of count 2 and the owed pass: %s", len(lines), owedPassRecoveredMsg, r.logs.String())
+	}
+}
+
+// TestAnOwedPassWhoseCountAnotherPassPaysWhileATryOfANewerCountAppliesNamesTheOtherPass: the owed pass fails on count
+// 1, count 2 is owed, and while the try of count 2 runs, a rank read's pass pays count 1; then that try applies. The
+// failures on count 1 end with one line, and it names the rank read's pass, which paid count 1 first.
+func TestAnOwedPassWhoseCountAnotherPassPaysWhileATryOfANewerCountAppliesNamesTheOtherPass(t *testing.T) {
+	t.Parallel()
+	r := newOwedPassRig(t, "boot-a")
+	last := r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		if n == 1 {
+			return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+		}
+		r.passed("admit.Recover", 0, 1)
+		return r.ran(apply)
+	})
+	r.owe(1)
+	first := r.next("the try of count 1, which fails")
+	r.owe(2)
+	r.appliedAt("the try of count 2, the rest after the first failure, which applies", first.at.Add(2*time.Second), last)
+	r.quiet()
+	r.unarmed("the timer once the try of count 2 paid it")
+	r.end()
+	ended := linesOf(t, r.logs, owedPassRecoveredMsg)
+	if len(ended) != 1 || ended[0]["failures"] != float64(1) || ended[0]["by"] != "another pass" {
+		t.Fatalf("the loop wrote %d lines %q (%v), want one, naming the one failure and the rank read's pass that paid count 1 first: %s",
+			len(ended), owedPassRecoveredMsg, ended, r.logs.String())
+	}
+}
+
+// TestAnOwedPassWhoseRetryPaysItsCountBeforeAnotherPassPaysANewerOneNamesTheOwedPass: the owed pass fails on count 1,
+// and its retry applies and pays count 1. Before the retry returns, count 2 is owed and a rank read's pass pays through
+// count 2. The failures end with one line, and it names the owed pass, which paid count 1 first.
+func TestAnOwedPassWhoseRetryPaysItsCountBeforeAnotherPassPaysANewerOneNamesTheOwedPass(t *testing.T) {
+	t.Parallel()
+	r := newOwedPassRig(t, "boot-a")
+	last := r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		if n == 1 {
+			return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+		}
+		result, err := r.ran(apply)
+		r.owe(2)
+		r.passed("admit.Recover", 0, 2)
+		return result, err
+	})
+	r.owe(1)
+	first := r.next("the try of count 1, which fails")
+	r.appliedAt("the retry of count 1, the rest after the failure, which applies", first.at.Add(2*time.Second), last)
+	r.quiet()
+	r.unarmed("the timer once the rank read's pass paid count 2")
+	r.end()
+	ended := linesOf(t, r.logs, owedPassRecoveredMsg)
+	if len(ended) != 1 || ended[0]["failures"] != float64(1) || ended[0]["by"] != "the owed pass" {
+		t.Fatalf("the loop wrote %d lines %q (%v), want one, naming the one failure and the owed pass, which paid count 1 before the rank read's pass: %s",
+			len(ended), owedPassRecoveredMsg, ended, r.logs.String())
+	}
+}
+
+// TestAnOwedPassWhoseTryFailsAfterAnotherPassPaidItsCountStartsNoNewFailures: the owed pass's try of count 1 takes
+// 3 min and fails, so its rest is 6 min and its wait five minutes, and count 2 is owed. While the try of count 2 runs,
+// a rank read's pass pays through count 2; then that try fails too. Nothing stays owed: the failures on count 1 end
+// with the one line that names the other pass, and the loop writes no second warning, no second line that the wait
+// reached its cap, and arms no retry.
+func TestAnOwedPassWhoseTryFailsAfterAnotherPassPaidItsCountStartsNoNewFailures(t *testing.T) {
+	t.Parallel()
+	r := newOwedPassRig(t, "boot-a")
+	last := r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	paid := make(chan admit.PassReport, 1)
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		switch n {
+		case 1:
+			r.clock.Advance(3 * time.Minute)
+		case 2:
+			paid <- r.passed("admit.Recover", 0, 2)
+		default:
+			return r.ran(apply)
+		}
+		return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+	})
+	r.owe(1)
+	first := r.next("the try of count 1, which takes 3 min and fails")
+	r.owe(2)
+	second := r.appliedAt("the try of count 2, five minutes after the first failure", first.at.Add(8*time.Minute), last)
+	if count := r.countOf(second.eventID); count != 2 {
+		t.Fatalf("the second try pays count %d, want 2", count)
+	}
+	testwait.Receive(t, "the rank read's pass that paid through count 2", paid)
+	r.quiet()
+	r.unarmed("the timer once the rank read's pass paid through the count the failed try was for")
+	r.end()
+	if n := r.count(); n != 2 {
+		t.Fatalf("the loop applied %d times, want the two tries that failed", n)
+	}
+	ended := linesOf(t, r.logs, owedPassRecoveredMsg)
+	if len(ended) != 1 || ended[0]["failures"] != float64(1) || ended[0]["by"] != "another pass" {
+		t.Fatalf("the loop wrote %d lines %q (%v), want one, naming the one failure on count 1 and the other pass: %s",
+			len(ended), owedPassRecoveredMsg, ended, r.logs.String())
+	}
+	if warned := linesOf(t, r.logs, loadOwedFailedMsg); len(warned) != 1 {
+		t.Fatalf("the loop wrote %d lines %q (%v), want the one at the failure on count 1: count 2 was paid when its try failed: %s",
+			len(warned), loadOwedFailedMsg, warned, r.logs.String())
+	}
+	if capped := linesOf(t, r.logs, owedPassCappedMsg); len(capped) != 1 {
+		t.Fatalf("the loop wrote %d lines %q (%v), want the one at the failure on count 1: count 2 was paid when its try failed: %s",
+			len(capped), owedPassCappedMsg, capped, r.logs.String())
+	}
+}
+
+// TestAnOwedPassRetriesAtItsBackoffThoughAnotherPassEndsAfterItsFailure: the owed pass fails, and 1 s later a pass of
+// another fact that pays nothing the owed pass failed on ends. The retry still comes the rest, 2 s, after the failure:
+// the wait after a failure is the rest doubled for each failure in a row before it, counted from the failure.
+func TestAnOwedPassRetriesAtItsBackoffThoughAnotherPassEndsAfterItsFailure(t *testing.T) {
+	t.Parallel()
+	r := newOwedPassRig(t, "boot-a")
+	r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		if n == 1 {
+			return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+		}
+		return r.ran(apply)
+	})
+	r.owe(1)
+	first := r.next("the try of count 1, which fails")
+	r.armedAt("the retry, the rest after the failure", first.at.Add(2*time.Second))
+	r.clock.Advance(time.Second)
+	other := r.passed("intake.ControllerTick", 0, 0)
+	r.quiet()
+	r.appliedAt("the retry 2 s after the failure, though another pass ended 1 s after it", first.at.Add(2*time.Second), other)
+	r.quiet()
+	r.unarmed("the timer once the retry paid the count")
+	r.end()
+	if lines := linesOf(t, r.logs, owedPassRecoveredMsg); len(lines) != 1 || lines[0]["by"] != "the owed pass" {
+		t.Fatalf("the loop wrote %d lines %q, want one naming the owed pass: the other pass paid nothing it failed on: %s", len(lines), owedPassRecoveredMsg, r.logs.String())
+	}
+}
+
+// TestAnOwedPassKeepsItsRetryWhenAPassThatPaysNothingMakesTheRestLonger: the owed pass fails, and 1.5 s later a pass
+// of another fact that began after the failure, took 1.4 s and pays nothing ends; that pass makes the measured rest
+// 2.8 s. The retry still comes 2 s after the failure, the wait the failure set, and no line says the wait reached its
+// cap.
+func TestAnOwedPassKeepsItsRetryWhenAPassThatPaysNothingMakesTheRestLonger(t *testing.T) {
+	t.Parallel()
+	r := newOwedPassRig(t, "boot-a")
+	r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		if n == 1 {
+			return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+		}
+		return r.ran(apply)
+	})
+	r.owe(1)
+	first := r.next("the try of count 1, which fails")
+	r.armedAt("the retry, the rest after the failure", first.at.Add(2*time.Second))
+	r.clock.Advance(1500 * time.Millisecond)
+	other := r.passed("intake.ControllerTick", 1400*time.Millisecond, 0)
+	if due, _ := r.timer.due(); due.rest != 2800*time.Millisecond {
+		t.Fatalf("the rest after a pass of 1.4 s that began 0.1 s after the failure is %s, want 2.8s", due.rest)
+	}
+	r.quiet()
+	r.appliedAt("the retry 2 s after the failure, though a later pass made the rest 2.8 s", first.at.Add(2*time.Second), other)
+	r.quiet()
+	r.unarmed("the timer once the retry paid the count")
+	r.end()
+	if lines := linesOf(t, r.logs, owedPassCappedMsg); len(lines) != 0 {
+		t.Fatalf("the loop wrote %d lines %q for a wait of 2 s: %s", len(lines), owedPassCappedMsg, r.logs.String())
+	}
+}
+
+// TestAnOwedPassDueWhenTheDaemonStopsIsNotApplied: a pass is owed and its rest has passed when the daemon's context
+// ends, before the owed pass's loop starts. The loop returns without a try: no owed pass begins after the daemon stops.
+func TestAnOwedPassDueWhenTheDaemonStopsIsNotApplied(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(owedPassStart)
+	timer := newOwedPassTimer()
+	timer.clock = clock
+	tries := 0
+	timer.apply = func(context.Context, string, intake.OwedPass) (intake.Result, error) {
+		tries++
+		return intake.Result{}, nil
+	}
+	timer.Passed(admit.PassReport{Fact: "intake.ControllerTick", Began: owedPassStart, Ended: owedPassStart})
+	timer.Owe(1)
+	clock.Set(owedPassStart.Add(time.Hour))
+	w := &workflowRuntime{dispatchProject: "LEGION", bootID: "boot-a", log: jsonLogger(&syncBuffer{}), owedPasses: timer}
+	ended, stop := context.WithCancel(context.Background())
+	stop()
+	w.wakeForOwedPasses(ended)
+	if tries != 0 {
+		t.Fatalf("the loop tried the owed pass %d times after the daemon's context ended; want none", tries)
+	}
+}
+
 func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	t.Parallel()
 	const root, boot = "LEGION-101", "owed-pass-test"
@@ -801,3 +1186,8 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 const loadPassMsg = "admission: pass"
 
 const loadOwedFailedMsg = "admission: the owed pass failed; the pass stays owed"
+
+const (
+	owedPassCappedMsg    = "admission: the owed pass keeps failing; it tries again at its longest wait until a try applies"
+	owedPassRecoveredMsg = "admission: the owed admission work applied after the owed pass failed"
+)

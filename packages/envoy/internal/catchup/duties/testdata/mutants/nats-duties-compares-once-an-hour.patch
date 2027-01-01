@@ -1,0 +1,16 @@
+# nats-duties-compares-once-an-hour: a new store waits for the hour after the last comparison.
+# package: ./internal/catchup/duties/
+# must fail: TestAllListsAreComparedAtOnceForANewStore
+# package: ./internal/catchup/
+# must fail: TestTheLogLacksTheNewestList
+--- a/packages/envoy/internal/catchup/duties/comparison.go
++++ b/packages/envoy/internal/catchup/duties/comparison.go
+@@ -159,7 +159,7 @@
+ 	}
+ 	named := false
+ 	switch {
+-	case !done.SameStores(now):
++	case !done.SameStores(now) && (duty.LastRun == nil || r.clock.Now().UnixMilli()-*duty.LastRun >= compareAskedFor.Milliseconds()):
+ 		if err := r.see(ctx, duty.FirstSeen, now); err != nil {
+ 			return false, err
+ 		}

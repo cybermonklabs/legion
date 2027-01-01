@@ -12,6 +12,8 @@ import {
   type RoundTripAnswer,
 } from "./dispatch-blocks";
 import { artifactSlug, modelString } from "./dispatch-model";
+import { isV2, refusedAtV2 } from "./dispatch-v2";
+import { v1Write, v2WriteAnswer } from "./dispatch-v2-writes";
 import { chosenComponents, chosenDependencies, filedIssue } from "./filed-issue";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
@@ -157,19 +159,6 @@ function refuseClosedUpdate(issue: Json, input: Json, status: string | undefined
     refuseClosed(issue);
 }
 
-function withoutVersions(answer: Answer): Answer {
-  const { artifact, ...body } = answer.body as { readonly artifact: Json };
-  const { versions: _versions, ...document } = artifact;
-  return new Answer(
-    answer.status,
-    { ...body, artifact: document },
-    answer.brokenPointers,
-    answer.uncheckedCheckBlocks,
-    answer.storedText,
-    answer.dispatchRefusal
-  );
-}
-
 export class ReplayWrites {
   readonly memory: RunMemory;
   readonly #parser: DispatchParser;
@@ -189,7 +178,24 @@ export class ReplayWrites {
     return this.#parser.roundTrip(route, body);
   }
 
-  async write(request: WriteRequest): Promise<WriteOutcome> {
+  async write(sent: WriteRequest): Promise<WriteOutcome> {
+    const { pathname } = sent.url;
+    if (!isV2(pathname) || goPathSegments(pathname) === undefined) return this.#write(sent);
+    const key = sent.headers.get(IDEMPOTENCY_KEY_HEADER);
+    const headers: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
+    const at = v1Write(sent);
+    if ("refused" in at) return { response: at.refused, answered: true };
+    if ("reason" in at)
+      return {
+        response: await refusedAtV2(pathname, recordedWriteRefusal("dispatch", headers)),
+        answered: false,
+        reason: at.reason,
+      };
+    const outcome = await this.#write(at.request);
+    return { ...outcome, response: await v2WriteAnswer(sent.url, outcome.response, this.memory) };
+  }
+
+  async #write(request: WriteRequest): Promise<WriteOutcome> {
     const segments = goPathSegments(request.url.pathname);
     if (segments === undefined) return { response: badRequestPath(), answered: true };
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
@@ -239,16 +245,10 @@ export class ReplayWrites {
     reads: BodyReads
   ): Promise<Answer> {
     const { method, url } = request;
-    const [api, version, kind, id, sub, ...rest] = segments;
+    const [api, v1, kind, id, sub, ...rest] = segments;
     const route = `${method} ${url.pathname}`;
-    const uploads =
-      kind === "issues" && id !== undefined && sub === "artifacts" && method === "POST";
-    if (api !== "api" || !(version === "v1" || (version === "v2" && uploads)) || rest.length > 0)
+    if (api !== "api" || v1 !== "v1" || rest.length > 0)
       throw new NotAnswered(`${route} is not a write the stand-in answers`);
-    if (uploads) {
-      const answer = await this.#upload(id, request, met);
-      return version === "v1" ? answer : withoutVersions(answer);
-    }
     const json = (pattern: string) =>
       jsonBody(this.#parser, `${method} ${pattern}`, request.bytes, reads);
     if (kind === "issues" && id === undefined && method === "POST")
@@ -262,6 +262,7 @@ export class ReplayWrites {
         return postComment(this.memory, this.#parser, id, json("/api/v1/issues/{key}/comments"));
       if (sub === "messages" && method === "POST")
         return postMessage(this.memory, id, json("/api/v1/issues/{key}/messages"));
+      if (sub === "artifacts" && method === "POST") return this.#upload(id, request, met);
     }
     if (kind === "artifacts" && id !== undefined && method === "POST") {
       if (sub === "edits") return this.#edit(id, request.bytes, met, reads);
@@ -439,7 +440,7 @@ export class ReplayWrites {
         const version = holder.versions.at(-1)?.number ?? 0;
         const what =
           artifact.kind === "doc" ? "document" : artifact.kind === "image" ? "picture" : "file";
-        const advice = `read the ${what} with \`dispatch doc-read\`, which prints \`Document token: sha256:…\`, and upload again naming that token as the upload's precondition, \`{"document":"sha256:…"}\``;
+        const advice = `read the ${what} with \`dispatch doc-read\`, which prints \`Document token: sha256:…\`, and upload again naming that token as \`--precondition-json '{"document":"sha256:…"}'\` (in a call of the API, the same JSON as \`precondition\`)`;
         throw refusal(
           409,
           "PRECONDITION_FAILED",

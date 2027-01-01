@@ -3,7 +3,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -20,11 +22,64 @@ import (
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
+
+func connectRoomBus(t *testing.T, endpoint, role string, keys auth.SigningKeys) *envoybus.Rooms {
+	t.Helper()
+	rooms, err := envoybus.ConnectRooms(t.Name()+"/"+role, []string{endpoint}, func(string) (string, bool) { return "", false }, natscred.Credential{}, keys.Derive(roombus.KeysInfo), envoybustest.WithLogger(envoybustest.Logger(t)))
+	if err != nil {
+		t.Fatalf("connect %s to the room bus: %v", role, err)
+	}
+	t.Cleanup(func() { _ = rooms.Close() })
+	testwait.Eventually(t, role+"'s connection to the room bus", rooms.Connected)
+	return rooms
+}
+
+const postgresAwarenessChannel = "dispatch_doc_awareness"
+
+func multiprocessRoomSeal(t *testing.T) envoybus.RoomSeal {
+	t.Helper()
+	seal, err := envoybus.NewRoomSeal(auth.SingleSigningKey(multiprocessSigningKey).Derive(roombus.KeysInfo))
+	if err != nil {
+		t.Fatalf("make the room seal of the test's processes: %v", err)
+	}
+	return seal
+}
+
+func sealPostgresAwareness(t *testing.T, members any, update []byte) string {
+	t.Helper()
+	plain, err := json.Marshal(members)
+	if err != nil {
+		t.Fatalf("encode the members of a Postgres awareness message: %v", err)
+	}
+	return base64.RawStdEncoding.EncodeToString(multiprocessRoomSeal(t).Seal(postgresAwarenessChannel, append(plain, update...), time.Now()))
+}
+
+func openPostgresAwareness(t *testing.T, notification string, members any) (update []byte) {
+	t.Helper()
+	wire, err := base64.RawStdEncoding.DecodeString(notification)
+	if err != nil {
+		t.Fatalf("decode Postgres awareness: %v: %s", err, notification)
+	}
+	plain, _, ok := multiprocessRoomSeal(t).Open(postgresAwarenessChannel, wire, time.Now())
+	if !ok {
+		t.Fatalf("the processes' room seal does not open the Postgres awareness %s", notification)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(plain))
+	if err := decoder.Decode(members); err != nil {
+		t.Fatalf("decode the members of Postgres awareness: %v: %s", err, plain)
+	}
+	return plain[decoder.InputOffset():]
+}
 
 type roomProofBrowser struct {
 	doc        *crdt.Doc
@@ -330,11 +385,6 @@ type processRoomFaults struct {
 	RereadOff    bool     `json:"reread_off,omitempty"`
 	OwnerClosed  bool     `json:"owner_closed,omitempty"`
 	Held         int      `json:"held,omitempty"`
-}
-
-var legacyRoomStateChannels = []string{
-	"dispatch_doc_head", "dispatch_doc_changed", "dispatch_doc_removed", "dispatch_issue_open_changed",
-	"dispatch_doc_query", "dispatch_doc_answer",
 }
 
 func setProcessRoomFaults(t *testing.T, process *dispatchProcess, faults processRoomFaults) {

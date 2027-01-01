@@ -1,0 +1,14 @@
+# nats-account-gate-does-not-say-that-no-look-succeeded: a deploy whose wait ends before it could look at the servers once fails without that reason.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareFailsWhereItCannotLookAtTheServers
+--- a/packages/envoy/infra/accountgate/roll.go
++++ b/packages/envoy/infra/accountgate/roll.go
+@@ -196,7 +196,7 @@
+ 	bounded, cancel := g.clock.WithTimeoutCause(ctx, rollBound, errRollBound)
+ 	defer cancel()
+ 	var last look
+-	problem := "no look at its servers has succeeded"
++	problem := ""
+ 	var saidProblem, saidFailure sync.Once
+ 	sayOnce := func(said *sync.Once, why string) {
+ 		said.Do(func() {

@@ -28,7 +28,7 @@ type Reader struct {
 
 type sourceReads struct {
 	issues    map[string]bool
-	questions map[string]text.Ref
+	questions mentions.Questions
 	asked     bool
 	pending   *PendingDocument
 }
@@ -152,7 +152,11 @@ func (r *Reader) Issues(keys []string) (map[string]bool, error) {
 	return answer, nil
 }
 
-func (r *Reader) Questions() (map[string]text.Ref, error) {
+func (r *Reader) readIssuesAhead(bodies []string) {
+	_, _ = r.Issues(mentions.BareIssueKeys(bodies))
+}
+
+func (r *Reader) Questions() (mentions.Questions, error) {
 	source := r.source
 	if source.asked {
 		return source.questions, nil
@@ -161,17 +165,17 @@ func (r *Reader) Questions() (map[string]text.Ref, error) {
 	document, err := r.scope()
 	if err != nil {
 		r.failed("read the document a text belongs to", err)
-		return nil, nil
+		return mentions.Questions{}, nil
 	}
 	if document == "" {
-		return nil, nil
+		return mentions.Questions{}, nil
 	}
-	questions, err := questionMap(r.ctx, r.q, nil, document, defaultQuestionBlocksCache)
+	questions, err := questionMap(r.ctx, r.q, document, defaultQuestionBlocksCache)
 	if err != nil {
 		r.failed("read the question blocks a text's `#id` names", err)
-		return nil, nil
+		return mentions.Questions{}, nil
 	}
-	source.questions = questions.Questions
+	source.questions = mentions.NewQuestions(questions.Questions)
 	return source.questions, nil
 }
 
@@ -246,6 +250,9 @@ func PrefixScope(prefix mentions.Prefix) (kind string, scope Scope, id string, o
 }
 
 func (r *Reader) failed(what string, err error) {
+	if store.EndedByClient(r.ctx, err) {
+		return
+	}
 	slog.Error("dispatch: could not "+what+"; it is indexed as it is written",
 		"kind", r.kind, "id", r.id, "error", err)
 }

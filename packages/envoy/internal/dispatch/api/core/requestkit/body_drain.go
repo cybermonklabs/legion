@@ -1,0 +1,371 @@
+package requestkit
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+)
+
+const bodyDrainLimit = time.Minute
+
+func (s *Server) ReadFor(w http.ResponseWriter) (lift func()) {
+	controller := http.NewResponseController(w)
+	drains := cmp.Or[clock.Clock](s.Deps.BodyDrainClock, clock.Real())
+	if err := controller.SetReadDeadline(drains.Now().Add(bodyDrainLimit)); err != nil {
+		return func() {}
+	}
+	return func() { _ = controller.SetReadDeadline(time.Time{}) }
+}
+
+func ExpectsContinue(r *http.Request) bool {
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Expect")), "100-continue")
+}
+
+var drainKeptHeaders = [...]string{"Deprecation", "Link", "Vary", "X-Content-Type-Options", core.TokenExpiresHeader}
+
+// DrainBeforeAnswer reads the rest of a request's body before its answer begins, and answers for the
+// handler where the body was refused. The refusal ends the context that the handler has, which stops
+// each write of the request. The answer takes the request as it came, whose own context goes on.
+func (s *Server) DrainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	form := route.RefusalFormForAPI()
+	limit, tooLarge := s.bodyBoundOf(&route)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Body == nil || r.Body == http.NoBody {
+			handler(w, r)
+			return
+		}
+		ctx, staleEpoch := core.WithStaleEpochAnswered(r.Context())
+		ctx, end := context.WithCancelCause(ctx)
+		defer end(nil)
+		body := &drainedBody{
+			ReadCloser: fixedTextFor(form, r.Body),
+			limit:      limit,
+			ask:        s.LateBodyAsk(r),
+			readFor:    func() (lift func()) { return s.ReadFor(w) },
+			stopped:    s.largeBodyStopped(r),
+			keep:       s.largeBodyKeep(r),
+			enter:      s.largeBodyEntry(r),
+			leave:      func() {},
+			giveBack:   s.LargeBodies.GiveBack,
+			end:        end,
+		}
+		defer body.release()
+		r.Body = body
+		writer := &drainingWriter{
+			ResponseWriter: w,
+			req:            r,
+			form:           form,
+			body:           body,
+			tooLarge:       tooLarge,
+			askedContinue:  ExpectsContinue(r),
+			staleEpoch:     staleEpoch,
+			refuse: func(refusal error) {
+				code, _, _, _ := apirefusal.RenderCode(form, apicode.RequestBodiesBusy, 0)
+				if busy, ok := errors.AsType[*apicode.Refused](refusal); ok && busy.Code == apicode.RequestBodiesBusy {
+					accesslog.NoteOverloadRefusal(r.Context(), code)
+				}
+				core.ForgetEndedCaller(r.Context(), w.Header(), refusal)
+				s.WriteAuthenticationError(w, r, refusal)
+			},
+		}
+		handler(writer, r.WithContext(context.WithValue(ctx, arrivingBodyKey{}, body)))
+		if body.refusal != nil {
+			writer.begin(http.StatusServiceUnavailable)
+		}
+	}
+}
+
+func (s *Server) bodyBoundOf(route *core.ApiRoute) (limit int64, tooLarge *apicode.Refused) {
+	tooLarge = core.BodyLimitRefusal(route.BodyLimit)
+	if tooLarge == core.ErrUploadTooLarge {
+		tooLarge = core.UploadTooLarge(s.Deps.LargeFileStorage)
+	}
+	return route.BodyLimit.Bytes, tooLarge
+}
+
+func bodyBoundKeepsStatus(status int) bool {
+	return status == http.StatusUnauthorized
+}
+
+type arrivingBodyKey struct{}
+
+func countsNoBody(r *http.Request) {
+	if body, ok := r.Context().Value(arrivingBodyKey{}).(*drainedBody); ok {
+		body.uncounted = true
+	}
+}
+
+type drainedBody struct {
+	io.ReadCloser
+	limit    int64
+	ask      func() error
+	readFor  func() (lift func())
+	stopped  func(size int64) error
+	keep     func(more, read int64) error
+	kept     int64
+	enter    func(size int64) (leave func(), err error)
+	leave    func()
+	giveBack func(size int64)
+	end      context.CancelCauseFunc
+	refusal  error
+	read     int64
+	touched  bool
+	ended    bool
+	failed   bool
+
+	uncounted bool
+}
+
+// Read counts a large body by all of its bytes, also those that a keyed body or a form's file has on
+// disk until its handler reads them, since the handler must not be refused for them so late. Each part
+// of a counted body has a minute to arrive, or a client that stops sending would keep what it sent
+// counted. A body that ends in an error waits for room too, since a form that is whole is used however
+// its body ends.
+func (b *drainedBody) Read(p []byte) (int, error) {
+	if b.refusal != nil {
+		return 0, core.RefusedBodyError{Refusal: b.refusal}
+	}
+	ended := b.ended || b.failed
+	lift := func() {}
+	if b.kept > 0 && !ended {
+		lift = b.readFor()
+	}
+	n, err := b.receive(p)
+	switch {
+	case errors.Is(err, io.EOF):
+		lift()
+	case b.kept > 0 && errors.Is(err, os.ErrDeadlineExceeded):
+		return b.refuse(b.stopped(b.read))
+	}
+	if b.read > core.LargeBodyBytes && !b.uncounted {
+		if refusal := b.keep(b.read-b.kept, b.read); refusal != nil {
+			return b.refuse(refusal)
+		}
+		b.kept = b.read
+		if err != nil && !ended && b.read <= b.limit {
+			leave, refusal := b.enter(b.read)
+			if refusal != nil {
+				return b.refuse(refusal)
+			}
+			b.leave = leave
+		}
+	}
+	if n > 0 || err == nil || errors.Is(err, io.EOF) {
+		if refusal := b.ask(); refusal != nil {
+			return b.refuse(refusal)
+		}
+	}
+	return n, err
+}
+
+func (b *drainedBody) refuse(refusal error) (int, error) {
+	b.refusal = refusal
+	refused := core.RefusedBodyError{Refusal: refusal}
+	b.end(refused)
+	b.release()
+	return 0, refused
+}
+
+func (b *drainedBody) release() {
+	b.leave()
+	b.giveBack(b.kept)
+	b.leave, b.kept = func() {}, 0
+}
+
+func (b *drainedBody) receive(p []byte) (int, error) {
+	b.touched = true
+	n, err := b.ReadCloser.Read(p)
+	b.read += int64(n)
+	switch {
+	case errors.Is(err, io.EOF):
+		b.ended = true
+	case err != nil:
+		b.failed = true
+	}
+	return n, err
+}
+
+type drainedRest struct{ *drainedBody }
+
+func (b drainedRest) Read(p []byte) (int, error) { return b.receive(p) }
+
+func (s *Server) largeBodyKeep(r *http.Request) func(more, read int64) error {
+	return func(more, read int64) error {
+		err := s.LargeBodies.Keep(more)
+		if err != nil {
+			s.Log().Warn("dispatch: refuse a large request body, since the process keeps as many bytes of them as it may",
+				"operation", core.RouteName(r.Context()), "bytes", read, "kept", s.LargeBodies.Kept())
+		}
+		return err
+	}
+}
+
+func (s *Server) largeBodyStopped(r *http.Request) func(size int64) error {
+	return func(size int64) error {
+		s.Log().Warn("dispatch: refuse a large request body, since the rest of it did not arrive",
+			"operation", core.RouteName(r.Context()), "bytes", size)
+		return core.ErrRequestBodyStopped
+	}
+}
+
+func (s *Server) largeBodyEntry(r *http.Request) func(size int64) (leave func(), err error) {
+	if core.GoingMutation(r.Context()) != nil {
+		return func(int64) (func(), error) { return func() {}, nil }
+	}
+	return func(size int64) (func(), error) {
+		counted := size
+		if core.JsonContentTypeRefusal(r) != nil {
+			counted = min(size, core.MaxJSONRequestBytes)
+		}
+		asked := s.Clock().Now()
+		leave, err := s.LargeBodies.Enter(r.Context(), counted)
+		if errors.Is(err, core.ErrRequestBodiesBusy) {
+			s.Log().Warn("dispatch: refuse a large request body, since others hold all the room for them",
+				"operation", core.RouteName(r.Context()), "bytes", size, "waited", s.Clock().Now().Sub(asked))
+		}
+		return leave, err
+	}
+}
+
+func (s *Server) LateBodyAsk(r *http.Request) func() error {
+	asked := s.Clock().Now()
+	return func() error {
+		now := s.Clock().Now()
+		if now.Sub(asked) < s.Deps.CredentialCheck || core.GoingMutation(r.Context()) != nil {
+			return nil
+		}
+		asked = now
+		return s.CallerResolvesAgain(r)
+	}
+}
+
+type fixedTextBody struct{ io.ReadCloser }
+
+func (b fixedTextBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	return n, withFixedText(err)
+}
+
+func fixedTextFor(form apirefusal.Form, body io.ReadCloser) io.ReadCloser {
+	if form != apirefusal.V2Problem {
+		return body
+	}
+	return fixedTextBody{body}
+}
+
+func withFixedText(err error) error {
+	if err == nil || err == io.EOF {
+		return err
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return io.ErrUnexpectedEOF
+	}
+	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return tooLarge
+	}
+	return apicore.BodyReadFailure{Cause: err}
+}
+
+type drainingWriter struct {
+	http.ResponseWriter
+	refuse        func(refusal error)
+	req           *http.Request
+	form          apirefusal.Form
+	body          *drainedBody
+	tooLarge      *apicode.Refused
+	askedContinue bool
+	staleEpoch    *atomic.Bool
+	begun         bool
+	replaced      bool
+}
+
+func (w *drainingWriter) begin(status int) {
+	if w.begun {
+		return
+	}
+	w.begun = true
+	body := w.body
+	var err error
+	unread := !body.ended && !body.failed && body.read <= body.limit && (!w.askedContinue || body.touched)
+	if unread {
+		lift := body.readFor()
+		_, err = io.CopyN(io.Discard, drainedRest{body}, body.limit-body.read+1)
+		if errors.Is(err, io.EOF) {
+			lift()
+		}
+	}
+	switch {
+	case body.refusal != nil:
+		w.replace(func() { w.refuse(body.refusal) }, body.failed)
+	case body.failed:
+		w.ResponseWriter.Header().Set("Connection", "close")
+	case unread && err == nil && !bodyBoundKeepsStatus(status) && !w.staleEpoch.Load():
+		w.replace(func() {
+			apirefusal.WriteAt(w.ResponseWriter, w.req, w.form, w.tooLarge.Code, 0, w.tooLarge.Message)
+		}, false)
+	}
+}
+
+func (w *drainingWriter) replace(write func(), closes bool) {
+	header := w.ResponseWriter.Header()
+	var kept [len(drainKeptHeaders)][]string
+	for index, name := range drainKeptHeaders {
+		kept[index] = header[name]
+	}
+	clear(header)
+	for index, name := range drainKeptHeaders {
+		if kept[index] != nil {
+			header[name] = kept[index]
+		}
+	}
+	if closes {
+		header.Set("Connection", "close")
+	}
+	write()
+	w.replaced = true
+}
+
+func (w *drainingWriter) WriteHeader(status int) {
+	w.begin(status)
+	if !w.replaced {
+		w.ResponseWriter.WriteHeader(status)
+	}
+}
+
+func (w *drainingWriter) Write(p []byte) (int, error) {
+	w.begin(http.StatusOK)
+	if w.replaced {
+		return len(p), nil
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *drainingWriter) FlushError() error {
+	w.begin(http.StatusOK)
+	if w.replaced {
+		return nil
+	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *drainingWriter) Flush() {
+	_ = w.FlushError()
+}
+
+func (w *drainingWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}

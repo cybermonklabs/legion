@@ -13,8 +13,8 @@ var RoutePostV1ProjectsKeyArchitectureSourcesSync = core.DeclareRoute(core.Route
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightPathForAPI,
 	Description: "Import every architecture source of a project now, each whatever another's import did; 200 carries every updated row in the order the sources were added, each with its own last_error (an access failure included).",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).syncArchitectureSources(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).syncArchitectureSources(arg0, arg1)
 	},
 	// A second run finds what the first imported unchanged, and imports the rest.
 	Resumes:    true,

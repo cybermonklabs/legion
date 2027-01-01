@@ -21,8 +21,10 @@
     "user": "catchup-answer",
     "account": "SERVING"
   },
-  { "step": "first-hold", "kind": "fanout", "user": "service", "account": "FANOUT" },
+  { "step": "first-hold", "kind": "fanout", "user": "fanout", "account": "FANOUT" },
+  { "step": "first-hold", "kind": "fanout-answer", "user": "fanout-answer", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "dispatch", "user": "service", "account": "CLIENTS" },
+  { "step": "first-hold", "kind": "dispatch-listener", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "listener", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "webhook-listener", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "intake-receiver", "user": "service", "account": "INTAKE" },
@@ -46,6 +48,7 @@
     "user": "audit-drill-control",
     "account": "CLIENTS"
   },
+  { "step": "first-hold", "kind": "session-watch", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
   { "step": "first-hold", "kind": "probe", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
@@ -111,8 +114,10 @@
     "user": "catchup-answer",
     "account": "SERVING"
   },
-  { "step": "containment", "kind": "fanout", "user": "service", "account": "FANOUT" },
+  { "step": "containment", "kind": "fanout", "user": "fanout", "account": "FANOUT" },
+  { "step": "containment", "kind": "fanout-answer", "user": "fanout-answer", "account": "CLIENTS" },
   { "step": "containment", "kind": "dispatch", "user": "service", "account": "CLIENTS" },
+  { "step": "containment", "kind": "dispatch-listener", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "listener", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "webhook-listener", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "intake-receiver", "user": "service", "account": "INTAKE" },
@@ -136,6 +141,7 @@
     "user": "audit-drill-control",
     "account": "CLIENTS"
   },
+  { "step": "containment", "kind": "session-watch", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
   { "step": "containment", "kind": "probe", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
