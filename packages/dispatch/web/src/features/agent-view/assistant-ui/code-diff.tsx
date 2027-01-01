@@ -64,6 +64,11 @@ const LINE_LOOK: Record<DiffKind, string> = {
   removed: `${diffRemovedBg} ${diffRemovedText}`,
 };
 
+const SPOKEN: Record<Exclude<DiffKind, "context">, string> = {
+  added: "added: ",
+  removed: "removed: ",
+};
+
 export const DIFF_NAME = "Changed lines";
 
 function tokenStyle(style: string): CSSProperties {
@@ -123,16 +128,19 @@ function Hunk({
   hunk: AgentStreamDiffHunk;
   language: CodeLanguage | undefined;
 }): ReactNode {
-  const text = hunk.lines.map((line) => line.text).join("\n");
-  const tokens = useCodeTokens(text, language);
+  const now = hunk.lines.flatMap(({ kind, text }) => (kind === "removed" ? [] : [text])).join("\n");
+  const tokens = useCodeTokens(now, now === "" ? undefined : language);
   let oldLine = hunk.oldStart;
   let newLine = hunk.newStart;
   let offset = 0;
   const lines = hunk.lines.map((line) => {
-    const numbered = { ...line, from: offset, number: line.kind === "removed" ? oldLine : newLine };
+    const removed = line.kind === "removed";
+    const numbered = { ...line, from: offset, number: removed ? oldLine : newLine };
     if (line.kind !== "added") oldLine += 1;
-    if (line.kind !== "removed") newLine += 1;
-    offset += line.text.length + 1;
+    if (!removed) {
+      newLine += 1;
+      offset += line.text.length + 1;
+    }
     return numbered;
   });
   const keys = occurrenceKeys(lines, ({ kind, number }) => `${kind}-${number}`);
@@ -147,13 +155,18 @@ function Hunk({
         <span
           className={`w-10 shrink-0 pr-2 text-right select-none ${line.kind === "context" ? textMutedOnCanvas : ""}`}
         >
+          {line.kind === "context" ? null : <span className="sr-only">{SPOKEN[line.kind]}</span>}
           {line.number}
         </span>
         <span className="w-4 shrink-0 select-none" aria-hidden="true">
           {GUTTER[line.kind]}
         </span>
         <span className="min-w-0 flex-1">
-          <TokenedLine from={line.from} text={line.text} tokens={tokens} />
+          {line.kind === "removed" ? (
+            line.text
+          ) : (
+            <TokenedLine from={line.from} text={line.text} tokens={tokens} />
+          )}
         </span>
       </span>
     );
