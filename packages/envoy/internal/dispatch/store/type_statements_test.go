@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -47,41 +49,102 @@ func TestEveryNodeTypeSaysWhatItIs(t *testing.T) {
 }
 
 var (
-	viewKind  = regexp.MustCompile(`\bAS (from_kind|kind|to_kind)\b`)
-	fixedKind = regexp.MustCompile(`'([^']+)'::text(?:\s+ELSE \w+\.\w+\s+END)? AS (from_kind|kind|to_kind)\b`)
+	betweenArms = regexp.MustCompile(`(?m)^(?:UNION|INTERSECT|EXCEPT)(?: ALL)?$`)
+	fixedKind   = regexp.MustCompile(`(?m)^(?: SELECT|   ) '([^']+)'::text AS (from_kind|kind|to_kind),$`)
 )
 
-func fixedKindsOf(t *testing.T, definition string) statements.Kinds {
+// kindsOfTheView reads the kinds that each arm of graph_edges gives. PostgreSQL says which column of a table an arm's
+// kind comes from, also through a subquery. It names none for any other expression, which has to be one fixed word.
+func kindsOfTheView(t *testing.T, connection *pgx.Conn) []string {
 	t.Helper()
-	fixed := fixedKind.FindAllStringSubmatch(definition, -1)
-	if named := viewKind.FindAllString(definition, -1); len(fixed) == 0 || len(fixed) != len(named) {
-		t.Fatalf("graph_edges names a kind in %d places, and this test reads the word of %d: read the others too", len(named), len(fixed))
+	var definition string
+	if err := connection.QueryRow(t.Context(), `select pg_get_viewdef('public.graph_edges'::regclass)`).Scan(&definition); err != nil {
+		t.Fatal(err)
 	}
 	var found statements.Kinds
-	for _, match := range fixed {
-		if match[2] == "kind" {
-			found.Links = append(found.Links, match[1])
-		} else {
-			found.Ends = append(found.Ends, match[1])
+	var problems []string
+	for i, arm := range betweenArms.Split(strings.TrimSuffix(definition, ";"), -1) {
+		described, err := connection.Prepare(t.Context(), "", arm)
+		if err != nil {
+			t.Fatalf("describe arm %d of graph_edges: %v\n%s", i+1, err, arm)
+		}
+		fixed := map[string]string{}
+		for _, match := range fixedKind.FindAllStringSubmatch(arm, -1) {
+			fixed[match[2]] = match[1]
+		}
+		for _, field := range described.Fields {
+			if !slices.Contains([]string{"from_kind", "kind", "to_kind"}, field.Name) {
+				continue
+			}
+			word, isFixed := fixed[field.Name]
+			switch {
+			case isFixed && field.Name == "kind":
+				found.Links = append(found.Links, word)
+			case isFixed:
+				found.Ends = append(found.Ends, word)
+			default:
+				var column string
+				if err := connection.QueryRow(t.Context(), `
+					select coalesce((select attrelid::regclass || '.' || attname from pg_attribute where attrelid = $1 and attnum = $2), 'no column')`,
+					field.TableOID, int16(field.TableAttributeNumber)).Scan(&column); err != nil {
+					t.Fatal(err)
+				}
+				table, name, _ := strings.Cut(column, ".")
+				if !slices.Contains(kindstest.Tables.Links, table) || !slices.Contains([]string{"from_kind", "kind", "to_kind"}, name) {
+					problems = append(problems, fmt.Sprintf("arm %d of graph_edges takes its %s from %s, and no test reads the kinds there: give one fixed word, or a kind of a table of kindstest.Tables\n%s", i+1, field.Name, column, arm))
+				}
+			}
 		}
 	}
-	return found
+	return append(problems, statements.KindRefusals(found)...)
 }
 
 func TestEveryKindOfTheViewSaysWhatItIs(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	var definition string
-	if err := database.Pool.QueryRow(t.Context(), `select pg_get_viewdef('public.graph_edges'::regclass)`).Scan(&definition); err != nil {
+	connection, err := pgx.Connect(t.Context(), openTestStore(t).Pool.Config().ConnString())
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, problem := range statements.KindRefusals(fixedKindsOf(t, definition)) {
-		t.Error(problem)
+	t.Cleanup(func() { connection.Close(context.Background()) })
+	if problems := kindsOfTheView(t, connection); len(problems) != 0 {
+		t.Fatal(strings.Join(problems, "\n"))
 	}
-	control := strings.Replace(definition, "'child_of'::text AS kind", "'carries'::text AS kind", 1)
-	if problems := statements.KindRefusals(fixedKindsOf(t, control)); len(problems) != 1 || !strings.Contains(problems[0], "link/carries has no line") {
-		t.Errorf("control, a view with a new link: %q, want it named alone", problems)
+	for _, row := range []struct{ name, kind, from, want string }{
+		{"a fixed word with a statement", `'part_of'`, `issues i`, ""},
+		{"a new fixed word", `'carries'`, `issues i`, "link/carries has no line"},
+		{"a word of a condition", `case when i.key like 'A%' then 'carries' else 'part_of' end`, `issues i`, "takes its kind from no column"},
+		{"a kind that is read", `r.kind`, `issues i join refs r on true`, ""},
+		{"a kind that is read through a subquery", `r.kind`, `issues i join (select kind from refs offset 0) r on true`, ""},
+		{"a kind of a table that is not read", `m.kind`, `issues i join user_threads m on true`, "takes its kind from user_threads.kind"},
+		{"a column that is no kind", `r.from_id`, `issues i join refs r on true`, "takes its kind from refs.from_id"},
+		{"a new word in an arm of two selects", `'part_of'`, `issues i union select 'issue', i.key, 'carries', 'issue', i.key, i.created_at, null, null from issues i`, "link/carries has no line"},
+	} {
+		tx, err := connection.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), `
+			do $do$ begin
+				execute 'create or replace view graph_edges as ' || rtrim(pg_get_viewdef('public.graph_edges'::regclass), ';') || $arm$
+					union all select 'issue', i.key, `+row.kind+`, 'issue', i.key, i.created_at, null::bigint, null::text from `+row.from+`$arm$;
+			end $do$`); err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		problems := kindsOfTheView(t, connection)
+		if err := tx.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if len(problems) != min(1, len(row.want)) || !strings.Contains(strings.Join(problems, "\n"), row.want) {
+			t.Errorf("%s: %q, want %q", row.name, problems, row.want)
+		}
 	}
+}
+
+func TestAKindLeftInACopyOfTheTemplateFailsItsTest(t *testing.T) {
+	t.Parallel()
+	admin := adminDatabaseURL(t)
+	template := migratedTemplates.template(t, admin, latestVersion)
+	kindstest.MustCheck(t, func(t testing.TB) string { return copyOfTemplate(t, admin, template) })
 }
 
 func TestTheReadOfTheKindsTakesEveryTableThatHasOne(t *testing.T) {

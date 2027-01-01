@@ -589,7 +589,9 @@ Two rules come from the project keys of the rows, which Dispatch itself changes 
 
 **The second release comes once production cannot go back to a build that reads old.**
 The oldest build that it may go back to is `ROLLBACK_FLOOR_COMMIT` in [`dispatch-build-pins.txt`](../../../scripts/dispatch-build-pins.txt).
-Before it, point each function of the database that writes old to new: the migration makes old refuse that write too, and with it the act that called the function.
+Before it, search all functions of the database for old's name, and point each one to new, but for those of the merge itself.
+One that writes old fails from this release on, because old refuses the write, and so does the act that called it.
+One that only reads old gives values that have fallen behind, and fails once old is gone.
 The migration compares the tables for the last time and moves each foreign key that names old to new.
 It replaces the function of step 6 with one that always answers yes, drops the triggers of steps 4 and 5 on both tables, and puts two triggers on old that refuse every insert, every update of a value and every delete:
 
@@ -605,7 +607,7 @@ A trigger of steps 4 and 5 that stays on new writes old, which refuses it, and e
 
 Old keeps its own foreign keys and the triggers of step 7 until the third release, because dropping a foreign key alone stops the reads of its parent.
 The condition of the second trigger lets the action of such a key pass when a parent row goes, and without it that delete would fail.
-It also passes a delete that another table's trigger makes, which the search for functions that write old finds.
+It also passes a delete that another table's trigger makes, which the search for old's name in the functions finds.
 If a foreign key of old has `on delete set null` or `on update cascade`, the update of its column moves into the second trigger.
 
 If old still takes one column, such as a mark of owed work, the first trigger is too strict: PostgreSQL runs a statement trigger `before insert` also for an insert with `on conflict` that only updates a row.
@@ -625,7 +627,14 @@ It still locks the row in new before it reads a value from it, because the build
 **The third release comes once production cannot go back to a build that reads or writes old, or that asks the function of step 6.**
 A build that only names old in a list, such as `RowSecurityClasses`, does no harm, unless the key fill walks old ([Rolling releases](#rolling-releases), "A migration drops a table that the key fill walks only while").
 Its migration first ends each trigger of step 7, also the one on a parent that only new has: without old, its function would make each delete of that parent fail.
-An empty body for the function is enough and takes no lock on the parent, and a later migration can drop the trigger.
+To end it, give its function the body of step 7 without the `perform`, which takes no lock on the parent, and a later migration can drop the trigger:
+
+```sql
+if tg_op = 'UPDATE' then return new; end if;
+return old;
+```
+
+With `begin end` alone each delete of a parent row fails, and with `return null` it deletes nothing and gives no error.
 Where the drop of old locks the parent anyway, the same migration can drop the trigger first.
 Then it drops old with its foreign keys, the function of step 6, and the column with old's number ([The locks of a merge](#the-locks-of-a-merge)).
 It compares nothing, because old has fallen behind since the second release.

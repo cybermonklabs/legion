@@ -1219,9 +1219,9 @@ The four share one module, which pins their dependency versions, and one image; 
   Each table, each kind of node or link and each command states the one thing that it holds or the one job that it does.
   No two state the same, a new one names the one that it replaces or the nearest one and why that one cannot do it, and one that is to go names its end and the issue that deletes it.
   The statement of a table stands in `internal/dispatch/store/table_statements.txt` (`internal/dispatch/store/README.md`, "Rolling releases"), and the statement of a node kind, a node type or a link kind in `internal/dispatch/statements/kinds.txt`.
-  The statement of a command is the first sentence of its `description` in `packages/contracts/src/dispatch-tools`, which `dispatch --help` prints.
+  The statement of a command is the first sentence of its `description` in `packages/contracts/src/dispatch-tools` or `packages/contracts/src/dispatch-route-tools`, which `dispatch --help` prints.
   The rules are `internal/dispatch/statements`, which only tests use, so the running server refuses no kind: a kind that one server does not know can come from another one during a release, and a refusal could cost a person a save.
-  The tests see a kind where the block schema, `GraphEdgeKinds` or the types of a migrated database declare it, and where a test leaves one in its database: each test database is read before it is dropped.
+  The tests see a kind where the block schema, `GraphEdgeKinds`, the view `graph_edges` or the types of a migrated database declare it, and where a test leaves one in its database: each test database is read before it is dropped.
   So a link kind that stands in no such list is refused before the merge only if a small test writes it.
 
 - `/api/internal` holds the calls that only Dispatch's own programs make: the Legion daemon, the plugins' `legion` tool, the web page and the stores that hold a copy of a project's rows.

@@ -17,7 +17,7 @@ const (
 
 var commandWords = statements.Words{
 	Thing:    "command",
-	Says:     "which job it does: write that as the first sentence of its description, in packages/contracts/src/dispatch-tools",
+	Says:     "which job it does: write that as the first sentence of its description, in packages/contracts/src/dispatch-tools or dispatch-route-tools",
 	Same:     "do the same job",
 	Until:    "`until: { ends: \"<end>\", deletedBy: \"<issue>\" }` in its declaration",
 	Replaces: "`replaces: \"<command>\"`",

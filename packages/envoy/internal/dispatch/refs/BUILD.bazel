@@ -22,6 +22,9 @@ COUNT_DELETED_DOCUMENT = [
     "TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHold",
 ]
 
+# keep
+DECISION_LINKS = ["TestEveryLinkOfADecisionSaysWhatItIs"]
+
 go_library(
     name = "refs",
     srcs = [
@@ -176,6 +179,7 @@ go_test(
         "closure_shape_fixture_test.go",
         "closure_summary_test.go",
         "closure_test.go",
+        "decision_link_kinds_test.go",
         "decision_nodes_test.go",
         "decisions_document_test.go",
         "derived_test.go",
@@ -283,7 +287,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(MEASUREMENTS + COUNT_DOCUMENT_PROJECT + COUNT_DELETED_DOCUMENT),
+        anchored(MEASUREMENTS + COUNT_DOCUMENT_PROJECT + COUNT_DELETED_DOCUMENT + DECISION_LINKS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/refs/refs_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -301,6 +305,7 @@ go_test(
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],
+    shared_inner = True,  # keep
     # The kept count's restore cases dump and restore the database with the postgresql tool's
     # pg_dump and pg_restore, of the test server's major version.
     tools = ["postgresql"],  # keep
@@ -325,6 +330,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/refs/refsindex",
         "//packages/envoy/internal/dispatch/refs/refstest",
+        "//packages/envoy/internal/dispatch/statements",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/dispatch/store/kepttriggers",
@@ -385,6 +391,20 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
+)
+
+# keep
+go_test_part(
+    name = "refs_decision_links_test",
+    size = "small",
+    timeout = "short",
+    of = "refs_test",
+    args = [
+        "-test.run",
+        anchored(DECISION_LINKS),
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # The file the Bun tests of //packages/contracts read by relative path

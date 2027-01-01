@@ -1,10 +1,8 @@
 package kindstest
 
 import (
-	"fmt"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 
@@ -78,28 +76,11 @@ func TestAReadThatFailsIsAnError(t *testing.T) {
 	}
 }
 
-type recorder struct {
-	testing.TB
-	errors, logs []string
-	cleanups     []func()
-}
-
-func (r *recorder) Helper()          {}
-func (r *recorder) Cleanup(f func()) { r.cleanups = append(r.cleanups, f) }
-func (r *recorder) Errorf(format string, args ...any) {
-	r.errors = append(r.errors, fmt.Sprintf(format, args...))
-}
-func (r *recorder) Logf(format string, args ...any) {
-	r.logs = append(r.logs, fmt.Sprintf(format, args...))
-}
-
 func endedTest(t *testing.T, databaseURL string) *recorder {
 	t.Helper()
 	ended := &recorder{TB: t}
 	Check(ended, databaseURL)
-	for _, cleanup := range slices.Backward(ended.cleanups) {
-		cleanup()
-	}
+	ended.end()
 	return ended
 }
 

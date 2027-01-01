@@ -1646,7 +1646,7 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 // copyOfTemplate creates a copy of template's files with JIT off and returns its URL. When the
 // test ends, it reads the kinds that the test left (kindstest.Check) and drops the copy.
 // testdb.DatabaseOn bounds its connections and cleanup as every test's are.
-func copyOfTemplate(t *testing.T, admin url.URL, template string) string {
+func copyOfTemplate(t testing.TB, admin url.URL, template string) string {
 	t.Helper()
 	databaseURL := testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
 	kindstest.Check(t, databaseURL)

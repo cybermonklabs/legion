@@ -99,27 +99,33 @@ class DroppedRequiredTest(RequiredFixture):
                 self.assertEqual(expected, [label for label in labels if label.startswith((f'//{server}:', f'//{issues}:'))])
                 self.assertIn(f'//{store}:own_test', labels)
 
-    def test_a_change_of_a_commands_declaration_selects_the_test_that_compares_the_commands(self):
-        contracts, client = 'packages/contracts', 'packages/envoy-client'
-        compares = f'//{client}:bun_test_dispatch'
-        rules = {contracts: [['sh_test', 'own_test', []]], client: [['sh_test', 'bun_test_dispatch', []]]}
-        cases = ((f'{contracts}/src/dispatch-tools/dispatch_pin.ts', True), (f'{contracts}/src/events.ts', False))
+    def test_a_change_of_a_declaration_selects_the_test_of_another_package_that_reads_it(self):
+        client = 'packages/envoy-client'
+        pmdoc, refs, toolspec = (f'packages/envoy/internal/dispatch/{name}' for name in ('pmdoc', 'refs', 'toolspec'))
+        rules = {toolspec: [['sh_test', 'toolspec_test', []]], client: [['sh_test', 'bun_test_dispatch', []]],
+                 pmdoc: [['sh_test', 'link_kinds_test', []]], refs: [['sh_test', 'refs_decision_links_test', []]]}
+        cases = (
+            (f'{toolspec}:toolspec_test', 'dispatch_tool_dispatch_pin_generated.go', f'{client}:bun_test_dispatch', True),
+            (f'{toolspec}:toolspec_test', 'dispatch_tools.go', f'{client}:bun_test_dispatch', False),
+            (f'{pmdoc}:link_kinds_test', 'schema/blocks.json', f'{refs}:refs_decision_links_test', True),
+            (f'{pmdoc}:link_kinds_test', 'render.go', f'{refs}:refs_decision_links_test', False),
+        )
         for package in rules:
             self.write(package + '/BUILD.bazel')
         self.query_bazel(rules)
         self.base = self.commit()
-        heads = {}
-        for path, _ in cases:
+        heads = []
+        for own, path, *_ in cases:
             self.git('checkout', '-q', '--detach', self.base)
-            self.write(path, 'changed')
-            heads[path] = self.commit()
+            self.write(f"{own.partition(':')[0]}/{path}", 'changed')
+            heads.append(self.commit())
         self.comparison('')
-        for path, selected in cases:
+        for (own, path, reads, selected), head in zip(cases, heads):
             with self.subTest(path=path):
-                self.git('checkout', '-q', '--detach', heads[path])
-                labels = self.select(heads[path]).stdout.splitlines()
-                self.assertIn(f'//{contracts}:own_test', labels)
-                self.assertEqual(selected, compares in labels)
+                self.git('checkout', '-q', '--detach', head)
+                labels = self.select(head).stdout.splitlines()
+                self.assertIn('//' + own, labels)
+                self.assertEqual(selected, '//' + reads in labels)
 
     def test_renaming_the_test_of_the_previous_release_is_refused_even_when_no_migration_changed(self):
         server = 'packages/envoy/cmd/dispatch'

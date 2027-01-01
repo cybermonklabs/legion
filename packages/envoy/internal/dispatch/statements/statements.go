@@ -287,6 +287,9 @@ func readLine(path, line string, kinds bool) (Statement, []string) {
 			}
 		case "nearest":
 			statement.Nearest, statement.Why, _ = strings.Cut(text, ":")
+			if text == "" {
+				refuse("%s names no nearest one: write its name and the reason after \"nearest\", or take the part out", statement.Name)
+			}
 		default:
 			refuse("%s has for %s the part %q: a part begins with %s", path, statement.Name, field, parts)
 		}

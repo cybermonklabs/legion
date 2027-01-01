@@ -183,14 +183,19 @@ STATEMENTS = DISPATCH + '/statements'
 STATEMENT_TESTS = {
     DISPATCH + '/blockwire': {'blockwire_test'},
     DISPATCH + '/pmdoc': {'link_kinds_test'},
+    DISPATCH + '/refs': {'refs_decision_links_test'},
     DISPATCH + '/store': {'store_table_classes_test'},
+    DISPATCH + '/store/storetest': {'storetest_kinds_test'},
     DISPATCH + '/toolspec': {'toolspec_test'},
 }
-COMMAND = re.compile(r'packages/contracts/src/dispatch-tools/.+')
+BLOCK_SCHEMA = re.compile(DISPATCH + '/pmdoc/schema/.+')
+BLOCK_SCHEMA_TESTS = {DISPATCH + '/refs': {'refs_decision_links_test'}}
+COMMAND = re.compile(DISPATCH + r'/toolspec/dispatch_tool_.+_generated\.go')
 COMMAND_TESTS = {'packages/envoy-client': {'bun_test_dispatch'}}
 MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
 MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
-PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, COMMAND: COMMAND_TESTS, MIGRATION: MIGRATION_READERS}
+PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, BLOCK_SCHEMA: BLOCK_SCHEMA_TESTS, COMMAND: COMMAND_TESTS,
+                MIGRATION: MIGRATION_READERS}
 # What the server's operations are declared in, and the versions of the modules that render them.
 PATH_READERS[re.compile(ENVOY + r'/go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
     ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
@@ -529,7 +534,7 @@ def related_targets(changed, definitions, script_tests, census):
         targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]
     if changed & {'', 'bazel/tools'}:
         targets['packages/daemon'] = RELATED_TESTS['packages/daemon']
-    if STATEMENTS in changed:
+    if any(within(name, STATEMENTS) for name in changed):
         targets.update(STATEMENT_TESTS)
     if GRANT in changed:
         for package in ('packages/envoy/infra/core', 'packages/envoy/infra/gcp'):

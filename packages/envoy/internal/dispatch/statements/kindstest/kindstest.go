@@ -41,6 +41,50 @@ func Check(t testing.TB, databaseURL string) {
 	})
 }
 
+// MustCheck makes t fail unless a test that leaves a kind with no statement in the database that open gives it fails
+// through Check. Each way to open a Dispatch database for a test has a test that calls MustCheck.
+func MustCheck(t *testing.T, open func(t testing.TB) (databaseURL string)) {
+	t.Helper()
+	ended := &recorder{TB: t}
+	defer ended.end()
+	connection, err := pgconn.Connect(t.Context(), open(ended))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = connection.Exec(t.Context(), `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('parcel', 'one', 'issue', 'project', 'live', now(), '{"kind": "system", "id": "test"}', 0)`).ReadAll()
+	if err := errors.Join(err, connection.Close(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if ended.end(); len(ended.errors) != 1 || !strings.Contains(ended.errors[0], "node/parcel has no line in ") {
+		t.Errorf("a test that leaves the kind parcel in its database ends with the errors %q, want that kind named alone", ended.errors)
+	}
+}
+
+type recorder struct {
+	testing.TB
+	errors, logs []string
+	cleanups     []func()
+}
+
+func (r *recorder) Helper()          {}
+func (r *recorder) Cleanup(f func()) { r.cleanups = append(r.cleanups, f) }
+func (r *recorder) Errorf(format string, args ...any) {
+	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+}
+func (r *recorder) Logf(format string, args ...any) {
+	r.logs = append(r.logs, fmt.Sprintf(format, args...))
+}
+
+func (r *recorder) end() {
+	for len(r.cleanups) > 0 {
+		last := r.cleanups[len(r.cleanups)-1]
+		r.cleanups = r.cleanups[:len(r.cleanups)-1]
+		last()
+	}
+}
+
 func notThere(err error) bool {
 	var connecting *pgconn.ConnectError
 	var refused *pgconn.PgError
