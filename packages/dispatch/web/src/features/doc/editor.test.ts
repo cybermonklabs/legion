@@ -236,7 +236,7 @@ async function withOldAddresses(use: (handle: EditorHandle) => void): Promise<vo
   }
 }
 
-test("a document draws a picture and a link at an old file address by one that lives on", async () => {
+test("a document draws a picture and a link at an old file address by the page's own address", async () => {
   await withOldAddresses(({ view }) => {
     const drawn = within(view.dom);
     expect(drawn.getByAltText("by slug").parentElement).toHaveAttribute(
@@ -280,5 +280,17 @@ test("a copy of a picture and a link at an old file address pastes the addresses
     view.pasteHTML(dom.innerHTML);
     const addresses = (markdown: string) => markdown.match(/\/api\/v[^)\s`]+/gu);
     expect(addresses(handle.getMarkdown())).toEqual(addresses(OLD_ADDRESS_DOCUMENT));
+  });
+});
+
+test("a download link copied out of a comment pastes its address as stored", async () => {
+  const stored = "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1?download=true";
+  const drawn = `${window.location.origin}/issues/CORE-1/artifacts/shot-png?v=1`;
+  await withOldAddresses((handle) => {
+    const { view } = handle;
+    const all = TextSelection.create(view.state.doc, 1, view.state.doc.content.size - 1);
+    view.dispatch(view.state.tr.setSelection(all));
+    view.pasteHTML(`<p>see <a href="${drawn}" data-dispatch-href="${stored}">the file</a> end</p>`);
+    expect(handle.getMarkdown()).toBe(`see [the file](${stored}) end\n`);
   });
 });
