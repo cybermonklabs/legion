@@ -276,6 +276,7 @@ export default defineConfig({
   },
   build: {
     outDir: "dist",
+    minify: false,
     sourcemap: "hidden",
     rollupOptions: { output: sourceMapOutput },
     chunkSizeWarningLimit: 600,
