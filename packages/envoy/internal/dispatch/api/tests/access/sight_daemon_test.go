@@ -99,7 +99,7 @@ func (w *sightWalk) daemonOf(token, project string) *testserver.TourCaller {
 func (w *sightWalk) admitDaemons() {
 	w.t.Helper()
 	w.daemon = sightCaller{who: sightDaemonReader, agent: w.daemonOf(sightDaemonReader, apitest.SightHidden)}
-	w.nobodysDaemon = sightCaller{who: sightNobodysDaemonReader, agent: w.daemonOf(sightNobodysDaemonReader, apitest.SightHidden)}
+	w.nobodysDaemon = sightCaller{who: sightNobodysDaemonReader, agent: w.daemonOf(sightNobodysDaemonReader, "NOBODYS")}
 	w.heard[w.daemon.who], w.heard[w.nobodysDaemon.who] = false, false
 }
 
@@ -123,9 +123,7 @@ func sightNamesAnotherSession(route core.ApiRouteForTest, call apitest.SightCall
 
 func sightRefusedByItsRule(route core.ApiRouteForTest, call apitest.SightCall, response *httptest.ResponseRecorder) bool {
 	code := apitest.GateRefusalOf(response).Code
-	return !taken(response) && (apitest.AnswersCode(code, core.CallerRuleRefusalCodeForTest(route.Caller)) ||
-		apitest.AnswersCode(code, apicode.OAuthScopeRequired) ||
-		apitest.AnswersCode(code, apicode.ActorSessionMismatch) && sightNamesAnotherSession(route, call))
+	return !taken(response) && (apitest.AnswersCode(code, apicode.ActorSessionMismatch))
 }
 
 func sightDirectRows(t *testing.T, f *testserver.SightFixture) map[string]bool {
@@ -208,10 +206,10 @@ func (j *sightJudge) rowsOfHidden(route core.ApiRouteForTest, call apitest.Sight
 		return nil
 	}
 	name := sightRouteName(route)
-	body := j.pastDirect(j.pastReceived(name, pastSentProject(j.t, name, call, response)))
-	rows, sessions := apitest.CountMarkers(j.witnesses, call, sightSessionID.ReplaceAllString(body, "")), j.f.HiddenAgents()
+	body := pastSentProject(j.t, name, call, response)
+	rows := apitest.CountMarkers(j.witnesses, apitest.SightCall{}, body)
 	maps.DeleteFunc(rows, func(marker string, _ int) bool {
-		return slices.Contains(sessions, marker) || slices.Contains(call.Sent, marker)
+		return false
 	})
 	return rows
 }
