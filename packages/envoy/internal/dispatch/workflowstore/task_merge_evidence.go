@@ -458,7 +458,7 @@ func (w *TaskWorkflow) currentResultBindsPull(attempt *TaskAttempt, repository s
 
 func (w *TaskWorkflow) competingPullBindingDetail(repository string, number int, head string) string {
 	pull := w.Pull(repository, number)
-	if pull == nil || pull.Head != head {
+	if w.Plan == nil || pull == nil || pull.Head != head {
 		return ""
 	}
 	target := ReportPullIdentity{RepositoryID: pull.RepositoryID, PullID: pull.PullID}
@@ -466,11 +466,10 @@ func (w *TaskWorkflow) competingPullBindingDetail(repository string, number int,
 		return ""
 	}
 	var names []string
-	for i := range w.Attempts {
-		attempt := &w.Attempts[i]
-		if w.currentResultBindsPull(attempt, repository, number) &&
-			w.savedResultPullIdentity(attempt) == target {
-			names = append(names, attempt.Task)
+	for _, task := range w.Plan.Tasks {
+		attempt := w.TaskResultAttempt(w.Slot(task.TaskKey()))
+		if w.resultBindsPull(attempt, repository, number) && w.savedResultPullIdentity(attempt) == target {
+			names = append(names, task.ID)
 		}
 	}
 	if len(names) < 2 {
@@ -478,6 +477,22 @@ func (w *TaskWorkflow) competingPullBindingDetail(repository string, number int,
 	}
 	slices.Sort(names)
 	return fmt.Sprintf("Tasks %s bind the same pull request %s#%d. %s", strings.Join(names, ", "), repository, number, singleTaskMergeRemedy)
+}
+
+// MergeBindingRefusals reports definite competing bindings on this issue's current open pulls.
+func (w *TaskWorkflow) MergeBindingRefusals() []string {
+	var refusals []string
+	for i := range w.PullRequests {
+		pull := &w.PullRequests[i]
+		if pull.State != "open" || w.Pull(pull.Repository, pull.Number) != pull {
+			continue
+		}
+		if detail := w.competingPullBindingDetail(pull.Repository, pull.Number, pull.Head); detail != "" {
+			refusals = append(refusals, detail)
+		}
+	}
+	slices.Sort(refusals)
+	return refusals
 }
 
 func (w *TaskWorkflow) savedResultPullIdentity(attempt *TaskAttempt) ReportPullIdentity {

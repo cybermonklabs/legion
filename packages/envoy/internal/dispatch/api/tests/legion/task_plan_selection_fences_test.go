@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -1160,6 +1161,17 @@ func TestPlanSelectionRefusesOnlyDefiniteDuplicatePullBindings(t *testing.T) {
 							t.Errorf("the later binding refusal does not explain %q: %+v", want, state.MissingEvidence)
 						}
 					}
+					detail := state.MissingEvidence[0].Detail
+					visible := f.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil)
+					apitest.WantStatus(t, "read the selected issue's merge evidence", visible, http.StatusOK)
+					evidence := apitest.DecodeBody[struct {
+						MergeBindingRefusals []string `json:"merge_binding_refusals"`
+					}](t, visible)
+					if !slices.Equal(evidence.MergeBindingRefusals, []string{detail}) {
+						t.Errorf("the issue workflow's binding refusals are %v, want %q", evidence.MergeBindingRefusals, detail)
+					}
+					close := testserver.CloseRig{RouteTour: f.RouteTour, Issue: f.Issue.Key, Daemon: f.Daemon}
+					testserver.WantCloseRefused(t, close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t)), apicode.ClosePullRequestOpen, detail)
 					repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, p.pull)
 					apitest.SeedExec(t, f.Database, "retain a result for an older pull with the same name", `update workflow_run_reports
 						set pull_repository_id = $3, pull_request_id = $4 where issue_key = $1 and run_id = $2`,
@@ -1175,9 +1187,7 @@ func TestPlanSelectionRefusesOnlyDefiniteDuplicatePullBindings(t *testing.T) {
 			}
 			apitest.RequireRefused(t, response, http.StatusBadRequest, "PLAN_INPUT")
 			reasons := []string{"task check", fmt.Sprintf("%s#%d", apitest.SettlementRepo, p.pull)}
-			if !tc.explicit {
-				reasons = append(reasons, "by task work", "separate merge task", "depends on the work or the merge task")
-			}
+			reasons = append(reasons, "by task work", "separate merge task", "depends on the work or the merge task")
 			for _, want := range reasons {
 				if !strings.Contains(response.Body.String(), want) {
 					t.Errorf("the plan refusal does not explain %q: %s", want, response.Body.String())
@@ -1368,4 +1378,51 @@ func TestMergeEvidenceUsesTheSavedAuthorAfterHolderReplacement(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestASelectedPlanKeepsAliasBindingsOnTextEdit(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.HoldSettlementRepository(t)
+	const renamed = "acme/widgets-renamed"
+	const old = apitest.SettlementRepo
+	const number = apitest.SettlementPull
+	repositoryID, pullID := apitest.TestPullIDs(old, number)
+	for _, repo := range []string{old, renamed} {
+		apitest.WriteHead(t, rig.Database, repo, number, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
+		apitest.SeedExec(t, rig.Database, "GitHub keeps the same identity across a rename", `update pull_request_heads set pull_repository_id=$3, pull_request_id=$4 where repo=$1 and number=$2`, repo, number, repositoryID, pullID)
+		apitest.VerifyFixturePullRepository(t, rig.Database, repo, number)
+	}
+	first := ":::plan_task{#one}\nFirst work.\n:::\n\n:::plan_task{#two}\nSecond work.\n:::\n"
+	second := strings.Replace(first, "First work.", "First work with revised instructions.", 1)
+	document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", first, second)
+	path := "/plans/" + uuid.NewString()
+	tasks := []map[string]any{
+		{"id": "one", "role": "implementer", "merges": true, "repository": old, "pull_request": number},
+		{"id": "two", "role": "implementer", "merges": true, "repository": renamed, "pull_request": number},
+	}
+	selectVersion := func(version int) *httptest.ResponseRecorder {
+		return rig.Call(t, http.MethodPut, path, rig.Daemon, map[string]any{"source": "owner", "generation": 1, "artifact_id": document, "version": version, "tasks": tasks})
+	}
+	if response := selectVersion(1); response.Code == http.StatusBadRequest && strings.Contains(response.Body.String(), "duplicates the binding") {
+		apitest.SeedExec(t, rig.Database, "model distinct read aliases before importing the prior selection", `update pull_request_heads set pull_request_id=$3, verified_repository_pull_request_id=$3 where repo=$1 and number=$2`, renamed, number, pullID+1)
+		apitest.WantStatus(t, "select the setup plan", selectVersion(1), http.StatusOK)
+		apitest.SeedExec(t, rig.Database, "load the immutable binding saved by the prior server", `update workflow_task_pull_requests set original_pull_request_id=$3 where repo=$1 and number=$2`, renamed, number, pullID)
+		apitest.SeedExec(t, rig.Database, "restore matching observation", `update pull_request_heads set pull_request_id=$3, verified_repository_pull_request_id=$3 where repo=$1 and number=$2`, renamed, number, pullID)
+	} else {
+		apitest.WantStatus(t, "the previous server can select aliases for one immutable pull", response, http.StatusOK)
+	}
+	before, err := workflowstore.NewestPlan(t.Context(), rig.Database.Pool, rig.Issue.Key)
+	if err != nil || before == nil || before.Document == nil || before.Document.Version != 1 {
+		t.Fatalf("selected before edit: %+v, %v", before, err)
+	}
+	one, err := workflowstore.TaskBoundPullIdentity(t.Context(), rig.Database.Pool, rig.Issue.Key, before.Tasks[0].TaskKey(), old, number)
+	if err != nil || !one.Known() {
+		t.Fatalf("first saved binding: %+v, %v", one, err)
+	}
+	two, err := workflowstore.TaskBoundPullIdentity(t.Context(), rig.Database.Pool, rig.Issue.Key, before.Tasks[1].TaskKey(), renamed, number)
+	if err != nil || two != one {
+		t.Fatalf("second saved binding %+v, %v: want %+v", two, err, one)
+	}
+	tasks[0]["text"] = "First work with revised instructions."
+	apitest.WantStatus(t, "an in-flight plan keeps its original task and pull bindings on a text-only version", selectVersion(2), http.StatusOK)
 }

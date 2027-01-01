@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -421,5 +422,84 @@ func TestExpectedTaskCloseMergeNamesTheMergeOfAReviewBeforeItsInputCounts(t *tes
 
 	if got := w.TaskCloseMerge(slot); got != merge {
 		t.Errorf("with the work's delivery recorded the review's merge is %q, want %q", got, merge)
+	}
+}
+
+func TestDuplicateBindingNamesTheCurrentTaskAfterTransfer(t *testing.T) {
+	const head = "2222222222222222222222222222222222222222"
+	const current = "example-org/source"
+	const moved = "moved-work"
+	for _, tc := range []struct {
+		name, prior                          string
+		transfer, differentIdentity, removed bool
+	}{
+		{name: "same name is caught", prior: current},
+		{name: "same number in another repository", prior: "example-org/other", differentIdentity: true},
+		{name: "a transferred task keeps its attempt and its old slug is reused", prior: current, transfer: true},
+		{name: "a task removed from the plan keeps its report but binds nothing", prior: current, removed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, pull := joinedDeliveryWorkflow(tc.prior, current, head, head)
+			pull.RepositoryID, pull.PullID, pull.State = 501, 9001, "open"
+			base, top := w.Attempt("base-run"), w.Attempt("top-run")
+			base.Report.Commit, base.Delivered, top.Delivered = head, false, false
+			base.Report.PullRequest = &report.ResultPullRequest{Repository: tc.prior, Number: pull.Number}
+			top.Report.PullRequest.Repository = current
+			top.Inputs = nil
+			w.Plan.Tasks[0].Merges, w.Plan.Tasks[1].Merges = new(true), new(true)
+			w.Plan.Tasks[1].Needs = nil
+			w.Plan.Tasks[1].Repository, w.Plan.Tasks[1].PullRequest = current, pull.Number
+			identity := taskAttemptState{index: 0, identityChecked: true, pullRepositoryID: 501, pullRequestID: 9001}
+			if tc.differentIdentity {
+				identity.pullRepositoryID, identity.pullRequestID = 502, 9002
+			}
+			w.byAttempt[base.ID] = identity
+			w.setSlotResultAttempt(w.Slot(base.TaskKey), base.ID)
+			w.setSlotResultAttempt(w.Slot(top.TaskKey), top.ID)
+			baseName := base.Task
+			if tc.transfer {
+				w.Plan.Tasks[0].SlotKey, w.Plan.Tasks[0].ID = base.TaskKey, moved
+				w.Slot(base.TaskKey).ID = moved
+				w.bySlug[moved] = 0
+				w.bySlug[base.Task] = len(w.Plan.Tasks)
+				w.Plan.Tasks = append(w.Plan.Tasks, PlanTask{ID: base.Task, SlotKey: "new-unrelated-block", Role: "reviewer"})
+				baseName = moved
+			}
+			if tc.removed {
+				w.Plan.Tasks = w.Plan.Tasks[1:]
+				delete(w.bySlug, base.Task)
+				w.bySlug[top.Task] = 0
+			}
+			check := PlanTask{ID: "review-top", Role: "reviewer", Attests: []string{"top"}}
+			key := check.TaskKey()
+			w.bySlug[check.ID] = len(w.Plan.Tasks)
+			w.Plan.Tasks = append(w.Plan.Tasks, check)
+			w.byTaskKey[key] = taskSlotState{index: len(w.Tasks), resultAttempt: "check-run"}
+			w.Tasks = append(w.Tasks, TaskSlot{ID: check.ID, Key: key})
+			w.byAttempt["check-run"] = taskAttemptState{index: len(w.Attempts)}
+			w.Attempts = append(w.Attempts, TaskAttempt{ID: "check-run", Task: check.ID, TaskKey: key, Definition: report.AttemptPlanTask(check), PassStands: true,
+				Independent: []string{top.TaskKey}, Inputs: []AttemptInput{{Attempt: top.ID, Attests: true}},
+				Report:   &report.Receipt{ID: "check-receipt", Launch: 1, Session: "reviewer", Facts: report.Facts{Verdict: "pass", Commit: head}},
+				Launches: []AttemptLaunch{{Number: 1, Session: "reviewer", Agent: "independent"}},
+			})
+			got, err := w.MergeEvidence(t.Context(), nil, head, current, "main", pull.Number)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refusals := w.MergeBindingRefusals()
+			if tc.differentIdentity || tc.removed {
+				if got.Producer == nil || got.Producer.ID != top.ID || !got.Accepted || len(got.Missing) != 0 || len(refusals) != 0 {
+					t.Fatalf("the current producer should have no competing binding: gate=%+v workflow=%v", got, refusals)
+				}
+				return
+			}
+			if len(got.Missing) != 1 || got.Missing[0].Kind != MissingPullRequestBinding ||
+				!strings.Contains(got.Missing[0].Detail, "Tasks "+baseName+", top ") {
+				t.Errorf("merge gate accepted=%t, missing=%+v; want duplicate detail naming %q and top", got.Accepted, got.Missing, baseName)
+			}
+			if len(got.Missing) != 1 || !slices.Equal(refusals, []string{got.Missing[0].Detail}) {
+				t.Errorf("workflow refusals %v do not match gate evidence %+v", refusals, got.Missing)
+			}
+		})
 	}
 }

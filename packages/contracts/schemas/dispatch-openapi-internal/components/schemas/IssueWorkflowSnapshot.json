@@ -61,6 +61,13 @@
       },
       "type": "array"
     },
+    "merge_binding_refusals": {
+      "description": "Refusals for this issue's open pull requests with two confirmed task bindings.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "open": {
       "type": "boolean"
     },

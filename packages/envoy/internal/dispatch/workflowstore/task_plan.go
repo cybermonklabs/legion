@@ -292,7 +292,8 @@ func validateTaskPlan(tasks []PlanTask) error {
 
 const singleTaskMergeRemedy = "Name a separate merge task for the work and make sure the next task depends on the work or the merge task."
 
-func duplicateTaskPullBindingReason(task, other, repository string, number int) string {
+// DuplicateTaskPullBindingReason identifies both tasks and the change that resolves their binding.
+func DuplicateTaskPullBindingReason(task, other, repository string, number int) string {
 	return fmt.Sprintf("task %s duplicates the binding of pull request %s#%d by task %s. %s", task, repository, number, other, singleTaskMergeRemedy)
 }
 
@@ -300,6 +301,14 @@ func duplicateTaskPullBindingReason(task, other, repository string, number int) 
 func ValidateSavedTaskPullBindings(ctx context.Context, q store.Queryer, previous, selected *Plan) error {
 	if len(selected.Tasks) < 2 {
 		return nil
+	}
+	continuesSelected := previous.TaskForm() && previous.ID == selected.ID && previous.Generation == selected.Generation
+	retainsDeclaration := func(task PlanTask) bool {
+		if !continuesSelected {
+			return false
+		}
+		held := previous.TaskByKey(task.TaskKey())
+		return held != nil && held.PullRequest == task.PullRequest && strings.EqualFold(held.Repository, task.Repository)
 	}
 	declared := make(map[ReportPullIdentity]PlanTask)
 	for _, task := range selected.Tasks {
@@ -312,7 +321,10 @@ func ValidateSavedTaskPullBindings(ctx context.Context, q store.Queryer, previou
 		}
 		if identity.Known() {
 			if other, duplicate := declared[identity]; duplicate {
-				return refusal(ErrPlanInput, "%s", duplicateTaskPullBindingReason(task.ID, other.ID, task.Repository, task.PullRequest))
+				if retainsDeclaration(task) && retainsDeclaration(other) {
+					continue
+				}
+				return refusal(ErrPlanInput, "%s", DuplicateTaskPullBindingReason(task.ID, other.ID, task.Repository, task.PullRequest))
 			}
 			declared[identity] = task
 		}
@@ -326,7 +338,6 @@ func ValidateSavedTaskPullBindings(ctx context.Context, q store.Queryer, previou
 	}
 	prior := *workflow
 	prior.Plan = previous
-	continuesSelected := previous.TaskForm() && previous.ID == selected.ID && previous.Generation == selected.Generation
 	for _, task := range selected.Tasks {
 		attempt := workflow.TaskResultAttempt(workflow.Slot(task.TaskKey()))
 		if attempt == nil || attempt.Report == nil {
@@ -341,14 +352,10 @@ func ValidateSavedTaskPullBindings(ctx context.Context, q store.Queryer, previou
 		if !bound || other.TaskKey() == task.TaskKey() {
 			continue
 		}
-		if continuesSelected {
-			held := previous.TaskByKey(other.TaskKey())
-			if held != nil && held.PullRequest == other.PullRequest && strings.EqualFold(held.Repository, other.Repository) &&
-				prior.resultBindsPull(attempt, pull.Repository, pull.Number) {
-				continue
-			}
+		if retainsDeclaration(other) && prior.resultBindsPull(attempt, pull.Repository, pull.Number) {
+			continue
 		}
-		return refusal(ErrPlanInput, "%s", duplicateTaskPullBindingReason(task.ID, other.ID, other.Repository, other.PullRequest))
+		return refusal(ErrPlanInput, "%s", DuplicateTaskPullBindingReason(task.ID, other.ID, other.Repository, other.PullRequest))
 	}
 	return nil
 }

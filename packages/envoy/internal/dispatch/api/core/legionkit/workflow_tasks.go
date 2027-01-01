@@ -26,12 +26,13 @@ import (
 type IssueWorkflowSnapshot struct {
 	*workflowstore.TaskWorkflow
 	report.WorkflowIssueFacts
-	Plan               *model.PlanRecord                 `json:"plan"`
-	People             workflowstore.WorkflowPeople      `json:"people"`
-	Asks               []workflowIssueAsk                `json:"asks" nullable:"false"`
-	Approval           documentkit.WorkflowApprovalBasis `json:"approval" required:"true"`
-	OpeningPullRequest *report.ResultPullRequest         `json:"opening_pull_request" nullable:"true"`
-	LegacyMergedPulls  []workflowstore.LegacyMergedPull  `json:"legacy_merged_pulls,omitempty"`
+	Plan                 *model.PlanRecord                 `json:"plan"`
+	People               workflowstore.WorkflowPeople      `json:"people"`
+	Asks                 []workflowIssueAsk                `json:"asks" nullable:"false"`
+	Approval             documentkit.WorkflowApprovalBasis `json:"approval" required:"true"`
+	OpeningPullRequest   *report.ResultPullRequest         `json:"opening_pull_request" nullable:"true"`
+	LegacyMergedPulls    []workflowstore.LegacyMergedPull  `json:"legacy_merged_pulls,omitempty"`
+	MergeBindingRefusals []string                          `json:"merge_binding_refusals,omitempty" description:"Refusals for this issue's open pull requests with two confirmed task bindings."`
 }
 
 func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *model.Actor) (answer IssueWorkflowSnapshot, err error) {
@@ -61,6 +62,7 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 			return err
 		}
 		if caller != nil {
+			answer.MergeBindingRefusals = workflow.MergeBindingRefusals()
 			if caller.Kind == "session" && caller.Proven {
 				answer.LegacyMergedPulls, err = workflow.ReadLegacyMergedPulls(ctx, tx, caller.ID)
 				if err != nil {
