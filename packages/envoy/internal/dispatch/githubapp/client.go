@@ -118,6 +118,14 @@ func (c *Client) limitWait(ctx context.Context, scope string, read limitRead) (t
 	return read(c.limits, bounded, scope)
 }
 
+// limitEnd is limitWait for shared limits that name the hold's end (LimitEnds), under the same
+// bound.
+func (c *Client) limitEnd(ctx context.Context, scope string, ends LimitEnds) (time.Duration, time.Time, time.Time, error) {
+	bounded, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
+	defer cancel()
+	return ends.WaitEnd(bounded, scope)
+}
+
 type limitRead func(Limits, context.Context, string) (time.Duration, time.Time, error)
 
 // ResponseTooLargeError reports a response that did not fit inside a caller's configured limit.
@@ -528,18 +536,32 @@ type AppHolds func(ctx context.Context) (AppAdmission, error)
 
 // AppAdmission is how AppHolds admits one App call. Release frees the call's slot, with how the
 // call ended; nil where the call took no slot. LedgerHold takes an App hold the client then reads
-// in the shared limits, as the wait until its end from when the read began, once for each such
-// read; nil takes none. The end of a hold in the shared limits may come early (another process
-// carried it, and measured GitHub's wait on another host's clock), so the App holds let the
-// process's App calls past it go one at a time until GitHub answers one without a refusal.
-// Sending admits a call that took no slot once more, after the client's last read of the shared
-// limits let it go and just before it goes out, and answers as AppHolds does, but reads no holds:
-// since the call's read of them, another call of the process may have read a hold in the shared
-// limits whose end has come by now, and the call must then take the slot. Nil admits it as it is.
+// in the shared limits, as the hold's end on their clock (end, which names it; zero where they
+// name no end, LimitEnds) and the wait until that end from when the read began, once for each such
+// read; nil takes none. The wait is not positive where the hold has ended: shared limits that name
+// an end (LimitEnds) answer it after it has passed too, so a process that never read the hold
+// while it held learns that it ended. The end of a hold in the shared limits may come early
+// (another process carried it, and measured GitHub's wait on another host's clock), so the App
+// holds let the process's App calls past it go one at a time until GitHub answers one without a
+// refusal, once for each end. Sending admits a call that took no slot once more, after the client's
+// last read of the shared limits let it go and just before it goes out, and answers as AppHolds
+// does, but reads no holds: since the call's read of them, another call of the process may have
+// read a hold in the shared limits whose end has come by now, and the call must then take the slot.
+// Nil admits it as it is.
 type AppAdmission struct {
 	Release    func(AppCallEnd)
-	LedgerHold func(wait time.Duration)
+	LedgerHold func(end time.Time, wait time.Duration)
 	Sending    AppHolds
+}
+
+// LimitEnds is shared limits (Limits) that also answer, with Limits.Wait's wait and recorded from
+// the same read, the end of scope's hold on their clock, whether or not it has passed, and zero
+// where scope has none (ratelimit.Store.WaitEnd). A client whose App holds take the holds it reads
+// (AppAdmission.LedgerHold) reads it in place of Limits.Wait before an App call: one read, as
+// before, which also tells the App holds of a hold that ended before any call of the process read
+// it.
+type LimitEnds interface {
+	WaitEnd(ctx context.Context, scope string) (wait time.Duration, recorded, end time.Time, err error)
 }
 
 // AppCallEnd is how an App call that held a slot of the App holds ended, which the client hands

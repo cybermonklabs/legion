@@ -117,6 +117,27 @@ func (s *Store) SharedWait(ctx context.Context, scope string) (wait time.Duratio
 	return limit.Wait, limit.Recorded(), nil
 }
 
+// WaitEnd is Wait for one scope that also answers the end of scope's hold on the database's clock,
+// end, whether or not it has passed, and zero where scope has no row: so a reader learns that a
+// hold ended, as well as that one holds, from one read. The row keeps its end until a later hold
+// replaces it (every write keeps the later until), and Clear, which deletes the row, has no caller
+// in a running Dispatch. wait and recorded are Wait's: zero where the hold has passed.
+func (s *Store) WaitEnd(ctx context.Context, scope string) (wait time.Duration, recorded, end time.Time, err error) {
+	var seconds float64
+	err = s.pool.QueryRow(ctx, `select until, extract(epoch from until - now()), updated_at from github_rate_limits where scope = $1`, scope).
+		Scan(&end, &seconds, &recorded)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, time.Time{}, time.Time{}, nil
+	}
+	if err != nil {
+		return 0, time.Time{}, time.Time{}, fmt.Errorf("read the GitHub rate limit of %s: %w", scope, err)
+	}
+	if wait = waitDuration(seconds); wait <= 0 {
+		return 0, time.Time{}, end, nil
+	}
+	return wait, recorded, end, nil
+}
+
 // InForce returns, of the limits in force on scopes, the one that ends last; found is false when
 // none is.
 func (s *Store) InForce(ctx context.Context, scopes ...string) (limit limitstate.Limit, found bool, err error) {

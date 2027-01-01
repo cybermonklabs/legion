@@ -486,8 +486,9 @@ func (c *Client) heldSince(view holdView, known *rememberedHold) *RateLimitError
 // call is recorded. It answers abort, and no release, where the call did not get the slot within
 // its own deadline or its caller's end (ErrAppCallNotAdmitted): the call then sends nothing. A hold
 // the App holds answer holds the call as one in the shared limits does, and it hands the App holds
-// each App hold it reads in the shared limits (AppAdmission.LedgerHold). A call that the shared
-// limits let go, or could not hold, with no slot is admitted once more (sendingApp).
+// each App hold it reads in the shared limits (AppAdmission.LedgerHold), also one that has ended,
+// where the shared limits name its end (LimitEnds). A call that the shared limits let go, or could
+// not hold, with no slot is admitted once more (sendingApp).
 func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) (*RateLimitError, bool, func(AppCallEnd), error) {
 	if c.limits == nil || scope == "" {
 		return nil, false, nil, nil
@@ -508,19 +509,28 @@ func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) 
 		read = Limits.SharedWait
 	}
 	began := time.Now()
-	wait, recorded, err := c.limitWait(ctx, scope, read)
+	var wait time.Duration
+	var recorded, end time.Time
+	var err error
+	if ends, named := c.limits.(LimitEnds); named && admitted.LedgerHold != nil && !pastPrimary {
+		// One read, in place of Limits.Wait's, that also names a hold that has ended.
+		wait, recorded, end, err = c.limitEnd(ctx, scope, ends)
+	} else {
+		wait, recorded, err = c.limitWait(ctx, scope, read)
+	}
 	if err != nil {
 		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; a permitted request still checks the client's known holds", "scope", scope, "error", err)
 		return c.sendingApp(ctx, scope, admitted, false)
 	}
-	if wait > 0 {
+	if admitted.LedgerHold != nil && (wait > 0 || !end.IsZero()) {
 		// Its end may come early, where another process carried it, so the App holds let the
-		// process's App calls past it go one at a time (AppAdmission). The shared limits measured
-		// the wait on their own clock while the read was under way, so it counts from when the
-		// read began: that end comes no later than theirs, however long the answer took.
-		if admitted.LedgerHold != nil {
-			admitted.LedgerHold(wait - time.Since(began))
-		}
+		// process's App calls past it go one at a time (AppAdmission), also where the hold has
+		// ended before any call of the process read it. The shared limits measured the wait on
+		// their own clock while the read was under way, so it counts from when the read began:
+		// that end comes no later than theirs, however long the answer took.
+		admitted.LedgerHold(end, wait-time.Since(began))
+	}
+	if wait > 0 {
 		c.rememberHold(scope, rememberedHold{until: c.limitNow().Add(wait), recorded: recorded, inLedger: true}, !pastPrimary)
 		return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}, true, admitted.Release, nil
 	}
