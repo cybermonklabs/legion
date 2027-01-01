@@ -3,14 +3,9 @@
 package routes_test
 
 import (
-	"net/http"
-	"testing"
-
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
@@ -38,14 +33,6 @@ var _ = apitest.AddRows(routesWithTheirOwnValidator, "routesWithTheirOwnValidato
 	"GET /api/v2/me/inbox": true,
 })
 
-var _ = callerRequestRows.Add("callerRequestRows", map[string]callerRequest{
-	http.MethodGet + " " + core.LiveSocketPatternForTest: func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
-		return w.readsBuild(m, func(*testing.T) callerSend {
-			return callerSend{method: http.MethodGet, target: core.LiveSocketPatternForTest + "?" + contracts.LiveSocketWebBuildParam + "=dev"}
-		})
-	},
-})
-
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
 	"GET /api/v2/me/threads": {
 		{Name: "an after outside the dismissed threads", Change: refusalQuery("after", "1"), Code: apicode.InvalidQuery},
@@ -54,17 +41,3 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a mark whose members are not its kind's", Change: refusalBody("items", []map[string]any{{"kind": "issue", "id": "TOUR-1", "pinned": "yes"}}), Code: apicode.InvalidJSON},
 	},
 })
-
-var _ = callerWriteRows.Add("callerWriteRows", map[string]callerWrite{
-	"POST /api/internal/ci/facts": func(_ *testing.T, _ *testserver.RouteTour) callerSend {
-		return callerSend{target: "/api/internal/ci/facts", body: map[string]any{"repository": "example-org/example-repo",
-			"workflow": ".github/workflows/envoy.yaml", "ref": "refs/heads/main", "run_id": 30000001, "run_attempt": 1}}
-	},
-	"PUT /api/internal/ci/censuses/{id}": func(_ *testing.T, _ *testserver.RouteTour) callerSend {
-		return callerSend{target: "/api/internal/ci/censuses/" + callerHostedCIRequest, body: map[string]any{"version": 1, "scope": callerHostedCIScope}}
-	},
-})
-
-var callerHostedCIScope = map[string]string{"repository": "example-org/example-repo", "workflow": ".github/workflows/envoy.yaml", "branch": "main", "event": "workflow_dispatch"}
-
-const callerHostedCIRequest = "fedcba9876543210fedcba9876543210"

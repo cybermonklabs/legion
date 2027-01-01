@@ -29,14 +29,12 @@ internal/dispatch/api/legion.(*Server).writeWorkflowWait
 internal/dispatch/architecture.(*Importer).project
 internal/dispatch/architecture.(*Importer).recordFailure
 internal/dispatch/delivery.(*Attributor).loadWindowSnapshot
-internal/dispatch/delivery.(*Reconcile).moveParentRow
 internal/dispatch/delivery.(*WindowReconcile).finishWindowEvents
 internal/dispatch/delivery.(*WindowReconcile).readWindowQueue
 internal/dispatch/delivery.RecordDeploy
 internal/dispatch/delivery.RecordProductionDeploys
 internal/dispatch/delivery.RecordReceiptDeploy
 internal/dispatch/delivery.applyWindowSourceTx
-internal/dispatch/delivery.inRepositoryBranchWrite
 internal/dispatch/delivery.recordWindowObservation
 internal/dispatch/delivery.writeWindowFacts
 internal/dispatch/docs.(*Service).SeedStoredVersionForTest
