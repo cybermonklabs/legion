@@ -243,44 +243,71 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 	plain := cmdtest.Build(t, "envoy-listener")
 
 	t.Run("a build with a stream subject more", func(t *testing.T) {
+		phaseStart := time.Now()
+		var phases []string
+		phase := func(name string) {
+			now := time.Now()
+			phases = append(phases, fmt.Sprintf("%s=%s", name, now.Sub(phaseStart)))
+			phaseStart = now
+		}
+		t.Cleanup(func() {
+			phase("cleanup")
+			t.Logf("TAKEOVER_PHASES %v", phases)
+		})
 		extra := cmdtest.Build(t, "envoy-listener-twobuild", "envoy_twobuild")
+		phase("binaries")
 		uri := mpNATS(t)
 		serving := mpStartNATSSessions(t, uri)
+		phase("nats-and-sessions")
 		targets := tbTargets()
 		plainA := mpStartPod(t, plain, uri, "pod-a")
 		mpWaitActive(t, plainA, 30*time.Second)
+		phase("first-active")
 		tbRegister(t, plainA, serving, targets)
 		publisher := mpConnectPublisher(t, uri)
 		stop := publisher.everyOn(tbEvery, targets...)
+		phase("registration-and-publisher")
 		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-a active", plainA.active, nil)
+		phase("first-active-traffic")
 
 		extraB := mpStartPod(t, extra, uri, "pod-b")
 		mpWaitStandby(t, extraB, 30*time.Second)
+		phase("second-start-and-standby")
 		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-a active and pod-b standby", func() bool {
 			return plainA.active() && extraB.standby()
 		}, stop)
+		phase("first-standby-traffic")
 
 		stopped := tbTerminate(t, publisher, serving, plainA)
+		phase("term-quiesce-and-handbacks")
 		stop = publisher.everyOn(tbEvery, targets...)
 		mpWaitActive(t, extraB, 60*time.Second)
 		t.Logf("%s (envoy_twobuild) took over %s after %s's SIGTERM", extraB.instance, time.Since(stopped.signalled).Round(time.Millisecond), plainA.instance)
 		stopped.waitExit(t)
+		phase("term-takeover-and-exit")
 		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-b active", extraB.active, nil)
+		phase("second-active-traffic")
 
 		plainC := mpStartPod(t, plain, uri, "pod-c")
 		mpWaitStandby(t, plainC, 30*time.Second)
+		phase("third-start-and-standby")
 		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-b active and pod-c standby", func() bool {
 			return extraB.active() && plainC.standby()
 		}, stop)
+		phase("second-standby-traffic")
 
 		killed := tbKill(t, publisher, serving, extraB)
+		phase("kill-quiesce-and-unbind")
 		stop = publisher.everyOn(tbEvery, targets...)
 		mpWaitActive(t, plainC, 30*time.Second)
 		t.Logf("%s (plain) took over %s after %s's SIGKILL", plainC.instance, time.Since(killed).Round(time.Millisecond), extraB.instance)
+		phase("kill-takeover")
 		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-c active", plainC.active, nil)
 		stop()
+		phase("third-active-traffic")
 
 		tbRequireEachOnce(t, serving, publisher.all())
+		phase("final-acks-and-quiet")
 	})
 }
 

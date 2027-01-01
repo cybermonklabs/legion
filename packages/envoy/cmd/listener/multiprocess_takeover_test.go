@@ -786,9 +786,21 @@ func TestTwoPodsSendThroughTheStandbyDuringATakeover(t *testing.T) {
 		{"SIGKILL", func(t *testing.T, p *mpPod) time.Time { return p.kill(t) }},
 	} {
 		t.Run(stopping.name, func(t *testing.T) {
+			phaseStart := time.Now()
+			var phases []string
+			phase := func(name string) {
+				now := time.Now()
+				phases = append(phases, fmt.Sprintf("%s=%s", name, now.Sub(phaseStart)))
+				phaseStart = now
+			}
+			t.Cleanup(func() {
+				phase("cleanup")
+				t.Logf("TAKEOVER_PHASES %v", phases)
+			})
 			uri := mpNATS(t)
 			a, b := mpStartPair(t, binary, uri)
 			b.relay.delay(500 * time.Millisecond)
+			phase("nats-and-pair")
 
 			type send struct {
 				session string
@@ -852,12 +864,15 @@ func TestTwoPodsSendThroughTheStandbyDuringATakeover(t *testing.T) {
 			watch := mpWatchSessions(t, b, slices.Clone(registered)...)
 			mu.Unlock()
 			stoppedAt := stopping.stop(t, a)
+			phase("pre-stop-registrations-and-signal")
 			after := 0
 			for ; register(index); index++ {
 				after++
 				testwait.Receive(t, "the next registration slot after the stop", registrations.C)
 			}
+			phase("active-registration-refusal")
 			mpEventually(t, mpHardBound, b.instance+" to take over", b.active)
+			phase("observe-active")
 			postTakeover := time.Now().Add(time.Second)
 			mpEventually(t, 15*time.Second, "each session to get a send through the successor after take-over", func() bool {
 				mu.Lock()
@@ -870,8 +885,11 @@ func TestTwoPodsSendThroughTheStandbyDuringATakeover(t *testing.T) {
 				}
 				return len(checked) == len(registered)
 			})
+			phase("eligible-send-for-each-session")
 			haltSends()
+			phase("drain-senders")
 			watch.requireServed(t, stoppedAt)
+			phase("session-watch")
 
 			mu.Lock()
 			defer mu.Unlock()
@@ -891,6 +909,7 @@ func TestTwoPodsSendThroughTheStandbyDuringATakeover(t *testing.T) {
 			}
 			t.Logf("%d sessions registered through %s, %d of them after its %s, until it answered %s; %d sends through %s, %d answered a retryable 503, %s after the stop",
 				len(registered), a.instance, after, stopping.name, refusal, len(sends), b.instance, retryable, time.Since(stoppedAt).Round(time.Millisecond))
+			phase("send-outcomes")
 		})
 	}
 }
