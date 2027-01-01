@@ -3,6 +3,8 @@
 package documents
 
 import (
+	"context"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -14,8 +16,8 @@ import (
 
 const AgentArtifactsListMaxForTest = agentArtifactsListMax
 
-func CompareVersionsForTest(before, after versions.Stored, reads func(bytes int)) (documents.ArtifactChanges, error) {
-	return compareVersions(before, after, comparisonHooks{reads: reads})
+func CompareVersionsForTest(ctx context.Context, before, after versions.Stored, reads func(bytes int)) (documents.ArtifactChanges, error) {
+	return compareVersions(ctx, before, after, comparisonHooks{reads: reads})
 }
 
 func CutVersionBlocksForTest(v *cutVersion) []cutBlock { return v.blocks }

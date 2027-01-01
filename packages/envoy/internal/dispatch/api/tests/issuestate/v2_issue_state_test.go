@@ -1484,7 +1484,7 @@ func TestIssueStateLocksInheritedDescendantsAndReopenedAncestorsBeforeWriting(t 
 			if early, answered := storetest.WaitForQueuedBehind(t, holder, pid, answer); answered {
 				t.Fatalf("state request answered while the plan's owner was held: %d %s", early.Code, early.Body)
 			}
-			if apitest.HoldsTransactionID(t, holder, pid) {
+			if apitest.HoldsTransactionID(t, holder, pid()) {
 				t.Fatal("the atomic state request wrote before acquiring its complete owner-lock union")
 			}
 			if err := holder.Commit(t.Context()); err != nil {

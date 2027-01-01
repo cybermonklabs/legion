@@ -181,6 +181,10 @@ func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
 		slices.ContainsFunc(v.Repositories, func(named string) bool { return strings.EqualFold(named, repo) })
 }
 
+func (c SandboxConfig) selectsVirtual() bool {
+	return c.Virtual != nil && len(c.Virtual.Issues)+len(c.Virtual.Repositories) > 0
+}
+
 func (c SandboxConfig) runsInMicroVM(issue string) bool {
 	return (c.Type == SandboxMicroVM) != slices.Contains(c.CanaryIssues, issue)
 }

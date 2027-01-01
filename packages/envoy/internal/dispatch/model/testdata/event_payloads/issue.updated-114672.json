@@ -46,18 +46,12 @@
     "number": 178,
     "parent": "ACME-2",
     "status": "todo",
-    "changed": [
-      "title",
-      "status"
-    ],
+    "changed": ["title", "status"],
     "project": "ACME",
     "assignee": "alice@example.com",
     "last_seq": 34,
     "priority": 0,
-    "ancestors": [
-      "ACME-2",
-      "ACME-3"
-    ],
+    "ancestors": ["ACME-2", "ACME-3"],
     "closed_at": null,
     "blocked_by": [],
     "components": {

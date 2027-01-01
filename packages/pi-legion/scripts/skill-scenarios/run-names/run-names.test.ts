@@ -2,8 +2,113 @@ import { expect, test } from "bun:test";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { timeLeft } from "@legion/test-fixtures/wait";
+import { OWNER_CASES_ARMS, OwnerCases } from "../owner-cases-contracts";
+import {
+  FAMILIES,
+  OWNER_WALK_FORMS,
+  OWNER_WALK_KINDS,
+  SEPARATE_POD_KINDS,
+} from "../scored-runs-contracts";
+import { SCORED_SCENARIOS } from "../scored-scenarios";
 import { SCRIPT_RUN } from "../test-limit";
-import { FORWARD_WORLDS, runFields, scoredRunScenario } from "./run-names";
+import { OWNER_CASE_NAMES, ownerCaseNames } from "./run-fields";
+import {
+  BATCH_SCENARIOS,
+  FORWARD_WORLDS,
+  OWNER_CASES,
+  runFields,
+  scoredRunScenario,
+} from "./run-names";
+
+test("run-fields.ts reads the owner cases that the contracts read, and loads only the run-name tables", () => {
+  expect(OWNER_CASE_NAMES).toEqual(OWNER_CASES.map((kase) => kase.case));
+  const loaded = spawnWithin(
+    { part: "run-fields.ts", boundMs: Math.min(SCRIPT_RUN.boundMs, Math.floor(timeLeft())) },
+    [
+      process.execPath,
+      "-e",
+      `import ${JSON.stringify(path.join(import.meta.dir, "run-fields.ts"))}; console.log(JSON.stringify(Object.keys(require.cache)));`,
+    ],
+    { env: process.env }
+  );
+  expect(loaded.stderr.toString()).toBe("");
+  expect(
+    (JSON.parse(loaded.stdout.toString()) as string[]).map((file) => path.basename(file)).toSorted()
+  ).toEqual(["run-fields.ts", "run-name-parts.ts", "scored-scenarios.ts"]);
+}, 5_000);
+
+test("run-fields.ts refuses each owner case list whose names the contracts refuse", () => {
+  const valid = OWNER_CASES[0];
+  expect(ownerCaseNames("valid", [valid])).toEqual([valid.case]);
+  for (const list of [
+    {},
+    [],
+    [valid, valid],
+    [null],
+    [{ ...valid, case: undefined }],
+    [{ ...valid, case: "" }],
+    [{ ...valid, case: "made-up" }],
+    [{ ...valid, case: "Madeup" }],
+    [{ ...valid, case: "9lives" }],
+    [{ ...valid, case: "different" }],
+    [{ ...valid, issue: "INFRA5690" }],
+    [{ ...valid, set: "unrecognized" }],
+  ]) {
+    expect(() => OwnerCases.parse(list)).toThrow();
+    expect(() => ownerCaseNames("refused", list)).toThrow("refused");
+  }
+}, 5_000);
+
+test("runFields reads back the parts of each name that the scenario and case tables make, and refuses the rest", () => {
+  const tables: Record<string, readonly string[]> = {
+    "owner-walk": OWNER_WALK_KINDS.flatMap((kind) =>
+      OWNER_WALK_FORMS.flatMap((form) => FAMILIES.map((family) => `${kind}-${form}-${family}`))
+    ),
+    "owner-cases": OWNER_CASES.flatMap((kase) =>
+      OWNER_CASES_ARMS.flatMap((arm) => FAMILIES.map((family) => `${kase.case}-${arm}-${family}`))
+    ),
+    "separate-pod": SEPARATE_POD_KINDS,
+    "controller-p0": FAMILIES,
+    ...FORWARD_WORLDS,
+  };
+  let names = 0;
+  for (const scenario of [...BATCH_SCENARIOS, ...SCORED_SCENARIOS]) {
+    expect(runFields(`${scenario}-ctl`)).toBeUndefined();
+    expect(runFields(`frobnicate-${scenario}-ctl-7`)).toBeUndefined();
+    const cases = tables[scenario];
+    if (cases === undefined) {
+      expect(runFields(`${scenario}-ctl-x-7`)).toEqual({
+        scenario,
+        case: "",
+        label: "ctl-x",
+        n: 7,
+      });
+      continue;
+    }
+    expect(runFields(`${scenario}-nocase-ctl-7`)).toEqual({
+      scenario,
+      case: undefined,
+      label: "nocase-ctl",
+      n: 7,
+    });
+    for (const kase of cases) {
+      expect(runFields(`${scenario}-${kase}-ctl-x-7`)).toEqual({
+        scenario,
+        case: kase,
+        label: "ctl-x",
+        n: 7,
+      });
+      expect(runFields(`${scenario}-${kase}-7`)).toEqual({
+        scenario,
+        case: undefined,
+        label: kase,
+        n: 7,
+      });
+      names += 1;
+    }
+  }
+  expect(names).toBeGreaterThan(OWNER_CASES.length);
+}, 5_000);
 
 test("runFields reads each scenario's name, its case when it carries one, and a label with hyphens", () => {
   expect(runFields("tester-proof-ablate-head-12")).toEqual({
