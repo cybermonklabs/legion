@@ -500,6 +500,41 @@ func refusedAfter[T any](owner *Client, conn *nats.Conn, subjects func() []strin
 	return value, owner.afterAnswerOf(named, outcomeBeside(p, err))
 }
 
+// refusedReadAfter is refusedAfter for a read that has a definite answer of its own (readDefinitely):
+// it returns the uncertain outcome as soon as the read hears a refusal of its subjects, so that the
+// read's second send runs within the caller's budget and not after the first send's own wait. The
+// first send goes on to its own end, and nobody reads its answer then.
+func refusedReadAfter[T any](owner *Client, conn *nats.Conn, subjects func() []string, send func() (T, error)) (T, error) {
+	named, matches := builtOnce(subjects)
+	if conn == nil {
+		value, err := send()
+		return value, owner.afterAnswerOf(named, err)
+	}
+	p := openArmedOn(conn, matches)
+	defer p.close()
+	type answer struct {
+		value T
+		err   error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		value, err := send()
+		answered <- answer{value: value, err: err}
+	}()
+	select {
+	case got := <-answered:
+		return got.value, owner.afterAnswerOf(named, outcomeBeside(p, got.err))
+	case <-p.heardRefusal():
+		select {
+		case got := <-answered:
+			return got.value, owner.afterAnswerOf(named, outcomeBeside(p, got.err))
+		default:
+		}
+		var none T
+		return none, p.uncertain()
+	}
+}
+
 // refusedByContext runs send on conn, open to refusals of subjects, with a context that a refusal of
 // one of them ends. The context carries the open send: send arms it as it gives its publish to nats.go
 // (armOpenPublish; publishConfirmedWith does so), so a refusal before that stops nothing, and a flush

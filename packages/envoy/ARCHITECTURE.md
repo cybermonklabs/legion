@@ -3205,6 +3205,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A client made from the options of another, as `probe` in `natscred/service.go` makes one, connects through `natsconn.Connect` too, because two clients with one such dialer would close each other's connection.
   `natsconn.Connect` leaves a `nats://` server to nats.go's own dialer, so there a connection whose login was refused on a reconnect stays open until Go collects memory.
 
+- NATS refuses a publish by its subject and names no message, so on a connection that carries many publishes nobody can tell which publish a refusal is of.
+  So `internal/bus` reads a refusal of a publish's subject that arrives while the publish is open, from its hand-off to nats.go to its answer, as an uncertain outcome (`bus.ErrPublishUncertain`), never as a denial, and a refusal that arrived before the hand-off as nothing.
+  A reply or the stream's acknowledgement wins over a refusal.
+  A send that a second copy changes nothing for (a JetStream read, a create of a named consumer, or a stored publish under a `Nats-Msg-Id` with no expected-last and no batch header) is sent again as the one publish of a connection of its own (`definiteCall` in `internal/bus/denials.go`), and a refusal there, read after the answer to a `PING` behind the publish, is its own (`bus.ErrPublishDenied`).
+  Every other uncertain send stays uncertain, and the listener answers such a publish `503` with `code: "maybe_stored"`.
+  The listener's check of the session consumer grant (`SessionConsumers.ProbeConsumerCalls`) sends its probe only on such a connection, so the server logs one refusal for each refused probe.
+
 - A document block's text at a version is read only through the view `document_block_history`, and in a released server only the block index (`internal/dispatch/refs/blocks.go`) writes its table, `document_block_texts`.
   That writer names the plain view `document_block_text_store`, with the text in `kept_text`, and never the table, since the table takes that name and that column in a later release while servers of this one still save.
   The table keeps every past text whole, and its bound comes in a later release, which stores an old text as a range of its version's Markdown and redefines the view in the same migration.

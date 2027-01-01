@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  NATS refuses a publish by its subject and names no message, so the bus could give one request's
+  refusal to a later request on the same subject: the later request was not sent, or it returned
+  the earlier refusal, and a publish that the server took could get HTTP 403. Now a refusal of a
+  publish's subject that arrives while the publish is open makes its result uncertain
+  (`bus.ErrPublishUncertain`), and a refusal from before the bus gave the publish to nats.go stops
+  nothing. A send that is safe to send twice (a JetStream read, a create of a named consumer, or a
+  stored publish under a `Nats-Msg-Id` with no expected-last and no batch header) is sent again as the
+  one publish of a connection of its own, whose refusal is its own (`bus.ErrPublishDenied`). The
+  listener answers a publish that stays uncertain HTTP 503 with code `maybe_stored` and
+  `Retry-After: 1` in place of HTTP 403. The listener's check of the session consumer grant sends its
+  probe only on such a connection, so the server logs one refusal for each refused probe.
+time: 2027-01-01T01:38:26Z
+custom:
+  Issue: INFRA-10477

@@ -40,6 +40,11 @@ func refusedAfterOn[T any](kv KeyValue, subjects func() []string, call func() (T
 	return refusedAfter(kv.owner, kv.Conn(), subjects, call)
 }
 
+// refusedReadOn is refusedReadAfter on kv's connection, for a read that readDefinitely repeats.
+func refusedReadOn[T any](kv KeyValue, subjects func() []string, call func() (T, error)) (T, error) {
+	return refusedReadAfter(kv.owner, kv.Conn(), subjects, call)
+}
+
 // readDefinitely gives a read of kv that a refusal left uncertain its definite answer: read runs again
 // as the one request of a connection of its own (answeredDefinitely). A handle with no client keeps the
 // uncertain outcome.

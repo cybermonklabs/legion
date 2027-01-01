@@ -63,10 +63,12 @@ func RenewalFailureDigest(role, sessionID string) string {
 // A read the server refuses for want of the grant (bus.ErrPublishDenied) answers false too, and is
 // logged at WARN once: the grant that refuses the read refuses each pod's write as well, so no pod
 // of the machine shares a failure, and each pod answers from its own record, as one pod alone does.
-// A refused read is known only once its wait ends, at ctx's deadline or the request wait, whichever
-// comes first, so for a minute after one the registry answers false without a read. Any other failed
-// read, and a record this build cannot decode, is the error: the caller cannot tell whether another
-// pod recorded a failure, and refuses the claim rather than grant it.
+// The bus knows a refusal as the read's own only from a second send of the read on a connection of
+// its own, within ctx's deadline or the request wait, whichever comes first; a refusal it cannot
+// place (bus.ErrPublishUncertain) is a failed read. For a minute after a refused read the registry
+// answers false without a read. Any other failed read, and a record this build cannot decode, is the
+// error: the caller cannot tell whether another pod recorded a failure, and refuses the claim rather
+// than grant it.
 func (r *Registry) RenewalFailedFor(ctx context.Context, role, sessionID string, window time.Duration) (RenewalFailure, bool, error) {
 	if failure, failed := r.RenewalFailedWithin(role, sessionID, window); failed || r.sharedFailures == nil {
 		return failure, failed, nil

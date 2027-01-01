@@ -394,12 +394,14 @@ func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
 	if err := kv.readCheck(key); err != nil {
 		return nil, err
 	}
-	entry, err := refusedAfterOn(kv, kv.getSubjects(key), watched(kv, func() (nats.KeyValueEntry, error) { return kv.legacy.Get(key) }))
-	if !kv.readsItsOwnDefinitely() {
-		entry, err = readDefinitely(context.Background(), kv, entry, err, func(ctx context.Context, nc *nats.Conn) (nats.KeyValueEntry, error) {
-			return kv.readOn(ctx, nc, key, 0)
-		})
+	if kv.readsItsOwnDefinitely() {
+		entry, err := refusedAfterOn(kv, kv.getSubjects(key), watched(kv, func() (nats.KeyValueEntry, error) { return kv.legacy.Get(key) }))
+		return entry, kvAnswer(key, err)
 	}
+	entry, err := refusedReadOn(kv, kv.getSubjects(key), watched(kv, func() (nats.KeyValueEntry, error) { return kv.legacy.Get(key) }))
+	entry, err = readDefinitely(context.Background(), kv, entry, err, func(ctx context.Context, nc *nats.Conn) (nats.KeyValueEntry, error) {
+		return kv.readOn(ctx, nc, key, 0)
+	})
 	return entry, kvAnswer(key, err)
 }
 
@@ -872,12 +874,15 @@ func natsKeyValid(key string) bool {
 }
 
 func (kv KeyValue) GetRevision(key string, revision uint64) (nats.KeyValueEntry, error) {
-	entry, err := refusedAfterOn(kv, kv.revisionSubjects, watched(kv, func() (nats.KeyValueEntry, error) { return kv.legacy.GetRevision(key, revision) }))
-	if !kv.readsItsOwnDefinitely() {
-		entry, err = readDefinitely(context.Background(), kv, entry, err, func(ctx context.Context, nc *nats.Conn) (nats.KeyValueEntry, error) {
-			return kv.readOn(ctx, nc, key, revision)
-		})
+	read := func() (nats.KeyValueEntry, error) { return kv.legacy.GetRevision(key, revision) }
+	if kv.readsItsOwnDefinitely() {
+		entry, err := refusedAfterOn(kv, kv.revisionSubjects, watched(kv, read))
+		return entry, kvAnswer(key, err)
 	}
+	entry, err := refusedReadOn(kv, kv.revisionSubjects, watched(kv, read))
+	entry, err = readDefinitely(context.Background(), kv, entry, err, func(ctx context.Context, nc *nats.Conn) (nats.KeyValueEntry, error) {
+		return kv.readOn(ctx, nc, key, revision)
+	})
 	return entry, kvAnswer(key, err)
 }
 
@@ -943,7 +948,7 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 	if err := kv.readCheck(key); err != nil {
 		return nil, err
 	}
-	entry, err := refusedAfterOn(kv, kv.getSubjects(key), func() (jetstream.KeyValueEntry, error) {
+	entry, err := refusedReadOn(kv, kv.getSubjects(key), func() (jetstream.KeyValueEntry, error) {
 		return watchedOn(ctx, kv.owner, kv.Conn(), func() (jetstream.KeyValueEntry, error) { return kv.watch.Get(ctx, key) })
 	})
 	if err == nil {
