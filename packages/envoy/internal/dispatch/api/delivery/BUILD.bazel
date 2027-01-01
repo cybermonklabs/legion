@@ -37,7 +37,6 @@ go_library(
         "results_ci.go",
         "results_deploys.go",
         "route_api_v1_deploys+get.go",
-        "route_api_v1_deploys+post.go",
         "route_api_v2_deploys+get.go",
         "route_api_v2_deploys+post.go",
         "route_api_v2_merge-bot_groups+get.go",

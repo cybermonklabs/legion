@@ -12,8 +12,6 @@ import (
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-type DeployResponseForTest = deployResponse
-
 type MergeBotGroupV2ForTest = mergeBotGroupV2
 
 func MergeBotGroupV2OfForTest(group mergebot.Group, viewer model.Viewer) MergeBotGroupV2ForTest {
