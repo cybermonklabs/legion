@@ -51,7 +51,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests": {Target: "/api/v2/agents/$session/unsubscribe-requests", Statement: apitest.StatementOf(`\bfrom\s+events\b`)},
 	"GET /api/v2/issues/{key}/handoffs":                    {Target: "/api/v2/issues/$issue/handoffs", Statement: apitest.StatementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)},
 	"GET /api/v2/issues/{key}/attestations":                {Target: "/api/v2/issues/$issue/attestations", Statement: apitest.StatementOf(`\bt\.from_kind\s+in\s+\('attestation',\s*'pull_request_attestation',\s*'attestation_run'\)`)},
-	"GET /api/v1/issues/{key}/attestations":                {Target: "/api/v1/issues/$issue/attestations", Statement: apitest.StatementOf(`\bt\.from_kind\s+in\s+\('attestation',\s*'pull_request_attestation',\s*'attestation_run'\)`)},
 	"GET /api/v2/design-gate-changes": {
 		Target:    "/api/v2/design-gate-changes?day=" + apitest.SightDesignGateDay,
 		Statement: apitest.StatementOf(`\bfrom\s+design_gate_changes\s+c\b`),

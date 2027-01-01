@@ -446,7 +446,7 @@ func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, bat
 	return err
 }
 
-func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch, prior string) (bool, error) {
+func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch, prior string, priorMovedAt *time.Time) (bool, error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
@@ -460,11 +460,12 @@ func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch,
 	}
 	var still bool
 	if err := tx.QueryRow(ctx, `
-		select coalesce((select default_branch = $2 and base_sha = $3 from merge_window_repositories where repo = $1 for update), false)`,
-		repo, branch, prior).Scan(&still); err != nil || !still {
+		select coalesce((select default_branch = $2 and base_sha = $3 and base_moved_at is not distinct from $4::timestamptz
+			from merge_window_repositories where repo = $1 for update), false)`,
+		repo, branch, prior, priorMovedAt).Scan(&still); err != nil || !still {
 		return false, err
 	}
-	if _, err := markWindowBaseForcePush(ctx, tx, repo, branch, nil, false); err != nil {
+	if _, err := markWindowBaseForcePush(ctx, tx, repo, branch, nil, false, false); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)
@@ -510,16 +511,29 @@ func markWindowOwedBaseMove(ctx context.Context, tx pgx.Tx, repo, ref string) er
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, branch)
-	var uncertain bool
-	err = branch.QueryRow(ctx, `select uncertain from merge_window_base_moves_owed where repo = $1 and base_ref = $2 for update`, repo, ref).Scan(&uncertain)
+	var uncertain, rewritten bool
+	var uncertainAt, rewrittenAt *time.Time
+	err = branch.QueryRow(ctx, `
+		select uncertain or coalesce(pushed_owed_at = owed_at and uncertain_pushed_at is not null, false), not uncertain,
+			case when pushed_owed_at = owed_at then nullif(uncertain_pushed_at, '-infinity') end,
+			case when pushed_owed_at = owed_at then nullif(rewrite_pushed_at, '-infinity') end
+		from merge_window_base_moves_owed where repo = $1 and base_ref = $2 for update`, repo, ref).Scan(&uncertain, &rewritten, &uncertainAt, &rewrittenAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if _, err := markWindowBaseForcePush(ctx, branch, repo, ref, nil, uncertain); err != nil {
-		return err
+	if uncertain {
+		if _, err := markWindowBaseForcePush(ctx, branch, repo, ref, uncertainAt, true, false); err != nil {
+			return err
+		}
+	}
+	if rewritten {
+		older := uncertain && uncertainAt == nil && rewrittenAt != nil
+		if _, err := markWindowBaseForcePush(ctx, branch, repo, ref, rewrittenAt, false, older); err != nil {
+			return err
+		}
 	}
 	if _, err := branch.Exec(ctx, `delete from merge_window_base_moves_owed where repo = $1 and base_ref = $2`, repo, ref); err != nil {
 		return err
