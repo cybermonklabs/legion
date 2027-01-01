@@ -58,11 +58,13 @@ _TABLE_CLASSES = [
 
 # keep
 _STATE_FOLLOWS = [
+    "TestTheStateFollowsItsFactsAndIsComparedBesideWrites",
     "TestTheStateFollowsItsFactsAndStartsNothingElse",
     "TestTheStateFollowsItsFactsAsTheReleaseBeforeWroteIt",
     "TestTheStateFollowsItsFactsAtReadCommittedAlone",
     "TestTheStateFollowsItsFactsInSearch",
     "TestTheStateFollowsItsFactsOrTheCommitIsRefused",
+    "TestTheStateFollowsItsFactsOrTheMigrationStops",
     "TestTheStateFollowsItsFactsToTheLastOfTwoEndings",
     "TestTheStateFollowsItsFactsWhereAQuestionComesBesideThem",
     "TestTheStateFollowsItsFactsWhereTheLowerNumberWaits",

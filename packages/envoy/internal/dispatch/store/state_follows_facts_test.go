@@ -10,6 +10,8 @@ import (
 
 const (
 	asksStateAlone   = 20270102000100
+	asksStateFollows = 20270102000200
+	asksStateCompare = 20270102000300
 	stateAsk         = "90000000-0000-4000-8000-000000000011"
 	stateRivalAsk    = "90000000-0000-4000-8000-000000000012"
 	stateReply       = "80000000-0000-4000-8000-000000000011"
@@ -566,4 +568,26 @@ func TestTheStateFollowsItsFactsWithTheAnswerOfTheView(t *testing.T) {
 			t.Errorf("after %s the triggers read the answer %s, and the view gives %s", ending.name, read, viewed)
 		}
 	}
+}
+
+func TestTheStateFollowsItsFactsOrTheMigrationStops(t *testing.T) {
+	t.Parallel()
+	database := openMigratedTestStore(t, asksStateFollows)
+	seedStateQuestion(t, database)
+	execFixture(t, t.Context(), database, "add a second question", stateNodeSQL(stateRivalAsk)+stateRowSQL(stateRivalAsk, "open"))
+	const differs = ` differs from the graph: state`
+	requireStops(t, database, asksStateCompare, []stoppedMigration{
+		{"each question in the state of its facts", numberedStateSQL(stateAsk, 1000000, "resolved"), ""},
+		{"a question in another state", askStateSQL(stateAsk, "answered"), "question " + stateAsk + differs},
+		{"two questions in another state", askStateSQL(stateRivalAsk, "answered") + askStateSQL(stateAsk, "resolved"), "question " + stateAsk + differs + "; question " + stateRivalAsk + differs},
+		{"a fact with a higher number that says something else", numberedStateSQL(stateAsk, 1000000, "answered") + `update graph_tuples set seq = 999999 where seq = 1000000;` +
+			numberedStateSQL(stateAsk, 1000001, "open") + askStateSQL(stateAsk, "answered"), "question " + stateAsk + differs},
+	})
+}
+
+func TestTheStateFollowsItsFactsAndIsComparedBesideWrites(t *testing.T) {
+	t.Parallel()
+	database := openMigratedTestStore(t, asksStateFollows)
+	seedStateQuestion(t, database)
+	requireComparedBesideWrites(t, database, asksStateCompare, "artifacts", `update asks set urgency = 'high' where id = '`+stateAsk+`'`)
 }
