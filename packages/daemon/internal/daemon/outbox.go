@@ -79,6 +79,7 @@ type outbox struct {
 	readAffectedIssue     func(context.Context, string) error
 	wakeFoldTasks         func(string)
 	checkAutomaticClose   func(context.Context, dispatch.Issue) (held, recheck bool, err error)
+	readIssueAgain        func(string)
 	requestRoster         func()
 	releaseOutsideForTeam func(context.Context, record.OutboxRow, bool) error
 	prepareReport         func(supervise.Claim)
@@ -267,13 +268,19 @@ func (r *outbox) countAttempt(ctx context.Context, row record.OutboxRow) error {
 	if row.LeaseToken == "" {
 		return nil
 	}
+	undecidedBefore := row.FirstPublish != nil && row.Kind.KeptForRole()
+	if row.FirstPublish != nil && row.Kind == record.OutboxKindNotice {
+		payload, _ := record.DecodeOutboxPayload(row)
+		notice, _ := payload.(record.Notice)
+		undecidedBefore = notice.Kind == record.ProductionVerificationEndedNotice
+	}
 	counting, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
 	return store.Transact(counting, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken, row.FirstPublish != nil && row.Kind.KeptForRole())
+		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken, undecidedBefore)
 	})
 }
 
@@ -419,7 +426,11 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	}
 	var finished *finishedWith
 	if errors.As(err, &finished) {
-		if err := r.finish(ctx, row, finished); err != nil {
+		err := r.finish(ctx, row, finished)
+		if errors.Is(err, errStopLifted) {
+			err = r.retry(ctx, row, err)
+		}
+		if err != nil {
 			r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return
@@ -503,6 +514,11 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 	}
 	step := ownerStepOfRow(row)
 	if err := r.finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
+		if finished != nil && finished.stopped != "" {
+			if err := keepStop(ctx, tx, finished, row.ID); err != nil {
+				return err
+			}
+		}
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
@@ -524,7 +540,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
-		if finished != nil && !keepsOtherCloses {
+		if finished != nil && !keepsOtherCloses && finished.stopped == "" {
 			if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, finished.successor); err != nil {
 				return err
 			}
@@ -904,6 +920,15 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 		if err := r.settleSendFault(ctx, tx, row, cause); err != nil {
 			return err
 		}
+		if row.Kind == record.OutboxKindOutstandingDeliveryCheckRead && row.LeaseToken != "" {
+			waiting, err := record.HasWaitingFinalizedDeliverySuccessor(ctx, tx, row, r.nowFor(row.Kind))
+			if err != nil {
+				return err
+			}
+			if waiting {
+				return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
+			}
+		}
 		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
@@ -1105,6 +1130,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.checkWake(ctx, row, value)
 	case record.CheckBound:
 		return r.checkBound(ctx, row, value)
+	case record.OutstandingDeliveryCheckRead:
+		return r.readOutstandingDeliveryChecks(ctx, row.Issue, value)
 	case record.WaitDue:
 		if value.DeclarationEvent != 0 {
 			return r.personWaitDue(ctx, row.Issue, value)
@@ -1328,13 +1355,63 @@ func closeRequestID(project string, row record.OutboxRow, revision int64) string
 
 const closedOutcome = "closed"
 
+// finishedWith is a run that is done, and what its finish adds: a successor of the row, or the check that the stop that
+// ended an architect's start still stands. word is the mark of the word of an ended wait that such a start carried.
 type finishedWith struct {
 	successor    record.OutboxRow
 	closeHeld    bool
 	recheckClose bool
+	stopped      claim.Token
+	word         string
+}
+
+// errStopLifted keeps a start whose architect's stop was lifted after the stop ended its run. The lift saw the start in
+// the outbox and queued no other, so the start runs again.
+var errStopLifted = errors.New("the stop that ended this start was lifted meanwhile")
+
+// endsStopped ends the start of an architect that a stop of its claim ended.
+func endsStopped(issue string, payload record.SuperviseRequest, token claim.Token) error {
+	if payload.Role != claim.RoleArchitect {
+		return nil
+	}
+	ends := &finishedWith{stopped: token}
+	if carriesPersonWait(payload) {
+		ends.word = issue + "/" + payload.WaitID
+	}
+	return ends
+}
+
+// keepStop also forgets that the word of an ended wait was queued: the read of the issue after the lift queues it again. A
+// word that the agent was given before the stop, whose start ends only now, stays known, so it is not said twice.
+func keepStop(ctx context.Context, tx pgx.Tx, ends *finishedWith, row int64) error {
+	var stands bool
+	var err error
+	if ends.word != "" {
+		stands, err = store.KeepClaimStop(ctx, tx, ends.stopped)
+	} else {
+		var stop int64
+		stop, err = store.KeepClaimStartStop(ctx, tx, ends.stopped, row)
+		stands = stop != 0
+	}
+	switch {
+	case err != nil:
+		return err
+	case !stands:
+		return fmt.Errorf("end the start of claim %s: %w", ends.stopped, errStopLifted)
+	case ends.word == "":
+		return nil
+	}
+	given, err := store.ClaimWasGivenRow(ctx, tx, ends.stopped, row)
+	if err != nil || given {
+		return err
+	}
+	return record.NewStore().ForgetProcessed(ctx, tx, personWaitWritten, ends.word)
 }
 
 func (f *finishedWith) Error() string {
+	if f.stopped != "" {
+		return fmt.Sprintf("the row's run is done: a stop of %s ended it", f.stopped)
+	}
 	if f.recheckClose {
 		return "the close row's run is done, and its issue needs a new read"
 	}
@@ -2662,9 +2739,28 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, err)
 	}
-	first, sent, err := r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}, notice, withholding)
+	composed := record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}
+	if payload.Kind == record.ProductionVerificationEndedNotice {
+		publish, err := r.verificationNoticeCurrent(ctx, row.Issue, payload.Reason)
+		if err != nil {
+			var response *dispatch.Error
+			if !errors.As(err, &response) || (response.Status != http.StatusNotFound && response.Status != http.StatusGone) {
+				return err
+			}
+		}
+		if !publish {
+			r.log.Info("outbox verification notice finished without publishing: Dispatch no longer reports its list of outstanding checks",
+				"row", row.ID, "issue", row.Issue)
+			return nil
+		}
+		composed.Topic = topic
+	}
+	first, sent, err := r.firstPublish(ctx, row, composed, notice, withholding)
 	if err != nil {
 		return err
+	}
+	if first.Topic != "" {
+		topic = first.Topic
 	}
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
@@ -3463,19 +3559,28 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	switch payload.Op {
 	case "start":
-		stop, err := store.ReadOnly(ctx, r.pool, "read the start's stop fence", func(ctx context.Context, tx pgx.Tx) (int64, error) {
-			return store.ClaimStartStop(ctx, tx, token, row.ID)
+		var stop int64
+		stopped, err := store.ReadOnly(ctx, r.pool, "read the start's stop fence", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			if carriesPersonWait(payload) {
+				return store.ClaimStopHolds(ctx, tx, token)
+			}
+			var err error
+			stop, err = store.ClaimStartStop(ctx, tx, token, row.ID)
+			return stop != 0, err
 		})
 		if err != nil {
 			return err
 		}
-		if stop != 0 {
+		if stopped {
 			r.log.Info("outbox start at or before its claim's stop; finished without acting",
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
 			if payload.News && found && machine.TakesTasksByCommand() {
 				return r.queueStartWords(row, payload, token)
 			}
-			return r.owedRowDropped(ctx, issue.Key, payload)
+			if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil {
+				return err
+			}
+			return endsStopped(issue.Key, payload, token)
 		}
 		if r.passedStartStop != nil {
 			r.passedStartStop(ctx, row)
@@ -3657,8 +3762,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if payload.News && byCommand && machine.Claim().StopHolds() {
 			return r.queueStartWords(row, payload, token)
 		}
+		underStop := machine.Claim().StopHolds()
+		if underStop && carriesPersonWait(payload) {
+			// The stop took its number before this word was queued and was stored after the check above, so the record of
+			// this start would end it.
+			return endsStopped(issue.Key, payload, token)
+		}
+		lifts := payload.Role == claim.RoleArchitect && underStop
 		if err := machine.StartedBy(ctx, row.ID, typed); err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
+		}
+		if lifts && r.readIssueAgain != nil {
+			r.readIssueAgain(issue.Key)
 		}
 		if kind := payload.WakeKind; !payload.RuleResume && (kind == pods.WakeRoleMessage || kind == pods.WakeAgentMessage || kind == pods.WakeFollowedTopic) {
 			mark, err := store.MarkClaimMessage(ctx, r.pool, token, row.CreatedAt.UTC())
@@ -3748,7 +3863,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.News && byCommand {
 				return r.queueStartWords(row, payload, token)
 			}
-			return nil
+			return endsStopped(issue.Key, payload, token)
 		}
 		if brought != nil {
 			return brought

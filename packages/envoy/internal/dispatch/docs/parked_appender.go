@@ -38,6 +38,12 @@ func (instance *roomInstance) storedParked(seq uint64) {
 	instance.delivery.stored.wake()
 }
 
+// WaitForParkedEdits returns once each browser edit that came before one it builds on is stored or
+// dropped. A caller that must miss none first ends every socket that can bring another.
+func (s *Service) WaitForParkedEdits() {
+	s.parkedAppends.Wait()
+}
+
 func (s *Service) handOffParked(room string) {
 	state := s.lockExistingState(room)
 	if state == nil {

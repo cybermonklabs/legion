@@ -116,7 +116,7 @@ export function RewriteBadge({
         role="status"
       >
         <PagePalette>
-          <ChipText label={REWRITING} tone="muted" />
+          <ChipText label={REWRITING} size="page" tone="muted" />
         </PagePalette>
       </span>
     );

@@ -3,7 +3,7 @@
 # must fail: TestMailGivenAgainFillsOnlyWhatIsLeft/an_unanswered_copy_of_a_stretch_holds_up_its_own_stretch_alone
 --- a/packages/envoy/internal/catchup/calls/again.go
 +++ b/packages/envoy/internal/catchup/calls/again.go
-@@ -121,7 +121,7 @@
+@@ -186,7 +186,7 @@
  			case each.late != nil:
  				silent++
  			default:
@@ -12,12 +12,12 @@
  			}
  		}
  		wanted = slices.DeleteFunc(wanted, stopped)
-@@ -192,7 +192,7 @@
- 		}
- 		switch word, judged := each.judged(v); word {
- 		case "later":
--			stops[each.box] = stops[each.box] || each.late == nil
+@@ -262,7 +262,7 @@
+ 			if each.late != nil {
+ 				continue
+ 			}
+-			stops[each.box] = true
 +			stops[each.box] = false
- 		case "copy":
- 			judged.Copy.HandledElsewhere = native.SessionHandledElsewhereNo
- 			each.out = &native.SessionGivenCopy{GivenAt: each.givenAt(), SessionMailCopy: judged.Copy}
+ 			if !begun[each.box] {
+ 				each.box.replayHeld = holdup{each.waitsFor(), each.seq}
+ 			}
