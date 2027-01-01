@@ -69,12 +69,12 @@ go_test(
 go_test_part(
     name = "clitest_fixtures_test",
     size = "large",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/clitest/clitest_fixtures_test.tsv",
     of = "clitest_test",
     args = [
         "-test.run",
         anchored(_FIXTURES),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/clitest/clitest_fixtures_test.tsv",
     data = glob(["testdata/**"]) + [
         "//:.golangci.yml",
         "//:go_work",
@@ -84,7 +84,6 @@ go_test_part(
     tools = [
         "cc",
         "go",
-        "go_stdlib_cgo",
         "golangci_lint",
         "prepush_strace",
         "source_tree",
