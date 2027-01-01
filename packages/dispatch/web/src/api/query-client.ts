@@ -15,7 +15,6 @@ import {
   type QueryClientConfig,
   type QueryFunction,
   type QueryKey,
-  type QueryObserverBaseResult,
   type QueryObserverOptions,
   type QueryState,
   type RefetchOptions,
@@ -470,7 +469,10 @@ function noteRead(event: QueryCacheNotifyEvent): void {
   const { action, query } = event;
   const nextPage = query.state.fetchMeta?.fetchMore !== undefined;
   const before = failedReads.get(query);
-  if (nextPage && before?.nextPage === false) return;
+  if (nextPage && before?.nextPage === false) {
+    if (action.type === "success") query.invalidate();
+    return;
+  }
   if (action.type !== "error") {
     failedReads.delete(query);
     return;
@@ -497,15 +499,6 @@ export function useFailedRead(queryKey: QueryKey): FailedRead | undefined {
   return useSyncExternalStore(subscribe, () =>
     failedRead(client.getQueryCache().find({ exact: true, queryKey }))
   );
-}
-
-export function useReadFailure(
-  queryKey: QueryKey,
-  read: Pick<QueryObserverBaseResult, "data" | "error" | "errorUpdateCount" | "isError">
-): { readonly error: Error | null } | undefined {
-  const failed = useFailedRead(queryKey);
-  if (!read.isError && (read.data !== undefined || read.errorUpdateCount === 0)) return undefined;
-  return { error: failed?.error ?? read.error };
 }
 
 const waitingForPaused = new WeakSet<QueryClient>();

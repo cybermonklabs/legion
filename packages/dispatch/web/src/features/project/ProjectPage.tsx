@@ -9,7 +9,6 @@ import {
   projectAsksWaitingCountQuery,
   projectsQuery,
 } from "../../api/queries";
-import { useReadFailure } from "../../api/query-client";
 import { useReadAfterGap } from "../../api/read-after-gap";
 import { armAcceptedPress } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
@@ -35,6 +34,7 @@ import {
   parseProjectPath,
   retiredProjectTabRedirect,
 } from "../refs/page-routes";
+import { useReadFailure } from "../refs/reference-target";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";

@@ -20,7 +20,6 @@ import {
 
 import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
-import { useReadFailure } from "../../api/query-client";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { KeptPanel } from "../../components/KeptPanel";
@@ -58,7 +57,7 @@ import {
   treeRowPath,
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { standsFailed } from "../refs/reference-target";
+import { standsFailed, useReadFailure } from "../refs/reference-target";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
@@ -731,6 +730,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             besideTree={documentsDrawn.treeShown}
             commentId={commentId}
             highlightTerm={highlightTerm}
+            ItemMatches={ItemMatchList}
             isClosed={isClosed}
             issueKey={issueKey}
             onToolbarChange={handleSpecToolbarChange}
@@ -853,6 +853,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             firstTextTiming={PANEL_CONTENT}
             onFirstText={setRouteDocumentHasWords}
             highlightTerm={highlightTerm}
+            ItemMatches={ItemMatchList}
             isClosed={isClosed}
             onToolbarChange={handleArtifactToolbarChange}
             owner={{ key: issueKey, kind: "issue" }}

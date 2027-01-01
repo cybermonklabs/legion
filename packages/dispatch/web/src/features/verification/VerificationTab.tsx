@@ -10,7 +10,6 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
 import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
@@ -35,6 +34,7 @@ import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
+import { useReadFailure } from "../refs/reference-target";
 import type { ItemReference } from "../refs/routes";
 
 const PASS_STANDS_LABELS: Record<CheckBlock["pass_stands"]["answer"], string> = {
@@ -399,8 +399,7 @@ function CheckResults({
   const [open, setOpen] = useState(false);
   const historyRead = checkHistoryQuery(issueKey, check.block_id);
   const history = useQuery({ ...historyRead, enabled: active && open });
-  const historyError = useFailedRead(historyRead.queryKey)?.error ?? history.error;
-  const historyFailed = open && historyError !== null;
+  const historyFailure = useReadFailure(historyRead.queryKey, history);
   const opened = open
     ? history.data?.checks?.find((row) => row.block_id === check.block_id)
     : undefined;
@@ -434,16 +433,16 @@ function CheckResults({
       </ul>
       {earlier > 0 ? (
         <Button aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open && history.isPending && !historyFailed
+          {open && history.isPending && historyFailure === undefined
             ? "Loading earlier results…"
             : open
               ? "Hide earlier results"
               : `Show ${earlier} earlier ${earlier === 1 ? "result" : "results"}`}
         </Button>
       ) : null}
-      {historyFailed ? (
+      {open && historyFailure !== undefined ? (
         <QueryError
-          error={historyError}
+          error={historyFailure.error}
           message="Could not load the earlier results."
           onRetry={() => history.refetch()}
           retryName="Retry earlier results"

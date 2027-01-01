@@ -7,7 +7,6 @@ import type {
   MyReplyRow,
 } from "@legion/contracts";
 import {
-  hashKey,
   infiniteQueryOptions,
   type QueryKey,
   replaceEqualDeep,
@@ -15,7 +14,6 @@ import {
   useInfiniteQuery,
   useQueries,
   useQuery,
-  useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorWorthRetry, isMissingOrForbidden } from "../../api/client";
@@ -36,7 +34,7 @@ import { isDecisionAsk } from "../inbox/ask-decision";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { stateForIssue } from "../issue/pins";
 import { EVENT_FRESH } from "../refs/reference-queries";
-import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
+import { askQuery, commentQuery, messageQuery, standsFailed } from "../refs/reference-target";
 import { type HandoffHead, type HandoffRow, handoffPosition, placeHandoffs } from "./handoff-rows";
 import {
   askReadRow,
@@ -402,7 +400,7 @@ export function useIssueThreads(
   const readState = useQuery(userStateQuery()).data;
   const lastRead =
     readState === undefined ? undefined : stateForIssue(readState, key).last_read_seq;
-  const handoffsLost = section === "agents" && lostRead(handoffs);
+  const handoffsLost = section === "agents" && standsFailed(handoffs);
   const handoffsWaiting = section === "agents" && unanswered(handoffs);
   const handoffsFirstRead = handoffsWaiting && !handoffs.isFetched;
   const streams = streamed?.streams;
@@ -461,7 +459,7 @@ export function useIssueThreads(
   const next = merged?.next ?? [];
   const loadingMore = reads.some((read) => read.isFetchingNextPage);
   const moreFailed = !loadingMore && reads.some((read) => read.isFetchNextPageError);
-  const lost = reads.filter(lostRead).length + (handoffsLost ? 1 : 0);
+  const lost = reads.filter(standsFailed).length + (handoffsLost ? 1 : 0);
   const firstPageErrors = new Map<unknown, Error | undefined>([
     [comments, comments.data && commentsLost],
     [messages, messages.data && messagesLost],
@@ -477,7 +475,7 @@ export function useIssueThreads(
   const retrying =
     reads.some(
       (read) =>
-        read.isFetching && (lostRead(read) || (firstPageLost(read) && !read.isFetchingNextPage))
+        read.isFetching && (standsFailed(read) || (firstPageLost(read) && !read.isFetchingNextPage))
     ) ||
     ((handoffsLost || handoffs.isRefetchError) && handoffs.isFetching) ||
     (section === "waiting" &&
@@ -491,7 +489,7 @@ export function useIssueThreads(
   const fetchNext = () =>
     Promise.all(next.map((index) => streamReads[index]?.fetchNextPage({ cancelRefetch: false })));
   const reach =
-    merged === undefined || section === "waiting" || reads.some(lostRead)
+    merged === undefined || section === "waiting" || reads.some(standsFailed)
       ? undefined
       : streamReads.reduce<string | null>((latest, read) => {
           const before = read.hasNextPage ? (read.data?.pages.at(-1)?.before ?? null) : null;
@@ -546,30 +544,14 @@ export function useIssueThreads(
 }
 
 function useLostFirstPage(queryKey: QueryKey): Error | undefined {
-  const client = useQueryClient();
   const failed = useFailedRead(queryKey);
-  const lost = failed?.nextPage === false;
-  const hash = hashKey(queryKey);
-  useEffect(() => {
-    if (!lost) return;
-    return client.getQueryCache().subscribe((event) => {
-      if (event.type !== "updated" || event.query.queryHash !== hash) return;
-      if (event.action.type === "success" && event.query.state.fetchMeta?.fetchMore !== undefined) {
-        event.query.invalidate();
-      }
-    });
-  }, [client, hash, lost]);
-  return lost ? failed.error : undefined;
+  return failed?.nextPage === false ? failed.error : undefined;
 }
 
 const NO_ENTRIES: readonly IssueThreadsEntry[] = [];
 
 function unanswered(read: { readonly data: unknown; readonly errorUpdateCount: number }): boolean {
   return read.data === undefined && read.errorUpdateCount === 0;
-}
-
-function lostRead(read: { readonly data: unknown; readonly errorUpdateCount: number }): boolean {
-  return read.data === undefined && read.errorUpdateCount > 0;
 }
 
 interface Cut {

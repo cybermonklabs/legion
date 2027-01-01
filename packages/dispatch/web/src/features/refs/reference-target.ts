@@ -12,6 +12,7 @@ import {
   type QueryClient,
   type QueryKey,
   QueryObserver,
+  type QueryObserverBaseResult,
   type QueryObserverOptions,
   type QueryObserverResult,
   queryOptions,
@@ -27,6 +28,7 @@ import {
   referenceTargetsQuery,
   usersQuery,
 } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
 import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";
@@ -89,6 +91,15 @@ export function standsFailed(state: {
   readonly errorUpdateCount: number;
 }): boolean {
   return state.data === undefined && state.errorUpdateCount > 0;
+}
+
+export function useReadFailure(
+  queryKey: QueryKey,
+  read: Pick<QueryObserverBaseResult, "data" | "error" | "errorUpdateCount" | "isError">
+): { readonly error: Error | null } | undefined {
+  const failed = useFailedRead(queryKey);
+  if (!read.isError && !standsFailed(read)) return undefined;
+  return { error: failed?.error ?? read.error };
 }
 
 export interface ReferenceTarget {
