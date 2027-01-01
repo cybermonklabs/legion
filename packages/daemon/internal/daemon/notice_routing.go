@@ -287,8 +287,10 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if holds, judged := closeWaitHolds(payload.Kind, issue); judged {
 			tree.phaseRead = &closeWaitRead{holds: holds, phase: issue.Phase, status: issue.Status, at: r.now().UTC()}
 		}
-		if tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID); err != nil {
-			return err
+		if payload.Kind != record.ProductionVerificationEndedNotice {
+			if tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID); err != nil {
+				return err
+			}
 		}
 		if payload.CatchUp == nil || row.FirstPublish != nil {
 			return nil
@@ -378,7 +380,7 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 			continue
 		}
 		notice, ok := payload.(record.Notice)
-		if !ok {
+		if !ok || notice.Kind == record.ProductionVerificationEndedNotice {
 			continue
 		}
 		issue, ok := tree.issues[other.Issue]

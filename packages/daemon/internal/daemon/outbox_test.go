@@ -3244,8 +3244,8 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 		{name: "timeout retries", retry: true},
 		{name: "404 retires", status: http.StatusNotFound},
 		{name: "410 retires", status: http.StatusGone},
-		{name: "500 sends the saved notice", status: http.StatusInternalServerError, want: []string{saved}},
-		{name: "persistent 500 allows the later notice through", status: http.StatusInternalServerError, queueAnother: true, want: []string{saved, following}},
+		{name: "500 retries", status: http.StatusInternalServerError, retry: true},
+		{name: "persistent 500 allows the later notice through", status: http.StatusInternalServerError, retry: true, queueAnother: true, want: []string{following}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener := newListenerStandIn(t, http.StatusOK, `{"holder":"ses_live"}`)
@@ -3292,8 +3292,8 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 			if reads == 0 || !slices.Equal(received, tc.want) {
 				t.Errorf("after %d Dispatch reads, architect received %q, want %q", reads, received, tc.want)
 			}
-			if row, kept := outboxRowOf(t, runner.pool, id); kept != tc.retry || kept && row.Attempts != 1 {
-				t.Errorf("verification notice row %d kept: %t with %d attempts, want kept: %t", id, kept, row.Attempts, tc.retry)
+			if row, kept := outboxRowOf(t, runner.pool, id); kept != tc.retry || kept && row.Attempts != cycles {
+				t.Errorf("verification notice row %d kept: %t with %d attempts, want kept: %t and %d attempts if kept", id, kept, row.Attempts, tc.retry, cycles)
 			}
 		})
 	}

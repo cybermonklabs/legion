@@ -375,9 +375,8 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 		return fmt.Sprintf("%s#%d at %s still needs a passing result for %s.", repo, pull, commit, check)
 	}
 	var after uint64
-	receive := func(label string) []string {
+	receiveFrom := func(r *outbox, label string) []string {
 		t.Helper()
-		r := runner()
 		for range 2 {
 			if err := r.RunOnce(ctx); err != nil {
 				t.Fatalf("deliver notices after %s: %v", label, err)
@@ -408,7 +407,8 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 				break
 			}
 			var notice record.Notice
-			if err := json.Unmarshal([]byte(envelope.Payload), &notice); err != nil || notice.Kind != "production-verification-ended" {
+			if err := json.Unmarshal([]byte(envelope.Payload), &notice); err != nil ||
+				notice.Kind != record.ProductionVerificationEndedNotice && notice.Kind != "pull-request-missing" {
 				t.Fatalf("unexpected notice in %s's mailbox after %s: %v %s", session, label, err, copy.Body)
 			}
 			reasons = append(reasons, notice.Reason)
@@ -419,6 +419,10 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 		after = page.Next
 		t.Logf("%s after %s received %d notices %q", session, label, len(reasons), reasons)
 		return reasons
+	}
+	receive := func(label string) []string {
+		t.Helper()
+		return receiveFrom(runner(), label)
 	}
 	await := func(label string, expected ...string) {
 		t.Helper()
@@ -682,11 +686,40 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 			t.Errorf("notice row %d should have finished: still queued %t, %v", row.ID, queued, err)
 		}
 	}
+	checkBeforeRecovery := func(row record.OutboxRow, label string, statuses ...int) {
+		t.Helper()
+		for attempt, status := range statuses {
+			reads := 0
+			r := runner()
+			r.dispatch = dispatch.New(board.base, api.DaemonAPIVersion(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method != http.MethodGet || req.URL.RequestURI() != "/api/v2/issues/"+issue+"/close?verification=all" {
+					t.Fatalf("unexpected Dispatch request during verification publication: %s %s", req.Method, req.URL.RequestURI())
+				}
+				reads++
+				return &http.Response{StatusCode: status, Status: http.StatusText(status), Body: http.NoBody}, nil
+			}))
+			name := fmt.Sprintf("%s-http-%d", label, status)
+			following := "The pull request is missing during " + name + "."
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.Notice{
+				Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: following,
+			}, r.now()))
+			received := receiveFrom(r, name)
+			kept, queued := outboxRowOf(t, pool, row.ID)
+			if reads != 1 || !queued || kept.Attempts != attempt+1 || !slices.Equal(received, []string{following}) {
+				t.Errorf("%s: rereads %d, row %d queued %t after %d attempts, mailbox %q; want one reread, the same row queued after %d attempts, and only %q",
+					name, reads, row.ID, queued, kept.Attempts, received, attempt+1, following)
+			} else {
+				t.Logf("%s: row %d still queued after %d attempts, later notice reached the architect", name, row.ID, kept.Attempts)
+			}
+			outboxClockAdvance += 2 * time.Minute
+		}
+	}
 	_, withdrawnNotice := queueNotice(42, merge)
 	withdrawAttribution(42)
 	if state, err := client.ReadVerificationCloseState(ctx, issue, ""); err != nil || state.State != "open" || state.Verification != nil {
 		t.Fatalf("Dispatch should show no deliveries after withdrawing the queued delivery: %+v, %v", state, err)
 	}
+	checkBeforeRecovery(withdrawnNotice, "withdrawn-delivery", http.StatusInternalServerError)
 	if notices := receive("queued-notice-after-delivery-withdrawn"); len(notices) != 0 {
 		t.Errorf("the withdrawn delivery's queued list was published: %q", notices)
 	}
@@ -698,6 +731,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 		state.Verification.Deliveries[0].PullRequest != 43 || len(state.Verification.Deliveries[0].Checks) != 0 {
 		t.Fatalf("Dispatch should show the queued delivery with no missing checks: %+v, verification %+v, %v", state, state.Verification, err)
 	}
+	checkBeforeRecovery(passedNotice, "passed-last-check", http.StatusInternalServerError)
 	if notices := receive("queued-notice-after-last-check-passed"); len(notices) != 0 {
 		t.Errorf("the passing delivery's queued list was published: %q", notices)
 	}
@@ -779,6 +813,14 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	apply(intake.DaemonBooted{Boot: 7}, "boot-after-successor-architect")
 	applyFinalized(owed)
 	await("replayed-after-successor-architect")
+
+	recordResult(second, "fail", github.commitOnMain(fmt.Sprintf("%040x", 1052)))
+	recovering, owedNotice := queueNotice(43, laterMerge)
+	checkBeforeRecovery(owedNotice, "still-owed", http.StatusInternalServerError, http.StatusForbidden, http.StatusTooManyRequests)
+	await("still-owed-after-recovery", reason(43, laterMerge, second))
+	checkNoticeFinished(owedNotice)
+	applyFinalized(recovering)
+	await("still-owed-replay-after-recovery")
 	if state, err := client.ReadCloseState(ctx, issue); err != nil || state.State != "open" || state.Request != nil {
 		t.Fatalf("the architect's notices must arrive before a close request: %+v, %v", state, err)
 	}
