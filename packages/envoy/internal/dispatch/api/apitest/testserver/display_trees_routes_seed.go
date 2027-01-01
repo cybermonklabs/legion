@@ -245,6 +245,23 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		"/api/v2/issues/"+issue+"/node-operations", map[string]any{"ops": []map[string]any{{
 			"op": "create", "kind": "supersession", "under": "dispatch://" + issue + "/ask/" + placed.ID, "of": "answer",
 		}}}, http.StatusOK)
+	withdrawn := apitest.DecodeBody[model.Ask](t, write("an ask placed under the issue, whose answer will be withdrawn", http.MethodPost,
+		"/api/v1/issues/"+issue+"/asks", map[string]any{
+			"question": "Which **choice** will we take back?",
+			"options":  []map[string]string{{"label": "The *first* choice"}, {"label": "The second choice"}},
+			"under":    "dispatch://" + issue,
+		}, http.StatusCreated))
+	state := "/api/v2/asks/" + withdrawn.ID + "/state"
+	prior := apitest.DecodeBody[model.Ask](t, write("answer the ask with its chosen label and text", http.MethodPut,
+		state, map[string]any{
+			"state": "answered", "selected": []string{"The *first* choice"},
+			"text": "The **first** choice will come back off the record.", "expected_edited_at": nil,
+		}, http.StatusOK))
+	if prior.Answer == nil {
+		t.Fatal("the ask did not return the answer to withdraw")
+	}
+	write("withdraw the placed ask's answer", http.MethodPut, state,
+		map[string]string{"state": "open", "expected_answer_at": prior.Answer.At.Format(time.RFC3339Nano)}, http.StatusOK)
 
 	described := apitest.DecodeBody[model.Ask](t, write("an open ask with two described options", http.MethodPost,
 		"/api/v1/issues/"+issue+"/asks", map[string]any{
