@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -850,6 +851,36 @@ func (w *TaskWorkflow) ReviewComparisonSubject(a *TaskAttempt, placement *report
 	return subject
 }
 
+// LaunchTurn is where a launch number stands among the launches of a task attempt. A seal consumes its
+// number, so a launch after sealed numbers stands where the first of them would have stood.
+type LaunchTurn struct {
+	Number int64
+	// First is the attempt's first launch, confirmed already or not.
+	First bool
+	// Next is a launch that the attempt does not hold yet and that comes right after its latest one, or is its first.
+	Next bool
+}
+
+// LaunchTurn reads where a launch number stands among the launches and the sealed numbers of an attempt.
+func (w *TaskWorkflow) LaunchTurn(ctx context.Context, q store.Queryer, a *TaskAttempt, number int64) (LaunchTurn, error) {
+	turn := LaunchTurn{Number: number}
+	latest, want := a.LatestLaunch(), int64(1)
+	if latest != nil {
+		if number <= latest.Number {
+			turn.First = number == a.Launches[0].Number
+			return turn, nil
+		}
+		want = latest.Number + 1
+	}
+	err := q.QueryRow(ctx, `select count(*) = $4::bigint - $3::bigint
+			and not coalesce(bool_or(launch = $4), false)
+		from workflow_run_launch_seals
+		where issue_key = $1 and run_id = $2 and launch between $3 and $4`,
+		w.Issue, a.ID, want, number).Scan(&turn.Next)
+	turn.First = turn.Next && latest == nil
+	return turn, err
+}
+
 func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch, evidence *report.ReviewComparison, supportsComparison bool) (report.Confirmation, error) {
 	confirmation := report.Confirmation{Placement: launch.Placement}
 	if launch.DurableReports {
@@ -864,27 +895,11 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 		return report.Confirmation{}, ErrTaskStale
 	}
 	if latest == nil || launch.Number > latest.Number {
-		want := int64(1)
-		if latest != nil {
-			want = latest.Number + 1
-			if !latest.Retired {
-				return report.Confirmation{}, ErrTaskStale
-			}
-		}
-		if launch.Number < want {
-			return report.Confirmation{}, ErrTaskStale
-		}
-		// A seal consumes its exact number. Every number before the requested one must be accounted for.
-		var available bool
-		err := tx.QueryRow(ctx, `select count(*) = $4::bigint - $3::bigint
-				and not coalesce(bool_or(launch = $4), false)
-			from workflow_run_launch_seals
-			where issue_key = $1 and run_id = $2 and launch between $3 and $4`,
-			w.Issue, a.ID, want, launch.Number).Scan(&available)
+		turn, err := w.LaunchTurn(ctx, tx, a, launch.Number)
 		if err != nil {
 			return report.Confirmation{}, err
 		}
-		if !available {
+		if !turn.Next || latest != nil && !latest.Retired {
 			return report.Confirmation{}, ErrTaskStale
 		}
 		var pullBase *string
