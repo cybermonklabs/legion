@@ -31,8 +31,10 @@ func (w *callerWorld) markProject(t *testing.T, project string) marksOnProject {
 	}
 	marked := marksOnProject{issue: issue, document: document("Plan"), unread: document("Notes"), session: "ses_marked_" + uuid.NewString()[:8]}
 	w.placeSession(t, marked.session, project)
-	ask := apitest.CreateAnswerListAsk(t, w.handler, issue, "Which way does "+project+" go?")
-	marked.ask = apitest.AnswerPartAsk(t, w.handler, ask, "alice", nil, "Left.").ID
+	opened := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
+		map[string]any{"question": "Which way does " + project + " go?"}, "alice")
+	apitest.RequireTaken(t, "open a question in "+project, opened, http.StatusCreated)
+	marked.ask = apitest.AnswerPartAsk(t, w.handler, apitest.DecodeBody[model.Ask](t, opened), "alice", nil, "Left.").ID
 	return marked
 }
 
