@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"time"
@@ -26,7 +25,7 @@ const boundedBy = `set_config('statement_timeout', $1, true)`
 // after it, and the next text that the connection parses without a name, or its next simple query,
 // ends it.
 type PlannedStatement struct {
-	conn        *pgx.Conn
+	tx          *classedTx
 	tracer      pgx.QueryTracer
 	sql         string
 	args        []any
@@ -39,28 +38,38 @@ type PlannedStatement struct {
 // that the statement gets with all of them. It runs the statement once with the open arguments null,
 // because PostgreSQL plans it only then; with them null it must read next to nothing. Planning waits
 // for a lock on a table of the statement, so it has a bound of its own. The transaction keeps that
-// bound, and plans each later statement for any argument too (plan_cache_mode).
+// bound, and plans each later statement for any argument too (plan_cache_mode). Since planning runs the
+// statement too, it takes only a read, in a transaction that began read-only. The plan and each run are
+// judged and recorded as the statement is without its constants.
 func (p *Pool) PlanTxStatement(ctx context.Context, tx pgx.Tx, bound time.Duration, sql string, args []any, open ...int) (*PlannedStatement, error) {
 	return p.conn.PlanTxStatement(ctx, tx, bound, sql, args, open...)
 }
 
 func (c baseConn) PlanTxStatement(ctx context.Context, tx pgx.Tx, bound time.Duration, sql string, args []any, open ...int) (*PlannedStatement, error) {
-	tx, err := pooledTx(tx, func() error { return requireStatementRules(ctx, sql) })
-	if err != nil {
-		return nil, err
+	opened, ok := tx.(*classedTx)
+	if !ok {
+		return nil, fmt.Errorf("store: a %T plans no statement ahead", tx)
 	}
-	if _, err := tx.Exec(ctx, plansForAnyArgument, milliseconds(bound)); err != nil {
-		return nil, err
+	if !opened.state.readOnly {
+		return nil, &RefusedMethodError{Method: "a statement planned ahead in a transaction that did not begin read-only"}
 	}
-	conn := tx.Conn()
-	if conn.PgConn().ParameterStatus("standard_conforming_strings") != "on" || conn.PgConn().ParameterStatus("client_encoding") != "UTF8" {
-		return nil, fmt.Errorf("store: a statement planned ahead quotes its arguments, which needs standard_conforming_strings and UTF8")
+	if class := statementClasses.of(sql).class; class != Read {
+		return nil, &RefusedMethodError{Method: fmt.Sprintf("a statement of the class %s planned ahead", class)}
 	}
 	text, err := withConstants(sql, args, open)
 	if err != nil {
 		return nil, err
 	}
-	planned := &PlannedStatement{conn: conn, tracer: conn.Config().Tracer, sql: sql, args: slices.Clone(args), open: open}
+	if _, err := opened.Exec(ctx, plansForAnyArgument, milliseconds(bound)); err != nil {
+		return nil, err
+	}
+	sent, err := opened.record(ctx, sql, args)
+	if err != nil {
+		return nil, err
+	}
+	defer sent()
+	conn := opened.inner.Conn()
+	planned := &PlannedStatement{tx: opened, tracer: conn.Config().Tracer, sql: sql, args: slices.Clone(args), open: open}
 	if planned.tracer != nil {
 		ctx = planned.tracer.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: PlansAhead + sql})
 	}
@@ -74,7 +83,7 @@ func (c baseConn) PlanTxStatement(ctx context.Context, tx pgx.Tx, bound time.Dur
 
 func (p *PlannedStatement) plan(ctx context.Context, text string) error {
 	var err error
-	if p.description, err = p.conn.PgConn().Prepare(ctx, "", text, nil); err != nil {
+	if p.description, err = p.conn().PgConn().Prepare(ctx, "", text, nil); err != nil {
 		return err
 	}
 	rows, err := p.send(ctx, make([]any, len(p.open)))
@@ -88,26 +97,34 @@ func (p *PlannedStatement) plan(ctx context.Context, text string) error {
 // Query runs the statement with its open arguments, in the order in which open named them, under a
 // statement timeout of bound. A named statement sets that timeout whatever the connection's query mode
 // is, because in every other mode it would end the planned statement. The pool's tracer gets the text
-// and every argument, as for a statement that pgx sends.
+// and every argument, as for a statement that pgx sends. Once the transaction ended, it answers
+// pgx.ErrTxClosed.
 func (p *PlannedStatement) Query(ctx context.Context, bound time.Duration, values ...any) (pgx.Rows, error) {
-	if _, err := p.conn.Exec(ctx, "select "+boundedBy, pgx.QueryExecModeCacheStatement, milliseconds(bound)); err != nil {
+	if _, err := p.tx.Exec(ctx, "select "+boundedBy, pgx.QueryExecModeCacheStatement, milliseconds(bound)); err != nil {
 		return nil, err
 	}
 	for at, number := range p.open {
 		p.args[number-1] = values[at]
 	}
+	sent, err := p.tx.record(ctx, p.sql, p.args)
+	if err != nil {
+		return nil, err
+	}
+	defer sent()
 	if p.tracer != nil {
-		ctx = p.tracer.TraceQueryStart(ctx, p.conn, pgx.TraceQueryStartData{SQL: p.sql, Args: p.args})
+		ctx = p.tracer.TraceQueryStart(ctx, p.conn(), pgx.TraceQueryStartData{SQL: p.sql, Args: p.args})
 	}
 	rows, err := p.send(ctx, values)
 	if err != nil {
 		p.trace(ctx, pgx.TraceQueryEndData{Err: err})
 		return nil, err
 	}
-	return &tracedRows{Rows: rows, conn: p.conn, end: func(tag pgconn.CommandTag, err error) {
+	return refusingRows(&tracedRows{Rows: rows, conn: p.conn(), end: func(tag pgconn.CommandTag, err error) {
 		p.trace(ctx, pgx.TraceQueryEndData{CommandTag: tag, Err: err})
-	}}, nil
+	}}), nil
 }
+
+func (p *PlannedStatement) conn() *pgx.Conn { return p.tx.inner.Conn() }
 
 func milliseconds(bound time.Duration) string {
 	return strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10)
@@ -115,20 +132,18 @@ func milliseconds(bound time.Duration) string {
 
 func (p *PlannedStatement) send(ctx context.Context, values []any) (pgx.Rows, error) {
 	var builder pgx.ExtendedQueryBuilder
-	if err := builder.Build(p.conn.TypeMap(), p.description, values); err != nil {
+	if err := builder.Build(p.conn().TypeMap(), p.description, values); err != nil {
 		return nil, fmt.Errorf("store: encode the open arguments of statement %q: %w", p.sql, err)
 	}
-	reader := p.conn.PgConn().ExecPrepared(ctx, "", builder.ParamValues, builder.ParamFormats, builder.ResultFormats)
-	return pgx.RowsFromResultReader(p.conn.TypeMap(), reader), nil
+	reader := p.conn().PgConn().ExecPrepared(ctx, "", builder.ParamValues, builder.ParamFormats, builder.ResultFormats)
+	return pgx.RowsFromResultReader(p.conn().TypeMap(), reader), nil
 }
 
 func (p *PlannedStatement) trace(ctx context.Context, data pgx.TraceQueryEndData) {
 	if p.tracer != nil {
-		p.tracer.TraceQueryEnd(ctx, p.conn, data)
+		p.tracer.TraceQueryEnd(ctx, p.conn(), data)
 	}
 }
-
-var argumentNumbers = regexp.MustCompile(`\$([0-9]+)`)
 
 func withConstants(sql string, args []any, open []int) (string, error) {
 	constants := make([]string, len(args))
@@ -143,19 +158,7 @@ func withConstants(sql string, args []any, open []int) (string, error) {
 		}
 		constants[at] = constant
 	}
-	var unknown string
-	text := argumentNumbers.ReplaceAllStringFunc(sql, func(param string) string {
-		number, err := strconv.Atoi(param[1:])
-		if err != nil || number < 1 || number > len(constants) {
-			unknown = param
-			return param
-		}
-		return constants[number-1]
-	})
-	if unknown != "" {
-		return "", fmt.Errorf("store: a statement planned ahead has %d arguments and names %s", len(args), unknown)
-	}
-	return text, nil
+	return replaceParameters(sql, len(args), func(number int) string { return constants[number-1] })
 }
 
 func constantOf(arg any) (string, error) {

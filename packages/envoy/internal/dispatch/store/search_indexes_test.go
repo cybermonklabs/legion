@@ -1360,9 +1360,7 @@ func TestASearchIndexBuildSendsItsClientNoMessage(t *testing.T) {
 			notices = append(notices, notice.Message)
 		}
 	})
-	if _, err := recording.Pool.Exec(ctx, `do $$ begin raise notice 'the record sees a notice'; end $$`); err != nil {
-		t.Fatalf("raise the notice that shows the record works: %v", err)
-	}
+	execScript(t, ctx, recording, "raise the notice that shows the record works", `do $$ begin raise notice 'the record sees a notice'; end $$`)
 	mu.Lock()
 	seen := slices.Clone(notices)
 	notices = nil

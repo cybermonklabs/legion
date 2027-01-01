@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -99,7 +100,7 @@ func (s *Server) shareSearchReads(ctx, apart context.Context, snapshot string, p
 func (r *sharedReads) begin(ctx context.Context, wait time.Duration, snapshot string) (outcome string, err error) {
 	acquire, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	if r.beside, err = r.pool.BeginReadBeside(ctx, acquire, snapshot); err == nil {
+	if r.beside, err = asof.BeginImportAtOnce(ctx, acquire, r.pool, snapshot); err == nil {
 		err = setSearchScanAtACut(ctx, r.beside, searchScanSettings(r.parameters.readScan(searchMeaningScan), r.left()))
 	}
 	switch {

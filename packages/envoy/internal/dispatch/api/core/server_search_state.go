@@ -19,7 +19,7 @@ type ServerSearchState struct {
 	ForceMeaningVectorWalk      bool                                                                   `json:"-" dispatch:"private"`
 	MeaningArmsInline           bool                                                                   `json:"-" dispatch:"private"`
 	MeaningArmsExport           string                                                                 `json:"-" dispatch:"private"`
-	BeforeMeaningArmsOpen       func(open string) string                                               `json:"-" dispatch:"private"`
+	BeforeMeaningArmsOpen       func(snapshot, settings string) (string, string)                       `json:"-" dispatch:"private"`
 	MeaningArmsAcquire          time.Duration                                                          `json:"-" dispatch:"private"`
 	MeaningQueueHelpers         int                                                                    `json:"-" dispatch:"private"`
 	MeaningColdBudget           time.Duration                                                          `json:"-" dispatch:"private"`
