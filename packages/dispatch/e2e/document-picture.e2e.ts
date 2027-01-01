@@ -43,6 +43,9 @@ function capturing(source: string): { code: string; rewritten: number } {
 test.describe.configure({ mode: "default" });
 
 for (const { count, rate } of [
+  { count: 10000, rate: 1 },
+  { count: 20000, rate: 1 },
+  { count: 5000, rate: 4 },
   { count: 10000, rate: 4 },
   { count: 20000, rate: 2 },
 ]) {
@@ -114,8 +117,12 @@ for (const { count, rate } of [
           const tasks = window.__loadTasks ?? [];
           const say = ({ at, blocks, ms }: { at: number; ms: number; blocks: number }) =>
             `${blocks}@${at}+${ms}`;
+          const loading = tasks.filter(({ blocks }) => blocks > 0 && blocks < 1_000_000);
+          const counts = new Set(loading.map(({ blocks }) => blocks));
+          const whole = Math.max(...counts);
+          const during = loading.filter(({ blocks }) => blocks < whole).map(({ ms }) => ms);
           const longest = [...tasks].sort((left, right) => right.ms - left.ms).slice(0, 8);
-          return `${tasks.length} long tasks; longest ${longest.map(say).join(" ")}; first ${tasks.slice(0, 14).map(say).join(" ")}; last ${tasks.slice(-8).map(say).join(" ")}`;
+          return `${counts.size} different counts of blocks; longest while it loads ${Math.max(0, ...during)} ms; ${tasks.length} long tasks; longest ${longest.map(say).join(" ")}; first ${tasks.slice(0, 14).map(say).join(" ")}; last ${tasks.slice(-8).map(say).join(" ")}`;
         })
       );
       if (whole) {
