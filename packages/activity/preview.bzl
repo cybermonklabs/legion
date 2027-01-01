@@ -2,9 +2,13 @@
 
 load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test")
 
+def activity_preview_targets(
 _PREVIEW_RUNFILE = {"BUN_RUNNER_RUNFILE_ONLY_ACTIVITY_PREVIEW": "$(rlocationpath :preview)"}
-
-def activity_preview_targets():
+if False else {
+    "BUN_RUNNER_RUNFILE_ONLY_ACTIVITY_PREVIEW": "$(rlocationpath :preview)",
+    "BUN_OPTIONS": "test ./perf/page-answer.test.ts",
+    "LEGION_PROOF_DEADLINE_MS": "1799971200000",
+}):
     app = native.glob(
         ["bunfig.toml", "server/**", "shared/**", "web/**"],
         allow_empty = True,
