@@ -109,9 +109,9 @@ func madeUpReadings(s *core.Server) core.RouteRow {
 				Query: core.AsOfQuery{}, Shape: answer, RefusalForm: core.RefusalProblem,
 				Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
 				Handler: func(w http.ResponseWriter, r *http.Request) {
-					var title string
-					if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select title from issues where key = $1`, r.PathValue("key")).Scan(&title); err != nil {
-						s.WriteHandlerError(w, r, err)
+					title, key := "", r.PathValue("key")
+					if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select title from issues where key = $1`, key).Scan(&title); err != nil {
+						s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 						return
 					}
 					core.WriteJSON(w, http.StatusOK, madeUpReading{Reading: title})
