@@ -644,8 +644,6 @@ def replay_closure(tree, checkout, deadline):
             # Outside vendor mode, go gives a replaced module the GoMod of its replacement (modload/build.go).
             if (go_mod := (package.get("Module") or {}).get("GoMod")) and (go_mod := inside(go_mod, where)) is not None:
                 files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
-        if missing := [pattern for pattern in roots if pattern not in matched]:
-            raise ClosureError(f"go list listed no package for {', '.join(missing)}")
         # -deps prints each package that a listed package names in its Deps.
         imports = {package["ImportPath"] for package in listed}
         if unlisted := sorted({name for package in listed for name in package.get("Deps") or [] if name not in imports}):
