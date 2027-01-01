@@ -496,7 +496,9 @@ func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
 // Code starts for the end of a task. The runner takes a signal of the program only after the program has read the
 // message, and a daemon's read can fall between the two, so the test reads the gate there too. At running the runner
 // has not opened the turn yet, so the end itself must still hold the gate. Before the turn says anything, the runner
-// has opened it at running, and the end still holds the gate as well. At idle the turn is still open.
+// has opened it at running, and the end still holds the gate as well. At the turn's result the turn is still open.
+// The runner ends the turn at that result, so at idle only the save of its end can still hold the gate, and the end
+// of the task no longer does.
 func TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -532,22 +534,24 @@ func TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn(t *testing.
 		close(said)
 		pass(time.Second)
 		mu.Lock()
-		running, idle, read := between["running"], between["idle"], len(between)
+		running, result, idle, read := between["running"], between["result"], between["idle"], len(between)
 		mu.Unlock()
-		if read != 2 {
-			t.Fatalf("the gate was read between the program and the runner at %d states, want running and idle: %+v", read, between)
+		if read != 3 {
+			t.Fatalf("the gate was read between the program and the runner at %d messages, want running, the result and idle: %+v", read, between)
 		}
 		wantAdmission(t, running, agentrun.Admission{JobsRunning: true})
 		wantAdmission(t, taken, agentrun.Admission{TurnOpen: true, JobsRunning: true})
-		wantAdmission(t, idle, agentrun.Admission{TurnOpen: true})
+		wantAdmission(t, result, agentrun.Admission{TurnOpen: true, JobsRunning: true})
+		idle.TurnOpen = false
+		wantAdmission(t, idle, agentrun.Admission{})
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
 		wantPrompts(t, r)
 	})
 }
 
-// readsBetween calls read with each state of Claude Code, running or idle, when the program has read it and the runner
-// has not. It reads the state message itself: the request of a turn that Claude Code starts itself also says that a
-// turn runs, and by then the runner has opened the turn at the state.
+// readsBetween calls read with each state of Claude Code, running or idle, and with its result, when the program has
+// read it and the runner has not. It reads the messages themselves: the request of a turn that Claude Code starts
+// itself also says that a turn runs, and by then the runner has opened the turn at the state.
 type readsBetween struct {
 	agentrun.Program
 	read func(state string)
@@ -557,13 +561,17 @@ func (p readsBetween) Extension(method string, params json.RawMessage) agentrun.
 	signal := p.Program.Extension(method, params)
 	var raw struct {
 		Message struct {
+			Type    string `json:"type"`
 			Subtype string `json:"subtype"`
 			State   string `json:"state"`
 		} `json:"message"`
 	}
-	if json.Unmarshal(params, &raw) == nil && raw.Message.Subtype == "session_state_changed" &&
-		(raw.Message.State == "running" || raw.Message.State == "idle") {
+	switch {
+	case json.Unmarshal(params, &raw) != nil:
+	case raw.Message.Subtype == "session_state_changed" && (raw.Message.State == "running" || raw.Message.State == "idle"):
 		p.read(raw.Message.State)
+	case raw.Message.Type == "result":
+		p.read("result")
 	}
 	return signal
 }
