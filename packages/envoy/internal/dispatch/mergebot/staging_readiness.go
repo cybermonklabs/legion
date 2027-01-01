@@ -133,6 +133,13 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	conflictOnly := false
 	if deferConflict {
 		conflictOnly = !found && windowPermitsLandingWithoutAdmission(seen.evaluation, pr)
+		// The landing merges the tested head in git just before its merge call (mergesInGit), and
+		// that merge decides the conflict: a member in conflict leaves with the files as its reason
+		// (dispatch://INFRA-7964/spec#r-land). So the git worker's answer that the head conflicts
+		// with main is not a reason to refuse the member here.
+		if pr.GitConflictsAt(base) {
+			pr = pr.WithGitClean()
+		}
 	}
 	peerPending := !conflictOnly && (!found || admission.Kind == mergewindow.NotJudged) && windowReadPending(seen.evaluation, member, b.now)
 	var gate *mergewindow.Admission
