@@ -214,6 +214,13 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		}, 1, "the bot named //c:c_test, which did not fail in the second run of the planted group " + p},
 		{"planted-group-failed-naming-no-test", nil, func(w *shadowWorld) { left(w, own(104, "a4a4", "")) }, 1,
 			"the bot failed the planted group " + p + " with #104 and named no failed test"},
+		{"planted-group-of-one-member", nil, func(w *shadowWorld) {
+			w.resetPushes(p)
+			w.staging(p).Members = []goalMember{{Number: 104, Head: sha("a4a4")}}
+			w.groupOf(shadowPlantedGroupID).Members = []goalMember{{Number: 104, Head: sha("a4a4")}}
+			w.push(p, 1, "first", nil, 0, map[string]string{shadowC: "FAILED"}, map[string][]string{shadowC: {"planted-c"}})
+			w.push(p, 2, "second_run", []string{shadowC}, 1, map[string]string{shadowC: "FAILED"}, map[string][]string{shadowC: {"planted-c"}})
+		}, 1, "the planted staging " + p + " holds #104; it must hold at least two pull requests, so that the bot shows which member broke the group"},
 
 		{"no-comment-before-the-start", nil, func(w *shadowWorld) { w.comments[0].CreatedAt = shadowTime("2026-12-24T11:30:00Z") }, 1,
 			comment + "#104 and //c:c_test\n"},
