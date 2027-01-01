@@ -17,47 +17,48 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 )
 
 func TestEachCallerWritesAHandoffAtBothAddressesAlike(t *testing.T) {
 	t.Parallel()
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
-	for _, server := range []callerServer{{}, {public: true}} {
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	for _, server := range []callerfixture.CallerServer{{}, {Public: true}} {
 		t.Run(server.String(), func(t *testing.T) {
 			t.Parallel()
-			w := newCallerWrites(t, server, service, iap, callerQuiet)
-			issue := w.tour.Issue(t).Key
+			w := callerfixture.NewCallerWrites(t, server, service, iap, callerfixture.CallerQuiet)
+			issue := w.Tour.Issue(t).Key
 			project := core.LegionProjectOfForTest(issue)
-			w.privatize(t)
-			target := callerTarget{project: project, projects: []string{project}, session: w.session}
+			w.Privatize(t)
+			target := callerfixture.CallerTarget{Project: project, Projects: []string{project}, Session: w.Session}
 			written := map[string]bool{}
 			for _, sent := range []struct {
 				name string
 				body map[string]any
 			}{
 				{"naming no writer", map[string]any{}},
-				{"naming a session as its writer", map[string]any{"actor": map[string]any{"kind": "session", "id": w.session}}},
+				{"naming a session as its writer", map[string]any{"actor": map[string]any{"kind": "session", "id": w.Session}}},
 				{"naming the session of a step", map[string]any{"step_session": "ses_caller_step0001"}},
 			} {
-				for _, kind := range capturedCallers {
-					if kind.only != nil {
+				for _, kind := range callerfixture.CapturedCallers() {
+					if kind.Only != nil {
 						continue
 					}
-					write := func(inBody bool) (callerReply, string, string) {
+					write := func(inBody bool) (callerfixture.CallerReply, string, string) {
 						body := maps.Clone(sent.body)
 						body["phase"], body["body"] = "plan", `{"plan":"a caller's"}`
 						pattern, _ := apitest.HandoffWriteV2(inBody, "{key}", body)
 						path, member := apitest.HandoffWriteV2(inBody, issue, body)
-						request := kind.present(t, w, callerSend{method: http.MethodPost, target: path, body: member,
-							header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}, target)
+						request := kind.Present(t, w, callerfixture.CallerSend{Method: http.MethodPost, Target: path, Body: member,
+							Header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}, target)
 						answer := httptest.NewRecorder()
-						w.handler.ServeHTTP(answer, request)
+						w.Handler.ServeHTTP(answer, request)
 						said := ""
 						if answer.Code >= http.StatusBadRequest {
 							said = strings.ReplaceAll(answer.Body.String(), request.Header.Get(contracts.IdempotencyKeyHeader), "the key")
 						}
-						return callerReplyOf(t, http.MethodPost+" "+pattern, answer.Code, answer.Result().Header, answer.Body, request.Header.Get(contracts.IdempotencyKeyHeader)),
-							said, strings.Join(w.strings(t, `
+						return callerfixture.CallerReplyOf(t, http.MethodPost+" "+pattern, answer.Code, answer.Result().Header, answer.Body, request.Header.Get(contracts.IdempotencyKeyHeader)),
+							said, strings.Join(w.Strings(t, `
 								delete from handoffs where issue_key = $1
 								returning concat_ws(' ', phase, version, body, author::text, step_session)`, issue), "\n")
 					}
@@ -66,22 +67,22 @@ func TestEachCallerWritesAHandoffAtBothAddressesAlike(t *testing.T) {
 					oldSaid = strings.ReplaceAll(oldSaid, "POST /api/v2/issues/{key}/handoffs", "POST /api/v2/handoffs")
 					reply, said, row := write(true)
 					if reply != oldReply || said != oldSaid {
-						t.Errorf("%s, %s: /handoffs answers %s\n\t%s\nwant the answer of the issue's address, %s\n\t%s", kind.id, sent.name, reply, said, oldReply, oldSaid)
+						t.Errorf("%s, %s: /handoffs answers %s\n\t%s\nwant the answer of the issue's address, %s\n\t%s", kind.Id, sent.name, reply, said, oldReply, oldSaid)
 					}
 					if row != oldRow {
-						t.Errorf("%s, %s: /handoffs stores %q, want what the issue's address stores, %q", kind.id, sent.name, row, oldRow)
+						t.Errorf("%s, %s: /handoffs stores %q, want what the issue's address stores, %q", kind.Id, sent.name, row, oldRow)
 					}
-					if (oldRow != "") != (oldReply.status == http.StatusCreated) {
-						t.Errorf("%s, %s: the issue's address answers %s and stores %q", kind.id, sent.name, oldReply, oldRow)
+					if (oldRow != "") != (oldReply.Status == http.StatusCreated) {
+						t.Errorf("%s, %s: the issue's address answers %s and stores %q", kind.Id, sent.name, oldReply, oldRow)
 					}
-					written[kind.id+", "+sent.name] = oldRow != ""
+					written[kind.Id+", "+sent.name] = oldRow != ""
 				}
 			}
 			for call, want := range map[string]bool{
 				"daemon, naming no writer":                     true,
 				"daemon, naming the session of a step":         true,
 				"session-own, naming no writer":                true,
-				"shared, naming a session as its writer":       server.public,
+				"shared, naming a session as its writer":       server.Public,
 				"session-own, naming the session of a step":    false,
 				"daemon-other, naming the session of a step":   false,
 				"cookie, naming no writer":                     false,
