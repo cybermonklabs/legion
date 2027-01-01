@@ -6,15 +6,18 @@ const MIGRATIONS = join(
   import.meta.dir,
   "../../../../packages/envoy/internal/dispatch/store/migrations"
 );
-const READ_TABLES = [
+const READ_RELATIONS = [
   "comments",
   "comment_mentions",
   "comment_deliveries",
   "delivery_intents",
   "events",
+  "event_delivery_state",
+  "event_delivery",
 ];
-const OF_THOSE_TABLES = [
+const OF_THOSE_RELATIONS = [
   "20261231211518_baseline.up.sql",
+  "20261229085819_event_delivery_state.up.sql",
   "20261230200000_delivery_intents_comment_relay_first_tried_at.up.sql",
   "20261230200003_comment_deliveries_acts.up.sql",
   "20261230200016_comments_moved.up.sql",
@@ -204,12 +207,14 @@ function statementAt(text: string, start: number): string {
 
 async function migrate(sql: SQL): Promise<void> {
   const statements: string[] = [];
-  for (const file of OF_THOSE_TABLES) {
+  for (const file of OF_THOSE_RELATIONS) {
     const text = await readFile(join(MIGRATIONS, file), "utf8");
-    for (const match of text.matchAll(/^(?:create|alter) table (?:only )?(?:public\.)?(\w+)/gim)) {
+    for (const match of text.matchAll(
+      /^(?:create view|(?:create|alter) table(?: only)?) (?:public\.)?(\w+)/gim
+    )) {
       const statement = statementAt(text, match.index);
       const ofAnotherObject = /\breferences\b|\bnextval\b|\btrigger\b/i.test(statement);
-      if (READ_TABLES.some((table) => table === match[1]) && !ofAnotherObject) {
+      if (READ_RELATIONS.some((relation) => relation === match[1]) && !ofAnotherObject) {
         statements.push(statement);
       }
     }
