@@ -683,6 +683,17 @@ func readableComment(viewer string, atCut bool) string {
 	  and (c.issue_key is not null or c.artifact_id is not null or not ` + access.ViewerFlag(viewer, "private") + ` or ` + access.CommentClause("c", "true", viewer) + `))`
 }
 
+// commentOf joins to each item the comment c whose id is the text expression id. The offset makes that one lookup of
+// comments_id_text for each item: as a plain join the planner reads the whole index where it prices the table as small or the
+// items as many, and every session asks for its answers all the time. At a cut comments is the shadow of that moment, which
+// has no index to look an id up in.
+func commentOf(id string, atCut bool) string {
+	if atCut {
+		return `join comments c on c.id::text = ` + id
+	}
+	return `cross join lateral (select * from comments where comments.id::text = ` + id + ` offset 0) c`
+}
+
 func deliveredAsMessage(bound string) string {
 	receipts := postReceipts("reached", "c.id::text")
 	if bound != "" {
@@ -766,7 +777,7 @@ func itemRows(viewer string, atCut bool, reader readerFlags, bound string) strin
 	       ` + targeted + `
 	from comment_ids x
 	full join failed_receipt_ids s on s.id = x.id
-	join comments c on c.id::text = coalesce(x.id, s.id)
+	` + commentOf("coalesce(x.id, s.id)", atCut) + `
 	left join ` + askrows.Judged(askrows.ID, askrows.Author, askrows.Question) + ` a on a.id = c.ask_id` + postOwnerJoins("c", viewer, atCut) + `
 	-- offset 0 keeps the planner from repeating the receipt's read at each use of the kind.
 	cross join lateral (select ` + postKind(reader, bound) + ` as kind offset 0) post

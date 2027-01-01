@@ -1409,8 +1409,8 @@ func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
 	if joinsTheCursorsTable == positionQuery {
 		t.Fatal("the position names no read of the catch-up cursor's one row to replace")
 	}
-	const threadsByArray = "c.ask_id::text = any(array(select id from named where kind = 'thread' and id is not null))"
-	readsEveryComment := strings.Replace(touchedQuery, threadsByArray, strings.Replace(threadsByArray, "c.ask_id::text", "c.ask_id::text || ''", 1), 1)
+	const threadsByArray = "c.ask_id = any(array(select id::uuid from named"
+	readsEveryComment := strings.Replace(touchedQuery, threadsByArray, "c.ask_id::text || '' = any(array(select id from named", 1)
 	if readsEveryComment == touchedQuery {
 		t.Fatal("the walk names no read of a touched thread's comments by an array to replace")
 	}

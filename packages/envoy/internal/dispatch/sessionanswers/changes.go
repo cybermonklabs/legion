@@ -280,8 +280,9 @@ const cursorCheckQuery = `
 // delivery intents need no read of their own: a post's own intent adds or removes its item only at
 // the post's event and at an attempt's receipt, both of which name the post, and a Retry's or an
 // adoption's intent lists nothing (pendingIntents). A touched thread's comments are read by an
-// array of the thread ids, which Postgres reads through comments_ask_id_text whatever it estimates
-// of named: as a semi join it can hash every comment.
+// array of the thread ids, which Postgres reads through comments_ask_id whatever it estimates of
+// named: as a semi join it can hash every comment, and compared as text it can read the whole of
+// that index beside comments_ask_id_text, since the comparison implies its predicate.
 var touchedQuery = `
 	with logged as materialized (
 		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2
@@ -334,7 +335,7 @@ var touchedQuery = `
 	select kind, id from named where kind <> 'thread' and id is not null
 	union
 	select 'comment', c.id::text from comments c
-	where c.ask_id::text = any(array(select id from named where kind = 'thread' and id is not null))`
+	where c.ask_id = any(array(select id::uuid from named where kind = 'thread' and pg_input_is_valid(id, 'uuid')))`
 
 // touchedEvents reads the events that name the items an after read touched, by those ids alone: $3
 // the touched asks and $4 the touched comments, each through the index of its events' payload ids,
@@ -427,7 +428,7 @@ func reachStatement(reader readerFlags) string {
 	select ` + postKind(reader, "$7") + `, c.id::text
 	from comment_ids x
 	full join failed_receipt_ids s on s.id = x.id
-	join comments c on c.id::text = coalesce(x.id, s.id)` + postOwnerJoins("c", "$6", false) + `
+	` + commentOf("coalesce(x.id, s.id)", false) + postOwnerJoins("c", "$6", false) + `
 	where c.author->>'kind' = 'user' and c.created_at >= $2
 	  and (x.id is not null or exists (
 		select from comment_deliveries d
