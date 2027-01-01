@@ -262,24 +262,20 @@ func (s *Server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 	if query.Kind != nil {
 		kinds = []string{*query.Kind}
 	}
-	var marks []core.MarkV2
+	marks, total := []core.MarkV2{}, 0
 	for _, kind := range kinds {
-		wanted := map[string]bool{}
+		var ids []string
 		for _, id := range query.ID {
-			wanted[markTargetID(kind, id)] = true
+			ids = append(ids, markTargetID(kind, id))
 		}
-		of, err := s.MarksOf(r.Context(), actor, kind, nil)
+		page, held, err := s.MarksPage(r.Context(), actor, kind, ids, query.Limit-len(marks), max(query.Offset-total, 0))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		for _, mark := range of {
-			if len(wanted) == 0 || wanted[mark.ID] {
-				marks = append(marks, mark)
-			}
-		}
+		marks, total = append(marks, page...), total+held
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(marks, query.PageQuery))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(marks, total, query.PageQuery))
 }
 
 func (s *Server) getMarkV2(w http.ResponseWriter, r *http.Request) {
@@ -287,7 +283,8 @@ func (s *Server) getMarkV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	kind, id := r.PathValue("kind"), r.PathValue("id")
+	kind := r.PathValue("kind")
+	id := markTargetID(kind, r.PathValue("id"))
 	if !s.requireMarkTarget(w, r, kind, id) {
 		return
 	}
@@ -307,7 +304,7 @@ func (s *Server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.writeMarks(w, r, actor, writes); !ok {
 		return
 	}
-	mark, err := s.MarkOf(r.Context(), actor, r.PathValue("kind"), r.PathValue("id"))
+	mark, err := s.MarkOf(r.Context(), actor, writes[0].kind, writes[0].id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -408,7 +405,7 @@ func (s *Server) requestedMarks(w http.ResponseWriter, r *http.Request) (*http.R
 	var writes []markWrite
 	var err error
 	if kind := r.PathValue("kind"); kind != "" {
-		writes = []markWrite{{kind: kind, id: r.PathValue("id"), arm: core.V2BodyArm(r)}}
+		writes = []markWrite{{kind: kind, id: markTargetID(kind, r.PathValue("id")), arm: core.V2BodyArm(r)}}
 	} else if writes, err = core.V2Body[marksPatchV2Input](r).itemWrites(); err == nil {
 		r, err = s.markHiddenMarkTargets(r, writes)
 	}

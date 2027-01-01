@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `GET` and `PATCH /api/v2/me/marks/{kind}/{id}` find the mark of a document, thread, message or ask by each
+  form of its id. Before, an id in capitals was answered as if nothing was marked, right after the `PATCH`
+  that marked it too.
+time: 2027-01-01T00:00:00Z
+custom:
+  Issue: INFRA-7293
