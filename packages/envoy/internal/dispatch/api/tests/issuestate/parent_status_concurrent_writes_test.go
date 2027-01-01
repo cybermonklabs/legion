@@ -87,74 +87,100 @@ func (c *raceCodes) Add(key string) {
 	c.counts[key]++
 }
 
+// raceIssue is one issue of the tree that a case races over, and how it stands before each race.
+type raceIssue struct{ title, project, parent, status string }
+
+// fileRaceTree files tree once for all races of a case, since filing it takes longer than the race.
+func fileRaceTree(t *testing.T, rig testserver.RuleRig, tree []raceIssue) map[string]string {
+	t.Helper()
+	keys := make(map[string]string, len(tree))
+	for _, issue := range tree {
+		keys[issue.title] = rig.FileIn(t, issue.project, issue.title, "in_progress", keys[issue.parent])
+	}
+	return keys
+}
+
+// restoreRaceTree puts tree back as it stands before a race, and closes what earlier races filed.
+func restoreRaceTree(t *testing.T, rig testserver.RuleRig, tree []raceIssue, keys map[string]string) {
+	t.Helper()
+	stands := make(map[string]string, len(tree))
+	for _, issue := range tree {
+		stands[keys[issue.title]] = issue.status
+	}
+	if _, err := rig.Database.Pool.Exec(context.Background(), `
+		update issues set status = coalesce($1::jsonb ->> key, 'done'),
+			closed_at = case when coalesce($1::jsonb ->> key, 'done') = 'done' then now() end`, stands); err != nil {
+		t.Fatalf("put the tree back straight in the database: %v", err)
+	}
+}
+
 func TestRuleOneHoldsUnderConcurrentWrites(t *testing.T) {
 	t.Parallel()
+	const listed, unlisted = apitest.RuleProject, ruleUnlistedProject
+	create := func(i int, parent string) apitest.RuleWrite {
+		return apitest.RuleWrite{Method: http.MethodPost, Path: "/api/v1/issues", Body: map[string]any{"project": listed, "title": fmt.Sprintf("X %d", i), "parent": parent, "force": true}}
+	}
+	become := func(key, status string) apitest.RuleWrite {
+		return apitest.PatchOf(key, map[string]any{"status": status})
+	}
 	cases := []struct {
-		name  string
-		build func(t *testing.T, rig testserver.RuleRig, i int) []apitest.RuleWrite
+		name   string
+		tree   []raceIssue
+		writes func(t *testing.T, rig testserver.RuleRig, keys map[string]string, i int) []apitest.RuleWrite
 	}{
-		{"a1 close of P against a create under its closed unlisted child D", func(t *testing.T, rig testserver.RuleRig, i int) []apitest.RuleWrite {
-			p := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("P %d", i), "in_progress", "")
-			d := rig.FileIn(t, ruleUnlistedProject, fmt.Sprintf("D %d", i), "done", p)
-			return []apitest.RuleWrite{
-				apitest.PatchOf(p, map[string]any{"status": "done"}),
-				{Method: http.MethodPost, Path: "/api/v1/issues", Body: map[string]any{"project": apitest.RuleProject, "title": fmt.Sprintf("X %d", i), "parent": d, "force": true}},
-			}
-		}},
-		{"a2 close of P against a move of an open issue under its closed unlisted child D", func(t *testing.T, rig testserver.RuleRig, i int) []apitest.RuleWrite {
-			p := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("P %d", i), "in_progress", "")
-			d := rig.FileIn(t, ruleUnlistedProject, fmt.Sprintf("D %d", i), "done", p)
-			x := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("X %d", i), "todo", "")
-			return []apitest.RuleWrite{
-				apitest.PatchOf(p, map[string]any{"status": "done"}),
-				apitest.PatchOf(x, map[string]any{"parent": d}),
-			}
-		}},
-		{"a3 close of P against a create directly under P", func(t *testing.T, rig testserver.RuleRig, i int) []apitest.RuleWrite {
-			p := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("P %d", i), "in_progress", "")
-			return []apitest.RuleWrite{
-				apitest.PatchOf(p, map[string]any{"status": "done"}),
-				{Method: http.MethodPost, Path: "/api/v1/issues", Body: map[string]any{"project": apitest.RuleProject, "title": fmt.Sprintf("X %d", i), "parent": p, "force": true}},
-			}
-		}},
-		{"a4 close of P against a reopen of E below its closed unlisted child D", func(t *testing.T, rig testserver.RuleRig, i int) []apitest.RuleWrite {
-			p := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("P %d", i), "in_progress", "")
-			d := rig.FileIn(t, ruleUnlistedProject, fmt.Sprintf("D %d", i), "in_progress", p)
-			e := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("E %d", i), "done", d)
-			apitest.SetIssueStatus(t, rig.Handler, d, "done")
-			return []apitest.RuleWrite{
-				apitest.PatchOf(p, map[string]any{"status": "done"}),
-				apitest.PatchOf(e, map[string]any{"status": "todo"}),
-			}
-		}},
-		{"b1 two reopens under one closed chain", func(t *testing.T, rig testserver.RuleRig, i int) []apitest.RuleWrite {
-			g := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("G %d", i), "in_progress", "")
-			p := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("P %d", i), "in_progress", g)
-			c1 := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("C1 %d", i), "done", p)
-			c2 := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("C2 %d", i), "done", p)
-			apitest.SetIssueStatus(t, rig.Handler, p, "done")
-			apitest.SetIssueStatus(t, rig.Handler, g, "done")
-			return []apitest.RuleWrite{
-				apitest.PatchOf(c1, map[string]any{"status": "todo"}),
-				apitest.PatchOf(c2, map[string]any{"status": "todo"}),
-			}
-		}},
-		{"b2 close of P against a reopen of its closed child C", func(t *testing.T, rig testserver.RuleRig, i int) []apitest.RuleWrite {
-			p := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("P %d", i), "in_progress", "")
-			c := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("C %d", i), "done", p)
-			return []apitest.RuleWrite{
-				apitest.PatchOf(p, map[string]any{"status": "done"}),
-				apitest.PatchOf(c, map[string]any{"status": "todo"}),
-			}
-		}},
+		{
+			"a1 close of P against a create under its closed unlisted child D",
+			[]raceIssue{{"P", listed, "", "in_progress"}, {"D", unlisted, "P", "done"}},
+			func(_ *testing.T, _ testserver.RuleRig, keys map[string]string, i int) []apitest.RuleWrite {
+				return []apitest.RuleWrite{become(keys["P"], "done"), create(i, keys["D"])}
+			},
+		},
+		{
+			"a2 close of P against a move of an open issue under its closed unlisted child D",
+			[]raceIssue{{"P", listed, "", "in_progress"}, {"D", unlisted, "P", "done"}},
+			func(t *testing.T, rig testserver.RuleRig, keys map[string]string, i int) []apitest.RuleWrite {
+				moved := rig.FileIn(t, listed, fmt.Sprintf("X %d", i), "todo", "")
+				return []apitest.RuleWrite{become(keys["P"], "done"), apitest.PatchOf(moved, map[string]any{"parent": keys["D"]})}
+			},
+		},
+		{
+			"a3 close of P against a create directly under P",
+			[]raceIssue{{"P", listed, "", "in_progress"}},
+			func(_ *testing.T, _ testserver.RuleRig, keys map[string]string, i int) []apitest.RuleWrite {
+				return []apitest.RuleWrite{become(keys["P"], "done"), create(i, keys["P"])}
+			},
+		},
+		{
+			"a4 close of P against a reopen of E below its closed unlisted child D",
+			[]raceIssue{{"P", listed, "", "in_progress"}, {"D", unlisted, "P", "done"}, {"E", listed, "D", "done"}},
+			func(_ *testing.T, _ testserver.RuleRig, keys map[string]string, _ int) []apitest.RuleWrite {
+				return []apitest.RuleWrite{become(keys["P"], "done"), become(keys["E"], "todo")}
+			},
+		},
+		{
+			"b1 two reopens under one closed chain",
+			[]raceIssue{{"G", listed, "", "done"}, {"P", listed, "G", "done"}, {"C1", listed, "P", "done"}, {"C2", listed, "P", "done"}},
+			func(_ *testing.T, _ testserver.RuleRig, keys map[string]string, _ int) []apitest.RuleWrite {
+				return []apitest.RuleWrite{become(keys["C1"], "todo"), become(keys["C2"], "todo")}
+			},
+		},
+		{
+			"b2 close of P against a reopen of its closed child C",
+			[]raceIssue{{"P", listed, "", "in_progress"}, {"C", listed, "P", "done"}},
+			func(_ *testing.T, _ testserver.RuleRig, keys map[string]string, _ int) []apitest.RuleWrite {
+				return []apitest.RuleWrite{become(keys["P"], "done"), become(keys["C"], "todo")}
+			},
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newListedRuleRig(t)
 			codes := &raceCodes{}
+			keys := fileRaceTree(t, rig, c.tree)
 			for i := range raceIterations {
-				writes := c.build(t, rig, i)
+				restoreRaceTree(t, rig, c.tree, keys)
+				writes := c.writes(t, rig, keys, i)
 				fns := make([]func(), 0, len(writes))
 				for _, w := range writes {
 					fns = append(fns, func() { raceSend(t, rig, w, codes) })
