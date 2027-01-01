@@ -132,6 +132,9 @@ func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, ki
 	return queued, nil
 }
 
+const roleMessageOrders = `first_publish->'task_notice_target'->>'waiting_for_failure' is distinct from 'true'
+	and send_fault->>'` + taskBriefWaitKey + `' is distinct from 'true'`
+
 func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue string, message RoleMessage, id int64, session string) (bool, error) {
 	var failure TaskCheckFailure
 	if message.CheckFailure != nil {
@@ -141,7 +144,7 @@ func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue 
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
 		where issue = $1 and id < $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
 			and payload->>'role' = $2 and payload->'conflict' is null
-			and first_publish->'task_notice_target'->>'waiting_for_failure' is distinct from 'true'
+			and `+roleMessageOrders+`
 			and ($7 = '' or coalesce(first_publish->'task_notice_target'->>'session', '') in ('', $7))
 			and not ($6 <> '' and coalesce(payload->'checkFailure'->>'check', '') = ''
 				and starts_with(payload->>'body', 'The CI job for check '))
@@ -158,7 +161,7 @@ func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
 		where issue = $1 and id <> $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
 			and payload->>'role' = $2 and payload->'conflict' is null
-			and first_publish->'task_notice_target'->>'waiting_for_failure' is distinct from 'true'
+			and `+roleMessageOrders+`
 		order by id limit 1`, issue, role, except))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxRow{}, false, nil

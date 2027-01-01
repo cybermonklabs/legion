@@ -194,12 +194,19 @@ func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, 
 
 func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish, withholding *Withholding) (FirstPublish, error) {
 	var kept []byte
-	err := tx.QueryRow(ctx, `select first_publish from outbox where id = $1 and `+heldUnder("$2")+` for no key update`, id, leaseToken).Scan(&kept)
+	var briefWaiting bool
+	err := tx.QueryRow(ctx, `select first_publish, coalesce(send_fault ? '`+taskBriefWaitKey+`', false)
+		from outbox where id = $1 and `+heldUnder("$2")+` for no key update`, id, leaseToken).Scan(&kept, &briefWaiting)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, ErrOutboxLeaseLost)
 	}
 	if err != nil {
 		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, err)
+	}
+	if briefWaiting {
+		if _, err := tx.Exec(ctx, `update outbox set send_fault = nullif(send_fault - '`+taskBriefWaitKey+`', '{}'::jsonb) where id = $1`, id); err != nil {
+			return FirstPublish{}, fmt.Errorf("clear the brief wait of outbox row %d before publishing: %w", id, err)
+		}
 	}
 	if kept != nil {
 		var stored FirstPublish
@@ -273,6 +280,20 @@ func WaitForTaskNoticeFailure(ctx context.Context, tx pgx.Tx, row OutboxRow) err
 	}
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("mark the CI notice waiting for its check in outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
+const taskBriefWaitKey = "waiting_for_brief"
+
+func WaitForTaskNoticeBrief(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	tag, err := tx.Exec(ctx, `update outbox set send_fault = coalesce(send_fault, '{}'::jsonb) || '{"`+taskBriefWaitKey+`":true}'::jsonb
+		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("mark the CI notice waiting for its brief in outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
 	}
 	return nil
 }

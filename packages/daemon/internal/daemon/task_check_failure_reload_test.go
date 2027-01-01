@@ -1555,13 +1555,17 @@ func TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost(t *testing.T) {
 
 func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 	for _, tc := range []struct {
-		name, brief, mismatch string
-		unread, unavailable   bool
-		wantNotices           int
+		name, brief, mismatch, whileUnread string
+		unread, unavailable                bool
+		wantNotices                        int
 	}{
 		{name: "omitted before the check failed", wantNotices: 1},
 		{name: "the worker read the matching brief", brief: "build"},
 		{name: "the worker has not read the matching brief", brief: "build", unread: true},
+		{name: "ordinary role messages pass the unread brief in order", brief: "build", unread: true, whileUnread: "role"},
+		{name: "another failed check passes the unread brief", brief: "build", unread: true, whileUnread: "check", wantNotices: 1},
+		{name: "the unread launch ends before the next worker receives its notice", brief: "build", unread: true, whileUnread: "successor", wantNotices: 1},
+		{name: "the failed check passes while the brief is unread", brief: "build", unread: true, whileUnread: "green"},
 		{name: "another check in the unread brief", brief: "lint", unread: true, wantNotices: 1},
 		{name: "another launch", brief: "build", mismatch: "launch", wantNotices: 1},
 		{name: "another binding", brief: "build", mismatch: "binding", wantNotices: 1},
@@ -1629,25 +1633,38 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 			board.snapshot.Checks = []dispatch.WorkflowCheckSet{{Repository: liveRepo, Head: pull.Head,
 				Checks: []dispatch.WorkflowCheck{{ID: "build", State: "no", Reason: "fail", CI: "failure"}}}}
 			var sent []notify.Message
+			listener := newListenerStandIn(t, http.StatusOK, fmt.Sprintf(`{"holder":%q}`, c.Session))
 			runner := &outbox{pool: st.Pool(), records: record.NewStore(), dispatch: board, project: r.project,
-				dispatchProject: "LEGION", supervisor: r.sup, notices: notify.New("http://unused", ""),
-				log: quietLogger(), now: func() time.Time { return at }, reportSender: func(_ context.Context, m notify.Message) error {
+				dispatchProject: "LEGION", supervisor: r.sup, notices: listener.publisher,
+				log: quietLogger(), now: func() time.Time { return at }, reportSender: func(ctx context.Context, m notify.Message) error {
+					if tc.whileUnread == "successor" {
+						var pinned string
+						var waiting bool
+						if err := st.Pool().QueryRow(ctx, `select first_publish->'task_notice_target'->>'session',
+							coalesce(send_fault ? 'waiting_for_brief', false) from outbox
+							where issue = $1 and payload->'checkFailure'->>'check' = 'build'`, custodyTestIssue).Scan(&pinned, &waiting); err != nil {
+							return err
+						}
+						if pinned != m.Target || waiting {
+							return fmt.Errorf("send to %s: stored target is %s and brief wait is %t", m.Target, pinned, waiting)
+						}
+					}
 					sent = append(sent, m)
 					return nil
 				}}
-			queue := func() bool {
+			queue := func(check string) bool {
 				t.Helper()
 				var queued bool
 				if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 					var err error
-					queued, err = queueTaskCheckFailure(ctx, tx, runner.records, custodyTestIssue, pull, "build", claim.RoleImplementer, launch, at)
+					queued, err = queueTaskCheckFailure(ctx, tx, runner.records, custodyTestIssue, pull, check, claim.RoleImplementer, launch, at)
 					return err
 				}); err != nil {
 					t.Fatal(err)
 				}
 				return queued
 			}
-			if !queue() {
+			if !queue("build") {
 				t.Fatal("no first CI notice was queued")
 			}
 			var id int64
@@ -1661,7 +1678,98 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 					t.Fatalf("before the worker read or Dispatch recovered, sent %d notices and got %v", len(sent), answer)
 				}
 				runner.settle(ctx, row, answer)
-				board.err, board.text.ReadAt = nil, new(at)
+				switch tc.whileUnread {
+				case "role":
+					faults, err := store.ReadOnly(ctx, st.Pool(), "read the send-fault census", func(ctx context.Context, tx pgx.Tx) ([]record.WaitingFault, error) {
+						return runner.records.SendFaults(ctx, tx, runner.dispatchProject)
+					})
+					if err != nil || len(faults) != 0 {
+						t.Fatalf("an unread brief was counted as a send fault: %v, %v", faults, err)
+					}
+					queueRole := func(body string) int64 {
+						t.Helper()
+						later := mustOutboxRow(t, custodyTestIssue, record.RoleMessage{Role: string(token), Body: body}, at)
+						if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+							return runner.records.Enqueue(ctx, tx, later)
+						}); err != nil {
+							t.Fatal(err)
+						}
+						var key int64
+						if err := st.Pool().QueryRow(ctx, `select id from outbox where issue = $1 and payload->>'body' = $2`,
+							custodyTestIssue, body).Scan(&key); err != nil {
+							t.Fatal(err)
+						}
+						return key
+					}
+					first, second := queueRole("First message"), queueRole("Second message")
+					behind := claimedRow(t, runner, second)
+					if got := runner.execute(ctx, behind); !wait.OnlyRoutine(got) {
+						t.Fatalf("second role message did not wait for the first: %v", got)
+					} else {
+						runner.settle(ctx, behind, got)
+					}
+					for i, key := range []int64{first, second} {
+						later := claimedRow(t, runner, key)
+						if got := runner.execute(ctx, later); got != nil {
+							t.Fatalf("role message %d sent %d publishes, want %d immediately: %v", i+1, len(listener.publishes()), i+1, got)
+						}
+						runner.settle(ctx, later, nil)
+						if n := len(listener.publishes()); n != i+1 {
+							t.Fatalf("role message %d sent %d publishes, want %d", i+1, n, i+1)
+						}
+					}
+					t.Logf("ordinary messages while the brief was unread = %d", len(listener.publishes()))
+					board.text.ReadAt = new(at)
+				case "check":
+					board.snapshot.Checks[0].Checks = append(board.snapshot.Checks[0].Checks, dispatch.WorkflowCheck{
+						ID: "lint", State: "no", Reason: "fail", CI: "failure",
+					})
+					if !queue("lint") {
+						t.Fatal("another failed check did not queue its notice")
+					}
+					var key int64
+					if err := st.Pool().QueryRow(ctx, `select id from outbox where issue = $1 and payload->'checkFailure'->>'check' = 'lint'`,
+						custodyTestIssue).Scan(&key); err != nil {
+						t.Fatal(err)
+					}
+					later := claimedRow(t, runner, key)
+					got := runner.execute(ctx, later)
+					var finished *finishedWith
+					if !errors.As(got, &finished) || len(sent) != 1 || !strings.Contains(sent[0].Text, `check "lint"`) {
+						t.Fatalf("lint sent %d notices, want 1 immediately: %v", len(sent), got)
+					}
+					runner.settle(ctx, later, got)
+					t.Logf("lint notices while the build brief was unread = %d", len(sent))
+					board.text.ReadAt = new(at)
+				case "successor":
+					c.ProcessEnded = supervise.EndedProcess{At: at, Generation: c.Generation, Incarnation: c.Locator.Incarnation}
+					if _, err := st.PutClaim(ctx, c); err != nil {
+						t.Fatal(err)
+					}
+					if err := st.RecordTaskProcessExit(ctx, launch); err != nil {
+						t.Fatal(err)
+					}
+					nextToken, nextMachine, _ := readyExecutionWorker(t, r, life.Epoch, "ci-command-next")
+					c = nextMachine.Claim()
+					next := launch.TaskLaunch
+					next.Launch++
+					replacement, err := st.ReserveTaskLaunch(ctx, next, take.TeamRun, nextToken)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := st.BindTaskProcess(ctx, replacement, c.Generation); err != nil {
+						t.Fatal(err)
+					}
+					if err := st.RecordTaskSession(ctx, replacement, c.Session); err != nil {
+						t.Fatal(err)
+					}
+					board.launch, board.proof, board.session = next, replacement.TaskLaunchProof, c.Session
+					board.text = report.SavedTaskText{Text: "Build the change.", BoundAt: new(at)}
+				case "green":
+					board.snapshot.Checks[0].Checks[0] = dispatch.WorkflowCheck{ID: "build", State: "yes", CI: "success"}
+				default:
+					board.err, board.text.ReadAt = nil, new(at)
+				}
 				at = at.Add(time.Hour)
 				row = claimedRow(t, runner, id)
 				answer = runner.execute(ctx, row)
@@ -1671,7 +1779,7 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 				t.Fatalf("notice did not finish: %v", answer)
 			}
 			runner.settle(ctx, row, answer)
-			if _, held := outboxRowOf(t, st.Pool(), id); held || queue() {
+			if _, held := outboxRowOf(t, st.Pool(), id); held || tc.whileUnread != "green" && queue("build") {
 				t.Fatal("replaying the same failure left a notice pending")
 			}
 			if len(sent) != tc.wantNotices {
@@ -1679,6 +1787,9 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 			}
 			if len(sent) != 0 && (sent[0].Target != c.Session || sent[0].IdempotencyKey == "") {
 				t.Fatalf("sent without the addressed session or delivery key: %+v", sent[0])
+			}
+			if tc.whileUnread != "" || tc.unread && tc.brief == "build" {
+				t.Logf("CI notices after settlement = %d", len(sent))
 			}
 		})
 	}

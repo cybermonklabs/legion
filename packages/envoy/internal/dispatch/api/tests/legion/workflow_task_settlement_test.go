@@ -639,7 +639,7 @@ func TestTaskProducerConsumesCIRecordedBeforeItsReport(t *testing.T) {
 		{state: "yes", ci: "success"},
 		{state: "no", reason: "fail", ci: "failure"},
 	} {
-		f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{
+		f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{
 			Check: "build", State: result.state, Reason: result.reason, CiCase: result.ci, Version: i + 2,
 		}))
 		view := f.Workflow(t)

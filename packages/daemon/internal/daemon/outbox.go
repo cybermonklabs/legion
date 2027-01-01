@@ -960,6 +960,14 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 		if err := r.settleSendFault(ctx, tx, row, cause); err != nil {
 			return err
 		}
+		if errors.Is(cause, errTaskBriefUnread) {
+			if err := record.WaitForTaskNoticeBrief(ctx, tx, row); err != nil {
+				return err
+			}
+			if err := r.expediteNextRoleMessage(ctx, tx, row); err != nil {
+				return err
+			}
+		}
 		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
@@ -2802,6 +2810,8 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	return nil
 }
 
+var errTaskBriefUnread = errors.New("waits for its task brief to be read")
+
 func (r *outbox) taskCheckInLaunchBrief(ctx context.Context, launch store.SavedTaskLaunch, check record.TaskCheckFailure) (bool, error) {
 	if launch.ProcessGeneration == 0 || r.supervisor == nil || r.supervisor.store == nil {
 		return false, nil
@@ -2839,7 +2849,7 @@ func (r *outbox) taskCheckInLaunchBrief(ctx context.Context, launch store.SavedT
 		return false, nil
 	}
 	if brief.ReadAt == nil || brief.ReadAt.IsZero() {
-		return false, wait.Routine(wait.Errorf("the CI notice for %s waits for %s to read the brief of task %s", launch.Issue, launch.Session, launch.Task))
+		return false, wait.Routine(wait.Errorf("the CI notice for %s %w by %s on task %s", launch.Issue, errTaskBriefUnread, launch.Session, launch.Task))
 	}
 	return true, nil
 }
