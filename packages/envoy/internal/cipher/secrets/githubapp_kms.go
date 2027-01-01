@@ -174,6 +174,26 @@ func (m GitHubApp) CheckValue(ctx context.Context, name, secretType, value strin
 	return err
 }
 
+// ValueChecked reports, with no call to Cloud KMS or GitHub, whether GitHub has answered this
+// broker the App a github-app-kms value names for a JSON Web Token its Cloud KMS key version
+// signed (checkApp), in a check or a mint of any caller, since the broker last signed for that App
+// at another key version: CheckValue of a secret bound to that key version then passes with no
+// request.
+func (m GitHubApp) ValueChecked(secretType, value string) bool {
+	if secretType != typeGitHubAppKMS || m.KMS == nil {
+		return false
+	}
+	parsed, err := ParseValue(typeGitHubAppKMS, value)
+	if err != nil {
+		return false
+	}
+	k := m.KMS
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	held, ok := k.apps[parsed.GitHubAppKMS.AppID]
+	return ok && held.version == parsed.GitHubAppKMS.KeyVersion && held.checked
+}
+
 func (m GitHubApp) boundKeyVersion(source string, secret GitHubAppKMSValue) error {
 	bound, ok := m.KMSKeyVersions[source]
 	if !ok {

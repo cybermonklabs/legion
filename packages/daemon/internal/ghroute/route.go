@@ -445,7 +445,7 @@ var autofillOptions = []string{"fill", "fill-first", "fill-verbose"}
 
 // generatedText refuses a call whose text gh writes itself from the clone's commits or tags. The
 // shared leak check reads the text a call names, never the text gh writes (pr create's autofill,
-// release create's --notes-from-tag), and gh sends that text without a push the pre-push check reads.
+// release create's --notes-from-tag), and no other check reads that text before gh sends it.
 // Under --web, gh puts --title and --body in the browser's address for --fill-verbose, but the text
 // it wrote from the commits for --fill and --fill-first, whatever --title and --body say.
 func generatedText(command []string, parsed ghArgs) error {
