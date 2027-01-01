@@ -399,12 +399,7 @@ describe("dispatch issue-update closes with a reason", () => {
 
       const { code, stdout } = await run(close);
 
-      expect(requestOrder()).toEqual([
-        `GET ${issuePath}`,
-        closePreview,
-        notePost,
-        closePatch,
-      ]);
+      expect(requestOrder()).toEqual([`GET ${issuePath}`, closePreview, notePost, closePatch]);
       expect(requests[1]?.body).toEqual({
         dry_run: true,
         status: "done",
@@ -421,11 +416,7 @@ describe("dispatch issue-update closes with a reason", () => {
 
     const { code, stdout } = await runOnRetryClock(close);
 
-    expect(requestOrder().slice(0, 3)).toEqual([
-      `GET ${issuePath}`,
-      closePreview,
-      notePost,
-    ]);
+    expect(requestOrder().slice(0, 3)).toEqual([`GET ${issuePath}`, closePreview, notePost]);
     const patches = requests.slice(3);
     expect(patches.length).toBeGreaterThan(1);
     const key = patches[0]?.key;
@@ -462,11 +453,7 @@ describe("dispatch issue-update closes with a reason", () => {
 
       const { code, stdout } = await (status === 503 ? runOnRetryClock(close) : run(close));
 
-      expect(requestOrder().slice(0, 3)).toEqual([
-        `GET ${issuePath}`,
-        closePreview,
-        notePost,
-      ]);
+      expect(requestOrder().slice(0, 3)).toEqual([`GET ${issuePath}`, closePreview, notePost]);
       const patches = requestOrder().slice(3);
       if (status === 409) expect(patches).toHaveLength(1);
       else expect(patches.length).toBeGreaterThan(1);

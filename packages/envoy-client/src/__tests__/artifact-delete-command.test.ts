@@ -376,10 +376,7 @@ describe("dispatch artifact-delete", () => {
 
     expect(code, stdout).toBe(0);
     expect(documents.find((document) => document.id === "design-2")).toBeUndefined();
-    expect(requests).toEqual([
-      "GET /api/v2/issues/DSP-1",
-      "DELETE /api/v2/artifacts/design-2",
-    ]);
+    expect(requests).toEqual(["GET /api/v2/issues/DSP-1", "DELETE /api/v2/artifacts/design-2"]);
   });
 
   // If this test fails because it is brittle, delete it.
