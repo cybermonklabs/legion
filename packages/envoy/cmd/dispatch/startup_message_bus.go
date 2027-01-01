@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/acpview"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -108,14 +109,14 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 				state.exitBoot()
 			}
 			clients = append(clients, natsExitClient{"agent-stream", closeConnections})
-			views, err := dispatchViews(boot, state.envoyConfig.Envoy.NatsURLs, state.env, cmp.Or(state.natsLog, slog.Default()))
+			views, closeViews, err := agentViews(boot, state.envoyConfig.Envoy.NatsURLs, state.env, cmp.Or(state.natsLog, slog.Default()))
 			if err != nil {
 				slog.Error("dispatch: connect the views of agents", "error", err)
 				state.exitBoot()
 			}
-			clients = append(clients, natsExitClient{"agent-views", views.Close})
+			clients = append(clients, natsExitClient{"agent-views", closeViews})
 			agentStream = source
-			state.agentRelay = views.Dial
+			state.agentRelay = views
 		}
 	}
 
@@ -228,16 +229,41 @@ func (state *startupState) connectNATS(name string, extra ...bus.ConnectOption) 
 	return bus.Connect(state.envoyConfig.Envoy.NatsURLs, options...)
 }
 
-// dispatchViews dials the agents that people look at. A connection of its own is up or is an error. NATS can refuse
-// the login the relay's subjects: that closes the connection, so the dial ends at once and the next one logs in again.
-func dispatchViews(boot bootConfig, urls []string, env settingValues, log *slog.Logger) (*acprelay.Dialer, error) {
+// agentViews dials the agents that people look at, on the set of NATS servers at urls and on the set that native
+// agents connect to, when there is one: an agent serves its relay on the set that its own connection reaches, so
+// a view asks each set, as the plugins' stream does. closeViews closes the connections of both.
+func agentViews(boot bootConfig, urls []string, env settingValues, log *slog.Logger) (dial acpview.Dial, closeViews func(), err error) {
+	first, err := dispatchViews("dispatch-views", boot, urls, env, log)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(boot.NativeNATSURLs) == 0 {
+		return first.Dial, first.Close, nil
+	}
+	native, err := dispatchViews("dispatch-views-native", boot, boot.NativeNATSURLs, env, log)
+	if err != nil {
+		first.Close()
+		return nil, nil, fmt.Errorf("%s: %w", config.NativeNATSURLsVariable, err)
+	}
+	return acpview.OnEachSet(first.Dial, native.Dial), func() {
+		var closing sync.WaitGroup
+		closing.Go(first.Close)
+		closing.Go(native.Close)
+		closing.Wait()
+	}, nil
+}
+
+// dispatchViews dials the agents that people look at on one set of NATS servers. A connection of its own is up or
+// is an error. NATS can refuse the login the relay's subjects: that closes the connection, so the dial ends at
+// once and the next one logs in again.
+func dispatchViews(name string, boot bootConfig, urls []string, env settingValues, log *slog.Logger) (*acprelay.Dialer, error) {
 	credential, err := bus.WithProcessCredential(boot.NATSCredential)
 	if err != nil {
 		return nil, err
 	}
 	var refused sync.Once
 	return &acprelay.Dialer{Connect: func() (*natsgo.Conn, error) {
-		conn, err := bus.Dial("dispatch-views", urls, env.lookup, credential, bus.WithLogger(log), bus.WithSilentCutDetection(), bus.WithSilentCutPingInterval(5*time.Second))
+		conn, err := bus.Dial(name, urls, env.lookup, credential, bus.WithLogger(log), bus.WithSilentCutDetection(), bus.WithSilentCutPingInterval(5*time.Second))
 		if err != nil {
 			return nil, err
 		}
