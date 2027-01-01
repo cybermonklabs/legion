@@ -30,18 +30,22 @@ func DependentTaskPlansOfSources(ctx context.Context, q store.Queryer, sources [
 	if len(sources) == 0 {
 		return found, nil
 	}
+	// Offset 0 keeps the search for the plans of each source a step of its own. In one join with the
+	// tuples, Postgres expects few plans behind those of issues, starts there and reads every plan.
 	rows, err := q.Query(ctx, `
-		with sources(source) as (select distinct unnest($1::text[]))
-		select distinct s.source collate "C", membership.to_id collate "C"
-		from sources s join workflow_nodes n on n.kind = '`+KindPlan+`'
-		join workflow_tuples membership on membership.from_kind = n.kind and membership.from_id = n.id
-		where membership.to_kind = '`+KindIssue+`'
+		select distinct source.key collate "C", membership.to_id collate "C"
+		from unnest($1::text[]) source(key)
+		cross join lateral (
+		  select n.id from workflow_nodes n
+		  where n.kind = '`+KindPlan+`' and n.attributes @> any(array[
+		    jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
+		        'qualified_needs', jsonb_build_array(jsonb_build_object('issue', source.key))))),
+		    jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object('child_issue', source.key)))])
+		  offset 0
+		) naming
+		join workflow_tuples membership on membership.from_id = naming.id
+		where membership.from_kind = '`+KindPlan+`' and membership.to_kind = '`+KindIssue+`'
 		  and membership.kind = '`+RelationPartOf+`' and membership.asserted
-		  and (
-		    n.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
-		        'qualified_needs', jsonb_build_array(jsonb_build_object('issue', s.source)))))
-		    or n.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object('child_issue', s.source)))
-		  )
 		order by 1, 2`, sources)
 	if err != nil {
 		return nil, err

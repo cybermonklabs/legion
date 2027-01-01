@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestInvalidatedFileListRecoversAndPublishesWithoutREST(t *testing.T) {
@@ -79,7 +80,7 @@ func testInvalidatedFileListRecovery(t *testing.T, sameMergeBase bool) {
 	t.Cleanup(worker.Close)
 	var coldProofs, warmProofs atomic.Int32
 	wantPull := conflicts.FileListBasePair{Base: returnedBase, Head: head}
-	workerHTTP := &http.Client{Transport: fileRecoveryTransport(func(req *http.Request) (*http.Response, error) {
+	workerHTTP := &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodPost || req.URL.Path != "/v1/file-list-bases" || req.GetBody == nil {
 			return nil, fmt.Errorf("unexpected file-list proof request: %s %s", req.Method, req.URL.Path)
 		}
@@ -330,10 +331,6 @@ func testInvalidatedFileListRecovery(t *testing.T, sameMergeBase bool) {
 	}
 	t.Logf("warm cache restored recovery/owner.txt and posted success as check run %d at unchanged head %s: one GraphQL open list, zero REST file reads, all 360 requests still spent", clear.ID, head)
 }
-
-type fileRecoveryTransport func(*http.Request) (*http.Response, error)
-
-func (f fileRecoveryTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 type fileRecoveryGitHub struct {
 	liveBase, returnedBase, head string

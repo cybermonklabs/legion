@@ -337,6 +337,9 @@ async function createIssueWithComponents(
   return { result, requests };
 }
 
+const unsentThread = (id: string): Response =>
+  response({ message: { id, deliveries: [] }, replies: [] });
+
 describe("executeDispatchTool", () => {
   test("prefills an omitted issue from LEGION_ISSUE using the cwd repository", async () => {
     const requests: Array<{ url: string; init: RequestInit }> = [];
@@ -1089,11 +1092,11 @@ describe("executeDispatchTool", () => {
           ref: "dispatch://DSP-41/message/message-1",
         },
         assert: ({ body }) =>
-          expect(body.question).toBe("Question\n\nRef: dispatch://DSP-41/message/message-1"),
+          expect(body["question"]).toBe("Question\n\nRef: dispatch://DSP-41/message/message-1"),
       },
       question: {
         args: { issue: "DSP-41", question: "A distinct question" },
-        assert: ({ body }) => expect(body.question).toBe("A distinct question"),
+        assert: ({ body }) => expect(body["question"]).toBe("A distinct question"),
       },
       options: {
         args: {
@@ -1102,15 +1105,15 @@ describe("executeDispatchTool", () => {
           options: [{ label: "Ship", description: "Deploy it." }],
         },
         assert: ({ body }) =>
-          expect(body.options).toEqual([{ label: "Ship", description: "Deploy it." }]),
+          expect(body["options"]).toEqual([{ label: "Ship", description: "Deploy it." }]),
       },
       multiple: {
         args: { issue: "DSP-41", question: "Choose", multiple: true },
-        assert: ({ body }) => expect(body.multiple).toBe(true),
+        assert: ({ body }) => expect(body["multiple"]).toBe(true),
       },
       urgency: {
         args: { issue: "DSP-41", question: "Choose", urgency: "high" },
-        assert: ({ body }) => expect(body.urgency).toBe("high"),
+        assert: ({ body }) => expect(body["urgency"]).toBe("high"),
       },
       anchor: {
         args: {
@@ -1119,7 +1122,7 @@ describe("executeDispatchTool", () => {
           anchor: { artifact: "spec", occurrence: 1, quote: "The passage" },
         },
         assert: ({ body }) =>
-          expect(body.anchor).toEqual({
+          expect(body["anchor"]).toEqual({
             artifact: "artifact-spec",
             occurrence: 1,
             quote: "The passage",
@@ -1128,7 +1131,7 @@ describe("executeDispatchTool", () => {
       images: {
         args: { issue: "DSP-41", question: "Look at this", images: [picture] },
         assert: ({ body }) =>
-          expect(body.question).toBe(
+          expect(body["question"]).toBe(
             "Look at this\n\n![shot.png](dispatch://DSP-41/artifact/shot-png@v1)"
           ),
       },
@@ -1186,8 +1189,8 @@ describe("executeDispatchTool", () => {
             routeAnswer(route, {
               ...owner,
               id: "ask-1",
-              question: body.question,
-              urgency: body.urgency ?? "med",
+              question: body["question"],
+              urgency: body["urgency"] ?? "med",
             })
           );
         }
@@ -1426,8 +1429,9 @@ describe("executeDispatchTool", () => {
       calls.push({
         method: init?.method ?? "GET",
         path: `${target.pathname}${target.search}`,
-        body: JSON.parse(init?.body as string),
+        body: init?.body === undefined ? undefined : JSON.parse(init.body as string),
       });
+      if (target.pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
       if (target.pathname === `/api/v1/messages/${parent}/reply`) {
         return response({
           id: "reply-1",
@@ -1461,6 +1465,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(calls).toMatchObject([
+      { method: "GET", path: `/api/v1/messages/${parent}?session=ses_reader` },
       {
         method: "POST",
         path: `/api/v1/messages/${parent}/reply?follow_up=true`,
@@ -1554,7 +1559,9 @@ describe("executeDispatchTool", () => {
   test("reports a follow-up threaded under the session's first reply", async () => {
     const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname !== `/api/v1/messages/${parent}/reply`) {
+      const { pathname } = new URL(String(url));
+      if (pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
+      if (pathname !== `/api/v1/messages/${parent}/reply`) {
         throw new Error("unexpected request");
       }
       return response({
@@ -1593,7 +1600,9 @@ describe("executeDispatchTool", () => {
   test("says nothing new was posted when Dispatch already has the exact text", async () => {
     const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname !== `/api/v1/messages/${parent}/reply`) {
+      const { pathname } = new URL(String(url));
+      if (pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
+      if (pathname !== `/api/v1/messages/${parent}/reply`) {
         throw new Error("unexpected request");
       }
       return response({
@@ -1794,7 +1803,7 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  for (const { answers, sessions, attempt } of [
+  const attemptsAnswered = [
     {
       answers: "the calling session's newest attempt",
       sessions: ["ses_reader", null, "ses_reader"],
@@ -1811,12 +1820,40 @@ describe("executeDispatchTool", () => {
       attempt: 2,
     },
     { answers: "attempt 1 where none reached a session", sessions: [null, null], attempt: 1 },
-  ]) {
+    {
+      answers: "the attempt that reached a replaced session, though a later one waits for a role",
+      sessions: ["ses_before", ""],
+      attempt: 1,
+    },
+  ];
+  const attemptsTo = (sessions: readonly (string | null)[]) =>
+    sessions.map((session, index) => ({ attempt: index + 1, session_id: session }));
+
+  for (const { answers, sessions, attempt } of attemptsAnswered) {
+    test(`a bare --in-reply-to answers ${answers}`, async () => {
+      const dispatch = recordingDispatch((method) =>
+        method === "GET"
+          ? response({
+              message: { id: "message-1", deliveries: [] },
+              replies: [{ id: NAMED_COMMENT, deliveries: attemptsTo(sessions) }],
+            })
+          : response({ id: "reply-1", issue_key: null, body: "On it." }, 201)
+      );
+
+      await sessionCall(
+        "dispatch_message",
+        { in_reply_to: NAMED_COMMENT, body: "On it." },
+        dispatch.fetchImpl
+      );
+
+      expect(dispatch.calls.at(-1)).toMatchObject({
+        path: `/api/v1/messages/${NAMED_COMMENT}/reply?follow_up=true`,
+        body: { attempt },
+      });
+    });
+
     test(`a bare --reply-to to a direct post answers ${answers}`, async () => {
-      const deliveries = sessions.map((session, index) => ({
-        attempt: index + 1,
-        session_id: session,
-      }));
+      const deliveries = attemptsTo(sessions);
       const dispatch = recordingDispatch((method) =>
         method === "GET"
           ? response({ comment: commentAt(NAMED_COMMENT, {}, { deliveries }), replies: [] })
@@ -1832,9 +1869,56 @@ describe("executeDispatchTool", () => {
     });
   }
 
+  test.each([
+    ["the attempt before one that a stop withdrew", {}, { withdrawn_at: "2027-01-01T00:00:00Z" }],
+    ["the accepted attempt before a later one", { accepted_as: "user_turn" }, {}],
+  ])("a bare --in-reply-to answers %s", async (_, first, second) => {
+    const deliveries = [
+      { attempt: 1, session_id: "ses_reader", ...first },
+      { attempt: 2, session_id: "ses_reader", ...second },
+    ];
+    const dispatch = recordingDispatch((method) =>
+      method === "GET"
+        ? response({ message: { id: NAMED_COMMENT, deliveries }, replies: [] })
+        : response({ id: "reply-1", issue_key: null, body: "On it." }, 201)
+    );
+
+    await sessionCall(
+      "dispatch_message",
+      { in_reply_to: NAMED_COMMENT, body: "On it." },
+      dispatch.fetchImpl
+    );
+
+    expect(dispatch.calls.at(-1)).toMatchObject({ method: "POST", body: { attempt: 1 } });
+  });
+
+  test.each([
+    ["a conversation this session may not read", 403, "THREAD_FORBIDDEN"],
+    ["a side question about a definition, which is no message", 404, "MESSAGE_NOT_FOUND"],
+  ])(
+    "a bare --in-reply-to to %s still asks Dispatch to take the reply",
+    async (_, status, code) => {
+      const dispatch = recordingDispatch((method) =>
+        method === "GET"
+          ? response({ code, error: "not read" }, status)
+          : response({ id: "reply-1", issue_key: null, body: "On it." }, 201)
+      );
+
+      await sessionCall(
+        "dispatch_message",
+        { in_reply_to: NAMED_COMMENT, body: "On it." },
+        dispatch.fetchImpl
+      );
+
+      expect(dispatch.calls.at(-1)).toMatchObject({ method: "POST", body: { attempt: 1 } });
+    }
+  );
+
   test("a bare --in-reply-to reports the answer posted though Dispatch stores its line ends as \\n", async () => {
-    const dispatch = recordingDispatch(() =>
-      response({ id: "reply-1", issue_key: null, body: "Checked.\nAll fine." }, 201)
+    const dispatch = recordingDispatch((method) =>
+      method === "GET"
+        ? unsentThread(NAMED_COMMENT)
+        : response({ id: "reply-1", issue_key: null, body: "Checked.\nAll fine." }, 201)
     );
 
     const result = await sessionCall(
@@ -2590,7 +2674,9 @@ describe("executeDispatchTool", () => {
   test("says nothing was posted when the delivery was already answered", async () => {
     const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      if (new URL(String(url)).pathname !== `/api/v1/messages/${parent}/reply`) {
+      const { pathname } = new URL(String(url));
+      if (pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
+      if (pathname !== `/api/v1/messages/${parent}/reply`) {
         throw new Error("unexpected request");
       }
       return response({ id: "reply-0", issue_key: null, body: "The host already answered." });
@@ -5028,7 +5114,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain("ACME-250 [todo] Issue 250");
     expect(result.text).toContain("ACME-299 [todo] Issue 299");
     expect(result.details).toMatchObject({ total: 300, offset: 250, limit: 50 });
-    expect(result.details.issues).toHaveLength(50);
+    expect(result.details["issues"]).toHaveLength(50);
     expect(served).toEqual([
       { limit: "50", offset: "0" },
       { limit: "50", offset: "250" },
@@ -5073,7 +5159,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(served).toEqual([{ limit: null, offset: null, status: "needs_review" }]);
-    expect(result.details.issues).toHaveLength(251);
+    expect(result.details["issues"]).toHaveLength(251);
     expect(result.details).toMatchObject({ total: 251, offset: 0 });
     expect(result.text).toContain("251 issues in ACME");
     expect(result.text).not.toContain("showing");
@@ -5120,7 +5206,7 @@ describe("executeDispatchTool", () => {
 
     expect(result.text).toBe("No issues in ACME. (showing 0-0 of 1)");
     expect(result.details).toMatchObject({ total: 1, offset: 1, limit: 50 });
-    expect(result.details.issues).toEqual([]);
+    expect(result.details["issues"]).toEqual([]);
   });
 
   test("dispatch_issues names each child's parent in its row", async () => {
@@ -17106,7 +17192,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: storedSpellingFetch(stored, posts) as typeof fetch,
       });
 
-      expect(posts.map((body) => body.content)).toEqual([stored]);
+      expect(posts.map((body) => body["content"])).toEqual([stored]);
       const lines = result.text.split("\n");
       expect(lines[0]).toStartWith("Uploaded verification.md as version 1");
       expect(lines[1]).toBe(
@@ -17139,7 +17225,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: storedSpellingFetch(stored, posts) as typeof fetch,
     });
 
-    expect(posts.map((body) => body.content)).toEqual([stored]);
+    expect(posts.map((body) => body["content"])).toEqual([stored]);
     expect(result.text.split("\n")[1]).toBe(
       "This upload put the attributes of check block c-backslash (line 3) in the order Dispatch stores: id, serves, surface, run, when."
     );
@@ -17174,7 +17260,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: storedSpellingFetch(stored, posts) as typeof fetch,
       });
 
-      expect(posts.map((body) => body.content)).toEqual([stored]);
+      expect(posts.map((body) => body["content"])).toEqual([stored]);
       expect(result.text.split("\n")[1]).toBe(
         "This upload put the attributes of check block c-separator (line 3) in the order Dispatch stores: id, serves, surface, when, negative_control."
       );

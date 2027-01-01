@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 func TestTheKeysOfAKeptRefusalAreThoseOfEachOfItsTexts(t *testing.T) {
@@ -29,9 +29,9 @@ func TestTheKeysOfAKeptRefusalAreThoseOfEachOfItsTexts(t *testing.T) {
 			}
 		})
 	}
-	for kept, want := range map[apirefusal.Form][]string{
-		apirefusal.V2:        {"OPEN-1", "OPEN-3"},
-		apirefusal.V2Problem: {"OPEN-1", "VAULT-2"},
+	for kept, want := range map[refusalform.Form][]string{
+		refusalform.V2:        {"OPEN-1", "OPEN-3"},
+		refusalform.V2Problem: {"OPEN-1", "VAULT-2"},
 	} {
 		t.Run(fmt.Sprintf("without the steps of the invocation, in the form %d", kept), func(t *testing.T) {
 			t.Parallel()
