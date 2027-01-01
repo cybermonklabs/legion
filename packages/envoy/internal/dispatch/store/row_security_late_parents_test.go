@@ -62,6 +62,23 @@ var judgedEdges = []judgedEdge{
 		why:      "the server reads or writes the post, event or definition first, and takes the project from an item that it has read",
 	},
 	{
+		children: []string{"check_state_sets", "check_states", "document_search", "question_document_revisions", "question_owner_revisions",
+			"question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed"},
+		parents: []string{"artifacts"},
+		why:     "a check, an index, a count and an excerpt are made from a document that the server has stored, in the same transaction or before",
+	},
+	{
+		children: []string{"embedding_window_states", "embeddings"},
+		parents:  []string{"artifacts", "comments", "messages"},
+		why:      "a block's vector and its state are made from the blocks of an item that the server has stored",
+	},
+	{
+		children: []string{"comment_fallback_copies", "going_request_posts", "kept_delivery_expiries", "message_send_request_keys",
+			"search_text_versions", "user_agent_thread_dismissed"},
+		parents: []string{"comments", "messages"},
+		why:     "a copy, a post of a Going request, an expiry, a request key, a version and a dismissal name a comment or a message that the server has stored",
+	},
+	{
 		children: []string{"search_text_versions"},
 		parents:  []string{"projects"},
 		why:      "the server makes a version from an event, whose project exists",

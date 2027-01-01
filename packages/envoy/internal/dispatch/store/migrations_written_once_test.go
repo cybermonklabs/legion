@@ -151,6 +151,13 @@ var writtenAgain = map[string]string{
 	"trigger workflow_step_node_update on workflow_nodes":              "the first one passes over a change of the writer alone, and the fill of the later release writes each step's row again",
 	"view workflow_review_checks_owed":                                 "a view holds no row, so nothing keeps what the first one answered",
 	"function workflow_truncate_step_order":                            "the first one also empties two tables that a later release turns into views",
+	"function comments_row_security_propagate":                         "the first one also looks at an insert for rows that name the new one, which costs a save time and gives no row other keys",
+	"function events_row_security_propagate":                           "the first one also looks at an insert for rows that name the new one, which costs a save time and gives no row other keys",
+	"function messages_row_security_propagate":                         "the first one also looks at an insert for rows that name the new one, which costs a save time and gives no row other keys",
+	"trigger zz_row_security_propagate on artifacts":                   "the first one also looks at an insert for rows that name the new one, which costs a save time and gives no row other keys",
+	"trigger zz_row_security_propagate on comments":                    "the first one also looks at an insert for rows that name the new one, which costs a save time and gives no row other keys",
+	"trigger zz_row_security_propagate on events":                      "the first one also looks at an insert for rows that name the new one, which costs a save time and gives no row other keys",
+	"trigger zz_row_security_propagate on messages":                    "the first one also looks at an insert for rows that name the new one, which costs a save time and gives no row other keys",
 	"trigger zz_row_security_stamp_unfilled on document_blocks":        "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 	"trigger zz_row_security_stamp_unfilled on document_block_texts":   "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 }
