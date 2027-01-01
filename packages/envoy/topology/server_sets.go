@@ -51,6 +51,7 @@ func ServersOf(stream string) (ServerSet, error) {
 		"KV_" + native.TransfersBucket,
 		"KV_envoy_role_groups",
 		"KV_envoy_role_groups_copy",
+		"KV_legion_agents",
 		"OBJ_" + IntakeBodiesBucket:
 		return LogServers, nil
 	}

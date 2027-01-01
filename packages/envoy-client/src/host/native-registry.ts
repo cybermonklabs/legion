@@ -1,4 +1,8 @@
-import { parseRoleClaimKey, ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import {
+  normalizeSubscriptionTopic,
+  parseRoleClaimKey,
+  ROLE_TOPIC_PREFIX,
+} from "@legion/contracts";
 import { LoggableError } from "../errors";
 import { machineID } from "../machine";
 import type { NativeClock } from "../native/clock";
@@ -6,7 +10,7 @@ import { type EnvoyClient, listenerRoleKey, type RoleInfo, UNNAMED_HOLDER } from
 import { isOwnSubject } from "./follows";
 import type { RecordView } from "./records";
 import { savedFollows } from "./saved-follows";
-import { unlistedWishes } from "./session-mail-news";
+import { notAtEnvoy, unlistedWishes } from "./session-mail-news";
 import { roleKey } from "./session-outage";
 import type { RegistrationAnswer, SessionRegistry } from "./session-registry";
 import type { NativeSession, RoleName } from "./session-transport";
@@ -26,18 +30,20 @@ export interface NativeRegistryOptions {
   readonly wasNative: (sessionID: string) => boolean;
   readonly isSubagentAddress?: (topic: string) => boolean;
   readonly clock: NativeClock;
-  readonly began: (topics: readonly string[]) => void;
+  readonly began: (topics: readonly string[], times: ReadonlyMap<string, number>) => void;
   readonly ended: (topics: readonly string[]) => void;
   readonly roleMoved: (isHeld: boolean) => void;
+  readonly awaitsRole?: ((role: RoleName) => boolean) | undefined;
 }
 
 export interface NativeRegistry extends SessionRegistry {
-  sync(): Promise<void>;
-  follow(topics: readonly string[]): Promise<RegistrationAnswer>;
+  sync(view?: RecordView, knownTopics?: readonly string[]): Promise<void>;
+  follow(topics: readonly string[], view?: RecordView): Promise<RegistrationAnswer>;
   roleAnswered(role: RoleName, isHeld: boolean): void;
   roles(): readonly RoleName[];
   claimUnderWay(role: string): string | undefined;
   tellGrant(role: string, text: string): void;
+  giveUpClaim(role: string): void;
 }
 
 const roleName = (role: string): RoleName => parseRoleClaimKey(listenerRoleKey(role));
@@ -48,16 +54,28 @@ const roleOf = (topic: string): RoleName | undefined =>
 export function createNativeRegistry(options: NativeRegistryOptions): NativeRegistry {
   const { sessionID, native, listener, clock } = options;
   const held = new Map<string, RoleName>();
+  const lost = new Set<string>();
   const waiting = new Map<string, ReturnType<typeof Promise.withResolvers<boolean>>>();
   let known: Set<string> | undefined;
 
   const isAddress = (topic: string): boolean =>
     isOwnSubject(sessionID, topic) || options.isSubagentAddress?.(topic) === true;
   const isFollow = (topic: string): boolean => !isAddress(topic) && roleOf(topic) === undefined;
-  const follows = async (): Promise<ReadonlySet<string>> => {
-    const view = await options.view();
+  const followsIn = (view: RecordView): ReadonlySet<string> => {
     const topics = savedFollows(view).state?.topics ?? unlistedWishes(view).follow;
     return new Set(topics.filter(isFollow));
+  };
+  const follows = async (): Promise<ReadonlySet<string>> => followsIn(await options.view());
+  const inSpellingOf = (
+    saved: ReadonlySet<string>,
+    topics: readonly string[]
+  ): ReadonlySet<string> => {
+    const spelled = new Map([...saved].map((topic) => [normalizeSubscriptionTopic(topic), topic]));
+    return new Set(
+      topics
+        .filter(isFollow)
+        .map((topic) => spelled.get(normalizeSubscriptionTopic(topic)) ?? topic)
+    );
   };
   const interest = (topics: Iterable<string>) => ({
     session_id: sessionID,
@@ -76,24 +94,32 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     }
   };
 
-  const otherHolder = async (role: string): Promise<string | undefined> => {
+  const giveUpClaim = (role: string): void => {
+    void native.releaseRole(roleName(role), "release").catch(() => undefined);
+  };
+  const giveUp = async (role: string): Promise<string | undefined> => {
+    if (options.awaitsRole?.(roleName(role)) !== true) giveUpClaim(role);
     const { holder } = await listener.getRole(role).catch(() => ({ holder: sessionID }));
     return holder === sessionID ? undefined : holder;
   };
 
   return {
-    async sync() {
-      const saved = await follows();
-      const before = known ?? saved;
+    async sync(given, knownTopics) {
+      const view = given ?? (await options.view());
+      const saved = followsIn(view);
+      const before =
+        known ?? (knownTopics === undefined ? saved : inSpellingOf(saved, knownTopics));
       known = new Set(saved);
       const ended = [...before].filter((topic) => !saved.has(topic));
       const began = [...saved].filter((topic) => !before.has(topic));
       if (ended.length > 0) options.ended(ended);
-      if (began.length > 0) options.began(began);
+      if (began.length > 0) options.began(began, savedFollows(view).addedAt);
     },
-    async follow(topics) {
-      const saved = await follows();
-      const wanted = topics.filter((topic) => !saved.has(topic) && isFollow(topic));
+    async follow(topics, given) {
+      const view = given ?? (await options.view());
+      const atEnvoy = new Set(followsIn(view));
+      for (const topic of notAtEnvoy(view)) atEnvoy.delete(topic);
+      const wanted = topics.filter((topic) => !atEnvoy.has(topic) && isFollow(topic));
       if (wanted.length > 0) {
         await native.change(wanted.map((topic) => ({ topic, kind: "follow" })));
         for (const topic of wanted) known?.add(topic);
@@ -124,12 +150,16 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
       const key = roleKey(name);
       const isClaimedAgain = soft !== true && native.claimUnderWay(name) !== undefined;
       if (held.has(key) && !isClaimedAgain) return { claimed: true, warnings: [] };
+      if (lost.delete(key) && soft === true)
+        return { claimed: false, holder: (await giveUp(role)) ?? UNNAMED_HOLDER };
+      const isAskedFor = waiting.has(key) && options.awaitsRole?.(name) === true;
       const answer = waiting.get(key) ?? Promise.withResolvers<boolean>();
       waiting.set(key, answer);
       try {
         const claim = async (): Promise<boolean> => {
-          if (soft === true) native.wantRole(name, previousSessionID);
-          else if (!isClaimedAgain) await native.takeRole(name);
+          if (soft === true) {
+            if (!isAskedFor) native.wantRole(name, previousSessionID);
+          } else if (!isClaimedAgain) await native.takeRole(name);
           return await answer.promise;
         };
         const isHeld = await answerWithin(claim());
@@ -141,8 +171,7 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
       } finally {
         if (waiting.get(key) === answer) waiting.delete(key);
       }
-      void native.releaseRole(name, "release").catch(() => undefined);
-      const holder = await otherHolder(role);
+      const holder = await giveUp(role);
       if (holder === undefined && soft !== true) {
         throw new LoggableError(
           `Envoy did not give this session role ${role}, and named no holder`
@@ -174,8 +203,11 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     roleAnswered(role, isHeld) {
       const key = roleKey(role);
       const isLost = held.has(key) && !isHeld;
-      if (isHeld) held.set(key, role);
-      else held.delete(key);
+      if (isLost) lost.add(key);
+      if (isHeld) {
+        held.set(key, role);
+        lost.delete(key);
+      } else held.delete(key);
       const answer = waiting.get(key);
       answer?.resolve(isHeld);
       if (answer === undefined || isLost) options.roleMoved(isHeld);
@@ -183,5 +215,6 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     roles: () => [...held.values()],
     claimUnderWay: (role) => native.claimUnderWay(roleName(role)),
     tellGrant: (role, text) => native.tellGrant(roleName(role), text),
+    giveUpClaim,
   };
 }

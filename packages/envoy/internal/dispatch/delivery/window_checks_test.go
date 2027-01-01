@@ -686,6 +686,10 @@ func TestEventWindowRefusesSuccessWhileAReceiptIsUncovered(t *testing.T) {
 	w.requireDecision("covered receipt with a current projection", true, false)
 }
 
+func hasReceiptGap(h cievents.Head, name string) bool {
+	return slices.ContainsFunc(h.Missing, func(g cievents.Gap) bool { return g.Reason == cievents.GapCICopyNotApplied && g.Name == name })
+}
+
 const windowStatusName = "ci/required"
 
 type eventWindowTest struct {

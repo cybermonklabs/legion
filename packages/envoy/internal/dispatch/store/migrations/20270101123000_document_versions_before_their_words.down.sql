@@ -8,3 +8,5 @@ begin
   new.search := public.document_version_words(new.markdown);
   return new;
 end $$;
+
+alter function public.document_version_words_may_wait() parallel unsafe;

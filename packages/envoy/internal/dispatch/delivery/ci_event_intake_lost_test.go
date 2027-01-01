@@ -491,19 +491,7 @@ func TestAMessageThatNATSDeliveredAndTheIntakeNeverReadIsOneGap(t *testing.T) {
 		return fmt.Sprintf("floor %d, ack pending %d", info.AckFloor.Stream, info.NumAckPending), info.AckFloor.Stream == first && info.NumAckPending == 1
 	})
 	r.awaitApplied(r.publishDelivery(ciTestKind, "applied-after", `{}`))
-	r.setMaxAge(maxAge)
-	r.awaitExpired(unread)
-	last := r.publishDelivery(ciTestKind, "checked", `{}`)
-	testwait.Until(t, "one more message to be applied", func() (ciRigPosition, bool) {
-		if _, err := r.js.GetMsg(ciRigStream, last); errors.Is(err, natsgo.ErrMsgNotFound) {
-			last = r.publishDelivery(ciTestKind, fmt.Sprintf("checked-after-%d", last), `{}`)
-		}
-		p, _ := r.position()
-		return p, p.lastApplied >= int64(last)
-	})
-	if gaps := r.gapRows(); len(gaps) != 1 || r.gapCounter() != 1 {
-		t.Errorf("after the unread message expired: gaps %+v, counted %d; want one", gaps, r.gapCounter())
-	}
+	r.wantOneGapAfterExpiry(unread, maxAge)
 }
 
 // One fetch takes at most ciFetchMax messages, so a longer backlog leaves one in the stream. A pull that
@@ -554,19 +542,26 @@ func TestAMessageDeliveredAfterAFullFetchAndNeverReadIsOneGap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if before.behindSince == nil || before.behindSince.After(stored.Time) {
+		t.Errorf("behind_since after the full fetch's commit is %s; want a time no later than %s, when the stream stored message %d", before.behindSince, stored.Time, unread)
+	}
+	r.wantOneGapAfterExpiry(unread, maxAge)
+}
+
+func (r *ciRig) wantOneGapAfterExpiry(unread uint64, maxAge time.Duration) {
+	r.t.Helper()
 	r.setMaxAge(maxAge)
 	r.awaitExpired(unread)
 	last := r.publishDelivery(ciTestKind, "checked", `{}`)
-	testwait.Until(t, "one more message to be applied", func() (ciRigPosition, bool) {
+	testwait.Until(r.t, "one more message to be applied", func() (ciRigPosition, bool) {
 		if _, err := r.js.GetMsg(ciRigStream, last); errors.Is(err, natsgo.ErrMsgNotFound) {
 			last = r.publishDelivery(ciTestKind, fmt.Sprintf("checked-after-%d", last), `{}`)
 		}
 		p, _ := r.position()
 		return p, p.lastApplied >= int64(last)
 	})
-	t.Logf("message %d stored at %s; behind_since after the full fetch's commit %s", unread, stored.Time, before.behindSince)
 	if gaps := r.gapRows(); len(gaps) != 1 || r.gapCounter() != 1 {
-		t.Errorf("after the unread message expired: gaps %+v, counted %d; want one", gaps, r.gapCounter())
+		r.t.Errorf("after the unread message expired: gaps %+v, counted %d; want one", gaps, r.gapCounter())
 	}
 }
 

@@ -9,7 +9,10 @@
 -- not go back to a build without 20270101120000_document_version_words: its searches at a past time would miss the
 -- versions that stand without words, and it would never make them.
 --
--- The file replaces one function, so it locks no table.
+-- document_version_words_may_wait only reads, so a parallel worker may run it. Without the label PostgreSQL plans every
+-- statement that asks it without workers.
+--
+-- The file replaces one function and labels another, so it locks no table.
 create or replace function public.artifact_versions_search() returns trigger
 language plpgsql as $$
 begin
@@ -24,3 +27,5 @@ begin
   new.search := public.document_version_words(new.markdown);
   return new;
 end $$;
+
+alter function public.document_version_words_may_wait() parallel safe;
