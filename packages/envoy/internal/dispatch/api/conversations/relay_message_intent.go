@@ -316,6 +316,10 @@ func (m *MessageRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 	if answered {
 		sessionID = in.answered.sessionID
 	}
+	state := in.attemptState
+	if state == model.DeliveryStateSent {
+		state = model.DeliveryStateQueued
+	}
 	row, err := conversationkit.ScanMessageDelivery(tx.QueryRow(ctx, `
 		update message_deliveries d
 		set envelope_id = $4, state = $5, error = $6, duplicate = $7,
@@ -327,7 +331,7 @@ func (m *MessageRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 		  and (d.claimed_at = $3 or d.claimed_at = i.claimed_at)
 		returning d.message_id::text, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.reply_id::text, d.created_at, d.requested_by, d.accepted_at, d.accepted_as, d.withdrawn_at`,
 		intent.PostID, in.claim.attempt, in.claim.claimedAt,
-		in.envelopeID, in.attemptState, in.failure, in.duplicate, intent.ID,
+		in.envelopeID, state, in.failure, in.duplicate, intent.ID,
 		answered, sessionID,
 	))
 	return m.settled(row), err
