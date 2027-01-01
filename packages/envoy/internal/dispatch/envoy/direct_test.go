@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -159,9 +160,9 @@ func TestDirectTellsAnOutageFromAnAbsence(t *testing.T) {
 			{"its caller's end", unavailable(listenerwire.DispatchUnavailableFailed, context.Canceled), context.Canceled, true, false, false},
 			{"busy", unavailable(listenerwire.DispatchUnavailableBusy, errors.New("too many requests")), nil, true, false, false},
 			{"refilling", unavailable(listenerwire.DispatchUnavailableRefilling, errors.New("the list is refilling")), nil, true, false, slices.Contains(lists, name)},
-			{"a missing right", unavailable(listenerwire.DispatchUnavailableFailed, &presence.Refused{Op: "read the records", Err: errors.New("permissions violation")}), nil, true, true, false},
+			{"no right to read the presence", unavailable(listenerwire.DispatchUnavailableFailed, &presence.Refused{Op: "read the records", Err: errors.New("permissions violation")}), nil, true, false, false},
 			{"no right to send to an endpoint", noSend, nil, true, true, false},
-			{"no right to an endpoint's answer", noReply, nil, true, true, false},
+			{"no right to an endpoint's answer", noReply, nil, true, false, false},
 			{"an answer past the largest message", unavailable(listenerwire.DispatchUnavailableTooLarge, errors.New("the answer is larger than a NATS message may be")), nil, true, true, false},
 			{"a refused request", &envoybus.ErrBadRequest{Words: "session_id is invalid"}, nil, false, true, false},
 			{"a request past the limit", bus.ErrTooLarge, nil, false, true, false},
@@ -193,6 +194,30 @@ func TestDirectTellsAnOutageFromAnAbsence(t *testing.T) {
 			})
 		}
 	}
+}
+
+type slowPresence struct {
+	*standInSessions
+	cut bool
+}
+
+func (s *slowPresence) EverySession(ctx context.Context) ([]presence.SessionPresence, error) {
+	synctest.Wait()
+	s.cut = ctx.Err() != nil
+	return nil, nil
+}
+
+func TestAListLetsNATSAnswerThePresenceReadWhereTheRolesAreAway(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		sessions := &slowPresence{standInSessions: &standInSessions{err: &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: io.ErrUnexpectedEOF}}}
+		if _, err := NewDirect(New(""), sessions, nil).Sessions(t.Context()); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("err = %v, want ErrUnavailable", err)
+		}
+		if sessions.cut {
+			t.Error("the presence read was cut off, so a refusal of it would stay unknown while the roles are away")
+		}
+	})
 }
 
 func TestAListThatAsksAboutSeveralSessionsFailsOnce(t *testing.T) {

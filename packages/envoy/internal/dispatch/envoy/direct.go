@@ -48,8 +48,9 @@ type roleRoutes interface {
 //
 // Its failures are the Client's for every caller. One with no answer is ErrUnreachable and
 // ErrUnavailable both, so that a delivery tries again, also where a missing right or an answer past the
-// largest NATS message keeps it away, which an ERROR line says. An endpoint that refuses a request is
-// ErrUnavailable alone. Neither is ever an empty list or ErrNotFound.
+// largest NATS message keeps it away. An ERROR line says so, but for the two rights that the client keeps
+// a state of (PresenceState and ReplyState), since the process names those. An endpoint that refuses a
+// request is ErrUnavailable alone. Neither is ever an empty list or ErrNotFound.
 type Direct struct {
 	roleRoutes
 	sessions  SessionsClient
@@ -66,10 +67,10 @@ var _ Directory = (*Direct)(nil)
 
 func (d *Direct) failure(asked string, err error) error {
 	var unavailable *envoybus.ErrUnavailable
-	var refused *presence.Refused
 	outage := errors.As(err, &unavailable)
 	_, denied := envoybus.ServerRefusal(err)
-	if !outage || denied || errors.As(err, &refused) || unavailable.Reason == listenerwire.DispatchUnavailableTooLarge {
+	denied = denied && !errors.Is(err, envoybus.ErrRepliesRefused)
+	if !outage || denied || unavailable.Reason == listenerwire.DispatchUnavailableTooLarge {
 		d.logger.Error("dispatch: Envoy gave a request of Dispatch's no answer that Dispatch can use, and its repeat would get none either", "asked", asked, "error", err)
 	}
 	failure := fmt.Errorf("%w: %s: %v", ErrUnavailable, asked, err)
@@ -95,15 +96,15 @@ func (d *Direct) listFailure(asked string, err error) error {
 func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 	var listed []presence.SessionPresence
 	var held listenerwire.SessionsRolesAnswer
-	reads, readCtx := errgroup.WithContext(ctx)
+	var reads errgroup.Group
 	reads.Go(func() (err error) {
-		if listed, err = d.sessions.EverySession(readCtx); err != nil {
+		if listed, err = d.sessions.EverySession(ctx); err != nil {
 			return fmt.Errorf("the presence of every session: %w", err)
 		}
 		return nil
 	})
 	reads.Go(func() (err error) {
-		if held, err = d.sessions.Roles(readCtx); err != nil {
+		if held, err = d.sessions.Roles(ctx); err != nil {
 			return fmt.Errorf("the roles of every session: %w", err)
 		}
 		return nil
