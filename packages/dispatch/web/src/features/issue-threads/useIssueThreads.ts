@@ -35,7 +35,7 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { isClosedComment } from "../conversation/conversation-model";
 import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
 import { isDecisionAsk } from "../inbox/ask-decision";
-import { offerAskRead } from "../inbox/ask-read-copy";
+import { askReadsFrom, askRefusedSince, offerAskRead } from "../inbox/ask-read-copy";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { stateForIssue } from "../issue/pins";
 import { askQuery, commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
@@ -120,7 +120,7 @@ function offerListedAsks(
     ) {
       continue;
     }
-    offerAskRead(client, { ...thread, ask }, listedAt);
+    offerAskRead(client, { ...thread, ask }, listedAt, "list");
   }
 }
 
@@ -130,15 +130,18 @@ export const issueAskThreadsQuery = (key: string, author?: string) =>
     initialPageParam: null as string | null,
     queryKey: ["asks", key, "threads", TAB_READ, { author: author ?? null }],
     queryFn: async ({ client, pageParam }) => {
-      const listedAt = Date.now();
+      const from = askReadsFrom(client);
       const page = await api.listAskThreads(key, {
         author,
         before: pageParam ?? undefined,
         limit: ISSUE_THREADS_PAGE,
         thread: "1",
       });
-      offerListedAsks(client, page.threads ?? [], listedAt);
-      return page;
+      offerListedAsks(client, page.threads ?? [], from);
+      return {
+        ...page,
+        threads: page.threads?.filter((row) => !askRefusedSince(client, row.id, from)) ?? null,
+      };
     },
     getNextPageParam: (page) => page.before ?? undefined,
     retry: pageRetry,
@@ -794,8 +797,9 @@ export function useIssueThread(
         meta: askRead.meta,
         queryKey: [...askRead.queryKey],
         queryFn: async () => {
+          const from = askReadsFrom(client);
           const read = await api.getAsk(id ?? "");
-          offerAskRead(client, read);
+          offerAskRead(client, read, from, "lookup");
           return read;
         },
         retry: false,

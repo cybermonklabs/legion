@@ -29,6 +29,7 @@ interface Copies {
   readonly listeners: Set<() => void>;
   readonly pending: Map<string, ListedCopy>;
   readonly pressed: Set<string>;
+  readonly refusedAt: Map<string, number>;
 }
 
 const ASK_READ = askThreadQuery("").queryKey[0];
@@ -73,11 +74,18 @@ function copiesIn(client: QueryClient): Copies {
     listeners: new Set(),
     pending: new Map(),
     pressed: new Set(),
+    refusedAt: new Map(),
   };
   copiesOf.set(client, copies);
   client.getQueryCache().subscribe((event: QueryCacheNotifyEvent) => {
     const [kind, id] = event.query.queryKey;
-    if (kind !== ASK_READ || typeof id !== "string" || !copies.pending.has(id)) return;
+    if (kind !== ASK_READ || typeof id !== "string") return;
+    const refused =
+      event.type === "updated" &&
+      event.action.type === "error" &&
+      isMissingOrForbidden(event.action.error);
+    if (refused) copies.refusedAt.set(id, performance.now());
+    if (!copies.pending.has(id)) return;
     if (event.type === "removed") {
       land(copies, id, undefined);
       return;
@@ -86,7 +94,7 @@ function copiesIn(client: QueryClient): Copies {
     const { action } = event;
     if (action.type === "success" && action.manual !== true) {
       land(copies, id, event.query.state.data as AskRead | undefined);
-    } else if (action.type === "error" && isMissingOrForbidden(action.error)) {
+    } else if (refused) {
       land(copies, id, undefined);
       event.query.setState({ data: undefined, dataUpdatedAt: 0 });
     }
@@ -94,20 +102,35 @@ function copiesIn(client: QueryClient): Copies {
   return copies;
 }
 
-export function offerAskRead(client: QueryClient, read: AskRead, listedAt?: number): void {
+export function askReadsFrom(client: QueryClient): number {
+  copiesIn(client);
+  return performance.now();
+}
+
+export function askRefusedSince(client: QueryClient, id: string, from: number): boolean {
+  return from <= (copiesIn(client).refusedAt.get(id) ?? Number.NEGATIVE_INFINITY);
+}
+
+export function offerAskRead(
+  client: QueryClient,
+  read: AskRead,
+  from: number,
+  source: "list" | "lookup"
+): void {
   const copies = copiesIn(client);
   const id = read.ask.id;
+  if (askRefusedSince(client, id, from)) return;
   const { queryKey } = askThreadQuery(id);
   const copy = copies.pending.get(id);
   const shown = client.getQueryData(queryKey) !== undefined;
-  if (listedAt === undefined) {
+  if (source === "lookup") {
     if (shown && copy === undefined) return;
     client.setQueryData(queryKey, read);
     land(copies, id, read);
     return;
   }
-  if (shown && (copy === undefined || copy.listedAt > listedAt)) return;
-  copies.pending.set(id, { listedAt, version: askVersion(read.ask) });
+  if (shown && (copy === undefined || copy.listedAt > from)) return;
+  copies.pending.set(id, { listedAt: from, version: askVersion(read.ask) });
   client.setQueryData(queryKey, read, { updatedAt: 0 });
   void client.invalidateQueries(
     { exact: true, queryKey, refetchType: "active" },

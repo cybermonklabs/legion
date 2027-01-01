@@ -17,6 +17,7 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { holdRequests } from "./held-press";
 import { asSession, holdReadMarks, OTHER_SESSION, THREAD_SESSION } from "./inbox-threads";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -547,6 +548,44 @@ for (const layout of BESIDE) {
       await expectUntouched(seeded, sends, "nothing is sent by itself after Retry");
     });
   }
+}
+
+for (const layout of BESIDE) {
+  test(`question at once: ${layout.name}, a list read begun before the question's read is refused with 403 and answered after it brings back neither the question nor its row${layout.tag}`, async ({
+    page,
+  }) => {
+    const seeded = await seedQuestions();
+    const sends = watchSends(page);
+    const reads = await holdQuestionReads(page, seeded.first);
+    await openList(page, layout, seeded.key);
+    await openCard(page, layout, seeded.first);
+    await reads.asked;
+    const lists = await holdRequests(
+      page,
+      "GET",
+      new RegExp(`/api/v1/issues/${seeded.key}/asks(?:\\?|$)`)
+    );
+    await createAsk(
+      seeded.key,
+      { options: OPTIONS, question: "Card third: a question that makes the list read again." },
+      asSession()
+    );
+    await expect.poll(lists.count, "the list reads again before the refusal").toBeGreaterThan(0);
+    reads.release(403);
+    await expect(threadsOf(page).getByText("Could not load this thread.")).toBeVisible({
+      timeout: 30_000,
+    });
+    await lists.release();
+    await expect(
+      threadsOf(page)
+        .getByText(/^Card third/)
+        .first()
+    ).toBeVisible();
+    await settleAfterRelease(page);
+    await expect(threadsOf(page).getByText(ASKED), "the refused question's words").toHaveCount(0);
+    await expect(rowOf(page, seeded.first), "the refused question's row").toHaveCount(0);
+    expect(sends.list(), "nothing is sent").toEqual([]);
+  });
 }
 
 for (const layout of BESIDE) {
