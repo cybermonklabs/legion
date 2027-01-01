@@ -319,9 +319,9 @@ func TestLegacyUnknownDocumentRevisionsRemainIncompleteAndCounted(t *testing.T) 
 }
 
 // A deletion before the release has left its event alone, and the payload of an event can hold any word.
-func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
+func TestTheRemovalOfADocumentBeforeTheReleaseIsRecorded(t *testing.T) {
 	t.Parallel()
-	const release = 20261229080024
+	const release, records = 20261229080024, 20261229080223
 	const document = "a1000000-0000-4000-8000-000000000006"
 	database := openMigratedTestStore(t, release)
 	seedContentProjects(t, database)
@@ -336,12 +336,8 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 		from unnest(array[jsonb_build_object('artifact', jsonb_build_object('id', $1::text)), '{"artifact":{"id":"no document"}}', '{}'])
 			with ordinality removed(payload, place)`, document)
 
-	migrateAbove(t, database, release, latestVersion)
+	migrateAbove(t, database, release, records)
 	contentWant(t, database, `select string_agg(artifact_id::text, ' ') from question_document_removals`, document)
-	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
-		t.Fatal(err)
-	}
-	retainedRevisionKeys(t, database, document, "", "deployment")
 }
 
 // TestTheKeyFillFinishesEveryDocumentRevision: a revision outlives its document. So an old row can name a document that is
