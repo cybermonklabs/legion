@@ -171,8 +171,6 @@ type textPlace struct {
 	text       flattenedText
 	start      int
 	textblocks []Range
-	counted    bool
-	units      int
 }
 
 func (p *textPlace) read() flattenedText {
@@ -184,6 +182,7 @@ func (p *textPlace) read() flattenedText {
 
 func (p *textPlace) inOneTextblock(r Range) bool {
 	if p.textblocks == nil {
+		p.textblocks = []Range{}
 		walk(p.doc, func(node *Node, _ []int, pos, end int) bool {
 			if isTextblock(node.Type) {
 				p.textblocks = append(p.textblocks, Range{From: p.start + pos + 1, To: p.start + end - 1})
@@ -233,8 +232,6 @@ func (p *blockParts) blockPlaces(spans []blockSpan) []textPlace {
 	return places
 }
 
-// textblockPlaces answers a place for each textblock. The place of a list item's first paragraph is
-// its list, holding that paragraph alone, so that it still shows the marker of the item.
 func (p *blockParts) textblockPlaces(found []scannedPiece) []textPlace {
 	places := make([]textPlace, 0, len(found))
 	var above []*Node
@@ -247,8 +244,8 @@ func (p *blockParts) textblockPlaces(found []scannedPiece) []textPlace {
 		if node == found[len(places)].textblock {
 			alone, start := node, pos
 			if depth := len(above); depth > 1 && above[depth-1].Type == "list_item" && above[depth-1].Children[0] == node {
-				item := copyHolding(above[depth-1], []*Node{node})
-				alone, start = copyHolding(above[depth-2], []*Node{item}), pos-2
+				item := &Node{Type: "list_item", Attrs: above[depth-1].Attrs, Children: []*Node{node}}
+				alone, start = &Node{Type: above[depth-2].Type, Attrs: above[depth-2].Attrs, Children: []*Node{item}}, pos-2
 			}
 			places = append(places, textPlace{doc: &Node{Type: "doc", Children: []*Node{alone}}, start: start})
 		}

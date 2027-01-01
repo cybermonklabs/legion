@@ -26,8 +26,6 @@ type heldText struct {
 	across     bool
 }
 
-// shownRuns reads the text that nodes show, run by run. A space parts two runs where something else than
-// text stands between them.
 type shownRuns struct {
 	form      textForm
 	apart     bool
@@ -69,8 +67,6 @@ func (r *shownRuns) text(value string) {
 	r.apart = r.apart || end < len(value)
 }
 
-// eachNormalRun visits the longest parts of value whose only white space is one space between two words.
-// White space stands between two parts, and can stand before the first and after the last.
 func eachNormalRun(value string, visit func(from, to int)) {
 	from, to := -1, 0
 	for at := 0; at < len(value); {

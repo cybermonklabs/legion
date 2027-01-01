@@ -349,10 +349,8 @@ func (f *QuoteFinder) unitsOf(match quoteMatch) (from, to int) {
 	if match.place == nil {
 		return match.textFrom, match.textTo
 	}
-	if place := match.place; !place.counted {
-		place.counted, place.units = true, sort.SearchInts(f.whole().positions, match.From)-match.textFrom
-	}
-	return match.place.units + match.textFrom, match.place.units + match.textTo
+	from = sort.SearchInts(f.whole().positions, match.From)
+	return from, from + match.textTo - match.textFrom
 }
 
 func (f *QuoteFinder) NearestFirst(quote string, near int) ([]Range, error) {
@@ -429,8 +427,6 @@ func (f *QuoteFinder) stepMatches(step quoteStep, kept matchFilter) (matches []q
 		return keptMatches(kept, f.doc, f.whole(), step.match(f.whole())), false
 	}
 	held := f.parts.holding(step.form, step.needle)
-	// The space between two textblocks has its place right behind the first one's text, so it lies
-	// inside that textblock where a picture or a line break ends it.
 	if !held.across || !strings.HasSuffix(step.needle, " ") {
 		matches = matchesIn(f.parts.textblockPlaces(held.textblocks), step, kept)
 		if len(matches) > 0 || !held.across {

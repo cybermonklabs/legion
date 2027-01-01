@@ -56,6 +56,25 @@ func TestAMarkedQuoteInARepeatedTextIsNotCheckedRuneByRune(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it counts the nodes that the whole process visits (CountTreeWorkForTest).
+func TestAnEditQuoteThatTheFrontMatterRepeatsReadsTheFrontMatterOnce(t *testing.T) {
+	read := func(words int) (nodes int) {
+		doc := parseFixture(t, "---\nsays: "+strings.Repeat("x ", words)+"end\n---\n\nx y\n")
+		if first := doc.Children[0].Type; first != "frontmatter" {
+			t.Fatalf("the document opens with a %s, want its front matter", first)
+		}
+		valid := validOf(t, doc)
+		defer CountTreeWorkForTest(func(count int) { nodes += count })()
+		if got, err := valid.EditQuoteFinder().Find("x ", nil, nil); err != nil || got.From != Size(doc.Children[0])+1 {
+			t.Fatalf("the quote stands at %v, %v; want the start of the paragraph", got, err)
+		}
+		return nodes
+	}
+	if few, many := read(20), read(2_000); few != many {
+		t.Errorf("the search visits %d nodes where the front matter holds the quote 20 times, and %d where it holds it 2,000 times", few, many)
+	}
+}
+
 //nolint:paralleltest // it reads what the whole process allocates, which a parallel test would add to.
 func TestAQuoteWithALongSpaceIsReadOnceForAllItsPlaces(t *testing.T) {
 	const paragraphs, spaces = 1_024, 16_384

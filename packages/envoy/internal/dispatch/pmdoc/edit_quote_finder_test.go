@@ -122,17 +122,56 @@ func TestAnEditFinderCountsTheSpaceBehindATextThatNoTextEnds(t *testing.T) {
 				doc.Children[0].Children = append(doc.Children[0].Children, &Node{Type: "hardbreak"})
 			}
 			finder := validOf(t, doc).EditQuoteFinder()
-			var ambiguous *ErrTargetAmbiguous
-			if _, err := finder.Find("shown. ", nil, nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
-				t.Fatalf("the quote without an occurrence = %v, want two places", err)
-			}
-			for occurrence := range 2 {
-				got, err := finder.Find("shown. ", &occurrence, nil)
-				if err != nil || got != ambiguous.Candidates[occurrence].Range || (got.To < Size(doc.Children[0])) != (occurrence == 0) {
-					t.Errorf("occurrence %d = %v, %v; want the place in the paragraph %d, %v", occurrence, got, err, occurrence, ambiguous.Candidates[occurrence].Range)
+			for occurrence, want := range []Range{{From: 4, To: 11}, {From: 22, To: 29}} {
+				if got, err := finder.Find("shown. ", &occurrence, nil); err != nil || got != want {
+					t.Errorf("occurrence %d = %v, %v; want %v", occurrence, got, err, want)
 				}
 			}
+			var ambiguous *ErrTargetAmbiguous
+			if _, err := finder.Find("shown. ", nil, nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
+				t.Errorf("the quote without an occurrence = %v, want two places", err)
+			}
 		})
+	}
+}
+
+func TestTheNormalFormOfATextNamesWhereEachCharacterStood(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, text, normal string
+		places             []range16
+	}{
+		{"a tab", "a\tb", "a b", []range16{{0, 1}, {1, 2}, {2, 3}}},
+		{"a space that does not break a line", "a\u00a0b", "a b", []range16{{0, 1}, {1, 2}, {2, 3}}},
+		{"white space at both ends and in a row", " \t a  b\n", "a b", []range16{{3, 4}, {4, 6}, {6, 7}}},
+		{"two units in one character", "\U0001f600 x", "\U0001f600 x", []range16{{0, 2}, {2, 3}, {3, 4}}},
+		{"a byte that is no text", "a\xffb", "a\ufffdb", []range16{{0, 1}, {1, 2}, {2, 3}}},
+		{"white space alone", " \t\n", "", []range16{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			normal, places := normalizedRanges(test.text)
+			if string(normal) != test.normal || !slices.Equal(places, test.places) {
+				t.Errorf("the normal form is %q at %v, want %q at %v", string(normal), places, test.normal, test.places)
+			}
+		})
+	}
+}
+
+func TestThePlacesOfAListsItemsShareTheAttributesOfTheList(t *testing.T) {
+	t.Parallel()
+	doc := parseFixture(t, "- words\n- words\n")
+	doc.Children[0].Attrs.carried = carriedAttrs{"from a page": "1"}
+	parts := validOf(t, doc).ForEdits().parts
+	places := parts.textblockPlaces(parts.holding(textWritten, "words").textblocks)
+	if len(places) != 2 {
+		t.Fatalf("the words stand at %d places, want 2", len(places))
+	}
+	for index := range places {
+		places[index].doc.Children[0].Attrs.carried["from a place"] = index
+	}
+	if got := len(doc.Children[0].Attrs.carried); got != 2 {
+		t.Errorf("the list has %d attributes, want the two that its places share with it", got)
 	}
 }
 
