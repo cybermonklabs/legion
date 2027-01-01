@@ -1450,10 +1450,10 @@ func TestManyCommentsOnOneMarkAreSearchedOnce(t *testing.T) {
 	for range paragraphs {
 		tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "blue", Marks: []pmdoc.Mark{mark}}, {Type: "text", Text: " sky"}}})
 	}
-	allocated := func(comments int, quoteOf func(index int) string) uint64 {
+	allocated := func(comments int, blockOf func(index int) *string) uint64 {
 		rows := make([]anchoredMark, comments)
 		for index := range rows {
-			rows[index] = anchoredMark{id: uploadCommentID(index), markType: mark.Type, anchor: model.Anchor{MarkID: "c1", Quote: quoteOf(index)}}
+			rows[index] = anchoredMark{id: uploadCommentID(index), markType: mark.Type, anchor: model.Anchor{MarkID: "c1", Quote: "blue", BlockID: blockOf(index)}}
 		}
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
@@ -1464,14 +1464,14 @@ func TestManyCommentsOnOneMarkAreSearchedOnce(t *testing.T) {
 		}
 		return after.TotalAlloc - before.TotalAlloc
 	}
-	equal := func(int) string { return "blue" }
-	one, many := allocated(1, equal), allocated(comments, equal)
-	apart := allocated(comments, func(index int) string { return strings.Repeat("blue ", index) + "blue" })
-	t.Logf("%d marked paragraphs: 1 comment %d bytes, %d comments %d bytes, with quotes of their own %d", paragraphs, one, comments, many, apart)
+	none := func(int) *string { return nil }
+	one, many := allocated(1, none), allocated(comments, none)
+	apart := allocated(comments, func(index int) *string { return new(fmt.Sprintf("gone-%d", index)) })
+	t.Logf("%d marked paragraphs: 1 comment %d bytes, %d comments %d bytes, each of another deleted block %d", paragraphs, one, comments, many, apart)
 	if many > 2*one {
 		t.Errorf("%d comments on one mark allocated %d bytes, more than 2 times the %d of one comment", comments, many, one)
 	}
 	if apart < 10*one {
-		t.Errorf("%d comments with quotes of their own allocated %d bytes, less than 10 times the %d of one comment: the test does not count the searches", comments, apart, one)
+		t.Errorf("%d comments of different deleted blocks allocated %d bytes, less than 10 times the %d of one comment: the test does not count the searches", comments, apart, one)
 	}
 }

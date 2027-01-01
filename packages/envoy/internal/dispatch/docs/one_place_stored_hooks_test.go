@@ -169,7 +169,7 @@ func TestASettlementThatAnEditOvertakesWritesNoRowOfACommentWhoseOptionComesBack
 			openParcels(t, service, d.artifactID, parcelsDocument+"\n"+crewAsk)
 			decideParcels(t, service, d.artifactID, true)
 			settleCurrentGeneration(t, service, d.artifactID)
-			for _, kind := range onePlaceComments {
+			for _, kind := range []onePlaceKind{onePlaceOpenComment, onePlaceOpenAsk} {
 				d.anchorOn(t, words, kind)
 			}
 			settleCurrentGeneration(t, service, d.artifactID)
