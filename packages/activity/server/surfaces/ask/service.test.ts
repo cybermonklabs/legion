@@ -1,5 +1,5 @@
-import { expect } from "bun:test";
-import { existsSync, mkdirSync } from "node:fs";
+import { afterAll, expect } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -7,7 +7,7 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { askJobSchema } from "../../../shared/ask";
 import { start } from "../../index";
 import { openModel } from "../../model";
-import { processRow, processRowWithSetup } from "../../process-row";
+import { processRowWithSetup } from "../../process-row";
 import { childProcesses } from "../../service.fixture";
 import { storeAnswer, withReplicaFixture } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
@@ -15,9 +15,8 @@ import { refresh as timelineRefresh } from "../timeline/storage";
 import { type AskSpawnControl, controlAskSpawn } from "./launch.fixture";
 import { askServiceEntry } from "./service.fixture";
 
-const temp = temporaryDirectories("activity-ask-service", {
-  root: memoryRoot({ need: 4 * 1024 * 1024 }),
-});
+const root = memoryRoot({ need: 4 * 1024 * 1024 });
+const temp = temporaryDirectories("activity-ask-service", { root });
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 const issues: Sources = {
   async *issues() {
@@ -44,8 +43,10 @@ async function timed(url: URL, init: RequestInit = {}) {
 }
 
 /** Starts the real service over a saved generation and a store that answers with `fetch`. */
-async function startAsk(fetch: (request: Request) => Response | Promise<Response>) {
-  const directory = temp();
+async function startAsk(
+  fetch: (request: Request) => Response | Promise<Response>,
+  directory = temp()
+) {
   const web = join(directory, "web");
   await Bun.write(join(web, "index.html"), "<!doctype html>");
   mkdirSync(join(directory, "data"), { mode: 0o700 });
@@ -111,11 +112,11 @@ async function startAsk(fetch: (request: Request) => Response | Promise<Response
   }
 }
 
-processRowWithSetup(
+sharedLaunchRow(
   "while an Ask store read is in flight the preview and Timeline answer within 300 ms, and cancel hangs up that read",
-  async () => {
+  async ({ at, selection }) => {
     const asked = Promise.withResolvers<{ url: URL; hungUp: Promise<number> }>();
-    const fixture = await startAsk(async (request) => {
+    storeReply = async (request) => {
       const query = String((await request.formData()).get("query") ?? "");
       if (!query.includes("activity.ask.pulls")) return storeAnswer("");
       const hungUp = Promise.withResolvers<number>();
@@ -125,62 +126,48 @@ processRowWithSetup(
       asked.resolve({ url: new URL(request.url), hungUp: hungUp.promise });
       await hungUp.promise;
       return storeAnswer("");
+    };
+    const started = await timed(at(`/api/ask?${selection}`), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: "Merged pull request number 999999999" }),
     });
-    try {
-      await settled("the Ask service to start serving", fixture.service.ready);
-      await until("the Ask service to report all read workers loaded", async () => {
-        const response = await fetch(fixture.at("/healthz"));
-        return response.status === 200 && (await response.json()).state === "ready";
-      });
-      return { ...fixture, asked: asked.promise };
-    } catch (cause) {
-      await fixture.stop();
-      throw cause;
-    }
+    expect(started.status).toBe(200);
+    expect(started.ms).toBeLessThan(300);
+    const { id } = askJobSchema.parse(started.body);
+    const { url: read, hungUp } = await settled(
+      "the Ask child to start its store read",
+      asked.promise
+    );
+    expect(read.searchParams.get("query_id")).toBe(`activity-ask-${id}-1`);
+    const limit = Number(read.searchParams.get("max_execution_time") ?? Number.NaN);
+    expect(limit).toBeGreaterThanOrEqual(1);
+    expect(limit).toBeLessThanOrEqual(90);
+
+    const guide = await fetch(at("/api"), { headers });
+    expect(guide.headers.get("content-type")).toStartWith("text/markdown");
+    expect(guide.status).toBe(200);
+    expect(await guide.text()).toContain("# Activity for agents");
+
+    const preview = await timed(at("/api/preview"));
+    const timeline = await timed(at(`/api/timeline/summary?${selection}`));
+    expect(preview.status).toBe(200);
+    expect(timeline.status).toBe(200);
+    expect(preview.ms).toBeLessThan(300);
+    expect(timeline.ms).toBeLessThan(300);
+    expect((await timed(at(`/api/ask/status?id=${id}`))).body.status).toBe("reading");
+
+    const cancelledAt = performance.now();
+    const cancelled = await timed(at(`/api/ask/cancel?id=${id}`), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
+    expect(cancelled.body).toMatchObject({ id, status: "cancelled" });
+    const closedAt = await settled("the same store read to hang up", hungUp);
+    expect(closedAt).toBeGreaterThanOrEqual(cancelledAt);
+    expect(closedAt - cancelledAt).toBeLessThan(5_000);
   },
-  async ({ at, selection, asked, stop }) => {
-    try {
-      const started = await timed(at(`/api/ask?${selection}`), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: "Merged pull request number 999999999" }),
-      });
-      expect(started.status).toBe(200);
-      expect(started.ms).toBeLessThan(300);
-      const { id } = askJobSchema.parse(started.body);
-      const { url: read, hungUp } = await settled("the Ask child to start its store read", asked);
-      expect(read.searchParams.get("query_id")).toBe(`activity-ask-${id}-1`);
-      const limit = Number(read.searchParams.get("max_execution_time") ?? Number.NaN);
-      expect(limit).toBeGreaterThanOrEqual(1);
-      expect(limit).toBeLessThanOrEqual(90);
-
-      const guide = await fetch(at("/api"), { headers });
-      expect(guide.headers.get("content-type")).toStartWith("text/markdown");
-      expect(guide.status).toBe(200);
-      expect(await guide.text()).toContain("# Activity for agents");
-
-      const preview = await timed(at("/api/preview"));
-      const timeline = await timed(at(`/api/timeline/summary?${selection}`));
-      expect(preview.status).toBe(200);
-      expect(timeline.status).toBe(200);
-      expect(preview.ms).toBeLessThan(300);
-      expect(timeline.ms).toBeLessThan(300);
-      expect((await timed(at(`/api/ask/status?id=${id}`))).body.status).toBe("reading");
-
-      const cancelledAt = performance.now();
-      const cancelled = await timed(at(`/api/ask/cancel?id=${id}`), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-      });
-      expect(cancelled.body).toMatchObject({ id, status: "cancelled" });
-      const closedAt = await settled("the same store read to hang up", hungUp);
-      expect(closedAt).toBeGreaterThanOrEqual(cancelledAt);
-      expect(closedAt - cancelledAt).toBeLessThan(5_000);
-    } finally {
-      await stop();
-    }
-  },
-  (fixture) => fixture.stop()
+  { useDefaultTimeout: false }
 );
 
 function restrictAskLaunch(control: AskSpawnControl, onClose?: () => void) {
@@ -229,8 +216,11 @@ async function terminalJob(
   });
 }
 
-async function launchFixture() {
-  const fixture = await startAsk(() => storeAnswer(""));
+async function launchFixture(
+  directory?: string,
+  store: (request: Request) => Response | Promise<Response> = () => storeAnswer("")
+) {
+  const fixture = await startAsk(store, directory);
   try {
     await settled("the Ask service to start serving", fixture.service.ready);
     await until("the service to report its read workers ready", async () => {
@@ -257,202 +247,278 @@ async function launchFixture() {
         await fixture.stop();
       }
     }
-    return { ...fixture, patchLaunch, dispose: () => (disposing ??= dispose()) };
+    return {
+      ...fixture,
+      patchLaunch,
+      /** Undoes the row's launch patch and leaves the service running. */
+      release: () => restoreLaunch?.(),
+      dispose: () => (disposing ??= dispose()),
+    };
   } catch (cause) {
     await fixture.stop();
     throw cause;
   }
 }
 
-processRowWithSetup(
+type LaunchFixture = Awaited<ReturnType<typeof launchFixture>>;
+
+// Each start of the service waits about a second for its read worker process, so the rows share
+// one service; only the shutdown row, which stops its service, starts its own. A row ends only when
+// every Ask launcher it started has closed, so the next row finds no question holding a slot. A
+// row that does not finish stops the service, and the next row starts a new one. The service's
+// files outlive the rows, so they are not in a row's temporary directory; the last hook removes
+// them.
+let sharedLaunch: Promise<LaunchFixture> | undefined;
+const sharedDirectories: string[] = [];
+const answerEveryRead = () => storeAnswer("");
+/** How the store answers the shared service's reads; each row starts with `answerEveryRead`. */
+let storeReply: (request: Request) => Response | Promise<Response> = answerEveryRead;
+function sharedLaunchFixture() {
+  if (sharedLaunch) return sharedLaunch;
+  const directory = mkdtempSync(join(root, "activity-ask-shared-"));
+  sharedDirectories.push(directory);
+  const starting = launchFixture(directory, (request) => storeReply(request));
+  sharedLaunch = starting;
+  starting.catch(() => {
+    if (sharedLaunch === starting) sharedLaunch = undefined;
+  });
+  return starting;
+}
+afterAll(async () => {
+  const shared = sharedLaunch;
+  sharedLaunch = undefined;
+  try {
+    if (shared) await (await shared).dispose();
+  } finally {
+    for (const directory of sharedDirectories.splice(0))
+      rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+type SharedRowOptions = {
+  /** The row's limit is the package's default of 5 seconds rather than the process row limit. */
+  useDefaultTimeout?: boolean;
+  /** The row leaves the service unfit for later rows, so the service stops after it. */
+  stopsService?: boolean;
+};
+
+function sharedLaunchRow(
+  name: string,
+  body: (fixture: LaunchFixture) => Promise<void>,
+  { useDefaultTimeout = true, stopsService = false }: SharedRowOptions = {}
+) {
+  let finished = false;
+  processRowWithSetup(
+    name,
+    sharedLaunchFixture,
+    async (fixture) => {
+      finished = false;
+      // Ask starts each question process from a launcher Worker, and holds the question's slot
+      // until that Worker closes.
+      const launchers = new Set<Worker>();
+      const WorkerClass = globalThis.Worker;
+      globalThis.Worker = class extends WorkerClass {
+        constructor(script: string | URL, options?: WorkerOptions) {
+          super(script, options);
+          launchers.add(this);
+          this.addEventListener("close", () => launchers.delete(this), { once: true });
+        }
+      };
+      try {
+        await body(fixture);
+      } finally {
+        globalThis.Worker = WorkerClass;
+      }
+      await until("every Ask launcher of the row to close", () => launchers.size === 0);
+      finished = true;
+    },
+    async (fixture) => {
+      fixture.release();
+      storeReply = answerEveryRead;
+      if (finished && !stopsService) return;
+      sharedLaunch = undefined;
+      await fixture.dispose();
+    },
+    { useDefaultTimeout }
+  );
+}
+
+sharedLaunchRow(
   "the Ask POST answers within 300 ms while the process launch stalls",
-  launchFixture,
   async (fixture) => {
     const receipt = join(temp(), "spawn.json");
     fixture.patchLaunch(() => restrictAskLaunch({ receipt }));
-    try {
-      const response = await ask(fixture.at, fixture.selection);
-      const responded = Date.now();
-      expect(response.status).toBe(200);
-      expect(response.ms).toBeLessThan(300);
-      const { id } = askJobSchema.parse(response.body);
-      const job = await terminalJob(fixture.at, id);
-      expect(job).toMatchObject({ status: "complete", answer: { kind: "verified" } });
-      const { started, returned } = JSON.parse(await Bun.file(receipt).text());
-      expect(returned - started).toBeGreaterThanOrEqual(350);
-      expect(responded).toBeLessThan(returned);
-    } finally {
-      await fixture.dispose();
-    }
-  },
-  (fixture) => fixture.dispose(),
-  { useDefaultTimeout: true }
+    const response = await ask(fixture.at, fixture.selection);
+    const responded = Date.now();
+    expect(response.status).toBe(200);
+    expect(response.ms).toBeLessThan(300);
+    const { id } = askJobSchema.parse(response.body);
+    const job = await terminalJob(fixture.at, id);
+    expect(job).toMatchObject({ status: "complete", answer: { kind: "verified" } });
+    const { started, returned } = JSON.parse(await Bun.file(receipt).text());
+    expect(returned - started).toBeGreaterThanOrEqual(350);
+    expect(responded).toBeLessThan(returned);
+  }
 );
 
-processRowWithSetup(
+sharedLaunchRow(
   "Ask reports refused launches and releases their active slots",
-  launchFixture,
-  async ({ at, selection, patchLaunch, dispose }) => {
+  async ({ at, selection, patchLaunch }) => {
     const WorkerClass = globalThis.Worker;
     const handoffWorkers = new Set<Worker>();
     const terminationRequests = new Set<Worker>();
     const failed = { status: "failed", error: { code: "answer_unavailable" } };
-    try {
-      expect((await ask(at, selection, "")).status).toBe(400);
-      const restoreHandoff = patchLaunch(() => {
-        globalThis.Worker = class extends WorkerClass {
-          constructor(script: string | URL, options?: WorkerOptions) {
-            super(script, options);
-            handoffWorkers.add(this);
-            this.addEventListener("close", () => handoffWorkers.delete(this), { once: true });
-          }
-          postMessage() {
-            throw new Error("Fixture launch handoff refused");
-          }
-          terminate() {
-            terminationRequests.add(this);
-          }
-        };
-        return () => {
-          globalThis.Worker = WorkerClass;
-          for (const worker of handoffWorkers) WorkerClass.prototype.terminate.call(worker);
-        };
-      });
-      try {
-        for (const _ of [1, 2]) {
-          const response = await ask(at, selection);
-          expect(response.status).toBe(200);
-          expect(askJobSchema.parse(response.body)).toMatchObject(failed);
+    expect((await ask(at, selection, "")).status).toBe(400);
+    const restoreHandoff = patchLaunch(() => {
+      globalThis.Worker = class extends WorkerClass {
+        constructor(script: string | URL, options?: WorkerOptions) {
+          super(script, options);
+          handoffWorkers.add(this);
+          this.addEventListener("close", () => handoffWorkers.delete(this), { once: true });
         }
-        expect(handoffWorkers.size).toBe(2);
-        expect((await ask(at, selection)).status).toBe(429);
-        expect(terminationRequests.size).toBe(2);
-        for (const worker of terminationRequests) WorkerClass.prototype.terminate.call(worker);
-        await until("both refused handoff launchers to close", () => handoffWorkers.size === 0);
-      } finally {
-        restoreHandoff();
-        await until("the refused launchers to finish cleanup", () => handoffWorkers.size === 0);
+        postMessage() {
+          throw new Error("Fixture launch handoff refused");
+        }
+        terminate() {
+          terminationRequests.add(this);
+        }
+      };
+      return () => {
+        globalThis.Worker = WorkerClass;
+        for (const worker of handoffWorkers) WorkerClass.prototype.terminate.call(worker);
+      };
+    });
+    try {
+      for (const _ of [1, 2]) {
+        const response = await ask(at, selection);
+        expect(response.status).toBe(200);
+        expect(askJobSchema.parse(response.body)).toMatchObject(failed);
       }
+      expect(handoffWorkers.size).toBe(2);
+      expect((await ask(at, selection)).status).toBe(429);
+      expect(terminationRequests.size).toBe(2);
+      for (const worker of terminationRequests) WorkerClass.prototype.terminate.call(worker);
+      await until("both refused handoff launchers to close", () => handoffWorkers.size === 0);
+    } finally {
+      restoreHandoff();
+      await until("the refused launchers to finish cleanup", () => handoffWorkers.size === 0);
+    }
 
-      const receipt = join(temp(), "spawn.json");
-      const startupClosed = Promise.withResolvers<void>();
-      const restoreStartup = patchLaunch(() =>
-        restrictAskLaunch({ receipt, failWorker: true }, () => startupClosed.resolve())
-      );
-      try {
+    const receipt = join(temp(), "spawn.json");
+    const startupClosed = Promise.withResolvers<void>();
+    const restoreStartup = patchLaunch(() =>
+      restrictAskLaunch({ receipt, failWorker: true }, () => startupClosed.resolve())
+    );
+    try {
+      const response = await ask(at, selection);
+      expect(response.status).toBe(200);
+      const { id, status } = askJobSchema.parse(response.body);
+      expect(status).toBe("planning");
+      expect(await terminalJob(at, id)).toMatchObject(failed);
+      await settled("the refused launcher to close", startupClosed.promise);
+    } finally {
+      restoreStartup();
+    }
+
+    const gate = join(temp(), "launch");
+    let nativeClosed = 0;
+    const restoreNative = patchLaunch(() =>
+      restrictAskLaunch({ receipt, gate, executable: `${receipt}.missing` }, () => nativeClosed++)
+    );
+    try {
+      const ids = [];
+      for (let round = 0; round < 2; round++) {
         const response = await ask(at, selection);
         expect(response.status).toBe(200);
         const { id, status } = askJobSchema.parse(response.body);
         expect(status).toBe("planning");
-        expect(await terminalJob(at, id)).toMatchObject(failed);
-        await settled("the refused launcher to close", startupClosed.promise);
-      } finally {
-        restoreStartup();
+        ids.push(id);
       }
-
-      const gate = join(temp(), "launch");
-      let nativeClosed = 0;
-      const restoreNative = patchLaunch(() =>
-        restrictAskLaunch({ receipt, gate, executable: `${receipt}.missing` }, () => nativeClosed++)
-      );
-      try {
-        const ids = [];
-        for (let round = 0; round < 2; round++) {
-          const response = await ask(at, selection);
-          expect(response.status).toBe(200);
-          const { id, status } = askJobSchema.parse(response.body);
-          expect(status).toBe("planning");
-          ids.push(id);
-        }
-        expect((await ask(at, selection)).status).toBe(429);
-        await Bun.write(gate, "");
-        for (const id of ids) expect(await terminalJob(at, id)).toMatchObject(failed);
-        await until("both failed native launchers to close", () => nativeClosed === 2);
-        const errors = (await Bun.file(receipt).text())
-          .trim()
-          .split("\n")
-          .map((row) => JSON.parse(row));
-        expect(errors).toEqual([{ code: "ENOENT" }, { code: "ENOENT" }]);
-      } finally {
-        restoreNative();
-        await Bun.write(gate, "");
-      }
-      const response = await ask(at, selection);
-      expect(response.status).toBe(200);
-      expect(await terminalJob(at, askJobSchema.parse(response.body).id)).toMatchObject({
-        status: "complete",
-      });
+      expect((await ask(at, selection)).status).toBe(429);
+      await Bun.write(gate, "");
+      for (const id of ids) expect(await terminalJob(at, id)).toMatchObject(failed);
+      await until("both failed native launchers to close", () => nativeClosed === 2);
+      const errors = (await Bun.file(receipt).text())
+        .trim()
+        .split("\n")
+        .map((row) => JSON.parse(row));
+      expect(errors).toEqual([{ code: "ENOENT" }, { code: "ENOENT" }]);
     } finally {
-      await dispose();
+      restoreNative();
+      await Bun.write(gate, "");
     }
-  },
-  (fixture) => fixture.dispose(),
-  { useDefaultTimeout: true }
+    const response = await ask(at, selection);
+    expect(response.status).toBe(200);
+    expect(await terminalJob(at, askJobSchema.parse(response.body).id)).toMatchObject({
+      status: "complete",
+    });
+  }
 );
 
 for (const action of ["cancel", "shutdown"] as const) {
-  processRowWithSetup(
-    `Ask ${action} stops a process that launches after the request`,
-    launchFixture,
-    async (fixture) => {
-      const receipt = join(temp(), "spawn.json");
-      const gate = join(temp(), "launch");
-      const restoreLaunch = fixture.patchLaunch(() => restrictAskLaunch({ receipt, gate }));
-      try {
-        const response = await ask(fixture.at, fixture.selection);
-        expect(response.status).toBe(200);
-        const { id } = askJobSchema.parse(response.body);
-        await until("the native launch to reach its gate", () =>
-          Bun.file(`${receipt}.entered`).exists()
-        );
-        expect(await Bun.file(receipt).exists()).toBe(false);
+  const stopsLateProcess = async (fixture: LaunchFixture) => {
+    const receipt = join(temp(), "spawn.json");
+    const gate = join(temp(), "launch");
+    const restoreLaunch = fixture.patchLaunch(() => restrictAskLaunch({ receipt, gate }));
+    try {
+      const response = await ask(fixture.at, fixture.selection);
+      expect(response.status).toBe(200);
+      const { id } = askJobSchema.parse(response.body);
+      await until("the native launch to reach its gate", () =>
+        Bun.file(`${receipt}.entered`).exists()
+      );
+      expect(await Bun.file(receipt).exists()).toBe(false);
 
-        let stopping: Promise<void> | undefined;
-        if (action === "cancel") {
-          const preview = await timed(fixture.at("/api/preview"));
-          const timeline = await timed(fixture.at(`/api/timeline/summary?${fixture.selection}`));
-          expect(preview.status).toBe(200);
-          expect(preview.ms).toBeLessThan(300);
-          expect(timeline.status).toBe(200);
-          expect(timeline.ms).toBeLessThan(300);
-          const cancelled = await timed(fixture.at(`/api/ask/cancel?id=${id}`), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-          });
-          expect(cancelled.status).toBe(200);
-          expect(cancelled.body).toMatchObject({ id, status: "cancelled" });
-          expect(await Bun.file(receipt).exists()).toBe(false);
-        } else {
-          stopping = fixture.stop();
-        }
-        await Bun.write(gate, "");
-
-        const { pid } = await until("the kernel to return the child PID", async () => {
-          const file = Bun.file(receipt);
-          const text = (await file.exists()) ? await file.text() : "";
-          return text.endsWith("\n") ? JSON.parse(text) : undefined;
+      let stopping: Promise<void> | undefined;
+      if (action === "cancel") {
+        const preview = await timed(fixture.at("/api/preview"));
+        const timeline = await timed(fixture.at(`/api/timeline/summary?${fixture.selection}`));
+        expect(preview.status).toBe(200);
+        expect(preview.ms).toBeLessThan(300);
+        expect(timeline.status).toBe(200);
+        expect(timeline.ms).toBeLessThan(300);
+        const cancelled = await timed(fixture.at(`/api/ask/cancel?id=${id}`), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
         });
-        expect(pid).toBeGreaterThan(0);
-        const childStatus = `/proc/${pid}/stat`;
-        if (stopping) {
-          await settled("the service to reap its late child during shutdown", stopping);
-          expect(existsSync(childStatus)).toBe(false);
-        } else {
-          await until("the late Ask child to exit", () => !existsSync(childStatus));
-          expect(await terminalJob(fixture.at, id)).toMatchObject({ id, status: "cancelled" });
-        }
-      } finally {
-        restoreLaunch();
-        try {
-          await Bun.write(gate, "");
-        } finally {
-          await fixture.dispose();
-        }
+        expect(cancelled.status).toBe(200);
+        expect(cancelled.body).toMatchObject({ id, status: "cancelled" });
+        expect(await Bun.file(receipt).exists()).toBe(false);
+      } else {
+        stopping = fixture.stop();
       }
-    },
-    (fixture) => fixture.dispose(),
-    { useDefaultTimeout: true }
-  );
+      await Bun.write(gate, "");
+
+      const { pid } = await until("the kernel to return the child PID", async () => {
+        const file = Bun.file(receipt);
+        const text = (await file.exists()) ? await file.text() : "";
+        return text.endsWith("\n") ? JSON.parse(text) : undefined;
+      });
+      expect(pid).toBeGreaterThan(0);
+      const childStatus = `/proc/${pid}/stat`;
+      if (stopping) {
+        await settled("the service to reap its late child during shutdown", stopping);
+        expect(existsSync(childStatus)).toBe(false);
+      } else {
+        await until("the late Ask child to exit", () => !existsSync(childStatus));
+        expect(await terminalJob(fixture.at, id)).toMatchObject({ id, status: "cancelled" });
+      }
+    } finally {
+      restoreLaunch();
+      try {
+        await Bun.write(gate, "");
+      } finally {
+        if (action === "shutdown") await fixture.dispose();
+      }
+    }
+  };
+  const name = `Ask ${action} stops a process that launches after the request`;
+  // The shutdown row stops its service, so it has one of its own.
+  if (action === "cancel") sharedLaunchRow(name, stopsLateProcess);
+  else
+    processRowWithSetup(name, launchFixture, stopsLateProcess, (fixture) => fixture.dispose(), {
+      useDefaultTimeout: true,
+    });
 }
 
 for (const { limit, callers, waiting } of [
@@ -467,9 +533,8 @@ for (const { limit, callers, waiting } of [
     waiting: "waiting@example.com",
   },
 ]) {
-  processRowWithSetup(
+  sharedLaunchRow(
     `Ask keeps the ${limit} slot for a cancelled job until its launcher exits`,
-    launchFixture,
     async (fixture) => {
       const receipt = join(temp(), "spawn.json");
       const gate = join(temp(), "launch");
@@ -515,31 +580,24 @@ for (const { limit, callers, waiting } of [
         expect(await terminalJob(fixture.at, id, waiting)).toMatchObject({ status: "complete" });
       } finally {
         restoreLaunch();
-        try {
-          await Bun.write(gate, "");
-        } finally {
-          await fixture.dispose();
-        }
+        await Bun.write(gate, "");
       }
-    },
-    (fixture) => fixture.dispose(),
-    { useDefaultTimeout: true }
+    }
   );
 }
 
 // Fails if Ask depends on a read worker: while every read worker is kept stopped, the service
 // reports itself not ready, but an Ask question runs in its own process and must still answer.
-processRow("an Ask question answers while every read worker is kept stopped", async () => {
-  const { service, at, selection, stop } = await startAsk(() => storeAnswer(""));
-  const stopWorkers = () => {
-    const workers = childProcesses(process.pid)
-      .split("\n")
-      .filter((line) => line.includes("--read"));
-    for (const line of workers) process.kill(Number(line.split(" ")[0]), "SIGKILL");
-    return workers.length;
-  };
-  try {
-    await service.ready;
+sharedLaunchRow(
+  "an Ask question answers while every read worker is kept stopped",
+  async ({ at, selection }) => {
+    const stopWorkers = () => {
+      const workers = childProcesses(process.pid)
+        .split("\n")
+        .filter((line) => line.includes("--read"));
+      for (const line of workers) process.kill(Number(line.split(" ")[0]), "SIGKILL");
+      return workers.length;
+    };
     expect(stopWorkers()).toBeGreaterThan(0);
     const states = new Set<string>();
     const health = async () => {
@@ -567,7 +625,6 @@ processRow("an Ask question answers while every read worker is kept stopped", as
     });
     expect(job).toMatchObject({ status: "complete", answer: { kind: "verified" } });
     expect([...states].some((state) => state !== "ready")).toBe(true);
-  } finally {
-    await stop();
-  }
-});
+  },
+  { useDefaultTimeout: false, stopsService: true }
+);
