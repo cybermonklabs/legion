@@ -59,6 +59,9 @@ const windowRepairOwedAgain = `on conflict (repo, number) do update set
 		else merge_window_repairs.reason end,
 	read_owed = true`
 
+const windowRepairOwed = `insert into merge_window_repairs (repo, number, reason, owed_at, read_owed)
+	values ($1, $2, $3, clock_timestamp(), true) ` + windowRepairOwedAgain
+
 type streamSeqKey struct{}
 
 func withStreamSeq(ctx context.Context, seq uint64) context.Context {
@@ -596,9 +599,7 @@ func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created 
 }
 
 func oweWindowRepair(ctx context.Context, db windowDB, repo string, number int, reason string) error {
-	_, err := db.Exec(ctx, `
-		insert into merge_window_repairs (repo, number, reason, owed_at, read_owed) values ($1, $2, $3, clock_timestamp(), true)
-		`+windowRepairOwedAgain, repo, number, reason)
+	_, err := db.Exec(ctx, windowRepairOwed, repo, number, reason)
 	return err
 }
 

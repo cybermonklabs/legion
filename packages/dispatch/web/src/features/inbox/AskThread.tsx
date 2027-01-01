@@ -66,7 +66,9 @@ import { type ThreadOrder, useThreadOrder } from "../threads/thread-order";
 import { emptyDraftRefusal } from "../writes/draft-store";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { retryCanHelp, stoppedNote } from "../writes/keyed-write";
+import { useReadWait } from "../writes/read-hold";
 import { keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { REPLY_SEND_WORDS } from "../writes/write-words";
 import { AskAnswerArea, AskAnswerNotes } from "./AskAnswerArea";
 import { AskReaches } from "./AskRecipients";
 import { askCommentRequest } from "./ask-comment";
@@ -223,9 +225,8 @@ const UNSENT_REPLY_WHY =
   "This question opened again before you sent your reply, so it was not sent. Your text is here to copy.";
 
 export const REPLY_WORDS = {
+  ...REPLY_SEND_WORDS,
   failed: "Could not post your reply.",
-  made: "posted",
-  what: "your reply",
 } as const;
 
 export function replySubject(askId: string): string {
@@ -404,7 +405,8 @@ export function AskReplyComposer({
     kind: ask.kind === "approval" ? "request" : "question",
   });
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
-  const refusal = emptyDraftRefusal(draft.text);
+  const readWait = useReadWait();
+  const refusal = emptyDraftRefusal(draft.text) ?? readWait;
   const replySent = useReplySent(
     draft.text,
     submit.isSuccess ? submit.submittedAt : 0,

@@ -502,8 +502,7 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
 		return nil, err
 	}
 	reader.Learn(ctx, checks)
-	reader.HeadCI, err = checkkit.Of(s.Server).DeriveCIResults(ctx, reader, issueKey, checks, nil)
-	if err != nil {
+	if err := reader.PrepareAnswers(ctx, issueKey, checks, nil); err != nil {
 		return nil, err
 	}
 	for i := range checks {
