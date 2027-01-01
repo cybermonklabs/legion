@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -55,6 +54,13 @@ func openFixture(t *testing.T, dropped bool) *fixture {
 		exec(t, f.Pool, kepttriggers.DropSQL)
 	}
 	return f
+}
+
+const upkeepSwitch = 20261230232000
+
+func openBeforeUpkeepSwitch(t *testing.T) *fixture {
+	t.Helper()
+	return &fixture{Store: storetest.OpenWithout(t, upkeepSwitch)}
 }
 
 func (f *fixture) api(t *testing.T, configure ...func(*api.DepsInput)) {
@@ -329,8 +335,7 @@ func begin(t *testing.T, f *fixture, level pgx.TxIsoLevel) pgx.Tx {
 
 func sqlState(t *testing.T, err error, want string) {
 	t.Helper()
-	var pg *pgconn.PgError
-	if !errors.As(err, &pg) || pg.Code != want {
+	if !store.ReadSQLState(err).Is(want) {
 		t.Fatalf("%v, want SQLSTATE %s", err, want)
 	}
 }
