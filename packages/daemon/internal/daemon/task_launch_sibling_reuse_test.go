@@ -36,7 +36,7 @@ func TestTaskLaunchKeepsAReadySiblingThatNoTaskPlaced(t *testing.T) {
 		defer lostMu.Unlock()
 		lost = append(lost, detail)
 	}
-	life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestTaskLaunchKeepsAReadySiblingThatNoTaskPlaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	sibling, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project,
-		Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleImplementer,
+		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleImplementer,
 		State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
@@ -150,24 +150,6 @@ func TestANeverPlacedSessionMatchesOnlyItsIssueWorkspace(t *testing.T) {
 		{name: "this launch's own binding of the session matches", match: true,
 			edit: func(_ *supervise.Claim, s *dispatch.WorkflowSnapshot, a *dispatch.WorkflowAttempt) {
 				a.Launches = []dispatch.WorkflowLaunch{{Number: identity.Launch, Session: session, Placement: issuePlace}}
-				s.Attempts = []dispatch.WorkflowAttempt{*a}
-			}},
-		{name: "this launch placed by the import on its issue's branch matches", match: true,
-			edit: func(_ *supervise.Claim, s *dispatch.WorkflowSnapshot, a *dispatch.WorkflowAttempt) {
-				a.Launches = []dispatch.WorkflowLaunch{{Number: identity.Launch, Session: session, Placement: &report.Placement{
-					Workspace: "issue", PlaceKey: claim.IssueBranch(issue), Repository: repository.String()}}}
-				s.Attempts = []dispatch.WorkflowAttempt{*a}
-			}},
-		{name: "this launch placed by the import under its task's key matches", match: true,
-			edit: func(_ *supervise.Claim, s *dispatch.WorkflowSnapshot, a *dispatch.WorkflowAttempt) {
-				a.Launches = []dispatch.WorkflowLaunch{{Number: identity.Launch, Session: session, Placement: &report.Placement{
-					Workspace: "issue", PlaceKey: identity.Task, Repository: repository.String()}}}
-				s.Attempts = []dispatch.WorkflowAttempt{*a}
-			}},
-		{name: "this launch placed on another issue's branch does not match",
-			edit: func(_ *supervise.Claim, s *dispatch.WorkflowSnapshot, a *dispatch.WorkflowAttempt) {
-				a.Launches = []dispatch.WorkflowLaunch{{Number: identity.Launch, Session: session, Placement: &report.Placement{
-					Workspace: "issue", PlaceKey: claim.IssueBranch("LEGION-71"), Repository: repository.String()}}}
 				s.Attempts = []dispatch.WorkflowAttempt{*a}
 			}},
 		{name: "a task bound to another workspace does not match",

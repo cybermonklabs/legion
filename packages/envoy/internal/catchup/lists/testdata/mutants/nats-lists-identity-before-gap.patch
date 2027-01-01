@@ -1,0 +1,22 @@
+# nats-lists-identity-before-gap: the new names go into the record in a write of their own, before the gap
+# package: ./internal/catchup/lists/
+# must fail: TestANewMailboxCutsTheRecordWithItsGap
+# package: ./internal/catchup/
+# must fail: TestEachLossIsToldOnce
+--- a/packages/envoy/internal/catchup/lists/record.go
++++ b/packages/envoy/internal/catchup/lists/record.go
+@@ -147,8 +147,12 @@
+ 	if err != nil {
+ 		return false, err
+ 	}
+-	if err := k.record(ctx, c, r, next, false); err != nil {
+-		return false, err
++	bare := next
++	bare.Gaps = r.Record.Gaps
++	for _, step := range []stores.Session{bare, next} {
++		if err := k.record(ctx, c, r, step, false); err != nil {
++			return false, err
++		}
+ 	}
+ 	c.gap = gap
+ 	return true, nil

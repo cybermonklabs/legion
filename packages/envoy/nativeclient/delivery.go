@@ -21,10 +21,10 @@ const (
 	putOff
 )
 
-type place struct{ seq, turn uint64 }
+type place struct{ numbering, seq, gap uint64 }
 
 func (p place) compare(q place) int {
-	return cmp.Or(cmp.Compare(p.seq, q.seq), cmp.Compare(p.turn, q.turn))
+	return cmp.Or(cmp.Compare(p.numbering, q.numbering), cmp.Compare(p.seq, q.seq), cmp.Compare(p.gap, q.gap))
 }
 
 type entry struct {
@@ -35,6 +35,7 @@ type entry struct {
 	state entryState
 	given uint64
 	never bool
+	turn  uint64
 }
 
 type answered struct {
@@ -48,6 +49,7 @@ type row struct {
 	putOff  time.Duration
 	changed func()
 	refused func(time.Time)
+	takes   func(*Copy) bool
 	kick    chan struct{}
 
 	mu         sync.Mutex
@@ -60,17 +62,22 @@ type row struct {
 	putOffs    uint64
 	flows      bool
 	unread     bool
+	numbering  uint64
 	reached    uint64
+	gaps       uint64
 	run        uint64
+	giving     *entry
+	givingIn   uint64
 	rests      bool
-	restFrom   place
+	restFrom   uint64
+	turns      uint64
 	lastAnswer time.Time
 	called     time.Time
 	anew       bool
 }
 
-func newRow(host Host, c clock.Clock, putOff time.Duration, changed func(), refused func(time.Time)) *row {
-	return &row{host: host, clock: c, putOff: putOff, changed: changed, refused: refused, kick: make(chan struct{}, 1), asked: map[string]time.Time{}}
+func newRow(host Host, c clock.Clock, putOff time.Duration, changed func(), refused func(time.Time), takes func(*Copy) bool) *row {
+	return &row{host: host, clock: c, putOff: putOff, changed: changed, refused: refused, takes: takes, kick: make(chan struct{}, 1), asked: map[string]time.Time{}}
 }
 
 func (r *row) wake() {
@@ -90,10 +97,7 @@ func (r *row) serve(ctx context.Context) {
 			continue
 		case next != nil:
 			err := r.host.Give(ctx, next.item, func(a Answer) uint64 { return r.answer(next, given, a) })
-			r.returned()
-			if err != nil {
-				r.answer(next, given, NotNow)
-			}
+			r.gave(next, given, err)
 			continue
 		}
 		if rest <= 0 {
@@ -123,7 +127,7 @@ func (r *row) next() (word *Word, started *entry, given uint64, rest time.Durati
 		return &first, nil, 0, 0
 	}
 	if r.rests {
-		if slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state == open && e.place.compare(r.restFrom) > 0 }) {
+		if slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state == open && e.turn > r.restFrom }) {
 			return nil, nil, 0, 0
 		}
 		if rest = r.lastAnswer.Add(r.putOff).Sub(r.clock.Now()); rest > 0 {
@@ -145,13 +149,17 @@ func (r *row) next() (word *Word, started *entry, given uint64, rest time.Durati
 			calls++
 		}
 	}
-	at := slices.IndexFunc(r.entries, func(e *entry) bool { return e.state == waiting })
-	if calls >= mostOpen || at < 0 || r.entries[at].place.seq > r.reached {
+	if calls >= mostOpen {
 		return nil, nil, 0, 0
 	}
-	e := r.entries[at]
-	e.state = open
+	e := r.nextLocked()
+	if e == nil {
+		return nil, nil, 0, 0
+	}
+	r.turns++
+	e.state, e.turn = open, r.turns
 	e.given++
+	r.giving, r.givingIn = e, r.run
 	if _, before := r.asked[e.id]; !before {
 		r.asked[e.id] = r.clock.Now()
 	}
@@ -160,16 +168,47 @@ func (r *row) next() (word *Word, started *entry, given uint64, rest time.Durati
 	return nil, e, e.given, 0
 }
 
+func (r *row) nextLocked() *entry {
+	for {
+		at := slices.IndexFunc(r.entries, func(e *entry) bool { return e.state == waiting })
+		if at < 0 || r.entries[at].place.numbering == r.numbering && r.entries[at].place.seq > r.reached {
+			return nil
+		}
+		e := r.entries[at]
+		if e.item.Copy == nil || r.takes(e.item.Copy) {
+			return e
+		}
+		r.entries = slices.Delete(r.entries, at, at+1)
+		delete(r.asked, e.id)
+		r.answers = append(r.answers, answered{e, Never})
+		r.changed()
+	}
+}
+
 func (r *row) answer(e *entry, given uint64, a Answer) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.answerLocked(e, given, a)
+}
+
+func (r *row) gave(e *entry, given uint64, err error) {
+	r.mu.Lock()
+	r.giving, r.called = nil, time.Time{}
+	if err != nil {
+		r.answerLocked(e, given, NotNow)
+	}
+	r.mu.Unlock()
+	r.changed()
+}
+
+func (r *row) answerLocked(e *entry, given uint64, a Answer) uint64 {
 	at := slices.Index(r.entries, e)
 	if at < 0 || e.state != open || e.given != given {
 		return r.putOffs
 	}
 	if e.item.Copy == nil && !a.handled && a != NotNow {
 		a = NotNow
-		if !e.never {
+		if e.item.isGap() && !e.never {
 			e.never = true
 			r.refused(e.item.Gap)
 		}
@@ -182,14 +221,14 @@ func (r *row) answer(e *entry, given uint64, a Answer) uint64 {
 		r.answers = append(r.answers, answered{e, a})
 	default:
 		r.putOffs++
-		if !r.rests || e.place.compare(r.restFrom) < 0 {
-			r.rests, r.restFrom = true, e.place
+		if !r.rests || e.turn < r.restFrom {
+			r.rests, r.restFrom = true, e.turn
 		}
-		if (e.run == r.run || e.item.Copy == nil) && r.flows {
+		if (e.run == r.run || e.item.isGap()) && r.flows {
 			e.state = putOff
 			break
 		}
-		if e.item.Copy == nil {
+		if e.item.isGap() {
 			e.state = waiting
 		} else {
 			r.entries = slices.Delete(r.entries, at, at+1)
@@ -210,7 +249,17 @@ func (r *row) answer(e *entry, given uint64, a Answer) uint64 {
 
 func (r *row) keepOpenLocked() {
 	r.reached = 0
-	r.entries = slices.DeleteFunc(r.entries, func(e *entry) bool { return e.state != open && e.item.Copy != nil })
+	r.entries = slices.DeleteFunc(r.entries, func(e *entry) bool { return e.state != open && !e.item.isGap() })
+	r.numbering = 0
+	slices.SortFunc(r.entries, func(a, b *entry) int { return cmp.Compare(a.place.gap, b.place.gap) })
+	behind := uint64(0)
+	for _, e := range r.entries {
+		if e.place.numbering = 0; e.item.isGap() {
+			behind = max(behind, e.place.seq)
+			e.place.seq = behind
+		}
+	}
+	slices.SortStableFunc(r.entries, func(a, b *entry) int { return a.place.compare(b.place) })
 }
 
 func (r *row) say(w Word) {
@@ -256,7 +305,6 @@ func (r *row) giveUp() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.mine = false
-	r.keepOpenLocked()
 	maps.DeleteFunc(r.asked, func(id string, _ time.Time) bool {
 		return !slices.ContainsFunc(r.entries, func(e *entry) bool { return e.id == id && e.state == open })
 	})
@@ -287,19 +335,27 @@ func (r *row) knowsLocked(like func(*entry) bool) bool {
 	return slices.ContainsFunc(r.entries, like) || slices.ContainsFunc(r.answers, func(a answered) bool { return like(a.entry) })
 }
 
+func (r *row) numbersAnew() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.unread && !r.anew {
+		r.numbering, r.reached = r.numbering+1, 0
+		r.wake()
+	}
+}
+
 func (r *row) owes(gap Item, after uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.knowsLocked(func(e *entry) bool { return e.item.Copy == nil && !e.item.Gap.Before(gap.Gap) }) {
+	if r.knowsLocked(func(e *entry) bool { return e.item.isGap() && e.item.Gap.Equal(gap.Gap) }) {
 		return
 	}
-	at := place{after, 1}
-	if n := len(r.entries); n > 0 && r.entries[n-1].place.compare(at) >= 0 {
-		at = r.entries[n-1].place
-		at.turn++
+	r.gaps++
+	at := place{r.numbering, after, r.gaps}
+	if n := len(r.entries); n > 0 && r.entries[n-1].place.numbering == r.numbering {
+		at.seq = max(at.seq, r.entries[n-1].place.seq)
 	}
 	r.entries = append(r.entries, &entry{id: gap.Gap.String(), item: gap, place: at, run: r.run})
-	r.wake()
 }
 
 func (r *row) add(copies []*entry, reached uint64, anew bool) {
@@ -311,15 +367,13 @@ func (r *row) add(copies []*entry, reached uint64, anew bool) {
 	r.unread, r.reached = false, max(r.reached, reached)
 	for _, c := range copies {
 		if r.knowsLocked(func(e *entry) bool { return e.id == c.id }) {
+			if r.giving != nil && r.giving.id == c.id {
+				r.givingIn = r.run
+			}
 			continue
 		}
-		c.run = r.run
-		at, _ := slices.BinarySearchFunc(r.entries, c.place, func(e *entry, p place) int {
-			if e.place.compare(p) <= 0 {
-				return -1
-			}
-			return 1
-		})
+		c.run, c.place.numbering = r.run, r.numbering
+		at, _ := slices.BinarySearchFunc(r.entries, c.place, func(e *entry, p place) int { return e.place.compare(p) })
 		r.entries = slices.Insert(r.entries, at, c)
 	}
 	if anew {
@@ -342,7 +396,8 @@ func (r *row) holds() bool {
 }
 
 func (r *row) holdsLocked() bool {
-	return slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state != open && e.item.Copy != nil })
+	return r.giving != nil && r.givingIn == r.run ||
+		slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state != open && !e.item.isGap() })
 }
 
 func (r *row) busy() bool {

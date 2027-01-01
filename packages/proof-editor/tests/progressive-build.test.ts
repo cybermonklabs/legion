@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -227,6 +227,71 @@ async function build(
 function partway(built: Built): Look[] {
   return built.looks.filter((look) => look.blocks > 0 && look.blocks < BLOCKS);
 }
+
+async function sizesOfTheBatches(
+  markdown: string,
+  costOf: (blocks: number, batch: number) => number
+): Promise<number[]> {
+  const sizes: number[] = [];
+  let clock = 0;
+  const now = spyOn(performance, "now").mockImplementation(() => clock);
+  try {
+    await buildInBatches(
+      markdown,
+      {
+        onBatch: (_, { length }) => {
+          clock += costOf(length, sizes.length);
+          sizes.push(length);
+          return undefined;
+        },
+      },
+      () => undefined
+    );
+  } finally {
+    now.mockRestore();
+  }
+  return sizes;
+}
+
+describe("the size of each batch", () => {
+  test("is a share of the document at least, however slow the computer is", async () => {
+    const sizes = await sizesOfTheBatches(paragraphs(BLOCKS), () => 10_000);
+
+    let built = 0;
+    for (const size of sizes.slice(0, -1)) {
+      expect(size).toBeGreaterThanOrEqual(Math.floor(built * (1 / 16)));
+      built += size;
+    }
+    expect(sizes.slice(0, -1).at(-1)).toBeGreaterThan(1);
+  });
+
+  test("is the same again after one slow batch", async () => {
+    const even = await sizesOfTheBatches(paragraphs(BLOCKS), (blocks) => 20 * blocks);
+    const slowOnce = await sizesOfTheBatches(paragraphs(BLOCKS), (blocks, batch) =>
+      batch === 3 ? 10_000 : 20 * blocks
+    );
+
+    expect(even.slice(0, 8)).toEqual([8, 6, 6, 6, 6, 6, 6, 6]);
+    expect(slowOnce.slice(0, 8)).toEqual([8, 6, 6, 6, 2, 6, 6, 6]);
+  });
+
+  test("counts a large block for what it holds", async () => {
+    const short = Array.from({ length: 80 }, (_, at) => `Short ${at}`);
+    const long = Array.from({ length: 40 }, (_, at) => `Long ${at} ${"word ".repeat(200)}`);
+    const sizes = await sizesOfTheBatches([...short, ...long].join("\n\n"), () => 10_000);
+
+    let built = 0;
+    const amongLong = sizes.filter((size) => {
+      built += size;
+      return built - size >= short.length && built - size < short.length + 10;
+    });
+    expect(new Set(amongLong)).toEqual(new Set([1]));
+  });
+
+  test("grows up to four times where the computer is fast", async () => {
+    expect((await sizesOfTheBatches(paragraphs(BLOCKS), () => 1)).slice(0, 2)).toEqual([8, 32]);
+  });
+});
 
 describe("a document built in batches", () => {
   test("ends with every one of its blocks in the DOM, having held part of it on the way", async () => {

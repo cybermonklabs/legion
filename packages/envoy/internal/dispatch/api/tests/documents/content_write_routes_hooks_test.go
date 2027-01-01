@@ -4,6 +4,7 @@ package documents_test
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -11,11 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,13 +28,19 @@ type contentWriteProbe struct {
 	send            func(t *testing.T) *httptest.ResponseRecorder
 }
 
-func undeclaredDocumentRoute(route core.ApiRouteForTest) bool {
-	if route.Method == http.MethodGet || route.WritesContent || route.TestHook.Marked() {
-		return false
+func undeclaredDocumentRoutes() map[string]bool {
+	routes := map[string]bool{}
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		if route.Method == http.MethodGet || route.WritesContent {
+			continue
+		}
+		if slices.ContainsFunc([]string{"/artifacts/{id}", "/artifacts/{slug}", "/asks/{id}", "/comments/{id}"}, func(names string) bool {
+			return strings.Contains(route.Pattern, names)
+		}) {
+			routes[route.Method+" "+route.Pattern] = true
+		}
 	}
-	return slices.ContainsFunc([]string{"/artifacts/{id}", "/artifacts/{slug}", "/asks/{id}", "/comments/{id}"}, func(names string) bool {
-		return strings.Contains(route.Pattern, names)
-	})
+	return routes
 }
 
 // The declaration WritesContent is held to what each route's handler does, with no call graph:
@@ -41,21 +48,20 @@ func undeclaredDocumentRoute(route core.ApiRouteForTest) bool {
 // entry point a write of caller content reaches by the route the request came in on. Here each
 // route declared WritesContent is sent one valid request (an upload over an existing document,
 // so it reaches ReplaceText), which must reach one of them for the document it names; and each
-// route undeclaredDocumentRoute takes - a title's correction, a named version, a review, an
+// route undeclaredDocumentRoutes names - a title's correction, a named version, a review, an
 // ask's answer, a suggestion's accept, a comment's edit - is sent one valid request, which must
 // reach none for the document it acts on. A route of either kind with no request here fails, and
 // so does a request to a route the table does not hold. Every other route is held to the same
 // rule by the package's whole run, whose requests TestMain reads through the same recorder
-// (undeclaredContentWrites), and TestMain names each undeclared mutating route that a server of the
-// run mounted and no request of it reached (unreachedUndeclaredWrites). So a content write added
-// later without the declaration fails, and the declaration's field is held by
-// TestEveryContentWriteRouteTakesTheDeleteCount.
+// (undeclaredContentWrites), and TestMain names each undeclared mutating route no request of the
+// run reached (unreachedUndeclaredWrites). So a content write added later without the declaration
+// fails, and the declaration's field is held by TestEveryContentWriteRouteTakesTheDeleteCount.
 //
-// The server is the route tour's (testserver.NewRouteTourServing): a comment's delivery and reply, a
-// subscriber's removal and an ask's Rewrite each need the Envoy listener or the model it fakes.
+// The server is the route tour's (newRouteTour): a comment's delivery and reply, a subscriber's
+// removal and an ask's Rewrite each need the Envoy listener or the model it fakes.
 func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	tour := testserver.NewRouteTour(t)
 	handler := tour.Handler
 	const askBlock = ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich one?\n:::\n"
 	issue, askID := apitest.SeedBlockAsk(t, handler, "Routes that write a document's text", "a1", askBlock, "Which one?")
@@ -84,7 +90,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	questions := apitest.UploadDocument(t, handler, owner, "questions.md", questionBlocks(
 		"answered", "declined", "resolved", "handed_on", "followed_v1", "followed_v2", "moved_v2", "snoozed")).Artifact
 	rewrites := apitest.UploadDocument(t, handler, owner, "rewrites.md",
-		questionBlocks("rewritten_v1", "rewritten_v2", "instructed_v1", "instructed_v2")).Artifact
+		questionBlocks("rewritten_v2", "instructed_v1", "instructed_v2")).Artifact
 	threads := apitest.UploadDocument(t, handler, owner, "threads.md", "Threads.\n\nA passage the comments quote.\n").Artifact
 	testserver.AwaitSettled(t, tour.Database, removedV1.ID, removedV2.ID, reviewed.ID, plan.ID, premortem.ID, choices.ID, questions.ID, rewrites.ID, threads.ID)
 	question := func(block string) string { return askOfBlock(t, handler, owner+"/asks", questions.ID, block) }
@@ -269,14 +275,10 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodDelete, "/api/v2/asks/"+followedV2+"/followers/"+askFollowerV2, nil)},
 		{"PUT /api/v2/asks/{id}/state", questions.ID, http.StatusOK,
 			request(http.MethodPut, "/api/v2/asks/"+question("moved_v2")+"/state", map[string]any{"state": "answered", "selected": []string{"Postgres"}, "expected_edited_at": nil})},
-		{"PUT /api/v1/me/asks/{id}/snooze", questions.ID, http.StatusOK,
-			request(http.MethodPut, "/api/v1/me/asks/"+snoozed+"/snooze", map[string]any{"snoozed_until": snoozedUntil})},
-		{"DELETE /api/v1/me/asks/{id}/snooze", questions.ID, http.StatusNoContent,
-			request(http.MethodDelete, "/api/v1/me/asks/"+snoozed+"/snooze", nil)},
 		{"PATCH /api/v2/me/marks/{kind}/{id}", questions.ID, http.StatusOK,
 			request(http.MethodPatch, "/api/v2/me/marks/ask/"+snoozed, map[string]any{"snoozed_until": snoozedUntil})},
-		{"POST /api/v1/asks/{id}/rewrites", rewrites.ID, http.StatusAccepted,
-			request(http.MethodPost, "/api/v1/asks/"+rewritten("rewritten_v1")+"/rewrites", nil)},
+		{"PATCH /api/v2/me/marks/{kind}/{id}", questions.ID, http.StatusOK,
+			request(http.MethodPatch, "/api/v2/me/marks/ask/"+snoozed, map[string]any{"snoozed_until": nil})},
 		{"POST /api/v2/asks/{id}/rewrites", rewrites.ID, http.StatusAccepted,
 			request(http.MethodPost, "/api/v2/asks/"+rewritten("rewritten_v2")+"/rewrites", nil)},
 		{"POST /api/v1/asks/{id}/instructed-rewrites", rewrites.ID, http.StatusAccepted,
@@ -347,20 +349,22 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		}},
 	}
 
-	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range apptest.Table(true) {
-		routes[apptest.RouteName(route)] = route
+	table := map[string]bool{}
+	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))) {
+		table[route.Method+" "+route.Pattern] = true
 	}
-	visits := apptest.VisitsOf(t, true, func(route core.ApiRouteForTest) bool {
-		return route.WritesContent || undeclaredDocumentRoute(route)
-	})
-	wroteAsDeclared, heldToNone := 0, 0
+	declared, undeclared := testserver.DeclaredContentWriteRoutes(), undeclaredDocumentRoutes()
+	if len(undeclared) == 0 {
+		t.Fatal("UNKNOWN: the route table holds no undeclared mutating route of a document, an ask or a comment, so no route was held to writing none")
+	}
+	probed := map[string]bool{}
+	reached := 0
 	for _, probe := range probes {
-		route, held := routes[probe.route]
-		if !held {
+		if !table[probe.route] {
 			t.Errorf("a request is sent to %s, which the route table does not hold", probe.route)
 			continue
 		}
+		probed[probe.route] = true
 		before, requests := contentWritesUnder(probe.route, probe.document), tour.RouteRequests.RequestsTo(probe.route)
 		answered := probe.send(t)
 		if answered.Code != probe.status {
@@ -370,26 +374,31 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		if tour.RouteRequests.RequestsTo(probe.route) == requests {
 			t.Errorf("%s answered %d and the tour server's count of requests by route (routeCounting) stayed at %d", probe.route, answered.Code, requests)
 		}
-		if route.WritesContent || undeclaredDocumentRoute(route) {
-			visits.Add(route)
-		}
 		wrote := contentWritesUnder(probe.route, probe.document) - before
 		switch {
-		case route.WritesContent && wrote == 0:
+		case declared[probe.route] && wrote == 0:
 			t.Errorf("%s is declared WritesContent and its request reached none of ReplaceText, ApplyOps, RebuildDocument and SetAskBlockText", probe.route)
-		case !route.WritesContent && wrote > 0:
+		case !declared[probe.route] && wrote > 0:
 			t.Errorf("%s writes caller content (%d calls of the document service's content writes) and is not declared WritesContent", probe.route, wrote)
-		case route.WritesContent:
-			wroteAsDeclared++
-		default:
-			heldToNone++
+		case declared[probe.route]:
+			reached++
 		}
 	}
-	if wroteAsDeclared == 0 || heldToNone == 0 {
-		t.Fatalf("UNKNOWN: %d declared routes reached a content write and %d undeclared routes were held to none, want some of both, or nothing was judged",
-			wroteAsDeclared, heldToNone)
+	for _, route := range slices.Sorted(maps.Keys(declared)) {
+		if !probed[route] {
+			t.Errorf("%s is declared WritesContent and this test sends it no request", route)
+		}
 	}
-	t.Logf("%d routes declared WritesContent reached a content write of the document service, and %d undeclared routes reached none", wroteAsDeclared, heldToNone)
+	for _, route := range slices.Sorted(maps.Keys(undeclared)) {
+		if !probed[route] {
+			t.Errorf("%s is a mutating route of a document, an ask or a comment, not declared WritesContent, and this test sends it no request", route)
+		}
+	}
+	if reached == 0 {
+		t.Fatal("UNKNOWN: no declared route's request was counted, so the recorder saw nothing to judge the others by")
+	}
+	t.Logf("%d of %d routes declared WritesContent reached a content write of the document service; %d undeclared routes of a document, an ask or a comment were each sent a request",
+		reached, len(declared), len(undeclared))
 }
 
 func contentWritesUnder(route, document string) int {

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Meaning search finds each passage of a document whose latest version an older release of Dispatch wrote with other blank space. Such a document lost the lists and tables whose text the two releases write differently, although nobody had changed it. The one-time repair of the search windows also tries again the documents that it had refused for this cause, without an edit. Where that repair had ended, `completed_at` in `embedding_window_membership_repair` is null again until those documents are decided.
+time: 2027-01-01T04:15:00Z
+custom:
+  Issue: INFRA-7301

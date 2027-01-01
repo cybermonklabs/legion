@@ -40,7 +40,6 @@ func TestUndecodedPayloadPublishesOnlyToOwner(t *testing.T) {
 	}
 }
 
-// readBack is the payload that the outbox reads for a stored event of the type kind.
 func readBack(t *testing.T, kind, raw string) any {
 	t.Helper()
 	payload, err := model.DecodeEventPayload(kind, []byte(raw))
@@ -48,6 +47,38 @@ func readBack(t *testing.T, kind, raw string) any {
 		t.Fatalf("decode the stored %s: %v", kind, err)
 	}
 	return payload
+}
+
+func TestAMarkedUndecodedMessageSendsItsIntentBeforeItsRecordedRecipients(t *testing.T) {
+	t.Parallel()
+	event := model.Event{ID: 42, Type: "message.created", IssueKey: new("TEST-1"), Project: "TEST",
+		Payload: model.UndecodedEventPayload(`{"target":"session:recipient","future":1e400}`)}
+	item, err := envelope(event, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := model.DeliveryIntent{ID: "intent-1", EventID: new(event.ID), PostKind: model.IntentPostMessage, PostID: "message-1",
+		Target: "session:recipient", Attempt: 1, State: model.IntentPending}
+	selected, err := eventDestinations(&batchEvent{
+		pendingEvent: pendingEvent{event: event, marked: true, recipients: []eventRecipient{
+			{Kind: model.RecipientKindSession, Addressee: "recorded", Reason: model.RecipientReasonRoute},
+		}},
+		item: item,
+	}, &lookups{eventIntents: map[int64][]eventIntent{event.ID: {{intent: intent}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, destination := range selected.list {
+		got = append(got, destination.subject)
+		if destination.postIntentComment != "" {
+			t.Errorf("the copy to %s waits for the mentions of comment %q, want none of a message", destination.subject, destination.postIntentComment)
+		}
+	}
+	want := append(ownerSubjects(event, item), intentSubject(intent.ID), contracts.LegacyAgentSubject("recorded"))
+	if !slices.Equal(got, want) {
+		t.Fatalf("the marked undecoded message goes to %q, want %q", got, want)
+	}
 }
 
 func TestUndecodedPayloadWithholdsTheSameMembersAsDecoded(t *testing.T) {
@@ -77,7 +108,7 @@ func TestUndecodedPayloadWithholdsTheSameMembersAsDecoded(t *testing.T) {
 		if _, leaked := sent["thread_logins"]; leaked {
 			t.Fatalf("undecoded=%v: leaked routing logins", undecoded)
 		}
-		projected, err := contracts.ProjectableDispatchEvent("issue.updated").Apply(published.Payload, sent, func(project string) bool { return project == "TEST" }, func() bool { return false }, func() bool { return false }, func() bool { return false })
+		projected, err := contracts.ProjectableDispatchEvent("issue.updated").Apply(published.Payload, sent, func(project string) bool { return project == "TEST" }, func() bool { return false }, func() bool { return false }, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -434,7 +465,7 @@ func TestPostReadersReadWrittenAndStoredPayloadsAlike(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, id, delivered := deliveredItem(event)
-		comment, session, reached := mentionReached(event)
+		mention, reached := mentionReached(event)
 		followed := newWanted()
 		if err := addFollowerRoutes(event, followed, &destinations{seen: map[string]struct{}{}}); err != nil {
 			t.Fatal(err)
@@ -443,7 +474,7 @@ func TestPostReadersReadWrittenAndStoredPayloadsAlike(t *testing.T) {
 			"parties": namedTargets(event), "urgency": item.Urgency, "asks": slices.Sorted(maps.Keys(followed.asks)),
 			"roles": addressedRoles(event), "thread": eventThread(event), "document": commentedDocument(event),
 			"mentions": carriesMentionIntents(event), "summary": item.PayloadSummary, "reply": item.InReplyTo,
-			"follower": followerSession(event), "delivered": []any{id, delivered}, "reached": []any{comment, session, reached},
+			"follower": followerSession(event), "delivered": []any{id, delivered}, "reached": []any{mention.comment, mention.session, reached},
 		}
 	}
 	asked := model.Ask{ID: "a-1", Question: "Ship it?", Urgency: "high"}

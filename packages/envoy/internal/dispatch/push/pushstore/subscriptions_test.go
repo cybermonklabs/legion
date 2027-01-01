@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The server's cancel of a statement whose request's client ended it comes back as Postgres's
@@ -34,7 +36,7 @@ func TestASubscriptionStatementTheClientClosedEndsWithContextCanceled(t *testing
 			if canceled := errors.Is(err, context.Canceled); canceled != row.canceled {
 				t.Errorf("subscriptionDBError = %v, context.Canceled %t, want %t", err, canceled, row.canceled)
 			}
-			if pgErr, coded := errors.AsType[*pgconn.PgError](err); !row.canceled && (!coded || pgErr.Code != pgerrcode.QueryCanceled) {
+			if !row.canceled && !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 				t.Errorf("subscriptionDBError = %v, want the statement's SQLSTATE %s", err, pgerrcode.QueryCanceled)
 			}
 		})

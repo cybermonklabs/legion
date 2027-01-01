@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
@@ -60,6 +61,7 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 
 type listenerDeliveryHandlerConfig struct {
 	client                     *bus.Client
+	probeRequest               coreRequest
 	storedReader               storedReader
 	laneRefused                *metrics.Counter
 	sourceRefused              *metrics.FixedCounter
@@ -102,6 +104,8 @@ type listenerDeliveryHandlerConfig struct {
 	takeoverFaults             *takeoverFaultHooks
 	consumerGrant              *consumerGrantAnswer
 	keepPublish                keptRolePublish
+	sides                      *roleSides
+	roleLaneElsewhere          *metrics.Counter
 	publishDeadLetter          func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
 	publishExpiryNotice        func(ctx context.Context, notice bus.KeptCopyExpiry) error
 	unplaceableRetryWindow     time.Duration
@@ -118,6 +122,8 @@ type listenerDeliveryHandlerConfig struct {
 	keptScanMax                int
 	placeAge                   time.Duration
 	keptDrainMax               int
+	keptSearchMax              uint64
+	sweeping                   bool
 }
 
 func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
@@ -139,6 +145,10 @@ func (cfg listenerDeliveryHandlerConfig) keptDrainBound() int {
 		return cfg.keptDrainMax
 	}
 	return roleKeepDrainMax
+}
+
+func (cfg listenerDeliveryHandlerConfig) keptSearchBound() uint64 {
+	return cmp.Or(cfg.keptSearchMax, keptSearchReach)
 }
 
 func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
@@ -315,6 +325,12 @@ func (cfg listenerDeliveryHandlerConfig) retryFailed(message deliveryMessage, it
 
 type durableHandler func(ctx context.Context, msg *nats.Msg)
 
+func durableEndsUnread(client *bus.Client, subject string) bool {
+	return isLegionHandoffSubject(subject) || strings.HasPrefix(subject, contracts.PrivatePrefix) ||
+		bus.ListenerOwnLaneOf(subject) != "" || bus.IsReaderOwnLane(subject) ||
+		client.SourceCheckEnabled() && senderUnjudged(subject)
+}
+
 func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler {
 	if cfg.undecided == nil {
 		panic("listener durable handler built without its undecided-message count (undecided)")
@@ -328,14 +344,14 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 			cfg.undecided.arrive(metadata.Sequence.Stream, metadata.NumDelivered, cfg.now)
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
-		if isLegionHandoffSubject(msg.Subject) || cfg.client.SourceCheckEnabled() && (handedToNoSession(msg.Subject) || strings.HasPrefix(msg.Subject, contracts.PrivatePrefix)) {
+		if durableEndsUnread(cfg.client, msg.Subject) {
 			message.finalize(false)
 			return
 		}
 		if durableLaneRefused(cfg, message) {
 			return
 		}
-		if sourceDeliveryRefused(cfg, message, msg) {
+		if sourceDeliveryRefused(cfg, message) {
 			return
 		}
 		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
@@ -370,7 +386,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
-		if sourceDeliveryRefused(cfg, deliveryMessage{mode: coreDelivery, subject: msg.Subject}, msg) {
+		if sourceDeliveryRefused(cfg, deliveryMessage{mode: coreDelivery, subject: msg.Subject, msg: msg}) {
 			return
 		}
 		frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
@@ -415,7 +431,7 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 		Source:         "envoy",
 		SourceEventID:  item.EventID,
 		Topic:          bus.ExceptionTopicPrefix + item.Topic,
-		DedupeKey:      "envoy.exception." + exceptionID,
+		DedupeKey:      bus.DeliveryExceptionDedupePrefix + exceptionID,
 		IssuedAt:       contracts.NowMillis(),
 		PayloadSummary: "delivery exception: " + reason,
 		Payload:        string(payload),
@@ -678,7 +694,8 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 	return c.claims.RoleClaim(readCtx, role)
 }
 
-func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role, origin string) (string, uint64, session.SessionEntry, bool) {
+func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role, origin string, sequence uint64) (string, uint64, session.SessionEntry, bool) {
+	cfg.noteLaneMessageElsewhere(role, item)
 	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry, cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
 	sessionID := resolved.Holder
 	var failure *roles.ReadError
@@ -689,7 +706,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 		if resolved.State == roles.Live {
 			return sessionID, resolved.HolderEpoch, resolved.Entry, true
 		}
-		if reason, keepable := roleKeptReason(resolved); keepable && keepRoleLaneMessage(cfg, role, item, origin, reason, sessionID) {
+		if reason, keepable := roleKeptReason(role, resolved); keepable && keepRoleLaneMessage(cfg, role, item, origin, sequence, reason, sessionID) {
 			return "", 0, session.SessionEntry{}, false
 		}
 		if resolved.State == roles.Unclaimed {
@@ -714,7 +731,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 	}
 	switch failure.Step {
 	case roles.ClaimRead:
-		if keepRoleLaneMessage(cfg, role, item, origin, roleClaimUnread, "") {
+		if keepRoleLaneMessage(cfg, role, item, origin, sequence, roleClaimUnread, "") {
 			cfg.logger.Warn("listener role holder lookup failed; the message was kept until a claim read answers, or ended where its copy may not be stored",
 				slog.String("role", role),
 				slog.String("event_id", item.EventID),
@@ -753,13 +770,13 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
 		cfg.registry.ReadRole(lane, roles.Valid)
 	}
-	if forward, ok := resolveRoleForward(cfg, item, message.frame); ok {
+	if forward, ok := resolveRoleForward(cfg, item, message.frame, message.storedSeq()); ok {
 		cfg.roleForwards.enqueue(forward)
 	}
 	message.finalize(false)
 }
 
-func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, frame copyrules.StoredFrame) (roleForward, bool) {
+func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, frame copyrules.StoredFrame, sequence uint64) (roleForward, bool) {
 	if refusal := frame.Refusal(); refusal != "" {
 		refuseForgedTopic(cfg, item, frame.Subject(), refusal)
 		return roleForward{}, false
@@ -781,7 +798,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 	}
 	role := claim.Key
 	resolvedAt := cfg.now()
-	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role, origin)
+	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role, origin, sequence)
 	if !ok {
 		return roleForward{}, false
 	}
@@ -793,7 +810,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		return roleForward{}, false
 	}
 	cfg.attemptCache.Record(bus.MsgIDKey(item), sessionID)
-	return roleForward{item: item, sessionID: sessionID, holderEpoch: holderEpoch, resolvedAt: resolvedAt, origin: origin, frame: frame}, true
+	return roleForward{item: item, sessionID: sessionID, holderEpoch: holderEpoch, resolvedAt: resolvedAt, origin: origin, frame: frame, sequence: sequence}, true
 }
 
 func roleLaneProjectError(lane string) error {
@@ -994,7 +1011,7 @@ func judgeFollowedTopic(rules followedTopicRules, sessionID string, item contrac
 		verdict = followedTopicEcho
 	case modeErr != nil:
 		verdict, err = followedTopicModeUnreadable, modeErr
-	case target != nil && mode != "" && !hasCapability(target.Capabilities, mode):
+	case target != nil && mode != "" && !slices.Contains(target.Capabilities, mode):
 		verdict, err = followedTopicModeNotAdvertised, errors.New("the session does not advertise delivery mode "+mode)
 	}
 	if verdict != followedTopicDeduped && rules.attemptCache.Seen(key, sessionID) {
@@ -1073,7 +1090,7 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 		message.answer(end, 0)
 		return
 	}
-	mode, modeErr := payloadDeliveryMode(item.Payload)
+	mode, modeErr := native.DeliveryMode(item.Payload)
 
 	var failed bool
 	var deadDeliveries int

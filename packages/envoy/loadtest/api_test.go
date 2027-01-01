@@ -217,7 +217,7 @@ func TestUploadWhoseSpecReadIsRefusedIsARefusalOfTheWrite(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			return
 		}
-		a, ok := answers[strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/"), "/text")]
+		a, ok := answers[strings.TrimPrefix(r.URL.Path, "/api/v2/artifacts/")]
 		if !ok {
 			http.NotFound(w, r)
 			return
@@ -280,7 +280,7 @@ func TestCallRetryAsksAgainAfterAnOutage(t *testing.T) {
 					}
 					return &http.Response{StatusCode: status, Body: http.NoBody}, nil
 				})}}
-				res := client.callRetry(t.Context(), "POST", "/api/v1/issues", who{}, map[string]any{})
+				res := client.callRetry(t.Context(), "POST", "/api/v2/issues", who{}, map[string]any{})
 				if res.status != tc.want || attempts != tc.attempts {
 					t.Fatalf("callRetry after a %d = %d in %d attempts, want %d in %d", tc.first, res.status, attempts, tc.want, tc.attempts)
 				}
@@ -294,9 +294,9 @@ func TestRouteRequestsKeepWindowCostAndTreeHeaders(t *testing.T) {
 	for _, tc := range []struct {
 		line, path, person, agent string
 	}{
-		{"1 browser person GET /api/v1/references?to={key_ref} trees", "/api/v1/references?to=dispatch%3A%2F%2FLGA-1", "seed-reader", "loadgen/1 measured 7 loadgen-route-cost/references-to"},
-		{"1 cli agent GET /api/v1/references?from={key_ref}", "/api/v1/references?from=dispatch%3A%2F%2FLGA-1", "", "loadgen/1 measured 7 loadgen-route-cost/references-from"},
-		{"1 browser person GET /api/v1/issues/{key} trees", "/api/v1/issues/LGA-1", "seed-reader", "loadgen/1 measured 7"},
+		{"1 browser person GET /api/v2/references?to={key_ref} trees", "/api/v2/references?to=dispatch%3A%2F%2FLGA-1", "seed-reader", "loadgen/1 measured 7 loadgen-route-cost/references-to"},
+		{"1 cli agent GET /api/v2/references?from={key_ref}", "/api/v2/references?from=dispatch%3A%2F%2FLGA-1", "", "loadgen/1 measured 7 loadgen-route-cost/references-from"},
+		{"1 browser person GET /api/v2/issues/{key} trees", "/api/v2/issues/LGA-1", "seed-reader", "loadgen/1 measured 7"},
 	} {
 		t.Run(tc.line, func(t *testing.T) {
 			mix, err := parseRouteMix("test", tc.line)

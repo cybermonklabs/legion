@@ -55,7 +55,7 @@ func aMentionThePreviousBuildDelivered(t *testing.T, body string) deployedMentio
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": body, "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	asAnOlderBuildsAttempts(t, database, comment.ID, 0)
+	apitest.AsAnOlderBuildsAttempts(t, database, comment.ID, 0)
 	if !unclaimedPending(t, database, comment.ID, "session:s1") {
 		t.Fatal("the stopping process sent the mention itself, so the frame the previous build sent is not the test's")
 	}

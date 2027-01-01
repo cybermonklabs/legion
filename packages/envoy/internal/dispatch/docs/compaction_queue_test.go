@@ -706,3 +706,69 @@ func loadStored(t *testing.T, service *Service, artifactID string) {
 		t.Fatalf("load the document: %v", err)
 	}
 }
+
+func TestCompactionStopsAtTheEndOfTheNewestVersionInTheQueue(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name          string
+		upTo, typed   int
+		foldsToTheEnd bool
+	}{
+		{name: "sixteen edits after the end", upTo: 1, typed: compactMinRows},
+		{name: "sixteen edits up to the end", upTo: compactMinRows, typed: 3, foldsToTheEnd: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			history := newCraftedHistory(t, "First.\n")
+			typeEdits := func(edits int) (last int64) {
+				for range edits {
+					last = history.store(history.edit(appendBlocks(t, fmt.Sprintf("Edit %d.\n", history.next))), true)
+				}
+				return last
+			}
+			end := typeEdits(test.upTo)
+			history.version(history.markdown(), end)
+			typeEdits(test.typed)
+			ageUpdatesThrough(t, history.database, history.artifactID, everyVersion, typedAgo)
+			before := storedRows(t, history.database, history.artifactID)
+			service := newTestServiceOn(t, history.database)
+			steps := quickCompactionQueue(service, 50*time.Millisecond)
+
+			loadStored(t, service, history.artifactID)
+			const dueIn = compactMaxTailAge - typedAgo
+			step := steps.await(t, history.artifactID, 0, "the queue to leave the edits after the end for later", func(step compactionStepRecord) bool {
+				return step.next.kind == compactionLater
+			})
+			if wait := step.next.after; wait > dueIn || wait < dueIn-time.Minute {
+				t.Fatalf("the queue checks the document again in %s, want about %s, when the first edit after the end is %s old", wait, dueIn, compactMaxTailAge)
+			}
+			if test.foldsToTheEnd {
+				requireCompactedFrom(t, history.database, history.artifactID, before, end, end)
+			} else {
+				requireRowsAsStored(t, history.database, history.artifactID, before)
+			}
+			waitFor(t, 10*time.Second, "the queue to schedule the document's next check", func() bool {
+				return queueWaitsOn(service, history.artifactID)
+			})
+			if wait := queuedFor(service, history.artifactID); wait < dueIn-time.Minute {
+				t.Fatalf("the queue holds the document for %s, want the %s that the check gave", wait, step.next.after)
+			}
+
+			ageUpdatesThrough(t, history.database, history.artifactID, everyVersion, compactMaxTailAge+time.Minute)
+			from := steps.count()
+			recheckNow(service)
+			steps.await(t, history.artifactID, from, "the queue to fold the edits after the end", func(step compactionStepRecord) bool {
+				return step.next.kind == compactionAgain
+			})
+			if after := storedRows(t, history.database, history.artifactID); len(after) != 1 || after[0].version != before[len(before)-1].version {
+				t.Fatalf("the compacted document holds rows %v, want the head %d alone", rowVersions(after), before[len(before)-1].version)
+			}
+		})
+	}
+}
+
+func queuedFor(service *Service, room string) time.Duration {
+	q := service.compactions
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.rooms[room].at.Sub(q.clock.Now())
+}

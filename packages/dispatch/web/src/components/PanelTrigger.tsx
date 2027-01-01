@@ -1,4 +1,4 @@
-import { PaletteScope, ToolbarButton } from "@legion/design/ui";
+import { CLEARANCE_FOR_32, PaletteScope, ToolbarButton } from "@legion/design/ui";
 import {
   type ComponentType,
   type KeyboardEvent,
@@ -9,14 +9,8 @@ import {
 } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import {
-  borderDefault,
-  pressClearanceCompact,
-  surfaceMutedBg,
-  textSecondaryOnCanvas,
-} from "../theme/shell-classes";
 import type { BarLook } from "./bar-look";
-import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./control-names";
+import { CONTROL, type ControlName, type ControlSize } from "./control-names";
 import { ARM_ON_PRESS, armHeldControl, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
 import { PanelPopover } from "./PanelPopover";
@@ -24,7 +18,7 @@ import { useTooltips } from "./tooltips";
 
 export const PANEL_FRAME = "flex max-h-[min(20rem,var(--available-height))] w-64 flex-col";
 
-const FIELDS_FRAME = "flex w-[294px] flex-col";
+const FIELDS_FRAME = "flex w-min min-w-[294px] max-w-(--available-width) flex-col";
 
 export interface BarAppearance {
   readonly kind: "bar";
@@ -49,7 +43,7 @@ export interface PanelItemProps {
   readonly ref: RefObject<HTMLElement | null>;
 }
 
-interface ItemAppearance {
+export interface ItemAppearance {
   readonly Item: ComponentType<PanelItemProps>;
   readonly kind: "item";
 }
@@ -57,16 +51,16 @@ interface ItemAppearance {
 export type PanelTriggerAppearance = BarAppearance | ClassAppearance | ItemAppearance;
 
 export type PanelTriggerFace =
-  | { readonly appearance?: BarAppearance; readonly label: string }
-  | { readonly appearance?: ClassAppearance | ItemAppearance };
+  | { readonly appearance?: BarAppearance; readonly count?: number; readonly label: string }
+  | { readonly appearance: ClassAppearance | ItemAppearance; readonly count?: undefined };
 
 export interface PanelTriggerOptions {
   readonly actionName?: string;
   readonly align?: "left" | "right";
   readonly ariaDisabled?: boolean;
   readonly children: (close: () => void) => ReactNode;
+  readonly childrenAtOnce?: boolean;
   readonly control?: ControlName;
-  readonly count?: number;
   readonly describedBy?: string;
   readonly focusOnOpen?: boolean;
   readonly fields?: boolean;
@@ -91,6 +85,7 @@ export function PanelTrigger({
   appearance,
   ariaDisabled = false,
   children,
+  childrenAtOnce = false,
   control = CONTROL.panelTrigger,
   count,
   describedBy,
@@ -127,10 +122,9 @@ export function PanelTrigger({
     onOpenChange(false);
     trigger.current?.focus();
   };
-  const ownTrigger = `rounded-lg border text-sm font-semibold whitespace-nowrap refused:opacity-40 ${controlPadding[size]} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`;
   const bar =
-    appearance?.kind === "bar" && typeof label === "string"
-      ? { ...appearance.look, label }
+    (appearance === undefined || appearance.kind === "bar") && typeof label === "string"
+      ? { ...appearance?.look, label }
       : undefined;
   const Item = appearance?.kind === "item" ? appearance.Item : undefined;
   const counted = count !== undefined && count > 0;
@@ -161,15 +155,14 @@ export function PanelTrigger({
       {Item !== undefined ? (
         <Item {...shared}>{label}</Item>
       ) : bar === undefined ? (
-        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control for a trigger that passes a class of its own, and for one that passes no look, such as Epic actions; the design package has no part with those looks
+        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control for a trigger that passes a class of its own; the design package has no part with that look
         <button
           {...shared}
-          className={appearance?.kind === "class" ? appearance.className : ownTrigger}
+          className={appearance?.kind === "class" ? appearance.className : undefined}
           title={tooltip ?? title}
           type="button"
         >
           {label}
-          {count === undefined ? null : ` · ${count}`}
         </button>
       ) : (
         <ToolbarButton
@@ -190,17 +183,19 @@ export function PanelTrigger({
                   ? "pressed"
                   : "quiet"
           }
+          trailingGlyph={bar.trailing}
         />
       )}
       <PaletteScope name={panelClassName === undefined || tooltips ? null : "page"}>
         <PanelPopover
           align={align}
           anchorRef={trigger}
+          childrenAtOnce={childrenAtOnce}
           className={
             panelClassName ??
             (fields
               ? FIELDS_FRAME
-              : `${PANEL_FRAME} ${stacked ? `items-start gap-2 p-2 ${pressClearanceCompact}` : ""}`)
+              : `${PANEL_FRAME} ${stacked ? `items-start gap-2 p-2 ${CLEARANCE_FOR_32}` : ""}`)
           }
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}

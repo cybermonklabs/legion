@@ -11,12 +11,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -33,7 +33,7 @@ var credentialCreationRows = map[string][]string{
 }
 
 func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *testing.T, routes []core.ApiRouteForTest) {
-	broker, rig := testserver.NewCredentialRelayRig(t, apptest.RegisterModules)
+	broker, rig := testserver.NewCredentialRelayRig(t)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "confirmed-box-with-approve"
 	rig.Broker.Says(token, apitest.SignInApproveAnswer(caller.Jkt))
@@ -128,7 +128,7 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 		if _, listed := credentialCreationRows[name]; listed {
 			continue
 		}
-		if api.CallerRuleAuthForTest(route.Caller) == "sign-in" {
+		if requestkit.CallerRuleAuthForTest(route.Caller) == "sign-in" {
 			t.Run("sign-in only "+name, func(t *testing.T) {
 				response := rig.Serve(caller.Presenting(t, route.Method, apitest.RouteProbePath(route.Pattern), token, testserver.ApproveProbeBody(t, route)))
 				if refused, code := testserver.AuthRefusal(response, route.Caller); !refused || code != "403 "+apicode.OAuthScopeRequired.V1Name() {

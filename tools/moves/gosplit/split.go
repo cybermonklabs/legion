@@ -64,8 +64,8 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 	}
 	claimed, more := f.claim(rows)
 	l := f.assign(claimed)
-	u := f.findImportUse(l)
-	problems = slices.Concat(problems, more, f.runsAfterBlankLines(l), f.partLines(l), f.placeBoundCuts(l), f.specsBesideParen(l), f.brokenEmbeds(u), f.namedEmbeds(u))
+	u, loose := f.findImportUse(l)
+	problems = slices.Concat(problems, more, f.runsAfterBlankLines(l), f.partLines(l), f.placeBoundCuts(l), f.specsBesideParen(l), loose, f.namedEmbeds(u))
 	if len(problems) > 0 {
 		return nil, problems
 	}
@@ -90,8 +90,8 @@ func readShared(src []byte, shared, local string) (*sharedFile, []string) {
 	}
 	for _, g := range file.Comments {
 		for _, c := range g.List {
-			if c.Pos() < file.Package && (constraint.IsGoBuild(c.Text) || constraint.IsPlusBuild(c.Text)) {
-				problems = append(problems, fmt.Sprintf("%s:%d: a build constraint, which no part would keep", shared, f.line(c.Pos())+1))
+			if c.Pos() < file.Package && constraint.IsPlusBuild(c.Text) {
+				problems = append(problems, fmt.Sprintf("%s:%d: a // +build line, which no part would keep: write it as a //go:build line", shared, f.line(c.Pos())+1))
 			}
 		}
 	}
@@ -272,7 +272,7 @@ func (f *sharedFile) placeBoundCuts(l *layout) []string {
 func (f *sharedFile) specsBesideParen(l *layout) []string {
 	var problems []string
 	for _, g := range l.opened {
-		if at := f.line(firstPos(g.Specs[0])); at < f.belowParen(g) {
+		if at := f.line(firstPos(g.Specs[0])); l.partOf[g.Specs[0]] != "-" && at < f.belowParen(g) {
 			problems = append(problems, fmt.Sprintf("%s:%d: a declaration on the last line of the comment beside its block's parenthesis: put the declaration on a line of its own", f.path, at+1))
 		}
 	}
@@ -286,12 +286,11 @@ type importUse struct {
 }
 
 type directive struct {
-	line  int
-	part  string
-	fault string
+	line int
+	part string
 }
 
-func (f *sharedFile) findImportUse(l *layout) importUse {
+func (f *sharedFile) findImportUse(l *layout) (importUse, []string) {
 	owner := make([]string, len(f.lines))
 	for i := range owner {
 		owner[i] = "-"
@@ -344,22 +343,27 @@ func (f *sharedFile) findImportUse(l *layout) importUse {
 		}
 		inspect(d)
 	}
+	var problems []string
 	for _, doc := range f.file.Comments {
 		c := embedDirective(doc)
 		if c == nil {
 			continue
 		}
-		d := directive{line: f.line(c.Pos()), fault: "with no variable right below it"}
-		if v := f.varBelow(c); v != nil {
-			d.part, d.fault = owner[f.line(v.Pos())], ""
-			use(d.part, embed)
-			if owner[d.line] != d.part {
-				d.fault = "that the split would write to another file than its variable: put it on the line above the variable"
-			}
+		at := f.line(c.Pos())
+		v := f.varBelow(c)
+		if v == nil {
+			problems = append(problems, fmt.Sprintf("%s:%d: a //go:embed directive with no variable right below it", f.path, at+1))
+			continue
 		}
-		u.directives = append(u.directives, d)
+		part := owner[f.line(v.Pos())]
+		use(part, embed)
+		if owner[at] != part {
+			problems = append(problems, fmt.Sprintf("%s:%d: a //go:embed directive that the split would write to another file than its variable: put it on the line above the variable", f.path, at+1))
+			continue
+		}
+		u.directives = append(u.directives, directive{line: at, part: part})
 	}
-	return u
+	return u, problems
 }
 
 func (f *sharedFile) varBelow(c *ast.Comment) ast.Spec {
@@ -369,21 +373,11 @@ func (f *sharedFile) varBelow(c *ast.Comment) ast.Spec {
 				return g.Specs[i]
 			}
 		}
-		if d.Pos() > c.Pos() {
+		if d.End() > c.Pos() {
 			return nil
 		}
 	}
 	return nil
-}
-
-func (f *sharedFile) brokenEmbeds(u importUse) []string {
-	var problems []string
-	for _, d := range u.directives {
-		if d.fault != "" {
-			problems = append(problems, fmt.Sprintf("%s:%d: a //go:embed directive %s", f.path, d.line+1, d.fault))
-		}
-	}
-	return problems
 }
 
 func (f *sharedFile) namedEmbeds(u importUse) []string {
@@ -401,7 +395,7 @@ func (f *sharedFile) namedEmbeds(u importUse) []string {
 	}
 	var problems []string
 	for _, d := range u.directives {
-		if d.fault != "" || slices.ContainsFunc(named, func(i int) bool { return u.uses[d.part][i] }) {
+		if slices.ContainsFunc(named, func(i int) bool { return u.uses[d.part][i] }) {
 			continue
 		}
 		holder := "part " + d.part + " takes"
@@ -471,7 +465,7 @@ func (f *sharedFile) write(l *layout, u importUse) ([]byte, []string) {
 		fmt.Fprintf(&out, "%s\x00%s\x00", p, formatted)
 	}
 	for _, part := range parts {
-		content := "package " + f.file.Name.Name + "\n\n"
+		content := partHeader(buildConstraint(f.file), f.file.Name.Name) + "\n"
 		if block := importBlock(f.importsOf(u, part), f.local); block != "" {
 			content += block + "\n"
 		}

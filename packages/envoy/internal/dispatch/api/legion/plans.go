@@ -10,12 +10,16 @@ import (
 
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -33,11 +37,7 @@ func (s *Server) listProjectPlans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	finished, err := projectFinishedIssues(r.Context(), s.Deps.Store.Pool, key, window, filter)
+	finished, err := s.readProjectFinished(r.Context(), key, window, filter)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -46,12 +46,42 @@ func (s *Server) listProjectPlans(w http.ResponseWriter, r *http.Request) {
 	if filter.Limit > 0 {
 		read.Total, read.FinishedTotal = &finished.Total, &finished.FinishedTotal
 	}
+	if texttrees.Wanted(r) {
+		core.WriteTreesJSON(w, r, ProjectPlansRead{
+			Project: read.Project, Issues: finishedIssueReads(read.Issues), Total: read.Total, FinishedTotal: read.FinishedTotal,
+		})
+		return
+	}
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
 type finishedIssuesRead struct {
 	Issues               []model.FinishedIssue
 	Total, FinishedTotal int
+}
+
+// readProjectFinished checks that the caller sees the project and reads its finished issues in one
+// snapshot, so an answer holds no issue written after the moment its access was checked.
+func (s *Server) readProjectFinished(ctx context.Context, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
+	var read finishedIssuesRead
+	err := legionkit.Of(s.Server).InReadSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !core.ProjectSeen(ctx)(project) {
+			return core.ErrProjectNotFound()
+		}
+		if _, err := s.LoadProject(ctx, tx, project); err != nil {
+			return err
+		}
+		if core.ViewerHidesRows(ctx) {
+			filter.VisibleProjects = append([]string{}, viewer.Sees...)
+		}
+		read, err = projectFinishedIssues(ctx, tx, project, window, filter)
+		return err
+	})
+	return read, err
 }
 
 func projectFinishedIssues(ctx context.Context, q store.Queryer, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
@@ -66,6 +96,11 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 				tasks = append(tasks, &issue.Plan.Tasks[i])
 			}
 		}
+		for _, selection := range issue.Plans {
+			for i := range selection.Tasks {
+				tasks = append(tasks, &selection.Tasks[i])
+			}
+		}
 	}
 	if _, err := core.RedactVisiblePlanReferences(ctx, q, tasks); err != nil {
 		return finishedIssuesRead{}, err
@@ -78,14 +113,19 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 	for index, issue := range finished.Issues {
 		listed := model.FinishedIssue{
 			Issue: issue.Issue, Title: issue.Title, ClosedAt: issue.ClosedAt,
+			Plans:     make([]model.PlanRecord, len(issue.Plans)),
 			Ratings:   make([]model.PlanRating, len(issue.Ratings)),
 			StartedAt: issue.StartedAt, EndedAt: issue.EndedAt, FailedSteps: issue.FailedSteps,
+			Attempts: issue.Attempts, Failures: issue.Failures,
 			SetModelSteps: model.SetModelSteps(issue.SetModelSteps),
 			Fixes:         issue.Fixes,
 		}
 		if issue.Plan != nil {
 			plan := core.PlanRecord(*issue.Plan)
 			listed.Plan = &plan
+		}
+		for place, selection := range issue.Plans {
+			listed.Plans[place] = core.PlanRecord(selection)
 		}
 		if issue.Experiment != nil {
 			drawn := *issue.Experiment

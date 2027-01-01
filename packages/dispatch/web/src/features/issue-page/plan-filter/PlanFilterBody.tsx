@@ -143,9 +143,7 @@ export function PlanFilterBody({
       })
     );
   }, [artifacts, documentIds, issue, plan, planId, stepsRead, written]);
-  // How many ticks the chart's axis column allows, as the chart says (`onAxisTicks`), and the
-  // reader's zone, which the chart is drawn in (`PlanChart`).
-  const [axisTicks, setAxisTicks] = useState<number | undefined>(undefined);
+  // The reader's zone, which the chart is drawn in (`PlanChart`).
   const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
   // The view's tasks by id, each as the view gives it and once, as the order holds it: the rows
   // drawn are those holding one of them, and none until the reads have answered, or until only
@@ -283,10 +281,10 @@ export function PlanFilterBody({
         </div>
       ))}
       {/* The one control: the chart of time, or the ordered steps. A plan with no row has
-          nothing to switch between. The box is 22 px under the view row, and 10 px at 760 px
-          and below, as the prototype's `.plan` is: the issue's column already stands 10 px
-          under the row (`pt-2.5` of `[data-testid="issue-column"]`), so the box adds 12 px, and
-          nothing at 760 px and below. */}
+          nothing to switch between. The box is 24 px under the view row, and 12 px at 760 px
+          and below: the issue's column already stands 12 px under the row (`pt-3` of
+          `[data-testid="issue-column"]`), so the box adds 12 px, and nothing at 760 px and
+          below. */}
       {empty ? null : (
         // biome-ignore lint/a11y/useSemanticElements: two toggles of one control; a fieldset would draw a frame the picture has none of.
         <div
@@ -345,14 +343,12 @@ export function PlanFilterBody({
       ) : (
         <PlanChart
           {...(tree.addressActs === undefined ? {} : { addressActs: tree.addressActs })}
-          axisTicks={axisTicks}
           draws={draws}
           due={due}
           entries={entries}
           heading={PLAN_WORDS.steps}
           holdsEscape={tree.holdsEscape}
           land={landing ? revealed : undefined}
-          onAxisTicks={setAxisTicks}
           onEnterRow={enterRow}
           onFocusRow={focusRow}
           onLanded={setTaken}
@@ -397,10 +393,10 @@ export function PlanFilterBody({
 
 /**
  * The Plan view's chart (`GanttChart`) of `entries` at now, taken each minute (`useMinute`), in
- * the reader's zone, with as many ticks as its axis column allows: `axisTicks`, and 12 until the
- * chart says and where it draws no axis column. The body draws it only where it draws the chart,
- * so the minute's timer and its render reach the chart alone, and not the body under Steps,
- * while its reads are out, or on an empty view.
+ * the reader's zone, with at most 12 ticks, which the chart lays again for the width of its axis
+ * column. The body draws it only where it draws the chart, so the minute's timer and its render
+ * reach the chart alone, and not the body under Steps, while its reads are out, or on an empty
+ * view.
  *
  * An address that names a task puts the focus on its row, a cycle's included, and holds the row
  * on screen until the reader acts, by the outline's own landing (`IssueTree.tsx`'s `landOnRow`):
@@ -410,15 +406,12 @@ export function PlanFilterBody({
  */
 function PlanChart({
   addressActs,
-  axisTicks,
   due,
   entries,
   onLanded,
   ...chart
 }: Omit<GanttChartProps, "layout" | "onLand"> & {
   readonly addressActs?: RefObject<AbortController | undefined>;
-  /** How many ticks the chart's axis column allows, where the chart has said. */
-  readonly axisTicks: number | undefined;
   /** The issue's due date, `YYYY-MM-DD`, where it has one. */
   readonly due: string | undefined;
   /** The chart's rows in their order (`planOrder`). */
@@ -428,8 +421,8 @@ function PlanChart({
   const now = useMinute();
   const { timeZone } = chart;
   const layout = useMemo(
-    () => planChart(entries, { due, now, ticks: axisTicks ?? 12, timeZone }),
-    [axisTicks, due, entries, now, timeZone]
+    () => planChart(entries, { due, now, ticks: 12, timeZone }),
+    [due, entries, now, timeZone]
   );
   const landingHold = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => landingHold.current?.abort(), []);
@@ -486,7 +479,7 @@ function CycleLine({
 }): ReactNode {
   return (
     <p
-      className={`mb-2.5 flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm leading-5 ${pageMutedText}`}
+      className={`mb-3 flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm ${pageMutedText}`}
       data-plan-cycle=""
     >
       <span {...pageChrome}>{PLAN_WORDS.cycle}</span>
@@ -619,12 +612,12 @@ function TaskServes({
     // The chip is a box of its own, `data-plan-serve` for either kind, which draws its border and
     // padding and wraps a long first word inside the column rather than run past it. A linked
     // chip's link inside it draws none: below 1280 px a `dispatch-inline-link` takes 6 px of
-    // padding above and below (`styles.css`), which an inline link inside the box's 18 px line
+    // padding above and below (`styles.css`), which an inline link inside the box's 16 px line
     // takes without growing the box. The chip draws a border and padding around its link, so the
     // link is stretched over the whole box, its border included (the link's `::after`, laid over
     // the box it is `relative` to): a press anywhere on the chip opens the statement, where a
     // press on its edge would land on the row and give the row the focus.
-    const look = `min-w-0 rounded-[5px] border px-1.5 text-xs leading-[18px] font-semibold text-page-statement [overflow-wrap:anywhere] ${pageHairBorder}`;
+    const look = `min-w-0 rounded-md border px-2 py-px text-xs font-semibold text-page-statement [overflow-wrap:anywhere] ${pageHairBorder}`;
     return href === undefined ? (
       <span className={look} data-plan-serve="" key={one.key} {...authorText}>
         {one.line}

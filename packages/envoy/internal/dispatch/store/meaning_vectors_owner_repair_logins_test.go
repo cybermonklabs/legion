@@ -33,7 +33,7 @@ func seedRepairLogins(t *testing.T, ctx context.Context, db *Store) repairLogins
 			}
 		})
 	}
-	execFixture(t, ctx, db, "give the tables to the owner", `do $$ declare r record; begin
+	execScript(t, ctx, db, "give the tables to the owner", `do $$ declare r record; begin
 		for r in select oid::regclass as name from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p', 'v', 'm') loop
 			execute format('alter table %s owner to `+logins.owner+`', r.name);
 		end loop;
@@ -139,7 +139,7 @@ func TestASessionThatTheRepairMayNotSeeHoldsAClaimBack(t *testing.T) {
 	readerSQL(t, writer, `select 1`)
 	seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
 	var hidden bool
-	if err := repairer.QueryRow(ctx, `select state is null and xact_start is null from pg_stat_activity where pid = $1`, int32(writer.Conn().PgConn().PID())).Scan(&hidden); err != nil || !hidden {
+	if err := repairer.QueryRow(ctx, `select state is null and xact_start is null from pg_stat_activity where pid = $1`, int32(BackendPID(writer))).Scan(&hidden); err != nil || !hidden {
 		t.Fatalf("control: the owner's login sees no state of the other login = %t, %v; want true", hidden, err)
 	}
 	if repaired, err := RepairMeaningVectorOwners(ctx, repairer, 10); repaired != 0 || !errors.Is(err, ErrMeaningVectorOwnerRepairStatisticsUnavailable) {

@@ -11,6 +11,7 @@ import { expect, type Page, type TestInfo } from "@playwright/test";
 
 import { createIssue, createProject } from "./api";
 import { stubProjects } from "./configurations";
+import { expectView } from "./issue-views";
 import { engineOf } from "./stub/engine";
 import { stubbed } from "./stub/stub-test";
 
@@ -38,7 +39,7 @@ test("the issue page draws in Desktop Safari from the recording Desktop Safari m
   scene,
 }, testInfo) => {
   await readIssuePage(page, scene.issue, testInfo);
-  await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute("aria-selected", "true");
+  await expectView(page, "Spec");
 });
 
 test("the issue page draws in Desktop Firefox from the recording Desktop Firefox made @firefox @engine-only", async ({
@@ -46,7 +47,7 @@ test("the issue page draws in Desktop Firefox from the recording Desktop Firefox
   scene,
 }, testInfo) => {
   await readIssuePage(page, scene.issue, testInfo);
-  await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute("aria-selected", "true");
+  await expectView(page, "Spec");
 });
 
 test("on a phone the issue page a recording answers draws in WebKit on an iPhone @engine-only", async ({

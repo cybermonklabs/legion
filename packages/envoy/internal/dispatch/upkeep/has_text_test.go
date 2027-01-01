@@ -35,3 +35,27 @@ func TestTheStartOfATextDecidesAsTheWholeTextDoes(t *testing.T) {
 		}
 	}
 }
+
+// The first counts test each text of the search. A test that reads whole texts would read gigabytes of a large database.
+func TestTheTestOfATextReadsItsStartAlone(t *testing.T) {
+	t.Parallel()
+	f := openFixture(t, false)
+	exec(t, f.Pool, `alter table embeddings alter column text_snapshot set storage external`)
+	exec(t, f.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'long', repeat('A word. ', 500000), 'h')`)
+	read := func(test string) (blocks int) {
+		t.Helper()
+		var plan []struct {
+			Plan struct {
+				Hit  int `json:"Shared Hit Blocks"`
+				Read int `json:"Shared Read Blocks"`
+			}
+		}
+		must(t, f.Pool.QueryRow(t.Context(), `explain (analyze, buffers, format json) select from embeddings
+			where kind = 'comment_block' and id = 'long' and `+test).Scan(&plan))
+		return plan[0].Plan.Hit + plan[0].Plan.Read
+	}
+	whole, start := read(`text_snapshot ~ '[^[:space:]]'`), read(upkeep.HasText)
+	if whole < 400 || start > 40 {
+		t.Fatalf("the test of a text of 4 MB read %d blocks, and one of the whole text %d; want at most 40, and at least 400", start, whole)
+	}
+}
