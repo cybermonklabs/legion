@@ -34,6 +34,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -58,6 +59,7 @@ type checkResolution struct {
 	Attributes            docs.CheckAttributes
 	pinnedDocumentVersion int
 	commitRepo            *string
+	commitRepositoryID    int64
 	ciAbsent              bool
 }
 
@@ -135,7 +137,7 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
-	core.WriteJSON(w, http.StatusCreated, checkResultRecorded{
+	routing.WriteJSON(w, http.StatusCreated, checkResultRecorded{
 		Line:         checkResultLine(written.check, written.result, request.words),
 		Result:       written.result,
 		RoleNotice:   notice,
@@ -240,7 +242,7 @@ func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
+	routing.WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
 		Role: role.Role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
 	}, request.words)})
 }
@@ -562,6 +564,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 	current := ResolvedCheck{CheckBlockRef: check, checkResolution: resolved}
 	if input.CarriedFrom != nil {
 		resolved.commitRepo, err = s.PrepareResultCarry(ctx, tx, issueKey, actor, current, &input)
+		resolved.commitRepositoryID = 0
 	} else {
 		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)
 	}
@@ -593,7 +596,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 		Role: role.Role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
 		RunBranch: input.RunBranch,
 		CommitSHA: input.Commit, CommitRepo: resolved.commitRepo, NegativeControl: input.NegativeControl,
-		CarriedFrom: input.CarriedFrom, CIAbsent: resolved.ciAbsent,
+		CommitRepoID: resolved.commitRepositoryID, CarriedFrom: input.CarriedFrom, CIAbsent: resolved.ciAbsent,
 		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
 		Verdict: input.Verdict, Screenshots: checkkit.NonNilStrings(input.Screenshots),
 		Session: core.SessionOf(actor), Actor: actor,
@@ -694,7 +697,7 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		answerCompatibilityCurrency(body.Checks, at)
 	}
 	trees.Resolve()
-	core.WriteJSON(w, http.StatusOK, body)
+	routing.WriteJSON(w, http.StatusOK, body)
 }
 
 func resultRunBranch(run, reported string) (string, error) {

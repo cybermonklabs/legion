@@ -52,7 +52,9 @@ type Take struct {
 	statement     Statement
 	args          []any
 	key           string
+	spelled       string
 	keys          []string
+	modes         []Mode
 	owners        bool
 	firstRefused  bool
 	answersGrants bool
@@ -165,7 +167,9 @@ func LockSessionTie(session string) Take {
 }
 
 func LockMachineLoginApprovals(email string, mode Mode) Take {
-	return take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
+	t := take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
+	t.spelled = email
+	return t
 }
 
 func LockAccessGroupName(name string) Take {
@@ -417,9 +421,9 @@ func LockRepositoryDefaultBranch(repo string) Take {
 }
 
 // LockRepositoryHeadWrites takes the default-branch lock of each of repos shared, in one
-// statement that takes each repository's key once, its name in lower case, as a pull request's
-// head write does for its repository and the walk of stored merged pull requests does for the
-// repositories it writes, before their link-read locks.
+// statement that takes each repository's key once, its name in lower case, in the order of the
+// keys, as a pull request's head write does for its repository and the walk of stored merged pull
+// requests does for the repositories it writes, before their link-read locks.
 func LockRepositoryHeadWrites(repos []string) Take {
 	t := take(&RepositoryDefaultBranch, Shared, Transaction, "", repos)
 	t.keys = make([]string, 0, len(repos))

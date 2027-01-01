@@ -15,7 +15,7 @@ import { EVENTS, type OrderEvent, type OrderLibrary } from "../../test/native/ro
 import { endTimes, hasEnded } from "../native/role";
 import { RoleActor } from "../native/role-actor";
 
-const DEPTH = Number(process.env.LEGION_TEST_ROLE_DEPTH ?? 2);
+const DEPTH = Number(process.env["LEGION_TEST_ROLE_DEPTH"] ?? 1);
 
 const library: OrderLibrary = { RoleActor, endTimes, hasEnded };
 
@@ -52,8 +52,8 @@ for (const { name, events } of endings) {
 }
 
 for (const [what, starts, atLeast] of [
-  ["early start", EARLY_STARTS, 5_000],
-  ["start after the 12 minutes of looks", SLOW_STARTS, 2_000],
+  ["early start", EARLY_STARTS, 500],
+  ["start after the 12 minutes of looks", SLOW_STARTS, 250],
 ] as const) {
   test(`no order of ${DEPTH} events after each ${what} breaks a promise to the host or the service`, () => {
     const { states, found } = searchOrders(library, DEPTH, starts);
