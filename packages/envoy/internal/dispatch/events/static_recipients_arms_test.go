@@ -1,4 +1,4 @@
-package recipients_test
+package events_test
 
 import (
 	"slices"

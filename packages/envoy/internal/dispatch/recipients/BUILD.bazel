@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "recipients",
@@ -14,16 +14,5 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/listenerwire/native",
         "@com_github_google_uuid//:uuid",
-    ],
-)
-
-go_test(
-    name = "recipients_test",
-    size = "small",
-    srcs = ["arms_test.go"],
-    deps = [
-        ":recipients",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/events",
     ],
 )
