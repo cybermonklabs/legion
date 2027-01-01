@@ -321,6 +321,7 @@ go_test(
         "stepdown_test.go",
         "storm_test.go",
         "stream_owners_test.go",
+        "todays_rights_test.go",
         "tokens_test.go",
         "topology_streams_test.go",
     ],
