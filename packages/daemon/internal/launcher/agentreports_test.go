@@ -70,7 +70,7 @@ const (
 	refusedAudience     = `{"error":"invalid_request","error_description":"The subject token was refused: the subject token was not minted for the audience of the exchange."}`
 )
 
-// reportBoard is Dispatch and the login service of a pod. Like the broker, it trades only the token of its subject.
+// reportBoard is Dispatch and the login service of a pod.
 type reportBoard struct {
 	*httptest.Server
 	mu       sync.Mutex
