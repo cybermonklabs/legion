@@ -747,19 +747,21 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 		})
 	}
 	restricted := atSignIn("a restricted member who doesn't see the run's project", "dave@example.com")
+	testserver.SeedMember(t, w.rig.Database, w.rig.Deps, "dave@example.com", "full", "")
+	askedBeforeTheRestriction := w.ask(t, restricted, apitest.PrivateTestProject)
 	testserver.SeedMember(t, w.rig.Database, w.rig.Deps, "dave@example.com", "restricted", apitest.BrokerTestProject)
 	for _, reader := range []struct {
 		goingCaller
+		question               string
 		graph, graphStatements int
 	}{
-		{w.member, http.StatusOK, 2},
-		{w.hidden, http.StatusOK, 2},
-		{restricted, http.StatusForbidden, 1},
+		{w.member, w.ask(t, w.member, apitest.PrivateTestProject), http.StatusOK, 2},
+		{w.hidden, w.ask(t, w.hidden, apitest.PrivateTestProject), http.StatusOK, 2},
+		{restricted, askedBeforeTheRestriction, http.StatusForbidden, 1},
 	} {
-		caller := reader.goingCaller
+		caller, question := reader.goingCaller, reader.question
 		run := w.start(t, caller, map[string]string{"project": apitest.PrivateTestProject}, "")
 		w.answer(t, run)
-		question := w.ask(t, caller, apitest.PrivateTestProject)
 		testserver.AwaitBackgroundWrites(t, w.rig.Served)
 		for _, route := range []struct {
 			method, path       string
