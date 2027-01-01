@@ -306,8 +306,7 @@ type Deps struct {
 	// and the slow-write hook's delay (slowedByTestHook). It runs the related-item check's meaning
 	// deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace), its record
 	// and retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
-	// (searchEmbedTimeout), a hedged search's hedge and its keyword read's deadline
-	// (runHedgedMeaningSearch), and the near-copy gate and record bounds (DuplicateGate,
+	// (searchEmbedTimeout), and the near-copy gate and record bounds (DuplicateGate,
 	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. POST /api/v2/deploys judges a deploy's deployed_at,
 	// and stamps a deploy that names none, at Clock's now (recordDeploy), and each route that takes an
@@ -441,13 +440,9 @@ func DetachedFrom(ctx context.Context) context.Context {
 }
 
 func OnContextEnd(ctx context.Context, callback func()) func() {
-	return JoinedCallback(func(run func()) func() bool { return context.AfterFunc(ctx, run) }, callback)
-}
-
-func JoinedCallback(schedule func(run func()) (stop func() bool), callback func()) func() {
 	var running duty.Work
 	running.Begin(1)
-	stop := schedule(func() {
+	stop := context.AfterFunc(ctx, func() {
 		defer running.Done()
 		callback()
 	})

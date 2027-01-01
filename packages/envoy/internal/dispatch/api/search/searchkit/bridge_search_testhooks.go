@@ -603,10 +603,6 @@ func LeaveOutAsksAtTheCutForTest(ctx context.Context, pool *store.Pool, results 
 	return nil
 }
 
-var ServerRunMeaningSearchWithFallbackForTest = func(s *core.Server, ctx apicontext.Context, parameters SearchParameters, embedding *QueryEmbedding) (SearchPageForTest, error) {
-	return Of(s).runMeaningSearchWithFallback(ctx, parameters, embedding)
-}
-
 var SearchTraceEndStatementForTest = (*SearchTrace).endStatement
 
 func SearchTraceHttpStatusForTest(v *SearchTrace) **int { return &v.HttpStatus }
