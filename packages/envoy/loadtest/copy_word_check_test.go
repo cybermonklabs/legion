@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -87,6 +90,67 @@ func TestCopyFillsBuildNoIndexOverARowUpdatedInPlace(t *testing.T) {
 	}
 	if built := indexes(); built != had || extensions != 0 {
 		t.Errorf("the fill left %d of %d indexes, and the extension that counts %d times", built, had, extensions)
+	}
+}
+
+func TestASessionThatBuildsAWordIndexMayStartWorkersBesideAnotherBuild(t *testing.T) {
+	t.Parallel()
+	tx, err := storetest.Open(t).Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	var allowed string
+	if _, _, err := copySearchIndexSet(copyOptions{TupleIndexWorkers: 8}).useLimits(t.Context(), tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(t.Context(), `show max_parallel_workers`).Scan(&allowed); err != nil {
+		t.Fatal(err)
+	}
+	if allowed != "24" {
+		t.Errorf("the session that builds a word index runs with max_parallel_workers %s, want 24: two builds ask for 7 each", allowed)
+	}
+}
+
+// The test holds the end of the first index's build. Another build that ends meanwhile ran beside it.
+func TestTheTwoLargeWordIndexesAreBuiltSideBySide(t *testing.T) {
+	t.Parallel()
+	db := openWordCheckFixture(t)
+	holding, err := db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holding.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := holding.Exec(t.Context(), `insert into public.loadtest_copy_progress (copy_id, step, table_name, replica) values ('fixture', $1, '', 0)`,
+		copyStepBuildIndex+" search_items_bm25"); err != nil {
+		t.Fatal(err)
+	}
+	out, filled := t.TempDir(), make(chan error, 1)
+	go func() { filled <- runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, out) }()
+
+	var built []string
+	for deadline := time.Now().Add(30 * time.Second); len(built) == 0; time.Sleep(20 * time.Millisecond) {
+		select {
+		case err := <-filled:
+			t.Fatalf("the fill ended while the end of a build was held: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no index was built within 30 s beside search_items_bm25")
+		}
+		if err := db.Pool.QueryRow(t.Context(), `select coalesce(array_agg(substr(step, length($1::text) + 2)), '{}') from public.loadtest_copy_progress
+			where copy_id = 'fixture' and step like $1::text || ' %'`, copyStepBuildIndex).Scan(&built); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(built, []string{"search_items_bm25_document"}) {
+		t.Errorf("beside search_items_bm25 the fill built %q, want search_items_bm25_document alone", built)
+	}
+	if err := holding.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-filled; err != nil {
+		t.Errorf("the fill whose two large indexes were built side by side: %v", err)
 	}
 }
 
