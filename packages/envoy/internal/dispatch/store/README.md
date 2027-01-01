@@ -1581,7 +1581,7 @@ On the way back look for the project's vectors in the default partition with a r
 The table's statistics are from before the batches and promise many vectors, so with `=` the planner can take the index on `(kind, id)`, or no index, and read the vectors of every other project before it finds the few that are left, while writers wait for the step's locks.
 A batch starts behind the last vector of the batch before, by a row comparison that begins with `project_key`.
 The planner estimates that comparison by `project_key` alone, so its choice hangs on the sizes of the other projects: in a small partition it collected and sorted all vectors of the project for each batch.
-So a batch runs with `enable_seqscan` and `enable_bitmapscan` off.
+So a batch and the attach's move of the last vectors run with `enable_seqscan` and `enable_bitmapscan` off.
 The drop of an emptied partition does not lock the table first and asks for its exclusive lock with the longer limit, because autovacuum cleans the partition's TOAST table on its own, `lock table` cannot reach that table, and nobody else waits for a detached one.
 An autovacuum against wraparound is not cancelled, nor is the build of a graph: the step gives up, and a later pass goes on from there.
 So the key of a project made private while its graph is built stands in names until that build ends.
