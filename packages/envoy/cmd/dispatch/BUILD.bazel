@@ -274,6 +274,7 @@ go_library(
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/rerank",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
@@ -696,6 +697,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         cases = [
             "TestTheProductionBinaryHoldsNoHookPath",
+            "TestTheProductionBuildRefusesTheTestReranker",
             "TestTheProductionBuildTakesEveryVariableOfTheLoadTestsCopy",
             "TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase",
             "TestTheProductionServerAnswersARepeatUnderAKeyWithTheFirstAnswer",
