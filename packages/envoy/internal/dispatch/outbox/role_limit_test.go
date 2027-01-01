@@ -300,6 +300,10 @@ func TestARoleMessageEndsAfterItsLimit(t *testing.T) {
 		event := model.Event{ID: eventOfPost(t, rig.database, "comment.created", comment), Type: "comment.created"}
 		first := rig.now()
 		rig.pass(t)
+		rig.pass(t)
+		if len(rig.asked(fmt.Sprint(event.ID))) == 0 {
+			t.Fatal("the role's copy was not tried before the Retry")
+		}
 
 		rig.take(t)
 		rig.listener.answer(holder, answersOutage)
@@ -401,7 +405,7 @@ func TestABatchOpensATryForEachRoleThatItSendsTo(t *testing.T) {
 	openings := func() int { return len(tracer.matching("open_try_at = excluded.open_try_at")) }
 
 	plain := appendEvent(t, rig.database, rig.broker, model.Event{
-		IssueKey: new(relayIssue), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new(servedIssue), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.IssueEventPayload{Issue: model.Issue{Title: "An issue"}},
 	})
 	rig.pass(t)

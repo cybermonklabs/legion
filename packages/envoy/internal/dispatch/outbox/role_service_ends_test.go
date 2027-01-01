@@ -77,12 +77,12 @@ func (s contractRoles) Request(ctx context.Context, body []byte, _ func() bool) 
 
 func toldRequest(sent native.RoleSendRequest) (rolesend.Request, error) {
 	request := rolesend.Request{
-		PublicationID: sent.PublicationID, Projects: sent.Projects, ConnectedOnly: sent.DeliveryMode == native.RoleDeliveryConnectedOnly,
+		Role: contracts.RoleClaimKey(sent.Project, sent.Role), PublicationID: sent.PublicationID, Projects: sent.Projects,
+		ConnectedOnly: sent.DeliveryMode == native.RoleDeliveryConnectedOnly,
 	}
 	if err := json.Unmarshal(sent.Envelope, &request.Envelope); err != nil {
 		return rolesend.Request{}, fmt.Errorf("the role service cannot read the envelope %s: %w", sent.Envelope, err)
 	}
-	request.Role = strings.TrimPrefix(request.Envelope.Topic, contracts.RoleTopicPrefix)
 	return request, nil
 }
 
@@ -1002,13 +1002,13 @@ func TestABatchIsRecordedWhenTheEndsOfItsCopiesUseUpTheirTime(t *testing.T) {
 	}
 	release := sync.OnceFunc(func() { _ = holder.Rollback(context.Background()) })
 	t.Cleanup(release)
-	if err := store.LockOwner(t.Context(), holder, store.IssueOwner(relayIssue)); err != nil {
+	if err := store.LockOwner(t.Context(), holder, store.IssueOwner(servedIssue)); err != nil {
 		t.Fatal(err)
 	}
 	rig.pass(t)
 	var tries int
 	if err := rig.database.Pool.QueryRow(t.Context(), `select attempt_count from events where id = $1`, refusedCopy.ID).Scan(&tries); err != nil || tries != 1 {
-		t.Errorf("the event counts %d tries, %v; want one: its batch was not recorded, since the end of its refused copy waited for the busy issue %s", tries, err, relayIssue)
+		t.Errorf("the event counts %d tries, %v; want one: its batch was not recorded, since the end of its refused copy waited for the busy issue %s", tries, err, servedIssue)
 	}
 	release()
 	setSendEndsTime(t, &rig.outbox.deps, 0)

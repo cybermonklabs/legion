@@ -183,7 +183,7 @@ func TestANewIdFollowsARefusalAlone(t *testing.T) {
 
 	t.Run("a crash between the answer and its record", func(t *testing.T) {
 		t.Parallel()
-		const refusal = "insert or update on event_recipients"
+		const refusal = "update of publication_number on event_recipients"
 		rig, _ := newFeed(t)
 		rig.told.tell(stopped)
 		rig.losing(t, refusal, func() { rig.pass(t) })

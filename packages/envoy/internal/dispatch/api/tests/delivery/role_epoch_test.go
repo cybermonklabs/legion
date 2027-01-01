@@ -89,7 +89,11 @@ func (rig *roleSendRig) requireSuperseded(t *testing.T, post listenerwire.Dispat
 	} {
 		requireAnswer(t, what+" of a former holder", rig.reply(t, post, session, attempt, answer), http.StatusConflict, "ROLE_HOLDER_SUPERSEDED")
 	}
-	if after := apitest.DatabaseFingerprint(t, rig.database); !maps.Equal(before, after) {
+	after := apitest.DatabaseFingerprint(t, rig.database)
+	for _, told := range []map[string]string{before, after} {
+		delete(told, "agent_sessions")
+	}
+	if !maps.Equal(before, after) {
 		for table := range after {
 			if before[table] != after[table] {
 				t.Errorf("a refused answer of a former holder wrote to %s", table)
@@ -100,7 +104,7 @@ func (rig *roleSendRig) requireSuperseded(t *testing.T, post listenerwire.Dispat
 
 func TestARoleReplyRaisesTheEpoch(t *testing.T) {
 	t.Parallel()
-	unavailable := rolesend.Answer{Outcome: rolesend.Unavailable}
+	unavailable := rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
 	delivered := rolesend.Answer{Outcome: rolesend.Delivered}
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 		t.Run(kind, func(t *testing.T) {

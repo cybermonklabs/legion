@@ -44,8 +44,10 @@ import (
 
 const (
 	servedMachine   = "example-dispatch"
+	servingMachine  = "example-hub"
 	servedAccount   = "system:serviceaccount:example-ns:example-dispatch"
 	servingAccount  = "system:serviceaccount:example-ns:example-listener"
+	besideAccount   = "system:serviceaccount:example-ns:example-dispatch-listener"
 	roleHostAccount = "system:serviceaccount:example-ns:example-role-service"
 	servedProject   = "TT"
 )
@@ -72,9 +74,10 @@ func startRolePrograms(t *testing.T, side roles.GroupSide, sessionDelivery strin
 		accounts[token] = account
 		return file
 	}
-	dispatchToken, listenerToken, roleToken := tokenOf(servedAccount), tokenOf(servingAccount), tokenOf(roleHostAccount)
+	dispatchToken, listenerToken, besideToken, roleToken := tokenOf(servedAccount), tokenOf(servingAccount), tokenOf(besideAccount), tokenOf(roleHostAccount)
 	hub := testnatscallout.Start(t, strings.Join([]string{
-		"dispatch/" + servedMachine + "/*=" + servedAccount, "listener/" + servedMachine + "/*=" + servingAccount,
+		"dispatch/" + servedMachine + "/*=" + servedAccount, "listener/" + servingMachine + "/*=" + servingAccount,
+		"dispatch-listener/" + servedMachine + "/*=" + besideAccount,
 		"role-service/-/*=" + roleHostAccount, "role-storage/-/*=" + roleHostAccount,
 	}, " "), func(_ context.Context, token string) (string, bool, time.Time, time.Time, error) {
 		account, known := accounts[token]
@@ -102,10 +105,19 @@ func startRolePrograms(t *testing.T, side roles.GroupSide, sessionDelivery strin
 
 	const listenerKey = "dispatch-test-account-token"
 	listener := listenertest.Start(t, listenertest.Options{
-		NATSURL: hub.URL(), MachineID: servedMachine, Token: listenerKey, Unprovisioned: true,
-		Env: []string{natscred.ServiceTokenFileEnvVar + "=" + listenerToken, "ENVOY_DISPATCH_ENDPOINTS=on"},
+		NATSURL: hub.URL(), MachineID: servingMachine, Token: listenerKey, Unprovisioned: true,
+		Env: []string{natscred.ServiceTokenFileEnvVar + "=" + listenerToken},
 	})
 	awaitReady(t, "the listener", listener.Process, listener.URL)
+	if sessionDelivery == sessionDeliveryEnvoy {
+		beside := listenertest.Start(t, listenertest.Options{
+			NATSURL: hub.URL(), MachineID: servedMachine, Token: listenerKey, Unprovisioned: true,
+			Env: []string{
+				natscred.ServiceTokenFileEnvVar + "=" + besideToken, bus.NoSessionConsumerGrantEnvVar + "=true", "ENVOY_DISPATCH_ENDPOINTS=on",
+			},
+		})
+		awaitReady(t, "the listener beside Dispatch", beside.Process, beside.URL)
+	}
 	target, err := url.Parse(listener.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -199,19 +211,23 @@ func (p *rolePrograms) take(t *testing.T, session, process, role string) uint64 
 
 func (p *rolePrograms) hold(t *testing.T, session, role string) {
 	t.Helper()
-	if _, _, err := p.claims.SetRole(session, servedMachine, role, false); err != nil {
+	if _, _, err := p.claims.SetRole(session, servingMachine, role, false); err != nil {
 		t.Fatalf("claim %s for %s at the listener: %v", role, session, err)
 	}
 }
 
 func (p *rolePrograms) list(t *testing.T, ids ...string) {
 	t.Helper()
+	modes := []string{"steer"}
 	for _, id := range ids {
-		if err := p.sessions.Put(id, session.SessionEntry{MachineID: servedMachine, Title: id, UpdatedAt: time.Now().UnixMilli(), SelfSubscribed: true}); err != nil {
+		if err := p.sessions.Put(id, session.SessionEntry{
+			MachineID: servingMachine, Title: id, UpdatedAt: time.Now().UnixMilli(), SelfSubscribed: true, Capabilities: modes,
+		}); err != nil {
 			t.Fatalf("register %s with the listener: %v", id, err)
 		}
 		if _, err := presence.Write(testnats.Context(t), p.admin, id, native.Presence{
-			SessionID: id, ClientInstanceID: "process-1", Plugin: "test", PluginVersion: "1", MachineID: servedMachine, Host: "host", Dir: "/", Title: id,
+			SessionID: id, ClientInstanceID: "process-1", Plugin: "test", PluginVersion: "1", MachineID: servingMachine, Host: "host", Dir: "/", Title: id,
+			Capabilities: modes,
 		}); err != nil {
 			t.Fatalf("write the presence of %s: %v", id, err)
 		}

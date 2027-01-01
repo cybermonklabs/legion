@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -248,7 +249,7 @@ func TestARoleMessageEndsOnceUnderTheFullService(t *testing.T) {
 				switch {
 				case request.Role == feedRole && !controllerRuns.Load():
 					refused[request.PublicationID] = rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.SessionStopped}
-				case request.Role != feedRole && !payloadLeftOut(t, request):
+				case request.Role != feedRole && !strings.Contains(request.Envelope.Payload, "payload_omitted"):
 					refused[request.PublicationID] = rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}
 				default:
 					return rolesend.Answer{Outcome: rolesend.Stored, EventID: request.Envelope.EventID}
@@ -290,6 +291,7 @@ func TestARoleMessageEndsOnceUnderTheFullService(t *testing.T) {
 			t.Parallel()
 			const holder = "ses_reads"
 			rig := newFullRig(t)
+			rig.listener.answer(holder, answersStored)
 			rig.session(t, holder).Take(t, rig.mention)
 			post := map[string]func(*testing.T) sentPost{"comment": rig.comment, "message": rig.message}[write]
 			unread, answered := post(t), post(t)

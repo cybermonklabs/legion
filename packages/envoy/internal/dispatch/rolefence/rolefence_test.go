@@ -122,9 +122,13 @@ func TestRaiseKeepsTheHighestEpoch(t *testing.T) {
 			if err := rolefence.Raise(t.Context(), first, "reviewer", 9); err != nil {
 				t.Fatalf("the first effect: %v", err)
 			}
+			var waiting uint32
+			if err := other.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&waiting); err != nil {
+				t.Fatalf("read which backend the second effect is on: %v", err)
+			}
 			answered := make(chan error, 1)
 			go func() { answered <- rolefence.Raise(t.Context(), other, "reviewer", second.epoch) }()
-			if err, early := storetest.WaitForQueuedBehind(t, first, other.Conn().PgConn().PID(), answered); early {
+			if err, early := storetest.WaitForQueuedBehind(t, first, waiting, answered); early {
 				t.Fatalf("the second effect of the role answers %v while the first is open, want it to wait", err)
 			}
 			if second.firstFails {

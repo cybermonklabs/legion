@@ -85,8 +85,10 @@ func Give(t testing.TB, conn *nats.Conn, side roles.GroupSide) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := js.PurgeStream("KV_" + bus.RoleGroupsBucket); err != nil {
-			t.Fatal(err)
+		for _, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
+			if err := js.PurgeStream("KV_" + bucket); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return
 	}
@@ -166,6 +168,7 @@ func (s *Session) Take(t testing.TB, role string) uint64 {
 	t.Helper()
 	record := native.Presence{
 		SessionID: s.id, ClientInstanceID: s.process, Plugin: "test", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: s.id,
+		Capabilities: []string{"steer"},
 	}
 	if _, err := presence.Write(testwait.Context(t), s.conn, s.id, record); err != nil {
 		t.Fatal(err)

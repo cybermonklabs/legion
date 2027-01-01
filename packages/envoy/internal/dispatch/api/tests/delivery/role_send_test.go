@@ -134,11 +134,14 @@ func (r *holderReads) lease(role string) (lease native.RoleLeaseRead, err error)
 		return lease, context.DeadlineExceeded
 	}
 	var held listenerwire.RoleHolder
-	if err := json.Unmarshal(response.Body.Bytes(), &held); err != nil {
+	told := struct {
+		HolderEpoch *uint64 `json:"holder_epoch"`
+	}{&epoch}
+	if err := errors.Join(json.Unmarshal(response.Body.Bytes(), &held), json.Unmarshal(response.Body.Bytes(), &told)); err != nil {
 		return lease, err
 	}
 	return native.RoleLeaseRead{
-		Result: native.LeaseResultLease, HolderEpoch: epoch, Holder: &native.RoleLeaseHolder{Session: held.Holder, HolderState: native.HolderLive},
+		Result: native.LeaseResultLease, HolderEpoch: *told.HolderEpoch, Holder: &native.RoleLeaseHolder{Session: held.Holder, HolderState: native.HolderLive},
 	}, nil
 }
 
@@ -177,6 +180,7 @@ type roleSendRig struct {
 	reads    *holderReads
 	sender   *toldRoleSender
 	older    []string
+	listens  bool
 }
 
 func newRoleSendRig(t *testing.T, options ...func(*testserver.TestServerOptions)) *roleSendRig {
@@ -190,7 +194,12 @@ func newRoleSendRig(t *testing.T, options ...func(*testserver.TestServerOptions)
 	}
 	var deps core.Deps
 	rig.handler, rig.database, deps, rig.served = testserver.NewRegisteredTestServer(t, input)
-	t.Cleanup(func() { storetest.RequireEpochOfEachRoleSession(t, rig.database, rig.older...) })
+	rig.listens = !input.RolesAtService
+	t.Cleanup(func() {
+		if !rig.listens {
+			storetest.RequireEpochOfEachRoleSession(t, rig.database, rig.older...)
+		}
+	})
 	rig.server = testserver.DirectServer(deps)
 	rig.issue = apitest.CreateInteractionIssue(t, rig.handler, "TEST", "A message for a role", "before").Key
 	return rig
@@ -746,13 +755,14 @@ func TestAPostTooLargeForTheRoleServiceGoesAsItsSmallCopy(t *testing.T) {
 				}
 				small := whole
 				small.Deadline, small.Envelope.Payload = nil, model.StandInFrame(whole.Envelope.Payload)
+				small.PublicationID = envoybus.KeptAttemptMsgID(whole.Envelope.DedupeKey, servedRole, 2)
 				for _, request := range requests[1:] {
 					if request.Deadline == nil {
 						t.Error("the second send has no deadline")
 					}
 					request.Deadline = nil
 					if !reflect.DeepEqual(request, small) {
-						t.Errorf("the second send is\n%+v, want the first one with its payload left out\n%+v", request, small)
+						t.Errorf("the second send is\n%+v, want the first one with its payload left out, under an id of its own\n%+v", request, small)
 					}
 				}
 
