@@ -137,7 +137,7 @@ func removalsOf(ctx context.Context, artifactID string) graphstore.Uncaused {
 			nodes = append(nodes, graphstore.PersonNode(removal.person, removal.actor, removal.at, graphstore.NoEvent))
 		}
 		tuples = append(tuples, graphstore.Tuple{
-			FromKind: graphstore.KindAsk, FromID: ask, Kind: graphstore.TupleRemovedBy,
+			FromKind: graphstore.KindAsk, FromID: ask, Kind: graphstore.LinkRemovedBy,
 			ToKind: graphstore.KindPerson, ToID: removal.person,
 			At: removal.at, Who: removal.actor, SourceEvent: graphstore.NoEvent, Asserted: true,
 		})
