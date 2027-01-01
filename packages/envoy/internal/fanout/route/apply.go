@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
@@ -153,6 +154,8 @@ func (s *State) addInstruction(id string, m Message, verdict *Verdict) {
 	}
 }
 
+var oneDropped atomic.Bool
+
 func (s *State) addTopics(m Message) {
 	s.matched = s.index.match(s.matched[:0], m.Subject, contracts.IsGithubNamedOnlySubject(m.Subject))
 	for _, id := range s.matched {
@@ -160,6 +163,9 @@ func (s *State) addTopics(m Message) {
 			continue
 		}
 		if e := s.inForce(id, m.StoredAt); e != nil && e.Kind == EntryList {
+			if oneDropped.CompareAndSwap(false, true) {
+				continue
+			}
 			s.add(id, e, "")
 		}
 	}
