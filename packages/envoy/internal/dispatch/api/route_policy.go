@@ -58,14 +58,16 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 	if !heldToRefusals(route) {
 		return nil
 	}
-	p, facts := mountedPolicy(route), routeFactsOf(route)
-	handlerCodes := append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
-	layerCodes := slices.Concat(operationCodes(p, facts), []apicode.Code{
+	handlerCodes := append(codesOf(route, routeOwnRefusalCodes), codesOf(route, handlerOnlyRefusalCodes)...)
+	layerCodes := slices.Concat(codesOf(route, operationCodes), []apicode.Code{
 		apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
 		apicode.ShuttingDown,
 	}, platform.SlowWriteLayerCodes())
 	if !route.Decoded() {
 		layerCodes = append(layerCodes, apicode.AsOfNotServed)
+	}
+	if route.Ref.Entry {
+		layerCodes = append(layerCodes, apicode.InvalidBody)
 	}
 	return &apirefusal.RoutePolicy{
 		Route:        route.Method + " " + route.Pattern,
