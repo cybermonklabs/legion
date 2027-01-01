@@ -358,7 +358,11 @@ async function saveAfter(
     event,
     tool,
     hookInput(event, tool, work),
-    { LEGION_LATTICE_SERVER: LATTICE, LEGION_LATTICE_WORKSPACE: LATTICE_WORKSPACE, LEGION_LATTICE_SAVE_SOCKET: save.socket },
+    {
+      LEGION_LATTICE_SERVER: LATTICE,
+      LEGION_LATTICE_WORKSPACE: LATTICE_WORKSPACE,
+      LEGION_LATTICE_SAVE_SOCKET: save.socket,
+    },
     work,
   )
   return { runs, requests: save.requests, work }
@@ -445,7 +449,11 @@ test("in a Lattice pod, an Edit of another checkout by path asks for that path a
     "PostToolUse",
     "Edit",
     input,
-    { LEGION_LATTICE_SERVER: LATTICE, LEGION_LATTICE_WORKSPACE: LATTICE_WORKSPACE, LEGION_LATTICE_SAVE_SOCKET: save.socket },
+    {
+      LEGION_LATTICE_SERVER: LATTICE,
+      LEGION_LATTICE_WORKSPACE: LATTICE_WORKSPACE,
+      LEGION_LATTICE_SAVE_SOCKET: save.socket,
+    },
     work,
   )
 
@@ -513,7 +521,10 @@ test("an operator's LEGION_LATTICE_SERVER without the launcher's LEGION_LATTICE_
     "PostToolUse",
     "Write",
     hookInput("PostToolUse", "Write", work),
-    { LEGION_LATTICE_SERVER: "https://lattice.operator.example", LEGION_LATTICE_SAVE_SOCKET: save.socket },
+    {
+      LEGION_LATTICE_SERVER: "https://lattice.operator.example",
+      LEGION_LATTICE_SAVE_SOCKET: save.socket,
+    },
     work,
   )
 
@@ -550,7 +561,11 @@ test.each([
       "PostToolUse",
       "Edit",
       hookInput("PostToolUse", "Edit", work),
-      { LEGION_LATTICE_SERVER: LATTICE, LEGION_LATTICE_WORKSPACE: LATTICE_WORKSPACE, LEGION_LATTICE_SAVE_SOCKET: socket },
+      {
+        LEGION_LATTICE_SERVER: LATTICE,
+        LEGION_LATTICE_WORKSPACE: LATTICE_WORKSPACE,
+        LEGION_LATTICE_SAVE_SOCKET: socket,
+      },
       work,
     )
 
@@ -655,7 +670,11 @@ test("a hook input that does not parse still asks for a save, from the directory
     "PostToolUse",
     "Write",
     "not json",
-    { LEGION_LATTICE_SERVER: LATTICE, LEGION_LATTICE_WORKSPACE: LATTICE_WORKSPACE, LEGION_LATTICE_SAVE_SOCKET: save.socket },
+    {
+      LEGION_LATTICE_SERVER: LATTICE,
+      LEGION_LATTICE_WORKSPACE: LATTICE_WORKSPACE,
+      LEGION_LATTICE_SAVE_SOCKET: save.socket,
+    },
     work,
   )
 
@@ -669,7 +688,10 @@ test("a hook input that does not parse still asks for a save, from the directory
 test("the hook loads neither the workspace's .env nor its bunfig.toml, which bun loads by default", async () => {
   const { work } = await place()
   const preloaded = join(work, "preloaded")
-  await writeFile(join(work, ".env"), `LEGION_LATTICE_SERVER=${LATTICE}\nLEGION_LATTICE_WORKSPACE=${LATTICE_WORKSPACE}\n`)
+  await writeFile(
+    join(work, ".env"),
+    `LEGION_LATTICE_SERVER=${LATTICE}\nLEGION_LATTICE_WORKSPACE=${LATTICE_WORKSPACE}\n`,
+  )
   await writeFile(join(work, "bunfig.toml"), 'preload = ["./preload.js"]\n')
   await writeFile(
     join(work, "preload.js"),

@@ -527,7 +527,10 @@ export default function legionExtension(pi: PiApi): void {
   });
   pi.on("tool_result", async (event, context) => {
     stallNoticeFor(context)?.executionEnded(event);
-    if (!process.env.LEGION_LATTICE_WORKSPACE || Object.hasOwn(latticeReadOnlyTools, event.toolName)) {
+    if (
+      !process.env.LEGION_LATTICE_WORKSPACE ||
+      Object.hasOwn(latticeReadOnlyTools, event.toolName)
+    ) {
       return;
     }
     return {
