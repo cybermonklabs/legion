@@ -185,7 +185,8 @@ func TestTheInternalCallsStandInTheirOwnDocumentAlone(t *testing.T) {
 			}
 		}
 	}
-	for _, call := range servedRoutes(t, core.InternalPrefix) {
+	internal := servedRoutes(t, core.InternalPrefix)
+	for _, call := range internal {
 		if named, entry := programs[call]; !entry || len(named) == 0 {
 			t.Errorf("%s is served, and its entry in GET %s (there: %t) names the programs %q, want an entry with one at least: "+
 				"a row states them in Internal, a mount in api/internal_mounts.go", call, document, entry, named)
@@ -196,8 +197,8 @@ func TestTheInternalCallsStandInTheirOwnDocumentAlone(t *testing.T) {
 			t.Errorf("GET %s names the programs %q for %s, want those of its row: %q", document, programs[call], call, route.Internal.Programs)
 		}
 	}
-	if served := servedRoutes(t, core.InternalPrefix); len(programs) != len(served) {
-		t.Errorf("GET %s describes %v, want each address that is served and no other: %v", document, slices.Sorted(maps.Keys(programs)), served)
+	if len(programs) != len(internal) {
+		t.Errorf("GET %s describes %v, want each address that is served and no other: %v", document, slices.Sorted(maps.Keys(programs)), internal)
 	}
 
 	public := readDocument(t, mux, requestkit.OpenAPIV2Path)

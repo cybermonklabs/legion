@@ -126,7 +126,7 @@ func internalOpenAPIDocument(routes []core.ApiRoute) (*openAPIEmitter, *openapi3
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s %s: %w", mount.Method, mount.Pattern, err)
 		}
-		item := openapi31.PathItem{}
+		item := spec.PathsEns().MapOfPathItemValues[mount.Pattern]
 		if err := item.SetOperation(strings.ToLower(mount.Method), operation); err != nil {
 			return nil, nil, fmt.Errorf("%s %s: %w", mount.Method, mount.Pattern, err)
 		}

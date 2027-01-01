@@ -1194,7 +1194,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A refusal code that only such a call answers is declared with `internalOnly` in `apicode`, and the public documents leave it out too.
   They change together with the program that calls them, so they carry no promise to another client.
   `internal/dispatch/api/testdata/internal-routes/` holds one empty file for each of these addresses, and `TestTheInternalCallsAreListedAndFew` holds their number down: a call that a public one can answer belongs there.
-  The server does not start with such an address that names no program, or whose path values are not those of its row.
+  The server does not start with a row whose internal address names no program, or has other path values than the row.
+  That a mount names a program is held by `TestTheInternalCallsStandInTheirOwnDocumentAlone` alone.
 
 - One thing has one table.
   `internal/dispatch/store/table_statements.txt` says what each table holds, no two tables hold the same thing, and a table that is to go names its end and the issue that deletes it (`internal/dispatch/store/README.md`, "Rolling releases").
