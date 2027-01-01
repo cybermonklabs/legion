@@ -242,6 +242,13 @@ func requireNoPrivateRowReaches(t *testing.T, pattern string, asker openRowsAske
 	// session or an owner makes it known; the listener's list alone does not.
 	apitest.SeedExec(t, w.Db, "pair each session with its project", `insert into session_projects (session_id, project_key)
 		values ($1, 'VAULT'), ($2, $3)`, privateRow.session, publicRow.session, publicRow.project)
+	// A row that names a file or an ask names it by the row's id. Each is a record of the row's issue,
+	// so that bob on the list of VAULT may read what his run read and the run reaches its models.
+	for _, row := range []rowValues{privateRow, publicRow} {
+		apitest.SeedExec(t, w.Db, "a file of the row's issue", `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+			values ($1::uuid, $2, $3, 'row-file', 'Row file', 'doc', '{"kind":"user","id":"alice"}')`, row.id, row.issue, row.project)
+		apitest.SeedAsk(t, w.Db, row.issue, row.id, "Which row is this?")
+	}
 	// A list read has one path for both answers: the path answers the public rows until the agent
 	// reads the private answer, and that answer from then on. The reads are told apart by their
 	// order, never by their path.
