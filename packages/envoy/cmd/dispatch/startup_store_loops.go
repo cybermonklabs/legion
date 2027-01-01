@@ -113,7 +113,7 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobSearchIndexCompaction, func() { api.RunSearchIndexCompaction(ctx, database, upkeep) })
 	runner.startJob(jobSearchIndexWriteOut, func() { api.RunSearchIndexWriteOut(ctx, database, upkeep) })
 	if boot.SearchOneKeywordList {
-		runner.startJob(jobSearchPagesWarm, func() { api.RunSearchPagesWarm(ctx, database) })
+		runner.startJob(jobSearchPagesWarm, func() { api.RunSearchPagesWarm(ctx, database, boot.SearchPagesWarmBytes) })
 	}
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	runner.startJob(jobSettlementResumption, func() {
