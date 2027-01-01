@@ -20,11 +20,16 @@ func TestTaskCutoverImportContinuesReturnedWorkAtTheImplementer(t *testing.T) {
 		name               string
 		resumed            bool
 		savedReceipt       bool
+		superseded         bool
+		savedPull          *report.ResultPullRequest
 		returnToAcceptance bool
 	}{
 		{name: "before the implementer resumed"},
 		{name: "after the implementer resumed", resumed: true},
 		{name: "with a saved receipt that omitted the return place", savedReceipt: true},
+		{name: "with a saved receipt that omitted the return place on a superseded attempt", savedReceipt: true, superseded: true},
+		{name: "with a saved pull that the superseded launch did not name", savedReceipt: true, superseded: true,
+			savedPull: &report.ResultPullRequest{Repository: apitest.PreparedFixtureRepo, Number: 13}},
 		{name: "when the tester returned work to acceptance", returnToAcceptance: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,10 +63,10 @@ func TestTaskCutoverImportContinuesReturnedWorkAtTheImplementer(t *testing.T) {
 				apitest.SeedExec(t, f.Database, "keep the original reviewer handoff", `
 					insert into handoffs (id, issue_key, phase, version, body, author)
 					values ($1, $2, 'review', 1, '{}', jsonb_build_object('kind', 'session', 'id', $3::text))`, handoff, f.Issue.Key, reviewer.Token)
-				apitest.SeedExec(t, f.Database, "keep the original failure without an explicit return place", `
-					insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, handoff_id, state)
-					values ($1, $2, $3, 1, 'Changes requested', 'fail', $4, '{}', $5, 'applied')`,
-					savedReceipt, f.Issue.Key, f.attempt, apitest.PreparedFixtureI, handoff)
+				apitest.SeedExec(t, f.Database, "keep the legacy reviewer receipt without a verdict or return place", `
+					insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, handoff_id, state, result_pull_request)
+					values ($1, $2, $3, 1, 'Changes requested', '', $4, '{}', $5, 'applied', $6)`,
+					savedReceipt, f.Issue.Key, f.attempt, apitest.PreparedFixtureI, handoff, tc.savedPull)
 				convertedReport["handoff_id"] = handoff
 			}
 			if tc.returnToAcceptance {
@@ -76,6 +81,15 @@ func TestTaskCutoverImportContinuesReturnedWorkAtTheImplementer(t *testing.T) {
 				f.body["attempts"] = append(f.body["attempts"].([]map[string]any), map[string]any{
 					"id": resumed, "task": "i", "team_run": f.team, "current": true, "previous_attempt": implemented,
 					"role": "implementer", "legacy_task": "i", "legacy_place": 1,
+				})
+			}
+			nextReview := ""
+			if tc.superseded {
+				nextReview = uuid.NewString()
+				f.queued["current"] = false
+				f.body["attempts"] = append(f.body["attempts"].([]map[string]any), map[string]any{
+					"id": nextReview, "task": f.queued["task"], "team_run": f.team, "current": true,
+					"previous_attempt": f.attempt, "role": "reviewer", "legacy_task": "i", "legacy_place": 2,
 				})
 			}
 			f.importWorkflow(t, 1)
@@ -95,9 +109,19 @@ func TestTaskCutoverImportContinuesReturnedWorkAtTheImplementer(t *testing.T) {
 			}
 			if savedReceipt != "" {
 				got := apitest.TaskAttemptIn(t, after, f.attempt)
-				if got.Report == nil || got.Report.ID != savedReceipt || got.Report.ReturnTo != nil {
-					t.Fatalf("the import did not keep the original reviewer receipt %s without a return place: %+v", savedReceipt, got.Report)
+				if got.Report == nil || got.Report.ID != savedReceipt || got.Report.ReturnTo != nil || got.Report.Verdict != "" {
+					t.Fatalf("the import changed the original reviewer receipt %s without a verdict or return place: %+v", savedReceipt, got.Report)
 				}
+				if tc.savedPull != nil && (got.Report.PullRequest == nil || *got.Report.PullRequest != *tc.savedPull) {
+					t.Fatalf("the import changed the saved pull of reviewer receipt %s: %+v", savedReceipt, got.Report.PullRequest)
+				}
+			}
+			if tc.superseded {
+				kept := apitest.TaskAttemptIn(t, after, f.attempt)
+				if kept.Current || work.Attempt != implemented || apitest.TaskSlotIn(t, after, "d").Attempt != nextReview {
+					t.Fatalf("settling a superseded report moved custody: earlier review %+v, implementation %+v", kept, work)
+				}
+				return
 			}
 			next := apitest.TaskAttemptIn(t, after, work.Attempt)
 			if work.Attempt == implemented || next.Previous != implemented || next.Report != nil || !work.LaunchReady ||

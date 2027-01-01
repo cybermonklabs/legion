@@ -3,7 +3,7 @@
 # must fail: TestAListIsReadOnlyOnceFanoutNamesIt
 --- a/packages/envoy/internal/catchup/calls/stands.go
 +++ b/packages/envoy/internal/catchup/calls/stands.go
-@@ -50,7 +50,7 @@
+@@ -49,7 +49,7 @@
  	mail.Newest[session] = chains.Index(at.Row, at.Mailboxes).Newest
  	if mail.ListSeq != nil {
  		row, id := forms.Row(at.Row)
@@ -11,4 +11,4 @@
 +		mail.ListRead = at.Copy.Writing == nil || at.RowStands && row.LogID == at.Log.Name && row.LogSeq == at.Newest.Number && id == at.Newest.WriteID
  		mail.TakenOff = at.NewestList.TakenOff
  	}
- 	return mail, nil
+ 	return mail, read, nil

@@ -284,7 +284,7 @@ func (b IndexBuild) migration() (Migration, concurrentStatement) {
 // own Settings where it has them, the same drop of the build's own INVALID leftover, the same lock
 // watch, and a statement that outlives ctx's end once it is sent. It calls no parser (IndexBuild). Settings it
 // does not take it refuses first, before it touches the session (settingsRefusal).
-func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Conn, build IndexBuild, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
+func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Conn, build IndexBuild, sent func()) error {
 	migration, statement := build.migration()
 	if err := build.settingsRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
@@ -295,7 +295,7 @@ func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Co
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	return l.execConcurrent(ctx, conn, migration, statement, signIn, ExecOptions{Sent: sent, Before: build.Before, settings: build.Settings})
+	return l.execConcurrent(ctx, conn, migration, statement, nil, ExecOptions{Sent: sent, Before: build.Before, settings: build.Settings})
 }
 
 type IndexDrop struct {
@@ -313,7 +313,7 @@ func (d IndexDrop) migration() (Migration, concurrentStatement) {
 	return Migration{Name: d.Name, SQL: sql, NonTransactional: true}, concurrentStatement{Drop: true}
 }
 
-func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDrop, signIn func(context.Context, *pgx.ConnConfig) error) error {
+func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDrop) error {
 	migration, statement := drop.migration()
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
@@ -321,7 +321,7 @@ func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDr
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	err := l.execConcurrent(ctx, conn, migration, statement, signIn, ExecOptions{Before: drop.Before})
+	err := l.execConcurrent(ctx, conn, migration, statement, nil, ExecOptions{Before: drop.Before})
 	var timedOut *LockTimeoutError
 	if errors.As(err, &timedOut) {
 		timedOut.CallerRetries = true

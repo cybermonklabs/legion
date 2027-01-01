@@ -80,7 +80,6 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) =>
       client.dryRunResult("ACME-1", {
         check: "k1",
-        role: "implementer",
         verdict: "pass",
         commit: "1".repeat(40),
         actor,
@@ -193,10 +192,9 @@ const CASES: readonly WriteRowCase[] = [
       client.recordResult("ACME-1", {
         actor,
         check: "probe",
-        role: "tester",
         verdict: "pass",
         commit: "c8".repeat(20),
-      } as Parameters<DispatchClient["recordResult"]>[1]),
+      }),
   },
   {
     method: "carryResult",
@@ -571,7 +569,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       if (row.method === "acceptMessageDelivery") {
         body = { ...original, withdrawn_at: withdrawnAt };
       } else {
-        const [delivery] = original.deliveries as Record<string, unknown>[];
+        const [delivery] = original["deliveries"] as Record<string, unknown>[];
         expect(delivery).toBeDefined();
         body = { ...original, deliveries: [{ ...delivery, withdrawn_at: withdrawnAt }] };
       }
@@ -623,7 +621,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       if (row === undefined || body === undefined) {
         throw new Error(`the table drives no ${method}, or no ${answer} was captured`);
       }
-      const approval = body.approval as Record<string, unknown> | undefined;
+      const approval = body["approval"] as Record<string, unknown> | undefined;
       const withAdded = {
         ...body,
         ...ADDED,
@@ -679,7 +677,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
           {
             answered: answered !== undefined,
             ...(answered !== undefined && "due_date" in answered
-              ? { due_date: answered.due_date }
+              ? { due_date: answered["due_date"] }
               : {}),
             ...(got.landed === undefined ? {} : { landed: got.landed }),
             ...(got.thrown === undefined ? {} : { thrown: got.thrown }),

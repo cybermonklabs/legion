@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto"
 import { parseRoleClaimKey, ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import type { EnvoyPresence } from "@legion/contracts/envoy-native"
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
+import type { PathServers } from "@legion/envoy-client/envoy-settings"
 import { LoggableError, messageFor } from "@legion/envoy-client/errors"
-import type { PersonIdentity } from "@legion/envoy-client/host/identity"
+import type { HandledIdentity, PersonIdentity } from "@legion/envoy-client/host/identity"
 import {
   createNativeRegistry,
   type NativeRegistry,
@@ -33,6 +34,7 @@ import type {
 } from "@legion/envoy-client/host/session-transport"
 import type { DeliveryModes } from "@legion/envoy-client/host/transport-path"
 import type { NativeClock } from "@legion/envoy-client/native/clock"
+import type { NatsServers } from "@legion/envoy-client/nats-connection"
 import type { NatsTokenFunctions } from "@legion/envoy-client/nats-credential"
 import { listenerRoleKey } from "@legion/envoy-client/transport"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
@@ -58,9 +60,11 @@ export interface NativeBuild extends NativePath {
 }
 
 export interface NativeSessionOptions extends NativeBuild {
+  readonly servers: PathServers
   readonly signIn: (
     session: string,
     tokens: NatsTokenFunctions | undefined,
+    servers: NatsServers,
   ) => ReturnType<SessionTransportSetup["signIn"]>
   readonly dialRelay: (session: string, given: RelayStart) => Promise<NativeRelay>
   readonly useStream: (connection: ChannelConnection) => void
@@ -97,6 +101,7 @@ export interface NativeChannelHost {
   readonly ended: (topics: readonly string[]) => void
   readonly asked: () => readonly string[]
   readonly pathMoved: () => void
+  readonly awaitsRole?: NativeRegistryOptions["awaitsRole"]
   readonly tell: (
     runtime: ClaudeRecordRuntime,
     delivery: DispatchDelivery,
@@ -140,6 +145,7 @@ export interface NativeChannel {
   stands(): boolean
   wasNative(session: string): boolean
   wasUnnamed(person: Pick<PersonIdentity, "id" | "attempt">): boolean
+  untilEnded(identity: HandledIdentity): Promise<void> | undefined
   registry(): SessionRegistry | undefined
   relay(): NativeRelayLink | undefined
   relayIsUp(connection: ChannelConnection, isUp: boolean): void
@@ -224,6 +230,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       began: host.began,
       ended: host.ended,
       roleMoved: host.pathMoved,
+      awaitsRole: host.awaitsRole,
     })
     mail = {
       way: current,
@@ -292,6 +299,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
           listenerSocket: false,
           takesBackQueued: native.takesBackQueued,
         },
+        servers: native.servers,
         deliveryModes: native.deliveryModes(),
         harness: host.harness(runtime, stopEnds),
         told: toldIn(sessionId),
@@ -302,12 +310,13 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         ...(before === undefined
           ? {}
           : { replaces: { session: before.way.transport, roles: before.roles } }),
-        signIn: (tokens) => native.signIn(sessionId, tokens),
+        signIn: (tokens, servers) => native.signIn(sessionId, tokens, servers),
         presence: (takes) => host.presence(sessionId, takes),
         opened: (session) => opened(current, session),
         roleAnswered(role, isHeld) {
           if (mail?.way === current) mail.registry.roleAnswered(role, isHeld)
         },
+        awaitsRole: host.awaitsRole,
         startRelay: (given) => startRelay(current, given),
       })
       way = current
@@ -317,6 +326,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
     stands: () => standing() !== undefined,
     wasNative: (session) => nativeSessions.has(session),
     wasUnnamed: ({ id, attempt }) => unnamedStops.has(handledAttemptKey(id, attempt)),
+    untilEnded: (identity) => way?.transport.untilEnded(identity),
     registry: () => standing()?.registry,
     relay: () => relay,
     relayIsUp(connection, isUp) {

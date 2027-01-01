@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -17,9 +18,23 @@ import (
 
 type AgentResponse struct {
 	envoy.Session
-	OpenAsks     int     `json:"open_asks"`
-	LastActivity *string `json:"last_activity"`
+	OpenAsks     int           `json:"open_asks"`
+	LastActivity *string       `json:"last_activity"`
+	HeldMessages *HeldMessages `json:"held_messages,omitempty"`
 }
+
+// HeldMessages is what a session reported it holds because its own message records do not answer
+// (PATCH /api/v2/agents/{session_id}): how many, and why. A count of 0 holds nothing and has no
+// reason.
+type HeldMessages struct {
+	Count  int    `json:"count" required:"true" minimum:"0"`
+	Reason string `json:"reason,omitempty" closedset:"held_reason,v1"`
+}
+
+// SessionHeldText tells the reader of a list of sessions what HeldMessages adds to each row.
+const SessionHeldText = "held_messages: {count, reason}, the number of messages the session holds because its own " +
+	"message records do not answer, and why, as the session last reported them (PATCH " +
+	"/api/v2/agents/{session_id}); left out while it holds none, and while the session is not live."
 
 // AnsweredRoster returns the listener's answer with every session, whoever asks, or answers the request
 // with why there is none. Its callers leave out the sessions that the caller of r may not see.
@@ -53,6 +68,10 @@ const AgentRosterScope = "Project-based visibility fails closed while private pr
 	"matches it and there is no project evidence for the session. A stored session owner takes precedence over " +
 	"the owner attested by the pod."
 
+const AgentFromRecordText = "from_record is true on a session that the listener knows by its stored record alone, with " +
+	"no registration, and is left out of every other row; such a session takes every delivery mode where its " +
+	"capabilities are empty."
+
 type rosterVisibility struct {
 	Seen       map[string]bool            `json:"-" dispatch:"private"`
 	Bindings   map[string]podview.Binding `json:"-" dispatch:"private"`
@@ -85,7 +104,7 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWrite
 	result.Bindings, result.BindingErr = s.Deps.PodView.Bindings(ctx)
 	stop()
 	if result.BindingErr != nil {
-		if !errors.Is(result.BindingErr, podview.ErrNoLocations) {
+		if !errors.Is(result.BindingErr, podview.ErrNoLocations) && !accesslog.ClosedByClient(w, result.BindingErr) {
 			s.Log().WarnContext(ctx, "dispatch: cannot read the recorded pod bindings",
 				append([]any{"operation", RouteName(ctx)}, apirefusal.LogFields(result.BindingErr)...)...)
 		}
@@ -104,6 +123,17 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWrite
 func (s *Server) SeesAgent(ctx context.Context, w http.ResponseWriter, session string) (bool, error) {
 	visibility, err := s.AgentRosterVisibility(ctx, w, []string{session}, false)
 	return visibility.Seen[session], err
+}
+
+// SeesAgentsAfterWait is which of sessions the caller of ctx sees by the same rule, with the caller's projects read again
+// (ViewerAfterWait): an answer that a wait held back asks it, since access can end during the wait.
+func (s *Server) SeesAgentsAfterWait(ctx context.Context, w http.ResponseWriter, sessions ...string) (map[string]bool, error) {
+	ctx, _, err := s.ViewerAfterWait(ctx)
+	if err != nil {
+		return nil, err
+	}
+	visibility, err := s.AgentRosterVisibility(ctx, w, sessions, false)
+	return visibility.Seen, err
 }
 
 const ownedPodSessionsStatement = `select listed.id

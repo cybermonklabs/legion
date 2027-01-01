@@ -17,7 +17,7 @@ import type {
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
-import { installCountingStorage } from "./counting-storage";
+import { refuseToStore } from "./counting-storage";
 import { frameAndTasks } from "./frames";
 import { prioritiesAnswer } from "./priorities-answer";
 
@@ -650,11 +650,7 @@ test("a Pinned list whose fold could not be stored is open again after it was em
 
   try {
     await screen.findByRole("link", { name: "CORE-1 Pinned work 1" });
-    const storage = installCountingStorage();
-    railSpies.push({ mockRestore: storage.restore });
-    window.localStorage.setItem = () => {
-      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
-    };
+    railSpies.push(refuseToStore());
     await userEvent.setup().click(screen.getByRole("button", { name: "Hide pinned" }));
     expect(screen.queryByRole("link", { name: "CORE-1 Pinned work 1" })).toBeNull();
 

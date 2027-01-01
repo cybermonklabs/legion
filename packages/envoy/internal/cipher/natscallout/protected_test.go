@@ -96,6 +96,9 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-AB2-dispatch",
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-other-machine",
 					"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.listener-example-machine",
+					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
+					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
 				}
 				kept = []string{"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-example-machine"}
 				if kind == config.NATSEdgeListener {
@@ -155,6 +158,9 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-other-machine",
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g32",
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + bus.NextRetentionDurable,
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake.>",
+					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
 				}
 				kept = []string{"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-INFRA-dispatch"}
 				unchanged = false
@@ -171,6 +177,16 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			case config.NATSOSSVFindConsumers:
 				owner = natsgrant.OSSVFindConsumersOwner()
 				kept = []string{"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder"}
+			case config.NATSCatchupStore:
+				owner = natsgrant.CatchupStoreOwner()
+				kept = []string{"$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}
+			case config.NATSSessionWatch:
+				owner = natsgrant.SessionWatchOwner()
+				kept = []string{
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake.notifications.legion.wake",
+					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
+					"$JS.ACK.ENVOY_NOTIFICATIONS.theorem-session-watch-wake.>",
+				}
 			}
 			decision, err := Decide(t.Context(), deps, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed", Received: now})
 			require.NoError(t, err)

@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { type LegionBoardResponse, LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts";
-
+import { applyDelta, applyRevs } from "../web/src/api/applyDelta";
 import { REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import {
   LIVE_SOCKET_SILENT_MS,
@@ -15,7 +15,6 @@ import type {
   LiveServerFrame,
   LiveSubscribe,
 } from "../web/src/api/types";
-import { applyDelta, applyRevs } from "../web/src/features/delivery/lib/applyDelta";
 import { readUntilSilent } from "./silence-read";
 
 type DeliveryServerFrame = Extract<

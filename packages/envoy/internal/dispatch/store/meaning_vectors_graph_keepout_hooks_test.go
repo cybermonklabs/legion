@@ -13,14 +13,15 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAGraphPassThatGetsNoConnectionEnds: on the smallest shared pool that serves a graph pass,
 // other callers hold every connection but the one that the pass takes for its own session where the
-// roles leave out worker. With no build in flight, the pass waits for a build connection only the
-// store's Timeout, on the store's clock, then ends, answering nothing built and no error, and gives
-// its session's connection back to the pool it came from, so without worker the next caller gets it.
+// roles leave out worker. The pass waits for a connection only as long as the record of a graph's
+// first try may, then ends, answering nothing built and no error, and gives its session's connection
+// back to the pool it came from, so without worker the next caller gets it.
 func TestAGraphPassThatGetsNoConnectionEnds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -28,7 +29,7 @@ func TestAGraphPassThatGetsNoConnectionEnds(t *testing.T) {
 		pool  int32
 	}{
 		{roles.All, minimumPoolSizes.Shared},
-		{roles.Of(roles.API), minimumPoolSizes.Shared + 1},
+		{rolestest.Of(roles.API), minimumPoolSizes.Shared + 1},
 	} {
 		t.Run(tc.roles.String(), func(t *testing.T) {
 			t.Parallel()
@@ -37,7 +38,6 @@ func TestAGraphPassThatGetsNoConnectionEnds(t *testing.T) {
 			readyMeaningFill(t, ctx, s)
 			graph := graphTestBuild(t, ctx, s, "gb_no_connection", 200, 65, "")
 			s.Pool.roles = tc.roles
-			fake := underLocking(s, 5*time.Second)
 			for range minimumPoolSizes.Shared {
 				held, err := s.Pool.Acquire(ctx)
 				if err != nil {
@@ -54,8 +54,6 @@ func TestAGraphPassThatGetsNoConnectionEnds(t *testing.T) {
 				built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{}, awaiting(graph))
 				done <- answer{built, err}
 			}()
-			armed := fake.AwaitArmed(t, "the pass's wait for a build connection", 1)
-			fake.Advance(armed[0].Sub(fake.Now()))
 			got := testwait.Receive(t, "the pass that got no build connection", done)
 			if got.err != nil || len(got.built) != 0 {
 				t.Fatalf("the pass with no build connection built %v and answered %v, want nothing and no error", got.built, got.err)
@@ -100,7 +98,7 @@ func TestAGraphPassLeavesTwoConnectionsOfEachPool(t *testing.T) {
 		{roles.All, minimumPoolSizes.Shared, 1},
 		{roles.All, minimumPoolSizes.Shared, 2},
 		{roles.All, minimumPoolSizes.Shared + 1, 2},
-		{roles.Of(roles.API), minimumPoolSizes.Shared + 1, 2},
+		{rolestest.Of(roles.API), minimumPoolSizes.Shared + 1, 2},
 	} {
 		t.Run(fmt.Sprintf("roles %s, a pool of %d and %d CPUs", tc.roles, tc.pool, tc.cpus), func(t *testing.T) {
 			t.Parallel()

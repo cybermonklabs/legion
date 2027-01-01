@@ -1,13 +1,5 @@
-import { PaletteScope, TextButton } from "@legion/design/ui";
-import {
-  type ReactNode,
-  type Ref,
-  type RefObject,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { DisclosureButton, PaletteScope } from "@legion/design/ui";
+import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { StatusGlyph } from "../../components/list/status";
@@ -23,7 +15,7 @@ import type { MarginSections } from "./useMarginSections";
 
 const LIST_PAGE = 20;
 
-const LIST_MORE_WORDS = { authorText, pageChrome, ...SHOW_MORE_WORDS };
+export const LIST_MORE_WORDS = { authorText, pageChrome, ...SHOW_MORE_WORDS };
 
 const SECTION_ROWS: Readonly<Record<MarginSection, readonly DetailsRow[]>> = {
   development: ["labels", "parent", "route"],
@@ -51,8 +43,6 @@ export interface ListPages<E extends Element> {
   readonly drawn: number;
   readonly list: RefObject<E | null>;
   readonly more: (count: number, options?: ListMore) => ListMoreValue | null;
-  readonly reveal: (count: number) => void;
-  readonly words: ListMoreValue["words"];
 }
 
 export interface ListMore {
@@ -63,12 +53,9 @@ export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
   const [drawn, setDrawn] = useState(LIST_PAGE);
   const { busy, press } = usePressAndFocus();
   const list = useRef<E>(null);
-  const reveal = useCallback((count: number) => setDrawn(Math.max(LIST_PAGE, count)), []);
   return {
     drawn,
     list,
-    reveal,
-    words: LIST_MORE_WORDS,
     more: (count, { entry = (index: number) => list.current?.children[index] } = {}) => {
       if (count <= drawn) return null;
       return {
@@ -76,7 +63,7 @@ export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
         left: count - drawn,
         onMore: () =>
           void press({
-            draw: () => reveal(drawn + LIST_PAGE),
+            draw: () => setDrawn(drawn + LIST_PAGE),
             focusTarget: () => entry(drawn),
           }),
         words: LIST_MORE_WORDS,
@@ -136,27 +123,19 @@ export function PropertySection({
   return (
     <section data-margin-section={name}>
       <h2
-        className={`relative flex min-h-11 text-xs font-semibold md:min-h-8 any-pointer-coarse:min-h-11 ${pageQuietText}`}
+        className={`grid min-h-11 grid-cols-1 text-xs font-semibold md:min-h-8 any-pointer-coarse:min-h-11 ${pageQuietText}`}
       >
         <PaletteScope name="page">
-          <TextButton
-            aria-expanded={open}
+          <DisclosureButton
+            dense
             onClick={() => sections.toggle(name)}
+            open={open}
             ref={headingRef}
-            tone="inherit"
-            wrap
             {...pageChrome}
           >
-            <span className="block pr-4">{MARGIN_SECTION_NAMES[name]}</span>
-          </TextButton>
+            {MARGIN_SECTION_NAMES[name]}
+          </DisclosureButton>
         </PaletteScope>
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 right-0 -translate-y-1/2"
-          {...pageChrome}
-        >
-          {open ? "−" : "+"}
-        </span>
       </h2>
       <div className="flex min-w-0 flex-col" hidden={!open}>
         {children}

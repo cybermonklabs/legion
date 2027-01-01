@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // A charged send goes on the call's own bound, which its permit's window ends only before the send
@@ -248,7 +249,7 @@ func TestASendAgainAfterTheCallsBoundAsksNoPermit(t *testing.T) {
 	network := http.DefaultTransport.(*http.Transport).Clone()
 	t.Cleanup(network.CloseIdleConnections)
 	var sends atomic.Int32
-	standIn := restTransport(func(req *http.Request) (*http.Response, error) {
+	standIn := roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		if !strings.HasSuffix(req.URL.Path, "/pulls") {
 			return network.RoundTrip(req)
 		}

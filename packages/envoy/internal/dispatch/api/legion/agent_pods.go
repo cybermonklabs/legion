@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -75,8 +76,10 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(visibility.BindingErr, podview.ErrNoLocations) {
 			message = "this Dispatch reads no pods: DISPATCH_POD_VIEW_LOCATIONS names no cluster/namespace pair"
 		}
-		s.Log().WarnContext(r.Context(), "dispatch: cannot read the pod bindings for the pods' series",
-			core.RefusalConversionFields(r, visibility.BindingErr, apicode.PodViewUnavailable.Name(), apicode.PodViewUnavailable.Status())...)
+		if !accesslog.ClosedByClient(w, visibility.BindingErr) {
+			s.Log().WarnContext(r.Context(), "dispatch: cannot read the pod bindings for the pods' series",
+				core.RefusalConversionFields(r, visibility.BindingErr, apicode.PodViewUnavailable.Name(), apicode.PodViewUnavailable.Status())...)
+		}
 		core.WriteError(w, r, apicode.PodViewUnavailable, message)
 		return
 	}
@@ -94,8 +97,10 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 	httpanswer.DeclareReadBound(w, core.PodViewReadBound)
 	readings, err := s.Deps.PodView.Read(r.Context(), sessions)
 	if err != nil {
-		s.Log().WarnContext(r.Context(), "dispatch: cannot read the bound pods' series",
-			core.RefusalConversionFields(r, err, apicode.PodViewUnavailable.Name(), apicode.PodViewUnavailable.Status())...)
+		if !accesslog.ClosedByClient(w, err) {
+			s.Log().WarnContext(r.Context(), "dispatch: cannot read the bound pods' series",
+				core.RefusalConversionFields(r, err, apicode.PodViewUnavailable.Name(), apicode.PodViewUnavailable.Status())...)
+		}
 		core.WriteError(w, r, apicode.PodViewUnavailable, podSeriesUnavailable)
 		return
 	}

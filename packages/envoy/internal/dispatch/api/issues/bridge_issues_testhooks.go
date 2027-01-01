@@ -53,6 +53,8 @@ var IssueChildrenStatementAtCutForTest = issueChildrenStatementAtCut
 
 var IssueChildrenStatementForTest = issueChildrenStatement
 
+var SeenIssueChildrenStatementForTest = seenIssueChildrenStatement
+
 type IssueCollaboratorsForTest = issueCollaborators
 
 const IssueCommentCountStatementForTest = issueCommentCountStatement
@@ -419,6 +421,10 @@ type V2IssueListTextKeyForTest = v2IssueListTextKey
 func V2IssueListTextKeyRoutesForTest(v *v2IssueListTextKey) bool { return v.routes }
 
 type V2OrderForTest = v2Order
+
+const V2OrderClosedForTest = v2OrderClosed
+
+const V2OrderClosedReversedForTest = v2OrderClosedReversed
 
 var V2OrderNameForTest = v2Order.name
 

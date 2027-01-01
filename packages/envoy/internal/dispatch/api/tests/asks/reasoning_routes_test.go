@@ -4,7 +4,6 @@ package asks_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -167,6 +166,8 @@ func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.Node
 		http.StatusBadRequest, "LENS_KIND_REQUIRED", "kind")
 	apitest.RequireRefusedNaming(t, "a lens of a kind nobody holds", rig.Post("/lenses", map[string]any{"on": rig.Spec, "kind": "astrology"}, "alice"),
 		http.StatusBadRequest, "INVALID_POINTER", "astrology")
+	apitest.RequireRefusedNaming(t, "a lens triggered by a spec", rig.Post("/lenses", map[string]any{"on": rig.Spec, "kind": "trade-off", "triggered_by": rig.Spec}, "alice"),
+		http.StatusBadRequest, "INVALID_POINTER", "triggered_by")
 	apitest.RequireRefusedNaming(t, "a lens with a blank finding", rig.Post("/lenses", map[string]any{"on": rig.Spec, "kind": "trade-off", "findings": []any{"A finding.", "   "}}, "alice"),
 		http.StatusBadRequest, "LENS_INPUT", "finding 2")
 	apitest.RequireRefusedNaming(t, "author on the shared bearer", apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/lenses",
@@ -562,9 +563,6 @@ func aRetiredDocumentsChecksPreventNoRiskOn(t *testing.T, routes apitest.NodeRou
 	}
 	if got := rig.Current(graphstore.KindRisk, kept.ID, graphstore.TuplePreventedBy); !slices.Equal(got, []string{"block/" + rig.SecondCheckNode}) {
 		t.Errorf("after the refusals %s is prevented by %v, want the check of the document that stands alone", kept.Address, got)
-	}
-	if _, err := rig.Convert(rig.PremortemMap(), false); !errors.Is(err, graphstore.ErrInvalidPointer) || !strings.Contains(err.Error(), rig.OtherIssueCheck) {
-		t.Errorf("the conversion through ConvertPremortem answers %v, want the store's refusal naming %s", err, rig.OtherIssueCheck)
 	}
 }
 

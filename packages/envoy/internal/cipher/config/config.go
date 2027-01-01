@@ -852,6 +852,11 @@ type Config struct {
 	// and the pod account the subject of the pod token the registration's body carries. An entry
 	// names no issuer: the registrar's own token is held to the issuers its BROKER_SERVICE_LOGINS
 	// entry names, and the pod token may come from any issuer BROKER_K8S_OIDC_ISSUER names. The
+	// pod account may instead be an OIDC issuer's workload account,
+	// oidc:<issuer name>:<account claim value>, of an issuer BROKER_OIDC_ISSUERS names and listed
+	// by a BROKER_OIDC_ACCOUNTS entry, whose registration token that issuer signs; the registrar
+	// stays a ServiceAccount subject. Such a pod side is refused at start, naming the setting and
+	// the entry, when its issuer or its account is not listed. The
 	// route admits a registration only where an entry pairs the two, and refuses every other one
 	// 403 POD_REGISTRAR_NOT_LISTED, naming both accounts. This list, and not BROKER_SERVICE_LOGINS,
 	// is the registration's authority: a session pod logs in as a service too, and must not
@@ -901,9 +906,6 @@ type Config struct {
 	// or its machine releases it, so taking an entry out stops that machine's new registrations
 	// at once and its old ones within 24 hours.
 	PaneRegistrars []identity.Account
-	// BROKER_ACTOR_PILOT: optional account=subject=actor-uid=registrar=owner=project=person=session=audience binding for one dedicated Google identity.
-	// The registrar must be an existing service login. Do not list the pilot account in a VM service.
-	ActorPilot *exchange.ActorPilot
 	// BROKER_POD_OPERATORS: the Kubernetes accounts whose pods act for a person,
 	// whitespace-separated <email>=system:serviceaccount:<namespace>:<name> entries, such as
 	// ada@example.com=system:serviceaccount:example-ns:ada. The email is the person, in lower
@@ -1267,8 +1269,16 @@ type Config struct {
 	// records of moves, reads the stores that a move is decided on and subscribes its own inbox
 	// (natsgrant.SessionMove): its entry takes no machine id and requires *, and what runs under its
 	// account can write any session's record, so only an administrator may be able to start it;
+	// session-watch, theorem-session's watch, whose grant creates and reads one durable of
+	// ENVOY_NOTIFICATIONS, theorem-session-watch-wake, filtered on notifications.legion.wake, reads
+	// the private projects bucket and subscribes only _INBOX_envoy._session_watch.>
+	// (natsgrant.SessionWatch): it takes no machine id, requires * and a Kubernetes
+	// ServiceAccount, and a deployment lists one, since two readers of the one durable would each
+	// take a share of the wakes;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
-	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
+	// and whose token alone writes the hold through /v1/nats-hold, and which may also list and end
+	// any person's sign-ins (/v1/person-signins) and that person's own machine logins
+	// (/v1/launcher-credentials), as Dispatch does; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
 	// operator and probe refuse, as they refuse a machine id and a second entry of their kind),
 	// each account written as BROKER_API_ACCOUNTS writes one and, for a Kubernetes account, the
@@ -1397,8 +1407,7 @@ type Config struct {
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
-	// provider's account rules; malformed, duplicate and non-Google entries and the
-	// BROKER_ACTOR_PILOT account refuse startup.
+	// provider's account rules; malformed, duplicate and non-Google entries refuse startup.
 	// Needs BROKER_GOOGLE_OIDC_AUDIENCE; a verified email token for that audience reads only a
 	// verified hold row, never records, cutovers, writes, another broker API or a NATS service.
 	NATSHoldReaders []identity.Account
@@ -1757,14 +1766,28 @@ func bindOnce(seen map[string]string, setting, account, service string) error {
 	return nil
 }
 
-func parsePodRegistrars(setting, value string) (api.PodRegistrars, error) {
+// parsePodRegistrars reads setting's whitespace-separated <registrar account>=<pod account>
+// pairs. The registrar is a Kubernetes service account (boot.ParseServiceAccount). The pod is one
+// too, or an account of a provider whose workloads are instances an issuer names, such as
+// oidc:<issuer name>:<account claim value>, which that provider reads against its own settings
+// (boot.Settings.ParseRegisteredPodAccount): an account of an issuer it lists, which an entry of
+// its accounts lists. It refuses, naming setting and the pair, a pair not of that form, either
+// side those readers refuse, and a pair given twice.
+func parsePodRegistrars(identities boot.Settings, setting, value string) (api.PodRegistrars, error) {
 	var registrars api.PodRegistrars
 	for _, text := range strings.Fields(value) {
 		registrar, pod, _ := strings.Cut(text, "=")
 		if strings.Count(text, "=") != 1 {
 			return nil, fmt.Errorf("%s must be <registrar account>=<pod account> entries, each account %s, got %q", setting, boot.PodAccountForm(), text)
 		}
-		for _, side := range []string{registrar, pod} {
+		sides := []string{registrar, pod}
+		if _, claimed, err := identities.ParseRegisteredPodAccount(setting, text, pod); claimed {
+			if err != nil {
+				return nil, err
+			}
+			sides = sides[:1]
+		}
+		for _, side := range sides {
 			if _, err := boot.ParseServiceAccount(setting, text, side); err != nil {
 				if errors.Is(err, boot.ErrAccountForm) {
 					return nil, fmt.Errorf("%s must be <registrar account>=<pod account> entries, each account %s, got %q", setting, boot.PodAccountForm(), text)
@@ -3466,9 +3489,6 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.ServiceLogins, err = serviceLogins(cfg.Identity, policyInputs.loginEntries); err != nil {
 		return Config{}, err
 	}
-	if cfg.ActorPilot, err = loadActorPilot(getenv("BROKER_ACTOR_PILOT"), cfg); err != nil {
-		return Config{}, err
-	}
 	if slices.Contains(cfg.Identity.Services(), podperson.LoginService) {
 		return Config{}, fmt.Errorf("BROKER_VM_SERVICES names the service %q, the login service of every person's pod, which no setting may name: a secret could then name it as its owner, so name another service", podperson.LoginService)
 	}
@@ -3496,9 +3516,6 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	callerKinds := map[identity.Kind]bool{}
 	for _, entry := range callers {
-		if cfg.ActorPilot != nil && entry.account.Kind == google.Kind && entry.account.Address == cfg.ActorPilot.Account {
-			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_API_ACCOUNTS")
-		}
 		account, known := api.AccountFor(entry.caller)
 		if !known {
 			return Config{}, fmt.Errorf("BROKER_API_ACCOUNTS names the caller %q, which this broker does not know, got %q: its callers are %s", entry.caller, entry.text, strings.Join(api.KnownCallers(), ", "))
@@ -3552,13 +3569,6 @@ func Load(getenv func(string) string) (Config, error) {
 	default:
 		cfg.EnvoyWakeOnLane = true
 	}
-	if cfg.ActorPilot != nil {
-		for _, service := range cfg.NATS.Services {
-			if service.Account.Kind == google.Kind && service.Account.Address == cfg.ActorPilot.Account {
-				return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_NATS_SERVICES")
-			}
-		}
-	}
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
 	}
@@ -3569,9 +3579,6 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	for _, reader := range cfg.NATSHoldReaders {
-		if cfg.ActorPilot != nil && reader.Kind == google.Kind && reader.Address == cfg.ActorPilot.Account {
-			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_NATS_HOLD_READERS")
-		}
 		callerKinds[reader.Kind] = true
 	}
 	for _, edge := range cfg.NATS.edgeEntries() {
@@ -3590,7 +3597,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := cfg.Identity.WithShared(shared).Check(); err != nil {
 		return Config{}, err
 	}
-	if cfg.PodRegistrars, err = parsePodRegistrars("BROKER_POD_REGISTRARS", getenv("BROKER_POD_REGISTRARS")); err != nil {
+	if cfg.PodRegistrars, err = parsePodRegistrars(cfg.Identity, "BROKER_POD_REGISTRARS", getenv("BROKER_POD_REGISTRARS")); err != nil {
 		return Config{}, err
 	}
 	if err := cfg.readRestrictedPodServices(getenv("BROKER_RESTRICTED_POD_SERVICES")); err != nil {
@@ -3603,11 +3610,6 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.PaneRegistrars, err = parsePaneRegistrars("BROKER_PANE_REGISTRARS", getenv("BROKER_PANE_REGISTRARS")); err != nil {
 		return Config{}, err
-	}
-	for _, registrar := range cfg.PaneRegistrars {
-		if cfg.ActorPilot != nil && registrar.Kind == google.Kind && registrar.Address == cfg.ActorPilot.Account {
-			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_PANE_REGISTRARS")
-		}
 	}
 	if cfg.PodOperators, err = parsePodOperators("BROKER_POD_OPERATORS", getenv("BROKER_POD_OPERATORS")); err != nil {
 		return Config{}, err
