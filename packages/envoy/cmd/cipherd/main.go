@@ -548,9 +548,9 @@ func main() {
 		deps.ProxyReady = airlockCA.Ready
 	}
 	deps.PolicyReady = replica.Ready
-	callout := &natsSets{}
+	var callout atomic.Pointer[natscallout.Service]
 	if cfg.NATS.Enabled() {
-		deps.LoginReady = callout.loginReady
+		deps.LoginReady = loginReady(&callout)
 	}
 	api.Register(mux, deps)
 	answers := answer.NewAnswers(registry)
@@ -605,7 +605,7 @@ func main() {
 		edgeServer = newEdgeServer(edgeMux, answers, slog.Default(), srv)
 	}
 	metricsServer := &http.Server{
-		Handler:           metricsHandler(registry, callout),
+		Handler:           metricsHandler(registry, &callout),
 		ReadHeaderTimeout: srv.ReadHeaderTimeout,
 		ReadTimeout:       srv.ReadTimeout,
 		WriteTimeout:      srv.WriteTimeout,
@@ -644,13 +644,13 @@ func main() {
 			slog.Info("NATS connection cut", "state", "off",
 				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
 		}
-		deps.LetsIn = cfg.NATS.PathsLetIn
-		service, err := natscallout.Start(ctx, calloutSettings(cfg.NATS), deps)
+		service, err := natscallout.Start(ctx, natscallout.Settings{
+			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
+			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
+			Protected: cfg.NATS.Protected,
+		}, deps)
 		fatal(err)
-		callout.today.Store(service)
-		if cfg.NATS.NativeURLs != nil {
-			go callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps))
-		}
+		callout.Store(service)
 		go func() {
 			level, err := service.Answering(ctx)
 			if err != nil {
@@ -669,6 +669,11 @@ func main() {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
 	}
+	closeCallout := func() {
+		if service := callout.Load(); service != nil {
+			service.Close()
+		}
+	}
 	if wakes.Lane != nil {
 		fatal(wakes.Lane.Dial())
 	}
@@ -676,7 +681,7 @@ func main() {
 	reqMachine.Wakes = wakes
 	replica.serving = serving
 	if current.Staged() && cfg.NATS.Enabled() {
-		replica.held = callout.holds
+		replica.held = hubHolds(&callout)
 	}
 	if current.Staged() && airlockCA != nil {
 		for airlockCA.Ready() != nil && ctx.Err() == nil {
@@ -689,7 +694,7 @@ func main() {
 		}
 	}
 	if err := current.Activate(serving, ctx); err != nil {
-		callout.close()
+		closeCallout()
 		started.EndServing()
 		replica.Ended()
 		if errors.Is(err, policy.ErrActivationStopped) {
@@ -738,7 +743,7 @@ func main() {
 	}
 
 	<-ctx.Done()
-	callout.close()
+	closeCallout()
 	var airlockShutdown, edgeShutdown func(ctx context.Context) error
 	if proxyServer != nil {
 		airlockShutdown = proxyServer.Shutdown
@@ -1437,16 +1442,16 @@ func peerReread(current *policy.Current, dropAirlockName func(string)) func(cont
 
 // metricsHandler is what the metrics port serves: registry's scrape at GET /metrics in the
 // Prometheus text format (the pattern takes HEAD too, as every GET pattern of a ServeMux does),
-// and GET /livez, the liveness of the NATS auth services, and nothing else - every other path is 404 and
+// and GET /livez, the NATS auth service's liveness, and nothing else - every other path is 404 and
 // every method there but GET and HEAD is 405 - so a scraper or a probe reaches no route of the API
 // through it, and no caller of the API reaches either (the API's mux registers neither).
 //
-// GET /livez is natscallout.Livez on the auth services this broker started, which answers the whole
+// GET /livez is natscallout.Livez on the auth service this broker started, which answers the whole
 // of it, the broker that runs no auth service included.
-func metricsHandler(registry *metrics.Registry, callout *natsSets) http.Handler {
+func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscallout.Service]) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", registry.Handler())
-	mux.Handle("GET /livez", natscallout.Livez(callout.running))
+	mux.Handle("GET /livez", natscallout.Livez(callout.Load))
 	return mux
 }
 
