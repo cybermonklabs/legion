@@ -24,10 +24,13 @@ const publishAcknowledgementTimeout = 5 * time.Second
 // the window's connection had been lost or had reconnected since its first send (so the window
 // sent nothing), or the connection was lost or reconnected after the envelope was sent and before
 // NATS answered it, or failed nats.go's write of it, so whether it landed is unknown. Where
-// nothing was sent, ErrUnsent wraps it too. NATS giving no answer on a connection that stayed
-// current is ErrNotAcknowledged instead. Sending it again is safe: a JetStream publish and a
-// Request under a MsgId are stored once by the stream, and the receiver of a Request drops a
-// repeat by its dedupe key.
+// nothing was sent, ErrUnsent wraps it too. Where the server refused a publish to the send's subject
+// on the window's connection while the send was open, and NATS did not answer the send before the
+// loss, the outcome wraps ErrPublishUncertain too: the refusal can be another send's, and the
+// stream may hold the envelope. NATS giving no answer on a connection that stayed current is
+// ErrNotAcknowledged instead. Sending it again is safe: a JetStream publish and a Request
+// under a MsgId are stored once by the stream, and the receiver of a Request drops a repeat by
+// its dedupe key.
 var ErrUnavailable = errors.New("NATS is unreachable")
 
 // ErrNotAcknowledged is wrapped by the outcome of a window's send that did not get a JetStream
@@ -700,7 +703,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			return false, nil
 		}
 		lost := func() error {
-			return fmt.Errorf("bus: %w: the window's connection was lost or reconnected before the request to %q was answered", ErrUnavailable, subject)
+			return outcomeBeside(sent, fmt.Errorf("bus: %w: the window's connection was lost or reconnected before the request to %q was answered", ErrUnavailable, subject))
 		}
 		definiteOutcome := func() error {
 			reply, err := w.definitely(msg, sent.uncertain(), deadline)
@@ -839,6 +842,7 @@ func (w *window) probeFlush(timeout time.Duration) error {
 var expectedStreamMismatch = &nats.APIError{ErrorCode: 10060}
 
 func (w *window) acknowledged(future nats.PubAckFuture, msg *nats.Msg, sentAt time.Time, sent *openPublish) (StoredAck, error) {
+	future = w.acknowledgementWaitForTest(future)
 	ok, failed := future.Ok(), future.Err()
 	select {
 	case ack := <-ok:
@@ -870,7 +874,7 @@ func (w *window) ackFailed(err error, msg *nats.Msg, sentAt time.Time, sent *ope
 		return w.definiteAck(msg, heard, sentAt)
 	}
 	if !w.current() || errors.Is(err, nats.ErrDisconnected) {
-		return StoredAck{}, fmt.Errorf("bus: %w: %w", ErrUnavailable, err)
+		return StoredAck{}, outcomeBeside(sent, fmt.Errorf("bus: %w: %w", ErrUnavailable, err))
 	}
 	if errors.Is(err, expectedStreamMismatch) {
 		return StoredAck{}, fmt.Errorf("bus: %w: expected stream %q: %w", ErrNotAcknowledged, Stream, err)

@@ -439,3 +439,108 @@ func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError
 		})
 	}
 }
+
+func permissionsViolationOf(subject string) error {
+	return fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject)
+}
+
+func requireUncertainBesideLoss(t *testing.T, what string, err, loss error) {
+	t.Helper()
+	if !errors.Is(err, ErrPublishUncertain) || !errors.Is(err, loss) || errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrUnsent) || RequestUnsent(err) {
+		t.Fatalf("%s answered %v, want ErrPublishUncertain beside %v: the refusal it heard can be another send's, and the stream may hold it", what, err, loss)
+	}
+}
+
+type failedAcknowledgement struct {
+	nats.PubAckFuture
+	failed <-chan error
+}
+
+func (f failedAcknowledgement) Err() <-chan error { return f.failed }
+
+func TestAWindowPublishThatHeardARefusalStaysUncertainWhenItsConnectionIsLost(t *testing.T) {
+	t.Parallel()
+	w, proxy := pinnedThroughProxy(t)
+	item := internalBatchItems()[0]
+	held := proxy.WithholdPublishAck(Stream, 1)
+	defer held.Release()
+	ended := t.Context()
+	waiting, settled := make(chan nats.PubAckFuture, 1), make(chan nats.PubAckFuture, 1)
+	wait := func(future nats.PubAckFuture) nats.PubAckFuture {
+		waiting <- future
+		select {
+		case future = <-settled:
+		case <-ended.Done():
+		}
+		return future
+	}
+	w.acknowledgementWait.Store(&wait)
+	answer := w.PublishAsync(item)
+	future := testwait.Receive(t, "the publish's wait for its acknowledgement to begin", waiting)
+	testwait.Receive(t, "the stream's acknowledgement of the publish to be held", held.Held())
+	hearPublishRefusal(w.conn, permissionsViolationOf(item.Topic))
+	loseConnection(t, w, proxy)
+	failure := testwait.Receive(t, "nats.go to fail the publish at the loss", future.Err())
+	if !errors.Is(failure, nats.ErrDisconnected) {
+		t.Fatalf("control: nats.go failed the publish lost with its connection with %v, want nats.ErrDisconnected", failure)
+	}
+	failed := make(chan error, 1)
+	failed <- failure
+	settled <- failedAcknowledgement{PubAckFuture: future, failed: failed}
+	err := testwait.Receive(t, "the publish's answer", answer)
+	requireUncertainBesideLoss(t, "a window publish that heard a refusal of its subject and then lost its connection", err, ErrUnavailable)
+}
+
+func TestAWindowRequestThatHeardARefusalStaysUncertainWhenItsConnectionIsLost(t *testing.T) {
+	t.Parallel()
+	flushHeld := make(chan struct{})
+	t.Cleanup(sync.OnceFunc(func() { close(flushHeld) }))
+	w, proxy := pinnedThroughProxy(t, WithBeforeRequestFlush(func() { <-flushHeld }))
+	item := internalBatchItems()[0]
+	held := proxy.WithholdPublishAck(Stream, 1)
+	defer held.Release()
+	ended := t.Context()
+	waiting, lost := make(chan struct{}), make(chan struct{})
+	begins := func(<-chan *nats.Msg) {
+		close(waiting)
+		select {
+		case <-lost:
+		case <-ended.Done():
+		}
+	}
+	w.requestWaitBegins.Store(&begins)
+	answer := w.Request(item.Topic, item, RequestOptions{MsgID: StoredMsgID(item)})
+	testwait.Receive(t, "the request's wait for its answer to begin", waiting)
+	testwait.Receive(t, "the stream's acknowledgement of the request to be held", held.Held())
+	hearPublishRefusal(w.conn, permissionsViolationOf(item.Topic))
+	loseConnection(t, w, proxy)
+	close(lost)
+	err := testwait.Receive(t, "the request's answer", answer)
+	requireUncertainBesideLoss(t, "a window request that heard a refusal of its subject and then lost its connection", err, ErrUnavailable)
+	if errors.Is(err, ErrNotAcknowledged) {
+		t.Fatalf("a window request whose connection was lost answered %v, want no ErrNotAcknowledged: that is a silence on a current connection", err)
+	}
+}
+
+func TestAForwardThatHeardARefusalStaysUncertainWhenItsConnectionIsLost(t *testing.T) {
+	t.Parallel()
+	p := startRefusedStoredPublisher(t, "")
+	pending, err := p.client.StartRequestStoredTo(p.subject, p.item(), "heard-then-lost", time.Hour, Keep{})
+	if err != nil {
+		t.Fatalf("control: the forward the grant refuses answered %v at its send, want it pending", err)
+	}
+	if pending.sent.uncertain() == nil {
+		t.Fatal("control: the forward heard no refusal of its subject while it was open")
+	}
+	p.hold.Cut()
+	testwait.Until(t, "the forward's connection to be lost", func() (bool, bool) {
+		up := lifeCurrent(pending.watch.life)
+		return up, !up
+	})
+	bound := func(bounded context.Context) {
+		testwait.Receive(t, "the loss to end the forward's wait", bounded.Done())
+	}
+	p.client.forwardWaitBound.Store(&bound)
+	_, err = pending.Wait()
+	requireUncertainBesideLoss(t, "a forward that heard a refusal of its subject and then lost its connection", err, ErrRequestLostWithConnection)
+}
