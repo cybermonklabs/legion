@@ -24,13 +24,19 @@ func TestAListenerProcessWithoutTheRecordsStaysReadyAndServesAllThatIsNoRole(t *
 	t.Parallel()
 	const running, anew = "sides-running", "sides-anew"
 	entry := func(machine string) string { return "listener/" + machine + "/*" }
-	hub := startSidesHub(t, onListener(sidesSmall), onListener(), entry(running), entry(anew))
-	listener := hub.listener(t, entry(running), running)
-	listener.waitHealthy(t)
-	holder := claimRoleThrough(t, listener, sidesRole)
-	for _, bucket := range groupStores {
-		rolestoretest.Delete(t, hub.admin, "KV_"+bucket)
+	hub := startSidesHub(t, onListener(sidesSmall), onService(), entry(running), entry(anew))
+	hub.serveRoles(t)
+	url, hang := silent(t, hub.URL(), groupStores)
+	start := func(machine string) *listenerProcess {
+		t.Helper()
+		listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), url, machine,
+			bus.ServiceTokenFileEnvVar+"="+hub.credential(t, entry(machine)), bus.AllowRemoteEnvVar+"=1")
+		listener.waitHealthy(t)
+		return listener
 	}
+	listener := start(running)
+	holder := claimRoleThrough(t, listener, sidesRole)
+	hang(true)
 
 	staysUp := func(which string, listener *listenerProcess, sender string) {
 		t.Helper()
@@ -58,9 +64,7 @@ func TestAListenerProcessWithoutTheRecordsStaysReadyAndServesAllThatIsNoRole(t *
 	})
 	staysUp("a listener that has read the records", listener, "ses_sides_beside_the_running")
 
-	later := hub.listener(t, entry(anew), anew)
-	later.waitHealthy(t)
-	staysUp("a listener that starts without them", later, "ses_sides_beside_the_new")
+	staysUp("a listener that starts without them", start(anew), "ses_sides_beside_the_new")
 }
 
 func TestAListenerProcessLetsGoOfAHeldRoleOnceItsGroupGoesToTheService(t *testing.T) {

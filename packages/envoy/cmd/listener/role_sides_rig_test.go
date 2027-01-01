@@ -167,10 +167,16 @@ func runRoleService(t *testing.T, logs *logtest.Buffer, calls, stores func() (*n
 
 func (r *sidesRig) followSides(t *testing.T) {
 	t.Helper()
+	r.followSidesOn(t, clock.Real())
+}
+
+func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
+	t.Helper()
 	sides, err := newRoleSides(r.harness.client, "test-machine", nil, r.met, r.harness.config.logger, func(err error) { t.Errorf("the router ends the listener: %v", err) })
 	if err != nil {
 		t.Fatal(err)
 	}
+	sides.clk = clk
 	inner := readKey(sides.read)
 	r.readKeys.Store(&inner)
 	sides.read = func(ctx context.Context, key string) (rolestore.GroupRead, error) {
