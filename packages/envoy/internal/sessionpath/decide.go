@@ -18,15 +18,17 @@ const (
 	NotOld
 )
 
-// Lack is what an answer of NotKnown lacks.
+// Lack is what an answer lacks: one of NotKnown, or one of NotOld that stands from an earlier read.
 type Lack int
 
 const (
+	// LacksNothing is an answer that what was read and told now gives.
+	LacksNothing Lack = iota
 	// LacksRead is a record that cannot be read.
-	LacksRead Lack = iota
+	LacksRead
 	// LacksSide is a record whose state is unknown.
 	LacksSide
-	// LacksMove is a record of the move that the sign-in service has counted.
+	// LacksMove is a record of the newest move that the sign-in service has counted.
 	LacksMove
 	// LacksPath is the sign-in service's word on the session's path.
 	LacksPath
@@ -84,14 +86,25 @@ const (
 )
 
 // Read is what one read of a session's record found. The other fields belong to Recorded: Delete says
-// that the open record permits the delete of the old consumer, and Change is the side of the newest
-// change that was made, "" where none was.
+// that the open record permits the delete of the old consumer, Change is the side of the newest change that
+// was made, "" where none was, and Place is its number. Back is set where the session has come back from the
+// new side.
 type Read struct {
 	Found  Found
 	Open   bool
 	Delete bool
 	Change native.Side
+	Place  uint64
 	Kept   bool
+	Back   Return
+}
+
+// Return is the stay on the old side of a session that the new side has served: its number, and where the
+// old side starts, the last number of the log Log that the new side finished. The zero Return is a session
+// that never came back.
+type Return struct {
+	Stay, Start uint64
+	Log         string
 }
 
 func (r Read) noChange() bool {
@@ -146,10 +159,12 @@ func decide(read Read, told *Told, seen Seen) (side Side, lack Lack) {
 			return Old, lack
 		}
 		return NotKnown, LacksRead
-	case !read.Open && read.Change == native.SideLegacy:
-		return Old, lack
+	case read.Open || read.Change != native.SideLegacy:
+		return NotOld, lack
+	case told != nil && told.Moved != nil && *told.Moved > 0 && uint64(*told.Moved) > read.Place:
+		return NotKnown, LacksMove
 	}
-	return NotOld, lack
+	return Old, lack
 }
 
 func withoutAChange(told *Told, seen Seen) (side Side, lack Lack) {
