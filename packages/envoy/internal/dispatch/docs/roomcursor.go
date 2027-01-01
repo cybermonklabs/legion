@@ -29,6 +29,9 @@ type roomInstance struct {
 	unstored   []*queuedClass
 	delivery   roomDelivery
 	resyncs    parkedResyncs
+
+	placing sync.Mutex
+	placed  atomic.Bool
 }
 
 type roomLoad struct {

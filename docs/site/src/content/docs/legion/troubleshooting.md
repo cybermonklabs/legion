@@ -2430,7 +2430,10 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   daemon writes one for each failed delivery: its message is the step that failed (each is
   listed under [A message the intake gave up](#a-message-the-intake-gave-up)), `error` says what
   fails, `delivered` how many times JetStream has delivered the message and `retry_in` how long
-  the daemon waits for its next delivery. A handler that does not
+  the daemon waits for its next delivery.
+  The issue worker is the exception: its warning has no `retry_in` and comes at most once a minute for each issue.
+  Its event comes again after 1 second, then 2, then 4 and so on, up to 30 seconds.
+  A handler that does not
   finish writes none of those lines while it holds
   ([a handling that outlives its window](#a-handling-that-outlives-its-window)).
   The stall is all that shows until the handler passes the intake handler limit and the daemon
@@ -2471,6 +2474,7 @@ hold's target sequence. For each of these lines, check the logged `error` and an
 refusal for the leader probes on
 `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-leader` and
 `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-empty`.
+Without the grant for these probes, recovery tries again without end, and a hold that already stands lasts longer, until the consumer itself reaches its target.
 
 A hold counts only the Dispatch consumer that it was made with. Where NATS or an operator made that
 consumer again, or its rank projects changed, the daemon reads a new target through the one that
@@ -2487,15 +2491,16 @@ through its durable intake consumers ([Intake events wait](#intake-events-wait))
 
 When the handling of a message fails, the daemon puts the message back, and JetStream delivers it
 again: one second after the first failure, and twice as long after each later failure, up to five
-minutes. When a retry calls for a longer wait, the daemon waits that long. Each failure
-writes one warning, which carries the failure's `error`, the wait (`retry_in`), JetStream's count
-of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
-`retry_in` and `delivered` together to find every one of them, because the warning's message is
-the step that failed.
+minutes. When a retry calls for a longer wait, the daemon waits that long. Each failure but those of
+the issue worker (below) writes one warning, which carries the failure's `error`, the wait
+(`retry_in`), JetStream's count of the message's deliveries (`delivered`), and the message's
+`subject` and `stream_seq`. Search for `retry_in` and `delivered` together to find every one of
+them, because the warning's message is the step that failed.
 
 An event of an issue goes to the daemon's issue worker. When the worker fails, the warning is
 `intake: the issue worker could not settle the notification`, with `issue`, `revision`, `event` and
-`error`. It carries no `retry_in`: the event comes again after the same short delay each time.
+`error`. It carries no `retry_in`, and it comes at most once a minute for each issue. The event
+comes again after 1 second, then 2, then 4 and so on, up to 30 seconds.
 
 A Dispatch event that the issue worker does not take, such as one of a project, takes these four
 steps before every other step, for its read-back
