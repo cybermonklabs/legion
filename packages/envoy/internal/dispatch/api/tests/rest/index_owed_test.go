@@ -142,6 +142,33 @@ func TestAHiddenOwedDocumentIsCountedAndNotNamed(t *testing.T) {
 	})
 }
 
+// Nobody waits for the lock of an issue that does not exist yet, so the links of its spec leave none of the
+// index to the pass. The same text in another document of the issue does.
+func TestTheSpecOfANewIssueIsIndexedWholeWithManyLinks(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockIndexBound})
+	first := apitest.CreateInteractionIssue(t, handler, "MANY", "Cited", "The first issue.")
+	text := strings.Repeat("A line that cites dispatch://"+first.Key+" and dispatch://"+first.Key+"/spec.\n\n", blockIndexBound)
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
+		map[string]string{"project": "MANY", "title": "Many links", "spec": text}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the issue with many links: %d %s", created.Code, created.Body.String())
+	}
+	issue := apitest.DecodeBody[struct {
+		Key               string `json:"key"`
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}](t, created)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", text)
+
+	path := "/api/v2/issues/" + issue.Key + "/tree"
+	answer := apitest.DecodeBody[displaymodel.IssueTreeRead](t,
+		apitest.WantStatus(t, path, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK))
+	if got := apitest.OwedSlugs(answer.IndexOwed); !slices.Equal(got, []string{"notes-md"}) {
+		t.Errorf("the tree names %v as behind, want the upload alone", got)
+	}
+	apitest.RequireIndexedAt(t, database, issue.PrimaryArtifactID, 1)
+}
+
 func TestTheDecisionsNameTheDocumentsWhoseQuestionsTheyCanLack(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockIndexBound})
