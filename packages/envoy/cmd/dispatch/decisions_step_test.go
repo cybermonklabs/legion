@@ -11,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -72,10 +74,25 @@ func TestHealthzAnswersWhatTheDecisionsStepOwes(t *testing.T) {
 	}
 	countLine("after the first tick", "owed=0 decisions_documents=0 answers_left_spec=0 gated_steps_lists=0 commit=c0ffee")
 
-	if _, err := database.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee, gated_steps) values ('GATE', 'Gated', 'alice', '{decisions,spec}')
-	`); err != nil {
+	gate := "GATE"
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the project's write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `
+		insert into projects (key, name, default_assignee, gated_steps) values ($1, 'Gated', 'alice', '{decisions,spec}')
+	`, gate); err != nil {
 		t.Fatalf("store a list of gated steps holding decisions: %v", err)
+	}
+	if _, err := events.NewBroker().Append(ctx, tx, model.Event{
+		ProjectKey: &gate, Type: "project.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.ProjectCreatedPayload{Project: model.Project{Key: gate}},
+	}); err != nil {
+		t.Fatalf("append the event of the project's write: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the project's write: %v", err)
 	}
 	if err := step.Tick(ctx); err != nil {
 		t.Fatalf("run a tick of the step: %v", err)
