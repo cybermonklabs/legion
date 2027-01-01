@@ -272,6 +272,28 @@ func TestAFailedFirstLookLeavesNoGroupStoppedOnAHubWithoutARoleService(t *testin
 	stopped("once the hub has answered that it has no role service", 0)
 }
 
+func TestAListenerFarFromAHubWithoutARoleServiceServesEveryRole(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.StartConfig(t, "", []string{"-js"}, true)
+	client, err := bus.Connect([]string{testnats.StartProxy(t, url, testnats.ProxyLatency(400*time.Millisecond)).URL()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	sides, err := newRoleSides(client, "machine-1", nil, metrics.New(), logging.New("test"), func(err error) { t.Errorf("the listener ends: %v", err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sides.lookAtAll(testwait.Context(t)); err != nil {
+		t.Errorf("a look over a round trip of 400 ms fails: %v", err)
+	}
+	for _, role := range []string{sidesRole, sidesSmall} {
+		if side := sides.of(role); !side.listener() {
+			t.Errorf("role %s is on %q (%q), want it at the listener", role, side.side, side.away)
+		}
+	}
+}
+
 func TestAListenerLooksAgainAsSoonAsItIsConnectedAgain(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.StartConfig(t, "", []string{"-js"}, true)
