@@ -22,10 +22,14 @@ type launchReceiver struct {
 	started int
 	direct  bool
 	gate    func(generation uint64)
+	// taken, where set, runs after each packet read, before the packet is taken.
+	taken func(generation uint64, kind launchreport.Kind)
+	// state is the generation's decision, which every packet after the slot goes to in order.
+	state *launchState
 
 	mu       sync.Mutex
 	slot     *launchreport.Message
-	later    []launchreport.Message
+	later    []launchreport.Kind
 	refused  []string
 	ended    error
 	running  bool
@@ -34,8 +38,8 @@ type launchReceiver struct {
 	stopping chan struct{}
 }
 
-func newLaunchReceiver(generation uint64, file *os.File, started int, direct bool, gate func(uint64)) *launchReceiver {
-	return &launchReceiver{generation: generation, file: file, started: started, direct: direct, gate: gate,
+func newLaunchReceiver(generation uint64, file *os.File, started int, direct bool, gate func(uint64), state *launchState) *launchReceiver {
+	return &launchReceiver{generation: generation, file: file, started: started, direct: direct, gate: gate, state: state,
 		done: make(chan struct{}), stopping: make(chan struct{})}
 }
 
@@ -80,19 +84,81 @@ func (r *launchReceiver) run() {
 			r.end(err)
 			return
 		}
+		if r.taken != nil {
+			r.taken(r.generation, message.Kind)
+		}
 		r.take(message)
 	}
 }
 
 func (r *launchReceiver) end(err error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.ended == nil {
+	first := r.ended == nil
+	if first {
 		r.ended = err
+	}
+	r.mu.Unlock()
+	if first {
+		r.state.end(err.Error())
 	}
 }
 
 func (r *launchReceiver) refuse(message launchreport.Message, err error) {
+	r.mu.Lock()
+	r.refused = append(r.refused, fmt.Sprintf("kind %d from pid %d: %v", message.Kind, message.Sender.PID, err))
+	accepted := r.slot != nil
+	r.mu.Unlock()
+	if accepted && r.state != nil {
+		r.state.invalid(message, err)
+		return
+	}
+	if message.Process != nil {
+		_ = message.Process.Close()
+	}
+}
+
+// take keeps a report in order. A slot must come once, from the generation's shim, and name a live
+// child of it. Every later phase goes to the generation's state, in order, which owns its descriptor.
+func (r *launchReceiver) take(message launchreport.Message) {
+	if message.Kind != launchreport.Slot {
+		r.mu.Lock()
+		if r.slot == nil {
+			r.refused = append(r.refused, fmt.Sprintf("kind %d from pid %d before any slot", message.Kind, message.Sender.PID))
+			r.mu.Unlock()
+			if message.Process != nil {
+				_ = message.Process.Close()
+			}
+			return
+		}
+		r.later = append(r.later, message.Kind)
+		r.mu.Unlock()
+		if r.state != nil {
+			r.state.observe(message)
+		} else if message.Process != nil {
+			_ = message.Process.Close()
+		}
+		return
+	}
+	r.mu.Lock()
+	second := r.slot != nil
+	r.mu.Unlock()
+	if second {
+		r.refuseSlot(message, errors.New("a second slot"))
+		return
+	}
+	identity, err := r.checkSlot(message)
+	if err != nil {
+		r.refuseSlot(message, err)
+		return
+	}
+	r.mu.Lock()
+	r.slot = &message
+	r.mu.Unlock()
+	r.state.setSlot(message.Process, identity.PID)
+}
+
+// refuseSlot refuses a slot packet, which never reaches the state.
+func (r *launchReceiver) refuseSlot(message launchreport.Message, err error) {
 	if message.Process != nil {
 		_ = message.Process.Close()
 	}
@@ -101,64 +167,26 @@ func (r *launchReceiver) refuse(message launchreport.Message, err error) {
 	r.refused = append(r.refused, fmt.Sprintf("kind %d from pid %d: %v", message.Kind, message.Sender.PID, err))
 }
 
-// take keeps a report in order. A slot must come once, from the generation's shim, and name a live
-// child of it. Admission checks the later phases, which wait here in order.
-func (r *launchReceiver) take(message launchreport.Message) {
-	if message.Kind != launchreport.Slot {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if r.slot == nil {
-			r.refused = append(r.refused, fmt.Sprintf("kind %d from pid %d before any slot", message.Kind, message.Sender.PID))
-			if message.Process != nil {
-				_ = message.Process.Close()
-			}
-			return
-		}
-		r.later = append(r.later, message)
-		return
-	}
-	r.mu.Lock()
-	second := r.slot != nil
-	r.mu.Unlock()
-	if second {
-		r.refuse(message, errors.New("a second slot"))
-		return
-	}
-	if err := r.checkSlot(message); err != nil {
-		r.refuse(message, err)
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.slot = &message
-}
-
 // checkSlot requires the kernel's sender to be the generation's shim and the descriptor to name a
 // live direct child of it, whose number in the sender's view is the one the slot names.
-func (r *launchReceiver) checkSlot(message launchreport.Message) error {
+func (r *launchReceiver) checkSlot(message launchreport.Message) (launchreport.ProcessIdentity, error) {
 	sender := message.Sender.PID
 	if r.direct {
 		if sender != r.started {
-			return fmt.Errorf("pid %d sent the slot, and the generation's shim is pid %d", sender, r.started)
+			return launchreport.ProcessIdentity{}, fmt.Errorf("pid %d sent the slot, and the generation's shim is pid %d", sender, r.started)
 		}
 	} else {
 		_, parent, _, _, ok, err := readStat("/proc", sender)
 		if err != nil || !ok || parent != r.started {
-			return fmt.Errorf("pid %d sent the slot, and it is no child of role-init %d", sender, r.started)
+			return launchreport.ProcessIdentity{}, fmt.Errorf("pid %d sent the slot, and it is no child of role-init %d", sender, r.started)
 		}
 	}
-	identity, err := launchreport.IdentifyProcess(message.Process)
+	identity, err := launchreport.ReportedChild(message)
 	if err != nil {
-		return fmt.Errorf("identify the slot: %w", err)
+		return launchreport.ProcessIdentity{}, fmt.Errorf("the slot names pid %d in its sender's view, and its descriptor names no such live child of pid %d: %w",
+			message.Value, sender, err)
 	}
-	_, parent, _, _, ok, err := readStat("/proc", identity.PID)
-	if err != nil || !ok || parent != sender {
-		return fmt.Errorf("the slot %d is no child of its sender %d", identity.PID, sender)
-	}
-	if len(identity.NamespacePIDs) == 0 || identity.NamespacePIDs[len(identity.NamespacePIDs)-1] != int(message.Value) {
-		return fmt.Errorf("the slot names pid %d, and its descriptor names %v", message.Value, identity.NamespacePIDs)
-	}
-	return nil
+	return identity, nil
 }
 
 // reported returns the accepted slot's sender and slot identity, the kinds read after it, and the
@@ -166,10 +194,7 @@ func (r *launchReceiver) checkSlot(message launchreport.Message) error {
 func (r *launchReceiver) reported() (slot *launchreport.Message, later []launchreport.Kind, refused []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, message := range r.later {
-		later = append(later, message.Kind)
-	}
-	return r.slot, later, slices.Clone(r.refused)
+	return r.slot, slices.Clone(r.later), slices.Clone(r.refused)
 }
 
 // close ends the receiver: it stops the read, joins the reader, then closes the receive end and every
@@ -191,14 +216,10 @@ func (r *launchReceiver) close() {
 	if running {
 		<-r.done
 	}
+	r.state.close()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.slot != nil && r.slot.Process != nil {
 		_ = r.slot.Process.Close()
-	}
-	for _, message := range r.later {
-		if message.Process != nil {
-			_ = message.Process.Close()
-		}
 	}
 }

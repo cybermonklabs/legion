@@ -107,6 +107,17 @@ type Config struct {
 	holdShim func(pid int) (*os.File, error)
 	// launchReceiveGate runs in a reporting generation's receiver before its first read.
 	launchReceiveGate func(generation uint64)
+	// launchClock is the monotonic clock a reporting generation's decision reads, in nanoseconds:
+	// launchreport.MonotonicNow where nil. Tests move it to cross a report's deadline.
+	launchClock func() (int64, error)
+	// launchTaken runs in a reporting generation's receiver after each packet it read, before the
+	// generation's decision takes that packet.
+	launchTaken func(generation uint64, kind launchreport.Kind)
+	// launchAdmitWait is told when an admission of pid starts to wait for its generation's report.
+	launchAdmitWait func(generation uint64, pid int)
+	// sessionStep is told of each step a connection to a generation's session proxy reaches, on that
+	// connection's goroutine, before the proxy goes on.
+	sessionStep func(generation uint64, step sessionproxy.Step, peer sessionproxy.Peer)
 	// sweepFault, when it returns an error, fails one look for what a generation left, before the
 	// look itself runs.
 	sweepFault func(generation uint64) error
@@ -764,18 +775,39 @@ type child struct {
 	status       *os.File
 	output       []io.Writer
 	proxy        *sessionproxy.Proxy
-	keeper       *claudeKeeper
-	stopBy       time.Time
-	space        *roleSpace
-	unheld       bool
-	unproven     chan struct{}
-	done         chan struct{}
+	// lifetime bounds the generation's writer connections and its admissions' waits.
+	lifetime *sessionproxy.Generation
+	keeper   *claudeKeeper
+	stopBy   time.Time
+	space    *roleSpace
+	unheld   bool
+	unproven chan struct{}
+	done     chan struct{}
 	// report is a reporting generation's receive end. isolated says that the launcher started the
 	// generation's direct shim in a user namespace of its own, which signer holds on gVisor, and
 	// whose process group or session every signal of the generation goes to.
 	report   *launchReceiver
 	isolated bool
 	signer   *os.File
+}
+
+// retire ends the generation's lifetime: no writer dial starts, and each admission waiting for its
+// report and each writer dial in flight is cancelled. A report that has not decided falls back, so a
+// packet the receiver read before the end and takes after it changes nothing. It runs before the
+// report's receive end closes.
+func (c *child) retire() {
+	if c.lifetime != nil {
+		c.lifetime.End()
+	}
+	c.reportState().end("the generation ended")
+}
+
+// reportState is the generation's report decision, or nil for a launch without a report.
+func (c *child) reportState() *launchState {
+	if c.report == nil {
+		return nil
+	}
+	return c.report.state
 }
 
 // A roleSpace is the user namespace of a role-init in a microVM, and so of every process that came from
@@ -1071,10 +1103,14 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		}
 	}
 	agent, agentErr := plan.agent, plan.agentErr
-	proxy, clientURL, err := m.startSessionWithAgent(ctx, command, dir, agent, agentErr)
+	// The generation's lifetime bounds its writer connections from before the proxy starts: every
+	// end of the generation retires it before the report's receive end closes.
+	lifetime := sessionproxy.NewGeneration()
+	proxy, clientURL, err := m.startSessionWithAgent(ctx, command, dir, agent, agentErr, lifetime)
 	var keeper *claudeKeeper
 	var login *AgentLogin
 	abandon := func(cause error) shimwire.LauncherStartResult {
+		lifetime.End()
 		if m.namespaced {
 			m.endRoleCommands(command.Generation) // The look below counts only those that are left.
 		}
@@ -1155,7 +1191,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if command.Agent != nil {
 		login = NewAgentLogin(m, command)
 		active := &child{generation: command.Generation, dir: dir, proxy: proxy, keeper: keeper, taskScope: command.TaskScope,
-			login:    login,
+			login: login, lifetime: lifetime,
 			unproven: make(chan struct{}), done: make(chan struct{}),
 			agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
 		m.mu.Lock()
@@ -1214,14 +1250,17 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
 	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper,
-		unproven: make(chan struct{}), done: make(chan struct{}), taskScope: command.TaskScope}
+		lifetime: lifetime, unproven: make(chan struct{}), done: make(chan struct{}), taskScope: command.TaskScope}
 	if process.receiver != nil {
-		active.report = newLaunchReceiver(command.Generation, process.receiver, active.pid, !m.namespaced, m.cfg.launchReceiveGate)
+		active.report = newLaunchReceiver(command.Generation, process.receiver, active.pid, !m.namespaced, m.cfg.launchReceiveGate,
+			newLaunchState(command.Generation, m.cfg.launchClock))
+		active.report.taken = m.cfg.launchTaken
 		process.receiver = nil
 	}
 	if plan.reporting && !m.namespaced {
 		if err := m.holdControllerIsolation(active); err != nil {
 			endUnisolatedShim(process.cmd)
+			lifetime.End()
 			active.report.close()
 			flushRoleOutput(process.output)
 			m.mu.Unlock()
@@ -1494,6 +1533,7 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		end = time.Now().Add(m.cfg.StopGrace)
 	}
 	active.keeper.finish(end.Add(-sessionDrain))
+	active.retire()
 	active.report.close()
 	if active.proxy != nil {
 		_ = active.proxy.Close()
@@ -1856,10 +1896,10 @@ func writeCredential(path, content string) error {
 
 func (m *manager) startSession(ctx context.Context, command shimwire.LauncherStart, env []string, dir string) (*sessionproxy.Proxy, string, error) {
 	agent, err := resolveAgentExecutable(command, env)
-	return m.startSessionWithAgent(ctx, command, dir, agent, err)
+	return m.startSessionWithAgent(ctx, command, dir, agent, err, sessionproxy.NewGeneration())
 }
 
-func (m *manager) startSessionWithAgent(ctx context.Context, command shimwire.LauncherStart, dir, agentExecutable string, agentErr error) (*sessionproxy.Proxy, string, error) {
+func (m *manager) startSessionWithAgent(ctx context.Context, command shimwire.LauncherStart, dir, agentExecutable string, agentErr error, lifetime *sessionproxy.Generation) (*sessionproxy.Proxy, string, error) {
 	database := m.cfg.SessionDatabase
 	if database == (ompsessions.Database{}) || shimwire.EnvValue(command.Env, runtime.CodexThreadFileVariable) != "" {
 		return nil, "", nil
@@ -1882,9 +1922,14 @@ func (m *manager) startSessionWithAgent(ctx context.Context, command shimwire.La
 		if err != nil {
 			return nil, "", fmt.Errorf("generation %d: %v", generation, err)
 		}
+		peer.lifetime = lifetime
 		config.WriterAudience = database.WriterAudience
 		config.WriterTokenFile = filepath.Join(m.cfg.RolesDir, SessionWriterDirName, SessionWriterTokenFile)
 		config.Admit = peer.admit
+		config.Generation = lifetime
+	}
+	if step := m.cfg.sessionStep; step != nil {
+		config.OnStep = func(at sessionproxy.Step, peer sessionproxy.Peer) { step(generation, at, peer) }
 	}
 	local := ompsessions.Endpoint{SocketDir: dir, Database: database.Name, User: database.User}
 	agent := local
