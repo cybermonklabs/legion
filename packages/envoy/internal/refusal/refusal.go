@@ -1,7 +1,6 @@
 // Package refusal holds every cause under which the listener counts a refused registration
 // (POST /v1/interests/subscribe) in envoy_registrations_refused_total. A cause is made only by its
-// declaration here, which also lists it in Causes. docs/architecture.md, "Registration refusals",
-// says how each arises.
+// declaration here, which also lists it in Causes.
 package refusal
 
 import (

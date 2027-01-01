@@ -2228,7 +2228,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It keeps at most 1,024 messages of a session that it acknowledged without a counted completion, and past that forgets the one with the lowest stream sequence and counts it in `envoy_session_delivery_history_evicted_total`.
   A late completion of a forgotten message counts nothing and sends no role receipt: the price of a window that no session can grow, where an admission limit would stall the session's mail.
   A forgotten message's done sequence stays under the ack floor's rule, so a later copy counts no second receipt; the limit bounds neither those sequences nor the record's bytes.
-  `docs/architecture.md`, "What the record holds", has the rules.
 
 - `envoy_session_delivery_history_evicted_total` (listener, counter, none, messages a relay acknowledged without a completion and then forgot at its record's limit ("What the record holds", below)): sum
 
@@ -2637,7 +2636,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Compatibility reads never fall back to raw caller-owned IDs.
   Within that namespace, a key an earlier build handed off can still store a session copy or a hand-off to another agent of the role.
   While the lane is not captured, a keyed send makes no lookup and its hand-off takes the earlier build's subject-specific id in that namespace, so the key is deduplicated as an earlier build using that namespace deduplicates it.
-  A retry stores a second hand-off on the same subject in two cases alone: an earlier build serves the retry of a key this build handed off, during the rollout that first brings this build or a rollback below it, though not in the other order; or a narrowing of the deployed stream takes the lane after this build handed the key off (`docs/architecture.md`, "Session state").
+  A retry stores a second hand-off on the same subject in two cases alone: an earlier build serves the retry of a key this build handed off, during the rollout that first brings this build or a rollback below it, though not in the other order; or a narrowing of the deployed stream takes the lane after this build handed the key off.
   A rollout between two builds that both carry this rule stores none, and the daemon's answer loop, the reader of a hand-off subject, records a question once for its project, identity and role token, where an Envoy message's identity is its envelope's dedupe key and a Dispatch message's is Dispatch's own, so a second hand-off stored for a key delivers once.
   Both keyed-ID lookups retry only `bus.ErrDuplicateInProcess` within the existing request deadline.
   The retries remain body-free lookups and acquire no publication charge or new budget.
