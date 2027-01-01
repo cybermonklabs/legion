@@ -16,8 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -41,13 +43,14 @@ func DependencyEventAfter(t *testing.T, tour *RouteTour, issue, kind string, aft
 
 func RunTaskDependencyOutbox(t *testing.T, tour *RouteTour) *envoybustest.Client {
 	t.Helper()
-	client, err := envoybustest.ConnectOwningStream([]string{testnats.URL(t)}, envoybustest.WithReplicas(1))
+	client, err := envoybustest.ConnectOwningStream([]string{testnats.URL(t)}, envoybustest.WithReplicas(1), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect to the test notification stream: %v", err)
 	}
 	testcleanup.Add(t, func() { envoybustest.Close(t, client) })
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
+	wake := hubtest.Wakes(t, tour.Database, events.EventsChannel)[0]
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
@@ -55,6 +58,7 @@ func RunTaskDependencyOutbox(t *testing.T, tour *RouteTour) *envoybustest.Client
 			Publisher:          client,
 			Broker:             api.ServerDepsForTest(tour.Served).Events,
 			Listen:             tour.Database.Pool.Listener,
+			Events:             wake,
 			RunRankOrders:      api.ServerRunRankOrdersFuncForTest(tour.Served),
 			TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources,
 		}).Run(ctx)

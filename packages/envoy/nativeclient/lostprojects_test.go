@@ -675,3 +675,24 @@ func TestLostProjects_RI4_AClosedWordIsForgottenAfterThreeDays(t *testing.T) {
 		}
 	}
 }
+
+func TestLostProjects_RI3_AMessageThatIsKeptGoesWithItsProject(t *testing.T) {
+	t.Parallel()
+	w := lostRights(t, 90, "10:00:00", "P", "Q")
+	w.brings(inOrder(of("Q", 1), of("P", 2))...)
+	w.c.box.readsAgain(w.now)
+	w.pump()
+	w.putsOff(1)
+	if len(w.c.box.kept) != 1 {
+		t.Fatalf("%d messages are kept, want the one that was put off", len(w.c.box.kept))
+	}
+	w.comes(2, removalOf(3, "09:00:00"))
+	w.isGoneOf(0, "Q")
+	w.passes(6 * time.Second)
+	w.brings(of("P", 2)...)
+	w.passes(time.Minute)
+	w.hasGiven("copy 1", "copy 2")
+	if len(w.c.box.kept) != 0 {
+		t.Errorf("%d messages are still kept", len(w.c.box.kept))
+	}
+}

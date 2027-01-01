@@ -22,7 +22,7 @@ func callerFragmentOf(mounts ...callerMountAnswers) callerAnswers {
 }
 
 func callerRefusedMount(pattern string) callerMountAnswers {
-	return callerMountAnswers{Method: http.MethodGet, Pattern: pattern, Hooks: callerSetting(false), Answers: map[string]string{capturedCallers[0].id: "401"}}
+	return callerMountAnswers{Method: http.MethodGet, Pattern: pattern, Hooks: callerSetting(false), Answers: map[string]string{capturedCallers()[0].id: "401"}}
 }
 
 func callerFragmentFolder(t *testing.T, files map[string]callerAnswers) string {
@@ -112,7 +112,7 @@ func TestTwoCallerFragmentsMayNotHoldOneMount(t *testing.T) {
 func TestCallerFragmentsNeedNotComeFromOneCapture(t *testing.T) {
 	t.Parallel()
 	asks, checks, posts := callerRefusedMount("/api/v2/asks"), callerRefusedMount("/api/v2/checks"), callerRefusedMount("/api/v2/comments")
-	checks.Answers, posts.Answers = map[string]string{capturedCallers[0].id: "403"}, map[string]string{capturedCallers[0].id: "404"}
+	checks.Answers, posts.Answers = map[string]string{capturedCallers()[0].id: "403"}, map[string]string{capturedCallers()[0].id: "404"}
 	module, moved := callerFragmentOf(checks), callerFragmentOf(posts)
 	module.BaseCommit, module.Command = strings.Repeat("b2", 20), callerCaptureCommand("checks")
 	moved.BaseCommit = strings.Repeat("c3", 20)
@@ -193,7 +193,7 @@ func TestACaptureOfOneModuleWritesItsFileAlone(t *testing.T) {
 	if err := os.WriteFile(postsPath, kept, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	asks.Answers, posts.Answers = map[string]string{capturedCallers[0].id: "404"}, map[string]string{capturedCallers[0].id: "403"}
+	asks.Answers, posts.Answers = map[string]string{capturedCallers()[0].id: "404"}, map[string]string{capturedCallers()[0].id: "403"}
 	captured := func(mounts ...callerMountAnswers) callerAnswers {
 		table := callerFragmentOf(mounts...)
 		table.BaseCommit, table.Command = strings.Repeat("b2", 20), callerCaptureCommand("asks")
@@ -235,7 +235,7 @@ func TestACaptureOfNamedMountsWritesTheirRowsAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	asks.Answers = map[string]string{capturedCallers[0].id: "404", capturedCallers[1].id: "403"}
+	asks.Answers = map[string]string{capturedCallers()[0].id: "404", capturedCallers()[1].id: "403"}
 	table := callerFragmentOf(asks, checks)
 	table.Callers = callerEntries()[:2]
 	table.BaseCommit, table.Command = strings.Repeat("b2", 20), callerMountsCommand([]string{"GET /api/v2/asks", "GET /api/v2/checks"})
@@ -280,7 +280,7 @@ func TestACaptureKeepsEachMountInItsFileAndRefusesOneNoFileHolds(t *testing.T) {
 	t.Parallel()
 	asks, checks, posts := callerRefusedMount("/api/v2/asks"), callerRefusedMount("/api/v2/checks"), callerRefusedMount("/api/v2/comments")
 	folder := callerFragmentFolder(t, map[string]callerAnswers{"posts.json": callerFragmentOf(posts), "asks.json": callerFragmentOf(asks)})
-	asks.Answers, posts.Answers = map[string]string{capturedCallers[0].id: "404"}, map[string]string{capturedCallers[0].id: "403"}
+	asks.Answers, posts.Answers = map[string]string{capturedCallers()[0].id: "404"}, map[string]string{capturedCallers()[0].id: "403"}
 	captured := func(mounts ...callerMountAnswers) callerAnswers {
 		table := callerFragmentOf(mounts...)
 		table.BaseCommit = strings.Repeat("b2", 20)

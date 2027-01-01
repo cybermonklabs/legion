@@ -342,7 +342,7 @@ func outboxSettled(t testing.TB, database, issue string) (string, error) {
 	var attempts int
 	var failure string
 	if !testwait.Holds(eventSettle, eventPoll, func() bool {
-		if err := conn.QueryRow(testwait.Context(t), `select published_at is not null, attempt_count, coalesce(publish_error, '') from events where issue_key = $1 and type = 'comment.created'`, issue).Scan(&published, &attempts, &failure); err != nil {
+		if err := conn.QueryRow(testwait.Context(t), `select published_at is not null, attempt_count, coalesce(publish_error, '') from event_delivery where issue_key = $1 and type = 'comment.created'`, issue).Scan(&published, &attempts, &failure); err != nil {
 			t.Fatalf("read the outbox's attempts of %s's comment event: %v", issue, err)
 		}
 		return published
