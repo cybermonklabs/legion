@@ -5,6 +5,7 @@ package search_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/url"
 	"slices"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type vectorArmWorld struct {
@@ -67,9 +69,17 @@ func graphs(t testing.TB, database *store.Store) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the meaning vector partitions: %v", err)
 	}
-	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
-		t.Fatalf("build the meaning vector graphs: %v", err)
-	}
+	testwait.Until(t, "the build passes to leave no meaning vector graph owed", func() (string, bool) {
+		built, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
+		if err != nil {
+			t.Fatalf("build the meaning vector graphs: %v", err)
+		}
+		settled, err := database.MeaningVectorWorkSettled(ctx)
+		if err != nil {
+			t.Fatalf("read whether a meaning vector graph is owed: %v", err)
+		}
+		return fmt.Sprintf("the last pass built %v", built), settled
+	})
 }
 
 func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, project string) (explaintest.Statement, []string) {
