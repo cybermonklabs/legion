@@ -54,7 +54,7 @@ var repeatGuards = []repeatGuard{
 func (g repeatGuard) open(t *testing.T, ctx context.Context) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
-	buildRepeatIndex, err := os.ReadFile(migrationsDirectory + "/20261231003000_graph_tuples_repeat_key.up.sql")
+	buildRepeatIndex, err := os.ReadFile("../store/migrations/20261231003000_graph_tuples_repeat_key.up.sql")
 	if err != nil {
 		t.Fatalf("read the build of %s: %v", repeatIndex, err)
 	}

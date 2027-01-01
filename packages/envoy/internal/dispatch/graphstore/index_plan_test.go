@@ -1421,7 +1421,7 @@ func requireIndexSetInTheCatalog(t *testing.T, ctx context.Context, pool *store.
 	}
 	for _, want := range slices.Concat(laterGraphNodesIndexes, laterGraphTuplesIndexes) {
 		got, held := standing[want.name]
-		keys, predicate := deparsedIndex(t, ctx, pool, want.requiredGraphIndex)
+		keys, predicate := deparsedIndex(t, ctx, pool, want)
 		switch {
 		case !held:
 			t.Errorf("the migrated database holds no index %s on %s; a migration dropped it or never built it", want.name, want.table)
