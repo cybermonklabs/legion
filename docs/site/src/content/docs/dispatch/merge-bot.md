@@ -411,10 +411,14 @@ posts itself (`merge-bot`, `merge-window`, the merge order and the verification 
 deployment's own list (`DISPATCH_MERGE_BOT_STAGING_CHECKS`). The bot finds each check by its name
 and by the App the rules take it from, and reads no job name. `success`, `neutral` and `skipped`
 pass, and one listed check at least must end with `success`; `cancelled`, `stale` and
-`startup_failure` are no result; any other conclusion fails the group. A listed check that is
-missing or still runs waits, for twice `DISPATCH_MERGE_BOT_CHECK_WAIT` from the run's completion,
-and then the run has no result. For each failed check, the bot reads the failed-test file of the
-Actions run and attempt that made it. With no matching run after
+`startup_failure` are no result; any other conclusion fails the group. The checks decide first: a
+list that passed, or a listed check that failed, is the verdict while the run still runs and
+however a job no list names ended; the run then gives only recovery and a failure's evidence. A
+listed check that is missing or still runs waits for twice `DISPATCH_MERGE_BOT_CHECK_WAIT` from the
+run's completion, or from 10 minutes after the send where GitHub cannot list the push's runs, and
+while the run still runs, up to **6 hours** after the send. Then the run has no result, and the bot
+tests the same commit again, at most twice. For each failed check, the bot reads the failed-test
+file of the Actions run and attempt that made it. With no matching run after
 **10 database-time minutes** from the send, the reader takes the `start` restart below. Before
 accepting a verdict, it records the run's completion using database time and rereads readiness
 for the exact built heads.

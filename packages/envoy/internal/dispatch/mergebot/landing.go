@@ -174,7 +174,13 @@ func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot
 		if !read || len(list) == 0 {
 			return fmt.Sprintf("the list of checks that must pass at the staging commit %s cannot be read or is empty", l.s.SHA), false, nil
 		}
-		runs, statuses, err := l.reads.ChecksAt(ctx, l.s.Repo, l.s.SHA, list)
+		// The read must leave the lease the time to end the landing where it fails after the wait.
+		if !leaseLeft(ctx, landingEndReserve+checkReadBudget) {
+			return "", true, nil
+		}
+		readCtx, cancel := checkReadContext(ctx)
+		runs, statuses, err := l.reads.ChecksAt(readCtx, l.s.Repo, l.s.SHA, list)
+		cancel()
 		if err != nil {
 			if ctx.Err() == nil && (l.s.TestedAt.IsZero() || l.now.Sub(l.s.TestedAt) >= l.b.checkWaits()) {
 				return fmt.Sprintf("the checks at the staging commit %s could not be read within %s of the staging's pass: %v", l.s.SHA, l.b.checkWaits(), err), false, nil
@@ -212,6 +218,23 @@ func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot
 		return "the staging has no accepted build result with complete report evidence", false, nil
 	}
 	return "", false, nil
+}
+
+// landingEndReserve is the part of the window's lease that a landing's read of the checks at the
+// staging commit leaves for the write that ends the landing when the read fails after the wait
+// (proveTested), and checkReadBudget the least time the read starts with: a step with less of the
+// lease left reads in the next lease.
+const (
+	landingEndReserve = 10 * time.Second
+	checkReadBudget   = 20 * time.Second
+)
+
+// checkReadContext is ctx, ended landingEndReserve before the lease would end.
+func checkReadContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok {
+		return context.WithDeadline(ctx, deadline.Add(-landingEndReserve))
+	}
+	return context.WithCancel(ctx)
 }
 
 const drainReason = "drain: the merge bot merges nothing new"
