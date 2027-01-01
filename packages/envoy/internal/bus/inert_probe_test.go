@@ -41,11 +41,26 @@ type heldStream struct {
 
 func probedServer(t *testing.T, deny ...string) (*Client, nats.JetStreamContext) {
 	t.Helper()
-	server := testnats.StartGrantedAnonymously(t, testnats.Grant{
+	server := testnats.StartGrantedAnonymously(t, probedGrant(deny...))
+	js := holdProbedStream(t, server.AdminURL)
+	client, err := Connect([]string{server.URL()})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return client, js
+}
+
+func probedGrant(deny ...string) testnats.Grant {
+	return testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: []string{">"}, Deny: deny},
 		Subscribe: testnats.GrantRules{Allow: []string{">"}},
-	})
-	js, err := testnats.Connect(t, server.AdminURL).JetStream()
+	}
+}
+
+func holdProbedStream(t *testing.T, adminURL string) nats.JetStreamContext {
+	t.Helper()
+	js, err := testnats.Connect(t, adminURL).JetStream()
 	if err != nil {
 		t.Fatalf("open the admin's JetStream: %v", err)
 	}
@@ -60,12 +75,7 @@ func probedServer(t *testing.T, deny ...string) (*Client, nats.JetStreamContext)
 	if _, err := js.AddConsumer(Stream, &nats.ConsumerConfig{Durable: probedConsumer, AckPolicy: nats.AckExplicitPolicy, FilterSubject: probedSubject}); err != nil {
 		t.Fatalf("create the consumer: %v", err)
 	}
-	client, err := Connect([]string{server.URL()})
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-	return client, js
+	return js
 }
 
 func serverHoldings(t *testing.T, js nats.JetStreamContext) map[string]heldStream {
