@@ -63,6 +63,7 @@ func TestAMigrationCancelsTheGraphInItsWayAndNoOther(t *testing.T) {
 		config.ConnConfig.Tracer = trace
 	})
 	want := []string{inTheWay.Index.Index, waiting.Index.Index}
+	waiting.Rows, inTheWay.Rows = inTheWay.Rows, waiting.Rows
 	built, err := retry.runMeaningGraphBuilds(ctx, budget, awaiting(inTheWay, beside, waiting))
 	slices.Sort(built)
 	if err != nil || !slices.Equal(built, want) {
