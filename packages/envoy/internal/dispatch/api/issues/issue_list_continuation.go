@@ -81,7 +81,7 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 			if page, pageKeys, err = keepContinuedList(ctx, tx, read, row); err != nil {
 				return err
 			}
-			items, err = readFirstPageItems(ctx, tx, read, pageKeys)
+			items, err = s.readFirstPageItems(ctx, tx, read, pageKeys)
 			return err
 		})
 		if err != nil {
@@ -105,7 +105,7 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 				if page, pageKeys, err = keepRouteStatusList(ctx, tx, read, candidates, roster, row); err != nil {
 					return nil, err
 				}
-				return readFirstPageItems(ctx, tx, read, pageKeys)
+				return s.readFirstPageItems(ctx, tx, read, pageKeys)
 			})
 		if !ok {
 			return
@@ -120,7 +120,7 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 
 func (read *v2IssueListRead) continuedSnapshotViewer(r *http.Request, tx pgx.Tx, row *issueContinuationRow) (context.Context, error) {
 	ctx, viewer, err := read.snapshotViewer(r, tx)
-	if err == nil && read.steps {
+	if err == nil && read.besideRows {
 		row.projects = viewer.Sees
 	}
 	return ctx, err
@@ -233,7 +233,7 @@ func readKeyStatementBatch(results pgx.BatchResults, settings bool, scan func(pg
 	return nil
 }
 
-func readFirstPageItems(ctx context.Context, tx pgx.Tx, read v2IssueListRead, pageKeys []string) ([]issueListItemV2, error) {
+func (s *Server) readFirstPageItems(ctx context.Context, tx pgx.Tx, read v2IssueListRead, pageKeys []string) ([]issueListItemV2, error) {
 	if len(pageKeys) == 0 {
 		return nil, nil
 	}
@@ -245,7 +245,7 @@ func readFirstPageItems(ctx context.Context, tx pgx.Tx, read v2IssueListRead, pa
 	if !ok {
 		return nil, errFirstPageKeysUnread
 	}
-	return items, addListedIssueFields(ctx, tx, items, read.steps, read.billingOwner)
+	return items, s.addListedIssueFields(ctx, tx, items, read.steps, read.billingOwner)
 }
 
 func keepContinuedList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, row issueContinuationRow) (continuedFirstPage, []string, error) {
@@ -495,7 +495,7 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	steps, billingOwner := slices.Contains(filters.Include, "steps"), slices.Contains(filters.Include, "billing_owner_email")
 	var page laterIssuePage
-	if steps {
+	if readsBesideRows(filters.Include) {
 		err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			var err error
 			if ctx, viewer, err = issueListSnapshotViewer(r, tx); err != nil {
@@ -504,7 +504,7 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 			if page, err = readLaterIssuePage(ctx, tx, r, token, owner, viewer, filters); err != nil {
 				return err
 			}
-			return addListedIssueFields(ctx, tx, page.items, steps, billingOwner)
+			return s.addListedIssueFields(ctx, tx, page.items, steps, billingOwner)
 		})
 	} else {
 		page, err = readLaterIssuePage(ctx, s.Deps.Store.Pool, r, token, owner, viewer, filters)

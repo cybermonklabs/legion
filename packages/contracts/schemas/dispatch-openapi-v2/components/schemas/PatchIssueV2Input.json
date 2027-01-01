@@ -49,6 +49,19 @@
     "check_admission": {
       "type": "boolean"
     },
+    "check_in": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CheckInInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "check_in_reminder": {
+      "$ref": "#/components/schemas/CheckInReminderInput"
+    },
     "components": {
       "anyOf": [
         {

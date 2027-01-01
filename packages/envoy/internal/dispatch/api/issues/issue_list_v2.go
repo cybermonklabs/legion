@@ -2,6 +2,7 @@ package issues
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -34,6 +35,7 @@ type issueListItemV2 struct {
 	LastEventID *int64              `json:"last_event_id"`
 	Steps       *[]model.StepRecord `json:"steps,omitempty"`
 	StepCount   *int                `json:"step_count,omitempty"`
+	CheckIn     json.RawMessage     `json:"check_in,omitempty"`
 }
 
 type IssueListPageV2 struct {
@@ -102,8 +104,12 @@ func issueListSnapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model
 	return ctx, viewer, nil
 }
 
-func listedIssueSnapshotViewer(r *http.Request, tx pgx.Tx, steps bool, common []any, argument *[]byte) (context.Context, model.Viewer, error) {
-	if !steps {
+func readsBesideRows(include []string) bool {
+	return slices.Contains(include, "steps") || slices.Contains(include, "check_in")
+}
+
+func listedIssueSnapshotViewer(r *http.Request, tx pgx.Tx, besideRows bool, common []any, argument *[]byte) (context.Context, model.Viewer, error) {
+	if !besideRows {
 		return r.Context(), model.Viewer{}, nil
 	}
 	ctx, viewer, err := issueListSnapshotViewer(r, tx)
@@ -115,7 +121,12 @@ func listedIssueSnapshotViewer(r *http.Request, tx pgx.Tx, steps bool, common []
 	return ctx, viewer, nil
 }
 
-func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV2, steps, billingOwner bool) error {
+func (s *Server) addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV2, steps, billingOwner bool) error {
+	if listsCheckIns(ctx) {
+		if err := s.fillIssueListCheckIns(ctx, tx, items); err != nil {
+			return err
+		}
+	}
 	if !steps || len(items) == 0 {
 		return nil
 	}
@@ -1418,11 +1429,12 @@ type v2IssueListRead struct {
 	noProjectSeen bool
 	known         *core.RouteRoster
 	steps         bool
+	besideRows    bool
 	billingOwner  bool
 }
 
 func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model.Viewer, error) {
-	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.steps, read.common, &read.viewer)
+	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.besideRows, read.common, &read.viewer)
 	if err != nil || read.ref == nil {
 		return ctx, viewer, err
 	}
@@ -1618,7 +1630,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 				}
 				return tx.QueryRow(ctx, countText, read.arguments(true, 0, 0)...).Scan(&total)
 			}
-			return addListedIssueFields(ctx, tx, items, read.steps, read.billingOwner)
+			return s.addListedIssueFields(ctx, tx, items, read.steps, read.billingOwner)
 		})
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -1654,7 +1666,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 			if err != nil {
 				return nil, err
 			}
-			return items, addListedIssueFields(ctx, tx, items, read.steps, read.billingOwner)
+			return items, s.addListedIssueFields(ctx, tx, items, read.steps, read.billingOwner)
 		})
 	if !ok {
 		return
@@ -1691,6 +1703,7 @@ type v2PlainRead struct {
 	fetched      *core.RouteRoster
 	fetchErr     error
 	steps        bool
+	besideRows   bool
 	billingOwner bool
 }
 
@@ -1726,11 +1739,11 @@ func (read v2PlainRead) arguments(page bool) []any {
 }
 
 func (read *v2PlainRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, error) {
-	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.steps, read.common, &read.viewer)
+	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.besideRows, read.common, &read.viewer)
 	if err != nil {
 		return ctx, err
 	}
-	if read.steps && len(read.projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
+	if read.besideRows && len(read.projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
 		read.projects = slices.Clone(viewer.Sees)
 		read.common[0] = read.projects
 		read.texts.filters.ProjectScan = true
@@ -1793,7 +1806,7 @@ func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 		if err != nil {
 			return err
 		}
-		return addListedIssueFields(ctx, tx, items, read.steps, read.billingOwner)
+		return s.addListedIssueFields(ctx, tx, items, read.steps, read.billingOwner)
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -1840,7 +1853,7 @@ func (s *Server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 			if err != nil {
 				return nil, err
 			}
-			return items, addListedIssueFields(ctx, tx, items, read.steps, read.billingOwner)
+			return items, s.addListedIssueFields(ctx, tx, items, read.steps, read.billingOwner)
 		})
 	if !ok {
 		return
@@ -1896,11 +1909,18 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		var through int64
 		var complete bool
 		err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+			var err error
+			if ctx, _, err = read.snapshotViewer(r, tx); err != nil {
+				return err
+			}
 			text, err := read.text(false)
 			if err != nil {
 				return err
 			}
 			if items, err = scanIssueSummariesV2(ctx, tx, text, read.arguments(false, cursor, horizon)); err != nil {
+				return err
+			}
+			if err := s.addListedIssueFields(ctx, tx, items, false, false); err != nil {
 				return err
 			}
 			if len(items) == read.page.Limit {
@@ -1924,6 +1944,10 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 	var complete bool
 	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+			var err error
+			if ctx, _, err = read.snapshotViewer(r, tx); err != nil {
+				return nil, err
+			}
 			routesText, err := read.text(true)
 			if err != nil {
 				return nil, err
@@ -1951,7 +1975,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 				position[candidate.key] = index
 			}
 			slices.SortFunc(items, func(a, b issueListItemV2) int { return position[a.Key] - position[b.Key] })
-			return items, nil
+			return items, s.addListedIssueFields(ctx, tx, items, false, false)
 		})
 	if !ok {
 		return

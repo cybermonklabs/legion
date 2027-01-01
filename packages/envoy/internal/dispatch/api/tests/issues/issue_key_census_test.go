@@ -269,7 +269,7 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 			if request.As.Token != own.Token {
 				bound, scoped := request, row
 				bound.As, scoped.status, scoped.code = own, http.StatusForbidden, "PROJECT_SCOPE"
-				if route.Scope == core.ScopeNoWriteForAPI || row.route == "POST /api/v2/issues/{key}/check-in/reminders" {
+				if route.Scope == core.ScopeNoWriteForAPI {
 					scoped.status, scoped.code = http.StatusNotFound, "ISSUE_NOT_FOUND"
 				}
 				issues.Run(t, issues.tour.Served, scoped, route, bound, unborn)

@@ -49,6 +49,14 @@ var (
 )
 
 var (
+	// IssuePartNotAlone is a write of a part of an issue, such as its check-in, with a member beside
+	// it other than actor.
+	IssuePartNotAlone = Condition{"a part of an issue written beside another member"}
+	// CheckInBesideChangedAfter is an issue list's check_in filter beside changed_after.
+	CheckInBesideChangedAfter = Condition{"a check_in filter beside changed_after"}
+)
+
+var (
 	// IssueCreateWithoutScope is issue creation under enforcement by a credential holding
 	// neither person nor issue-create, or holding issue-create but not person and naming a project
 	// other than the create's, independent of the actor the request body names.

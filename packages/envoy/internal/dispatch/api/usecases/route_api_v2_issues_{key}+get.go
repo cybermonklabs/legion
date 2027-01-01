@@ -64,7 +64,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"for a caller who does not see every project the newest one about projects they see, " +
 			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
 			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
-			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
+			"refused: its issue answers configured false, state null and read null; " + apiissues.CheckInMemberText +
+			" (check_in is also the member of the issue lists' include=check_in and of the answer of a PATCH of check_in or " +
+			"check_in_reminder); and " + apiissues.CheckInRemindersText + ". Each of the two reads check_ins only when " +
+			"include= names it. 404 ISSUE_NOT_FOUND for an issue " +
 			"that does not exist. include=blocker_evidence adds the facts needed to check when a code dependency merged. " +
 			"It includes the issue's creation time and each move out of done through the returned last_seq. " +
 			"It lists generation starts in generation order, using the earlier of Dispatch's first observation " +

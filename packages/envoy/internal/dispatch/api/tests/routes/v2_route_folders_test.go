@@ -49,7 +49,7 @@ const (
 	ownFolder      = "packages/envoy/internal/dispatch/api/tests/routes"
 	v2GoingAllowed = "../../../routes/v2/going-allowed.txt"
 	commandDir     = "../../../../../cmd/dispatch"
-	v2FinalAgreed  = 96
+	v2FinalAgreed  = 90
 )
 
 const aNewRoute = "A route that the design does not have needs its file in routes/v2/final: say in the pull request which routes of the design come nearest and why none of them fits, and name the route that goes for it. The reviewer decides"

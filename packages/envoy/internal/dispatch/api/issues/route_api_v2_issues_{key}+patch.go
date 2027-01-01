@@ -113,14 +113,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+issueRankText+" "+
-			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
+			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText+checkInPatchText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
 		Handler:  (&Server{Server: s}).patchIssueV2,
 		Resource: "issues", Kind: routing.KindItem, Key: "{key}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: PatchIssueV2Input{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Advice: displaymodel.WriteAdvice{},
-			Also: []routing.StatusBody{{Status: http.StatusOK, Body: core.StatusChangeAnswer{}}},
+			Also: []routing.StatusBody{{Status: http.StatusOK, Body: core.StatusChangeAnswer{}}, {Status: http.StatusOK, Body: IssueCheckInAnswer{}}},
 			Refusals: []routing.StatusBody{
+				{Status: http.StatusConflict, Body: CheckInNotDueBody{}},
 				{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 				{Status: http.StatusConflict, Body: core.StatusChangeConflict{}},
@@ -138,7 +139,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		KeyedFor: (&Server{Server: s}).patchIssueKeyedFor(),
-		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(issueFieldRefusals(
+		Refusals: core.DocumentRefusals(append(core.SelectedPlanRefusals(issueFieldRefusals(
 			documentkit.IssueMissingRefusal, ParentLoopRefusal, dependencyLoopRefusal, dependencyTreesRefusal, GraphMovedRefusal, core.IssueClosedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
@@ -160,6 +161,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
 			apicode.Refusal{Condition: apicode.AdmissionCheckUnfenced, Code: apicode.StatusWriteInput},
-		)...)...),
+		)...), checkInPartRefusals()...)...),
 	}
 })

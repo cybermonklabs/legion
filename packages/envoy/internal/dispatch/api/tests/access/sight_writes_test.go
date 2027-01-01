@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -265,11 +266,16 @@ func (w *sightWalk) walkStatuses() {
 func (w *sightWalk) walkCheckIn() {
 	w.t.Helper()
 	issue, id := w.f.Hidden.Issue, w.f.PlantedIDs["check-in"][0]
-	path := "/api/v2/issues/" + issue + "/check-in"
-	record := sightWrite{step: "the assigned session records its due reminder", method: http.MethodPost, pattern: sightReminder,
-		path: path + "/reminders", body: map[string]any{"check_in_id": id}, sent: []string{issue, id}}
+	path, name := "/api/v2/issues/"+issue, http.MethodPatch+" "+sightIssueV2
+	var due time.Time
+	if err := w.tour.Database.Pool.QueryRow(w.t.Context(), `select anchor_at + interval_hours * interval '1 hour' from check_ins where id = $1`, id).Scan(&due); err != nil {
+		w.t.Fatalf("read the due time of HIDDEN's check-in: %v", err)
+	}
+	reminder := map[string]any{"check_in_id": id, "due_at": due}
+	record := sightWrite{step: "the assigned session records its due reminder", method: http.MethodPatch, pattern: sightIssueV2,
+		path: path, body: map[string]any{"check_in_reminder": reminder}, sent: []string{issue, id}}
 	withoutAccess := record
-	withoutAccess.body = map[string]any{"check_in_id": id, "actor": map[string]any{"kind": "session", "id": testserver.SightHiddenAgentSession}}
+	withoutAccess.body = map[string]any{"check_in_reminder": reminder, "actor": map[string]any{"kind": "session", "id": testserver.SightHiddenAgentSession}}
 	withoutAccess.sent = append(slices.Clone(record.sent), testserver.SightHiddenAgentSession)
 	hidden := w.try(w.shared, "", withoutAccess)
 	absent := withoutAccess
@@ -281,7 +287,7 @@ func (w *sightWalk) walkCheckIn() {
 	for _, response := range []*httptest.ResponseRecorder{hidden, missing} {
 		apitest.WantAccess(w.t, "record a reminder with the shared token", response, http.StatusNotFound, apicode.IssueNotFound)
 	}
-	w.judge.tells(w.routes["POST "+sightReminder], w.shared.who, apitest.SightCall{Target: record.path, Sent: withoutAccess.sent}, hidden, missing)
+	w.judge.tells(w.routes[name], w.shared.who, apitest.SightCall{Target: record.path, Sent: withoutAccess.sent}, hidden, missing)
 
 	other := sightCaller{agent: w.agentOf("session-of-control-for-another-check-in", apitest.SightControl, apitest.SightHidden)}
 	wrongSession := w.send(other, record)
@@ -291,29 +297,29 @@ func (w *sightWalk) walkCheckIn() {
 	}
 
 	recorded := w.try(w.hiddenAgent, "", record)
-	apitest.RequireTaken(w.t, record.step, recorded, http.StatusCreated)
+	apitest.RequireTaken(w.t, record.step, recorded, http.StatusOK)
 	receipt := apitest.DecodeBody[struct {
 		Reminder struct {
 			ID      string `json:"id"`
 			Message string `json:"message"`
-		} `json:"reminder"`
+		} `json:"check_in_reminder"`
 	}](w.t, recorded).Reminder
 	if receipt.ID == "" || !strings.Contains(receipt.Message, sightCheckInWord) {
 		w.t.Fatalf("HIDDEN's reminder receipt has no event id or planted prompt: %s", recorded.Body)
 	}
 
 	for _, change := range []struct {
-		method, state, step string
-		body                map[string]any
+		state, step string
+		checkIn     any
 	}{
-		{http.MethodPut, "paused", "the owner pauses the check-in", map[string]any{"state": "paused"}},
-		{http.MethodDelete, "removed", "the owner removes the check-in", nil},
+		{"paused", "the owner pauses the check-in", map[string]any{"state": "paused"}},
+		{"removed", "the owner removes the check-in", nil},
 	} {
-		write := sightWrite{step: change.step, method: change.method, pattern: sightCheckIn,
-			path: path, body: change.body, pair: true, sent: []string{issue}}
+		write := sightWrite{step: change.step, method: http.MethodPatch, pattern: sightIssueV2,
+			path: path, body: map[string]any{"check_in": change.checkIn}, pair: true, sent: []string{issue}}
 		for _, writer := range []sightCaller{w.outsider, w.restricted} {
 			refused := w.try(writer, "", write)
-			apitest.WantAccess(w.t, write.method+" HIDDEN's check-in as "+writer.who, refused, http.StatusNotFound, apicode.IssueNotFound)
+			apitest.WantAccess(w.t, write.step+" as "+writer.who, refused, http.StatusNotFound, apicode.IssueNotFound)
 		}
 		changed := w.try(w.member, "", write)
 		apitest.RequireTaken(w.t, write.step, changed, http.StatusOK)
@@ -322,14 +328,14 @@ func (w *sightWalk) walkCheckIn() {
 		}
 	}
 
-	history := w.send(w.member, sightWrite{method: http.MethodGet, path: record.path})
-	w.sound("GET " + sightReminder)
+	history := w.send(w.member, sightWrite{method: http.MethodGet, path: path + "?include=check_in_reminders"})
+	w.sound(http.MethodGet + " " + sightIssueV2)
 	apitest.RequireTaken(w.t, "read the recorded reminder after removing its check-in", history, http.StatusOK)
 	listed := apitest.DecodeBody[struct {
 		Reminders []struct {
 			ID   string `json:"id"`
 			Text string `json:"text"`
-		} `json:"reminders"`
+		} `json:"check_in_reminders"`
 	}](w.t, history)
 	for _, reminder := range listed.Reminders {
 		if reminder.ID == receipt.ID && strings.Contains(reminder.Text, sightCheckInWord) {

@@ -11,20 +11,25 @@
       "type": "string"
     },
     "message": {
-      "description": "The whole text for the agent session, which Dispatch composes: the thread's address, the command that answers in it, and the check-in's prompt. Give it to the agent unchanged.",
+      "description": "The whole text for the agent session, which Dispatch composes: the thread's address, the command that answers in it, and the check-in's prompt when the reminder was recorded. Give it to the agent unchanged.",
       "type": "string"
     },
     "recorded_at": {
       "description": "Dispatch's check-in clock at the record; the next interval starts here.",
       "format": "date-time",
       "type": "string"
+    },
+    "repeated": {
+      "description": "repeated says that an earlier request recorded this reminder; of several processes of one session that each send an Idempotency-Key of their own, only the one that gets false shows it. A repeat under a key gives back that key's answer, so two processes that share a key can both get false.",
+      "type": "boolean"
     }
   },
   "required": [
     "id",
     "due_at",
     "recorded_at",
-    "message"
+    "message",
+    "repeated"
   ],
   "type": "object"
 }

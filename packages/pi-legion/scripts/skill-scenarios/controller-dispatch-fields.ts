@@ -607,15 +607,19 @@ const SCOPED_BODY = [
     ),
   },
   {
-    match: routes([["PUT", "/api/v2/issues/{key}/check-in"]]),
+    match: routes([["PATCH", "/api/v2/issues/{key}"]]),
     fields: exclusions(
-      ["session_id", "attribution or recipients (the agent session that the check-in reminds)"],
-      ["thread_id", "references to other records (a comment of the thread the check-in takes)"]
+      [
+        "check_in.session_id",
+        "attribution or recipients (the agent session that the check-in reminds)",
+      ],
+      [
+        "check_in.thread_id check_in_reminder.check_in_id",
+        "references to other records (a comment of the thread the check-in takes, and the check-in that is due)",
+      ],
+      ["check_in.state", "state or routing tags (active or paused)"],
+      ["check_in_reminder.due_at", "timestamps and cursors (the due time the reminder answers)"]
     ),
-  },
-  {
-    match: routes([["POST", "/api/v2/issues/{key}/check-in/reminders"]]),
-    fields: exclusions(["check_in_id", "references to other records (the check-in that is due)"]),
   },
   {
     match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
