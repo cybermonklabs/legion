@@ -14,26 +14,29 @@ import (
 )
 
 var forkCopies = map[string]string{
+	"fork_actor.go":                                          "cmd/ateapi/internal/controlapi/actor.go",
+	"fork_actor_template.go":                                 "cmd/ateapi/internal/controlapi/actor_template.go",
+	"fork_egress_policy.go":                                  "cmd/ateapi/internal/controlapi/egress_policy.go",
 	"fork_pagetoken.go":                                      "cmd/ateapi/internal/store/atepg/pagetoken.go",
 	"fork_pagination.go":                                     "cmd/ateapi/internal/controlapi/pagination.go",
+	"fork_preconditions.go":                                  "cmd/ateapi/internal/controlapi/preconditions.go",
 	"fork_server.go":                                         "cmd/ateapi/internal/server/server.go",
 	"fork_validate.go":                                       "cmd/ateapi/internal/controlapi/validate.go",
 	"internal/fork/apierror/apierror.go":                     "internal/apierror/apierror.go",
-	"internal/fork/ateinterceptors/rejectunknown.go":         "internal/ateinterceptors/rejectunknown.go",
 	"internal/fork/apivalidation/actor.go":                   "cmd/ateapi/internal/apivalidation/actor.go",
 	"internal/fork/apivalidation/common.go":                  "cmd/ateapi/internal/apivalidation/common.go",
 	"internal/fork/apivalidation/egress_policy.go":           "cmd/ateapi/internal/apivalidation/egress_policy.go",
 	"internal/fork/apivalidation/worker.go":                  "cmd/ateapi/internal/apivalidation/worker.go",
 	"internal/fork/apivalidation/zz_generated.validation.go": "cmd/ateapi/internal/apivalidation/zz_generated.validation.go",
+	"internal/fork/ateinterceptors/rejectunknown.go":         "internal/ateinterceptors/rejectunknown.go",
 	"internal/fork/defaults/defaults.go":                     "cmd/ateapi/internal/defaults/defaults.go",
 	"internal/fork/egresspolicy/egresspolicy.go":             "internal/egresspolicy/egresspolicy.go",
 	"internal/fork/preview/preview.go":                       "internal/preview/preview.go",
+	"internal/fork/preview/request.go":                       "internal/preview/request.go",
 	"internal/fork/protoredact/protoredact.go":               "internal/protoredact/protoredact.go",
+	"internal/fork/resources/resourceref.go":                 "internal/resources/resourceref.go",
 	"internal/fork/resources/validate.go":                    "internal/resources/validate.go",
-}
-
-var forkRenames = map[string]*strings.Replacer{
-	"fork_pagetoken.go": strings.NewReplacer("store.ErrInvalidPageToken", "errInvalidPageToken"),
+	"internal/fork/store/store.go":                           "cmd/ateapi/internal/store/store.go",
 }
 
 func forkRoot(t *testing.T) string {
@@ -49,7 +52,7 @@ func forkRoot(t *testing.T) string {
 	return strings.TrimSpace(string(out))
 }
 
-func declarations(t *testing.T, path string, rename *strings.Replacer, exact bool) map[string]string {
+func declarations(t *testing.T, path string, exact bool) map[string]string {
 	t.Helper()
 	src, err := os.ReadFile(path)
 	must(t, err)
@@ -91,9 +94,6 @@ func declarations(t *testing.T, path string, rename *strings.Replacer, exact boo
 				}
 			}
 			text = strings.Join(lines, "")
-		}
-		if rename != nil {
-			text = rename.Replace(text)
 		}
 		out[name] = text
 	}
@@ -157,13 +157,81 @@ func TestEveryCopyIsCheckedAgainstTheFork(t *testing.T) {
 	}
 }
 
+// Bazel cannot glob across packages, so the data of atefake_test lists each
+// copied package and each fork source by hand. This test fails when that
+// list and the copies differ.
+func TestBazelDataListsEveryCopy(t *testing.T) {
+	build, err := os.ReadFile("BUILD.bazel")
+	must(t, err)
+	listed := map[string]bool{}
+	for _, label := range goTestData(t, string(build)) {
+		if strings.HasPrefix(label, "//packages/atefake/internal/fork/") || strings.HasPrefix(label, "@dev_ate_go_substrate//") {
+			listed[label] = true
+		}
+	}
+	needed := map[string]bool{}
+	for local, upstream := range forkCopies {
+		if dir := filepath.Dir(local); dir != "." {
+			needed["//packages/atefake/"+dir+":srcs"] = true
+		}
+		needed["@dev_ate_go_substrate//"+filepath.Dir(upstream)+":"+filepath.Base(upstream)] = true
+	}
+	copies, err := filepath.Glob("internal/fork/*/*.go")
+	must(t, err)
+	for _, path := range copies {
+		needed["//packages/atefake/"+filepath.Dir(path)+":srcs"] = true
+	}
+	for label := range needed {
+		if !listed[label] {
+			t.Errorf("the data of atefake_test in BUILD.bazel does not list %s", label)
+		}
+	}
+	for label := range listed {
+		if !needed[label] {
+			t.Errorf("the data of atefake_test in BUILD.bazel lists %s, which no copy needs", label)
+		}
+	}
+}
+
+func goTestData(t *testing.T, build string) []string {
+	t.Helper()
+	_, rule, ok := strings.Cut(build, "\ngo_test(\n")
+	if !ok {
+		t.Fatal("BUILD.bazel has no go_test")
+	}
+	_, data, ok := strings.Cut(rule, "\n    data = ")
+	if !ok {
+		t.Fatal("the go_test in BUILD.bazel has no data")
+	}
+	var labels []string
+	depth, start := 0, -1
+	for i, r := range data {
+		switch {
+		case r == '"' && start < 0:
+			start = i + 1
+		case r == '"':
+			labels = append(labels, data[start:i])
+			start = -1
+		case start >= 0:
+		case r == '(' || r == '[':
+			depth++
+		case r == ')' || r == ']':
+			depth--
+		case depth == 0 && (r == ',' || r == '\n'):
+			return labels
+		}
+	}
+	t.Fatal("the data of the go_test in BUILD.bazel does not end")
+	return nil
+}
+
 func TestCopiesMatchTheFork(t *testing.T) {
 	root := forkRoot(t)
 	for local, upstream := range forkCopies {
 		t.Run(local, func(t *testing.T) {
 			exact := strings.HasPrefix(local, "internal/fork/")
-			ours := declarations(t, local, nil, exact)
-			theirs := declarations(t, filepath.Join(root, upstream), forkRenames[local], exact)
+			ours := declarations(t, local, exact)
+			theirs := declarations(t, filepath.Join(root, upstream), exact)
 			if len(ours) == 1 {
 				t.Fatalf("%s declares nothing beyond its file header", local)
 			}

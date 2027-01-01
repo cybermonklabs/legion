@@ -127,7 +127,7 @@ func (copy staleWorkspace) replayPatch(jj *os.File, pending pendingStaleUpdate, 
 func readStagedReplay(root *os.Root, replay string) (stagedReplay, error) {
 	var staged stagedReplay
 	path := filepath.Join(root.Name(), replay, "replay.json")
-	parent, name, err := rolefile.OpenParent(path, 0)
+	parent, name, err := rolefile.OpenParent(path)
 	if err != nil {
 		return staged, err
 	}
@@ -320,7 +320,7 @@ func syncReplayTree(tree string) error {
 		if entry.IsDir() {
 			file, err = openReplayDirectory(path)
 		} else {
-			parent, name, openErr := rolefile.OpenParent(path, 0)
+			parent, name, openErr := rolefile.OpenParent(path)
 			if openErr != nil {
 				return openErr
 			}
@@ -570,12 +570,12 @@ func replayMovedPreimageMatches(root *os.Root, removed string, file stagedReplay
 }
 
 func (copy staleWorkspace) renameReplayNoReplace(from, to string) error {
-	sourceDir, sourceName, err := rolefile.OpenParent(filepath.Join(copy.ws.Dir, from), 0)
+	sourceDir, sourceName, err := rolefile.OpenParent(filepath.Join(copy.ws.Dir, from))
 	if err != nil {
 		return err
 	}
 	defer rolefile.CloseWalked(sourceDir)
-	destDir, destName, err := rolefile.OpenParent(filepath.Join(copy.ws.Dir, to), 0)
+	destDir, destName, err := rolefile.OpenParent(filepath.Join(copy.ws.Dir, to))
 	if err != nil {
 		return err
 	}
@@ -593,7 +593,7 @@ func (copy staleWorkspace) pruneReplayDirectory(path string, children map[string
 			return false, err
 		}
 	}
-	parent, entry, err := rolefile.OpenParent(filepath.Join(copy.ws.Dir, path), 0)
+	parent, entry, err := rolefile.OpenParent(filepath.Join(copy.ws.Dir, path))
 	if err == nil {
 		err = rolefile.Unlinkat(parent, entry, unix.AT_REMOVEDIR)
 		rolefile.CloseWalked(parent)
@@ -609,7 +609,12 @@ func (copy staleWorkspace) pruneReplayDirectory(path string, children map[string
 }
 
 func openReplayDirectory(path string) (*os.File, error) {
-	fd, _, err := rolefile.OpenParent(filepath.Join(path, "_"), 0)
+	parent, name, err := rolefile.OpenParent(path)
+	if err != nil {
+		return nil, err
+	}
+	defer rolefile.CloseWalked(parent)
+	fd, err := rolefile.OpenAncestor(parent, name, path, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -617,12 +622,12 @@ func openReplayDirectory(path string) (*os.File, error) {
 }
 
 func mkdirReplayParents(path string) error {
-	parent, name, err := rolefile.OpenParent(path, 0)
+	parent, name, err := rolefile.OpenParent(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		if err := mkdirReplayParents(filepath.Dir(path)); err != nil {
 			return err
 		}
-		parent, name, err = rolefile.OpenParent(path, 0)
+		parent, name, err = rolefile.OpenParent(path)
 	}
 	if err != nil {
 		return err
@@ -690,7 +695,7 @@ func replayPathIdentity(root, path string) (string, error) {
 }
 
 func replayPathStat(root, path string) (*unix.Stat_t, error) {
-	parent, entry, err := rolefile.OpenParent(filepath.Join(root, path), 0)
+	parent, entry, err := rolefile.OpenParent(filepath.Join(root, path))
 	var stat unix.Stat_t
 	if err == nil {
 		err = unix.Fstatat(parent, entry, &stat, unix.AT_SYMLINK_NOFOLLOW)

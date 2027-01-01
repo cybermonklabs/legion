@@ -28,14 +28,13 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const failoverPostgresBin = "/usr/lib/postgresql/18/bin"
 
 const failoverPort = "5432"
 
@@ -58,14 +57,11 @@ type failoverServer struct {
 }
 
 func failoverProgram(name string) (string, error) {
-	if name == "pg_basebackup" {
-		found, err := exec.LookPath(name)
-		if err != nil {
-			return "", fmt.Errorf("the failover drill needs %s on the PATH: %w", name, err)
-		}
-		return found, nil
+	bin := os.Getenv("PGBIN")
+	if bin == "" {
+		return "", errors.New("PGBIN is unset: name the bin directory of a PostgreSQL 18 server for the failover drill")
 	}
-	path := filepath.Join(failoverPostgresBin, name)
+	path := filepath.Join(bin, name)
 	if _, err := os.Stat(path); err != nil {
 		return "", fmt.Errorf("the failover drill needs Postgres 18's %s: %w", name, err)
 	}
@@ -247,6 +243,9 @@ func startFailoverPair(t *testing.T) (primary, standby *failoverServer) {
 	})
 	var version, names, commit string
 	primary.query(t, []any{&version, &names, &commit}, `select current_setting('server_version'), current_setting('synchronous_standby_names'), current_setting('synchronous_commit')`)
+	if !strings.HasPrefix(version, "18.") {
+		t.Fatalf("PGBIN holds Postgres %s, and the failover drill needs Postgres 18", version)
+	}
 	t.Logf("failover verdict: setup: Postgres %s primary with synchronous_standby_names=%q and synchronous_commit=%s, its standby streaming synchronously", version, names, commit)
 	return primary, standby
 }
@@ -421,6 +420,7 @@ func TestAProofSpentBeforeAFailoverIsRefusedAfterIt(t *testing.T) {
 	primary, standby := startFailoverPair(t)
 	rig := startFailoverBroker(t)
 	options := failoverDispatchOptions(t, rig)
+	options.Env["DISPATCH_TEST_BROKER_TOKEN_GIVE_UP"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	before := startDispatchProcessWith(t, primary.url(), options)
 	before.waitHealthy(t)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

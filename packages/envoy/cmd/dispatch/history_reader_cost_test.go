@@ -18,13 +18,12 @@ import (
 )
 
 const (
-	historyReaderP95       = 300 * time.Millisecond
-	historyReaderP99       = time.Second
-	historyReaderIndexWait = 30 * time.Minute
-	historyReaderTimeout   = "REFERENCES_TIMEOUT"
-	historyReaderCostEnv   = "DISPATCH_HISTORY_READER_COST"
-	historyReaderPrivate   = "RPRIV"
-	historyReaderPrivates  = 20
+	historyReaderP95      = 300 * time.Millisecond
+	historyReaderP99      = time.Second
+	historyReaderTimeout  = "REFERENCES_TIMEOUT"
+	historyReaderCostEnv  = "DISPATCH_HISTORY_READER_COST"
+	historyReaderPrivate  = "RPRIV"
+	historyReaderPrivates = 20
 )
 
 // TestTheBacklinksReadAnswersTheHistoryReader holds an issue's references read on the shape whose
@@ -80,7 +79,7 @@ func TestTheBacklinksReadAnswersTheHistoryReader(t *testing.T) {
 		seedHistoryReaderPrivateProject(t, arm, shapes[arm].issue)
 	}
 	for _, arm := range arms {
-		costBlockIndexDrained(t, arm, historyReaderIndexWait)
+		costBlockIndexDrained(t, arm)
 		arm.vacuumAnalyze(t)
 		t.Logf("%s: the issue %s; the database holds %d document block(s), %d block reference(s) and %d comment(s)",
 			arm.name, shapes[arm].issue,

@@ -6,6 +6,7 @@ import {
   isAgentStreamTurnFrame,
 } from "@legion/contracts";
 import type { BrowserType, Locator, Page, Request, Route } from "@playwright/test";
+import { type DeliveryMode, pickDeliveryMode } from "./delivery-mode";
 import { historyProbesOwed, noteWatchedRows, type RowWatch } from "./live-conversation-check";
 import {
   type Budget,
@@ -27,7 +28,6 @@ const probeHeader = DISPATCH_AGENT_HISTORY_PROBE_HEADER.toLowerCase();
 export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
 export type HistoryRead = { status: number; frames: number; earlier: boolean };
 export type HistoryProbeResponse = { url: string; status: number; probeHeader: boolean };
-export type SendMode = "steer" | "aside";
 type ModelList = {
   readonly current: string | null;
   readonly leave: () => Promise<void>;
@@ -334,10 +334,10 @@ export class ConversationPage {
   async send(
     message: string,
     reader: ReaderTarget = "history",
-    { mode = "steer", held }: { mode?: SendMode; held?: HeldAnswer } = {}
+    { mode = "steer", held }: { mode?: DeliveryMode; held?: HeldAnswer } = {}
   ): Promise<StoredSend> {
     const composer = this.page.getByTestId("agent-composer");
-    await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption(mode);
+    await pickDeliveryMode(this.page, mode);
     await composer.locator("textarea").fill(message);
     const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
     await this.page.getByTestId("agent-thread").evaluate(

@@ -136,7 +136,7 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	}
 	posted := make(chan error, 1)
 	go func() {
-		_, err := killed.trySend(http.MethodPost, "/api/v1/definitions",
+		_, err := killed.trySend(http.MethodPost, "/api/v2/definitions",
 			fmt.Sprintf(`{"ask_id":%q,"words":["store"]}`, ask.ID), asUser(dispatchTestLogin))
 		posted <- err
 	}()
@@ -247,7 +247,7 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	}).read
 
 	received := definitionFrames()
-	read, readErr := next.trySend(http.MethodGet, "/api/v1/definitions/"+committed.id, "", asUser(dispatchTestLogin))
+	read, readErr := next.trySend(http.MethodGet, "/api/v2/definitions/"+committed.id, "", asUser(dispatchTestLogin))
 	var defined struct {
 		ID    string `json:"id"`
 		Agent struct {

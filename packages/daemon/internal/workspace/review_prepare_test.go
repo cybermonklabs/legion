@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head string, origin ReviewOrigin) error {
@@ -548,5 +550,110 @@ func TestReviewPreparationFailsTheFetchOfAHeadOriginLacksAtOnce(t *testing.T) {
 	}
 	if run.fetches != 1 || len(clock.waits) != 0 || len(logged) != 0 {
 		t.Fatalf("the preparation fetched %d times, waited %v and logged %q; want one fetch, no wait, nothing logged", run.fetches, clock.waits, logged)
+	}
+}
+
+func TestARefusedReviewFetchRetriesWithItsOriginalNegotiationTip(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 3, 1)
+	run := &reviewCommandLog{Runner: h.run}
+	ctx := t.Context()
+	store, err := openReviewPreparation(ctx, run, h.ws.Dir, h.base, h.head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	clock := newTestClock()
+	var logged []string
+	store.clock = clock
+	store.log = func(line string) { logged = append(logged, line) }
+	origin := ReviewOrigin{
+		URL: "https://" + testport.Refused(t) + "/example/review.git",
+		credential: func() (remote, error) {
+			return remote{env: []string{"NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1"}}, nil
+		},
+	}
+
+	_, err = store.prepare(ctx, h.base, h.head, origin, true)
+
+	var fetches [][]string
+	for _, argv := range run.argv {
+		if slices.Contains(argv, "fetch") {
+			fetches = append(fetches, argv)
+		}
+	}
+	if len(fetches) != 5 {
+		t.Fatalf("review preparation fetched %d times, want 5 attempts with the original tip and none without: %v", len(fetches), err)
+	}
+	for i, argv := range fetches {
+		tipIndex := slices.IndexFunc(argv, func(arg string) bool { return strings.HasPrefix(arg, "--negotiation-tip=") })
+		if !slices.Contains(argv, h.head) || tipIndex < 0 || argv[tipIndex] != "--negotiation-tip="+h.base {
+			t.Errorf("fetch %d = %q, want head %s and original negotiation tip %s", i+1, argv, h.head, h.base)
+		}
+	}
+	wantWaits := []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second, time.Minute}
+	if !slices.Equal(clock.waits, wantWaits) {
+		t.Errorf("review fetch waited %v, want %v", clock.waits, wantWaits)
+	}
+	if len(logged) != len(wantWaits) {
+		t.Fatalf("review fetch logged %q, want 4 retry diagnostics", logged)
+	}
+	for i, line := range logged {
+		want := fmt.Sprintf("review fetch attempt %d failed; retrying in %s: ", i+1, wantWaits[i])
+		if !strings.HasPrefix(line, want) || !strings.Contains(line, "Failed to connect to") {
+			t.Errorf("retry diagnostic %d = %q, want %q followed by Git's connection failure", i+1, line, want)
+		}
+	}
+	const exhausted = "review fetch attempt 5 failed, and a review fetch is retried at most 4 times"
+	if err == nil || !strings.Contains(err.Error(), "Failed to connect to") ||
+		strings.Count(err.Error(), exhausted) != 1 || !strings.Contains(err.Error(), "--negotiation-tip="+h.base) {
+		t.Errorf("review preparation returned %v, want the last refusal from the fetch with the original tip", err)
+	}
+}
+
+func TestARejectedReviewNegotiationTipIsRetriedWithoutTheTip(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 3, 1)
+	tip := "--negotiation-tip=" + h.base
+	const rejection = "fatal: the offered object is not available for negotiation\n"
+	run := &reviewCommandLog{Runner: answeringRunner{
+		Runner: h.run,
+		answer: func(command Command) (Result, bool) {
+			if slices.Contains(command.Argv, "fetch") && slices.Contains(command.Argv, tip) {
+				return Result{ExitCode: gitFatalExit, Stderr: rejection}, true
+			}
+			return Result{}, false
+		},
+	}}
+	ctx := t.Context()
+	store, err := openReviewPreparation(ctx, run, h.ws.Dir, h.base, h.head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	clock := newTestClock()
+	var logged []string
+	store.clock = clock
+	store.log = func(line string) { logged = append(logged, line) }
+
+	if _, err := store.prepare(ctx, h.base, h.head, h.originRead(), true); err != nil {
+		t.Fatalf("prepare after a rejected tip: %v", err)
+	}
+	var fetches [][]string
+	for _, argv := range run.argv {
+		if slices.Contains(argv, "fetch") {
+			fetches = append(fetches, argv)
+		}
+	}
+	if len(fetches) != 2 || !slices.Contains(fetches[0], h.head) || !slices.Contains(fetches[0], tip) ||
+		!slices.Contains(fetches[1], h.head) || !slices.Contains(fetches[1], "fetch.negotiationAlgorithm=noop") ||
+		slices.ContainsFunc(fetches[1], func(arg string) bool { return strings.HasPrefix(arg, "--negotiation-tip=") }) {
+		t.Fatalf("fetches = %q, want one fetch of %s with tip %s and one without a tip", fetches, h.head, h.base)
+	}
+	if len(clock.waits) != 0 || len(logged) != 0 {
+		t.Fatalf("nontransport rejection waited %v and logged %q, want immediate tipless fetch", clock.waits, logged)
+	}
+	if _, err := h.fixture.Try(h.ws.Clone, h.git, "cat-file", "-e", h.head); err != nil {
+		t.Fatalf("tipless fetch left no head %s: %v", h.head, err)
 	}
 }

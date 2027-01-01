@@ -21,7 +21,7 @@ import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import commentThreads from "../features/issue-page/threads/fixtures/comments-in.json";
 import { buildIssuePath } from "../features/refs/page-routes";
 import { focusPageMain } from "../features/shell/roving";
-import { ROUTE_LOADERS } from "../route-table";
+import { ROUTE_LOADERS } from "../route-loaders";
 import { nextFrame } from "./frames";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
@@ -95,7 +95,6 @@ function shellAt(
   api.whoAmI = async () => ({ event_head: "0", kind: "user", login: "alice" });
   api.listMyReplies = async () => ({ as_of: "", limit: 0, offset: 0, rows: [], total: 0 });
   api.getCredentialPending = async () => null;
-  api.getAsksWaitingCount = async () => ({ count: 0 });
   api.getMyState = async () => ({});
   api.getMyAgentState = async () => ({});
   api.listAgents = async () => [];
@@ -417,10 +416,16 @@ test("a surviving outline control keeps focus while the addressed row is folded"
 
   function Page() {
     const main = useRef<HTMLElement>(null);
+    const drawerDeparture = useRef<HTMLButtonElement>(null);
+    const navigationTrigger = useRef<HTMLButtonElement>(null);
     return (
       <main ref={main}>
         <Suspense fallback={<p>Route loading</p>}>
-          <PageDrawings page={main}>
+          <PageDrawings
+            drawerDeparture={drawerDeparture}
+            navigationTrigger={navigationTrigger}
+            page={main}
+          >
             <Hold />
             <div data-address-reveal="folded-reply" role="tree">
               <div data-node-id="comment-1" data-node-row="" role="treeitem" tabIndex={-1}>

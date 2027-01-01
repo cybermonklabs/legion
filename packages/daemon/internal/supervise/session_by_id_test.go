@@ -547,9 +547,9 @@ func TestAFreshSessionRetryBeforeTheFreshAgentRegistersKeepsTheForgetsCause(t *t
 	if err := r.handle(RequestRetry{Claim: testToken}); !errors.Is(err, errBoom) {
 		t.Fatalf("the retry whose fresh spawns the runtime refused = %v; want the runtime's last refusal", err)
 	}
-	r.wantState(StateFailed)
+	r.wantState(StateExhausted)
 	if c := r.claim(); c.Abandoned.Session != idSession || c.Session != "" || c.SessionFile != "" {
-		t.Fatalf("the failed claim abandoned %q and records session %q and file %q; want %s abandoned and no session",
+		t.Fatalf("the exhausted claim abandoned %q and records session %q and file %q; want %s abandoned and no session",
 			c.Abandoned.Session, c.Session, c.SessionFile, idSession)
 	}
 	from := len(r.rt.Calls())

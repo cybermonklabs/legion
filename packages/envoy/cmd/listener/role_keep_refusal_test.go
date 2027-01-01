@@ -38,11 +38,7 @@ func TestAHandoverEndsAtAForwardTheGrantRefuses(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
-	ended := make(chan error, 1)
-	go func() {
-		err := drainKeptRole(ctx, cfg, role, time.Now)
-		ended <- err
-	}()
+	ended := startDrain(ctx, cfg, role, time.Now)
 	end := endedOrPaused(t, clk, roleKeepDrainRetryPause, ended)
 	if end.paused {
 		t.Fatalf("the handover whose forward the grant refuses armed its first pause of %s to walk the lane again after %d forwards (its clock held %v); want it ended at the refusal",
@@ -84,11 +80,7 @@ func TestAHandoverEndsAtAWalkTheGrantRefusesWhileItsHolderReadFailed(t *testing.
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	pastItsHour := func() time.Time { return time.Now().Add(2 * roleKeepWindow) }
-	ended := make(chan error, 1)
-	go func() {
-		err := drainKeptRole(ctx, cfg, role, pastItsHour)
-		ended <- err
-	}()
+	ended := startDrain(ctx, cfg, role, pastItsHour)
 
 	end := endedOrPaused(t, clk, roleKeepDrainRetryPause, ended)
 	if end.paused {

@@ -1,6 +1,21 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 # gazelle:prefix github.com/sjawhar/legion/atefake
+
+# keep
+exports_files(
+    [
+        "go.mod",
+        "go.sum",
+    ],
+    visibility = ["//:__pkg__"],
+)
+
+workspace_sources(
+    name = "go_import_tree",
+    kind = "imports",
+)
 
 go_library(
     name = "atefake",
@@ -10,9 +25,15 @@ go_library(
         "cgroup_linux.go",
         "cgroup_other.go",
         "egress.go",
+        "exit_linux.go",
+        "exit_other.go",
         "faults.go",
+        "fork_actor.go",
+        "fork_actor_template.go",
+        "fork_egress_policy.go",
         "fork_pagetoken.go",
         "fork_pagination.go",
+        "fork_preconditions.go",
         "fork_server.go",
         "fork_validate.go",
         "lifecycle.go",
@@ -31,8 +52,8 @@ go_library(
         "//packages/atefake/internal/fork/defaults",
         "//packages/atefake/internal/fork/preview",
         "//packages/atefake/internal/fork/resources",
+        "//packages/atefake/internal/fork/store",
         "@dev_ate_go_substrate//api/ateapi/v1:ateapi",
-        "@io_k8s_apimachinery//pkg/api/operation",
         "@io_k8s_apimachinery//pkg/util/validation/field",
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//codes",
@@ -51,6 +72,7 @@ go_test(
         "cgroup_linux_test.go",
         "fork_test.go",
         "paging_test.go",
+        "process_test.go",
         "server_test.go",
         "validation_test.go",
     ],
@@ -58,6 +80,7 @@ go_test(
         ["fork_*.go"],
         exclude = ["*_test.go"],
     ) + [
+        "BUILD.bazel",
         "//packages/atefake/internal/fork/apierror:srcs",
         "//packages/atefake/internal/fork/apivalidation:srcs",
         "//packages/atefake/internal/fork/ateinterceptors:srcs",
@@ -66,21 +89,29 @@ go_test(
         "//packages/atefake/internal/fork/preview:srcs",
         "//packages/atefake/internal/fork/protoredact:srcs",
         "//packages/atefake/internal/fork/resources:srcs",
+        "//packages/atefake/internal/fork/store:srcs",
         "@dev_ate_go_substrate//cmd/ateapi/internal/apivalidation:actor.go",
         "@dev_ate_go_substrate//cmd/ateapi/internal/apivalidation:common.go",
         "@dev_ate_go_substrate//cmd/ateapi/internal/apivalidation:egress_policy.go",
         "@dev_ate_go_substrate//cmd/ateapi/internal/apivalidation:worker.go",
         "@dev_ate_go_substrate//cmd/ateapi/internal/apivalidation:zz_generated.validation.go",
+        "@dev_ate_go_substrate//cmd/ateapi/internal/controlapi:actor.go",
+        "@dev_ate_go_substrate//cmd/ateapi/internal/controlapi:actor_template.go",
+        "@dev_ate_go_substrate//cmd/ateapi/internal/controlapi:egress_policy.go",
         "@dev_ate_go_substrate//cmd/ateapi/internal/controlapi:pagination.go",
+        "@dev_ate_go_substrate//cmd/ateapi/internal/controlapi:preconditions.go",
         "@dev_ate_go_substrate//cmd/ateapi/internal/controlapi:validate.go",
         "@dev_ate_go_substrate//cmd/ateapi/internal/defaults:defaults.go",
         "@dev_ate_go_substrate//cmd/ateapi/internal/server:server.go",
+        "@dev_ate_go_substrate//cmd/ateapi/internal/store:store.go",
         "@dev_ate_go_substrate//cmd/ateapi/internal/store/atepg:pagetoken.go",
         "@dev_ate_go_substrate//internal/apierror:apierror.go",
         "@dev_ate_go_substrate//internal/ateinterceptors:rejectunknown.go",
         "@dev_ate_go_substrate//internal/egresspolicy:egresspolicy.go",
         "@dev_ate_go_substrate//internal/preview:preview.go",
+        "@dev_ate_go_substrate//internal/preview:request.go",
         "@dev_ate_go_substrate//internal/protoredact:protoredact.go",
+        "@dev_ate_go_substrate//internal/resources:resourceref.go",
         "@dev_ate_go_substrate//internal/resources:validate.go",
     ],  # keep
     embed = [":atefake"],
@@ -92,6 +123,7 @@ go_test(
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//credentials/insecure",
+        "@org_golang_google_grpc//metadata",
         "@org_golang_google_grpc//status",
         "@org_golang_google_protobuf//encoding/protowire",
         "@org_golang_google_protobuf//proto",

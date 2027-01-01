@@ -1,0 +1,16 @@
+# nats-role-session-own-catchup-session: what a token adds to a session of the old path publishes mail, a call of the native path, for the session itself.
+# package: ./natsgrant/
+# must fail: TestNoClientsGrantPublishesACatchupSession
+# must fail: TestARoleSessionIsBoundToItsSessionAndItsContext
+# package: ./internal/cipher/natscallout/
+# must fail: TestNoAdmittedKindPublishesACatchupSession
+--- a/packages/envoy/natsgrant/role.go
++++ b/packages/envoy/natsgrant/role.go
+@@ -74,6 +74,7 @@
+ 	if err != nil {
+ 		return Permissions{}, err
+ 	}
++	grant.Publish = append(grant.Publish, native.CatchupPrefix+native.SessionCallVerbMail+".session."+sessionID+"."+contextID)
+ 	grant.Subscribe = append(grant.Subscribe, live)
+ 	return grant, nil
+ }

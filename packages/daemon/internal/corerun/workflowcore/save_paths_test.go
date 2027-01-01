@@ -55,6 +55,36 @@ func TestSaveRecordsTheAttesterAttemptAndInputsBeforeStartingTheStep(t *testing.
 	}
 }
 
+func TestAnEventIsJudgedAgainWhenItsIssueChangesBeforeTheSave(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Implementing)
+	change := func(change func(*record.Issue)) {
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			issue, err := records.Issue(ctx, tx, issueKey)
+			if err != nil {
+				return err
+			}
+			change(issue)
+			return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
+		})
+	}
+	change(func(issue *record.Issue) { issue.MergerCompletionOwed = true })
+	judged := 0
+	r.carry("a-change-before-the-save", func(s *workflow.State) {
+		if judged++; judged == 1 {
+			change(func(issue *record.Issue) { issue.Title = "a new title" })
+		}
+		s.MergerOwed = false
+	})
+	if judged != 2 {
+		t.Errorf("the event was judged %d times, want once more after its issue changed", judged)
+	}
+	if n := r.count(`select count(*) from issues where key = $1 and title = 'a new title' and not merger_completion_owed`, issueKey); n != 1 {
+		t.Errorf("issues with the new title and no owed completion = %d, want 1", n)
+	}
+}
+
 func TestADeferredReturnKeepsItsTaskRunningThroughAMixedSettle(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

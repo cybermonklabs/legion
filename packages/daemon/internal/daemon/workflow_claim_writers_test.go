@@ -26,6 +26,7 @@ func TestAKeyedAgentsLookTaskEndsOnItsClaimWhenItsIssueRunsAgain(t *testing.T) {
 	child := *readIssue(t, r.pool, lookEndsChild)
 	child.Phase = phase.Testing
 	putOutboxIssue(t, r.pool, r.records, child)
+	child = *readIssue(t, r.pool, lookEndsChild)
 	child.Phase = phase.Done
 	putOutboxIssue(t, r.pool, r.records, child)
 	worker := mustClaimToken(t, lookEndsChild, claim.RoleImplementer)

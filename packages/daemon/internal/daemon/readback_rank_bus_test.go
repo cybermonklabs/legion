@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -83,6 +84,7 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 
 	t.Run("a forged future foreign issue event", func(t *testing.T) {
 		r, read, _ := newRankCueBus(t)
+		r.store(r.issueUpdated("OTHER-1", "todo", 1))
 		event := r.issueUpdated("OTHER-1", "todo", 50)
 		r.handled(r.publishForeign(event))
 		requireRankCueAbsent(t, r, event.ID, read)
@@ -115,7 +117,7 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newBusRig(t)
 			r.cfg.ScopedNATSIntake = true
-			r.board.rankInputs = dispatch.RankReadSet{
+			r.board.rankInputs = issues.RankReadSet{
 				Projects: map[string]int64{r.cfg.Project: 1, "OTHER": 1},
 				Issues:   map[string]int64{"OTHER-1": 1},
 			}
@@ -178,7 +180,7 @@ func rankCueMarker(r *busRig, id int64) string {
 func newRankCueBus(t *testing.T) (*busRig, record.RankState, func()) {
 	t.Helper()
 	r := newBusRig(t)
-	r.board.rankInputs = dispatch.RankReadSet{
+	r.board.rankInputs = issues.RankReadSet{
 		Projects: map[string]int64{r.cfg.Project: 1, "OTHER": 1},
 		Issues:   map[string]int64{"OTHER-1": 1},
 	}

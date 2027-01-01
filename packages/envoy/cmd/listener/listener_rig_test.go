@@ -115,7 +115,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 		undecided:              newUndecidedMessages(&firstReadiness{}),
 		clock:                  d.delivery.clock,
 		now:                    time.Now,
-		publishDeadLetter:      d.client.PublishStoredAs,
+		publishDeadLetter:      d.client.PublishOwnNotice,
 		publishExpiryNotice:    d.client.PublishKeptCopyExpiry,
 		keepPublish:            d.client.PublishStoredAckKeptFor,
 		consumerGrant:          &consumerGrantAnswer{},
@@ -138,7 +138,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	for _, configure := range configureRelay {
 		configure(relays)
 	}
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	d.consumers = delivery
 	rig := startReceiverRigOnHeldLeaseClock(t, d.client.Conn.ConnectedUrl(), machineID, "pod-a", jetStreamDeliveryHandler(config), testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, 10*time.Second)

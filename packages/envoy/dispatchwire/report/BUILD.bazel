@@ -4,6 +4,7 @@ go_library(
     name = "report",
     srcs = [
         "report.go",
+        "run_writes.go",
         "task_workflow.go",
         "wait.go",
         "workflow_records.go",

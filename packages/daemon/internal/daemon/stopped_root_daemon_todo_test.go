@@ -1,0 +1,160 @@
+package daemon
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+// TestATodoOfABegunRootThatItsOwnStopHoldsMovesTheStopAndTheGenerationTogether: a person's backlog
+// stops the running root, whose handout is recorded, so its todo asks for its history
+// (TaskRootNeedsHistory). The root then moves back to todo, by the daemon's own write that a person
+// asked for (an own-write asker that names the person, as the outbox records for a person's approval
+// of the root's primary spec) or by the person's own move, and a person then retitles it. Where the
+// stream drops the todo, the retitle's reload reads the todo from the root's own log
+// (recoverMissedTaskStop). Whatever route the todo takes, the custody write and admission must agree:
+// the daemon's todo that a person asked for clears the stop as the person's own todo does, so it reads
+// the root's history first and re-admits the root once at a new generation. A cleared stop at the old
+// generation leaves the root with no hold and no run. The daemon's todo that no person asked for leaves
+// the stop and the generation. The late notifications change nothing.
+func TestATodoOfABegunRootThatItsOwnStopHoldsMovesTheStopAndTheGenerationTogether(t *testing.T) {
+	t.Parallel()
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(backlogStopRoot)}
+	for _, tc := range []struct {
+		name    string
+		by      dispatch.Actor
+		asked   bool
+		dropped bool
+		resumes bool
+	}{
+		{name: "control: the person's todo, its notification dropped", by: backlogStopPerson, dropped: true, resumes: true},
+		{name: "control: the daemon's todo no person asked for, its notification dropped", by: daemon, dropped: true},
+		{name: "the daemon's todo a person asked for, its notification delivered", by: daemon, asked: true, resumes: true},
+		{name: "the daemon's todo a person asked for, its notification dropped", by: daemon, asked: true, dropped: true, resumes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := newBacklogStopRig(t, false)
+			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
+			if _, err := rig.w.pool.Exec(ctx, `update issues set handout_seq = 1 where key = $1`, backlogStopRoot); err != nil {
+				t.Fatal(err)
+			}
+			stopped := readIssue(t, rig.w.pool, backlogStopRoot)
+			if stopped == nil || stopped.StoppedBy != backlogStopRoot || stopped.StopSeq == 0 || !stopped.TaskRootNeedsHistory(stopped.LastDispatchSeq+1) {
+				t.Fatalf("premise: %s after the person's backlog = %+v, want it stopped by itself at that event's sequence, with a todo that asks for its history",
+					backlogStopRoot, stopped)
+			}
+			todo := rig.client.move(t, backlogStopRoot, "status", tc.by, backlogStopTo("todo"))
+			if tc.asked {
+				if _, err := rig.w.pool.Exec(ctx, `insert into own_write_askers (issue, reading_seq, status, requester, person, operation, landed_seq)
+					values ($1, $2, 'todo', 'person', $3, 'legion:outbox:1', $4)`, backlogStopRoot, todo.Seq-1, backlogStopPerson.ID, todo.Seq); err != nil {
+					t.Fatalf("record the person who asked for the daemon's todo of %s: %v", backlogStopRoot, err)
+				}
+			}
+			later := rig.client.move(t, backlogStopRoot, "title", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.Title = "retitled in Dispatch" })
+			agree := func(when string) {
+				t.Helper()
+				got := readIssue(t, rig.w.pool, backlogStopRoot)
+				want, by := stopped.Generation, backlogStopRoot
+				if tc.resumes {
+					want, by = stopped.Generation+1, ""
+				}
+				if got.Generation != want || got.StoppedBy != by || tc.resumes && got.ReadmittedSeq != todo.Seq {
+					t.Fatalf("%s %s after its todo at %d and the retitle at %d: generation %d, re-admitted at %d, stopped by %q; "+
+						"want generation %d, stopped by %q (re-admitted at the todo: %t)", backlogStopRoot, when, todo.Seq, later.Seq,
+						got.Generation, got.ReadmittedSeq, got.StoppedBy, want, by, tc.resumes)
+				}
+			}
+			for _, event := range []intake.DispatchIssue{todo, later} {
+				if !tc.dropped || event.Seq == later.Seq {
+					rig.receive(t, event)
+				}
+			}
+			agree("stands")
+			rig.receive(t, todo)
+			rig.receive(t, later)
+			agree("after the late notifications stands")
+		})
+	}
+}
+
+// TestTheDaemonsTodoOfARootAtItsVerifiedCloseLeavesTheStopAndWaits: Dispatch closes the root as
+// verified at 1, and a person reopens it to backlog at 2, which holds the root by its own stop while
+// Legion keeps the verified close. The daemon then writes todo at 3 for that person (an own-write
+// asker that names the person, as after the person's approval of the root's primary spec). Only a
+// person's own todo after the authorized reopen admits the root again (intake.ReadTaskReopenRecovery),
+// so the daemon's todo must leave the stop and the generation, whether its notification arrives, or a
+// person's retitle at 4 replays it, or a plain reload reads the root at todo. And the read must not
+// fail: a history that only waits for that person's todo is no error to retry.
+func TestTheDaemonsTodoOfARootAtItsVerifiedCloseLeavesTheStopAndWaits(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-396"
+	person := dispatch.Actor{Kind: "user", ID: "smoke"}
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(root)}
+	closedAt := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	payload := func(status string, changed []string) map[string]any {
+		return map[string]any{"key": root, "title": root, "status": status, "rank": "U", "labels": []string{dispatch.LegionLabel},
+			"resolved_repo": "acme/widgets", "changed": changed}
+	}
+	closed := payload(record.DoneStatus, []string{"status"})
+	closed["closed_at"], closed["close"] = closedAt, map[string]any{"disposition": "verified", "request_id": "a45df778-7cbd-44bf-88a8-904d3f019d26"}
+	log := []json.RawMessage{
+		issueEvent(root, 1, "issue.closed", person, closed),
+		issueEvent(root, 2, "issue.updated", person, payload("backlog", []string{"status", "closed_at"})),
+		issueEvent(root, 3, "issue.updated", daemon, payload("todo", []string{"status"})),
+		issueEvent(root, 4, "issue.updated", person, payload("todo", []string{"title"})),
+	}
+	for _, tc := range []struct {
+		name string
+		hint intake.IssueHint
+	}{
+		{name: "the daemon's todo, its notification delivered", hint: intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1003, Revision: 3, Lifecycle: true}},
+		{name: "the daemon's todo, its notification dropped, the retitle's delivered", hint: intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1004, Revision: 4, Lifecycle: true}},
+		{name: "a reload of the root at the daemon's todo", hint: intake.IssueHint{Issue: root, Revision: 3, Reload: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: root, Title: root, Phase: phase.Done, Generation: 1, Status: record.DoneStatus,
+				DispatchStatus: record.DoneStatus, Rank: "U", LastDispatchSeq: 2, HandedOver: true, ClosedOnChecksAt: &closedAt})
+			if _, err := pool.Exec(ctx, `update issues set stopped_by = key, stop_seq = 2 where key = $1`, root); err != nil {
+				t.Fatalf("hold %s by the stop of its reopen to backlog: %v", root, err)
+			}
+			if _, err := pool.Exec(ctx, `insert into own_write_askers (issue, reading_seq, status, requester, person, operation, landed_seq)
+				values ($1, 2, 'todo', 'person', $2, 'legion:outbox:1', 3)`, root, person.ID); err != nil {
+				t.Fatalf("record the person who asked for the daemon's todo of %s: %v", root, err)
+			}
+			held := readIssue(t, pool, root)
+			if !held.VerifiedClosedRoot() || held.StoppedBy != root {
+				t.Fatalf("premise: %s = %+v, want it at its verified close and held by its own stop", root, held)
+			}
+			snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: tc.hint.Revision}
+			stored := map[int64]json.RawMessage{}
+			for i, raw := range log[:tc.hint.Revision] {
+				stored[1001+int64(i)] = raw
+			}
+			board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{events: stored},
+				log: map[string][]json.RawMessage{root: log[:tc.hint.Revision]}, snapshot: &snapshot}
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+			queue := nativeStopQueue(t, pool, records, board, engine)
+			queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
+			if err := queue.reconcile(ctx, tc.hint); err != nil {
+				t.Fatalf("the worker's read of %s at %d, Dispatch showing todo: %v; want a read that waits for a person's todo", root, tc.hint.Revision, err)
+			}
+			if got := readIssue(t, pool, root); got.StoppedBy != root || got.Generation != held.Generation {
+				t.Fatalf("%s after the daemon's todo at 3 stands at %s/%s, generation %d, stopped by %q; want it held by itself at generation %d",
+					root, got.Phase, got.Status, got.Generation, got.StoppedBy, held.Generation)
+			}
+		})
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 func init() { addTourSteps("session-moves", sessionMoveTourSteps) }
@@ -36,10 +37,10 @@ func sessionMoveTourSteps() []TourStep {
 				answer := apitest.PersonScopedTokenAnswer(box.Jkt)
 				answer.Session, answer.Machine = session, "box@project.iam.gserviceaccount.com"
 				tour.BrokerSays(token, answer)
-				tour.MoveRegistrations.Store(session, map[string]string{
+				tour.Set(t, sidebyside.State{Move: &sidebyside.Move{Session: session, Registration: map[string]string{
 					"session_id": session, "registration_principal": "person:" + apitest.BrokerTestPerson,
 					"key_thumbprint": box.Jkt, "proof_hash": apitest.MoveProofHash(proof),
-				})
+				}}})
 				return TourRequest{
 					Body: map[string]any{"sandbox_uid": uuid.NewString(), "registration_proof": proof},
 					As:   TourCaller{Token: token, Broker: box},

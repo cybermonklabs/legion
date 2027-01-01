@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -31,7 +32,7 @@ func TestAPastedAccountTokenPrintsInNeitherTheAnswerNorTheLog(t *testing.T) {
 		envoy.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))}})
 
 	response := httptest.NewRecorder()
-	api.ServerSubscribersOfForTest(s, response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), api.IssueSubjectsForTest("", "TEST-1")...)
+	api.ServerSubscribersOfForTest(s, response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issues.IssueSubjectsForTest("", "TEST-1")...)
 	body := response.Body.String()
 	const why = "ENVOY_ACCOUNT_TOKEN_FILE names: its file cannot be read: it does not exist"
 	const unanswered = `{"code":"ENVOY_UNAVAILABLE","error":"the Envoy listener did not answer"}`

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -18,7 +19,7 @@ func TestWaitCaughtUpAnswersBehindWhileTheCurrentReadLacksARecordTheReplacedWatc
 	putKeys(t, kv, "one")
 	into := newSeen()
 	var timers pending
-	w := kvwatch.New("test cache", kv, into, kvwatch.WithStreamProbeInterval(0), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
+	w := kvwatch.New("test cache", kv, into, kvwatchtest.WithoutStreamProbe(), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -77,7 +78,7 @@ func TestWaitCaughtUpRefusesAStreamReadAnotherCopyAnswered(t *testing.T) {
 				t.Fatalf("open the bucket on a connection with the real clock: %v", err)
 			}
 			copyAnswers := answeredBy{JetStream: kv.Streams(), cluster: answered.cluster}
-			w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), copyAnswers), newSeen(), kvwatch.WithStreamProbeInterval(0))
+			w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), copyAnswers), newSeen(), kvwatchtest.WithoutStreamProbe())
 			t.Cleanup(w.Stop)
 			w.Start()
 			eventually(t, "the first read's completion", w.Following)

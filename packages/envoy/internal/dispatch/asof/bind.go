@@ -19,7 +19,7 @@ func (e *RefusedError) Error() string {
 	return fmt.Sprintf("asof: a read at a cut does not run %q: %s", e.Statement, e.Reason)
 }
 
-// Bind puts the shadows at cut (Shadows) of the tables that sql names in front of sql, so that
+// Bind puts the shadows at cut of the tables that sql names in front of sql, so that
 // each of those tables reads as it stood at the cut.
 //
 //   - A table is named by a word of sql in any case, or by a quoted identifier in the table's own

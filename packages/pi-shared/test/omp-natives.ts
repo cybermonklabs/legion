@@ -476,29 +476,41 @@ async function readBinary(
 }
 
 const wrapperMarker = Buffer.from("#!/bin/sh\n# agent-session omp wrapper:");
+const compiledHeads = ["7f454c46", "feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe"];
 
-async function resolveBinary(binary: string): Promise<string> {
+export async function resolveBinary(binary: string): Promise<string> {
   const resolved = await realpath(binary);
   if (path.basename(resolved) !== "omp") return resolved;
   const wrapper = await stat(resolved);
   if (!wrapper.isFile()) throw new Error(`OMP entry ${resolved} is not a regular file`);
   const header = Buffer.from(await Bun.file(resolved).slice(0, wrapperMarker.length).arrayBuffer());
   if (!header.equals(wrapperMarker)) return resolved;
-  const backing = `${resolved}.real`;
-  const refusal = `installed OMP wrapper ${resolved} must name a regular executable of the same owner at ${backing}`;
-  const real = await lstat(backing).catch((error: Error) => {
-    throw new Error(`${refusal}: ${error.message}`, { cause: error });
-  });
-  if (
-    wrapper.uid !== real.uid ||
-    (wrapper.mode & 0o022) !== 0 ||
-    (real.mode & 0o022) !== 0 ||
-    !real.isFile() ||
-    (real.mode & 0o111) === 0
-  ) {
-    throw new Error(`${refusal}; neither file may be group- or world-writable`);
+  const runs = `${resolved}.real`;
+  const candidates = [runs];
+  const beside = path.join(await realpath(path.dirname(binary)), "omp.real");
+  if (beside !== runs) candidates.push(beside);
+  for (const [index, backing] of candidates.entries()) {
+    const refusal = `installed OMP wrapper ${resolved} must name a regular executable of the same owner at ${backing}`;
+    const real = await lstat(backing).catch((error: NodeJS.ErrnoException) => {
+      if (index > 0 && error.code === "ENOENT") return undefined;
+      throw new Error(`${refusal}: ${error.message}`, { cause: error });
+    });
+    if (real === undefined) break;
+    if (
+      wrapper.uid !== real.uid ||
+      (wrapper.mode & 0o022) !== 0 ||
+      (real.mode & 0o022) !== 0 ||
+      !real.isFile() ||
+      (real.mode & 0o111) === 0
+    ) {
+      throw new Error(`${refusal}; neither file may be group- or world-writable`);
+    }
+    const head = Buffer.from(await Bun.file(backing).slice(0, 4).arrayBuffer()).toString("hex");
+    if (compiledHeads.includes(head)) return backing;
   }
-  return backing;
+  throw new Error(
+    `installed OMP wrapper ${resolved} runs ${runs}, which is not a compiled executable, and the entry ${binary} has no compiled omp.real beside it`
+  );
 }
 
 export async function holdLock(lockFile: string): Promise<() => Promise<void>> {

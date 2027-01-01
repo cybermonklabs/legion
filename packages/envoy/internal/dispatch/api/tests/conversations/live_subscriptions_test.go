@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -41,14 +42,14 @@ func hubSubs(hub *core.DeliveryHubForTest) int {
 
 func sendMarker(t *testing.T, client *testserver.SocketClient) {
 	t.Helper()
-	client.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
+	client.Send(t, access.LiveUnsubscribe{Type: "unsubscribe"})
 	client.Refusal(t, "", "INVALID_FRAME")
 }
 
 func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
 	t.Parallel()
 	events := testserver.NewFakeLiveKind(0, 0)
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)}}, nil)
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]core.LiveKindForTest{access.LiveEventsViewForTest: events.Kind(true)}}, nil)
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 
 	const deliveryViews = 4
@@ -82,7 +83,7 @@ func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
 		t.Fatalf("the replaced e0 ended with %v", err)
 	}
 
-	client.Send(t, api.LiveUnsubscribe{Type: "unsubscribe", Sub: "e1"})
+	client.Send(t, access.LiveUnsubscribe{Type: "unsubscribe", Sub: "e1"})
 	running["e1"].Ended(t)
 	client.Send(t, testserver.LiveSubscribe("over-e", testserver.EventsView(), ""))
 	events.Next(t, "over-e, once e1 left")
@@ -96,7 +97,7 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 	held := &testserver.HeldWrites{}
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
 		LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
-		LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)},
+		LiveKinds: map[string]core.LiveKindForTest{access.LiveEventsViewForTest: events.Kind(true)},
 	}, held.Listen)
 	recomputes := observeHubRecomputes(api.ServerDeliveryHubForTest(rig.Served))
 	client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice"))
@@ -154,7 +155,7 @@ func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testi
 	const rounds = 40
 	events := testserver.NewFakeLiveKind(1, 0)
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
-		LiveKinds:           map[string]core.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)},
+		LiveKinds:           map[string]core.LiveKindForTest{access.LiveEventsViewForTest: events.Kind(true)},
 		LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
 	}, nil)
 	recomputes := observeHubRecomputes(api.ServerDeliveryHubForTest(rig.Served))
@@ -197,7 +198,7 @@ func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testi
 			t.Fatalf("round %d: the first frame for %s = %+v, want DELIVERY_NOT_CONFIGURED", round, sub, first)
 		}
 		client.Event(t, sub)
-		client.Send(t, api.LiveUnsubscribe{Type: "unsubscribe", Sub: sub})
+		client.Send(t, access.LiveUnsubscribe{Type: "unsubscribe", Sub: sub})
 		running.Ended(t)
 	}
 	if took := writer.streamFirst.Load(); took == 0 {
@@ -283,8 +284,8 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 	events := testserver.NewFakeLiveKind(0, 0)
 	agent := testserver.NewFakeLiveKind(0, 0)
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]core.LiveKindForTest{
-		api.LiveEventsViewForTest: events.Kind(true),
-		api.LiveAgentViewForTest:  agent.Kind(false),
+		access.LiveEventsViewForTest: events.Kind(true),
+		access.LiveAgentViewForTest:  agent.Kind(false),
 	}}, nil)
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	const session = "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
@@ -294,7 +295,7 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 
 	for _, test := range []struct {
 		name  string
-		frame api.LiveSubscribe
+		frame access.LiveSubscribe
 	}{
 		{"an events resume on a delivery view", testserver.LiveSubscribe("a", pipeline, eventsResume)},
 		{"a delivery resume on an events view", testserver.LiveSubscribe("b", testserver.EventsView(), deliveryResume)},
@@ -330,7 +331,7 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 func TestASubscriptionKnowsWhichScopesItsCallerHolds(t *testing.T) {
 	t.Parallel()
 	events := testserver.NewFakeLiveKind(0, 0)
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)}}, nil)
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]core.LiveKindForTest{access.LiveEventsViewForTest: events.Kind(true)}}, nil)
 	for name, test := range map[string]struct {
 		build       string
 		header      http.Header
@@ -354,7 +355,7 @@ func TestASlowStreamWaitsAndNeverClosesTheSocket(t *testing.T) {
 	held := &testserver.HeldWrites{}
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
 		LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
-		LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)},
+		LiveKinds: map[string]core.LiveKindForTest{access.LiveEventsViewForTest: events.Kind(true)},
 	}, held.Listen)
 	client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice"))
 	held.Hold(t)
@@ -407,7 +408,7 @@ func TestSendWaitReturnsWhenItsSubscriptionStops(t *testing.T) {
 		held := &testserver.HeldWrites{}
 		rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
 			LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
-			LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)},
+			LiveKinds: map[string]core.LiveKindForTest{access.LiveEventsViewForTest: events.Kind(true)},
 		}, held.Listen)
 		client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice"))
 		held.Hold(t)
@@ -416,7 +417,7 @@ func TestSendWaitReturnsWhenItsSubscriptionStops(t *testing.T) {
 		socket := rig.Sockets(t, 1)[0]
 		held.WaitHeld(t, socket)
 
-		client.Send(t, api.LiveUnsubscribe{Type: "unsubscribe", Sub: "x"})
+		client.Send(t, access.LiveUnsubscribe{Type: "unsubscribe", Sub: "x"})
 		if err := running.Ended(t); !errors.Is(err, context.Canceled) {
 			t.Fatalf("SendWait answered %v once x was unsubscribed, want its context's end", err)
 		}
@@ -438,7 +439,7 @@ func TestSendWaitReturnsWhenItsSubscriptionStops(t *testing.T) {
 
 	t.Run("the socket ends", func(t *testing.T) {
 		testwait.Bubble(t, func(t testing.TB) {
-			socket := api.NewLiveSocketForTest(context.Background(), nil, nil, nil)
+			socket := access.NewLiveSocketForTest(context.Background(), nil, nil, nil)
 			(*core.LiveSocketStreamForTest(socket)) = make(chan core.LiveStreamFrameForTest, 1)
 			stream := core.NewLiveSubscriptionStreamForTest(core.LiveSubscriptionStreamFieldsForTest{Socket: socket})
 			ctx, cancel := context.WithCancel(core.LiveSocketCtxForTest(socket))

@@ -3,12 +3,12 @@
 # must fail: TestAPodThatTheStatefulSetDoesNotCountIsNotTakenForOneOfItsOwn/a_StatefulSet_of_before
 --- a/packages/envoy/infra/hubfile/hubfile.go
 +++ b/packages/envoy/infra/hubfile/hubfile.go
-@@ -110,7 +110,7 @@
- 			return nil, fmt.Errorf("the pod %s/%s: %w", namespace, name, kubeclient.WithoutAddress(err))
- 		case outside:
- 			return nil, fmt.Errorf("the StatefulSet %s/%s does not declare %s, and this server still has a pod, so the declared servers are not the whole hub", namespace, statefulSet, name)
--		case !metav1.IsControlledBy(pod, hub) || !selector.Matches(labels.Set(pod.Labels)):
-+		case (metav1.GetControllerOf(pod) == nil || metav1.GetControllerOf(pod).Name != hub.Name) || !selector.Matches(labels.Set(pod.Labels)):
- 			return nil, fmt.Errorf("the StatefulSet %s/%s does not count the pod %s, whose owner or labels are others, so its status does not tell which pods it has", namespace, statefulSet, name)
- 		}
- 		if files[name], err = r.file(ctx, pod.Spec, pod.Annotations); err != nil {
+@@ -158,7 +158,7 @@
+ 
+ func controls(hub *appsv1.StatefulSet, pod *corev1.Pod) bool {
+ 	owner := metav1.GetControllerOf(pod)
+-	return owner != nil && owner.UID == hub.UID && owner.Kind == "StatefulSet" && owner.Name == hub.Name
++	return owner != nil && owner.Kind == "StatefulSet" && owner.Name == hub.Name
+ }
+ 
+ func statefulSetOf(ctx context.Context, client kubernetes.Interface, namespace, name string) (*appsv1.StatefulSet, error) {

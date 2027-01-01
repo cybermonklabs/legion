@@ -1,0 +1,2 @@
+v2 problem v2 FENCE_WRITER 403, v1 none	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#fence_writer","title":"Forbidden","status":403,"detail":"m","code":"FENCE_WRITER","error":"m"}
+v2 v2 FENCE_WRITER 403, v1 none	403	application/json	{}	{"code":"FENCE_WRITER","error":"m"}

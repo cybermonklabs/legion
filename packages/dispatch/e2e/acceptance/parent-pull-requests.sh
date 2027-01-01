@@ -60,7 +60,6 @@ readonly evidence
 
 work_dir
 cli_env
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 : >"$work/failed"
 readonly server_log="$work/the server.log"
 
@@ -186,7 +185,6 @@ send POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjs
   '{key: $k, name: "Parent pull requests", default_assignee: $l, actor: $a}')"
 want_status 201 setup "create the project $project"
 pass setup "created the project $project"
-record_fixture_repository_id "$project" "$fork" "$fork_id"
 
 printf 'The parent-pull-requests acceptance run of a pull request of a fork'"'"'s parent.\n' >"$work/spec.md"
 run setup "create the issue" issue --project "$project" --title "A pull request of a fork's parent" \
@@ -333,8 +331,9 @@ SQL
   pass "$row" "stored $(<"$work/psql.out")"
   await_value "$row" "no row of pull request 8 is under $fork, and the one under $parent is merged, read via $fork" \
     "$parent#8 read_via=$fork state=merged" "$(heads_of 8)"
-  moved="$(grep -F "dispatch delivery: a parent's pull request moved to its own repository" "$server_log" |
-    grep -E '(^| )number=8( |$)')" ||
+  moved="$(jq -Rr --arg message "dispatch delivery: a parent's pull request moved to its own repository" \
+    "$entry_fields"'. as $raw | line_fields | select(.message == $message and (.number | tostring) == "8") | $raw' \
+    "$server_log")" && [[ -n "$moved" ]] ||
     fail "$row" "the server's log holds \"a parent's pull request moved to its own repository\" with number=8" \
       "its lines of the move: $(grep -F 'moved to its own repository' "$server_log" || printf 'none')"
   pass "$row" "the server's log holds the move: $moved"

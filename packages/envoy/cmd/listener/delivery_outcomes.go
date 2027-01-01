@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -15,6 +16,7 @@ const (
 	deliveryExpiriesMetric   = "envoy_session_delivery_expiries_total"
 	handoverReceiptsMetric   = "envoy_session_delivery_handover_receipts_total"
 	openReceiptsTotalMetric  = "envoy_session_delivery_open_receipts_total"
+	historyEvictedMetric     = "envoy_session_delivery_history_evicted_total"
 	openReceiptsMetric       = "envoy_session_delivery_open_receipts"
 	awaitingReceiptMetric    = "envoy_session_delivery_awaiting_receipt"
 	owedOldestMetric         = "envoy_session_delivery_owed_oldest_seconds"
@@ -40,7 +42,7 @@ var deliveryOutcomeValues = []string{outcomeSent, outcomeReceived, outcomeDone, 
 
 const refusalTooLarge = "too_large"
 
-var deliveryRefusalReasons = append([]string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown, withheldPrivateProject, withheldFrameUnread, withheldAnotherSessionForm, withheldSessionList, copyrules.ForgedTopic}, copyrules.LaneRefusals()...)
+var deliveryRefusalReasons = append([]string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown, withheldPrivateProject, withheldFrameUnread, withheldAnotherSessionForm, withheldSessionList, native.ForgedSourceReason, topicMismatchReason, copyrules.ForgedTopic}, copyrules.LaneRefusals()...)
 
 const (
 	expiryKeptHour      = eventline.ExpiredKeptHour
@@ -61,6 +63,7 @@ type deliveryOutcomes struct {
 	expiries   *metrics.FixedCounter
 	handovers  *metrics.FixedCounter
 	openTotals *metrics.FixedCounter
+	evictions  *metrics.FixedCounter
 	moves      *metrics.FixedCounter
 	presence   *metrics.FixedGauge
 	relays     atomic.Pointer[sessionRelays]
@@ -69,7 +72,7 @@ type deliveryOutcomes struct {
 func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 	o := &deliveryOutcomes{
 		outcomes: met.NewFixedCounter(deliveryOutcomesMetric,
-			"Outcomes of the deliveries the listener's session relays made, each counted once by the relay that owns the frame: sent (each copy of a frame), received (the relay's first receipt of a message above its stream's boundary, the delivered count), done (its first completion), nak (a session's nak), redelivered (a repeated stored identity, a server delivery count above 1, or a sequence at or below the largest prior-delivered position read by the relay's starts on that stream; except the copy after a session nak), refused, expired, dead_letter, gap, other",
+			"Outcomes of the listener's deliveries to sessions: sent (each copy of a frame), received (the relay's first receipt of a message above its stream's boundary, the delivered count), done (its first completion), nak (a session's nak), redelivered (a repeated stored identity, a server delivery count above 1, or a sequence at or below the largest prior-delivered position read by the relay's starts on that stream; except the copy after a session nak), refused, expired, dead_letter (each confirmed publish of a dead letter to a message's sender, one more where the message is ended again), gap, other",
 			metrics.Label{Name: "outcome", Values: deliveryOutcomeValues}),
 		refusals: met.NewFixedCounter(deliveryRefusalsMetric,
 			"Messages a session relay refused, once each, by the reason of the first refusal: too_large, the edge's verdict (not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, answer_unknown), the private-project rule's off the edge (private_project_not_named, frame_unread, or the edge's reason for a frame no read can place), a copy on another session's per-session form (another_session_form), a session's list, its own included (session_list), a message whose topic or role mark names what the subject it is stored on does not, or cannot be read, or whose envelope holds a doubled field (forged_topic), or a message on the broker's or the notice lane that its writer did not store (lane_header_block, lane_direct_get, lane_message_id), other",
@@ -81,11 +84,13 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 			"First receipts of a session relay for a message at or below its stream's boundary, the stream's last sequence when the relay first saw that stream or last had its consumer made again or its messages put back there: messages an earlier relay may have framed and counted"),
 		openTotals: met.NewFixedCounter(openReceiptsTotalMetric,
 			"Receipts a session relay took and saw no completion for, counted when the relay ends; a run that a new run of the same relay replaces adds nothing"),
+		evictions: met.NewFixedCounter(historyEvictedMetric,
+			"Messages a session relay acknowledged without a counted completion and then forgot, the lowest stream sequence first, past the number it keeps for a session: a later answer to one counts nothing"),
 		moves: met.NewFixedCounter(relayMovesMetric,
 			"Session relay starts that take a session over from another listener, once for each relay at its first consumer start, by kind: machine (an estimate: the session's previous entry named consumer delivery on another machine id), binding (an estimate: the session's previous relay ran in another process of this machine, whose binding this process took), other",
 			metrics.Label{Name: "kind", Values: relayMoveKinds}),
 		presence: met.NewFixedGauge(presenceBacklogMetric,
-			"Owed messages, framed to a session with no completion seen, that the presence observer has yet to read for their presence in the stream: those its last cycle left over its bound of reads, or after a read that failed"),
+			"Owed messages, framed to a session with no completion seen, whose presence in the stream the presence observer has not settled: those its last cycle left over its bound of reads or after a read that failed, and those it could not read with no proof that the stream removed them"),
 	}
 	met.NewFixedGaugeFunc(openReceiptsMetric,
 		"Receipts the listener's session relays hold open now: taken, and no completion seen",
@@ -195,6 +200,12 @@ func (o *deliveryOutcomes) gap(session string) { o.many(session, 1, eventline.De
 func (o *deliveryOutcomes) relayEnded(open int) {
 	if o != nil {
 		o.openTotals.Add(int64(open))
+	}
+}
+
+func (o *deliveryOutcomes) historyEvicted() {
+	if o != nil {
+		o.evictions.Inc()
 	}
 }
 

@@ -74,7 +74,7 @@ type issueDetailRead struct {
 
 func ReadIssueDetail(t *testing.T, handler http.Handler, issue string) issueDetailRead {
 	t.Helper()
-	read := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue, nil, "alice")
+	read := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"?include=open_asks", nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read issue: status=%d body=%s", read.Code, read.Body.String())
 	}
@@ -173,4 +173,13 @@ func ScanEventActor(t *testing.T, database *store.Store, query string, args ...a
 		t.Fatalf("decode event actor: %v", err)
 	}
 	return actor
+}
+
+func ContainsAll(have, want []string) bool {
+	for _, value := range want {
+		if !slices.Contains(have, value) {
+			return false
+		}
+	}
+	return true
 }

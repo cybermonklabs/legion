@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -62,14 +60,15 @@ func (d *stopTaskDispatch) OpenTaskRelease(context.Context, string, string, disp
 	return dispatch.TaskRelease{}, errors.New("a stop opens no release")
 }
 
+// The task stop route is retired for every plan group, so a stop closes no Dispatch release of an
+// issue that runs the default steps, nor of any other issue.
 func TestStopTaskOfAnIssueThatRunsTheDefaultStepsClosesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		group   config.PlanGroup
-		refused bool
+		name  string
+		group config.PlanGroup
 	}{
-		{name: "default", group: config.PlanGroupDefault, refused: true},
+		{name: "default", group: config.PlanGroupDefault},
 		{name: "owner", group: config.PlanGroupOwner},
 		{name: "owner-alone", group: config.PlanGroupOwnerAlone},
 		{name: "no experiment"},
@@ -96,26 +95,15 @@ func TestStopTaskOfAnIssueThatRunsTheDefaultStepsClosesNothing(t *testing.T) {
 				}
 			}
 			architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
-			stopped := stopTask(h, architect.grant(t), issue, "default")
-			if tc.refused {
-				refusal := intake.TaskNotStopped(issue, group)
-				if !strings.Contains(refusal.Message, "variant b of the experiment planning") {
-					t.Fatalf("the expected refusal %q does not name the drawn variant", refusal.Message)
-				}
-				refusedSaying(t, stopped, http.StatusConflict, "PLAN_NOT_TAKEN", refusal.Message)
-				if closed := fake.closedTasks(); len(closed) != 0 {
-					t.Fatalf("the refused stop closed the releases of %v in Dispatch, want none", closed)
-				}
-			} else {
-				if stopped.Code != http.StatusOK || strings.TrimSpace(stopped.Body.String()) != `{}` {
-					t.Fatalf("stop of task default = %d %s, want 200 {}", stopped.Code, stopped.Body)
-				}
-				if closed := fake.closedTasks(); !slices.Equal(closed, []string{issue + "/default"}) {
-					t.Fatalf("Dispatch closed the releases of %v, want only %s/default", closed, issue)
-				}
+			stopped := h.request(http.MethodPost, "/legion/v1/tasks/stop", TaskStopRequest{
+				GrantID: architect.grant(t), Issue: issue, Task: "default",
+			}, nil)
+			refused(t, stopped, http.StatusGone, "ROUTE_REMOVED")
+			if closed := fake.closedTasks(); len(closed) != 0 {
+				t.Fatalf("the retired stop closed the releases of %v in Dispatch, want none", closed)
 			}
 			if got := facts.recorded(); len(got) != 0 {
-				t.Fatalf("the stop of a Dispatch task recorded the facts %#v, want none", got)
+				t.Fatalf("the retired stop recorded the facts %#v, want none", got)
 			}
 		})
 	}

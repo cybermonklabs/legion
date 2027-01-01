@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -105,7 +106,7 @@ func RequireSupertag(t *testing.T, database *store.Store, address, want string) 
 
 func RequireValue(t *testing.T, database *store.Store, address, attribute, want string) {
 	t.Helper()
-	value, held, err := graphstore.CurrentValue(context.Background(), database.Pool, refs.BlockNodeKind, address, attribute)
+	value, held, err := graphstoretest.CurrentValue(context.Background(), database.Pool, refs.BlockNodeKind, address, attribute)
 	if err != nil {
 		t.Fatalf("read %s of %s: %v", attribute, address, err)
 	}

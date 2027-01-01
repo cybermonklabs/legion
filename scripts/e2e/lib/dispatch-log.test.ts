@@ -49,7 +49,7 @@ const linesOf = (log: string) =>
     .split("\n")
     .filter((line) => line !== "");
 
-host.test("dispatch_log_lines selects a line of either form by its message and fields", () => {
+host.test("dispatch_log_lines selects a line by its message and fields", () => {
   const select = [waits, "event_id=4207", holder, "holder_state=unresponsive"];
   const held = printed("dispatch_log_lines", heldEvent, ...select);
   expect(held).toEqual(
@@ -66,39 +66,38 @@ host.test("dispatch_log_lines selects a line of either form by its message and f
     ["INFO", 4207, "unresponsive"],
     ["INFO", 4207, "unresponsive"],
   ]);
-  const heldText = printed("dispatch_log_lines", heldEventText, ...select);
-  expect(heldText.map((line) => [line.severity, line.event_id, line.holder_state])).toEqual([
-    ["INFO", "4207", "unresponsive"],
-    ["INFO", "4207", "unresponsive"],
-    ["INFO", "4207", "unresponsive"],
-  ]);
+});
+
+host.test("the log readers print no line of slog's text or of slog's JSON", () => {
+  const heldEventSlogJson = join(logs(), "held-event-slog-json.log");
+  writeFileSync(
+    heldEventSlogJson,
+    readFileSync(heldEvent, "utf8")
+      .replaceAll('"severity":', '"level":')
+      .replaceAll('"message":', '"msg":')
+  );
+  for (const log of [heldEventText, heldEventSlogJson]) {
+    expect(printed("dispatch_log_lines", log, waits)).toEqual([]);
+    expect(printed("dispatch_log_level_lines", log, "ERROR")).toEqual([]);
+  }
 });
 
 host.test("dispatch_log_lines passes over another event, another state and another message", () => {
-  for (const log of [heldEvent, heldEventText]) {
-    expect(printed("dispatch_log_lines", log, waits, "event_id=4208", holder)).toEqual([]);
-    expect(printed("dispatch_log_lines", log, waits, "event_id=4207", "holder_state=live")).toEqual(
-      []
-    );
-  }
+  expect(printed("dispatch_log_lines", heldEvent, waits, "event_id=4208", holder)).toEqual([]);
+  expect(
+    printed("dispatch_log_lines", heldEvent, waits, "event_id=4207", "holder_state=live")
+  ).toEqual([]);
   const log = join(logs(), "near-miss.log");
-  const held = [...linesOf(heldEvent), ...linesOf(heldEventText)].filter((line) =>
-    line.includes(waits)
-  );
+  const held = linesOf(heldEvent).filter((line) => line.includes(waits));
   writeFileSync(log, [...held.map((line) => line.replace(waits, `${waits} again`)), ""].join("\n"));
   expect(printed("dispatch_log_lines", log, waits, "event_id=4207")).toEqual([]);
 });
 
-host.test("dispatch_log_level_lines selects a line of either form by its severity", () => {
-  for (const [log, eventId] of [
-    [heldEvent, 4199],
-    [heldEventText, "4199"],
-  ] as const) {
-    const errors = printed("dispatch_log_level_lines", log, "ERROR");
-    expect(errors.map((line) => [line.message, line.event_id])).toEqual([
-      ["dispatch outbox: event reached dead-letter threshold", eventId],
-    ]);
-    expect(printed("dispatch_log_level_lines", log, "ERROR", "event_id=4207")).toEqual([]);
-    expect(printed("dispatch_log_level_lines", log, "INFO", "event_id=4207")).toHaveLength(3);
-  }
+host.test("dispatch_log_level_lines selects a line by its severity", () => {
+  const errors = printed("dispatch_log_level_lines", heldEvent, "ERROR");
+  expect(errors.map((line) => [line.message, line.event_id])).toEqual([
+    ["dispatch outbox: event reached dead-letter threshold", 4199],
+  ]);
+  expect(printed("dispatch_log_level_lines", heldEvent, "ERROR", "event_id=4207")).toEqual([]);
+  expect(printed("dispatch_log_level_lines", heldEvent, "INFO", "event_id=4207")).toHaveLength(3);
 });

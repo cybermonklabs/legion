@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -21,7 +22,7 @@ func TestPostCommentSendsTheRowsKeyOnEveryTry(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprint(w, "[]")
+			_, _ = w.Write(dispatchtest.RawPage([]byte("[]")))
 			return
 		}
 		key := r.Header.Get("Idempotency-Key")
@@ -82,7 +83,7 @@ func TestMessageKeyAnswersSettleOnlyWhenTheySaySo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
-					_, _ = fmt.Fprint(w, "[]")
+					_, _ = w.Write(dispatchtest.RawPage([]byte("[]")))
 					return
 				}
 				if tc.echo {

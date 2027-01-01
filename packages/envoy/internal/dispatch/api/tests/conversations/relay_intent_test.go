@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -24,7 +25,7 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 	cancelledOnceAnswered := func(relay model.RelayFunc, intent model.DeliveryIntent) (model.IntentOutcome, error) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		return relay(ctx, intent, model.NewSendTurn(nil), model.Fence{OnAnswered: cancel})
+		return relay(ctx, intent, model.NewSendTurn(nil), model.Fence{FenceHooks: model.FenceHooks{OnAnswered: cancel}})
 	}
 	cancelled := func(_ model.IntentOutcome, err error) bool { return errors.Is(err, context.Canceled) }
 	retried := func(outcome model.IntentOutcome, err error) bool { return err == nil && outcome.Retry }
@@ -147,6 +148,66 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			}
 			if kept := testserver.IntentOfPost(t, database, message.ID).FirstTriedAt; (kept != nil) != row.tried {
 				t.Fatalf("the relay answered %+v, %v, leaving the first try %v; want one kept: %t", outcome, err, kept, row.tried)
+			}
+		})
+	}
+}
+
+func TestATriedIntentWhoseAttemptRowIsGoneEndsRefused(t *testing.T) {
+	t.Parallel()
+	const session = "dropping"
+	for _, row := range []struct {
+		name, remove string
+		post         func(t *testing.T, handler http.Handler) string
+	}{
+		{
+			name:   "a message",
+			remove: `delete from message_deliveries where message_id = $1`,
+			post: func(t *testing.T, handler http.Handler) string {
+				return requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, session, map[string]any{
+					"body": "Can you pick up the deploy?", "delivery": "steer",
+				}, "alice")).ID
+			},
+		},
+		{
+			name:   "a comment",
+			remove: `delete from comment_deliveries where comment_id = $1`,
+			post: func(t *testing.T, handler http.Handler) string {
+				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A mention whose attempt is gone", "before")
+				return apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
+					"body": "Can you pick up the deploy?", "mentions": []map[string]any{{"target": "session:" + session}},
+				})).ID
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
+				session: {Title: "deployer", Capabilities: []string{"steer"}, DropsSends: true},
+			})
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+				EnvoyURL: listener.Url, Clock: clocktest.Held(), TakeoverWindow: shortTakeoverWindow,
+			})
+			post := row.post(t, handler)
+			if err := testserver.RelayOnce(t, served, database, post); err != nil {
+				t.Fatalf("the relay's first try: %v", err)
+			}
+			if removed, err := database.Pool.Exec(t.Context(), row.remove, post); err != nil || removed.RowsAffected() != 1 {
+				t.Fatalf("remove the attempt's row: %v, %v; want one row removed", removed, err)
+			}
+			intent := testserver.IntentOfPost(t, database, post)
+			if intent.State != model.IntentPending || intent.FirstTriedAt == nil {
+				t.Fatalf("the intent after its first try = %+v, want it pending with that try kept", intent)
+			}
+			want := model.IntentOutcome{Settled: true, State: model.IntentRefused, Unsent: true}
+			if outcome, err := api.ServerBackgroundForTest(served).RelayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || outcome != want {
+				t.Fatalf("the relay of a tried intent whose attempt row is gone answered %+v, %v; want %+v", outcome, err, want)
+			}
+			if ended := testserver.IntentOfPost(t, database, post); ended.State != model.IntentRefused {
+				t.Fatalf("the tried intent whose attempt row is gone = %+v, want it refused", ended)
+			}
+			if sends := listener.SentTo(session); len(sends) != 1 {
+				t.Fatalf("the listener took %d sends, want the first try's one", len(sends))
 			}
 		})
 	}

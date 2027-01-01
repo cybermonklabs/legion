@@ -10,6 +10,7 @@ func Walk(doc *Node, visit func(*Node) bool) {
 }
 
 func walkNodes(node *Node, visit func(*Node) bool) bool {
+	countTreeWork(1)
 	if !visit(node) {
 		return false
 	}
@@ -21,13 +22,24 @@ func walkNodes(node *Node, visit func(*Node) bool) bool {
 	return true
 }
 
+type treeWalk func(visit func(n *Node, path []int, pos, end int) bool)
+
+func walkOf(doc *Node) treeWalk {
+	return func(visit func(n *Node, path []int, pos, end int) bool) { walk(doc, visit) }
+}
+
 func walk(doc *Node, visit func(n *Node, path []int, pos, end int) bool) {
 	if doc == nil || visit == nil {
 		return
 	}
-	sizes := make([]int, 0, walkedCount(doc))
-	measure(doc, &sizes)
-	walkNode(doc, nil, 0, sizes, 0, visit)
+	walkFrom(doc, nil, 0, visit)
+}
+
+func walkFrom(node *Node, path []int, pos int, visit func(n *Node, path []int, pos, end int) bool) bool {
+	sizes := make([]int, 0, walkedCount(node))
+	measure(node, &sizes)
+	_, all := walkNode(node, path, pos, sizes, 0, visit)
+	return all
 }
 
 func walkNode(node *Node, path []int, pos int, sizes []int, index int, visit func(n *Node, path []int, pos, end int) bool) (int, bool) {
@@ -57,6 +69,7 @@ func nodeSize(node *Node) int {
 }
 
 func measure(node *Node, sizes *[]int) int {
+	countTreeWork(1)
 	slot := 0
 	if sizes != nil {
 		slot = len(*sizes)

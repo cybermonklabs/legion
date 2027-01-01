@@ -1,5 +1,5 @@
 /** @stack stub
- *  The Plan tab's own drawing of a plan and its review: what the page renders from one fixed
+ *  The Plan view's own drawing of a plan and its review: what the page renders from one fixed
  *  answer, so it runs against a recording (packages/dispatch/e2e/stub/README.md, "The stubbed
  *  layer").
  */
@@ -38,8 +38,8 @@ Draw the panel.
   return { issue: issue.key };
 });
 
-// SLOW(>=2s): 2.0 s on replay - one load of the Plan tab, which opens the plan's live document
-test("the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval", async ({
+// SLOW(>=2s): 2.0 s on replay - one load of the Plan view, which opens the plan's live document
+test("the Plan view shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval", async ({
   page,
   scene,
 }, testInfo) => {
