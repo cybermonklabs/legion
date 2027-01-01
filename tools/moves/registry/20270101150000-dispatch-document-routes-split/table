@@ -24,7 +24,7 @@ artifact_uploads.go uploadAnswer
 artifact_uploads.go answerUploadV1
 artifact_uploads.go uploadBodyV1
 artifact_uploads.go Server.ReplayUpload
-artifact_uploads.go Server.replayedUploadV1
+artifact_uploads.go Server.ReplayedUploadV1
 artifact_uploads.go Server.UploadArtifactFor
 artifact_uploads.go Server.storeUpload
 artifact_uploads.go UploadKind

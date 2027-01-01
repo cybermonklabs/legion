@@ -209,8 +209,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 			return
 		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {
-			mutation.AnswerBody = core.GoingValue(editAnswer(removal, input.Precondition, responsePayload))
-			return mutation.Keep(ctx, tx, nil, http.StatusOK)
+			return mutation.Keep(ctx, tx, core.GoingKept{Status: http.StatusOK, Body: core.GoingValue(editAnswer(removal, input.Precondition, responsePayload))})
 		}
 	}
 	s.PublishFirst(r.Context(), ledger, published...)

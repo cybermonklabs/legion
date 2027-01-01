@@ -28,9 +28,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *Server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
+func (s *Server) uploadArtifact(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {
 	issueKey := r.PathValue("key")
-	s.UploadArtifactFor(w, r, core.ArtifactTarget{IssueKey: &issueKey})
+	s.UploadArtifactFor(w, r, core.ArtifactTarget{IssueKey: &issueKey}, recovery)
 }
 
 type JsonAgentArtifactUpload struct {
@@ -80,7 +80,7 @@ func (s *Server) ReplayUpload(read func(context.Context, *http.Request, core.Upl
 	}
 }
 
-func (s *Server) replayedUploadV1(ctx context.Context, _ *http.Request, point core.UploadRecovery) (any, error) {
+func (s *Server) ReplayedUploadV1(ctx context.Context, _ *http.Request, point core.UploadRecovery) (any, error) {
 	artifact, err := s.LoadArtifact(ctx, s.Deps.Store.Pool, point.ArtifactID)
 	if err != nil {
 		return nil, err
@@ -94,7 +94,7 @@ func (s *Server) replayedUploadV1(ctx context.Context, _ *http.Request, point co
 	return answerUploadV1(ctx, nil, artifact, artifact.Versions[index])
 }
 
-func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget) {
+func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget, recovery core.RecoveryHandle[core.UploadRecovery]) {
 	prepared := preparedArtifactUpload(r)
 	if prepared == nil {
 		prepared = &documentkit.ArtifactUploadPreparation{}
@@ -109,10 +109,10 @@ func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 	if !ok {
 		return
 	}
-	s.storeUpload(w, r, input, target, uploadAnswer{listsVersions: true, body: answerUploadV1})
+	s.storeUpload(w, r, input, target, uploadAnswer{listsVersions: true, body: answerUploadV1}, recovery)
 }
 
-func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, input documentkit.ArtifactUploadInput, target core.ArtifactTarget, answer uploadAnswer) {
+func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, input documentkit.ArtifactUploadInput, target core.ArtifactTarget, answer uploadAnswer, recovery core.RecoveryHandle[core.UploadRecovery]) {
 	actor, ok := s.RequireActor(w, r, input.Supplied)
 	if !ok {
 		return
@@ -124,7 +124,7 @@ func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, input docum
 		return
 	}
 	input.ContentType = storedType
-	s.storeArtifact(w, r, input, actor, kind, target, answer)
+	s.storeArtifact(w, r, input, actor, kind, target, answer, recovery)
 }
 
 func UploadKind(input documentkit.ArtifactUploadInput, target core.ArtifactTarget) (kind, storedType string, err error) {
@@ -296,6 +296,7 @@ func (s *Server) storeArtifact(
 	kind string,
 	target core.ArtifactTarget,
 	answer uploadAnswer,
+	recovery core.RecoveryHandle[core.UploadRecovery],
 ) {
 	if target.IssueKey != nil {
 		if err := s.RefuseOwnerBeforeLocking(r.Context(), core.IssueOwner(*target.IssueKey), core.RefusedWhenClosed); err != nil {
@@ -425,7 +426,7 @@ func (s *Server) storeArtifact(
 		}
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return core.QueueRequestKeyRecovery(r.Context(), b, core.UploadRecovery{ArtifactID: artifact.ID, Version: version.Number})
+		return recovery.Queue(r.Context(), b, core.UploadRecovery{ArtifactID: artifact.ID, Version: version.Number})
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

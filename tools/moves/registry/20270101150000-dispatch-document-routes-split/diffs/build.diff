@@ -1,5 +1,5 @@
 diff --git a/packages/envoy/internal/dispatch/api/documents/BUILD.bazel b/packages/envoy/internal/dispatch/api/documents/BUILD.bazel
-index cc071ee39dba1ae4796269f63a956016c377aa4f..779ff38d295cb2ca48641227ef58d6ffc38ebb46 100644
+index 5790e174280cc6789b1a18a60afb8e6180a368f0..f5493a33df5a260fcf709d17ad2def5b15213180 100644
 --- a/packages/envoy/internal/dispatch/api/documents/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/documents/BUILD.bazel
 @@ -9,18 +9,22 @@ go_library(
