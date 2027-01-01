@@ -153,16 +153,16 @@ run "a spaced UTF-8 declaration" 0 "fixture-check: $alpha: all 1 required cases 
 shard_run() {
   printf '%s' "$3" > "$work/shard-alpha"
   printf '%s' "$4" > "$work/declared-alpha"
-  run "$1" "$2" "$5" 0 "TestAlpha" MATCH=line TEST_TARGET="$alpha" GO_TEST_SHARD_TESTS="$work/shard-alpha" GO_TEST_DECLARED_TESTS="$work/declared-alpha" "${@:6}" --
+  run "$1" "$2" "$5" 0 "TestAlpha" MATCH=line TEST_TARGET="${alpha}_shard_1" GO_TEST_SHARD_TESTS="$work/shard-alpha" GO_TEST_DECLARED_TESTS="$work/declared-alpha" "${@:6}" --
 }
 shard_run "a shard list whose blank entry the binary's list lacks" 2 $'TestAlpha\n\n' $'TestAlpha\n' \
-  "fixture-check: $alpha: the shard's test list is empty or names tests absent from the binary"
+  "fixture-check: ${alpha}_shard_1: the shard's test list is empty or names tests absent from the binary"
 shard_run "a blank entry in both lists" 1 $'TestAlpha\n\n' $'TestAlpha\n\n' \
-  "fixture-check: $alpha: test.xml does not match the shard's test list (missing: ['']; unexpected: [])"
-shard_run "lists that each end in one newline" 0 $'TestAlpha\n' $'TestAlpha\n' "fixture-check: $alpha: all 1 required cases passed"
-shard_run "empty lists" 2 '' '' "fixture-check: $alpha: the shard's test list is empty or names tests absent from the binary"
+  "fixture-check: ${alpha}_shard_1: test.xml does not match the shard's test list (missing: ['']; unexpected: [])"
+shard_run "lists that each end in one newline" 0 $'TestAlpha\n' $'TestAlpha\n' "fixture-check: ${alpha}_shard_1: all 1 required cases passed"
+shard_run "empty lists" 2 '' '' "fixture-check: ${alpha}_shard_1: the shard's test list is empty or names tests absent from the binary"
 shard_run "a binary's list that is not UTF-8" 2 $'TestAlpha\n' $'TestAlpha\n\377\n' \
-  "fixture-check: $alpha: cannot read the binary's test inventories: $work/declared-alpha is not UTF-8"
+  "fixture-check: ${alpha}_shard_1: cannot read the binary's test inventories: $work/declared-alpha is not UTF-8"
 shard_run "a required case with no top-level test" 1 $'TestAlpha\n' $'TestAlpha\n\n' \
   "fixture-check: $work/no-top.json: $alpha requires '/sub', which names no top-level test" CASES="$work/no-top.json"
 
