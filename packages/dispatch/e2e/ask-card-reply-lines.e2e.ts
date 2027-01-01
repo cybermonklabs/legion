@@ -1,5 +1,4 @@
 /** @stack real the card draws the server's approval request, its documents and its replies */
-import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import {
   createAsk,
   createComment,
@@ -12,6 +11,7 @@ import {
 } from "./api";
 import { nextFrames } from "./frames";
 import { inboxPane, readingView, selectRow } from "./inbox-pane";
+import { threadsAt } from "./issue-threads-pages";
 import { expect, type Locator, type Page, test } from "./test";
 
 const INBOX = "/?assignee=everyone";
@@ -93,7 +93,7 @@ async function openInInbox(page: Page, width: number | null, id: string): Promis
 
 async function openInThreads(page: Page, width: number, key: string, id: string): Promise<Locator> {
   await page.setViewportSize({ height: 900, width });
-  await page.goto(`${buildIssuePath({ key, kind: "threads", record: id })}?threads=1`);
+  await page.goto(threadsAt(key, id));
   const card = page.locator(
     "#issue-threads-panel [data-testid='inbox-pane'] article[data-ask-card]"
   );

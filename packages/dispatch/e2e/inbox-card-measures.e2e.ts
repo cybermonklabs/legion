@@ -16,7 +16,6 @@
  *  on 2026-12-29 over the same four items: 98 px over a question, 94 px over a decision, 104 px over an approval
  *  request and 62 px over a thread, whose subject line under it ended at 94 px (origin/main 54b4fb9494d, 2026-12-30).
  *  On `main` from 768 to 1279 px no column header is drawn: the item opens over the list under a 44 px strip. */
-import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import {
   createAsk,
   createComment,
@@ -44,6 +43,7 @@ import { drawer } from "./inbox-drawer";
 import { recordNumbers } from "./inbox-layout-widths";
 import { inboxPane, readingView } from "./inbox-pane";
 import { replyRowId, seedAskThread, seedCommentThread } from "./inbox-threads";
+import { threadsAt } from "./issue-threads-pages";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { SPLIT_WIDTH } from "./reading-pane";
@@ -174,13 +174,9 @@ async function openItem(page: Page, item: Item, path = "/", settle = true): Prom
   return card;
 }
 
-function threadsTabPath({ issueKey, thread }: Item): string {
-  return `${buildIssuePath({ key: issueKey, kind: "threads", record: thread })}?threads=1`;
-}
-
 async function openInThreadsTabFromInbox(page: Page, item: Item): Promise<Locator> {
   await openItem(page, item, "/?assignee=everyone");
-  await navigateInApp(page, threadsTabPath(item));
+  await navigateInApp(page, threadsAt(item.issueKey, item.thread));
   const opened = itemView(page).locator(item.card).filter({ visible: true }).first();
   await expect(opened, `the Threads tab's opened card ${item.card}`).toBeVisible();
   await page.waitForLoadState("networkidle");
@@ -188,7 +184,7 @@ async function openInThreadsTabFromInbox(page: Page, item: Item): Promise<Locato
 }
 
 async function openInThreadsTab(page: Page, item: Item): Promise<Locator> {
-  await page.goto(threadsTabPath(item));
+  await page.goto(threadsAt(item.issueKey, item.thread));
   const { card } = item;
   const opened = itemView(page).locator(card).filter({ visible: true }).first();
   await expect(opened, `the Threads tab's opened card ${card}`).toBeVisible();

@@ -55,7 +55,14 @@ import {
   sessionActor,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { threadPane, threadRow, threadRowKey, threadsAt, threadsList } from "./issue-threads-pages";
+import {
+  threadPane,
+  threadRow,
+  threadRowKey,
+  threadsAt,
+  threadsBox,
+  threadsList,
+} from "./issue-threads-pages";
 import { expectView } from "./issue-views";
 import { sql } from "./psql";
 import { refPicker } from "./ref-picker";
@@ -332,7 +339,7 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
       await expect(
         threadPane(page).getByText(/It took 19 minutes against 41 before\./)
       ).toBeVisible();
-      await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
+      await expect(threadsBox(page)).toHaveAttribute(
         "data-issue-threads",
         width >= 1024 ? "columns" : "single"
       );

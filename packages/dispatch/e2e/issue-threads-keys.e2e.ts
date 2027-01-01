@@ -24,6 +24,7 @@ import {
   seedMessageThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { threadsAt, threadsBox } from "./issue-threads-pages";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
@@ -821,10 +822,6 @@ async function walkOn(
   }
 }
 
-function threadsAt(key: string, record?: string): string {
-  return `${buildIssuePath({ key, kind: "threads", record })}?threads=1`;
-}
-
 async function compareWalks(
   browser: Browser,
   testInfo: TestInfo,
@@ -905,10 +902,7 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
     .getByRole("tab", { name: "Threads" })
     .click();
   await expectAt(page, threadsAt(seeded.key));
-  await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
-    "data-issue-threads",
-    "columns"
-  );
+  await expect(threadsBox(page)).toHaveAttribute("data-issue-threads", "columns");
   await expect(threadsRow(page, seeded.rows.checkpoint)).toBeVisible();
   await expect(page.locator(THREADS.list).locator("[data-inbox-row]")).toHaveCount(20);
   await expect(threadsPane(page)).toHaveCount(0);
@@ -1060,10 +1054,7 @@ test("in the single layout of the Threads tab j moves the focus only, Enter open
   }
   const width = page.viewportSize()?.width ?? 0;
   await page.goto(threadsAt(seeded.key));
-  await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
-    "data-issue-threads",
-    "single"
-  );
+  await expect(threadsBox(page)).toHaveAttribute("data-issue-threads", "single");
   await expect(threadsRow(page, seeded.rows.checkpoint)).toBeVisible();
   const origin = await page.evaluate(() => performance.timeOrigin);
 

@@ -1,5 +1,4 @@
 /** @stack real the card draws the server's ask, its thread, its issue and its approval request */
-import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { type FakeSession, setLiveSessions, setSessionSendState } from "./agents";
 import {
   answerAsk,
@@ -49,6 +48,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { TYPEFACE } from "./issue-page-typeface";
+import { threadsAt } from "./issue-threads-pages";
 import { inboxRead, openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
@@ -244,7 +244,7 @@ for (const name of ["Priority", "Snooze", "More"] as const) {
   }) => {
     const { id, key } = await seedQuestion();
     await page.setViewportSize({ height: 900, width: 1728 });
-    await page.goto(`${buildIssuePath({ key, kind: "threads", record: id })}?threads=1`);
+    await page.goto(threadsAt(key, id));
     const card = page.locator(`article[data-ask-card="${id}"]`).filter({ visible: true });
     const head = card.locator("[data-ask-card-head]");
     const control = {
@@ -632,7 +632,7 @@ test("in an issue's Threads tab a window that narrows until Pin moves into More 
 }) => {
   const { id, key } = await seedQuestion();
   await page.setViewportSize({ height: 900, width: 1728 });
-  await page.goto(`${buildIssuePath({ key, kind: "threads", record: id })}?threads=1`);
+  await page.goto(threadsAt(key, id));
   const head = page
     .locator(`article[data-ask-card="${id}"]`)
     .filter({ visible: true })
