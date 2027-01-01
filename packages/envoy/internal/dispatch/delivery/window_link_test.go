@@ -338,7 +338,7 @@ func TestOwedWindowReadsUseTheWindowRepositoryAfterALinkOrClaimChange(t *testing
 				client, sent := recordedClient(t, fake.app)
 				r.github = client
 				pull := windowGitHubPull{Number: number, Head: "head-20", HeadRef: "branch-20", BaseRef: "main"}
-				if err := r.headRow(ctx, repo, pull, true, true, &windowPassCost{}); err != nil {
+				if _, err := r.headRow(ctx, repo, pull, true, true, &windowPassCost{}); err != nil {
 					t.Fatal(err)
 				}
 				if got := sent(); !slices.Equal(got, wantRequests) {

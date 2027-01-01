@@ -596,6 +596,47 @@ func TestHistoricalInstalledParentMovesWaitForOneBuildAndUseStoredEvidence(t *te
 	}
 }
 
+// A move of an installed parent's row into the parent's own row (the survivor) reads the pull
+// request through no fork: the survivor's read_via stays null, as its route does. So the move keeps
+// the survivor's task base retry time, which a move that gives the survivor a read_via clears (main's
+// move into a survivor). A cleared time would make the survivor due for a task base read of GitHub
+// that main, which kept the fork's row beside the parent's, did not make.
+func TestAnInstalledParentMoveKeepsTheSurvivorsTaskBaseRetry(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	const moved = 63
+	storeForkKeyedRow(t, ctx, pool, moved, parentURL(moved), "open", issue, now.Add(-10*time.Minute))
+	storeMatchingParentMoveHead(t, ctx, pool, moved, now)
+	deleteForkMoveDebt(t, ctx, pool, 1)
+	if tag, err := pool.Exec(ctx, `update pull_request_heads set task_base_refresh_after = 'infinity'
+		where repo = $1 and number = $2 and read_via is null`, parentRepo, moved); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("hold the task base read of %s#%d: %d rows, %v", parentRepo, moved, tag.RowsAffected(), err)
+	}
+	const thisBuild = "1111111111111111111111111111111111111111"
+	registerLiveProcess(t, ctx, pool, thisBuild)
+	client, sent := recordedClient(t, newFakeGitHub(t))
+	if err := NewReconcile(pool, client, events.NewBroker(), NewAttributor()).ServesBuild(thisBuild).ReadParentPullRequests(ctx, now.Add(5*time.Minute)); err != nil {
+		t.Fatalf("the uniform pass: %v", err)
+	}
+	if got := sent(); len(got) != 0 {
+		t.Errorf("the uniform pass sent %q, want no GitHub requests", got)
+	}
+	if _, held := readParentRow(t, ctx, pool, forkRepo, moved); held {
+		t.Fatalf("fixture premise: %s#%d is still keyed under the fork", forkRepo, moved)
+	}
+	var readVia *string
+	var retry string
+	if err := pool.QueryRow(ctx, `select read_via, coalesce(task_base_refresh_after::text, 'null')
+		from pull_request_heads where repo = $1 and number = $2`, parentRepo, moved).Scan(&readVia, &retry); err != nil {
+		t.Fatalf("read the survivor %s#%d: %v", parentRepo, moved, err)
+	}
+	if readVia != nil || retry != "infinity" {
+		t.Errorf("the survivor %s#%d has read_via %v and task base retry %s, want no read_via and infinity", parentRepo, moved, readVia, retry)
+	}
+}
+
 func TestAnInstalledParentMoveTransfersOnlyPendingUnreadMarks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

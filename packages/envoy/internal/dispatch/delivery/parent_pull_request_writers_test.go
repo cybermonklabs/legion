@@ -2252,7 +2252,7 @@ func TestAForkBranchIsNoLandingOfTheParentsBranch(t *testing.T) {
 		where repo = $1 and number in (594, 595)`, parentRepo); err != nil {
 		t.Fatal(err)
 	}
-	landed, err := LandingOf(r.ctx, r.pool, parentRepo, "release", HeadAnswers{})
+	landed, err := LandingOf(r.ctx, r.pool, store.RepositoryWalk{Source: parentRepo}, "release", HeadAnswers{})
 	if err != nil {
 		t.Fatal(err)
 	}

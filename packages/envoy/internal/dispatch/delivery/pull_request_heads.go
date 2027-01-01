@@ -1569,8 +1569,9 @@ func (head AttributedHead) ApplicabilityBranch() string {
 
 // MergeTime is one merged pull request row as a read that orders merged pull requests by when
 // each merged takes it: the row's repository and number, when it merged (nil where the row holds
-// no time of its merge), and the rule that last judged the row (AttributionRuleVersion), which
-// says whether a read of GitHub may still give it a time. An AttributedHead gives one (MergeTime).
+// no time of its merge), and the rule that last judged the row, which says whether a read of
+// GitHub may still give it a time (below AttributionGitHubReadRule). An AttributedHead gives one
+// (MergeTime).
 type MergeTime struct {
 	Repo            string
 	Number          int

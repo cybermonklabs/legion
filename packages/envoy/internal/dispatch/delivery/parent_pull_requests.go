@@ -570,7 +570,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 			update pull_request_heads set repo = $3, read_via = nullif($4, ''),
 				head_repo = coalesce(nullif($5, ''), head_repo),
 				head_repo_id = case when $5 <> '' then nullif($6::bigint, 0) else head_repo_id end,
-				task_base_refresh_after = null
+				task_base_refresh_after = case when $4 <> '' then null else task_base_refresh_after end
 			where repo = $1 and number = $2`,
 			row.repo, row.number, row.urlRepo, readVia, out.writeName, out.writeID); err != nil {
 			return false, failed(err)
@@ -608,7 +608,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 				head_repo_id = case when $4 <> '' then nullif($5::bigint, 0) else head_repo_id end,
 				issue_key = coalesce($6::text, issue_key),
 				attribution_source = case when $6::text is not null then $7::text else attribution_source end,
-				task_base_refresh_after = case when read_via is null then null else task_base_refresh_after end
+				task_base_refresh_after = case when read_via is null and $3 <> '' then null else task_base_refresh_after end
 			where repo = $1 and number = $2
 		`, survivor, row.number, readVia, out.writeName, out.writeID, preservedIssue, droppedHead.source); err != nil {
 			return false, failed(err)
