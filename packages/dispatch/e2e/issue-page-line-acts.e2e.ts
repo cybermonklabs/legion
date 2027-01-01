@@ -2,24 +2,54 @@
  *  The rows seed an issue, its comments and two live agents through the API, and read the
  *  outline, Threads and New thread that the server's answers draw. */
 
-import type { Locator } from "@playwright/test";
+import type { Browser, Locator, Page } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../web/src/features/issue-page/page-words";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { listedSession, setLiveSessions } from "./agents";
-import { answerAsk, createAsk, createComment, createIssue, createProject } from "./api";
+import {
+  answerAsk,
+  claimIssue,
+  createAsk,
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  getArtifact,
+  patchIssue,
+} from "./api";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
-import { contentsPane, gotoIssue, issuePage, outlineControl, outlineSheet } from "./issue-page";
+import {
+  closeDetails,
+  contentsPane,
+  detailsControl,
+  filterRow,
+  gotoIssue,
+  issuePage,
+  marginShell,
+  openDetails,
+  outlineControl,
+  outlineSheet,
+  presetRow,
+} from "./issue-page";
 import {
   expectIssuePageDrawn,
   expectOpeningLanded,
   focusRow,
+  longWords,
+  nodeRow,
   rowAct,
   rowBody,
+  rowMore,
 } from "./issue-page-g";
+import { asPlanner } from "./issue-page-h";
 import { focusBranchControl } from "./issue-page-j";
+import { composer, composerField } from "./issue-page-l";
+import { focusedRowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
+import { issueHeader } from "./issue-page-p";
 import {
   backToList,
   CHOOSER_FILTER,
@@ -30,8 +60,9 @@ import {
   recordEntry,
   threadsList,
 } from "./issue-page-threads";
+import { runClockUntil } from "./keyed-writes";
 import { expect, test } from "./test";
-import { assertPageFits } from "./unclipped";
+import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
 interface Talk {
@@ -91,6 +122,19 @@ async function expectSharedSquare(
   expect(await pressFaults(target, neighbours), what).toEqual([]);
 }
 
+async function touchPage(browser: Browser, check: (page: Page) => Promise<void>): Promise<void> {
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    await withIssuePage(alice, "alice");
+    await check(await alice.newPage());
+  } finally {
+    await alice.close();
+  }
+}
+
 function cutOutline(option: Locator): Promise<string[]> {
   return option.evaluate((element) => {
     const list = element.closest('[role="listbox"]');
@@ -114,6 +158,44 @@ function cutOutline(option: Locator): Promise<string[]> {
   });
 }
 
+interface Tint {
+  readonly bare: number;
+  readonly height: number;
+}
+
+function tintsOf(option: Locator): Promise<Tint[]> {
+  return option.evaluate((element) => {
+    const line = element.closest("[data-node-option]");
+    if (line === null) throw new Error("the option stands in no list of options");
+    const room = line.getBoundingClientRect();
+    return [...line.querySelectorAll("*")].flatMap((part) => {
+      const box = part.getBoundingClientRect();
+      const layer = getComputedStyle(part, "::before");
+      const painted = [];
+      if (getComputedStyle(part).backgroundColor !== "rgba(0, 0, 0, 0)") painted.push(box);
+      if (layer.content !== "none" && layer.backgroundColor !== "rgba(0, 0, 0, 0)") {
+        const [left = 0, top = 0, width = 0, height = 0] = [
+          layer.left,
+          layer.top,
+          layer.width,
+          layer.height,
+        ].map(Number.parseFloat);
+        painted.push(new DOMRect(box.x + left, box.y + top, width, height));
+      }
+      return painted.map((tint) => ({
+        bare: Math.round(Math.max(0, tint.left - room.left, room.right - tint.right)),
+        height: Math.round(tint.height),
+      }));
+    });
+  });
+}
+
+async function expectWholeTint(option: Locator, at: string, height: number): Promise<void> {
+  await expect
+    .poll(() => tintsOf(option), { message: `the tint of the option's line ${at}` })
+    .toEqual([{ bare: 0, height }]);
+}
+
 // SLOW(>=2s): a sign-in on a touch screen, and at each of two widths a load of the outline and one
 // of Threads, on which the press square of each control is read.
 test("on a touch screen the issue page's small controls hold a 44 px press square that covers no neighbour, also in a large browser font", async ({
@@ -124,6 +206,12 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
   const ask = await createAsk(key, { question: "Does the list keep its pages?" });
   await answerAsk(ask.id, { expected_edited_at: null, selected: [], text: "Yes, every page." });
   await createComment(key, { ask_id: ask.id, body: "Noted." });
+  const open = await createAsk(key, {
+    options: [{ label: "Newest first" }, { label: "Oldest first" }],
+    question: "Which way does the list go?",
+  });
+  const long = await createAsk(key, { question: longWords("ask", 130) }, asPlanner);
+  await answerAsk(long.id, { expected_edited_at: null, selected: [], text: "As it is." });
   const alice = await asUser(browser, "alice", {
     hasTouch: true,
     viewport: { height: 900, width: 1280 },
@@ -132,7 +220,7 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
     await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     const outline = "[data-node-row], a, button";
-    const expectRowSquares = async (at: string) => {
+    const expectRowSquares = async (at: string, face: number) => {
       const row = await focusRow(page, thread);
       await expectSharedSquare(rowAct(row, "reply"), `a row's Reply ${at}`, outline);
       await expectSharedSquare(row.locator("[data-row-copy]"), `Copy reference ${at}`, outline);
@@ -141,6 +229,25 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
         `Keep open ${at}`,
         outline
       );
+      const cut = nodeRow(page, long.id).first();
+      await cut.scrollIntoViewIfNeeded();
+      await expectSharedSquare(rowMore(cut), `a cut question's more ${at}`, outline);
+      const options = (await focusRow(page, open.id)).locator("[data-pick-option]");
+      await expect(options, `the open question ${at} draws other options`).toHaveCount(2);
+      for (const index of [0, 1]) {
+        await expectSharedSquare(
+          options.nth(index),
+          `option ${index + 1} of the open question ${at}`,
+          outline
+        );
+      }
+      const picked = options.first();
+      if ((await picked.getAttribute("aria-pressed")) !== "true") await picked.tap();
+      await expect(picked, `a press on an option ${at} picks nothing`).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      await expectWholeTint(picked, `after a press ${at}`, face);
     };
     for (const size of [
       { height: 900, width: 1280 },
@@ -157,7 +264,8 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
       await expectIssuePageDrawn(page);
       await expectOpeningLanded(page);
 
-      await expectRowSquares(at);
+      const face = phone ? 36 : 28;
+      await expectRowSquares(at, face);
 
       if (phone) await outlineControl(page).tap();
       const branch = focusBranchControl(phone ? outlineSheet(page) : contentsPane(page));
@@ -176,9 +284,11 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
         ).toEqual([]);
         await assertPageFits(page);
         await page.keyboard.press("Escape");
-        await expectRowSquares(large);
-        await setDefaultFont(page, 16);
+        await expectRowSquares(large, 72);
       }
+      await setDefaultFont(page, 20);
+      await expectRowSquares(`${at} in a browser font of 20 px`, (face * 20) / 16);
+      await setDefaultFont(page, 16);
 
       await focusRow(page, thread);
       await page.keyboard.press("ArrowRight");
@@ -229,6 +339,424 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
   } finally {
     await alice.close();
   }
+});
+
+// SLOW(>=2s): a sign-in and a load of the outline at each of two widths.
+test("with a mouse an open question's option takes a press on its whole line, and shows its tint there at a control's height", async ({
+  browser,
+}) => {
+  const { key } = await seedTalk();
+  const ask = await createAsk(key, {
+    options: [{ label: "Yes" }, { label: "No" }],
+    question: "Does the list keep its pages?",
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    for (const { face, label, width } of [
+      { face: 28, label: "Yes", width: 1280 },
+      { face: 36, label: "No", width: 390 },
+    ]) {
+      const at = `at ${width} px`;
+      await page.setViewportSize({ height: 800, width });
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await expectIssuePageDrawn(page);
+      await expectOpeningLanded(page);
+      const option = (await focusRow(page, ask.id)).locator(`[data-pick-option="${label}"]`);
+      await expect(option, `an option is picked ${at} before a press`).toHaveAttribute(
+        "aria-pressed",
+        "false"
+      );
+      await option.scrollIntoViewIfNeeded();
+      const line = await option.locator("xpath=ancestor::li").boundingBox();
+      if (line === null) throw new Error("the option's line has no box");
+      await page.mouse.move(line.x + line.width - 2, line.y + line.height / 2);
+      await expectWholeTint(option, `under the pointer ${at}`, face);
+      await page.mouse.down();
+      await page.mouse.up();
+      await expect(option, `a press at the line's end ${at} picks nothing`).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      await page.mouse.move(0, 0);
+      await expectWholeTint(option, `after a press ${at}`, face);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+function foldFaults(page: Page): Promise<string[]> {
+  return page.evaluate((side) => {
+    const folds = [
+      ...document.querySelectorAll<HTMLElement>("[data-node-row] button[data-node-bullet]"),
+    ].filter((fold) => fold.checkVisibility());
+    if (folds.length === 0) return ["nothing read: no row draws a fold control"];
+    return folds.flatMap((fold) => {
+      const row = fold.closest("[data-node-card]");
+      const words = row?.querySelector("[data-node-content]");
+      if (row == null || words == null) return ["nothing read: a fold control stands in no row"];
+      fold.scrollIntoView({ block: "center" });
+      const top = row.getBoundingClientRect().top;
+      const face = fold.getBoundingClientRect();
+      const middle = face.left + face.width / 2;
+      const edge = words.getBoundingClientRect().left;
+      const pressed = (x: number, y: number) => fold.contains(document.elementFromPoint(x, y));
+      const name = (words.textContent ?? "").trim().slice(0, 30);
+      const picks = (x: number, y: number) =>
+        [...words.querySelectorAll("[data-pick-option]")].some((option) =>
+          option.contains(document.elementFromPoint(x, y))
+        );
+      return [top + 1, top + side / 2, top + side - 1].flatMap((y) => [
+        ...[middle - side / 2 + 1, middle, middle + side / 2 - 1].flatMap((x) =>
+          pressed(x, y) || picks(x, y)
+            ? []
+            : [`${name}: ${Math.round(x - middle)}, ${Math.round(y - top)} does not fold the row`]
+        ),
+        ...(pressed(edge + 1, y)
+          ? [`${name}: the words fold the row at ${Math.round(y - top)}`]
+          : []),
+      ]);
+    });
+  }, 44);
+}
+
+function pressedInFoldSquare(row: Locator): Promise<string[]> {
+  return row.evaluate((element, side) => {
+    const card = element.querySelector("[data-node-card]");
+    const fold = element.querySelector("button[data-node-bullet]");
+    if (card === null || fold === null) throw new Error("the row draws no fold control");
+    fold.scrollIntoView({ block: "center" });
+    const face = fold.getBoundingClientRect();
+    const right = face.left + face.width / 2 + side / 2;
+    const bottom = card.getBoundingClientRect().top + side;
+    return [...element.querySelectorAll("[data-pick-option]")].flatMap((option) => {
+      const box = option.getBoundingClientRect();
+      const parts = [option, ...option.querySelectorAll("*")];
+      const x = Math.min(...parts.map((part) => part.getBoundingClientRect().left)) + 1;
+      return [box.top + 1, bottom - 1]
+        .filter((y) => x < right && y > box.top && y < bottom)
+        .map((y) => {
+          const hit = document.elementFromPoint(x, y);
+          const taker = option.contains(hit) ? "option" : fold.contains(hit) ? "fold" : "nothing";
+          return `${option.getAttribute("data-pick-option")}: ${taker}`;
+        });
+    });
+  }, 44);
+}
+
+// SLOW(>=2s): a sign-in on a touch screen and a load of the outline at each of three widths.
+test("on a touch screen a row's fold control takes a press over 44 by 44 px, beside its words and apart from the next row's", async ({
+  browser,
+}) => {
+  const { key, thread } = await seedTalk();
+  const second = await createComment(key, { body: "A third thread, with an answer." });
+  await createComment(key, { body: "Its answer.", reply_to: second.id });
+  const ask = await createAsk(key, {
+    options: [{ label: "Yes" }, { label: "No" }],
+    question: "Does it keep its pages?",
+  });
+  await createComment(key, { ask_id: ask.id, body: "It drops them today." });
+  const edited = await createIssue({
+    force: true,
+    project: "CORE",
+    spec: [
+      "# How the list loads",
+      "",
+      ":::requirement{#r-one}",
+      "The list keeps its pages.",
+      ":::",
+      "",
+    ].join("\n"),
+    title: "A statement with a check under it",
+  });
+  await createIssueArtifact(edited.key, {
+    content: [
+      `:::check{#c-one serves="dispatch://${edited.key}/spec#b-r-one" surface="browser" run="bun run e2e"}`,
+      "A second page of the list keeps the first.",
+      ":::",
+      "",
+    ].join("\n"),
+    name: "verification.md",
+  });
+  await touchPage(browser, async (page) => {
+    for (const width of [1280, 768, 360]) {
+      await page.setViewportSize({ height: 800, width });
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await expectIssuePageDrawn(page);
+      await expectOpeningLanded(page);
+      const row = nodeRow(page, thread).first();
+      const open = await row.getAttribute("aria-expanded");
+      expect(open, `the thread's row at ${width} px has nothing to fold`).toMatch(/^(true|false)$/);
+      const question = nodeRow(page, ask.id).first();
+      const fold = question.locator("button[data-node-bullet]");
+      await expect(fold, `the question at ${width} px has nothing to fold`).toHaveCount(1);
+      if ((await question.getAttribute("aria-expanded")) === "false") await fold.tap();
+      await expect(
+        question.locator("[data-pick-option]"),
+        `the open question at ${width} px draws other options`
+      ).toHaveCount(2);
+      expect(await foldFaults(page), `at ${width} px`).toEqual([]);
+      expect(
+        await pressedInFoldSquare(question),
+        `what takes a press on an option's corner inside the square at ${width} px`
+      ).toEqual(width < 761 ? ["Yes: option", "Yes: option"] : []);
+      const card = await row.locator("[data-node-card]").boundingBox();
+      if (card === null) throw new Error("the thread's row has no box");
+      await page.touchscreen.tap(card.x + 1, card.y + 42);
+      await expect(
+        row,
+        `a press on the square's corner at ${width} px changes no row`
+      ).toHaveAttribute("aria-expanded", open === "true" ? "false" : "true");
+      expect(await foldFaults(page), `at ${width} px, after the press`).toEqual([]);
+      await assertPageFits(page);
+    }
+    await gotoIssue(page, presetPath(edited.key, "conversation"));
+    await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
+    const { slug } = await getArtifact(edited.primary_artifact_id);
+    const statement = await focusRow(page, blockNodeId(slug, "r-one"));
+    await expect(statement, "the statement has nothing to fold").toHaveAttribute(
+      "aria-expanded",
+      /^(true|false)$/
+    );
+    await page.keyboard.press("Enter");
+    await expect(
+      statement.locator('[data-editor-box] [contenteditable="true"]'),
+      "Enter opened no editor in the statement's row"
+    ).toBeVisible();
+    expect(await foldFaults(page), "at 360 px, beside an open editor").toEqual([]);
+  });
+});
+
+// SLOW(>=2s): a sign-in on a touch screen and one load of the outline, read at six sizes.
+test("on a touch screen Details stands in the header from 480 px, and below that beside the view's menu and Outline, where it stays on the screen", async ({
+  browser,
+}) => {
+  const { key } = await seedTalk();
+  await touchPage(browser, async (page) => {
+    await page.setViewportSize({ height: 700, width: 480 });
+    await gotoIssue(page, presetPath(key, "conversation"));
+    await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
+    const details = detailsControl(page);
+    const inViewRow = () =>
+      details.evaluate((control) => control.closest("[data-filter-row]") !== null);
+    await expect(details).toHaveCount(1);
+    expect(await inViewRow(), "at 480 px Details left the header").toBe(false);
+    const readRow = async (at: string) => {
+      await expect.poll(inViewRow, { message: `Details is not in the view row ${at}` }).toBe(true);
+      await expect(details, `the page draws no one Details ${at}`).toHaveCount(1);
+      for (const control of await filterRow(page).getByRole("button").all()) {
+        await assertWhole(control);
+      }
+      await assertPageFits(page);
+    };
+    for (const width of [479, 390, 320, 280]) {
+      await page.setViewportSize({ height: 700, width });
+      await readRow(`at ${width} px`);
+      await expectSharedSquare(details, `Details at ${width} px`, "[data-filter-row] button");
+    }
+    await setDefaultFont(page, 32);
+    await readRow("at 280 px in a browser font of 32 px");
+    expect((await details.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    await details.tap({ trial: true });
+    await setDefaultFont(page, 16);
+
+    await page.setViewportSize({ height: 300, width: 390 });
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(issueHeader(page).getByRole("heading", { level: 1 })).not.toBeInViewport();
+    await expect(details, "Details scrolled away with the header").toBeInViewport({ ratio: 1 });
+    await details.tap();
+    await expect(marginShell(page), "Details opened no panel").toBeVisible();
+    await closeDetails(page);
+  });
+});
+
+// SLOW(>=2s): one load of the outline, and a window whose width crosses 480 px five times.
+test("Details keeps the keyboard's focus where the window crosses 480 px, open or shut, and Tab reaches it after the view's menu and Outline", async ({
+  browser,
+}) => {
+  const { key } = await seedTalk();
+  await touchPage(browser, async (page) => {
+    const details = detailsControl(page);
+    const cross = async (width: number) => {
+      await page.setViewportSize({ height: 700, width });
+      await expect
+        .poll(() => details.evaluate((control) => control.closest("[data-filter-row]") !== null), {
+          message: `Details did not change its place at ${width} px`,
+        })
+        .toBe(width < 480);
+    };
+    await page.setViewportSize({ height: 700, width: 480 });
+    await gotoIssue(page, presetPath(key, "conversation"));
+    await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
+    await details.focus();
+    for (const width of [479, 480]) {
+      await cross(width);
+      await expect(details, `Details lost the focus at ${width} px`).toBeFocused();
+    }
+    for (const width of [479, 480]) {
+      await page.keyboard.press("Enter");
+      await expect(marginShell(page), "Enter on Details opened no panel").toBeVisible();
+      await cross(width);
+      await closeDetails(page);
+      await expect(details, `Details got no focus back at ${width} px`).toBeFocused();
+    }
+
+    await cross(479);
+    await presetRow(page).getByRole("button").focus();
+    await page.keyboard.press("Tab");
+    await expect(outlineControl(page), "Tab goes from the view's menu elsewhere").toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(details, "Tab goes from Outline elsewhere").toBeFocused();
+  });
+});
+
+// SLOW(>=2s): a sign-in on a touch screen and a load of the page with two of its reads refused.
+test("on a touch screen each Retry of the failed reads that stand under each other holds a press square that covers no neighbour", async ({
+  browser,
+}) => {
+  const { key } = await seedTalk();
+  await touchPage(browser, async (page) => {
+    const refused = ["comments", "messages"].map((read) => `/api/v1/issues/${key}/${read}`);
+    await page.route(
+      (url) => refused.includes(url.pathname),
+      (route) =>
+        route.fulfill({
+          json: { code: "FORBIDDEN", error: "this reader may not read them" },
+          status: 403,
+        })
+    );
+    await gotoIssue(page, presetPath(key, "conversation"));
+    await expectIssuePageDrawn(page);
+    await openDetails(page);
+    for (const [where, lines] of [
+      ["the outline", issuePage(page).locator("[data-failed-read]")],
+      ["History", page.getByTestId("issue-history")],
+    ] as const) {
+      const retries = lines.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
+      await expect(retries, `${where} draws no Retry for each refused read`).toHaveCount(2);
+      for (const index of [0, 1]) {
+        await expectSharedSquare(
+          retries.nth(index),
+          `Retry ${index + 1} of ${where}`,
+          'a, button, [role="alert"]'
+        );
+      }
+    }
+  });
+});
+
+// SLOW(>=2s): a sign-in on a touch screen and a load of the page with Details open.
+test("on a touch screen the controls of Details' parent, claim, route and comment hold press squares that cover no neighbour", async ({
+  browser,
+}) => {
+  const project = "WMWMWMWMWM";
+  await createProject({ key: project, name: "Wide letters" });
+  const parent = await createIssue({ project, title: "The parent" });
+  const child = await createIssue({ parent: parent.key, project, title: "Its child" });
+  await patchIssue(child.key, { route: "role:architect" });
+  await claimIssue(child.key, asPlanner);
+  const cited = await createComment(child.key, { body: "The comment that the next one names." });
+  await createComment(child.key, {
+    body: `It answers dispatch://${child.key}/comment/${cited.id} here.`,
+  });
+  await touchPage(browser, async (page) => {
+    await gotoIssue(page, presetPath(child.key, "conversation"));
+    await openDetails(page);
+    const details = marginShell(page);
+    const control = (name: string) => details.getByRole("button", { exact: true, name });
+    const edit = await control(CONTROL_LABELS.edit_parent).boundingBox();
+    const key = await details.getByRole("link", { exact: true, name: parent.key }).boundingBox();
+    expect(
+      (key?.y ?? 0) - ((edit?.y ?? 0) + (edit?.height ?? 0)),
+      "the parent's key does not stand under its Edit"
+    ).toBeGreaterThan(0);
+    for (const name of [
+      CONTROL_LABELS.edit_parent,
+      `Release the claim on ${child.key}`,
+      "Messages default to role:architect",
+    ]) {
+      await expectSharedSquare(control(name), name, "[data-details-property] :is(a, button, time)");
+    }
+
+    const facts = await focusedRowFacts(page, cited.id);
+    const references = facts.getByRole("button", {
+      exact: true,
+      name: NODE_REFERENCES_WORDS.what_references,
+    });
+    await references.click();
+    await expect(facts.getByRole("link", { name: /^It answers/ })).toBeVisible();
+    for (const one of [
+      facts.getByRole("button", { exact: true, name: CONTROL_LABELS.pin }),
+      facts.getByRole("button", { exact: true, name: CONTROL_LABELS.resolve }),
+      references,
+    ]) {
+      await expectSharedSquare(
+        one,
+        `${one} of a comment`,
+        '[data-testid="focused-node-facts"] :is(a, button)'
+      );
+    }
+  });
+});
+
+// SLOW(>=2s): a comment is refused on the page's clock until the page offers to stop it.
+test("on a touch screen a late comment's Stop trying covers no control of the box, and its held words keep the page's colour", async ({
+  browser,
+}) => {
+  const { key } = await seedTalk();
+  const reached = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  let holds = false;
+  await touchPage(browser, async (page) => {
+    await page.route(`**/api/v1/issues/${key}/comments`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      if (holds) {
+        reached.resolve();
+        await answer.promise;
+      }
+      return route.fulfill({
+        json: { code: "UNAVAILABLE", error: "Dispatch is down." },
+        status: 503,
+      });
+    });
+    await page.clock.install();
+    await gotoIssue(page, presetPath(key, "conversation"));
+    await expectIssuePageDrawn(page);
+    await composerField(page).fill("A comment Dispatch never takes.");
+    await composerField(page).press("Enter");
+    const stop = composer(page).getByRole("button", { exact: true, name: "Stop trying" });
+    await runClockUntil(page, expect(stop).toBeVisible({ timeout: 60_000 }));
+    for (const width of [1280, 1000]) {
+      await page.setViewportSize({ height: 900, width });
+      await expectSharedSquare(
+        stop,
+        `Stop trying at ${width} px`,
+        "[data-issue-composer] :is(button, textarea)"
+      );
+    }
+
+    holds = true;
+    await runClockUntil(page, reached.promise);
+    await stop.click();
+    const held = composer(page).getByRole("button", { exact: true, name: "Stopping…" });
+    await expect(held).toHaveAttribute("aria-disabled", "true");
+    const quiet = await held.evaluate((button) => {
+      const words = document.createElement("i");
+      words.style.color = "var(--color-page-quiet)";
+      button.after(words);
+      const { color } = getComputedStyle(words);
+      words.remove();
+      return color;
+    });
+    await expect(held).toHaveCSS("color", quiet);
+    await expect(held).toHaveCSS("opacity", "1");
+    answer.resolve();
+  });
 });
 
 // SLOW(>=2s): a sign-in and a load of Threads, on which the keyboard goes through each of twelve

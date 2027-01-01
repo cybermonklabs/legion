@@ -3,6 +3,7 @@ package checks
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -70,7 +71,7 @@ func (s *Server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 		EarlierContext: earlierContext, LaterContext: laterContext,
 		LegacyBranchesAttested: input.AttestLegacyBranches,
 	}
-	callerProject, _, err := s.CallerProject(r)
+	callerProject, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -83,9 +84,28 @@ func (s *Server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 	core.WriteJSON(w, http.StatusOK, annotation)
 }
 
-func (s *Server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject string) (displaymodel.CheckResultSupersession, error) {
+func (s *Server) authorizeStoredSupersession(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+	var kept displaymodel.CheckResultSupersession
+	err := json.Unmarshal(stored, &kept)
+	if err == nil {
+		var seen bool
+		if seen, err = core.SeesResult(r.Context(), s.Deps.Store.Pool, kept.Supersedes); err == nil && !seen {
+			err = invalidSupersessionPair()
+		}
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+	}
+	return err == nil
+}
+
+func (s *Server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject core.ProjectTie) (displaymodel.CheckResultSupersession, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return displaymodel.CheckResultSupersession{}, err
+	}
 	pool := s.Deps.Store.Pool
-	later, err := readSupersessionPair(ctx, pool, id, annotation, callerProject)
+	later, err := readSupersessionPair(ctx, pool, viewer, id, annotation, callerProject)
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
@@ -110,7 +130,10 @@ func (s *Server) recordResultSupersession(ctx context.Context, id string, annota
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(later.CheckIssueKey)); err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
-	current, err := readSupersessionPair(ctx, tx, id, annotation, callerProject)
+	if ctx, viewer, err = core.SnapshotViewerOf(ctx, tx); err != nil {
+		return displaymodel.CheckResultSupersession{}, err
+	}
+	current, err := readSupersessionPair(ctx, tx, viewer, id, annotation, callerProject)
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
@@ -146,7 +169,9 @@ func (s *Server) recordResultSupersession(ctx context.Context, id string, annota
 	return annotation, nil
 }
 
-func readSupersessionPair(ctx context.Context, q core.Queryer, id string, annotation displaymodel.CheckResultSupersession, callerProject string) (displaymodel.CheckResult, error) {
+func readSupersessionPair(ctx context.Context, q core.Queryer, viewer model.Viewer, id string, annotation displaymodel.CheckResultSupersession,
+	callerProject core.ProjectTie,
+) (displaymodel.CheckResult, error) {
 	later, err := readCheckResult(ctx, q, id)
 	if err != nil {
 		return displaymodel.CheckResult{}, err
@@ -161,15 +186,18 @@ func readSupersessionPair(ctx context.Context, q core.Queryer, id string, annota
 		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultSupersessionForbidden, "the explanation needs an independent reviewer of the later result")
 	}
 	earlier, err := core.ScanCheckResult(q.QueryRow(ctx, core.CheckResultSelect+`
-		where id = $1 and check_artifact_id = $2 and check_block_id = $3`,
-		annotation.Supersedes, later.CheckArtifactID, later.CheckBlockID))
+		where id = $1 and check_artifact_id = $2 and check_block_id = $3 and `+access.ResultClause("check_results", "$4"),
+		annotation.Supersedes, later.CheckArtifactID, later.CheckBlockID, access.VisibilityArgument(viewer)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return displaymodel.CheckResult{}, invalidSupersessionPair()
 	}
 	if err != nil {
 		return displaymodel.CheckResult{}, fmt.Errorf("read the earlier check result: %w", err)
 	}
-	if callerProject != "" {
+	if !core.IssueKeySeen(ctx)(earlier.IssueKey) {
+		return displaymodel.CheckResult{}, invalidSupersessionPair()
+	}
+	if callerProject.Tied() {
 		project, private, err := core.IssueProject(ctx, q, earlier.IssueKey)
 		if err != nil {
 			return displaymodel.CheckResult{}, err

@@ -1,0 +1,15 @@
+# nats-visible-private-event-keeps-its-own-owner: the record of a private project about an issue with another project's key counts as one of no known project.
+# package: ./internal/visible/
+# must fail: TestAPrivateNameIsJudgedByTheRightsOfItsProject/an-issue-with-another-projects-key/listed/full/with-the-project
+# package: ./cmd/listener/
+# must fail: TestAPrivateRecordHidesWhatItsPublicFormHides
+--- a/packages/envoy/internal/visible/private.go
++++ b/packages/envoy/internal/visible/private.go
+@@ -70,7 +70,6 @@
+ 		text.EventErr = err
+ 		return &PrivateName{Err: err}, text
+ 	}
+-	text.Owner, text.EventErr = project, nil
+ 	return &PrivateName{Project: project}, text
+ }
+ 

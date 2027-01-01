@@ -1,0 +1,29 @@
+kind: Changed
+body: |-
+    The CI reconcile no longer reads again in one burst every head whose CI record expired with
+    others: each pass reads expired heads oldest deadline first with at most 76 GitHub calls of
+    each installation, and only where fewer than 13 other passes ended in the last hour or still
+    run, so expiry reads stay near 1,000 calls of an installation in any hour. A pass raises an
+    installation's share where the base pace would read a head more than 4 hours after its
+    deadline, and reads a head near its 4 hours whatever the share. A head a pass does not reach
+    keeps its deadline at `ci_read_version` 0 and waits; where its record is gone its issues are
+    marked once, and later passes do not check or mark it again until a read, a push or a reopen
+    ends the wait. A waiting head whose pull request closes is still read once in its turn. Each
+    pass logs `ci reconcile took up expired heads under the hourly cap` for each installation
+    with expired heads due.
+
+    Limits: an expired head is read up to about 4 hours after its deadline, later where passes end
+    early, where the release before read it within minutes. A head read of more than 8 calls can
+    take a pass past its share, so the reads of one installation can pass 1,000 calls in 60
+    minutes by at most 13 times its largest head read's calls beyond 8. A head whose read fails
+    before the pass counts a call of it, as when GitHub fails the token mint, takes 4 calls of the
+    share, and a pass takes up no more than 500 heads, as before, so more than about 500 heads due
+    near the bound at once are read over more passes. A read of a waiting head whose record is
+    gone that fails or meets a rate limit leaves the head to the uncapped reads of a head left
+    unread, as before. Where the read of a waiting head whose pull request closed fails, meets a
+    rate limit or is cut short, or where the pull request closes while GitHub answers it, the
+    head's wait ends unrepaired. While heads wait, `envoy_dispatch_ci_oldest_unread_head_seconds`
+    reads their old events. A whole read that `ci_read_whole_sha` asks for is not capped.
+time: 2026-12-31T16:47:31Z
+custom:
+    Issue: INFRA-3663

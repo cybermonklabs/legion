@@ -241,12 +241,14 @@ export async function* readArrivals<Message>(
   }
 }
 
-export const DedupeIdentitySchema = z.object({
-  event_id: z.string().min(1).optional(),
-  dedupe_key: z.string().min(1).optional(),
-  source: z.string().optional(),
-  source_event_id: z.string().optional(),
-});
+export const DedupeIdentitySchema = /* @__PURE__ */ lazySchema("DedupeIdentitySchema", () =>
+  z.object({
+    event_id: z.string().min(1).optional(),
+    dedupe_key: z.string().min(1).optional(),
+    source: z.string().optional(),
+    source_event_id: z.string().optional(),
+  })
+);
 
 export type DedupeIdentity = z.infer<typeof DedupeIdentitySchema>;
 
@@ -357,6 +359,31 @@ export type RenderInboundResult = {
   readonly cutItem?: CarriedItem;
   readonly payloadShownAsText?: string;
 };
+
+export function isUserTurnCandidate(
+  rendered: RenderInboundResult
+): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
+  const { delivery } = rendered;
+  if (delivery === undefined) return false;
+  const { target } = delivery.replyFields;
+  return (
+    rendered.envelope?.source === "dispatch" &&
+    (delivery.resource === "message" ||
+      (delivery.direct === true && target?.startsWith("session:") === true)) &&
+    delivery.issueKey === null &&
+    delivery.broadcastId === undefined &&
+    rendered.dispatchActor?.kind === "user" &&
+    (delivery.mode === "aside" || delivery.mode === "steer")
+  );
+}
+
+export function isPersonsTurn(
+  rendered: RenderInboundResult
+): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
+  const isSideQuestion =
+    rendered.envelope?.source === "dispatch" && rendered.delivery?.mode === "btw";
+  return isSideQuestion || isUserTurnCandidate(rendered);
+}
 
 export function eventPictures(event: DispatchEvent): string[] {
   let text: string | null | undefined;
@@ -493,8 +520,20 @@ export async function renderWithWholeBody(
   return whole === undefined ? rendered : render(whole);
 }
 
-export function senderName(envelope: Pick<InboundEnvelope, "source" | "source_session">): string {
-  return envelope.source_session ?? (envelope.source || "agent");
+export function senderSession(
+  envelope: Pick<DeliveryEnvelope, "source_session" | "sender">
+): string | undefined {
+  const stamped = envelope.sender?.session_id;
+  return (
+    envelope.source_session ??
+    (stamped !== undefined && isLegionDaemonSession(stamped) ? stamped : undefined)
+  );
+}
+
+export function senderName(
+  envelope: Pick<DeliveryEnvelope, "source" | "source_session" | "sender">
+): string {
+  return senderSession(envelope) ?? (envelope.source || "agent");
 }
 
 export function senderLabel(envelope: DeliveryEnvelope): string {

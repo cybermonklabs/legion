@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -46,7 +48,7 @@ func (s *Server) StartEventsView(ctx context.Context, stream core.LiveStreamer, 
 }
 
 func (s *Server) StartEventsSubscription(ctx context.Context, stream core.LiveStreamer, sub string, since *int64) core.LiveSubscription {
-	return runSubscription(ctx, func(ctx context.Context) { s.feedEvents(ctx, stream, sub, since) })
+	return s.RunSubscription(ctx, &s.Subscriptions, func(ctx context.Context) { s.feedEvents(ctx, stream, sub, since) })
 }
 
 func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub string, since *int64) {
@@ -192,10 +194,8 @@ type socketEventDelivery struct {
 
 func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []events.RelayedEvent) bool {
 	var hidden []int64
-	var viewer model.Viewer
-	var seesUnknownReplySource func() bool
+	var names pageNames
 	var judgedEpoch <-chan struct{}
-	var resolved bool
 	for index, event := range events {
 		if !d.refresh(ctx) {
 			return false
@@ -210,32 +210,19 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 				endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read which events the reader sees", err: err})
 				return false
 			}
-			judgedEpoch, resolved = d.epoch, false
+			if names, err = d.namesOf(events[index:], hidden); err != nil {
+				endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read what the events name", err: err})
+				return false
+			}
+			judgedEpoch = d.epoch
 		}
 		if _, skip := slices.BinarySearch(hidden, event.Event.ID); skip {
 			after = event.Event.ID
 			continue
 		}
-		if contracts.ProjectableDispatchRelationships(event.Event.Type).Needed() {
-			if !resolved {
-				var err error
-				viewer, seesUnknownReplySource, err = d.eventProjection()
-				if err != nil {
-					endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read the event viewer", err: err})
-					return false
-				}
-				resolved = true
-			}
-			if seesUnknownReplySource != nil {
-				changed, err := d.server.ProjectEventRelationships(d.ctx, &event.Event, viewer, seesUnknownReplySource)
-				if err == nil && changed {
-					event.Encoded, err = core.EncodeLiveEvent(event.Event)
-				}
-				if err != nil {
-					endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not project an event", err: err})
-					return false
-				}
-			}
+		if err := d.cut(&event, &names); err != nil {
+			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not project an event", err: err})
+			return false
 		}
 		if d.stream.SendWait(ctx, liveEventFrameAt(d.sub, event, d.epoch)) != nil {
 			return false
@@ -243,6 +230,87 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		after = event.Event.ID
 	}
 	return true
+}
+
+type pageNames struct {
+	core.EventNames
+	viewer                 model.Viewer
+	hides                  func(contracts.DispatchWorkflowActor) bool
+	seesUnknownReplySource func() bool
+}
+
+func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64) (pageNames, error) {
+	page = slices.DeleteFunc(slices.Clone(page), func(event events.RelayedEvent) bool {
+		_, skip := slices.BinarySearch(hidden, event.Event.ID)
+		return skip
+	})
+	viewer, err := d.currentViewer(page)
+	if err != nil {
+		return pageNames{}, err
+	}
+	names := pageNames{viewer: viewer}
+	if access.SeesEveryRow(viewer) {
+		return names, nil
+	}
+	var placed []contracts.DispatchWorkflowActor
+	shown := make([]model.Event, 0, len(page))
+	for _, event := range page {
+		agents, err := contracts.FindDispatchAgents(event.Encoded)
+		if err != nil {
+			return pageNames{}, fmt.Errorf("event %d: %w", event.Event.ID, err)
+		}
+		placed, shown = append(placed, agents.Placed()...), append(shown, event.Event)
+	}
+	sessions, readable, unread := d.server.ReadEventNames(d.ctx, viewer, shown)
+	for _, session := range sessions {
+		placed = append(placed, contracts.DispatchWorkflowActor{Kind: "session", ID: session})
+	}
+	hides, unasked := d.server.HiddenAgents(d.ctx, viewer, placed)
+	if err := errors.Join(unread, unasked); err != nil {
+		d.server.Log().WarnContext(d.ctx, "dispatch: live events leave out agents, check results, answered messages or cited items, since it could not be read which of them the reader sees",
+			append([]any{"sub", d.sub}, apirefusal.LogFields(err)...)...)
+	}
+	names.hides, names.EventNames, names.seesUnknownReplySource = hides, readable, d.server.EventSeesUnknownReplySource(d.ctx, viewer)
+	names.SeesSession = func(session string) bool {
+		return !hides(contracts.DispatchWorkflowActor{Kind: "session", ID: session})
+	}
+	return names, nil
+}
+
+func (d *socketEventDelivery) currentViewer(page []events.RelayedEvent) (model.Viewer, error) {
+	caller, _ := model.SocketReader(d.ctx)
+	related := func(event events.RelayedEvent) bool {
+		return contracts.ProjectableDispatchRelationships(event.Event.Type).Needed()
+	}
+	if caller.Credential == nil || d.viewer.All || !slices.ContainsFunc(page, related) {
+		return d.viewer, nil
+	}
+	return d.server.ViewerOf(d.ctx, caller)
+}
+
+func (d *socketEventDelivery) cut(event *events.RelayedEvent, names *pageNames) error {
+	if access.SeesEveryRow(names.viewer) {
+		return nil
+	}
+	changed, err := d.server.ProjectEventRelationships(d.ctx, &event.Event, names.viewer, names.seesUnknownReplySource, names.EventNames)
+	if err != nil {
+		return err
+	}
+	if changed {
+		if event.Encoded, err = core.EncodeLiveEvent(event.Event); err != nil {
+			return err
+		}
+	}
+	event.Encoded, err = withoutHiddenOrigins(event.Encoded, names.hides)
+	return err
+}
+
+func withoutHiddenOrigins(encoded []byte, hides func(contracts.DispatchWorkflowActor) bool) ([]byte, error) {
+	agents, err := contracts.FindDispatchAgents(encoded)
+	if err != nil {
+		return nil, err
+	}
+	return agents.HideOrigins(hides), nil
 }
 
 const liveEventReaderSQL = `(select arg from record_visibility)`
@@ -253,7 +321,8 @@ var liveEventOfEveryProjectSQL = access.OpenClause(liveEventReaderSQL) + ` and (
 var liveEventVisibleSQL = `(case when ` + store.UnjudgedEventTypeSQL("e.type") + ` then ` + liveEventOfEveryProjectSQL + `
 	when e.type in ` + workflowRecordTypesSQL + ` then ` + workflowRecordVisibleSQL + `
 	when e.type = '` + model.UserAgentStateUpdatedEventType + `' then ` + access.SessionClause(`e.payload->>'session_id'`, liveEventReaderSQL) + `
-	when ` + directConversationEventSQL + ` and ` + directConversationSessionSQL + ` is not null then ` + access.SessionContentClause(directConversationSessionSQL, liveEventReaderSQL) + `
+	when ` + directConversationEventSQL + ` and ` + directConversationSessionSQL + ` is not null then
+		` + access.DirectEventClause("e.type", core.ConversationPostSQL, liveEventReaderSQL) + `
 	else ` + liveEventOfEveryProjectSQL + ` end)`
 
 func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64, error) {
@@ -271,7 +340,7 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 		switch {
 		case sight == eventHidden:
 			hidden = append(hidden, event.ID)
-		case sight == eventAsked, slices.Contains(model.RecordEventTypes, event.Type), personJudged && directConversationEvent(event):
+		case sight == eventAsked, slices.Contains(model.RecordEventTypes, event.Type), personJudged && core.DirectConversationEvent(event):
 			asked, written = append(asked, event.ID), append(written, event.CreatedAt)
 		}
 	}
@@ -334,7 +403,7 @@ func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) event
 	case model.RoleUndeliveredEventType, model.ResultSuperseded.Type():
 		return eventAsked
 	case model.UserAgentStateUpdatedEventType:
-		if caller.Credential.Holds(model.ScopePerson) && markOf(viewer.Person, event) {
+		if access.AtOwnSignIn(caller) && markOf(viewer.Person, event) {
 			return eventSeen
 		}
 		return eventAsked
@@ -402,20 +471,6 @@ func decodedEvent(event model.Event) (model.Event, error) {
 	}
 	event.Payload = payload
 	return event, err
-}
-
-func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, error) {
-	viewer := d.viewer
-	if caller, _ := model.SocketReader(d.ctx); caller.Credential != nil && !viewer.All {
-		var err error
-		if viewer, err = d.server.ViewerOf(d.ctx, caller); err != nil {
-			return model.Viewer{}, nil, err
-		}
-	}
-	if access.SeesEveryRow(viewer) {
-		return viewer, nil, nil
-	}
-	return viewer, d.server.EventSeesUnknownReplySource(d.ctx, viewer), nil
 }
 
 func (d *socketEventDelivery) refresh(ctx context.Context) bool {
@@ -488,38 +543,27 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 			return errSocketEventLogChanged
 		}
 		page[i].Event = event
+		if page[i].Encoded, err = core.EncodeLiveEvent(event); err != nil {
+			return err
+		}
 	}
 	hidden, err := d.hiddenEvents(page)
 	if err != nil {
 		return err
 	}
-	var viewer model.Viewer
-	var seesUnknownReplySource func() bool
-	var resolved bool
-	for i, event := range rows {
-		if _, skip := slices.BinarySearch(hidden, event.ID); skip {
+	names, err := d.namesOf(page, hidden)
+	if err != nil {
+		return err
+	}
+	for i := range page {
+		if _, skip := slices.BinarySearch(hidden, page[i].Event.ID); skip {
 			frames[i].Wire.Event = nil
 			continue
 		}
-		if !contracts.ProjectableDispatchRelationships(event.Type).Needed() {
-			continue
-		}
-		if !resolved {
-			viewer, seesUnknownReplySource, err = d.eventProjection()
-			if err != nil {
-				return err
-			}
-			resolved = true
-		}
-		if seesUnknownReplySource != nil {
-			if _, err := d.server.ProjectEventRelationships(d.ctx, &event, viewer, seesUnknownReplySource); err != nil {
-				return err
-			}
-		}
-		frames[i].Wire.Event, err = core.EncodeLiveEvent(event)
-		if err != nil {
+		if err := d.cut(&page[i], &names); err != nil {
 			return err
 		}
+		frames[i].Wire.Event = page[i].Encoded
 	}
 	return nil
 }

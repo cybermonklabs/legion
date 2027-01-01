@@ -98,7 +98,7 @@ export function ProjectsSection(): ReactNode {
         <div className="mt-6">
           <QueryError
             message="Couldn't load projects."
-            onRetry={() => void projects.refetch()}
+            onRetry={() => projects.refetch()}
             retrying={projects.isFetching}
           />
         </div>
@@ -156,7 +156,7 @@ export function ProjectsSection(): ReactNode {
             <div className="mt-4">
               <QueryError
                 message="Couldn't load the default assignees."
-                onRetry={() => void defaults.refetch()}
+                onRetry={() => defaults.refetch()}
                 retrying={defaults.isFetching}
               />
             </div>
@@ -164,7 +164,7 @@ export function ProjectsSection(): ReactNode {
 
           {}
           <form
-            className={`mt-6 grid gap-4 rounded-xl border p-4 sm:grid-cols-[1fr_2fr_1fr_auto] sm:items-end ${borderDefault}`}
+            className={`mt-6 grid gap-4 rounded-lg border p-4 sm:grid-cols-[1fr_2fr_1fr_auto] sm:items-end ${borderDefault}`}
             onSubmit={submitProject}
           >
             <Field label="Key">

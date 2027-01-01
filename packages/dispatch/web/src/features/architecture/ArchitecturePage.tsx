@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, CLEARANCE_FOR_32 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -50,6 +50,7 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
+  pressClearance,
   surfaceBg,
   textMutedOnSurface,
   textSecondaryOnCanvas,
@@ -170,7 +171,7 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     return (
       <QueryError
         message="Could not load the architecture."
-        onRetry={() => void tree.refetch()}
+        onRetry={() => tree.refetch()}
         retrying={tree.isFetching}
       />
     );
@@ -392,7 +393,9 @@ function ArchitectureTreeView({
   const path = levelId === null ? [] : componentPath(index, levelId);
   return (
     <div className="space-y-4" data-testid="architecture-pane">
-      <header className={`space-y-1 text-sm ${textSecondaryOnCanvas}`}>
+      <header
+        className={`flex flex-col gap-y-1 text-sm ${CLEARANCE_FOR_32} ${textSecondaryOnCanvas}`}
+      >
         {sources.map((source) => (
           <SourceLine
             key={source.repo}
@@ -402,7 +405,10 @@ function ArchitectureTreeView({
             source={source}
           />
         ))}
-        <p className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="architecture-scope">
+        <p
+          className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${CLEARANCE_FOR_32}`}
+          data-testid="architecture-scope"
+        >
           <span>
             {tree.totals.issues_done}/{tree.totals.issues_total} issues done
           </span>
@@ -555,7 +561,9 @@ function SourceLine({
   const refreshing = refreshingRepo === source.repo;
   return (
     <div data-testid="architecture-source">
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:min-h-11">
+      <p
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:min-h-11 ${pressClearance}`}
+      >
         <span className={`font-medium ${textSecondaryOnCanvas}`}>
           {source.repo}/{source.branch}
         </span>
@@ -666,7 +674,7 @@ function ComponentRow({
       <article
         aria-current={selected ? "true" : undefined}
         aria-label={`${component.title}, ${tone === "external" ? "external" : tone === "no-work" ? "no tracked work" : `${component.done}/${component.total} issues done`}`}
-        className={`rounded-xl border p-3 ${surfaceBg} ${cardHoverBorder} ${rowFocusRing} ${
+        className={`rounded-lg border p-3 ${surfaceBg} ${cardHoverBorder} ${rowFocusRing} ${
           distrusted
             ? `border-dashed ${trustWarningBorder}`
             : selected
@@ -717,14 +725,14 @@ function ComponentRow({
             </div>
             {tone === "external" ? (
               <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
+                className={`inline-flex min-h-5 shrink-0 items-center rounded-full px-2 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
               >
                 external
               </span>
             ) : null}
             {tone === "done-with-gaps" ? (
               <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
+                className={`inline-flex min-h-5 shrink-0 items-center rounded-full px-2 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
               >
                 contains components with no tracked work
               </span>

@@ -59,7 +59,7 @@ func TestEachPostForASessionIsSentWithTheProjectOfItsEvent(t *testing.T) {
 		onMessage  bool
 	}{
 		{name: "a mention in a comment on an issue", want: "TEST", post: comment(func(t *testing.T, handler http.Handler) string {
-			return "/api/v1/issues/" + apitest.CreateInteractionIssue(t, handler, "TEST", "A mention", "before").Key + "/comments"
+			return "/api/v2/issues/" + apitest.CreateInteractionIssue(t, handler, "TEST", "A mention", "before").Key + "/comments"
 		})},
 		{name: "a mention in a comment on a project's document", want: "CORE", post: comment(func(t *testing.T, handler http.Handler) string {
 			if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "CORE", "name": "Core"}, "alice"); response.Code != http.StatusCreated {
@@ -69,7 +69,7 @@ func TestEachPostForASessionIsSentWithTheProjectOfItsEvent(t *testing.T) {
 		})},
 		{name: "a message on an issue", want: "TEST", onMessage: true, post: func(t *testing.T, handler http.Handler) string {
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A message", "before")
-			return requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+			return requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 				"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
 			}, "alice")).ID
 		}},
@@ -109,14 +109,14 @@ func TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy(t *testin
 		{name: "a mention", retryMode: "steer", keys: func(id string) [2]string {
 			return [2]string{id + ":session:s1:steer", id + ":session:s1:steer:2"}
 		}, post: func(t *testing.T, handler http.Handler, issue string) (string, string) {
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 				"body": "[planner](dispatch://agent/s1) " + long,
 			}, "alice")
 			if response.Code != http.StatusCreated {
 				t.Fatalf("comment: status=%d body=%s", response.Code, response.Body.String())
 			}
 			id := apitest.DecodeBody[model.Comment](t, response).ID
-			return id, "/api/v1/comments/" + id + "/deliveries"
+			return id, "/api/v2/comments/" + id + "/deliveries"
 		}, state: func(t *testing.T, database *store.Store, id string, attempt int) string {
 			attempts := testserver.SettledCommentDeliveries(t, database, id)
 			if len(attempts) != attempt {
@@ -127,10 +127,10 @@ func TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy(t *testin
 		{name: "a message", retryMode: "aside", keys: func(id string) [2]string {
 			return [2]string{id + ":steer", id + ":aside"}
 		}, post: func(t *testing.T, handler http.Handler, issue string) (string, string) {
-			id := requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
+			id := requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/messages", map[string]any{
 				"body": long, "target": "session:s1", "delivery": "steer",
 			}, "alice")).ID
-			return id, "/api/v1/messages/" + id + "/deliveries"
+			return id, "/api/v2/messages/" + id + "/deliveries"
 		}, state: func(t *testing.T, database *store.Store, id string, attempt int) string {
 			return testserver.SettledMessageDelivery(t, database, id, attempt).State
 		}},
@@ -221,7 +221,7 @@ func TestAQueuedMessageIsStoredWhereTheSwitchPlacesIt(t *testing.T) {
 	}{
 		{"a message on an issue", "TEST", func(t *testing.T, handler http.Handler) model.Message {
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A message", "before")
-			return requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+			return requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 				"body": "Can this ship?", "target": "session:ghost", "delivery": "steer",
 			}, "alice"))
 		}},

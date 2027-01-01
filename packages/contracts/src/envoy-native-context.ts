@@ -25,10 +25,14 @@ export function isOnBehalfOf(value: unknown): value is string {
   );
 }
 
-/** A session with no owner has owner `""`, and one with no binding has generation 0. `on_behalf_of` is
- *  who stands behind the session: one opaque text, which a reader only compares. Every member is
- *  required, so a caller that holds one of them cannot leave it out. An error about a member names its
- *  rule and never its text, since `on_behalf_of` is personal data and errors are logged. */
+export const TOKEN_MEMBERS = ["full", "limited"] as const;
+export type TokenMember = (typeof TOKEN_MEMBERS)[number];
+
+/** A session with no owner has owner `""`, one with no binding has generation 0, and one whose rights
+ *  have no `member` has member `""`. `on_behalf_of` is who stands behind the session: one opaque text,
+ *  which a reader only compares. Every member is required, so a caller that holds one of them cannot
+ *  leave it out. An error about a member names its rule and never its text, since `on_behalf_of` is
+ *  personal data and errors are logged. */
 export interface EnvoyContextAuthority {
   readonly scope: string;
   readonly read_only: boolean;
@@ -36,6 +40,7 @@ export interface EnvoyContextAuthority {
   readonly owner: string;
   readonly binding_generation: number;
   readonly on_behalf_of: string;
+  readonly member: TokenMember | "";
 }
 
 export function contextId(sid: string, authority: EnvoyContextAuthority): string {
@@ -49,12 +54,13 @@ export function contextId(sid: string, authority: EnvoyContextAuthority): string
       owner: authority.owner,
       binding_generation: authority.binding_generation,
       on_behalf_of: authority.on_behalf_of,
+      member: authority.member,
     })
   );
 }
 
 export function contextText(sid: string, authority: EnvoyContextAuthority): Uint8Array {
-  const { scope, projects, owner, on_behalf_of } = authority;
+  const { scope, projects, owner, on_behalf_of, member } = authority;
   const generation = authority.binding_generation;
   refuseIllFormed([sid, scope, ...projects]);
   if (owner !== "" && !isContextOwner(owner)) {
@@ -62,6 +68,9 @@ export function contextText(sid: string, authority: EnvoyContextAuthority): Uint
   }
   if (!isOnBehalfOf(on_behalf_of)) {
     throw new Error(`a context names an on_behalf_of that is not ${ON_BEHALF_OF_RULE}`);
+  }
+  if (member !== "" && !TOKEN_MEMBERS.includes(member)) {
+    throw new Error(`a context names a member that is neither ${TOKEN_MEMBERS.join(" nor ")}`);
   }
   if (!isWholeNumber(generation, JSON_SEQUENCE_MAX)) {
     throw new Error(
@@ -78,6 +87,7 @@ export function contextText(sid: string, authority: EnvoyContextAuthority): Uint
       owner,
       generation,
       on_behalf_of,
+      ...(member === "" ? [] : [member]),
     ])
   );
 }

@@ -135,7 +135,11 @@ func passHandoverPause(t *testing.T, clk *clocktest.Fake, pause time.Duration) {
 
 func startDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) <-chan error {
 	ended := make(chan error, 1)
-	go func() { ended <- drainKeptRole(ctx, cfg, role, now) }()
+	go func() {
+		if err := drainKeptRole(ctx, cfg, role, now); !testwait.PastGiveUp(ctx) {
+			ended <- err
+		}
+	}()
 	return ended
 }
 
@@ -162,39 +166,22 @@ func endedOrPaused(t *testing.T, clk *clocktest.Fake, pause time.Duration, ended
 	})
 }
 
-type claimPauseClock struct {
-	*clocktest.Fake
-	paused chan struct{}
-}
-
-func newClaimPauseClock() *claimPauseClock {
-	return &claimPauseClock{Fake: clocktest.New(time.Now()), paused: make(chan struct{})}
-}
-
-func (c *claimPauseClock) Sleep(ctx context.Context, pause time.Duration) error {
-	if pause != bus.KeptRoleClaimWindow {
-		return c.Fake.Sleep(ctx, pause)
-	}
-	select {
-	case c.paused <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	return c.Fake.Sleep(ctx, pause)
-}
-
-func endedOrClaimPaused(t *testing.T, clk *claimPauseClock, ended <-chan error) handoverEnd {
+func endedOrAsleep(t *testing.T, sleeps *clocktest.Fake, ended <-chan error) (wakes time.Time, end handoverEnd) {
 	t.Helper()
-	return testwait.Until(t, "the handover to end or begin its busy-claim pause", func() (handoverEnd, bool) {
+	testwait.Eventually(t, "the handover to end or to sleep before it looks again", func() bool {
 		select {
 		case err := <-ended:
-			return handoverEnd{err: err}, true
-		case <-clk.paused:
-			return handoverEnd{paused: true}, true
+			end = handoverEnd{err: err}
+			return true
 		default:
-			return handoverEnd{}, false
 		}
+		armed := sleeps.Armed()
+		if end.paused = len(armed) != 0; end.paused {
+			wakes = slices.MinFunc(armed, time.Time.Compare)
+		}
+		return end.paused
 	})
+	return wakes, end
 }
 
 func (l *keptLaneUnderClaim) keys() []string {
@@ -691,6 +678,7 @@ func claimRoleBeyondTheSessionCacheOn(t *testing.T, harness listenerDeliveryHarn
 	if err != nil {
 		t.Fatalf("open the registry that registers the holder: %v", err)
 	}
+	t.Cleanup(writer.StopWatch)
 	if err := writer.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", holder, err)
 	}

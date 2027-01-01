@@ -28,21 +28,38 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	key := testserver.CreateTestIssue(t, handler, "LINK", "Linked")
 	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+key, "notes.md", "# Notes\n\nOne.\n").Artifact
+	handoffs := uuid.NewString() + "," + uuid.NewString()
 	for _, test := range []struct{ what, method, target, want string }{
 		{"a route of its own", http.MethodGet, "/api/v1/issues/" + key, "/api/v2/issues/" + key},
+		{"a list whose successor asks one state of it", http.MethodGet, "/api/v1/issues/" + key + "/proposed", "/api/v2/issues/" + key + "/nodes?state=proposed"},
 		{"a row that became a filter", http.MethodGet, "/api/v1/issues/" + key + "/artifacts/" + notes.Slug,
 			"/api/v2/issues/" + key + "/artifacts?slug=" + url.QueryEscape(notes.Slug)},
 		{"a row whose successor binds its path", http.MethodGet, "/api/v1/me/documents/" + notes.ID + "/read",
 			"/api/v2/me/marks/document/" + notes.ID},
 		{"a list", http.MethodGet, "/api/v1/issues/" + key + "/asks?thread=1", "/api/v2/issues/" + key + "/asks"},
 		{"a form of a list that became a log", http.MethodGet, "/api/v1/issues/" + key + "/asks?thread=1&order=activity", "/api/v2/issues/" + key + "/ask-threads"},
+		{"the threads of the comments by their last activity", http.MethodGet, "/api/v1/issues/" + key + "/comments?order=activity", "/api/v2/issues/" + key + "/comment-threads"},
+		{"the threads of the messages by their last activity", http.MethodGet, "/api/v1/issues/" + key + "/messages?order=activity", "/api/v2/issues/" + key + "/message-threads"},
 		{"a refusal of a route of its own", http.MethodGet, "/api/v1/issues/LINK-404", "/api/v2/issues/LINK-404"},
 		{"a row the INFRA-979 tree serves in both versions", http.MethodGet, "/api/v1/settings/delivery", "/api/v2/settings/delivery"},
+		{"the bodies of its handoffs", http.MethodGet, "/api/v1/issues/" + key + "/handoffs/bodies?ids=" + handoffs,
+			"/api/v2/issues/" + key + "/handoffs/bodies?ids=" + url.QueryEscape(handoffs)},
+		{"a project's spec check results", http.MethodGet, "/api/v1/projects/LINK/results?commit=" + apitest.HeadCommit,
+			"/api/v2/projects/LINK/spec-check-results?commit=" + apitest.HeadCommit},
+		{"the write of a spec check result", http.MethodPost, "/api/v1/projects/LINK/results", "/api/v2/projects/LINK/spec-check-results"},
+		{"a path that became a query", http.MethodGet, "/api/v1/merge-window/repos/acme/window/tail", "/api/v2/merge-window/tail?repo=acme/window"},
 		{"the index", http.MethodGet, "/api/v1", "/api/v2"},
 	} {
 		response := apitest.DispatchRequest(t, handler, test.method, test.target, nil, "alice")
 		if got := response.Header().Values("Link"); !slices.Equal(got, []string{apitest.SuccessorLinkOf(test.want)}) {
 			t.Errorf("%s: %s %s answered %d with Link %q, want %q", test.what, test.method, test.target, response.Code, got, apitest.SuccessorLinkOf(test.want))
+		}
+		if test.method != http.MethodGet {
+			continue
+		}
+		linked, _, _ := strings.Cut(strings.TrimPrefix(response.Header().Get("Link"), "<"), ">")
+		if followed := apitest.DispatchRequest(t, handler, http.MethodGet, linked, nil, "alice"); followed.Code == http.StatusBadRequest {
+			t.Errorf("%s: GET %s links %s, which answers 400 %s", test.what, test.target, linked, followed.Body.String())
 		}
 	}
 	v2 := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice")
@@ -64,19 +81,15 @@ func TestARouteAwaitingItsV2RouteLinksV2(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	testserver.CreateTestIssue(t, handler, "AWAIT", "Awaiting")
-	const commit = "0123456789abcdef0123456789abcdef01234567"
 	for _, test := range []struct {
 		what, method, target string
-		body                 any
 		status               int
 		code                 string
 	}{
-		{"the read", http.MethodGet, "/api/v1/projects/AWAIT/results?commit=" + commit, nil, http.StatusOK, ""},
-		{"the read with no commit", http.MethodGet, "/api/v1/projects/AWAIT/results", nil, http.StatusBadRequest, "INVALID_QUERY"},
-		{"the write by a person", http.MethodPost, "/api/v1/projects/AWAIT/results",
-			map[string]string{"commit": commit, "check": "p-1", "verdict": "pass"}, http.StatusForbidden, "RESULTS_SCOPE_REQUIRED"},
+		{"the read", http.MethodGet, "/api/v1/projects/AWAIT/spec-sources", http.StatusOK, ""},
+		{"the read of no project", http.MethodGet, "/api/v1/projects/NOPE/spec-sources", http.StatusNotFound, "NOT_FOUND"},
 	} {
-		response := apitest.DispatchRequest(t, handler, test.method, test.target, test.body, "alice")
+		response := apitest.DispatchRequest(t, handler, test.method, test.target, nil, "alice")
 		if refusal := apitest.GateRefusalOf(response); response.Code != test.status || refusal.Code != test.code {
 			t.Errorf("%s: %s %s answered %d %s, want %d %s", test.what, test.method, test.target, response.Code, response.Body.String(), test.status, test.code)
 		}
@@ -147,7 +160,7 @@ func TestEveryProjectsSourcesLinkEachProjectTheyHold(t *testing.T) {
 		t.Errorf("GET %s with no source answered %d %s with Link %q, want 200 and %q", target, none.Code, none.Body.String(), none.Header().Values("Link"), want)
 	}
 	for _, project := range []string{"CORE", "OPS"} {
-		if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}, "alice"); created.Code != http.StatusCreated {
+		if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": project}, "alice"); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 		}
 	}

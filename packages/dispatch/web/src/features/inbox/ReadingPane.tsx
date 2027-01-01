@@ -25,7 +25,8 @@ import type { ApprovalFootPress } from "../ask-body/AskBody";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
-import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
+import { liveTextQueryOptions } from "../doc/live-text";
+import { ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
@@ -102,11 +103,13 @@ function ApprovalFoot({
   ask,
   onAnswered,
   refusal,
+  versionHeld,
   ...press
 }: ApprovalFootPress & {
   artifact: Artifact | undefined;
   ask: InboxRow;
   onAnswered: AskAnswered;
+  versionHeld: boolean;
 }): ReactNode {
   const documents = useRequestDocuments(ask.approval, artifact !== undefined);
   return (
@@ -116,6 +119,7 @@ function ApprovalFoot({
       documents={documents}
       noteRefusal={refusal}
       onAnswered={onAnswered}
+      versionHeld={versionHeld}
       {...press}
     />
   );
@@ -520,7 +524,13 @@ function ApprovalBody({
           artifact === undefined && failed
             ? undefined
             : (press) => (
-                <ApprovalFoot artifact={artifact} ask={ask} onAnswered={onAnswered} {...press} />
+                <ApprovalFoot
+                  artifact={artifact}
+                  ask={ask}
+                  onAnswered={onAnswered}
+                  versionHeld={versionHold !== null}
+                  {...press}
+                />
               )
         }
         approvalHold={versionHold}

@@ -54,7 +54,6 @@ readonly session
 
 work_dir
 cli_env
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 closed=0
@@ -109,11 +108,11 @@ request() {
   if [[ "$1" == person ]]; then
     auth=(-b "$work/jar" -H "Origin: $origin")
   else
-    auth=(-H "@$work/auth")
+    auth=(-H @-)
   fi
   [[ $# -lt 4 ]] || data=(-H 'Content-Type: application/json' --data-binary "$4")
   status="$(curl -sS -X "$2" -o "$work/body" -w '%{http_code}' "${auth[@]}" "${data[@]}" \
-    "$base$3" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+    "$base$3" 2>"$work/curl" < <(bearer))" || status="curl failed: $(<"$work/curl")"
 }
 
 send() { request agent "$@"; }
@@ -677,7 +676,7 @@ case "$component_source" in
       "this server has no architecture source: COMPONENT_SOURCE=existing needs one"
     pick=""
     for component_project in "${source_projects[@]}"; do
-      get "/api/v1/projects/$component_project/architecture"
+      get "/api/v2/projects/$component_project/architecture"
       want_status 200 R12 "read $component_project's architecture"
       pick="$(jq -r '[.components[].id] as $ids
         | first(.components[] | select(.parent != null and (.parent | IN($ids[])))
@@ -1382,14 +1381,14 @@ wait_until() {
 }
 
 a9_coverage_filled() {
-  get "/api/v1/search/coverage"
+  get "/api/v2/search-coverage"
   [[ "$status" != 503 || "$(jq -r '.code // ""' "$work/body" 2>/dev/null)" != SEARCH_COVERAGE_NOT_FILLED ]]
 }
 wait_until A9 "the server's coverage counts are filled" 120 a9_coverage_filled
 want_status 200 A9 "read meaning search's coverage"
 a9_identity="$(jq -r '.identity // ""' "$work/body")"
 if [[ -z "$a9_identity" ]]; then
-  printf 'SKIP: A9 this server has no embedder (GET /api/v1/search/coverage answers identity null), so no window is embedded and neither the passage at the end of a long block nor an ask option can be found by meaning; run against a server with an embedder configured, or the local harness, which sets DISPATCH_DEV_EMBEDDER=1\n'
+  printf 'SKIP: A9 this server has no embedder (GET /api/v2/search-coverage answers identity null), so no window is embedded and neither the passage at the end of a long block nor an ask option can be found by meaning; run against a server with an embedder configured, or the local harness, which sets DISPATCH_DEV_EMBEDDER=1\n'
 else
   a9_filler="The quarry crew logs its shift here: winch cables inspected, ladder bolts torqued, \
 drainage sumps pumped, floodlight housings cleaned, radio batteries swapped, haul road graded, \
@@ -1420,17 +1419,17 @@ pelicans hum beneath a frosted chapel."
 
   a9_query="vermilion kestrel lanterns winching gantry marmalade pelicans hum frosted chapel"
   a9_passage_found() {
-    get "/api/v1/search?q=$(q "$a9_query")&project=$(q "$project")"
+    get "/api/v2/search-results?q=$(q "$a9_query")&project=$(q "$project")"
     [[ "$status" == 200 ]] || return 1
     [[ "$(jq -r --arg d "$a9_doc_id" --arg b "$a9_block_id" \
-      '[.results[] | select(.kind == "document" and .id == $d and .block_id == $b)] | length' \
+      '[.items[] | select(.kind == "document" and .id == $d and .block_id == $b)] | length' \
       "$work/body")" != 0 ]]
   }
   wait_until A9 "a search by meaning finds the passage at the end of the long block" \
     180 a9_passage_found
   expect A9 "the hit names that block, which only the meaning list sets" \
     "$(jq -cn --arg b "$a9_block_id" '[$b]')" \
-    --arg d "$a9_doc_id" '[.results[] | select(.kind == "document" and .id == $d) | .block_id]'
+    --arg d "$a9_doc_id" '[.items[] | select(.kind == "document" and .id == $d) | .block_id]'
 
   a9_option="Hoist the beacon over the winching gantry at dawn"
   run A9 "an ask whose option is one line" ask --issue "$child" \
@@ -1443,10 +1442,10 @@ pelicans hum beneath a frosted chapel."
   ask_parts A9 "read the parts of the ask the search reads" "$a9_ask"
   a9_option_part="${option_parts[0]}"
   a9_option_found() {
-    get "/api/v1/search?q=$(q "$a9_option")&project=$(q "$project")"
+    get "/api/v2/search-results?q=$(q "$a9_option")&project=$(q "$project")"
     [[ "$status" == 200 ]] || return 1
     [[ "$(jq -r --arg a "$a9_ask" --arg b "$a9_option_part" \
-      '[.results[] | select(.kind == "ask" and .id == $a and .block_id == $b)] | length' \
+      '[.items[] | select(.kind == "ask" and .id == $a and .block_id == $b)] | length' \
       "$work/body")" != 0 ]]
   }
   wait_until A9 "a search for the option's text names that option ($a9_option_part)" \

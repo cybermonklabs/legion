@@ -1,6 +1,11 @@
-import type { Suggestions, WriteSuggestion } from "./dispatch-api";
+import type { Suggestions } from "./dispatch-api-v2";
 
-export type RelatedCheckForm =
+type RelatedCheck<Row> = Pick<
+  Suggestions,
+  "missing" | "outcome" | "search" | "search_note" | "search_query"
+> & { readonly related: readonly Row[] | null };
+
+export type RelatedCheckForm<Row> =
   | {
       readonly form: "not_made";
       readonly reason: string;
@@ -9,11 +14,11 @@ export type RelatedCheckForm =
   | {
       readonly form: "items";
       readonly mode: string | undefined;
-      readonly related: readonly WriteSuggestion[];
+      readonly related: readonly Row[];
     }
   | { readonly form: "nothing"; readonly mode: string | undefined };
 
-export function relatedCheckFormOf(suggestions: Suggestions): RelatedCheckForm {
+export function relatedCheckFormOf<Row>(suggestions: RelatedCheck<Row>): RelatedCheckForm<Row> {
   const { outcome, missing } = suggestions;
   const searchQuery = suggestions.search_query;
   if (outcome === "not_made" || (outcome === undefined && missing !== undefined)) {
@@ -41,7 +46,9 @@ export function relatedCheckFormOf(suggestions: Suggestions): RelatedCheckForm {
   };
 }
 
-export function relatedCheckModeWords(suggestions: Suggestions): string | undefined {
+export function relatedCheckModeWords(
+  suggestions: Pick<Suggestions, "search" | "search_note">
+): string | undefined {
   const { search, search_note: note } = suggestions;
   if (search === undefined) return undefined;
   if (search === "meaning_and_keywords") return "meaning and keywords";

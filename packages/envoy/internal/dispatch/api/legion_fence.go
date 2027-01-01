@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -39,7 +42,6 @@ const (
 	raiseOutcomeUnchanged  = "unchanged"
 	raiseOutcomeBusy       = "busy"
 	raiseOutcomeNotChecked = "not_checked"
-	raiseOutcomeInput      = "input"
 )
 
 const legionFenceRefusedMessage = "dispatch: the Legion fence refused a daemon's write"
@@ -83,7 +85,7 @@ func parseLegionEpoch(header http.Header, project string) (epoch int64, named bo
 	}
 	if key != project {
 		return 0, false, core.Errorf(apicode.EpochInput,
-			"%s %q names project %s, and this write's credential proves the session of the Legion daemon of %s, whose epoch it names on every write",
+			"%s %q names project %s, and this is a write of the Legion daemon of %s, which names its own project and epoch on every write",
 			contracts.LegionEpochHeader, values[0], key, project)
 	}
 	return epoch, true, nil
@@ -94,21 +96,21 @@ func (s *server) legionDaemonProject(r *http.Request) (project string, daemon bo
 	if err != nil || !broker {
 		return "", false, err
 	}
-	project, daemon = core.DaemonSessionProject(actor)
+	project, daemon = core.DaemonWriteProject(actor)
 	return project, daemon, nil
 }
 
 func (s *server) fenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
-	if s.FenceMounted != nil {
-		s.FenceMounted(name)
-	}
+	s.Hooks.RunBeforeFenceMount(name)
 	if refuses := core.CallerKindFactsOf(route.Caller.Kind).FenceRefuses; refuses != nil {
 		return s.refusingGate(route, refuses, handler)
 	}
-	judgedTransaction := func(outcome string, stale *legion.StaleEpochError) {
+	admitted := s.RecordBorrowedSession(handler)
+	judgedTransaction := func(ctx context.Context, outcome string, stale *legion.StaleEpochError) {
 		s.countFenceCheck(fenceCheckTransaction, outcome)
 		if stale != nil {
+			core.KeepFenceRefusal(ctx, stale)
 			slog.Info(legionFenceRefusedMessage, "route", name, "project", stale.Project, "epoch", stale.Epoch, "named", stale.Epoch > 0,
 				"fence", stale.Fence, "code", apicode.StaleEpoch.Name(), "check", fenceCheckTransaction)
 		}
@@ -147,12 +149,12 @@ func (s *server) fenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc
 			s.WriteHandlerError(w, r, refusal)
 			return
 		}
-		fenced := r.WithContext(core.WithFencedWrite(store.WithFenceStep(r.Context(),
-			legion.TransactionStep(project, epoch, judgedTransaction, s.AfterFenceGate)), project, epoch))
-		if s.AfterFenceCheck != nil {
-			s.AfterFenceCheck()
-		}
-		handler(w, fenced)
+		write := core.WithFencedWrite(r.Context(), project, epoch)
+		fenced := r.WithContext(store.WithFenceStep(write, legion.TransactionStep(project, epoch, func(outcome string, stale *legion.StaleEpochError) {
+			judgedTransaction(write, outcome, stale)
+		}, s.FenceStepHooks)))
+		s.Hooks.RunAfterFenceCheck()
+		admitted(w, fenced)
 	}
 }
 
@@ -176,47 +178,6 @@ func judgeLegionEpoch(project string, epoch int64, named bool, fence int64) (str
 	return legion.OutcomePassed, nil
 }
 
-func (s *server) refuseFenceInput(handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if input := core.V2Body[putLegionFenceInput](r); input.Epoch < 1 {
-			s.JudgedRaise(r.PathValue("key"), raiseOutcomeInput, "code", apicode.FenceInput.Name())
-			core.WriteError(w, r, apicode.FenceInput, "epoch must be a whole number from 1 to 9223372036854775807")
-			return
-		}
-		handler(w, r)
-	}
-}
-
-type putLegionFenceInput struct {
-	Epoch fenceEpoch `json:"epoch" required:"true"`
-}
-
-type fenceEpoch int64
-
-// UnmarshalJSON reads data, any JSON value, as an epoch: an integer literal that int64 holds and
-// that is 1 or more is that epoch, and every other value is 0. It refuses nothing.
-func (e *fenceEpoch) UnmarshalJSON(data []byte) error {
-	value, err := strconv.ParseInt(string(data), 10, 64)
-	if err != nil || value < 1 {
-		value = 0
-	}
-	*e = fenceEpoch(value)
-	return nil
-}
-
-// JSONSchemaBytes is the schema the OpenAPI emitter writes for the epoch (jsonschema-go's
-// RawExposer): an integer of 1 or more. refuseFenceInput holds a value to less than the schema
-// says, an integer literal that int64 holds (UnmarshalJSON), so 1.0, 1e0 and a value past
-// 9223372036854775807 answer 400 FENCE_INPUT too.
-func (fenceEpoch) JSONSchemaBytes() ([]byte, error) {
-	return []byte(`{"type":"integer","minimum":1}`), nil
-}
-
-// InlineJSONSchema marks the schema to be written where the epoch stands rather than declared
-// under a name of its own (jsonschema-go's SchemaInliner): an epoch is an integer, and no client
-// imports a name for it.
-func (fenceEpoch) InlineJSONSchema() {}
-
 type legionFenceAnswer struct {
 	Project  string     `json:"project"`
 	Epoch    int64      `json:"epoch"`
@@ -235,12 +196,12 @@ const (
 
 func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("key")
-	epoch := int64(core.V2Body[putLegionFenceInput](r).Epoch)
+	epoch := int64(core.V2Body[core.PutLegionFenceInput](r).Epoch)
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	raised, err := legion.RaiseFence(r.Context(), s.Deps.Store.Pool, project, epoch, caller.ID, legion.RaiseHooks{AfterGate: s.AfterRaiseGate})
+	raised, err := legion.RaiseFence(r.Context(), s.Deps.Store.Pool, project, epoch, caller.ID, s.FenceRaiseHooks)
 	var notChecked *legion.FenceNotCheckedError
 	switch {
 	case errors.As(err, &notChecked):
@@ -286,4 +247,15 @@ func (s *server) getLegionFence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answerLegionFence(fence))
+}
+
+func (s *server) refuseUnseenProject(ctx context.Context, actor model.Actor, key string) error {
+	viewer, err := s.ViewerAt(ctx, actor)
+	if err != nil {
+		return err
+	}
+	if _, sees := slices.BinarySearch(viewer.Sees, key); !sees {
+		return core.ErrProjectNotFound()
+	}
+	return nil
 }

@@ -10,6 +10,8 @@ keeps it healthy. The daemon runs on a host (or in a pod) that the agents' pods 
 issue it starts runs as one [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) pod
 in your cluster, from one published worker image, and every agent of that issue runs in it.
 
+For an Amazon deployment, prepare the cluster and worker nodes with [Running Legion on Amazon EKS](/legion/legion/running-legion-on-amazon/).
+
 ## What you need
 
 | Piece | What Legion needs from it |
@@ -187,6 +189,8 @@ rate reading below. It reads no merge state, no merge queue, no conflict of a pu
 blocker's pull request.
 Each launch uses its repository role file, `.legion/roles/<role>.md`, at the default-branch commit the daemon knows.
 Where the webhook listener runs with `ENVOY_GITHUB_REPOSITORY_CACHE=on`, a push to that branch of that repository clears the head the daemon holds, so the next launch reads it again; without such a push, the daemon reads the head again once its last read is 30 minutes old.
+When GitHub's rate limit refuses that head read, the daemon reads the head again only once the limit ends or a push clears it, as above.
+The daemon takes the limit to end after the wait GitHub's `Retry-After` names (at most a day); with no requests left, at the `X-RateLimit-Reset` time (at most an hour away); otherwise after a minute.
 It rechecks a repository's default branch on demand after a rename, transfer or default branch edit notification, or after 24 hours without a check.
 The daemon logs a warning if its broker grant cannot subscribe to the cache notifications and continues to recheck on demand.
 A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later.
@@ -395,9 +399,9 @@ Set `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR` to a TCP `host:port` in the enviro
 `legion start`. An unset or empty value opens no quota port. The daemon refuses to start if it
 cannot bind the address or if it runs without its own workflow GitHub counting transport.
 The daemon reserves the port before booting the workflow and releases it if startup fails.
-Scrape `GET /metrics` on that separate listener. It serves quota metrics only, without
-authentication, so use an address reachable only from the scraper. Do not expose it through
-the daemon API, the worker stream, or a public service.
+Scrape `GET /metrics` on that separate listener.
+It serves the quota metrics and, on a Kubernetes project whose issue Sandboxes keep volumes, the `legion_kept_volume_*` metrics, without authentication, so use an address reachable only from the scraper.
+Do not expose it through the daemon API, the worker stream, or a public service.
 
 The `github_api_rate_limit_*` metrics come from real upstream replies to the daemon's existing
 GitHub traffic, including boot requests. Each reported reset keeps its highest observed
@@ -454,8 +458,7 @@ unfinished or unpriced judged-caller attempts and unbounded timeout penalties pr
 each upper amount within budget, and `FAIL`/exit 3 requires a lower amount above budget. Do not
 run through `go run`, which loses those nonzero exit statuses. Other callers' evidence stays
 separate, sampled installation-wide usage is never a caller charge, and old reading-only inputs
-remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md` holds the full versioned schemas,
-result fields and the shared fixtures that the emitters' tests and the command use.
+remain `UNKNOWN`.
 
 `scripts/github-apps/create.ts` registers all three from the manifests beside it:
 `scripts/github-apps/implement.json` and `review.json` carry no webhook. The implement App
@@ -619,8 +622,9 @@ Dispatch read them, delete the files, then install every App from
   under `controller: daemon`, the controller's pod are counted; `admission_cap` counts the issues
   the daemon has started rather than the pods. An issue can keep its pod with no slot through
   `accepting`, `retro` and `merging` if the effective review approval of its head does not bind
-  a slot, in `verifying` from its merge on to its own close, or while it has given back its slot
-  to wait on another issue
+  a slot, in `verifying` from its merge on to its own close, or on the two paths that do not yet
+  keep a slot through a wait: outside the task path, a declared wait once no other step of the
+  issue has work, or a wait on another issue; and a parent in `awaiting_children`
   ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   An issue pod the pool cannot place stays `Pending` until
   the daemon reads it dead and, once its launch failures run out, fails the claim.
@@ -655,12 +659,19 @@ Dispatch read them, delete the files, then install every App from
   - `pods`: get, list, watch; `pods/log`: get;
   - `services`: list, watch, so a launch checks its repository cache's Service is the cache's
     own before an issue pod is told its address;
-  - `events`: list;
+  - `events`: list, and create for the `KeptVolumeLimitReached` Event that
+    `runtime.kubernetes.sandbox.microvm.keep_volume_limit` writes on a Sandbox it made without a
+    kept claim (without create the daemon logs the missing Event and goes on);
   - and a cluster-scoped get on the CRD `sandboxes.agents.x-k8s.io` and a get on the Deployment
     `agent-sandbox-controller` in `agent-sandbox-system`.
 
   The daemon never creates or deletes a pod and has no volume permissions: Agent Sandbox does
   both.
+- **A grant for the caller record**, only where `legion.yaml` sets the top-level `caller_records`
+  block: `configmaps` get and update, with `resourceNames: [<project>-callers]`, in the namespace
+  `model-gateway-callers`, in the cluster where the model gateway reads it. It has no create, no
+  delete, no list and no watch. The record, and what the daemon does without the grant, are in
+  `docs/kubernetes/configuration.md` in the repository, "Caller records".
 
 ## The worker image
 
@@ -713,10 +724,9 @@ What each part is for:
 
 - **`project`** is the Dispatch project key, and it must also be a key of `projects`, which names
   each Dispatch project the daemon runs ([its repositories](#the-projects-repositories) come from Dispatch).
-- **`projects.<KEY>.production_check`** (optional) decides whether the close of one of the
-  project's issues waits for a
-  [production check](/legion/legion/concepts/#the-production-check) after its merge, and which
-  role works it. It
+- **`projects.<KEY>.production_check`** (optional) names the role the daemon passes to Dispatch as
+  the `production_check_role` of each plan it imports
+  ([the production check](/legion/legion/concepts/#the-production-check)). It
   takes `off` or `tester`, and a project that names no key gets `tester`:
 
   ```yaml
@@ -725,22 +735,19 @@ What each part is for:
       production_check: tester
   ```
 
-  With `tester`, the first read of the issue's checks after its merge hands the tester the check's
-  first look in its session, a fresh one where the task had no tester step. An open production
-  check or retro can keep its session and pod after close. With `off`, no production check opens.
-  The loader refuses any other value and names the key and value it read. The check's record carries
-  the role it opened with, so changing the key leaves an open check with that role, and a check
-  opened before this release keeps the implementer.
-
-  The checking agent names its own next look, with `wake_at` on each `pending` report but the
-  check's last, and nothing else starts a look of a check. Between looks a message to the checking
-  role still reaches its saved session, and it starts no look. `projects.<KEY>.deploys` is still
+  With `off`, the daemon passes an empty role. The daemon opens no production check and starts no
+  look of one with either value. The loader refuses any other value and names the key and value it
+  read. `projects.<KEY>.deploys` is still
   accepted and read for nothing: the loader warns once per project that sets it, `legion start`
   logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
 - **`projects.<KEY>.review_on_github`** (optional) controls the review the project's reviewer submits
   on GitHub. With `approve`, the default, the reviewer submits `APPROVE` or `REQUEST_CHANGES`, and the
-  merger asks for a fresh approval after merging the base where the repository requires it. With
+  merger asks for a fresh approval after merging the base where the repository requires it. Where
+  GitHub still counts the earlier approval and it covers the pull request's changes, nobody asks for
+  a new one, and a clean merge needs no separate review. The reviewer checks a conflict resolved by
+  hand: it posts `COMMENT` when the resolution is correct and `REQUEST_CHANGES` when it has a
+  defect. With
   `comment`, the reviewer submits a `COMMENT` review and the merger asks the reviewer for no approval.
   In both modes the reviewer's Dispatch task report supplies the `pass` or `fail` verdict for the
   reviewed revision. GitHub's review continues to serve the repository's merge rules.
@@ -912,13 +919,17 @@ What each part is for:
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` normally runs the project's `default_steps`.
   An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance.
-  The owner of a `default` or `owner-alone` issue can change only the text of its work task:
-  `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
-  `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch
-  refuses it for the experiment group, the reason is "the recorded plan experiment allows only the
-  default work task's text to change".
-  The first step passes over an earlier plan without implementation work. If that would drop
-  unmerged work, it keeps the plan instead. In either case the `plan-not-taken` notice explains the choice.
+  One opened from a pull request gets only its owner's acceptance, which merges that pull request.
+  Once Legion has selected the arm's plan for a `default` or `owner-alone` issue, its owner can
+  change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch
+  from an earlier daemon's record.
+  `register_plan` answers a version of that plan that changes more with `409 PLAN_REFUSED`; where
+  Dispatch refuses it, the answer gives Dispatch's reason.
+  The first step passes over an earlier plan of steps without implementation work.
+  If that would drop unmerged work, it keeps the plan instead.
+  Legion passes over the owner's plan of tasks of a `default` issue only while the issue has no
+  task attempt and no recorded step, and keeps it otherwise.
+  In each case the `plan-not-taken` notice explains the choice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,
   whatever the file says later.
   An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at
@@ -1105,6 +1116,7 @@ What each part is for:
 - **`model_key_command`** (optional) names the shell command that prints a gateway credential for Claude Code roles.
   Give it a command such as `cat /path/to/key`.
   Claude Code runs the helper when it needs to refresh the credential.
+  Leave `ANTHROPIC_AUTH_TOKEN` unset in the role's environment when using `model_key_command`: Legion does not remove one that the deployment supplies.
 - **`runtime.kubernetes.pod.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds
   your own variables for every agent, and `OTEL_RESOURCE_ATTRIBUTES` is composed rather than
   refused.
@@ -1116,29 +1128,30 @@ What each part is for:
   daemon's own otherwise; the daemon's own `PATH`, and the `pane_env` `PATH` where you set one,
   must already start with `<state_dir>/bin`, and boot and `legion config check` refuse either when
   it does not.
-  `docs/deployment.md` ("The `runtime.tmux` block") lists every variable the runtime does set,
-  empty or keep out.
   Under Kubernetes it is the second such name beside `PI_CONFIG_FILES`, whose overlays
   each role's own are added after; under tmux `PI_CONFIG_FILES` is the runtime's own and refused
   in `pane_env` — the overlays there are `runtime.tmux.pi_config_files` — so the attributes are
   the one composed name. Set the OpenTelemetry resource attributes your deployment's spend is
   billed under (`acme.project=widgets`), and each launch carries them with its own
   `legion.issue` and `legion.role` after them, so each launch's attributes name the issue it
-  serves. A launch in an arm of one of the project's experiments carries `legion.arms` after
+  serves. A launch of an issue's role carries `legion.repository` after its role: the repository
+  of the launch's task, or the issue's for a launch without a task, as `owner/name` in lower case
+  (`legion.repository=acme/widgets` once decoded). A launch
+  in an arm of one of the project's experiments carries `legion.arms` after
   those: one `<experiment>:<variant>` for each arm it runs with all the overlays of
   (`legion.arms=memory:memory` once decoded), and none for an arm the pod it keeps holds only
   some or none of the overlays of, so each model call says which arm's files it ran with. The agent
   takes the last value a key is given, which is why Legion's pairs come last. A spend row names an
-  issue, a role or an arm only where your spend collector keeps that key. A deployment's collector
-  may keep a fixed list of attributes; include all three in that list to group spend by them.
+  issue, a role, a repository or an arm only where your spend collector keeps that key. A deployment's collector
+  may keep a fixed list of attributes; include all four in that list to group spend by them.
   The project controller serves no issue and carries the role alone. The image probe's container
   runs no role and keeps your value exactly as you wrote it; the tmux boot gate's probe runs no
   role either and keeps it with its trailing commas and whitespace dropped and nothing added.
   Legion reads that value for its content as well as its name, and refuses a member the agent's
   OpenTelemetry detector would throw on: one that does not split on `=` into one key and one
   value, one with an empty key, one whose key or value does not percent-decode or runs past 255
-  characters once decoded, and one naming `legion.issue`, `legion.role` or `legion.arms`, which
-  Legion writes itself. The refusal names that one member and what is wrong with it, never the
+  characters once decoded, and one naming `legion.issue`, `legion.role`, `legion.repository` or
+  `legion.arms`, which Legion writes itself. The refusal names that one member and what is wrong with it, never the
   rest of your value, and `legion config check` gives boot's verdict before a restart.
   One such member would cost a launch every attribute of the variable, your own
   `acme.project` among them, because the detector's caller catches the throw with an empty
@@ -1155,8 +1168,6 @@ What each part is for:
   write for the daemon's user; the daemon must be a member of the pane user's own group, the
   state a pane reads is given that group, and boot refuses to start while that user can read one
   of the daemon's keys.
-  `docs/deployment.md` ("Running panes as their own user") has the rule, the group and the
-  provisioning steps.
 - **`runtime.kubernetes.session_store`** is required, and must name a store that keeps every
   pod's Oh My Pi conversation in a database, with that store's key. There are two:
   `postgres`, whose `session_dsn_secret` names the key of the providers Secret
@@ -1192,22 +1203,28 @@ What each part is for:
   reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
-- **`consumer_names`** (optional) is how the daemon names its durable consumers,
-  `legion-go-<project>-dispatch`, `-wake`, `-kept`, the four more that `scoped_nats_intake` opens
-  (`-project`, `-project-access`, `-private-dispatch` and `-private-project`)
-  and the hand-off consumer `legion-go-<token>-answers`, where `<token>` is the project's letters
-  and digits in lower case.
-  The two readers of the project's own wakes, `-wake-project` and `-private-wake`, keep their names
-  whatever this key says.
-  `fixed` (the default) keeps those names.
-  `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's `intake_consumers` table selects.
-  An absent key or one with no value (null) uses the default. The loader refuses an empty string or any other value.
-  Set `fresh` once the operator's
-  consumer-names cutover is done: a daemon on `fixed` stops at its start, and at its next NATS
-  reconnect, once the cutover has marked its project's store done, and one on `fresh` refuses to
-  open its consumers until then. On `fresh`, each consumer's calls go on a NATS connection of its
-  own, `<logical>/<id>`, which presents the daemon's own credential. The boot logs the mode before
-  any NATS connect, and `legion state` reports it as `settings.consumer_names`.
+- **`role_service`** (optional) is which side serves the roles of the daemon's stack: `true` for the
+  Envoy role service, `false` (the default) for the Envoy listener. That side takes each message of
+  the daemon to a role and answers who holds a role. The daemon never tries the other side after a
+  failed call. `true` needs `dispatch_url`, `nats_daemon_service_token_file` or
+  `NATS_DAEMON_SERVICE_TOKEN_FILE`, `scoped_nats_intake: true`, a `daemon/-/-` entry of the broker,
+  and the daemon's row in the role service's `ENVOY_ROLE_TRUSTED_SCOPES`. Set it only on a daemon
+  image whose label `org.cybermonklabs.envoy.role-rules` says 2 or more: the label says that the
+  image's daemon was tested against the role service itself. Its release also has to hold the migration
+  whose name ends in `readmitted_approval_step_key`: without it, the daemon can lose an approval.
+  The daemon asks one question at its start: a missing row ends the start with an error that names
+  that setting, and no answer keeps the daemon waiting and not ready.
+  [Sending role messages through the role service](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/sending-role-messages-through-the-role-service.md#sending-role-messages-through-the-role-service)
+  has the steps and the alerts.
+- **`consumer_names`** (optional) accepts only `fixed`, the default.
+  The daemon uses `legion-go-<project>-dispatch`, `-wake` and `-kept`, and the two readers of the project's own wakes, `-wake-project` and `-private-wake`.
+  With `scoped_nats_intake`, it also opens `-project`, `-project-access`, `-private-dispatch` and `-private-project`.
+  The hand-off consumer uses `legion-go-<token>-answers`, where `<token>` is the project's letters and digits in lower case.
+  An absent key or one with no value (null) uses the default.
+  The loader refuses `fresh`: the daemon's database pool refuses the statements outside a transaction that fresh names need.
+  Write `consumer_names: fixed`, or remove the key.
+  An empty string or any other value is refused.
+  `legion state` reports `fixed` as `settings.consumer_names`.
 - **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected
   ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
@@ -1272,12 +1289,9 @@ What each part is for:
 - **`controller`** (optional) is who runs the project's controller: `operator` (the default), you,
   with `legion controller start`, or `daemon`, a pod the daemon launches and keeps running
   ([Start the controller](#start-the-controller)).
-- Workflow limits, all optional: `linger_hours` (72), `production_check_hours` (336: how long an
-  issue's production check runs, counted from its open, before its last look, 14 days by default,
-  decimals allowed. The merge puts the issue in `verifying`, and the issue closes when its checks
-  pass, as [the close](/legion/legion/concepts/#the-close) says),
+- Workflow limits, all optional: `linger_hours` (72),
   `goal_check_interval_minutes` (60: how many minutes apart the daemon wakes a root's architect for a goal check while the root's goal is open; positive decimals allowed),
-  `stalled_tree_notice_hours` (a positive number of hours without movement before the daemon tells the registered controller, default 6. An invalid value uses the default and logs a warning),
+  `stalled_tree_notice_hours` (a positive number of hours without movement before the daemon tells the root's architect, default 6. An invalid value uses the default and logs a warning),
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
   absent key is no limit at all, `controller_wake_interval_seconds` (3600), and the supervision
@@ -1289,6 +1303,11 @@ What each part is for:
   or a person re-admits its issue, a move of it or its root back to `todo`
   ([Supervision](/legion/legion/concepts/#supervision)).
 
+- **`production_check_hours`** is a removed key: any value loads and sets nothing, since no time
+  limit applies to a production check. The loader warns once when the key is
+  set, `legion start` logs the warning as it boots, and `legion config check` prints it after its
+  `Config OK` line and exits 0. Remove the key. At boot the daemon closes as not run each open
+  production check, which only an earlier release opened.
 - **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a pod update round
   waits for its roles; decimals are allowed.
   A repository cache that is not ready can keep the pod past that bound.
@@ -1388,7 +1407,6 @@ What each part is for:
   or does not verify fails that launch, and the pod needs to reach the npm registry.
   Give the role its model route through `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
   Use `model_key_command` for a rotating credential or `provider_keys` for `ANTHROPIC_API_KEY`.
-  See `docs/deployment.md` ("Phase workers on Claude Code") and `docs/kubernetes/configuration.md`.
 - **`role_config_files`** (optional) gives one role Oh My Pi settings overlays no other role gets,
   for example a model fallback chain for the roles whose output a machine checks:
 
@@ -1423,12 +1441,12 @@ What each part is for:
   file for the controller when it is not mid-turn; no issue role loses a turn to it. The
   repository's `docs/kubernetes/operator-configuration.md` ("Operator configuration") shows the overlay and its mount.
 
-  The runtime stages a settings file for each Oh My Pi issue role launch and lists it last, after the operator, role, experiment and memory overlays.
-  It sets `bash.autoBackground.enabled` and `eval.autoBackground.enabled` to `true`, overriding earlier values.
-  This also applies in a kept pod.
-  The controller keeps its configured settings.
+  The daemon stages a settings file of its own for each launch on Oh My Pi, the controller's included, and lists it before the operator, role, experiment and memory overlays, so each of those wins over it.
+  It turns on `tools.intentTracing`, with which Dispatch's live view titles a tool call in the agent's own words.
+  It turns off `task.crossInstance`, with which one agent could read another's output and start a turn in it, and `tools.textToolCalls`.
 
-  Oh My Pi returns a job ID when it backgrounds a managed Bash command or Python cell, then delivers the output under that ID when the job completes.
+  Oh My Pi backgrounds a managed Bash command or Python cell once it has run for 60 seconds, or 1 second before its own time limit if that comes first, in every role and with no setting for it.
+  It returns a job ID, then delivers the output under that ID when the job completes.
   A Bash call's own timeout still applies.
   Tools that run outside Oh My Pi's job manager can stay in the foreground.
 
@@ -1536,11 +1554,12 @@ answer. A pre-registration states seven things.
    - **An arm the project's file no longer names.** The record keeps the arm, but a launch names
      only the files the file still holds, so from the moment the arm leaves the file its units load
      none of its files. Its `plan` is the one part that stays, since Legion reads each issue's
-     group from the draw it recorded. So an issue of an arm whose `plan` is `default` still runs
-     the project's default steps. Legion takes from its owner only a version that changes nothing
-     but the text of its running task `default`. Take an arm out of the file only when the
-     experiment is over, and record the date if you do it sooner, because every unit of that arm
-     is unexposed to its files from then on.
+     group from the draw it recorded. So an issue of an arm whose `plan` is `default` still normally
+     runs the project's default steps, one of `owner-alone` is still done by its owner alone, and
+     once Legion has selected the arm's plan, the owner of either can change only the text of its
+     work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's
+     record. Take an arm out of the file only when the experiment is over, and record the date if
+     you do it sooner, because every unit of that arm is unexposed to its files from then on.
 
 A template to copy:
 
@@ -1671,7 +1690,7 @@ leave a wrapper process running. If `legiond` is missing, the command names its 
 
 Validate the file first. `legion config check` checks the configuration, environment and files
 without starting anything, running a key command or writing a file. It does not check the
-boot-only alert or quota settings (`LEGION_ALERT_TOPIC` and `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR`).
+boot-only alert or quota settings (`LEGION_ALERT_TOPIC`, `LEGION_ALERT_SNS_TOPIC_ARN`, and `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR`).
 Daemon startup checks those settings and binds the quota port when enabled.
 
 ```sh
@@ -1926,7 +1945,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    A claim whose session supervise's `forgetSession` has dropped comes back in a new session
    instead.
    When an issue leaves the workflow (a move to `backlog` or `icebox`), when a claim moves to
-   another tree, for the checking role when a look of a production check ends, at a project pause
+   another tree, at a project pause
    and at a root agent's exit, the daemon ends the session and keeps it; when the desired state
    wants the agent again, it starts it, resuming its saved conversation where one is kept.
    A boot session-name conflict fails the claim.
@@ -1961,7 +1980,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   memory: 6 issues — 3 memory (random), 2 none (off), 1 none (random)
   plan-length: 4 issues — 2 control (random), 2 long (random)
   roots waiting on a person: 1, 0 answered and standing in the admission line — WIDGETS-9 waits on ask 7f3c2a10, unanswered
-  open production checks: 1; the oldest, WIDGETS-12 #42 at 4b7d2a1, worked by the tester, look 1 woken by merge at 2026-10-03T10:15:02Z, next look 2026-10-17T10:15:02Z
+  open production checks: none
   open update rounds: none
   agents in a tool call: 1 — WIDGETS-12 tester "bash toolu_01F3 since 2026-10-03T10:41:07Z"
   pending Dispatch status writes: none
@@ -2135,9 +2154,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   `settings.projects.<KEY>.memory` for the block's experiment and
   `settings.projects.<KEY>.experiments` for the rest. An issue carries its tree's answer for a
   tree experiment and its own for an issue experiment, `drawnAt` is absent where no draw was
-  made, `plan` is the group the arm set at the draw (`owner` or `default`), which the issue keeps
-  whatever the file says later, and is absent where the arm set none, and the key itself is absent
-  from an issue no experiment holds an answer for. The three
+  made, `plan` is the group the arm set at the draw (`owner`, `default` or `owner-alone`), which
+  the issue keeps whatever the file says later, and is absent where the arm set none, and the key
+  itself is absent from an issue no experiment holds an answer for. The three
   fields the `memory` experiment fills — `memoryGroup` (`memory` or `none`), `memoryDrawMode`
   (the mode in force at the draw) and `memoryDrawnAt` — are still on every issue and answer
   exactly as they did, absent together where nothing was drawn for that tree. Read
@@ -2165,21 +2184,14 @@ Closing the terminal leaves the project without one, and the daemon logs
   the architect itself on the pass that reads the answer, taking no further slot for it.
 
   The `open production checks` line counts the production checks still open and names the
-  oldest: its pull request, merge commit, the role working it, which look it
-  is on, what woke that look (`merge`, `check wake` for a scheduled look or retry, or `bound`),
+  oldest. The daemon opens no check now, and it closes as not run at each boot each check an
+  earlier release opened, so the count reads 0 after a boot. The line names the check's pull
+  request, merge commit, the role working it, which look it
+  is on, what woke that look (`merge`, `check wake` for a scheduled look or retry, or `result` for a recorded result),
   when it woke, and when its next look is due (`none` when no check is open).
   The role is on the line because a check opened before the release that gave the project
   `production_check` is worked by the implementer, and one opened after it by the role that
   setting names.
-
-  To move a production check's next wake earlier, run `legion project reschedule-check --issue <key> --opened-at <openedAt> --looks <looks> --wake-at <time> --operator-token-file <file>`.
-  Read `openedAt` and `looks` for that check from `legion state --json` and give the new wake as an RFC 3339 timestamp at least one minute ahead.
-  The check must be waiting between looks, and the new time must precede its next wake and final bound.
-  A check in parked verification waits for verification to resume.
-  After a failed look, the new wake must be at or after the earliest retry time.
-  Queued start-hold retries keep their scheduled times.
-  Each check accepts one override every two hours.
-  Repeating the same time succeeds without extending that interval.
 
   The `agents in a tool call` line names every claim in a turn whose agent is in a tool call the
   daemon has seen the start of and no end of: how many, and each by issue and role with the tool,
@@ -2227,12 +2239,12 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
   does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
-  relaunch onto this daemon's plugin.
+  relaunch onto this daemon's plugin: those on an earlier plugin that owe a task their process has
+  not taken. A new release alone restarts no agent.
   The lane holds at most one minute of the pacing at a time, so its `plugin-refresh` wakes are the
   share of that count the pacing holds now, not a second number beside it: a claim keeps its place
   in the count until the wake it is reserved for has run.
-  It is 0 whenever no session is on an earlier plugin, which is every moment but the minutes
-  after a boot onto a new plugin contract.
+  It is 0 whenever no session on an earlier plugin owes such a task.
 
   The `consumer` lines are the lag of the daemon's durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),
@@ -2298,7 +2310,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   that place came from and what it means for the slot the issue waits for:
   `part`, `returned` for an issue whose work came back or `starting` for one that has not
   started; `kind`, `returning`, `answered`, `queued_root`, `first_phase` or `waiting_on_issue` (a started
-  issue that gave its slot back to wait on another issue,
+  issue that gave its slot back outside the task path for a declared wait, which `waitingOn` names, or for a wait on another issue;
+  or an issue that holds no slot, is owed a start and has a standing wait,
   [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
   `priority` gives the band of a decision of a Dispatch release before the one board order: 0 for P0 through 3 for P3, or null for none.
   A decision of one band, `board_rank_alone`, as Dispatch decides now, gives no `priority`.
@@ -2314,10 +2327,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   An answered root in the admission line reads `waiting`, and an issue at work whose
   worker runs, one `held` and a root whose ask a person has not answered yet, which `waitingOn`
   answers for, read nothing. Neither does an issue the record does not hold in the workflow.
-  For a closed issue whose production check is open, `check` (`repo`, `pullRequest`, `mergeCommit`, `openedAt`, `role` —
+  For an issue whose production check is open, `check` (`repo`, `pullRequest`, `mergeCommit`, `openedAt`, `role` —
   the role the check recorded as the one that works it — `looks`,
   `lookOpen`, `lastWake` with its `kind`, `detail` and `at`, `nextWakeAt`, when the next look is
-  due, and `last`), the
+  due, and `last`, which is always `false`), the
   `controllerLocator`, `pendingStatusWrites`,
   `heldOutboxRows` ([An issue's stop or start waits behind its own launch](/legion/legion/troubleshooting/#an-issues-stop-or-start-waits-behind-its-own-launch)),
   `wakesWaiting` (each wake the pacing holds until its turn, in claim order: `claim`, `issue`,
@@ -2365,8 +2378,7 @@ Closing the terminal leaves the project without one, and the daemon logs
     registered and said it is ready by then. The first shim hello moves the deadline from the
     launch's provisioning bound to the base registration bound.
   - `launchFailures`: how many of the claim's launches failed since its agent was last ready or the
-    claim was last retried. A production check's retry of a claim whose launches ran out keeps the
-    count one short of the limit.
+    claim was last retried.
   - `launchFailureLimit`: `launch_failure_limit`, the count at which the claim fails. That many
     failed launches within an hour also hold its next launch (`launch-held`).
 
@@ -2432,9 +2444,10 @@ Each alert is one WARN line of the daemon's log, `legion alert`, with the fields
 `kind`, `issue` (the project key for an alert about no issue), `role` where the alert names one,
 `key`, and `text`, the whole alert.
 
-That line reaches no person by itself. Set `LEGION_ALERT_TOPIC` in the daemon's environment to a
-Pub/Sub topic's full name, `projects/<project>/topics/<topic>`, and the daemon also publishes each
-alert to that topic as a program notification.
+Set one alert destination in the daemon's environment.
+For Google Pub/Sub, set `LEGION_ALERT_TOPIC` to `projects/<project>/topics/<topic>`.
+For Amazon Simple Notification Service (SNS), set `LEGION_ALERT_SNS_TOPIC_ARN` to a standard topic's Amazon Resource Name.
+The daemon publishes each alert to its topic as a program notification.
 Configure the receiver to accept the `legion` origin before updating the daemon.
 The message is a JSON object of nine strings (`programNotification` in
 `packages/daemon/internal/alertline/alertline.go`):
@@ -2443,18 +2456,17 @@ summary; `url`, this section; `program`, `Legion daemon of <KEY>`; `key`,
 `legion/<KEY>/<alert key>`; `state`, `firing`; `summary`, `<kind> on <issue>`, then `, role <role>`
 where the alert names a role; and `instructions`, the whole text.
 
-The daemon publishes as its own Google identity, through Application Default Credentials: on GKE
-its pod's Workload Identity principal, which needs `roles/pubsub.publisher` on the topic. A value
-that is not a topic's full name stops the daemon at boot, naming the variable;
-`legion config check` does not read it. A publish that fails is tried again, so no alert is lost
-to it: a notice's outbox row stays for its backoff, and the alert of a claim's fact left
-unapplied is tried again, at waits from five seconds doubling up to five minutes, until it lands
-or the daemon stops.
-With the variable unset, alerts reach no one and never the controller.
-Each alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
-naming the alert and the variable.
+Grant `roles/pubsub.publisher` on the Google topic to the identity the daemon uses through Application Default Credentials.
+On Google Kubernetes Engine (GKE), grant it to the Workload Identity principal of the daemon pod's Kubernetes ServiceAccount.
+Use the cluster's Google Cloud project number and ID and the daemon pod's namespace and ServiceAccount name in `principal://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<project-id>.svc.id.goog/subject/ns/<namespace>/sa/<service-account>`.
+On Amazon, the daemon uses the AWS SDK's default credential chain and needs `sns:Publish` on the named topic.
+The daemon checks alert topic settings only at startup and refuses an invalid topic or two configured topics.
+After a failed publish, the outbox keeps a notice's row for its next attempt.
+For an unapplied claim fact, the daemon retries its alert every five seconds at first, doubling the wait up to five minutes until the topic accepts it or the daemon stops.
+Leave both variables unset for log-only alerts.
+Each alert line is followed by `legion alert has no recipient: no alert topic is set` at ERROR level.
 Neither a notice's outbox row nor a fact's alert is tried again then.
-Set the variable before upgrading.
+Set the variable for your destination before upgrading.
 
 ### Read a wait on a delivery issue
 
@@ -2489,7 +2501,7 @@ Move the root's status in Dispatch.
 Read the issue first, decide on that reading, and pass its `last_seq` as `--expected-sequence`:
 
 ```sh
-dispatch api --path '/api/v1/issues/WIDGETS-12?referenced_by_count=none' | jq '{status, last_seq}'
+dispatch api --path '/api/v2/issues/WIDGETS-12?exclude=artifacts' | jq '{status, last_seq}'
 dispatch issue-update --issue WIDGETS-12 --status backlog --expected-sequence <last_seq>
 ```
 
@@ -2517,8 +2529,10 @@ If a pod that no reader can read may hold work that you need, stop and ask the L
 
 ## Replay or discard a message the intake gave up
 
-The daemon gives up on a message whose handling keeps failing, keeps it whole and tells the
-controller; [A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)
+The daemon gives up on a message whose handling keeps failing. Of an event of an issue that no
+Legion tree records it keeps only the log line. It keeps any other message whole, and when the
+message is an event of an issue in a Legion tree, it tells that issue's architect.
+[A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)
 says when, how to find the cause, and when to replay and when to discard. From an operator's
 shell, two commands act on those records, as the controller does through its `legion` tool's
 `replay_give_up` and `discard_give_up`:

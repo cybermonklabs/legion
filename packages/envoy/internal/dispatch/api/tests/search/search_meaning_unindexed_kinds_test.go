@@ -184,8 +184,11 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 			t.Errorf("%s, every meaning slot held, asked the embedder for %q, want no embedding call", row.target, text)
 		default:
 		}
-		api.ServerDetachedForTest(served).Wait()
-		if record := oneSearchRecord(t, database, "id = $1::uuid", answer.record); record.Shape != core.SearchShapeKeywordForTest {
+		record := testwait.Until(t, row.target+"'s own search record (the records of its id)", func() ([]testserver.StoredSearchRecord, bool) {
+			records := testserver.SearchRecordsWhere(t, database, "id = $1::uuid", answer.record)
+			return records, len(records) == 1
+		})[0]
+		if record.Shape != core.SearchShapeKeywordForTest {
 			t.Errorf("%s ran the shape %q, want %q", row.target, record.Shape, core.SearchShapeKeywordForTest)
 		}
 	}
@@ -226,8 +229,8 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 	go func() { answered <- apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", "")) }()
 	testwait.Receive(t, "the search's embedding to start", entered)
 	slots := api.ServerMeaningSearchSlotsForTest(served)
-	if core.MeaningSlotsSharedForTest(&slots).TryAcquire(core.MeaningSearchLimitForTest) {
-		core.MeaningSlotsSharedForTest(&slots).Release(core.MeaningSearchLimitForTest)
+	if core.MeaningSlotsSharedForTest(&slots).TryAcquire(core.DefaultMeaningSlots) {
+		core.MeaningSlotsSharedForTest(&slots).Release(core.DefaultMeaningSlots)
 		t.Errorf("%s holds no meaning slot while it waits on the embedder: its embedding calls are bounded by nothing", target)
 	}
 	answer := unindexedKindsAnswerOf(t, target, testwait.Receive(t, "the search's answer", answered))

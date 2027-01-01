@@ -6,13 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -20,19 +18,18 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -61,6 +58,7 @@ func runReportLaunchNumber(r *http.Request) (int64, error) {
 }
 
 var (
+	ErrReportHeld       = core.Errorf(apicode.RunReportConflict, "the run already holds a report that has not been returned")
 	errReportWriteRoute = core.Errorf(apicode.RunReportConflict, "the launch was not bound for durable report submission")
 )
 
@@ -75,7 +73,7 @@ type runReportWrite struct {
 	open                      bool
 	events                    []model.Event
 	defaultHead               taskLaunchHead
-	pullRead                  *runReportPullRead
+	readGitHub                bool
 	reviewPullProof           *report.Placement
 	reviewComparison          *report.ReviewComparison
 	reviewComparisonPullID    int64
@@ -87,6 +85,12 @@ func (s *Server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonO
 }
 
 func (s *Server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request, daemonOnly bool, prepare func(*runReportWrite) error, run func(*runReportWrite) (any, error)) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.mutateRunReportPrepared(w, r, daemonOnly, prepare, run)
+		})
+		return
+	}
 	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
@@ -110,12 +114,6 @@ func (s *Server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	answer, events, err := s.commitRunReport(prepared, daemonOnly, run)
-	var missing *runReportPullRead
-	if errors.As(err, &missing) {
-		s.readRunReportPull(r.Context(), missing)
-		prepared.pullRead = missing
-		answer, events, err = s.commitRunReport(prepared, daemonOnly, run)
-	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -173,8 +171,8 @@ func (s *Server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 	if daemonOnly && !writer.ProvesProjectDaemon(write.executingProject()) {
 		return nil, nil, core.ErrReportDaemon
 	}
-	if write.pullRead != nil {
-		if err := s.RecheckBrokerWriter(write.request, tx, writer.Caller); err != nil {
+	if write.readGitHub {
+		if err := s.RecheckBrokerWriter(r, tx, writer.Caller); err != nil {
 			return nil, nil, core.RefuseWrite(ctx, core.WriteCredentialOf(ctx), err)
 		}
 	}
@@ -188,68 +186,6 @@ func (s *Server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 	return answer, write.events, nil
 }
 
-type runReportPullRead struct {
-	pull            report.ResultPullRequest
-	id              workflowstore.ReportPullIdentity
-	launch, resolve bool
-	conflict        bool
-	missing         bool
-	redirectedTo    int64
-}
-
-func (*runReportPullRead) Error() string { return "the workflow write needs a GitHub identity read" }
-
-func (s *Server) readRunReportPull(ctx context.Context, read *runReportPullRead) {
-	client := s.Deps.ResultsGitHubForAPI()
-	if client == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(githubrate.WithCaller(ctx, "run-report"), 10*time.Second)
-	defer cancel()
-	if err := s.TakeResultsRead(ctx); err != nil {
-		return
-	}
-	defer func() { <-s.ResultsReads }()
-	if read.launch || read.resolve {
-		owner, repo, err := refs.SplitGitHubRepo(read.pull.Repository)
-		if err != nil {
-			return
-		}
-		token, err := client.RepositoryToken(ctx, owner, repo)
-		if err != nil {
-			return
-		}
-		answer, err := client.Repository(ctx, token, owner, repo)
-		if err != nil || answer.ID <= 0 {
-			return
-		}
-		if read.launch && !strings.EqualFold(answer.FullName, read.pull.Repository) {
-			read.redirectedTo = answer.ID
-			return
-		}
-		read.id.RepositoryID = answer.ID
-		if read.pull.Number > 0 {
-			repositoryID, pullID, err := s.Deps.Attributor.ReadPullIdentity(ctx, client, read.pull.Repository, read.pull.Number)
-			read.missing = errors.Is(err, delivery.ErrPullRequestNotFound)
-			if err == nil {
-				if repositoryID != answer.ID {
-					read.id, read.conflict = workflowstore.ReportPullIdentity{}, true
-					return
-				}
-				read.id.PullID = pullID
-			}
-		}
-		return
-	}
-	repositoryID, pullID, err := s.Deps.Attributor.ReadPullIdentity(ctx, client, read.pull.Repository, read.pull.Number)
-	if err != nil {
-		read.missing = errors.Is(err, delivery.ErrPullRequestNotFound)
-		slog.InfoContext(ctx, "dispatch: read the identity of a reported pull request", "error", err)
-		return
-	}
-	read.id = workflowstore.ReportPullIdentity{RepositoryID: repositoryID, PullID: pullID}
-}
-
 func (write *runReportWrite) reportPullIdentity(pull *report.ResultPullRequest, launch workflowstore.RunLaunch, requireIdentity bool) (workflowstore.ReportPullIdentity, error) {
 	placement := launch.Placement
 	if pull == nil && placement != nil && placement.Repository != "" && placement.PullRequest > 0 {
@@ -258,141 +194,124 @@ func (write *runReportWrite) reportPullIdentity(pull *report.ResultPullRequest, 
 	if pull == nil {
 		return workflowstore.ReportPullIdentity{}, nil
 	}
-	observed, err := workflowstore.ReadReportPullIdentity(write.request.Context(), write.tx, write.Issue, pull.Repository, pull.Number)
-	if errors.Is(err, workflowstore.ErrReportPullObservationsDisagree) {
-		return workflowstore.ReportPullIdentity{}, conflictingReportPull(pull, "Dispatch holds observations of the pull request, under its spellings, with different IDs")
-	}
-	if err != nil {
-		return workflowstore.ReportPullIdentity{}, err
-	}
-	expected := workflowstore.ReportPullIdentity{RepositoryID: pull.RepositoryID, PullID: pull.PullID}
-	suppliedIdentity := expected.Known()
+	ctx := write.request.Context()
+	var unknown workflowstore.ReportPullIdentity
 	placed := placement != nil && strings.EqualFold(placement.Repository, pull.Repository)
 	ownPull := placed && placement.PullRequest == pull.Number
-	unanchored := requireIdentity && placed && placement.RepositoryID == 0
+	unanchored := placed && placement.RepositoryID == 0
+	expectedPullID := pull.PullID
+	var fixedRepositoryID int64
 	switch {
-	case placed && placement.RepositoryID == 0 && placement.PullID > 0:
-		return workflowstore.ReportPullIdentity{}, conflictingReportPull(pull, "its launch recorded a pull ID without its repository ID")
+	case unanchored && placement.PullID > 0:
+		if requireIdentity {
+			return unknown, conflictingReportPull(pull, "its launch recorded a pull ID without its repository ID")
+		}
+		if ownPull && expectedPullID > 0 && expectedPullID != placement.PullID {
+			return unknown, conflictingReportPull(pull, "the pull_id this report sends differs from the ID its launch recorded")
+		}
+		return unknown, nil
 	case placed && placement.RepositoryID > 0:
-		if expected.RepositoryID == 0 {
-			expected.RepositoryID = placement.RepositoryID
+		fixedRepositoryID = placement.RepositoryID
+		if pull.RepositoryID > 0 && pull.RepositoryID != fixedRepositoryID ||
+			ownPull && placement.PullID > 0 && expectedPullID > 0 && expectedPullID != placement.PullID {
+			return unknown, conflictingReportPull(pull, "the repository_id and pull_id this report sends differ from the IDs its launch recorded")
 		}
-		if ownPull && expected.PullID == 0 {
-			expected.PullID = placement.PullID
+		if ownPull && expectedPullID == 0 {
+			expectedPullID = placement.PullID
 		}
-		if expected.RepositoryID != placement.RepositoryID || ownPull && placement.PullID > 0 && expected.PullID != placement.PullID {
-			return workflowstore.ReportPullIdentity{}, conflictingReportPull(pull, "the repository_id and pull_id this report sends differ from the IDs its launch recorded")
-		}
-	}
-	var heldRepositoryID int64
-	if unanchored {
-		held, err := workflowstore.HeldRepositoryIDs(write.request.Context(), write.tx, write.Issue, write.Run, placement.Repository)
+	case unanchored:
+		id, err := write.reportRepositoryID(pull, requireIdentity)
 		if err != nil {
-			return workflowstore.ReportPullIdentity{}, err
+			return unknown, err
 		}
-		if len(held) > 1 {
-			return workflowstore.ReportPullIdentity{}, conflictingReportPull(pull, fmt.Sprintf("Dispatch holds different repository IDs for %s in this attempt and %s", placement.Repository, write.Issue))
-		}
-		if len(held) == 1 {
-			heldRepositoryID = held[0]
+		fixedRepositoryID = id
+		if id > 0 && pull.RepositoryID > 0 && pull.RepositoryID != id {
+			return unknown, conflictingReportPull(pull, fmt.Sprintf("the report's repository ID differs from the one Dispatch holds for %s", placement.Repository))
 		}
 	}
-	if expected.RepositoryID == 0 {
-		switch {
-		case !requireIdentity:
-			return observed, nil
-		case placed:
-			return write.resolveReportPull(pull, launch, ownPull, observed, heldRepositoryID)
-		default:
-			return workflowstore.ReportPullIdentity{}, core.Errorf(apicode.RunReportInput,
-				"the launch recorded no repository, so the result pull request %s#%d must carry its repository_id and pull_id", pull.Repository, pull.Number)
+
+	// A report's IDs can only bridge names if the launch did not name a repository,
+	// or if Dispatch already knows the ID of the repository the launch named.
+	allowOtherNames := fixedRepositoryID > 0 || !placed
+	repositoryID := fixedRepositoryID
+	if repositoryID == 0 {
+		repositoryID = pull.RepositoryID
+	}
+	if requireIdentity && repositoryID == 0 && !placed {
+		return unknown, core.Errorf(apicode.RunReportInput,
+			"the launch recorded no matching repository, so the result pull request %s#%d must carry its repository_id and pull_id", pull.Repository, pull.Number)
+	}
+	var observed workflowstore.ReportPullIdentity
+	var otherRepositoryAtName bool
+	var err error
+	if requireIdentity && unanchored && fixedRepositoryID == 0 {
+		observed, err = workflowstore.ReadNamedPullIdentity(ctx, write.tx, write.Issue, pull.Repository, pull.Number)
+		if observed.Known() && repositoryID > 0 && observed.RepositoryID != repositoryID {
+			observed, otherRepositoryAtName = unknown, true
+		}
+	} else {
+		observed, otherRepositoryAtName, err = workflowstore.ReadReportPullIdentityInRepository(ctx, write.tx, write.Issue,
+			pull.Repository, pull.Number, repositoryID, allowOtherNames)
+	}
+	if errors.Is(err, workflowstore.ErrReportPullObservationsDisagree) {
+		return unknown, conflictingReportPull(pull, "Dispatch holds observations of the pull request with different IDs")
+	}
+	if err != nil {
+		return unknown, err
+	}
+	if !observed.Known() {
+		if !requireIdentity {
+			return unknown, nil
+		}
+		reason := "Dispatch has no recorded observation of this pull request with both IDs"
+		if otherRepositoryAtName {
+			reason = "the recorded observation under this name is from a different repository. Dispatch is waiting for the observation in the repository this report must match"
+		}
+		if unanchored && fixedRepositoryID == 0 {
+			reason += ". " + unanchoredReportReason(pull.Repository)
+		}
+		return unknown, pendingReportPull(pull, reason)
+	}
+	if expectedPullID > 0 && expectedPullID != observed.PullID {
+		return unknown, conflictingReportPull(pull, "Dispatch's observation has IDs that differ from the IDs this report must match")
+	}
+	if requireIdentity && unanchored {
+		if err := write.recordLaunchIdentity(launch, observed, ownPull); err != nil {
+			return unknown, err
 		}
 	}
-	if unanchored && observed.Known() && (observed.RepositoryID != expected.RepositoryID || observed.PullID != expected.PullID) {
-		return workflowstore.ReportPullIdentity{}, conflictingReportPull(pull, "the repository_id and pull_id this report sends differ from Dispatch's observation of the pull request")
+	return observed, nil
+}
+
+func (write *runReportWrite) reportRepositoryID(pull *report.ResultPullRequest, requireIdentity bool) (int64, error) {
+	ctx := write.request.Context()
+	projectID, err := workflowstore.ReadProjectRepositoryID(ctx, write.tx, write.project, pull.Repository)
+	if err != nil || !requireIdentity {
+		return projectID, err
 	}
-	if heldRepositoryID > 0 && expected.RepositoryID != heldRepositoryID {
-		return workflowstore.ReportPullIdentity{}, conflictingReportPull(pull, fmt.Sprintf("the repository_id this report sends differs from the one Dispatch holds for %s", placement.Repository))
+	held, err := workflowstore.HeldRepositoryIDs(ctx, write.tx, write.Issue, write.Run, pull.Repository)
+	if err != nil {
+		return 0, err
 	}
-	matches := func(id workflowstore.ReportPullIdentity) bool {
-		return id.Known() && id.RepositoryID == expected.RepositoryID &&
-			(expected.PullID == 0 || id.PullID == expected.PullID)
-	}
-	read := write.pullRead
-	var id workflowstore.ReportPullIdentity
-	switch {
-	case matches(observed) && (suppliedIdentity || !requireIdentity):
-		id = observed
-	case read != nil && read.pull == *pull && matches(read.id):
-		id = read.id
-		id.Attributed = observed.Attributed && observed.RepositoryID == id.RepositoryID && observed.PullID == id.PullID
-	case read == nil:
-		return workflowstore.ReportPullIdentity{}, &runReportPullRead{pull: *pull}
-	case read.id.Known():
-		return workflowstore.ReportPullIdentity{}, conflictingReportPull(pull, "GitHub names IDs that differ from the IDs this report must match")
-	case read.missing && !observed.Known():
-		return workflowstore.ReportPullIdentity{}, missingReportPull(pull)
+	switch len(held) {
+	case 0:
+		return projectID, nil
+	case 1:
+		if projectID > 0 && held[0] != projectID {
+			return 0, conflictingReportPull(pull, "the repository ID Dispatch holds for the launch differs from the project's recorded repository ID")
+		}
+		return held[0], nil
 	default:
-		return workflowstore.ReportPullIdentity{}, pendingReportPull(pull, "GitHub did not answer with both IDs")
+		return 0, conflictingReportPull(pull, fmt.Sprintf("Dispatch holds different repository IDs for %s in this attempt and %s", pull.Repository, write.Issue))
 	}
-	if unanchored {
-		if err := write.recordLaunchIdentity(launch, id, ownPull); err != nil {
-			return workflowstore.ReportPullIdentity{}, err
-		}
-	}
-	return id, nil
 }
 
-func (write *runReportWrite) resolveReportPull(pull *report.ResultPullRequest, launch workflowstore.RunLaunch, ownPull bool, observed workflowstore.ReportPullIdentity, heldRepositoryID int64) (workflowstore.ReportPullIdentity, error) {
-	placement := launch.Placement
-	if heldRepositoryID == 0 {
-		return workflowstore.ReportPullIdentity{}, pendingReportPull(pull, fmt.Sprintf(
-			"its launch recorded no GitHub IDs, and the evidence that would confirm them is missing: Dispatch holds no repository ID for %s "+
-				"from this attempt's receipts or from %s's attributed pull requests under that name. A pull request of %s attributed to %s "+
-				"and recorded with its IDs under that name supplies it; GitHub's pull_request webhook (/webhook/github) records one at the "+
-				"pull request's next new event, such as a push or an edit. After a rename GitHub's new events arrive under the new "+
-				"name and supply nothing here",
-			placement.Repository, write.Issue, placement.Repository, write.Issue))
-	}
-	read := write.pullRead
-	if read == nil {
-		return workflowstore.ReportPullIdentity{}, &runReportPullRead{pull: *pull, resolve: true}
-	}
-	if read.pull != *pull || !read.resolve {
-		return workflowstore.ReportPullIdentity{}, core.ErrReportStale
-	}
-	if read.conflict {
-		return workflowstore.ReportPullIdentity{}, conflictingReportPull(pull, "GitHub's answers for the repository and the pull request name different repositories")
-	}
-	if read.missing && !observed.Known() {
-		return workflowstore.ReportPullIdentity{}, missingReportPull(pull)
-	}
-	if observed.Known() && (read.id.RepositoryID > 0 && observed.RepositoryID != read.id.RepositoryID ||
-		read.id.PullID > 0 && observed.PullID != read.id.PullID) {
-		return workflowstore.ReportPullIdentity{}, conflictingReportPull(pull, "Dispatch's observation of the pull request and GitHub's answer name different pull requests")
-	}
-	if read.id.RepositoryID > 0 && read.id.RepositoryID != heldRepositoryID {
-		return workflowstore.ReportPullIdentity{}, conflictingReportPull(pull, fmt.Sprintf("GitHub's answer names a different repository from the one Dispatch holds for %s", placement.Repository))
-	}
-	id := read.id
-	if !id.Known() && !read.missing && ownPull && observed.Known() && observed.Attributed && observed.RepositoryID == heldRepositoryID {
-		id = observed
-	}
-	switch {
-	case !id.Known() && read.missing:
-		return workflowstore.ReportPullIdentity{}, pendingReportPull(pull,
-			"GitHub answers that the pull request does not exist, while Dispatch holds an observation of it, so the report stays pending")
-	case !id.Known():
-		return workflowstore.ReportPullIdentity{}, pendingReportPull(pull,
-			"its launch recorded no GitHub IDs, and neither GitHub nor an attributed observation of the pull request the launch named supplies both")
-	}
-	id.Attributed = observed.Attributed && observed.RepositoryID == id.RepositoryID && observed.PullID == id.PullID
-	if err := write.recordLaunchIdentity(launch, id, ownPull); err != nil {
-		return workflowstore.ReportPullIdentity{}, err
-	}
-	return id, nil
+func unanchoredReportReason(repository string) string {
+	return fmt.Sprintf("Dispatch needs a complete observation under %s. A newer complete observation under that name from another repository keeps the report pending. After a rename, confirm a new launch that names the current repository if Dispatch cannot establish the old name's repository ID", repository)
 }
 
+// recordLaunchIdentity fills a placement that still has no repository ID. A different pull
+// establishes the repository without supplying the launch's pull ID.
 func (write *runReportWrite) recordLaunchIdentity(launch workflowstore.RunLaunch, id workflowstore.ReportPullIdentity, ownPull bool) error {
 	pullID := int64(0)
 	if ownPull {
@@ -410,17 +329,11 @@ func (write *runReportWrite) recordLaunchIdentity(launch workflowstore.RunLaunch
 
 func pendingReportPull(pull *report.ResultPullRequest, reason string) error {
 	return core.Errorf(apicode.RunReportPullIdentityUnavailable,
-		"Dispatch cannot confirm the original identity of %s#%d yet: %s. Keep this report pending and retry the same submission.", pull.Repository, pull.Number, reason)
+		"Dispatch cannot confirm the original identity of %s#%d yet. %s. Dispatch records pull request IDs from a GitHub pull_request webhook (/webhook/github). Keep this report pending and retry the same submission once Dispatch has the required evidence.", pull.Repository, pull.Number, reason)
 }
 
 func conflictingReportPull(pull *report.ResultPullRequest, reason string) error {
 	return core.Errorf(apicode.RunReportConflict, "Dispatch refuses the identity of %s#%d: %s.", pull.Repository, pull.Number, reason)
-}
-
-func missingReportPull(pull *report.ResultPullRequest) error {
-	return core.Errorf(apicode.RunReportConflict,
-		"Dispatch refuses the identity of %s#%d: GitHub answers that the pull request does not exist. Keep this report and send it again once it names a pull request GitHub can read.",
-		pull.Repository, pull.Number)
 }
 
 func (write *runReportWrite) executingProject() string {
@@ -532,12 +445,12 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 				return nil, err
 			}
 			if previous.Result != "stopped" {
-				return nil, core.ErrReportHeld
+				return nil, ErrReportHeld
 			}
 		}
 	}
 	if _, err := workflowstore.StandingRunReportState(ctx, write.tx, write.Issue, write.Run); err == nil {
-		return nil, core.ErrReportHeld
+		return nil, ErrReportHeld
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
@@ -761,6 +674,9 @@ func (s *Server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 	stop := core.AuthTimeOf(ctx).Span()
 	launch, err := readReportSubmissionLaunch(ctx, pool, target, int64(input.Launch))
 	stop()
+	if errors.Is(err, core.ErrReportMissing) {
+		err = missingReport(ctx, writer, project)
+	}
 	if err != nil {
 		return err
 	}
@@ -771,6 +687,13 @@ func (s *Server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 		return errReportWriteRoute
 	}
 	return nil
+}
+
+func missingReport(ctx context.Context, writer core.IssueWriter, project string) error {
+	if core.ProjectSeen(ctx)(project) || writer.ProvesProjectDaemon(project) {
+		return core.ErrReportMissing
+	}
+	return core.ErrReportSession
 }
 
 func readRunReportAccess(ctx context.Context, q core.Queryer, writer core.IssueWriter, target core.RunReportTarget) (string, error) {
@@ -790,7 +713,7 @@ func readRunReportAccess(ctx context.Context, q core.Queryer, writer core.IssueW
 	if err != nil {
 		return "", err
 	}
-	if teamIssue != "" && writer.CallerProject != teamProject {
+	if teamIssue != "" && !writer.CallerProject.Is(teamProject) {
 		return "", core.ErrReportSession
 	}
 	if teamProject != "" {
@@ -980,7 +903,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if write.teamIssue != "" && write.writer.CallerProject != write.teamProject {
+	if write.teamIssue != "" && !write.writer.CallerProject.Is(write.teamProject) {
 		return nil, core.ErrReportSession
 	}
 	author, err := reportSubmitter(r, write.writer, write.executingProject(), input, launch.Session)
@@ -1075,7 +998,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	historical := taskReport != nil && taskReport.historical
 	if !historical {
 		if _, err := workflowstore.StandingRunReportState(ctx, write.tx, write.Issue, write.Run); err == nil {
-			return write.keepRefusal(launch.Number, core.ErrReportHeld)
+			return write.keepRefusal(launch.Number, ErrReportHeld)
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
@@ -1085,12 +1008,15 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	if historical {
 		receipt, err := s.historicalTaskReport(write, launch, input, taskReport, afterReceipt, author)
-		if errors.Is(err, core.ErrReportHeld) {
+		if errors.Is(err, ErrReportHeld) {
 			return write.keepRefusal(launch.Number, err)
 		}
 		return receipt, err
 	}
 	receipt = report.Receipt{Issue: write.Issue, Run: write.Run, Launch: input.Launch, Session: launch.Session, Status: report.Accepted, Facts: input.Facts}
+	if taskReport != nil {
+		receipt.Notice = taskReport.Notice
+	}
 	var eventBuffer [2]model.Event
 	events := eventBuffer[:0]
 	needsPullIdentity := taskReport != nil && workflowstore.PlanTask(taskReport.attempt.Definition).ProducesWork()
@@ -1113,14 +1039,14 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	var noticeBasis workflowstore.TaskNoticeBasis
 	if taskReport != nil {
 		noticeBasis = taskReport.workflow.TaskNoticeBasis()
-		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.decision, taskReport.serial, taskReport.failed); err != nil {
+		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.Decision, taskReport.Serial, taskReport.Failed, taskReport.Tested); err != nil {
 			return nil, core.TaskWriteError(err)
 		}
 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
 			return nil, core.TaskWriteError(err)
 		}
-		joinOwed := taskReport.decision == report.TaskPass && core.HasJoinedMerge(taskReport.workflow)
-		reviewOwed := taskReport.decision == report.TaskWaiting && receipt.Verdict == "pass" &&
+		joinOwed := taskReport.Decision == report.TaskPass && core.HasJoinedMerge(taskReport.workflow)
+		reviewOwed := taskReport.Decision == report.TaskWaiting && receipt.Verdict == "pass" &&
 			workflowstore.PlanTask(taskReport.attempt.Definition).ReviewsWork()
 		if joinOwed || reviewOwed {
 			if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
@@ -1149,9 +1075,28 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		events = append(events, notices...)
+		headless, err := s.noticeTestWithoutRevision(ctx, write.tx, write.Issue, taskReport, receipt, launch.Placement)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, headless...)
 	}
 	write.events = events
 	return receipt, nil
+}
+
+func (s *Server) noticeTestWithoutRevision(ctx context.Context, tx pgx.Tx, issue string, task *taskReportWrite, receipt report.Receipt, placement *report.Placement) ([]model.Event, error) {
+	if task.Decision != report.TaskWaiting || !workflowstore.PlanTask(task.attempt.Definition).Testing() ||
+		workflowstore.TestedHead(placement, receipt.Commit) != "" {
+		return nil, nil
+	}
+	architect, err := core.CurrentTaskArchitect(ctx, tx, issue)
+	if err != nil || architect == "" {
+		return nil, err
+	}
+	body := fmt.Sprintf("Tester report `%s` for task `%s` names no tested revision, and neither does its launch, so no check can decide it. "+
+		"Dispatch keeps the task in testing.", receipt.ID, task.attempt.Task)
+	return core.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, []core.TaskNoticeMessage{{Session: architect, Body: body, DedupeID: "task-tester-wait:" + receipt.ID}})
 }
 
 func (s *Server) retainAssignedSideReview(write *runReportWrite, launch workflowstore.RunLaunch, input report.Submission, afterReceipt string, author model.Actor) (bool, any, error) {
@@ -1293,7 +1238,7 @@ func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 		receipt, err = workflowstore.ReadRunReport(ctx, pool, target.Issue, target.Run, target.Receipt)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = core.ErrReportMissing
+		err = missingReport(ctx, writer, project)
 	}
 	if err == nil {
 		if replay {
@@ -1315,9 +1260,14 @@ func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 			s.WriteHandlerError(w, r, errors.New("the request key has no original report answer"))
 			return
 		}
-		receipt = *point.Answer
+		core.WriteJSON(w, http.StatusOK, *point.Answer)
+		return
 	}
-	core.WriteJSON(w, http.StatusOK, receipt)
+	read := core.RunReportRead{Receipt: receipt}
+	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
+	core.ShapeHandoffBody(reader, read.Body, &read.FieldTrees)
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, read)
 }
 
 func checkReportReplayBinding(ctx context.Context, pool *store.Pool, input report.Submission, receipt report.Receipt) error {

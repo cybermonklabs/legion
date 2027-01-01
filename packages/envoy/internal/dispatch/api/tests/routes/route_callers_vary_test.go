@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type callerValueCheck struct {
@@ -47,6 +49,15 @@ func callerALayer(callerMount, callerCredential) bool { return true }
 // written to it, so a credential without the person scope reads them only for a session of its own
 // person (refuseAnswersOfAnotherPerson).
 var callerSessionAnswersMounts = []string{"GET /api/v1/agents/{session_id}/answers", "GET /api/v2/agents/{session_id}/answers"}
+
+const callerAgentMark = "PUT /api/v1/me/agents/{session_id}/state"
+
+func takeBackFilledPairs(t *testing.T, w *callerWorld) {
+	t.Helper()
+	testcleanup.Add(t, func() {
+		apitest.SeedExec(t, w.database, "take back the mark that the session pairs are filled", `delete from session_projects_filled`)
+	})
+}
 
 var callerValueChecks = []callerValueCheck{
 	{code: apicode.ActorSessionMismatch, check: "the Referenced by page's and count's hold of a session's credential to its own session (referencedByListing)",
@@ -119,7 +130,8 @@ var callerValueChecks = []callerValueCheck{
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
 			table := map[string]string{"asks": "asks", "comments": "comments", "messages": "messages"}[v.mount.segmentBefore("{id}")]
-			v.Exec(t, `update `+table+` set author = $2::jsonb where id = $1::uuid`, v.mount.pathValue(built.send.target, "{id}"), v.Recorded(t, built))
+			facts.ExecItems(t, v.w.database.Pool, `update `+table+` set author = $2::jsonb where id = $1::uuid`,
+				v.mount.pathValue(built.send.target, "{id}"), v.Recorded(t, built))
 			return v.Send(t, built.send, built.target)
 		}},
 	{code: apicode.RetractionForbidden, check: "the retraction of a check result (results_retract.go)",
@@ -136,7 +148,7 @@ var callerValueChecks = []callerValueCheck{
 		}},
 	{code: apicode.SearchRecordNotYours, check: "the opened hit of a search record (search_opened_hits.go)",
 		value: "the search record the path names", why: "only the caller who searched writes its opened hits, which the stored record says",
-		witness: callerMounted{mount: "POST /api/v2/search-records/{id}/opened-hits"},
+		witness: callerMounted{server: callerServer{public: true}, mount: "POST /api/v2/search-records/{id}/opened-hits"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			search, hit := v.ownSearch(t)
 			send := v.built.send.rekeyed()
@@ -144,7 +156,7 @@ var callerValueChecks = []callerValueCheck{
 			send.body, send.raw = map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": 1}, nil
 			return v.Send(t, send, v.built.target)
 		}},
-	{code: apicode.SettleNotPermitted, check: "settleNode (maySettle)",
+	{code: apicode.SettleNotPermitted, check: "settleNodeFrom (maySettle)",
 		value: "the proposal the path names", why: "a caller who is not a person settles only a proposal whose stored author it proves",
 		witness: callerMounted{mount: "POST /api/v1/issues/{key}/nodes/{id}/settle"},
 		vary: func(t *testing.T, v callerVary) callerReply {
@@ -259,6 +271,20 @@ var callerValueChecks = []callerValueCheck{
 			v.Exec(t, reassign, issue, run, *actor.Project)
 			return v.Send(t, built.send, built.target)
 		}},
+	{code: apicode.SessionScope, check: "the mark of an agent whose conversation the credential reads (requireMarkableSession)",
+		value: "the session the path names", why: "a person marks any agent at their own sign-in, and their token or their agent only one that it reads",
+		mounts:  []string{callerAgentMark},
+		witness: callerMounted{mount: callerAgentMark},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			const turn = `update projects set visibility = $2 where key = $1`
+			v.Exec(t, turn, callerOtherProject, model.ProjectPublic)
+			defer v.Exec(t, turn, callerOtherProject, model.ProjectPrivate)
+			ofPublic := "a-session-of-a-public-project-" + uuid.NewString()
+			v.w.placeSession(t, ofPublic, callerOtherProject)
+			send := v.built.send.rekeyed()
+			send.target = callerFilled(t, v.mount.pattern, map[string]string{"session_id": ofPublic}, nil)
+			return v.Send(t, send, v.built.target)
+		}},
 	callerAuthority("GET /api/v2/projects", "the query's include=default_assignee, the person each project defaults to, which only a credential holding person reads",
 		func(t *testing.T, v callerVary) callerReply {
 			return v.Send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Del("include") }), v.built.target)
@@ -270,7 +296,7 @@ var callerValueChecks = []callerValueCheck{
 	callerAuthority("PATCH /api/v2/asks/{id}", "the body's asked_of, which hands the ask to a person (askAskedOfAuthority)",
 		func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
-			v.Exec(t, `update asks set author = $2::jsonb where id = $1::uuid`, v.mount.pathValue(built.send.target, "{id}"), v.Recorded(t, built))
+			facts.SetAuthor(t, v.w.database.Pool, "ask", v.mount.pathValue(built.send.target, "{id}"), v.Recorded(t, built))
 			return v.Send(t, callerBodyEdited(t, built.send, func(body map[string]any) {
 				delete(body, "asked_of")
 				body["question"] = "Which way does the tour go now?"
@@ -392,7 +418,7 @@ var callerHandlerChecks = []callerHandlerCheck{
 		}},
 	{code: apicode.BrowserSignInRequired, check: "the handler's check of the deployment's sign-in (github_account.go)",
 		why:     "the browser rule admits any person at a browser, and the handler alone reads whether the deployment's sign-in holds a verified principal for that browser",
-		mounts:  []string{"GET /api/v1/me/github-account", "DELETE /api/v1/me/github-account", "GET /api/v2/me/github-account", "DELETE /api/v2/me/github-account"},
+		mounts:  []string{"GET /api/v1/me/github-account", "GET /api/v2/me/github-account", "DELETE /api/v2/me/github-account"},
 		witness: callerMounted{mount: "GET /api/v2/me/github-account"},
 		admit: func(t *testing.T, v callerVary) callerReply {
 			var person model.Actor

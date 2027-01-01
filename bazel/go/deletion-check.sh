@@ -199,6 +199,13 @@ scenario() {
     mkdir "$workspace/kept/deep/sibling/testdata" && ln -s .. "$workspace/kept/deep/sibling/testdata/cycle" ||
       cannot_run "could not create a symlink cycle in testdata"
   fi
+  if [[ $kind == workspace_packages && $mode == rule ]]; then
+    mkdir -p "$workspace/kept/x.go" &&
+      : >"$workspace/kept/x.go/directory-fixture" &&
+      : >"$workspace/kept/deep/sibling/real.go" &&
+      : >"$workspace/kept/deep/sibling/file-fixture" ||
+      cannot_run "could not create the Go file and directory fixtures"
+  fi
   fetch "with $gone present" || cannot_run "the first fetch failed"
   release=$(run_bazel info --lockfile_mode=off release) ||
     cannot_run "bazel info release failed"
@@ -218,6 +225,15 @@ scenario() {
   [[ ${#repos[@]} == 1 && -d ${repos[0]} && ! -L ${repos[0]} ]] ||
     cannot_run "expected one repository directory for @legion_$kind in $output_base/external"
   repo=${repos[0]}
+  if [[ $kind == workspace_packages && $mode == rule ]]; then
+    local gazelle_paths=$repo/gazelle_paths.bzl
+    listed "$gazelle_paths" '"kept/deep/sibling/file-fixture"' ||
+      cannot_run "Gazelle's input list lacks a file beside a Go source file"
+    if listed "$gazelle_paths" '"kept/x.go/directory-fixture"'; then
+      echo "FAIL: a directory named x.go added its contents to Gazelle's input list" >&2
+      exit 1
+    fi
+  fi
   file=$repo/$file
   marker=$output_base/external/@${repo##*/}.marker
   [[ -f $marker && ! -L $marker ]] || cannot_run "no regular marker file at $marker"

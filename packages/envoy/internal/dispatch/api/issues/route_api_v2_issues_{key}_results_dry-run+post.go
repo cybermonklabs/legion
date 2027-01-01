@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"NEGATIVE_CONTROL_REQUIRED, asked once the check is resolved, so after 400 UNKNOWN_CHECK; the record " +
 			"asks it again after 409 ISSUE_CLOSED. 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).dryRunIssueResultV2,
-		Resource: "dry-run", Kind: core.KindComputationForAPI,
+		Resource: "dry-run", Kind: core.KindComputationForAPI, DelegationRead: true,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: checkResultDryRun{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,

@@ -54,18 +54,18 @@ func renderKubeconfig(endpoint, ca, name string) string {
 	return fmt.Sprintf(`apiVersion: v1
 kind: Config
 clusters:
-- name: %s
+- name: %q
   cluster:
     server: https://%s
     certificate-authority-data: %s
 contexts:
-- name: %s
+- name: %q
   context:
-    cluster: %s
-    user: %s
-current-context: %s
+    cluster: %q
+    user: %q
+current-context: %q
 users:
-- name: %s
+- name: %q
   user:
     exec:
       apiVersion: client.authentication.k8s.io/v1beta1
@@ -169,7 +169,7 @@ const (
 	dispatchProxyStartupTimeoutSeconds = 5
 	dispatchProxyStartupFailures       = 60
 	dispatchAppStartupPeriodSeconds    = 10
-	dispatchAppStartupFailures         = 180
+	dispatchAppStartupFailures         = core.DispatchStartupBudgetSeconds / dispatchAppStartupPeriodSeconds
 	dispatchStepStartupSeconds         = 2
 	dispatchStepStartupFailures        = 30
 	providerDeploymentAwaitSeconds     = 10 * 60
@@ -691,10 +691,20 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			listenerPod.InitContainers = corev1.ContainerArray{seedStatContainer(listenerContainer, natsMount)}
 		}
 		listenerAnnotations := dispatchPodAnnotations(s.disruption.listenerPDBMinAvailable, listenerSecrets)
-		if _, err := deployment(listenerName, s.listenerReplicas, dispatchDefaultMaxSurge, false, s.disruption.listenerPDBMinAvailable, listenerAnnotations, listenerPod, true, append([]pulumi.ResourceOption{frontDoor, listenerGrants}, after...)...); err != nil {
+		alarmWaits, err := newListenerAlarms(ctx, comp, args.ListenerAlarms, listenerAlarmWorkload{
+			namespace: s.namespace, deployment: listenerName, container: "envoy-listener", labels: map[string]string{"app": listenerName},
+		})
+		if err != nil {
 			return err
 		}
-		_, err := service(listenerName, core.DefaultListenerPort)
+		listenerWaits := []pulumi.ResourceOption{frontDoor, listenerGrants}
+		if len(alarmWaits) != 0 {
+			listenerWaits = append(listenerWaits, pulumi.DependsOn(alarmWaits))
+		}
+		if _, err := deployment(listenerName, s.listenerReplicas, dispatchDefaultMaxSurge, false, s.disruption.listenerPDBMinAvailable, listenerAnnotations, listenerPod, true, append(listenerWaits, after...)...); err != nil {
+			return err
+		}
+		_, err = service(listenerName, core.DefaultListenerPort)
 		return err
 	}
 	companionsWaitForJob := len(s.roles) > 0 && s.migrateStep
@@ -746,7 +756,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_IAP_AUDIENCE"), Value: dispatchIAPAudience(args.IapAudience, dispatch)},
 			valueEnv("DISPATCH_SIGNIN_DOMAIN", s.signIn.domain))
 	}
-	appEnv = append(appEnv, valueEnv("DISPATCH_SERVER_URL", s.serverURL()))
+	appEnv = append(appEnv, valueEnv(core.EnvDispatchServerURL, s.serverURL()))
 	if len(s.servedOrigins) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_SERVED_ORIGINS", strings.Join(s.servedOrigins, ",")))
 	}
@@ -771,13 +781,44 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.requireOutsideTaskArchitectSession {
 		appEnv = append(appEnv, valueEnv("DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION", "on"))
 	}
+	if s.forwardMergeManualResults {
+		appEnv = append(appEnv, valueEnv("DISPATCH_FORWARD_MERGE_MANUAL_RESULTS", "on"))
+	}
 	if len(s.issueCreateOutageProjects) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", strings.Join(s.issueCreateOutageProjects, " ")))
 	}
+	if s.meaningGraphBuildMemory != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_MEMORY", *s.meaningGraphBuildMemory))
+	}
+	if s.meaningGraphBuildCPUs != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_CPUS", strconv.Itoa(*s.meaningGraphBuildCPUs)))
+	}
+	if s.meaningGraphBuildWorkers != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_WORKERS", strconv.Itoa(*s.meaningGraphBuildWorkers)))
+	}
+	if s.meaningVectorArms != nil {
+		arms := "off"
+		if *s.meaningVectorArms {
+			arms = "on"
+		}
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_VECTOR_ARMS", arms))
+	}
+	if s.meaningSlots != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_SLOTS", strconv.Itoa(*s.meaningSlots)))
+	}
+	if s.meaningPrewarmScope != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_PREWARM_SCOPE", *s.meaningPrewarmScope))
+	}
+	if s.meaningPrewarmSessions != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_PREWARM_SESSIONS", strconv.Itoa(*s.meaningPrewarmSessions)))
+	}
 	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
-		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
+		corev1.EnvVarArgs{Name: pulumi.String(core.EnvNATSURLs), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
 	if s.ownReplyInbox {
 		appEnv = append(appEnv, valueEnv("ENVOY_MACHINE_ID", s.hostname))
+	}
+	if s.roleService {
+		appEnv = append(appEnv, valueEnv("DISPATCH_ROLE_DELIVERY", "service"))
 	}
 	if socks5Proxy != "" {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))
@@ -824,7 +865,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appEnv = append(appEnv, valueEnv("DISPATCH_SESSION_MOVE_CONSUMERS", s.sessionMoveConsumers))
 	}
 	if s.projectOwnerFallback != "" {
-		appEnv = append(appEnv, valueEnv("DISPATCH_PROJECT_OWNER_FALLBACK", s.projectOwnerFallback))
+		appEnv = append(appEnv, valueEnv(core.EnvDispatchProjectOwnerFallback, s.projectOwnerFallback))
 	}
 	if s.appClientID != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_APP_CLIENT_ID", s.appClientID), valueEnv("DISPATCH_APP_ID", s.appID), secretEnv("DISPATCH_APP_PEM_B64", s.appKeySecretName, s.appKeySecretKey))
@@ -979,24 +1020,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			return dispatchAccountUIDs{}, err
 		}
 		migratePrerequisites = append(migratePrerequisites, jobPolicy)
-		jobWait := dispatchMigrateJobWait(s.migrateDeadlineSeconds)
 		jobOpts := append([]pulumi.ResourceOption{
-			pulumi.Timeouts(&pulumi.CustomTimeouts{Create: jobWait, Update: jobWait}),
 			pulumi.DependsOn(migratePrerequisites), pulumi.DependsOn(database.migrateWaitFor), appGrantWait,
 		}, priorityClassWait...)
-		job, err := batchv1.NewJob(ctx, jobName, &batchv1.JobArgs{
-			Metadata: &metav1.ObjectMetaArgs{
-				Namespace:   pulumi.String(s.namespace),
-				Annotations: pulumi.StringMap{"pulumi.com/replaceUnready": pulumi.String("true")},
-			},
-			Spec: &batchv1.JobSpecArgs{
-				BackoffLimit:          pulumi.Int(2),
-				ActiveDeadlineSeconds: pulumi.Int(s.migrateDeadlineSeconds),
-				Template: corev1.PodTemplateSpecArgs{
-					Metadata: &metav1.ObjectMetaArgs{Labels: pulumi.ToStringMap(jobLabels), Annotations: jobPodAnnotations},
-					Spec:     jobPod,
-				},
-			},
+		job, err := newDispatchMigrateJob(ctx, jobName, s.namespace, s.migrateDeadlineSeconds, corev1.PodTemplateSpecArgs{
+			Metadata: &metav1.ObjectMetaArgs{Labels: pulumi.ToStringMap(jobLabels), Annotations: jobPodAnnotations},
+			Spec:     jobPod,
 		}, append(jobOpts, child...)...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
@@ -1115,6 +1144,24 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 
 func dispatchMigrateJobName(s dispatchSettings) string {
 	return "migrate-" + s.hostname
+}
+
+func newDispatchMigrateJob(ctx *pulumi.Context, name, namespace string, deadlineSeconds int, template corev1.PodTemplateSpecArgs, opts ...pulumi.ResourceOption) (*batchv1.Job, error) {
+	wait := dispatchMigrateJobWait(deadlineSeconds)
+	return batchv1.NewJob(ctx, name, &batchv1.JobArgs{
+		Metadata: &metav1.ObjectMetaArgs{
+			Namespace:   pulumi.String(namespace),
+			Annotations: pulumi.StringMap{"pulumi.com/replaceUnready": pulumi.String("true")},
+		},
+		Spec: &batchv1.JobSpecArgs{
+			BackoffLimit:          pulumi.Int(2),
+			ActiveDeadlineSeconds: pulumi.Int(deadlineSeconds),
+			Template:              template,
+		},
+	}, append([]pulumi.ResourceOption{
+		pulumi.Timeouts(&pulumi.CustomTimeouts{Create: wait, Update: wait}),
+		pulumi.ReplaceOnChanges([]string{"*"}),
+	}, opts...)...)
 }
 
 func dispatchMigrateJobWait(seconds int) string {
