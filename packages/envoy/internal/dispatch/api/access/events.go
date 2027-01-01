@@ -79,7 +79,7 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, events)
+	core.WriteTreesJSON(w, r, events)
 }
 
 // eventLogRecordVisibility is what a read of the event log (GET /api/v1/events/log, GET

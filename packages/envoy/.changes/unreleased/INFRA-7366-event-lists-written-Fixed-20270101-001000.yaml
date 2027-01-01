@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A read of an event log or of an event list with `Dispatch-Trees: 1` no longer makes the server hold
+  the whole answer in memory before it sends the first byte, when the answer is compressed or is not
+  kept. One text can repeat its display tree in every row, so such an answer could be many times the
+  size of what the server read. The bytes, the `ETag` and the refusals of the answers are the same.
+time: 2027-01-01T00:10:00Z
+custom:
+    Issue: INFRA-7366

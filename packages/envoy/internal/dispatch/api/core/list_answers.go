@@ -5,9 +5,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"hash"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -124,23 +124,15 @@ func (s *Server) AnswerCommentListV2(w http.ResponseWriter, r *http.Request, gen
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	encoded, err := EncodeListAnswer(list)
+	s.WriteListAnswer(w, r, kept, list, basis.Keeps())
+}
+
+// WriteListAnswer answers r with list, and keeps the answer under key where ownerHeld allows it.
+func (s *Server) WriteListAnswer(w http.ResponseWriter, r *http.Request, key ListAnswerKey, list any, ownerHeld bool) {
+	body, gzipped, err := encodeListAnswer(list, key.gzip)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
-	}
-	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
-}
-
-func (s *Server) WriteListAnswer(w http.ResponseWriter, key ListAnswerKey, encoded ListAnswerBytes, ownerHeld bool) {
-	body, gzipped := encoded, false
-	if key.gzip && len(encoded) >= CompressibleMinimum {
-		compressed, err := gzipListAnswer(encoded)
-		if err != nil {
-			slog.Warn("dispatch: compress list answer failed", "route", key.route, "error", err)
-		} else {
-			body, gzipped = compressed, true
-		}
 	}
 	s.writeKeptListAnswer(w, key, body, gzipped, ownerHeld)
 }
@@ -152,7 +144,13 @@ func (s *Server) writeKeptListAnswer(w http.ResponseWriter, key ListAnswerKey, b
 	writeListAnswerBytes(w, gzipped, body)
 }
 
-func (s *Server) WritePastListAnswer(w http.ResponseWriter, r *http.Request, cut asof.Cut, encoded ListAnswerBytes, trees bool) {
+// WritePastListAnswer answers r with list as it stood at cut. The answer is never kept.
+func (s *Server) WritePastListAnswer(w http.ResponseWriter, r *http.Request, cut asof.Cut, list any, trees bool) {
+	encoded, _, err := encodeListAnswer(list, false)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "as_of=%s\n", cut)
 	_, _ = hash.Write(encoded)
@@ -162,26 +160,41 @@ func (s *Server) WritePastListAnswer(w http.ResponseWriter, r *http.Request, cut
 	writeListAnswerBytes(w, false, encoded)
 }
 
-func EncodeListAnswer(body any) (ListAnswerBytes, error) {
+// encodeListAnswer gives the bytes of list's answer and whether they are compressed. Compress asks
+// for that, and the list is then compressed as it is encoded, so its plain bytes are never held
+// together. A list below CompressibleMinimum stays plain.
+func encodeListAnswer(list any, compress bool) (body ListAnswerBytes, gzipped bool, err error) {
 	var encoded bytes.Buffer
-	if err := json.NewEncoder(&encoded).Encode(body); err != nil {
-		return nil, fmt.Errorf("encode the list answer: %w", err)
+	if !compress {
+		if err := encodeJSONLine(&encoded, list); err != nil {
+			return nil, false, fmt.Errorf("encode the list answer: %w", err)
+		}
+		return encoded.Bytes(), false, nil
 	}
-	return encoded.Bytes(), nil
-}
-
-func gzipListAnswer(encoded ListAnswerBytes) (ListAnswerBytes, error) {
-	var compressed bytes.Buffer
-	compressed.Grow(len(encoded)/8 + 64)
-	writer := AcquireGzip(&compressed)
+	writer := AcquireGzip(&encoded)
 	defer ReleaseGzip(writer)
-	if _, err := writer.Write(encoded); err != nil {
-		return nil, fmt.Errorf("compress the list answer: %w", err)
+	plain := countedWriter{out: writer}
+	if err := encodeJSONLine(&plain, list); err != nil {
+		return nil, false, fmt.Errorf("encode the compressed list answer: %w", err)
+	}
+	if plain.count < CompressibleMinimum {
+		return encodeListAnswer(list, false)
 	}
 	if err := writer.Close(); err != nil {
-		return nil, fmt.Errorf("close the compressed list answer: %w", err)
+		return nil, false, fmt.Errorf("close the compressed list answer: %w", err)
 	}
-	return compressed.Bytes(), nil
+	return encoded.Bytes(), true, nil
+}
+
+type countedWriter struct {
+	out   io.Writer
+	count int
+}
+
+func (w *countedWriter) Write(body []byte) (int, error) {
+	written, err := w.out.Write(body)
+	w.count += written
+	return written, err
 }
 
 // ListAnswerKeyFor is the key a list read keeps its answer under, naming the generation the read
