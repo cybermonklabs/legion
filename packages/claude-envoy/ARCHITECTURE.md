@@ -260,6 +260,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A pod's keeper pads the host-record file with bare newlines (`packages/daemon/ARCHITECTURE.md`), so each reader of that file skips an empty line.
   A record file that is missing, or holds no whole record, where a record was before is unavailable until an explicit whole-history recovery succeeds;
   a failed read is never evidence of absence.
+  Only a host with a record writes marks on a card.
+  So the takeover of a session without a record saves that the record was lost (`recordLostAt`) where its history has such a card of its own from the last 72 hours.
   A fork is a session of its own, and Claude Code writes what it inherits only with its first prompt, after the start read the history.
   So a card row that is older than the session's first record counts by the identity it prints, and a later one only by this session's marks.
   A person can paste or quote a card, so a row that Claude Code marks as a person's own words is no card:

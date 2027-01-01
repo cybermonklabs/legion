@@ -156,7 +156,8 @@ export class Machine {
     const parentUuid =
       last === undefined ? null : (JSON.parse(last) as { readonly uuid: string }).uuid
     const message = { role: "user", content }
-    const row = { type: "user", sessionId: session, uuid, parentUuid, message }
+    const timestamp = new Date().toISOString()
+    const row = { type: "user", sessionId: session, uuid, parentUuid, timestamp, message }
     await appendFile(path, `${JSON.stringify(row)}\n`)
   }
 
