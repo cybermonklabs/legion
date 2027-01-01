@@ -27,17 +27,19 @@ func runReportTourSteps() []TourStep {
 	for _, operation := range []struct {
 		method, pattern string
 		bound, reported bool
+		internal        bool
 	}{
-		{http.MethodPut, launches, false, false},
-		{http.MethodDelete, launches, true, false},
-		{http.MethodPut, submission, true, false},
-		{http.MethodGet, run + "/report", true, true},
-		{http.MethodGet, run + "/reports/{receipt}", true, true},
-		{http.MethodPut, run + "/report-returns/{receipt}", true, true},
-		{http.MethodPut, run + "/report-applications/{receipt}", true, true},
+		{http.MethodPut, launches, false, false, false},
+		{http.MethodDelete, launches, true, false, false},
+		{http.MethodPut, submission, true, false, false},
+		{http.MethodGet, run + "/report", true, true, false},
+		{http.MethodGet, run + "/reports/{receipt}", true, true, false},
+		{http.MethodGet, run + "/reports/{receipt}", true, true, true},
+		{http.MethodPut, run + "/report-returns/{receipt}", true, true, false},
+		{http.MethodPut, run + "/report-applications/{receipt}", true, true, false},
 	} {
 		steps = append(steps, TourStep{
-			Method: operation.method, Pattern: operation.pattern, Status: http.StatusOK,
+			Method: operation.method, Pattern: operation.pattern, Internal: operation.internal, Status: http.StatusOK,
 			Missing: []TourMissing{{Param: "run", Value: uuid.NewString(), Code: apicode.RunReportMissing}},
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
