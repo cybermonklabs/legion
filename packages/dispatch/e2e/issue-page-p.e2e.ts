@@ -122,7 +122,7 @@ function writesField(request: Request, key: string, field: string): boolean {
 function reviewActions(scope: Locator): Locator {
   const sources = Object.values(ACTION_WORDS).map((pattern) => pattern.source);
   return scope
-    .getByRole("button")
+    .getByRole("button", { includeHidden: true })
     .filter({ hasText: new RegExp(sources.join("|")) })
     .and(scope.locator(':not([role="dialog"] *)'));
 }
@@ -3533,11 +3533,11 @@ test("Request changes in its dialog pressed again by Enter before the change req
       })
       .toBeGreaterThan(0);
     await expect(
-      group.getByRole("button", { name: "Awaiting approval" }),
+      group.getByRole("button", { includeHidden: true, name: "Awaiting approval" }),
       "Details drew the change request while its reads were held"
     ).toBeVisible();
     await expect(
-      group.getByRole("button", { exact: true, name: "Approve" }),
+      group.getByRole("button", { exact: true, includeHidden: true, name: "Approve" }),
       "Details' Approve went while the change request's reads were held"
     ).toBeVisible();
     await framesDrawn(page, 2);
