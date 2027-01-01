@@ -1,56 +1,18 @@
 package judge
 
 import (
-	"context"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread/dispatchreadtest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-func permittingModel(t *testing.T, permission, secret string) (model Model, shown func() []Data) {
-	t.Helper()
-	var mu sync.Mutex
-	var calls []Data
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		data, err := callData(body)
-		if err != nil {
-			t.Errorf("%v\n%s", err, body)
-		}
-		verdict := Deny
-		if data.Issue != nil && strings.Contains(data.Issue.Spec, permission) ||
-			data.Ask != nil && strings.Contains(data.Ask.Question, secret) && slices.Equal(data.Ask.Selected, []string{"Yes"}) {
-			verdict = Grant
-		}
-		mu.Lock()
-		calls = append(calls, data)
-		mu.Unlock()
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, chatStream(verdictReply(verdict, "what Dispatch holds"), chatTokens{}))
-	}))
-	t.Cleanup(server.Close)
-	return Model{ID: testModel, Endpoint: agentloop.Endpoint{
-		Kind: agentloop.OpenAIChat, BaseURL: server.URL,
-		Token: func(context.Context) (string, error) { return "gateway-token", nil },
-	}}, func() []Data {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(calls)
-	}
-}
-
-func TestTheJudgeDecidesOnTheSpecAndTheAskOfADispatchWithoutTheOldRoutes(t *testing.T) {
+func TestTheJudgeDecidesOnTheSpecAndTheAskThatDispatchAnswers(t *testing.T) {
 	t.Parallel()
 	const (
 		secret     = "SHARED_KEY"
@@ -82,12 +44,19 @@ func TestTheJudgeDecidesOnTheSpecAndTheAskOfADispatchWithoutTheOldRoutes(t *test
 		{"an answered ask on something else", "Approved at dispatch://BRK-3/ask/" + other, bare, answered(other, "May the release job ship?"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			model, shown := permittingModel(t, permission, secret)
+			model := newModel(t, "")
+			model.decide = func(data Data) string {
+				if data.Issue != nil && strings.Contains(data.Issue.Spec, permission) ||
+					data.Ask != nil && strings.Contains(data.Ask.Question, secret) && slices.Equal(data.Ask.Selected, []string{"Yes"}) {
+					return Grant
+				}
+				return Deny
+			}
 			machine, request := newRequests(), pending()
 			machine.policy = policytest.Current(t, memory.New(
 				policytest.Judged(policytest.Secret(secret, testApprover, policy.TierHuman, "v"), 900, testGuidance)))
 			request.Secrets, request.Decided, request.Reason = []string{secret}, []string{secret}, tc.reason
-			New(t.Context(), Options{Policy: machine.policy, Dispatch: dispatch, Model: model, Requests: machine}).consider(t.Context(), request)
+			New(t.Context(), Options{Policy: machine.policy, Dispatch: dispatch, Model: model.model(), Requests: machine}).consider(t.Context(), request)
 
 			if tc.granted {
 				applied, logged := machine.rows()
@@ -100,7 +69,7 @@ func TestTheJudgeDecidesOnTheSpecAndTheAskOfADispatchWithoutTheOldRoutes(t *test
 			if decided := machine.recordsDecided(); !slices.Equal(decided, []string{request.RecordID}) {
 				t.Fatalf("the judge decided the records %q, want %q alone", decided, request.RecordID)
 			}
-			calls := shown()
+			calls := model.everyData(t)
 			if len(calls) != 1 {
 				t.Fatalf("the model was asked %d times, want once", len(calls))
 			}

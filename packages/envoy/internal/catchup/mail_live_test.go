@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func TestEachMissedCopyComesOnceAndInOrder(t *testing.T) {
 
 	p.connects()
 	for range 3 {
-		reads.PassThenDrop(19, 1)
+		reads.DropCarrying(fmt.Sprintf(`{"seq":%d}`, own[len(p.got[session])+19]), 1)
 		page, answered := p.asksOnce(0)
 		require.True(t, answered)
 		require.True(t, page.More, "what stands before a lost answer goes out")
