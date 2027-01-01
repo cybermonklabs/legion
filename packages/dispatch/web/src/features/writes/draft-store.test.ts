@@ -3,9 +3,9 @@ import { act, render, screen } from "@testing-library/react";
 import { createElement } from "react";
 
 import { keptTab } from "../../__tests__/kept-sends-harness";
-import { DraftsNotKept } from "./DraftsNotKept";
+import { DraftsNotKept } from "../inbox/DraftsNotKept";
+import { REPLY_DRAFTS } from "../inbox/reply-drafts";
 import { createDraftStore, DRAFT_KEPT_UNITS, draftStore, STORE_KEPT_UNITS } from "./draft-store";
-import { REPLY_DRAFTS } from "./reply-drafts";
 
 const entry = (key: string) => `dispatch.draft:answer:${key}`;
 
