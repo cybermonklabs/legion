@@ -354,6 +354,9 @@ func (r *catalogueReader) keep(label, target string, operation goingapi.Operatio
 	}
 	if read.Status/100 == 2 {
 		r.hold(operation, read.Body)
+		if incompleteSearch(read.Body) {
+			r.a.searchPartial(label)
+		}
 	}
 	r.answers[target] = heldAnswer{body: read.Body, status: read.Status}
 	return read.Body, read.Status
@@ -647,7 +650,7 @@ func (r *catalogueReader) render(operation goingapi.Operation, label, filters st
 		}
 		return
 	}
-	if len(items) == 0 {
+	if len(items) == 0 && !incompleteSearch(encoded(value)) {
 		empty := answeredRead(label) + ", and the list it reads is empty: Dispatch holds no such record now"
 		if filters != "" {
 			empty = answeredRead(label) + ", and the list it reads with the filters " + filters + " is empty: Dispatch holds no record that these filters match now"
@@ -675,6 +678,14 @@ func (r *catalogueReader) render(operation goingapi.Operation, label, filters st
 		}
 		r.record(collection, label, record, &spent)
 	}
+}
+
+func encoded(value any) []byte {
+	body, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	return body
 }
 
 func answeredRead(label string) string {

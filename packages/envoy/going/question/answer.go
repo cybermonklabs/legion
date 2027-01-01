@@ -222,6 +222,9 @@ func (a *answer) getRead(ctx context.Context, label, path string, into any, part
 		a.unread(label, "its answer is too large to read")
 		return read, false, nil
 	}
+	if incompleteSearch(read.Body) {
+		a.searchPartial(label)
+	}
 	if into == nil {
 		return read, true, nil
 	}
@@ -409,10 +412,10 @@ func (a *answer) readFirst(ctx context.Context) error {
 	if err := a.readPageDocument(ctx); err != nil {
 		return err
 	}
-	var found searchRead
+	var found list[hit]
 	if searched, _ := text.HeadUnits16(strings.TrimSpace(a.request.Words), contracts.SearchQueryMax); len([]rune(searched)) >= 2 {
 		label := fmt.Sprintf("Searched Dispatch for “%s”", a.request.Words)
-		if _, err := a.searchDispatch(ctx, label, "/api/v2/search-results?"+query(map[string]string{"q": searched, "limit": strconv.Itoa(searchLimit)}), &found); err != nil {
+		if _, _, err := a.get(ctx, label, "/api/v2/search-results?"+query(map[string]string{"q": searched, "limit": strconv.Itoa(searchLimit)}), &found); err != nil {
 			return err
 		}
 		a.searchMissed = slices.Contains(a.missedReads, label)
@@ -421,17 +424,33 @@ func (a *answer) readFirst(ctx context.Context) error {
 	return nil
 }
 
-func (a *answer) searchDispatch(ctx context.Context, label, path string, found *searchRead) (bool, error) {
-	_, read, err := a.get(ctx, label, path, found)
-	if err != nil || !read || !found.partial() {
-		return read, err
-	}
+func (a *answer) searchPartial(label string) {
 	a.partial = true
-	said := fmt.Sprintf("The search %q did not search in full, so Dispatch can hold items that it did not find. Say in a few words that the search can have missed items, and never say that Dispatch holds nothing about it.", label)
-	if !slices.Contains(a.facts, said) {
+	if said := partialSearch(label); !slices.Contains(a.facts, said) {
 		a.facts = append(a.facts, said)
 	}
-	return true, nil
+}
+
+func partialSearch(label string) string {
+	return fmt.Sprintf("The search %q did not search in full, so Dispatch can hold items that it did not find. Say in a few words that the search can have missed items, and never say that Dispatch holds nothing about it.", label)
+}
+
+func incompleteSearch(body []byte) bool {
+	var answer struct {
+		Degraded json.RawMessage `json:"degraded"`
+		Query    json.RawMessage `json:"query"`
+	}
+	if json.Unmarshal(body, &answer) != nil {
+		return false
+	}
+	var degraded string
+	if json.Unmarshal(answer.Degraded, &degraded) == nil && degraded != "" {
+		return true
+	}
+	var query struct {
+		WordsLeftOut int `json:"words_left_out"`
+	}
+	return json.Unmarshal(answer.Query, &query) == nil && query.WordsLeftOut > 0
 }
 
 func (a *answer) searchSubject(ctx context.Context, key string) error {
@@ -439,8 +458,8 @@ func (a *answer) searchSubject(ctx context.Context, key string) error {
 	if !wanted {
 		return nil
 	}
-	var found searchRead
-	if read, err := a.searchDispatch(ctx, label, path, &found); err != nil || !read {
+	var found list[hit]
+	if _, read, err := a.get(ctx, label, path, &found); err != nil || !read {
 		return err
 	}
 	seen := map[string]bool{}

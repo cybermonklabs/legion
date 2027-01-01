@@ -175,16 +175,6 @@ type list[T any] struct {
 	Total int `json:"total"`
 }
 
-type searchRead struct {
-	list[hit]
-	Degraded string `json:"degraded"`
-	Query    struct {
-		WordsLeftOut int `json:"words_left_out"`
-	} `json:"query"`
-}
-
-func (s searchRead) partial() bool { return s.Degraded != "" || s.Query.WordsLeftOut > 0 }
-
 func decode(body []byte, into any) error {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
