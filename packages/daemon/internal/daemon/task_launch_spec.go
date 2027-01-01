@@ -124,9 +124,6 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 	if resolved.source == stepplan.SourceNone {
 		return claimRole{}, undefinedTaskRoleError{role: c.Role, issue: c.Issue}
 	}
-	if task.Definition.Model != "" {
-		resolved.def.Model = task.Definition.Model
-	}
 	if model := resolved.def.Model; model != "" && !slices.Contains(s.models, model) {
 		return claimRole{}, fmt.Errorf("task role %q uses unavailable model %q", c.Role, model)
 	}
