@@ -2488,7 +2488,7 @@ for (const [refresh, older, retries] of [
       readSeeds(client);
       drawThreads(client);
       await rowDrawn("reply:c-4");
-      const key = issueCommentThreadsQuery(ISSUE.key).queryKey;
+      const key = issueCommentThreadsQuery(ISSUE.key, { person: "in" }).queryKey;
       await act(() => client.invalidateQueries({ queryKey: key }));
       const line = (await screen.findByText(/^Couldn't refresh this issue's threads\./u)).closest(
         "[role=alert]"

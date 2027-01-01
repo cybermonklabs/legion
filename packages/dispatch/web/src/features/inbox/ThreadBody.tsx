@@ -1097,9 +1097,8 @@ function AgentThreadBody({
     const refused = taken === undefined ? undefined : failedSend(post, taken);
     const noted = withdrawn || taken !== undefined || refused !== undefined;
     const answered =
-      post.deliveries?.some(
-        (tried) => tried.session_id === sessionId && tried.reply_id != null
-      ) === true ||
+      post.deliveries?.some((tried) => tried.session_id === sessionId && tried.reply_id != null) ===
+        true ||
       replies.some(
         (reply) =>
           answeredId(reply) === post.id &&
