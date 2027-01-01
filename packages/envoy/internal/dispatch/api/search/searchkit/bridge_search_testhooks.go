@@ -649,6 +649,12 @@ const SearchViewerForTest = searchViewer
 
 const SearchWindowCandidatesForTest = searchWindowCandidates
 
+const (
+	SearchCopiedMarginForTest = searchCopiedMargin
+	SearchCopiedTextsForTest  = searchCopiedTexts
+	SearchCopiedIssuesForTest = searchCopiedIssues
+)
+
 func SearchWindowLimitForTest() *string { return &searchWindowLimit }
 
 var WindowItemUUIDForTest = windowItemUUID
@@ -684,6 +690,8 @@ var (
 
 	FillRelatedItemsForTest = fillRelatedItems
 
+	ReadRelatedHiddenKeyWordsForTest = readRelatedHiddenKeyWords
+
 	RelatedAskStatesForTest                  = relatedAskStates
 	RelatedKeywordMatchesQueryForTest        = relatedKeywordMatchesQuery
 	RelatedMatchArgumentsForTest             = relatedMatchArguments
@@ -696,6 +704,8 @@ var (
 	RelatedRawStatusCommentExclusionForTest  = relatedRawStatusCommentExclusion
 	RelatedTermCountsSQLForTest              = relatedTermCountsSQL
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
+	RelatedTermShownCountsSQLForTest         = relatedTermShownCountsSQL
+	RelatedTermShownSetSQLForTest            = relatedTermShownSetSQL
 	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
 	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery
 	SearchAsOfWordsArgumentsForTest          = searchAsOfWordsArguments
