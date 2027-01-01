@@ -181,12 +181,7 @@ class RefusingReads(V2Reads):
 
 class HarvestTest(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = pathlib.Path(directory.name)
-        environment = mock.patch.dict(os.environ, {"TMPDIR": str(self.root)})
-        environment.start()
-        self.addCleanup(environment.stop)
+        self.root = pathlib.Path(private_tmpdir(self))
 
     def harvest(self, chunk, routes=None, dispatch=None):
         out = self.root / f"chunk-{chunk}"
@@ -358,6 +353,32 @@ AWKWARD = [
 ]
 
 
+def private_tmpdir(test):
+    """Point TMPDIR at a directory of the test's own until the test ends, remove the directory then, and return
+    its path."""
+    directory = test.enterContext(tempfile.TemporaryDirectory())
+    test.enterContext(mock.patch.dict(os.environ, {"TMPDIR": directory}))
+    return directory
+
+
+def scratch_database(test, prefix):
+    """Create a database named prefix and a fresh suffix on the test's Postgres server, drop it when the test ends,
+    and return its name and the URL that selects it.
+
+    The server is SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN. With neither set the test skips, and under
+    GITHUB_ACTIONS it fails."""
+    server = os.environ.get("SEARCH_MEASURE_TEST_PG_DSN") or os.environ.get("LEGION_TEST_PG_DSN")
+    if not server:
+        missing = "no Postgres server: set SEARCH_MEASURE_TEST_PG_DSN or LEGION_TEST_PG_DSN"
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            test.fail(missing + "; under GITHUB_ACTIONS a test this run cannot serve fails, never skips")
+        test.skipTest(missing)
+    database = f"{prefix}_{uuid.uuid4().hex}"
+    load_fixture.psql(server, f'create database "{database}"')
+    test.addCleanup(load_fixture.psql, server, f'drop database if exists "{database}"')
+    return database, load_fixture.replace_database(server, database)
+
+
 class CopyTextFormatTest(unittest.TestCase):
     r"""The data load_fixture.copy writes for a row holding each awkward value, read as psql and
     PostgreSQL read it: psql ends the data at the first line that is only `\.`, and PostgreSQL reads a
@@ -365,11 +386,7 @@ class CopyTextFormatTest(unittest.TestCase):
     that keeps the script, so no server is needed."""
 
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        environment = mock.patch.dict(os.environ, {"TMPDIR": directory.name})
-        environment.start()
-        self.addCleanup(environment.stop)
+        private_tmpdir(self)
 
     def written(self, row):
         scripts = []
@@ -435,21 +452,8 @@ class CopyIntoPostgresTest(unittest.TestCase):
     run, and drops it after."""
 
     def setUp(self):
-        server = os.environ.get("SEARCH_MEASURE_TEST_PG_DSN") or os.environ.get("LEGION_TEST_PG_DSN")
-        if not server:
-            missing = "no Postgres server: set SEARCH_MEASURE_TEST_PG_DSN or LEGION_TEST_PG_DSN"
-            if os.environ.get("GITHUB_ACTIONS") == "true":
-                self.fail(missing + "; under GITHUB_ACTIONS a test this run cannot serve fails, never skips")
-            self.skipTest(missing)
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        environment = mock.patch.dict(os.environ, {"TMPDIR": directory.name})
-        environment.start()
-        self.addCleanup(environment.stop)
-        self.database = f"search_measure_copy_{uuid.uuid4().hex}"
-        load_fixture.psql(server, f'create database "{self.database}"')
-        self.addCleanup(load_fixture.psql, server, f'drop database if exists "{self.database}"')
-        self.dsn = load_fixture.replace_database(server, self.database)
+        self.database, self.dsn = scratch_database(self, "search_measure_copy")
+        private_tmpdir(self)
 
     def test_a_dbname_in_the_query_string_selects_no_other_database(self):
         joint = "&" if "?" in self.dsn else "?"

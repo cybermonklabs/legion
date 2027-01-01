@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -40,37 +41,37 @@ func (s *Server) resolveResultCommit(ctx context.Context, check ResolvedCheck, c
 	return resolution, nil
 }
 
-func (s *Server) ResultCISubject(ctx context.Context, q core.Queryer, check ResolvedCheck, sha string) (core.CheckStateSubject, error) {
+func (s *Server) ResultCISubject(ctx context.Context, q core.Queryer, check ResolvedCheck, sha string) (checkkit.CheckStateSubject, error) {
 	refused := func(detail string) error {
 		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, detail)
 	}
 	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, check.IssueKey, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
-		return core.CheckStateSubject{}, err
+		return checkkit.CheckStateSubject{}, err
 	}
-	subjects, err := core.CheckStateSubjects(ctx, q, heads)
+	subjects, err := checkkit.CheckStateSubjects(ctx, q, heads)
 	if err != nil {
-		return core.CheckStateSubject{}, err
+		return checkkit.CheckStateSubject{}, err
 	}
-	scope := core.CiRepoScopeOf(check.Attributes.CIRepo)
-	var tested *core.CheckStateSubject
+	scope := checkkit.CiRepoScopeOf(check.Attributes.CIRepo)
+	var tested *checkkit.CheckStateSubject
 	for i := range subjects {
 		subject := &subjects[i]
 		if subject.Head != sha || (scope != "" && scope != subject.Repo) {
 			continue
 		}
 		if tested != nil && tested.Repo != subject.Repo {
-			return core.CheckStateSubject{}, refused(fmt.Sprintf("commit %s belongs to pull requests in both %s and %s; scope the check with ci_repo", sha, tested.Repo, subject.Repo))
+			return checkkit.CheckStateSubject{}, refused(fmt.Sprintf("commit %s belongs to pull requests in both %s and %s; scope the check with ci_repo", sha, tested.Repo, subject.Repo))
 		}
 		tested = subject
 	}
 	if tested == nil {
-		return core.CheckStateSubject{}, refused(fmt.Sprintf("Dispatch knows no current or former pull request head of %s at commit %s", check.IssueKey, sha))
+		return checkkit.CheckStateSubject{}, refused(fmt.Sprintf("Dispatch knows no current or former pull request head of %s at commit %s", check.IssueKey, sha))
 	}
 	return *tested, nil
 }
 
-func (s *Server) RequireCIAbsence(ctx context.Context, check ResolvedCheck, tested core.CheckStateSubject) error {
+func (s *Server) RequireCIAbsence(ctx context.Context, check ResolvedCheck, tested checkkit.CheckStateSubject) error {
 	event, err := s.Deps.EventCIServing(ctx, s.Deps.Store.Pool)
 	if err != nil {
 		return err
@@ -79,11 +80,11 @@ func (s *Server) RequireCIAbsence(ctx context.Context, check ResolvedCheck, test
 		recorded, err := s.Deps.CiEvidence().Read(ctx, tested.Repo, tested.Head)
 		return s.RequireEventCIAbsence(ctx, s.Deps.Store.Pool, check, tested, recorded, err)
 	}
-	bucket := core.ReadHeadCIRecords(ctx, s.Deps.CIRecords, core.CheckStateHead{Repo: tested.Repo, Sha: tested.Head, PullRequests: tested.PullRequests})
+	bucket := checkkit.ReadHeadCIRecords(ctx, s.Deps.CIRecords, checkkit.CheckStateHead{Repo: tested.Repo, Sha: tested.Head, PullRequests: tested.PullRequests})
 	return s.RequireListenerCIAbsence(ctx, s.Deps.Store.Pool, check, tested, bucket)
 }
 
-func (s *Server) RequireEventCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested core.CheckStateSubject, recorded cievents.Head, readErr error) error {
+func (s *Server) RequireEventCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested checkkit.CheckStateSubject, recorded cievents.Head, readErr error) error {
 	name, sha := check.Attributes.CICheck, tested.Head
 	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
 	if readErr != nil {
@@ -96,19 +97,19 @@ func (s *Server) RequireEventCIAbsence(ctx context.Context, q core.Queryer, chec
 		return err
 	}
 	head := delivery.NewestHead{Repo: tested.Repo, HeadSHA: sha, Number: tested.PullRequests[0].Number}
-	answers, _ := core.CiSelect(recorded, s.Deps.DispatchChecks, maps[refs.RepoKey(tested.Repo)], []string{name}, tested.Current, head)
+	answers, _ := checkkit.CiSelect(recorded, s.Deps.DispatchChecks, maps[refs.RepoKey(tested.Repo)], []string{name}, tested.Current, head)
 	selected := answers[name]
 	ignored := cichecks.IsWholeSuiteJob(name)
-	if !ignored && core.EventBridgeMarker(selected).Id != 0 {
+	if !ignored && checkkit.EventBridgeMarker(selected).Id != 0 {
 		return refused(fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.Repo))
 	}
-	if !core.EventAbsenceVerified(recorded) || !ignored && !selected.AbsenceEligible {
-		return refused(core.EventAbsenceDetail(selected))
+	if !checkkit.EventAbsenceVerified(recorded) || !ignored && !selected.AbsenceEligible {
+		return refused(checkkit.EventAbsenceDetail(selected))
 	}
 	return nil
 }
 
-func (s *Server) RequireListenerCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested core.CheckStateSubject, bucket core.HeadCIRecords) error {
+func (s *Server) RequireListenerCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested checkkit.CheckStateSubject, bucket checkkit.HeadCIRecords) error {
 	name := check.Attributes.CICheck
 	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
 	if bucket.ReadErr != nil {
@@ -132,7 +133,7 @@ func (s *Server) RequireListenerCIAbsence(ctx context.Context, q core.Queryer, c
 		return refused(problem)
 	}
 	if !selected.AbsenceEligible {
-		return refused(core.EventAbsenceDetail(selected))
+		return refused(checkkit.EventAbsenceDetail(selected))
 	}
 	return nil
 }
@@ -146,12 +147,17 @@ func RefuseSupersededCIResult(ctx context.Context, q core.Queryer, check Resolve
 		return nil
 	}
 	words := resultCheckWords(check)
-	state, err := core.ReadCISupersession(ctx, q, &words, repo, sha)
+	state, err := checkkit.ReadCISupersession(ctx, q, &words, repo, sha)
 	if err != nil {
 		return err
 	}
-	if state != core.CiNeverSuperseded {
+	if state != checkkit.CiNeverSuperseded {
 		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, "Dispatch already observed a counted CI run here")
 	}
 	return nil
+}
+
+func (s *Server) RequireStoredCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested checkkit.CheckStateSubject) error {
+	recorded, err := cievents.Read(ctx, q, tested.Repo, tested.Head)
+	return (&Server{Server: s.Server}).RequireEventCIAbsence(ctx, q, check, tested, recorded, err)
 }

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `GET /api/v2/references?to=<issue>&within=true&kind=prevented_by,part_of` reads the links that
+  end at the issue or at anything in it: a document, an ask, a comment or a message, or a block of
+  one. It answers the risks that a check of the issue covers, and the lenses and constraints that
+  stand in the issue. `at` names the node where a link ends, and is left out where that is the
+  issue itself. A partial index of `graph_tuples`, which holds these two kinds alone, serves the
+  read. Without `kind`, or with another kind, `within=true` is refused with `INVALID_REFERENCE`.
+time: 2027-01-01T07:15:00Z
+custom:
+    Issue: references-within

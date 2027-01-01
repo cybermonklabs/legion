@@ -36,10 +36,13 @@ alone applies it, and read back what the intake did with it. N is the latest gen
 activate's FILE (- for standard input) is the operator's evidence record, JSON: the operator's own
 attestation, from their infrastructure and Kubernetes reads, of every GitHub webhook receiver path
 and its replicas. The command checks only its shape; it cannot check that it is true or complete.
-serve switches CI evidence and disables legacy CI polling after the full backfill of generation N.
-Before serve, verify every Dispatch replica supports this command, and every listener has the
-suite-completeness guard, a running repair reader, and ENVOY_CI_VERIFY off.
-legacy restores the legacy readers and polling without suspending copying or intake.
+serve switches CI evidence and stops the legacy CI reconcile, once the full backfill of generation N
+has read the head of every open pull request.
+Before serve, verify every Dispatch replica runs a release whose changelog says that the CI verify
+loop goes on after ci-lane serve, and every listener has the suite-completeness guard and a running
+repair reader. Keep ENVOY_CI_VERIFY on at every listener, and turn it on where it is off: the loop
+that answers it runs in both modes. Before a roll back to an older release, run legacy.
+legacy restores the legacy readers and the CI reconcile without suspending copying or intake.
 Opens DATABASE_URL, and for suspend and activate NATS as the server does.
 Exit codes: 0 applied (or already applied), 1 a failure before anything was published, 2 refused
 before anything was published, 3 published and not applied, or not known to be applied.

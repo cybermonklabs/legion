@@ -27,8 +27,9 @@ import (
 // TestEachReaderOfARecordedNameReadsBothForms plants one session's delivery on each form of its
 // name, each on a server of its own: a person's comment whose comment.created event the outbox
 // recorded under the session's old-form agent subject, under its form under project TEST or on
-// Dispatch's form. GET /api/v2/agents/{session_id}/answers lists the comment and answers each the
-// same.
+// Dispatch's form. The catch-up pass (store.CatchUpRecipients) writes the row of event_recipients
+// that the answers read finds it by. GET /api/v2/agents/{session_id}/answers lists the comment and
+// answers each the same.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Parallel()
 	const session = "s-named"
@@ -55,6 +56,9 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			if _, err := database.Pool.Exec(context.Background(), write.statement, write.args...); err != nil {
 				t.Fatalf("plant %s for %s: %v", write.what, form, err)
 			}
+		}
+		if _, err := database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+			t.Fatalf("catch up the recipients of the comment recorded under %s: %v", form, err)
 		}
 		answers := apitest.DispatchRequest(t, handler, http.MethodGet,
 			"/api/v2/agents/"+session+"/answers?from="+from.Format(time.RFC3339), nil, "alice")

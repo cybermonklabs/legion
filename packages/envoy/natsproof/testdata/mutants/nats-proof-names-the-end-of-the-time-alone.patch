@@ -4,10 +4,10 @@
 # must fail: TestLiveAccountsAreNotProvedByAReadingThatTheTimeCutsOff/after_two_that_show_a_difference_and_one_that_is_not_complete
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -131,7 +131,7 @@
- 		read, failure := hub.Read(ctx)
- 		next := declared.judge(hub.Servers, read, failure)
- 		cutOff := failure != nil && ctx.Err() != nil
+@@ -169,7 +169,7 @@
+ 			next.look(hub.Servers, read, look.Stores, answers, failure)
+ 		}
+ 		cutOff := ctx.Err() != nil && errors.Is(failure, ctx.Err())
 -		if cutOff && len(readings) > 0 {
 +		if cutOff && len(readings) < 0 {
  			next.cause = cmp.Or(readings[len(readings)-1].cause, next.cause)

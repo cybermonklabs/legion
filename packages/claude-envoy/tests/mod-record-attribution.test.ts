@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { addCardMarks, readCardMarks } from "@legion/envoy-client/host/card-correlation"
+import { MessageStopped } from "@legion/envoy-client/host/placed"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { until } from "@legion/test-fixtures/wait"
 import {
@@ -9,8 +10,8 @@ import {
   type ModCallArguments,
 } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
-import { MessageStopped, type ModSession, modSession } from "../src/mod-session"
-import { comesWithinAMinute, heldClock, holdsRequest, startMod } from "./started-mod"
+import { type ModSession, modSession } from "../src/mod-session"
+import { heldClock, holdsRequest, startMod, untilItComes } from "./started-mod"
 
 const cardOf = (mark: string): string => `envoy:\n  mark: ${mark}\n  id: event`
 
@@ -635,7 +636,7 @@ async function lineWaitsForItsSave() {
       const next = await rig.startServer()
       own.session = modSession({ link: next, warn: () => undefined })
       const answer = asks()
-      expect(await comesWithinAMinute(passes, next.connected)).toBe(true)
+      await untilItComes(passes, next.connected)
       return await answer
     },
     async turnEnds(): Promise<void> {

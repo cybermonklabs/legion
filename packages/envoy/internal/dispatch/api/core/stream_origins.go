@@ -50,7 +50,10 @@ func blockPasserWithin(w http.ResponseWriter) blockPasser {
 	}
 }
 
-func (origins *StreamOrigins) Hide(ctx context.Context, tx pgx.Tx, texts []*[]byte) error {
+// Hide takes the origins of agents that the reader does not see out of a block before it is written:
+// texts are its parts that are JSON already, and actors are those that its values hold, each of which
+// can be nil. It changes the actors themselves, so nobody else may read them.
+func (origins *StreamOrigins) Hide(ctx context.Context, tx pgx.Tx, texts []*[]byte, actors ...*model.Actor) error {
 	named := make([]contracts.DispatchAgents, len(texts))
 	var placed []contracts.DispatchWorkflowActor
 	for index, text := range texts {
@@ -60,6 +63,11 @@ func (origins *StreamOrigins) Hide(ctx context.Context, tx pgx.Tx, texts []*[]by
 		}
 		named[index] = agents
 		placed = append(placed, agents.Placed()...)
+	}
+	for _, actor := range actors {
+		if agent, found := placedAgent(actor); found {
+			placed = append(placed, agent)
+		}
 	}
 	if len(placed) == 0 {
 		return nil
@@ -71,7 +79,19 @@ func (origins *StreamOrigins) Hide(ctx context.Context, tx pgx.Tx, texts []*[]by
 	for index, text := range texts {
 		*text = named[index].HideOrigins(hides)
 	}
+	for _, actor := range actors {
+		if agent, found := placedAgent(actor); found && hides(agent) {
+			actor.Origin, actor.Project = nil, nil
+		}
+	}
 	return nil
+}
+
+func placedAgent(actor *model.Actor) (contracts.DispatchWorkflowActor, bool) {
+	if actor == nil || actor.Origin == nil && actor.Project == nil {
+		return contracts.DispatchWorkflowActor{}, false
+	}
+	return workflowActorOf(actor).NamedAgent()
 }
 
 func (origins *StreamOrigins) ask(ctx context.Context, tx pgx.Tx, agents []contracts.DispatchWorkflowActor) error {

@@ -36,6 +36,10 @@ func StartStreamInfoReplies(t testing.TB, target string) *StreamInfoReplies {
 	return bustest.StartStreamInfoReplies(t, target)
 }
 
+func StorageMsgID(logical string) string {
+	return bustest.StorageMsgID(logical)
+}
+
 func ExactAbsenceCases() []ExactAbsenceCase {
 	return bustest.ExactAbsenceCases()
 }
@@ -147,6 +151,11 @@ func RemoveStreamNamed(t testing.TB, js natsgo.JetStreamContext, name string) {
 func OpenTestBucket(t testing.TB, client *Client, config natsgo.KeyValueConfig) KeyValue {
 	t.Helper()
 	return bustest.OpenTestBucket(t, client, config)
+}
+
+func AgeRegistration(t testing.TB, js natsgo.JetStreamContext, session string, age time.Duration) {
+	t.Helper()
+	bustest.AgeRegistration(t, js, session, age)
 }
 
 func RemoveBucket(t testing.TB, js natsgo.JetStreamContext, name string) {

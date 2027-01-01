@@ -3,10 +3,12 @@ package main
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -18,13 +20,69 @@ func verdictDayAt(clock string) time.Time {
 	return t
 }
 
+func TestVerdictTimeTakesNoSourceEventOrSampleFromADerivedPeerReadRow(t *testing.T) {
+	t.Parallel()
+	manifest := readFixture[verdictSourceManifest](t, "verdict-time", "source-manifest").Events
+	plain := withoutVerdictLabelWriter(readFixture[verdictTimeRecord](t, "verdict-time", "pass"))
+	plain.SourceManifest = slices.Clone(manifest)
+	derived := withoutVerdictLabelWriter(readFixture[verdictTimeRecord](t, "verdict-time", "pass"))
+	derived.SourceManifest = slices.Clone(manifest)
+	at := time.Date(2026, 12, 7, 23, 0, 0, 0, time.UTC)
+	derived.Decisions = append(derived.Decisions, journalRow{Number: 12, Head: "h12b", Kind: peerReadDecisionKind, Source: "dispatch",
+		EventAt: at, DecidedAt: &at, Verdict: "free", Changed: true})
+	want, got := checkVerdictTime(&plain, options{}), checkVerdictTime(&derived, options{})
+	timing := func(summary []string) []string {
+		return slices.DeleteFunc(slices.Clone(summary), func(line string) bool {
+			return !strings.HasPrefix(line, "events on ") && !strings.HasPrefix(line, "decision time of ")
+		})
+	}
+	if len(want.failures) != 0 || len(want.unknown) != 0 {
+		t.Fatalf("the control day with its manifest: failures %q, unknown %q; want neither", want.failures, want.unknown)
+	}
+	if len(got.failures) != 0 || len(got.unknown) != 0 || len(timing(want.summary)) != 2 || !slices.Equal(timing(got.summary), timing(want.summary)) {
+		t.Fatalf("with a derived row: failures %q, unknown %q, timing %q; want no failure and the timing %q", got.failures, got.unknown, timing(got.summary), timing(want.summary))
+	}
+}
+
+func TestVerdictTimeReadsADerivedRowWhoseTimesDisagreeAsUnknown(t *testing.T) {
+	t.Parallel()
+	at := func(day, h, m, s int) *time.Time {
+		v := time.Date(2026, 12, day, h, m, s, 0, time.UTC)
+		return &v
+	}
+	for _, tc := range []struct {
+		name             string
+		eventAt, decided *time.Time
+		unknown          bool
+	}{
+		{"decided after midnight", at(7, 23, 59, 59), at(8, 0, 0, 1), true},
+		{"decided before midnight", at(8, 0, 0, 1), at(7, 23, 59, 59), true},
+		{"no decided_at", at(7, 12, 0, 0), nil, true},
+		{"the same instant before midnight", at(7, 23, 59, 59), at(7, 23, 59, 59), false},
+		{"the same instant after midnight", at(8, 0, 0, 1), at(8, 0, 0, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := withoutVerdictLabelWriter(readFixture[verdictTimeRecord](t, "verdict-time", "pass"))
+			r.SourceManifest = readFixture[verdictSourceManifest](t, "verdict-time", "source-manifest").Events
+			r.Decisions = append(r.Decisions, journalRow{Number: 12, Head: "h12b", Kind: peerReadDecisionKind, Source: "dispatch",
+				EventAt: *tc.eventAt, DecidedAt: tc.decided, Verdict: "free", Changed: true})
+			out := checkVerdictTime(&r, options{})
+			named := slices.ContainsFunc(out.unknown, func(u string) bool { return strings.Contains(u, "derived peer_read_decision row of #12") })
+			if named != tc.unknown || len(out.failures) != 0 {
+				t.Fatalf("unknown %q, failures %q; want the derived row named UNKNOWN: %t, and no failure", out.unknown, out.failures, tc.unknown)
+			}
+		})
+	}
+}
+
 func requiring(checks ...string) *rulesetState {
 	rule := branchRule{Type: "required_status_checks"}
 	for _, check := range checks {
 		rule.Parameters.RequiredChecks = append(rule.Parameters.RequiredChecks, requiredCheck{Context: check})
 	}
 	return &rulesetState{Target: "branch", Enforcement: "active", Rules: []branchRule{rule},
-		Conditions: rulesetConditions{RefName: &nameCondition{Include: []string{"~DEFAULT_BRANCH"}}}}
+		Conditions: rulesetConditions{RefName: &githubapp.RulesetRefNameCondition{Include: []string{"~DEFAULT_BRANCH"}}}}
 }
 
 func contexts(required requiredSet) []string {
@@ -147,8 +205,8 @@ func TestNeededVersionsAreTheOneInForceAndTheDays(t *testing.T) {
 // rules hold on main of acme/widgets, and refuses the ones it cannot apply.
 func TestOnMainAppliesTheConditions(t *testing.T) {
 	t.Parallel()
-	refs := func(include, exclude []string) *nameCondition {
-		return &nameCondition{Include: include, Exclude: exclude}
+	refs := func(include, exclude []string) *githubapp.RulesetRefNameCondition {
+		return &githubapp.RulesetRefNameCondition{Include: include, Exclude: exclude}
 	}
 	for _, tc := range []struct {
 		name  string
@@ -163,22 +221,37 @@ func TestOnMainAppliesTheConditions(t *testing.T) {
 		{"another branch", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/release"}, nil)}}, false, ""},
 		{"main excluded", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, []string{"refs/heads/main"})}}, false, ""},
 		{"no ref name condition", rulesetState{Enforcement: "active"}, false, ""},
+		{"ref filter without inclusions", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs(nil, []string{"refs/heads/release"})}}, false, ""},
 		{"evaluate", rulesetState{Enforcement: "evaluate", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
 		{"disabled", rulesetState{Enforcement: "disabled", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
 		{"tags", rulesetState{Enforcement: "active", Target: "tag", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
-		{"the repository by name", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: refs([]string{"wid*"}, nil)}}, true, ""},
-		{"another repository", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: refs([]string{"gadgets"}, nil)}}, false, ""},
+		{"the repository by name", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: &repositoryNameCondition{Include: []string{"wid*"}}}}, true, ""},
+		{"another repository", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: &repositoryNameCondition{Include: []string{"gadgets"}}}}, false, ""},
 		{"repository properties", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryProperty: json.RawMessage(`{"include":[]}`)}}, false,
 			"its conditions name repository ids or properties, which the check cannot apply"},
 		{"a pattern the check cannot read", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/["}, nil)}}, false,
-			`its pattern "refs/heads/[" is one the check cannot read`},
-		{"a pattern across path segments", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/**/*"}, nil)}}, false,
-			`its pattern "refs/heads/**/*" is one the check cannot read`},
+			`"refs/heads/["`},
+		{"zero intervening path segments", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/**/*"}, nil)}}, true, ""},
+		{"a terminal double star does not cross a slash", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/**"}, nil)}}, false, ""},
+		{"a negated set includes main", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[!z]ain"}, nil)}}, true, ""},
+		{"a negated set excludes main", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[!m]ain"}, nil)}}, false, ""},
+		{"an inner bracket and caret are literal set members", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[m[^]ain"}, nil)}}, true, ""},
+		{"a leading bracket set includes main", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[]m]ain"}, nil)}}, true, ""},
+		{"a leading bracket set does not include main", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[]x]ain"}, nil)}}, false, ""},
+		{"a negated leading bracket set includes main", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[!]]*"}, nil)}}, true, ""},
+		{"an unread exclusion is not a non-match", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/release"}, []string{"refs/heads/["})}}, false,
+			`"refs/heads/["`},
+		{"an unread inclusion is not hidden by a match", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL", "~UNKNOWN"}, nil)}}, false,
+			`"~UNKNOWN"`},
+		{"repository syntax is unchanged", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: &repositoryNameCondition{Include: []string{"wid**"}}}}, false,
+			`"wid**"`},
 	} {
-		on, err := tc.state.onMain("acme/widgets")
-		if on != tc.on || errorText(err) != tc.err {
-			t.Errorf("%s: on main %t, error %q; want %t, %q", tc.name, on, errorText(err), tc.on, tc.err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			on, err := tc.state.onMain("acme/widgets")
+			if on != tc.on || (err != nil) != (tc.err != "") || !strings.Contains(errorText(err), tc.err) {
+				t.Errorf("on main %t, error %q; want %t, error containing %q", on, errorText(err), tc.on, tc.err)
+			}
+		})
 	}
 }
 

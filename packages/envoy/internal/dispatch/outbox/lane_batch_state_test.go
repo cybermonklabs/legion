@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -42,12 +43,31 @@ type laneStateSender struct {
 
 	mu       sync.Mutex
 	stopped  bool
+	opened   []chan envoybustest.BatchOutcome
 	answers  []*laneStateAnswer
 	plain    []contracts.Envelope
 	singles  []*laneStateAnswer
 	requests []*laneStateAnswer
 	keeps    []*laneStateAnswer
 	probing  chan struct{}
+}
+
+func newLaneStateSender(t *testing.T, batches int) *laneStateSender {
+	t.Helper()
+	s := &laneStateSender{batches: make(chan laneStateBatch, batches)}
+	t.Cleanup(func() {
+		s.mu.Lock()
+		opened := s.opened
+		s.mu.Unlock()
+		for _, answer := range opened {
+			select {
+			case answer <- envoybustest.BatchOutcome{Err: envoybustest.ErrWindowStopped}:
+			default:
+			}
+		}
+		s.Stop()
+	})
+	return s
 }
 
 func (s *laneStateSender) slot() *laneStateAnswer {
@@ -99,7 +119,7 @@ func (s *laneStateSender) Stop() {
 	}
 }
 
-func (s *laneStateSender) BatchRefusals(items []contracts.Envelope) ([]error, error) {
+func (s *laneStateSender) BatchRefusals(items []envoybustest.BatchItem) ([]error, error) {
 	if s.itemRefusals != nil {
 		refusals := s.itemRefusals
 		s.itemRefusals = nil
@@ -111,8 +131,8 @@ func (s *laneStateSender) BatchRefusals(items []contracts.Envelope) ([]error, er
 	return s.publishOnly.BatchRefusals(items)
 }
 
-func (s *laneStateSender) PublishBatchAsync(_ context.Context, items []contracts.Envelope) envoybustest.BatchSends {
-	batch := laneStateBatch{items: slices.Clone(items), answer: make(chan envoybustest.BatchOutcome, 1), slots: make([]*laneStateAnswer, len(items))}
+func (s *laneStateSender) PublishBatchAsync(_ context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
+	batch := laneStateBatch{items: storedEnvelopes(items), answer: make(chan envoybustest.BatchOutcome, 1), slots: make([]*laneStateAnswer, len(items))}
 	sends := envoybustest.BatchSends{Answers: make([]<-chan error, len(items))}
 	for i := range batch.slots {
 		batch.slots[i] = s.slot()
@@ -120,6 +140,9 @@ func (s *laneStateSender) PublishBatchAsync(_ context.Context, items []contracts
 	}
 	outcome := make(chan envoybustest.BatchOutcome, 1)
 	sends.Outcome = outcome
+	s.mu.Lock()
+	s.opened = append(s.opened, batch.answer)
+	s.mu.Unlock()
 	s.running.Add(1)
 	go func() {
 		defer s.running.Done()
@@ -254,11 +277,11 @@ func TestAStoppedPassDrainsItsLaneBatchBeforeReturning(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		sender := &laneStateSender{batches: make(chan laneStateBatch, 1)}
+		sender := newLaneStateSender(t, 1)
 		c := laneStateChain("T-1")
 		done := make(chan struct{})
 		go func() {
-			sendChains(ctx, Deps{LaneWindow: 200}, unfenced{}, uuid.Nil, sender, []*chain{c}, func(string) {})
+			sendChains(ctx, Deps{LaneWindow: 200}, unfenced{}, uuid.Nil, sender, []*chain{c}, func([]string) {})
 			close(done)
 		}()
 		synctest.Wait()
@@ -315,11 +338,11 @@ func TestAStoppedPassRecordsEveryAnswerItsLaneBatchGives(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, stop := row.start()
-				sender := &laneStateSender{batches: make(chan laneStateBatch, 1)}
+				sender := newLaneStateSender(t, 1)
 				c := laneStateChain("T-1")
 				done := make(chan struct{})
 				go func() {
-					sendChains(ctx, Deps{LaneWindow: 200}, unfenced{}, uuid.Nil, sender, []*chain{c}, func(string) {})
+					sendChains(ctx, Deps{LaneWindow: 200}, unfenced{}, uuid.Nil, sender, []*chain{c}, func([]string) {})
 					close(done)
 				}()
 				synctest.Wait()
@@ -387,7 +410,7 @@ func TestALaneBatchTimesEachEventOnceAlsoWhenItStops(t *testing.T) {
 				t.Fatalf("after %s the topic sends are observed %v times summing %v s, want %v summing %v", after, count, sum, wantCount, wantSum)
 			}
 		}
-		sender := &laneStateSender{batches: make(chan laneStateBatch, 1)}
+		sender := newLaneStateSender(t, 1)
 		done := runChains(rig.deps, sender, []*chain{c})
 		synctest.Wait()
 		batch := <-sender.batches
@@ -452,7 +475,7 @@ func TestATaskWakeGoesOutAsItsOwnEnvelope(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				wakes, c := laneStateWakes(3)
 				rig := newTimedRig(clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)))
-				sender := &laneStateSender{batches: make(chan laneStateBatch, 1)}
+				sender := newLaneStateSender(t, 1)
 				want := []contracts.Envelope{standInEnvelope(wakes[0]), wakes[1], wakes[2]}
 				if row.name == "alone" {
 					rig.deps.LaneWindow = 1
@@ -482,7 +505,7 @@ func TestARunOfWakesHoldsOnlyThoseWhoseTopicSendsAreIn(t *testing.T) {
 		for index, send := range wakes.sends[1:] {
 			send.after = topics.sends[index]
 		}
-		sender := &laneStateSender{batches: make(chan laneStateBatch, 2)}
+		sender := newLaneStateSender(t, 2)
 		done := runChains(Deps{}, sender, []*chain{topics, wakes})
 		var sent []string
 		alone := func(after string, more ...string) {
@@ -565,7 +588,8 @@ func TestALaneRunEndsBeforeASendThatGoesAlone(t *testing.T) {
 		}, 3},
 		{"a delivery intent", func(send *chainSend) { send.dest.intent = &model.DeliveryIntent{} }, 3},
 		{"a copy decided behind a mention", func(send *chainSend) { send.dest.postIntentComment = "comment" }, 3},
-		{"a copy on another form of the session's name", func(send *chainSend) { send.dest.subject = otherForm }, 3},
+		{"a copy that nobody could judge", func(send *chainSend) { send.dest.unjudged = errors.New("no answer") }, 3},
+		{"a copy on another form of the session's name", func(send *chainSend) { send.dest.subject = otherForm }, 6},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -580,12 +604,16 @@ func TestALaneRunEndsBeforeASendThatGoesAlone(t *testing.T) {
 
 func TestALaneBatchSettlesItsOwnerWithoutWaitingForAnotherOwner(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		sender := &laneStateSender{batches: make(chan laneStateBatch, 2)}
+		sender := newLaneStateSender(t, 2)
 		finished := make(chan string, 2)
 		done := make(chan struct{})
 		go func() {
 			sendChains(context.Background(), Deps{}, unfenced{}, uuid.Nil, sender,
-				[]*chain{laneStateChain("T-1"), laneStateChain("T-2")}, func(owner string) { finished <- owner })
+				[]*chain{laneStateChain("T-1"), laneStateChain("T-2")}, func(owners []string) {
+					for _, owner := range owners {
+						finished <- owner
+					}
+				})
 			close(done)
 		}()
 		synctest.Wait()
@@ -636,7 +664,7 @@ func TestAnEventWhoseFirstCopyWaitsOnAMentionIsNotHeldByItself(t *testing.T) {
 		return model.IntentOutcome{LeftToLaterRelease: true, Unsent: true}, nil
 	}}
 
-	sendChains(t.Context(), deps, unfenced{}, uuid.Nil, &laneStateSender{}, []*chain{c}, func(string) {})
+	sendChains(t.Context(), deps, unfenced{}, uuid.Nil, &laneStateSender{}, []*chain{c}, func([]string) {})
 
 	if second.state != held || second.heldBy != event {
 		t.Fatalf("setup: the second copy settled in state %d, want it held by its own event's first copy", second.state)
@@ -711,13 +739,13 @@ func TestTheFastBatchWarningFollowsTheNewestGateRead(t *testing.T) {
 				batches := make([][]laneStateBatch, len(row.lanes))
 				var passes sync.WaitGroup
 				for window, lanes := range row.lanes {
-					senders[window] = &laneStateSender{batches: make(chan laneStateBatch, lanes)}
+					senders[window] = newLaneStateSender(t, lanes)
 					chains := make([]*chain, lanes)
 					for lane := range chains {
 						chains[lane] = laneStateChain(fmt.Sprintf("T-%d-%d", window+1, lane+1))
 					}
 					passes.Go(func() {
-						sendChains(context.Background(), deps, unfenced{}, uuid.Nil, senders[window], chains, func(string) {})
+						sendChains(context.Background(), deps, unfenced{}, uuid.Nil, senders[window], chains, func([]string) {})
 					})
 					synctest.Wait()
 					for range lanes {

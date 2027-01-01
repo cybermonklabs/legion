@@ -244,6 +244,28 @@ func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, 
 	return NewsHolder{}, false, nil
 }
 
+func (c *NewsClaims) HoldsStep(ctx context.Context, tx pgx.Tx, records Store, member Issue, token claim.Token, at phase.Phase,
+	task string) (bool, error) {
+	runs, err := c.readRuns(ctx, tx, records, member.Key)
+	if err != nil {
+		return false, err
+	}
+	for _, step := range member.Running {
+		if step.Held || step.Phase != at || task != "" && step.Task != task {
+			continue
+		}
+		run, open := RunOfStep(runs, member.Key, step)
+		holder, held, err := PhaseHolder(ctx, tx, c, records, member, newsAgent(step, run, open))
+		if err != nil {
+			return false, err
+		}
+		if held && holder.Token == token && holder.Phase == step.Phase && holder.Task == step.Task {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, member Issue) (string, error) {
 	if c.owner != nil {
 		return c.owner(member), nil

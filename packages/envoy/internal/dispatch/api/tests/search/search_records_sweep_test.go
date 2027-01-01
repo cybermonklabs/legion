@@ -10,10 +10,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 )
 
 func TestTheSweepDeletesARecordPastNinetyDaysWithItsOpenedHits(t *testing.T) {
@@ -32,9 +32,7 @@ func TestTheSweepDeletesARecordPastNinetyDaysWithItsOpenedHits(t *testing.T) {
 	apitest.AgeSearchRecord(t, database, past, "90 days 1 second")
 	apitest.AgeSearchRecord(t, database, kept, "89 days")
 
-	if err := apiMoveSearch.SweepSearchRecordsForTest(context.Background(), database.Pool); err != nil {
-		t.Fatalf("sweep the search records: %v", err)
-	}
+	usecases.MaintenancePassForTest(context.Background(), database.Pool)
 	if left := testserver.SearchRecordsLeft(t, database); !slices.Equal(left, []string{kept}) {
 		t.Fatalf("the sweep left the records %v, want the one of 89 days alone, %s", left, kept)
 	}
@@ -60,27 +58,16 @@ func TestOnePassOfTheSweepDeletesAtMostOneThousandOldestFirst(t *testing.T) {
 		`select id::text from search_records where words = 'aged words' order by searched_at desc limit 1`).Scan(&youngest); err != nil {
 		t.Fatalf("read the youngest aged record: %v", err)
 	}
-	if err := apiMoveSearch.SweepSearchRecordsForTest(ctx, database.Pool); err != nil {
+	if err := apisearch.SweepSearchRecordsForTest(ctx, database.Pool); err != nil {
 		t.Fatalf("the first pass: %v", err)
 	}
 	if left := testserver.SearchRecordsLeft(t, database); !slices.Equal(left, []string{youngest, today}) {
 		t.Fatalf("the first pass left %d records (%v), want the youngest aged one %s and today's %s", len(left), apitest.CutList(left), youngest, today)
 	}
-	if err := apiMoveSearch.SweepSearchRecordsForTest(ctx, database.Pool); err != nil {
+	if err := apisearch.SweepSearchRecordsForTest(ctx, database.Pool); err != nil {
 		t.Fatalf("the second pass: %v", err)
 	}
 	if left := testserver.SearchRecordsLeft(t, database); !slices.Equal(left, []string{today}) {
 		t.Fatalf("the second pass left %v, want today's %s alone", left, today)
-	}
-}
-
-func TestTheMaintenancePassSweepsSearchRecords(t *testing.T) {
-	t.Parallel()
-	_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	records := apitest.SeedSearchRecords(t, database, apitest.SeededSearchRecord{CallerID: "alice"}, apitest.SeededSearchRecord{CallerID: "alice"})
-	apitest.AgeSearchRecord(t, database, records[0], "90 days 1 second")
-	api.MaintenancePassForTest(context.Background(), database.Pool)
-	if left := testserver.SearchRecordsLeft(t, database); !slices.Equal(left, records[1:]) {
-		t.Fatalf("after a maintenance pass the records %v are left, want the one inside its 90 days alone, %s", left, records[1])
 	}
 }

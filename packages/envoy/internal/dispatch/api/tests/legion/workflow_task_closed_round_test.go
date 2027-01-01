@@ -16,6 +16,7 @@ import (
 )
 
 func TestTaskFailedReviewWhileProducerIsClosedSurvivesRelease(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		closeFirst    bool
@@ -26,6 +27,7 @@ func TestTaskFailedReviewWhileProducerIsClosedSurvivesRelease(t *testing.T) {
 		{name: "ended launch releases before owed reviewer reports", openWhileOwed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			consumer := map[string]any{"id": "consumer", "role": "joiner", "needs": []string{"join"}, "merges": false}
 			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("first-review"), apitest.ReviewOfJoin("owed-review"), consumer)
 			producer := f.Take(t, "join", f.Team)

@@ -196,7 +196,7 @@ func TestReplaceTextUpdatesLiveDocumentAndSettlesVersion(t *testing.T) {
 	}
 }
 
-func TestReplaceTextTakesAReplacementNamingNoTokenAndChecksANamedOne(t *testing.T) {
+func TestReplaceTextRefusesAReplacementThatNamesNoVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "before\n")
@@ -209,11 +209,25 @@ func TestReplaceTextTakesAReplacementNamingNoTokenAndChecksANamedOne(t *testing.
 	}
 
 	stale := liveDocumentToken(t, service, artifactID)
-	if err := replace("after\n", nil); err != nil {
-		t.Fatalf("a replacement naming no token: %v, want it taken", err)
+	for _, unversioned := range []struct {
+		name         string
+		precondition *model.EditPrecondition
+	}{
+		{"nothing", nil},
+		{"a delete count alone", &model.EditPrecondition{DeleteCount: new(int64)}},
+	} {
+		if err := replace("after\n", unversioned.precondition); !errors.Is(err, ErrPreconditionRequired) {
+			t.Fatalf("a replacement naming %s = %v, want ErrPreconditionRequired", unversioned.name, err)
+		}
+		if text := documentText(t, service, artifactID); text != "before\n" {
+			t.Fatalf("the refused replacement naming %s left %q, want the text standing before it", unversioned.name, text)
+		}
+	}
+	if err := replace("after\n", stale); err != nil {
+		t.Fatalf("a replacement naming the live token: %v", err)
 	}
 	if text := documentText(t, service, artifactID); text != "after\n" {
-		t.Fatalf("the document reads %q after the replacement naming no token, want the replacement", text)
+		t.Fatalf("the document reads %q after the replacement that named its token, want the replacement", text)
 	}
 	var failed *ErrPreconditionFailed
 	if err := replace("again\n", stale); !errors.As(err, &failed) {
@@ -221,12 +235,6 @@ func TestReplaceTextTakesAReplacementNamingNoTokenAndChecksANamedOne(t *testing.
 	}
 	if text := documentText(t, service, artifactID); text != "after\n" {
 		t.Fatalf("the refused replacement left %q, want the text standing before it", text)
-	}
-	if err := replace("again\n", liveDocumentToken(t, service, artifactID)); err != nil {
-		t.Fatalf("a replacement naming the live token: %v", err)
-	}
-	if text := documentText(t, service, artifactID); text != "again\n" {
-		t.Fatalf("the document reads %q after the replacement that named its token, want the replacement", text)
 	}
 }
 
@@ -814,7 +822,7 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 	withdrawn := []asks.Ask{withdrawnAsk(blockAskOn(t, service, artifactID, "region"), closer)}
 
 	settled := liveWritesOf(t, service, artifactID)
-	writeIssueAskStates(t, service, withdrawn, closer, false)
+	writeIssueAskStates(t, service, withdrawn, closer, nil)
 	resolved := liveWritesOf(t, service, artifactID)
 	if resolved.updates != settled.updates+1 || resolved.markedAt == "none" {
 		t.Fatalf("the write resolving the block left %+v after %+v, want one more update and an owed settlement", resolved, settled)
@@ -826,7 +834,7 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 		answers error
 	}{
 		{name: "an ask-state write naming the state the block holds", write: func(ctx context.Context) error {
-			return service.WriteIssueAskStates(ctx, "DOC-1", withdrawn, closer, true)
+			return service.WriteIssueAskStates(ctx, "DOC-1", withdrawn, closer, &LateStates{}, CopiesNow)
 		}},
 		{name: "a rewrite whose edit changes nothing", answers: ygws.ErrNoChanges, write: func(ctx context.Context) error {
 			return service.applyLive(ctx, artifactID, closer, func(doc *crdt.Doc, _ pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
@@ -930,7 +938,7 @@ func TestRefreshAnchorsClosesRowsBeforeUpdating(t *testing.T) {
 	}
 	joined, ledger := service.Join(context.Background(), tx)
 	defer ledger.Discard()
-	if err := service.refreshAnchors(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, ""); err != nil {
+	if err := service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, anchorRefreshing{}); err != nil {
 		t.Fatalf("refresh anchors after closing rows: %v", err)
 	}
 	if err := ledger.writes.Send(joined); err != nil {
@@ -1164,7 +1172,7 @@ func TestTwoVersionsOfOneWriteAfterAVersionWithNoTaskRunStartsStoreNone(t *testi
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		ledger := ledgerFrom(ctx)
 		for range 2 {
-			if err := ledger.wroteWholeText(ctx, ledger.writes.Tx(), artifactID, wholeText{markdown: plan, schemaVersion: pmdoc.DocumentSince(tree), stamp: renderStampOf(service.logger, artifactID, tree)}, tree); err != nil {
+			if err := ledger.wroteWholeText(ctx, ledger.writes.Tx(), artifactID, wholeText{markdown: plan, schemaVersion: pmdoc.DocumentSince(tree), stamp: renderStampOf(service.logger, artifactID, renderedTree{tree: tree}, pmdoc.ServedSchema())}, tree); err != nil {
 				return err
 			}
 			if _, err := ledger.QueueVersion(ctx, artifactID, Stored{Markdown: plan, Tree: tree}, []model.Actor{alice}, nil); err != nil {

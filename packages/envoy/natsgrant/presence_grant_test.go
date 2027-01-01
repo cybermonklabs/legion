@@ -32,6 +32,7 @@ func TestEveryListenerPutsAndStopsPresenceAndHostAndDispatchCannotPut(t *testing
 		{"Edge", natsgrant.EdgeInboxPrefix(machine), edge(t, machine, "PRIV"), true},
 		{"Host", "_INBOX", natsgrant.Host(machine), false},
 		{"Dispatch", "_INBOX", natsgrant.Dispatch(machine, storeWords), false},
+		{"DispatchListener", "_INBOX", natsgrant.DispatchListener(machine, storeWords), false},
 	}
 	seeds := make([]string, len(users))
 	granted := make([]testnats.GrantedUser, len(users))
@@ -59,6 +60,29 @@ func TestEveryListenerPutsAndStopsPresenceAndHostAndDispatchCannotPut(t *testing
 				return err
 			})
 			requirePublishRefused(t, refusal, "$JS.API.STREAM.CREATE.KV_"+native.PresenceBucket)
+
+			for _, own := range []struct {
+				key    string
+				writes bool
+			}{{native.ListenersKey, user.writes}, {native.ReadServiceKey, false}} {
+				err, refusal := answerOrRefusal(t, errs, func(ctx context.Context) error {
+					var last presence.ServiceRecord
+					if user.writes {
+						var err error
+						if last, err = presence.ReadServiceRecord(ctx, js, own.key); err != nil {
+							return err
+						}
+					}
+					_, err := presence.WriteServiceRecord(ctx, conn, own.key, last)
+					return err
+				})
+				if !own.writes {
+					requirePublishRefused(t, refusal, "$KV."+native.PresenceBucket+"."+own.key)
+					continue
+				}
+				require.NoError(t, refusal, "the server refused the record under %s", own.key)
+				require.NoError(t, err, "the record under %s", own.key)
+			}
 
 			err, refusal = answerOrRefusal(t, errs, func(ctx context.Context) error {
 				_, err := presence.Write(ctx, conn, record.SessionID, record)
