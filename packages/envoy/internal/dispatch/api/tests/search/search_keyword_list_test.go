@@ -175,7 +175,7 @@ func spillSearchIndexes(t testing.TB, database *store.Store) {
 	testwait.Eventually(t, "the notes of search_items_unwritten to be cleared", func() bool {
 		unwritten, err := database.SearchItemsUnwritten(t.Context())
 		if err == nil {
-			err = database.WriteOutSearchIndexes(t.Context(), unwritten)
+			_, err = database.WriteOutSearchIndexes(t.Context(), unwritten, false)
 		}
 		if err != nil {
 			t.Fatalf("write the bm25 indexes out: %v", err)

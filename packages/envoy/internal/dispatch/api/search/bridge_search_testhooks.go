@@ -14,6 +14,12 @@ import (
 
 const SearchIndexCompactionIntervalForTest = searchIndexCompactionInterval
 
+const SearchIndexGiveBackCallsForTest = searchIndexGiveBackCalls
+
+const SearchIndexGiveBackLongLineForTest = searchIndexGiveBackLongLine
+
+const SearchIndexGiveBackSyncLineForTest = searchIndexGiveBackSyncLine
+
 const SearchIndexCompactionPauseForTest = searchIndexCompactionPause
 
 const SearchIndexCompactionPausedLineForTest = searchIndexCompactionPausedLine
@@ -33,17 +39,22 @@ const SearchIndexVacuumLongForTest = searchIndexVacuumLong
 const SearchIndexVacuumLongLineForTest = searchIndexVacuumLongLine
 
 func NewSearchIndexCompactionForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
-	return newSearchIndexCompaction(c, compactor, true)
+	return newSearchIndexCompaction(c, compactor, SearchIndexUpkeep{OneList: true})
 }
 
-func NewSearchIndexCompactionOfKindsForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
-	return newSearchIndexCompaction(c, compactor, false)
+func NewSearchIndexCompactionInStepsForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
+	return newSearchIndexCompaction(c, compactor, SearchIndexUpkeep{OneList: true, JoinsInSteps: true})
 }
+
+var NewSearchIndexWriteOutForTest = newSearchIndexWriteOut
 
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
+var RunSearchIndexWriteOutOnForTest = runSearchIndexWriteOutOn
+
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
+var SearchIndexWriteOutRunForTest = (*searchIndexWriteOut).run
 var WarmSearchPagesForTest = warmSearchPages
 
 func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) searchItemsDrain {

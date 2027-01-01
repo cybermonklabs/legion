@@ -1090,6 +1090,22 @@ labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the ha
 `code`. A read that fails counts under the form that it tried, and one refused before a form was
 chosen is not counted.
 
+`envoy_dispatch_db_pool_acquire_seconds` is a histogram of how long each statement or transaction waited for a Postgres connection, labelled `pool`.
+A wait that grows on `requests` while `dispatch_db_pool_in_use_conns` stands at `dispatch_db_pool_max_conns` means that requests queue for the shared pool.
+
+`envoy_dispatch_live_delivery_seconds` is a histogram of the time from an event's commit to its live delivery, labelled `path`: `socket`, a new event written to the live socket of a page that was subscribed when it was committed, or `bus`, an event that Envoy's bus took.
+It compares the clock of the server that committed the event with the clock of the server that delivered it, so keep the servers' clocks in step.
+A delivery counts above every bucket when the event's commit time did not arrive within 60 seconds, and `envoy_dispatch_live_delivery_unstamped_total` counts it too.
+Commit times are lost while a server's Postgres listener reconnects, so when that counter grows, the slow deliveries can have been fast.
+The commands `project-owner`, `migrate`, `backfill-block-ids`, `backfill-anchor-blocks`, `restore-answered-asks` and `convert-decisions` send no commit times, so deliveries of the events that they write can raise that counter too.
+`envoy_dispatch_live_delivery_untimed_total` counts the deliveries that the histogram lacks, labelled `path` and `reason`: `replay`, an event that committed before its page subscribed; `no_bus_answer`, an event whose last acknowledgement by the bus has no known time, because the bus refused its sends, an earlier attempt had made them, one of its deliveries settled with nothing sent, another was made or still to be made apart from it, as a person's Retry is, or a copy of it went through Envoy's role service, which does not say when the bus acknowledged it; or `before_commit`, a delivery that the clocks put before its commit.
+No live-delivery series counts an event that a page got no frame for because its subscription ended too far behind.
+During a rolling update from a version without this series, the old servers send no commit times, so read the series after the last old server has stopped.
+`envoy_dispatch_live_delivery_before_start_total` counts the deliveries of events older than the server's start whose commit time did not arrive, which are timed from the event's creation.
+`envoy_dispatch_live_delivery_commit_stamps_abandoned_total` counts the commit times that a server could not send, labelled `reason`: `backlog_full` or `shutdown`.
+A scrape can miss a `shutdown` count, because the server counts it just before it exits: the log line `dispatch: stopped with commit times unsent` always reports it.
+A server that exits because its database stopped answering reports nothing.
+
 `envoy_dispatch_overload_refusals_total` counts each `EDIT_QUEUE_FULL` and each `REQUEST_BODIES_BUSY` that the web server answers, labelled `method`, `route` and `code` as the histogram above, and `error`, the refusal's code.
 An answer counts once, however many of its parts were refused.
 `EDIT_QUEUE_FULL` is a write that found too many others waiting for its issue, document or project, and the server sets no limit on them.
@@ -1105,7 +1121,7 @@ No request has a limit, in time or in number, but the write of an approved Going
 
 Two series show how document writes leave their block index to the background pass.
 `envoy_dispatch_block_index_left_total` counts each version whose write left it, labelled `write` (`edit`, `upload` or `settlement`), `reason` and `actor`, the kind of actor that wrote.
-The reasons are `large_document` for a version of over 2,000 blocks, `many_changes` for one that changes more blocks and links than its write indexes itself, `already_owed` for an edit of a large document whose index was owed, and `unrendered` for a text that Dispatch could not read as a document.
+The reasons are `large_document` for a version of over 2,000 blocks, `many_changes` for one that changes or moves more blocks and links than its write indexes itself, `already_owed` for an edit of a large document whose index was owed, and `unrendered` for a text that Dispatch could not read as a document.
 `envoy_dispatch_block_index_owed_seconds` is a histogram, with no label, of the time from the first version that no pass had indexed to the commit that completed the index.
 
 Four series count the steps that the server starts by itself, such as the fan-out of a deploy, labelled `step`.
@@ -1652,7 +1668,7 @@ Both search fills, the keyword fill and the BM25 counts fill, run only in proces
 The `search counts` job runs the search word counts' walk and the BM25 counts fill, on one lease caller, each under a lease of its own: `search-word-counts-fill` and `search-items-fill`.
 The keyword fill and the BM25 counts fill pause while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the whole database are in a transaction, or while that number cannot be read.
 Where their logs show a pause most of the time and no failed read of that number, the setting is too low for the ordinary load of your database: its description says how to choose the number.
-A running build of the meaning graphs and a running step of the search index compaction do not count.
+A running build of the meaning graphs, a running step of the search index compaction and a running write-out of a keyword index do not count.
 The walk does not pause, and it goes first: while the fill works or pauses, the job looks about once a minute for a project whose counts are owed, and where it finds one the fill stops until the walk is done.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the setting of each configurable pool (its `DISPATCH_POOL_SIZE_*` value, or its default), the total `connections`, the declared `lease_callers` and the `process` ID; in a process whose roles include `worker`, the shared setting it logs includes the background index builds' six, so a setting of 16 there is a shared pool of 10.
@@ -1697,9 +1713,11 @@ The shared listener hub always uses `dispatch-listener <process id>`, and the HN
 Each of these names then ends with a space and the `process` ID that `dispatch: roles` logs, so `right(application_name, 36)` in `pg_stat_activity` names the process of a session.
 A shared pool with no configured name shows the ID alone.
 PostgreSQL keeps 63 bytes of a name, so only the last 26 bytes before the space remain: `X/dispatch-github-graphql-targeted` shows as `ch-github-graphql-targeted <process id>`.
-Three kinds of maintenance work show a name of their own without the ID while they run, because other processes compare it:
+Four kinds of maintenance work show a name of their own without the ID while they run, because other processes compare it:
 
 - a step of the search index compaction: `dispatch-search-index-compaction`
+
+- the write-out of a keyword index: `dispatch-search-index-write-out`
 
 - a session that builds indexes: `dispatch-index-build`, or `dispatch-search-bm25-build` for a `bm25` build
 

@@ -17,6 +17,8 @@ const (
 	searchItemsWritersSetting          = "DISPATCH_SEARCH_ITEMS_WRITERS"
 	searchKeywordListSetting           = "DISPATCH_SEARCH_KEYWORD_LIST"
 	searchKeywordListRestrictedSetting = "DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED"
+	searchIndexJoinsSetting            = "DISPATCH_SEARCH_INDEX_JOINS"
+	searchKeywordMeanSetting           = "DISPATCH_SEARCH_KEYWORD_MEAN"
 )
 
 var _ = declareSettingGroup(settingGroup{
@@ -45,11 +47,17 @@ var _ = declareSettingGroup(settingGroup{
 				store.SearchItemsWritersMost, searchItemsWritersLeave, store.IndexBuildConnections)},
 		{Name: searchKeywordListSetting, Default: "`kinds`", Required: "no",
 			Description: fmt.Sprintf("Which keyword list a search of the present ranks. `one` makes one list over every kind that the search asks for: the best %[1]d items that the reader may read, or the best %[2]d of each kind where the search names some of the five kinds, each by its exact score, and of equal scores the newest first. Where the search has a condition or a filter, where its projects hold fewer than %[3]d items, or where a restricted member's search names no project (`DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED`), each kind first gives its best %[2]d by the kind's own word statistics, and the list is made of those, so it then holds at most %[2]d of a kind. `kinds` makes a list of the best %[2]d of each kind and gives the exact score to the best %[4]d of each. "+
-				"With `one`, a server that ranks without pg_textsearch, and one whose index over every kind is missing or still being built, reads as with `kinds`. One whose fill of `search_items_bm25_terms` is not done, or whose table `search_items_unwritten` is missing, makes the lists of `kinds` too, but still chooses its index by the number of items in the projects that the reader may read. To turn `one` on, set it for the `worker` role first, and for the other roles once that worker's first pass has written the keyword indexes out; to turn it off, set the `worker` role last. Only a worker with `one` writes them out often, at 200 saved items or after ten minutes, and one with `kinds` does so at 5,000. Beside such a worker the one list can score a row too low and miss it, such as one that a key fill moved, and it scores up to 5,000 saved rows one by one. Read once at boot; any other value stops the boot.",
-				searchkit.SearchKeywordListRows, contracts.SearchKindDepth, searchkit.SearchKeywordListWideRows, searchkit.SearchBM25RescoreDepth)},
+				"With `one`, a server that ranks without pg_textsearch, and one whose index over every kind is missing or still being built, reads as with `kinds`. One whose fill of `search_items_bm25_terms` is not done, or whose table `search_items_unwritten` is missing, makes the lists of `kinds` too, but still chooses its index by the number of items in the projects that the reader may read. To turn `one` on, set it for the `worker` role first, and for the other roles once that worker's first pass has written the keyword indexes out; to turn it off, set the `worker` role last. Only a worker with `one` writes them out often, at %[5]d saved items (%[7]d with `DISPATCH_SEARCH_INDEX_JOINS=steps`) or after ten minutes, and one with `kinds` does so at %[6]d. Beside such a worker the one list can score a row too low and miss it, such as one that a key fill moved, and it scores about %[6]d saved rows one by one, or many more while one transaction on the database stays open. Read once at boot; any other value stops the boot.",
+				searchkit.SearchKeywordListRows, contracts.SearchKindDepth, searchkit.SearchKeywordListWideRows, searchkit.SearchBM25RescoreDepth, store.SearchItemsUnwrittenDueBetweenSteps, store.SearchItemsUnwrittenKept, store.SearchItemsUnwrittenDue)},
 		{Name: searchKeywordListRestrictedSetting, Default: "`kinds`", Required: "no",
 			Description: "Which keyword list Dispatch ranks for one kind of search, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`: the search of a restricted member that names no project. A restricted member is a person whose member kind is `restricted`: they see only the projects that they own and those whose access list names them or one of their groups, and no other project, not even a public one. `kinds` keeps for that search the lists of `DISPATCH_SEARCH_KEYWORD_LIST=kinds`, `one` gives it the one list. " +
 				"A restricted member who names projects gets the one list like everybody else, and so does everybody who is not a restricted member, also where some project is private to others. So no project that is added or made private changes the list of anybody. Where `DISPATCH_SEARCH_KEYWORD_LIST` is `kinds`, this setting does nothing. Read once at boot; any other value stops the boot."},
+		{Name: searchIndexJoinsSetting, Default: "`writes`", Required: "no",
+			Description: "Where the `worker` role lets a keyword index of pg_textsearch join its segments. With `writes` a write to `search_items` can join some itself, and the worker writes the indexes out between the steps of its job `search index compaction`, so no write-out runs during a step. With `steps` only those steps join. Before each pass the worker then sets the option `compaction` of every keyword index that lacks it to `manual`, with one short `alter index` for each, and its job `search index write-out` writes the indexes out beside a running step. A step then starts only where enough segments of one size wait, and gives the old pages of a large join back in many short steps. " +
+				"Set it for every worker at once: one with `writes` beside one with `steps` makes more joins than either needs, and no wrong one. Back at `writes` the option stays on the indexes, and the worker's steps make every join. To take it off, run `alter index <name> reset (compaction)` for each. A `REINDEX`, a repack or a restore of an index that has the option leaves it in many segments, so take it off before one, after `writes` is set for every worker or while the lease `search-index-compaction` is held by hand: a worker with `steps` sets it again within seconds. `steps` is meant only with `DISPATCH_SEARCH_KEYWORD_LIST=one`. Read once at boot; any other value stops the boot."},
+		{Name: searchKeywordMeanSetting, Default: "`index`", Required: "no",
+			Description: "Which mean length of a text orders the one keyword list, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`. A word weighs less in a text that is longer than the mean. `index` takes the mean that the keyword index keeps: it also counts texts that are deleted or changed, until the index joins its segments, so it can grow to several times the true one, and long texts then rank too high. `live` takes the mean of the texts that exist, which a worker with `live` counts about once a minute. It changes the order of the list and never which items are in it, nor the total. Without a count of the last hour, `live` orders as `index`. " +
+				"To turn `live` on, set it for the `worker` role first; to turn it off, set that role last. Where `DISPATCH_SEARCH_KEYWORD_LIST` is `kinds`, this setting does nothing for a search. Read once at boot; any other value stops the boot."},
 	},
 })
 
@@ -78,6 +86,28 @@ func checkSearchItemsWriterConnections(boot bootConfig, problems *settingProblem
 	if free := pool - store.IndexBuildConnections - searchItemsWritersLeave; boot.SearchItemsWriters > free {
 		problems.group("invalid", fmt.Errorf("%s=%d: each writer holds a connection of the shared pool while it writes, and %s=%d leaves the writers %d beside the %d of the background index builds and %d for everything else: lower the writers, or raise the pool",
 			searchItemsWritersSetting, boot.SearchItemsWriters, poolSetting, pool, max(free, 0), store.IndexBuildConnections, searchItemsWritersLeave), names...)
+	}
+}
+
+func searchIndexJoinsInSteps(env settingValues) (bool, error) {
+	switch value := env.get(searchIndexJoinsSetting); value {
+	case "", "writes":
+		return false, nil
+	case "steps":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected writes or steps)", searchIndexJoinsSetting, value)
+	}
+}
+
+func searchLiveMean(env settingValues) (bool, error) {
+	switch value := env.get(searchKeywordMeanSetting); value {
+	case "", "index":
+		return false, nil
+	case "live":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected index or live)", searchKeywordMeanSetting, value)
 	}
 }
 

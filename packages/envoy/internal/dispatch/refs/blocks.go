@@ -357,6 +357,8 @@ type VersionBlocks struct {
 	// MostWrites is how many rows and links the plan may write (BlockIndexing.Writes) before it answers
 	// ErrTooManyBlockWrites. 0 is no limit.
 	MostWrites int
+	// MostMoves is the same limit for the blocks that only take another number.
+	MostMoves int
 }
 
 var ErrTooManyBlockWrites = errors.New("the block index of the version takes more rows and links than its write may make")
@@ -612,6 +614,9 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 	parents, placed, err := indexing.planBlockParents(ctx, q, index, nodes, version.Typed.askParents, nil, writer)
 	if err != nil {
 		return BlockIndexing{}, err
+	}
+	if version.MostMoves > 0 && indexing.moves(index) > version.MostMoves {
+		return BlockIndexing{}, ErrTooManyBlockWrites
 	}
 	indexing.stated.Tuples = append(indexing.stated.Tuples, parents...)
 	indexing.pairs = version.Typed.pairs(blockPairs(nodes, version.Located, version.Typed.withTies(version.Pointers)))
@@ -967,6 +972,18 @@ func (b BlockIndexing) Moved() []Target {
 // only moves counts for none.
 func (b BlockIndexing) Writes() int {
 	return len(b.ids) + len(b.respelledIDs) + len(b.deleted) + b.linkMoves
+}
+
+// moves is the number of blocks of index that the plan gives another number.
+func (b *BlockIndexing) moves(index BlockIndex) int {
+	count := 0
+	for position, id := range b.placedIDs {
+		held, stored := index.blocks[id]
+		if given := b.placedPositions[position]; stored && given != nil && (held.number == nil || *held.number != *given) {
+			count++
+		}
+	}
+	return count
 }
 
 // Won says the indexing won the revision fence: a pass that lost it - one holding the same
