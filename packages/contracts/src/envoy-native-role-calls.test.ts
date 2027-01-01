@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import deadLetters from "../fixtures/envoy-native/dead-letter.json";
 import * as calls from "./envoy-native-role-calls";
 import { textBytes } from "./envoy-native-text";
 import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
@@ -67,6 +68,30 @@ for (const [table, [decode, encode]] of Object.entries(codecs)) {
     }
   });
 }
+
+describe("the reason of a refusal", () => {
+  const held = { role: "architect", project: "INFRA", holder_epoch: 1n };
+  const receipt = { ...held, copy: "a".repeat(64), seq: 1n };
+  for (const row of deadLetters.reasons as {
+    name: string;
+    reason: calls.RoleRefuseRequest["reason"];
+    refused?: string;
+  }[]) {
+    test(`${row.name} is ${row.refused === undefined ? "kept" : "refused"}`, () => {
+      const body = calls
+        .encodeRoleRefuseRequest({ ...receipt, reason: { kind: "unreadable" } })
+        .replace('{"kind":"unreadable"}', JSON.stringify(row.reason));
+      const written = () => calls.encodeRoleRefuseRequest({ ...receipt, reason: row.reason });
+      if (row.refused === undefined) {
+        expect(calls.decodeRoleRefuseRequest(body).reason).toEqual(row.reason);
+        expect(written()).toBe(body);
+        return;
+      }
+      expect(refusalOf(() => calls.decodeRoleRefuseRequest(body))).toEndWith(row.refused);
+      expect(refusalOf(written)).toEndWith(row.refused);
+    });
+  }
+});
 
 describe("page_fits", () => {
   for (const vector of pageFits) {
