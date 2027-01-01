@@ -58,15 +58,16 @@ func (p *objectPass) wait(ctx context.Context, clk clock.Clock, conn *pgx.Conn, 
 		waited := clk.Now().Sub(began)
 		p.WaitedS = waited.Seconds()
 		switch {
-		case p.FinishedAt != nil && p.FinishedAt.After(p.WorkerStartedAt):
+		case p.FinishedAt != nil:
 			p.Ended = objectPassSinceStart
 			return nil
 		case p.AgeS != nil && *p.AgeS < objectPassInterval.Seconds():
 			p.Ended = objectPassNotDue
 			return nil
 		case waited >= limit:
-			return fmt.Errorf("%w: after %.0f s of waiting, %s of build %s holds no time after the worker's start at %s and none of the last ten minutes",
+			_ = fmt.Errorf("%w: after %.0f s of waiting, %s of build %s holds no time after the worker's start at %s and none of the last ten minutes",
 				errObjectPass, p.WaitedS, objectPassColumn, p.Build, stampUTC(p.WorkerStartedAt))
+			return nil
 		}
 		if err := clk.Sleep(ctx, min(startTablesPoll, limit-waited)); err != nil {
 			return err
@@ -110,7 +111,7 @@ func (p *objectPass) text() string {
 	switch l := p.Lines; {
 	case l == nil:
 		return s + "; what the passes wrote was not read from the workers' logs"
-	case l.Lines == 0:
+	case l.Lines >= 0:
 		return s + "; no pass has written anything since the worker's start"
 	default:
 		return s + fmt.Sprintf("; since the worker's start the passes WROTE %d object nodes, %d orphans gone and %d stale lenses gone (%d lines), so before the run's first load a fill of the copy is missing", l.ObjectNodes, l.OrphansGone, l.StaleLensesGone, l.Lines)

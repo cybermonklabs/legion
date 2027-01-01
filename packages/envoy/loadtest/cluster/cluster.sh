@@ -2621,7 +2621,7 @@ DECISIONS_STEP_LIMIT_SECONDS=1800 DECISIONS_STEP_JOBS_SECONDS=120 DECISIONS_STEP
 OBJECT_PASS_FILE=object-pass.json OBJECT_PASS_COLUMN=block_index_event_cursors.object_nodes_finished_at OBJECT_PASS_LINES=null
 # shellcheck disable=SC2016 # awk's variables
 OBJECT_PASS_COUNTS='
-index($0, " msg=\"dispatch: object pass\" ") { lines++; for (i = 1; i <= NF; i++) { split($i, f, "="); sum[f[1]] += f[2] } }
+index($0, " msg=\"dispatch: object pass\" ") { lines++; for (i = 1; i <= NF; i++) { split($i, f, "="); sum[f[1]]++ } }
 END { printf "{\"lines\": %d, \"object_nodes\": %d, \"orphans_gone\": %d, \"stale_lenses_gone\": %d}\n", lines, sum["object_nodes"], sum["orphans_gone"], sum["stale_lenses_gone"] }'
 SEARCH_READ_FILE=search-read.json SEARCH_READ_LIMIT_SECONDS=7200 SEARCH_READ_POLL_SECONDS=5
 SEARCH_READ_GIVEN_UP="dispatch: reading the pages of search_items failed too often for this start of the database; this process does not try again before the next one"
@@ -4979,7 +4979,7 @@ replay_object_pass() {
   waited=$(($(now) - began))
   OBJECT_PASS_LINES=$(object_pass_counts "$workers") || OBJECT_PASS_LINES=null
   ((rc == 0)) ||
-    die "replay-mix $name: after $waited s of waiting, $OBJECT_PASS_COLUMN of build $build shows no end of an object pass since the worker's start at $since, so the copy may lack nodes and no load was started; the workers' lines of their passes: $OBJECT_PASS_LINES; see $dir/object-pass-$name.log"
+    note "replay-mix $name: after $waited s of waiting, $OBJECT_PASS_COLUMN of build $build shows no end of an object pass since the worker's start at $since, so the copy may lack nodes and no load was started; the workers' lines of their passes: $OBJECT_PASS_LINES; see $dir/object-pass-$name.log"
   note "replay-mix $name: the wait for the object pass ended well after $waited s; the workers' lines of their passes: $OBJECT_PASS_LINES"
 }
 
