@@ -1179,7 +1179,8 @@ registration naming a port above 0 is refused `400` naming the `port` field, and
 
 A message that Dispatch sends to one session or to a role, such as a comment that mentions it, a direct message or an event of an issue routed to it, never needs that notice.
 Dispatch leaves 8 KiB of the NATS payload limit free in each of them.
-One that does not fit that way arrives with its text left out: it keeps its ids, its project and its author, its payload carries `payload_omitted: true`, and the session's Envoy plugin names the route that reads the whole text.
+One that does not fit that way arrives with its long parts left out: it keeps its ids, its project and its author, its payload carries `payload_omitted: true`, and the session's Envoy plugin reads the text from Dispatch, or names the route that reads it.
+The plugin reads the text alone. So where a comment on an issue or a document also lost the replacement text of a suggestion or the passage it stands on, its card names them in `left_out`, with the route that answers the whole comment.
 
 The listener deletes the consumer when the session deregisters. Otherwise it deletes it once the
 session's registration record, quiet long enough to read `gone` (`ENVOY_SESSION_GONE_HORIZON`, an

@@ -161,7 +161,7 @@ func (e roleSendEnded) Is(target error) bool { return target == errSendRefused }
 
 func endedForGood(err error) (rolesend.Answer, bool) {
 	var ended roleSendEnded
-	if !errors.As(err, &ended) || ended.answer.Outcome == rolesend.Refused && ended.answer.Reason == rolesend.TooLarge && !ended.forStandIn {
+	if !errors.As(err, &ended) || ended.answer.RefusedForSize() && !ended.forStandIn {
 		return rolesend.Answer{}, false
 	}
 	return ended.answer, true
