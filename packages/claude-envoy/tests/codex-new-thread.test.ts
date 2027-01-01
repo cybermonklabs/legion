@@ -78,7 +78,8 @@ test.each([
     })
     expect(await places()).not.toContain("server")
     await run.until("the next session to register", run.subscribed)
-    run.send(run.mail("evt-next", "for the next session"))
+    const toNext = run.mail("evt-next", "for the next session")
+    expect(await run.relayUntilTaken(toNext)).toBe("queued")
     const queued = await run.nextRun()
     expect(queued.thread).toBe(NEXT)
     expect(queued.message).toContain("for the next session")
@@ -98,7 +99,7 @@ test("a person's prompt in a thread that Codex still holds gives that session it
   expect(await run.prompt(first, "user")).toBe(FIRST)
   await run.until("the first session alone to be registered", servesOnly(run, FIRST, NEXT))
   const back = run.mail("evt-back", "for the session that the person went back to")
-  expect(await sentUntilTaken(run, back)).toBe("queued")
+  expect(await run.relayUntilTaken(back)).toBe("queued")
   const queued = await run.nextRun()
   expect(queued.thread).toBe(FIRST)
   expect(queued.message).toContain("for the session that the person went back to")
@@ -108,7 +109,7 @@ test("a person's prompt in a thread that Codex still holds gives that session it
   expect(await run.prompt(fork, "user")).toBe(NEXT)
   await run.until("the fork alone to be registered again", servesOnly(run, NEXT, FIRST))
   const forks = run.mail("evt-fork", "for the fork that the person went back to")
-  expect(await sentUntilTaken(run, forks)).toBe("queued")
+  expect(await run.relayUntilTaken(forks)).toBe("queued")
   const forksRun = await run.nextRun()
   expect(forksRun.thread).toBe(NEXT)
   expect(forksRun.message).toContain("for the fork that the person went back to")
@@ -243,7 +244,7 @@ test("a session goes on with its own follows after its fork ended one and began 
     return run.subscribed(FIRST) && follows(FIRST, before).includes(own.topic)
   })
   const post = ({ topic, words }: typeof own): Promise<Fate> =>
-    sentUntilTaken(run, { ...run.mail(`evt-${topic}`, words, topic), subject: topic })
+    run.relayUntilTaken({ ...run.mail(`evt-${topic}`, words, topic), subject: topic })
   const forksPost = await post(forks)
   expect({ follows: follows(FIRST, before), forksPost }).toEqual({
     follows: [own.topic],
@@ -264,7 +265,7 @@ test("an empty topic in a subscribe is refused by name, and the session still ge
   const last = run.registrations.findLast(({ topics }) => topics.includes(topic))
   expect(last?.topics).not.toContain("")
   const mail = { ...run.mail("evt-after", "after the empty topic", topic), subject: topic }
-  expect(await sentUntilTaken(run, mail)).toBe("queued")
+  expect(await run.relayUntilTaken(mail)).toBe("queued")
   expect(await shows(run, first)).toContain("after the empty topic")
 })
 
@@ -324,7 +325,7 @@ test("a topic that a session asked for by its own name stays when it removes the
   const removal = async (named: string): Promise<unknown> =>
     toolJson(await run.callTool("envoy_unsubscribe", { topics: [named] }))
   const post = (name: string): Promise<Fate> =>
-    sentUntilTaken(run, { ...run.mail(`evt-${name}`, `words ${name}`, topic), subject: topic })
+    run.relayUntilTaken({ ...run.mail(`evt-${name}`, `words ${name}`, topic), subject: topic })
   const restart = async (): Promise<void> => {
     await run.kill()
     await run.start(first)
@@ -387,7 +388,7 @@ test("a person's removal of a wide form alone leaves a topic that the session as
       payload: { session_id: FIRST, by, topics: [wide] },
     }),
   })
-  await sentUntilTaken(run, { subject: own, payload: removal })
+  await run.relayUntilTaken({ subject: own, payload: removal })
   await run.until("the removal at the listener", () => run.removals.length > 0)
   expect(run.removals).toEqual([{ topics: spellings, left: [own, topic] }])
   expect(toolJson(await run.callTool("envoy_unsubscribe", {}))).toMatchObject({
@@ -429,13 +430,6 @@ function listenerCopy({ payload, subject }: RelayedFrame, { thread }: Rollout): 
   }
 }
 
-async function sentUntilTaken(run: Conversation, frame: RelayedFrame): Promise<Fate> {
-  for (;;) {
-    const fate = await run.relayOnce(frame)
-    if (fate !== "nak") return fate
-  }
-}
-
 async function shows(run: Conversation, { append, thread }: Rollout): Promise<string> {
   const queued = await run.nextRun()
   expect(queued.thread).toBe(thread)
@@ -474,7 +468,7 @@ test("with a role, a card that waits in the queue of an interrupted thread stays
   await holdsRole(run, first)
   first.append(turnStarted, turnInterrupted)
   const card = run.mail("evt-interrupted", "the build is green")
-  run.send(card)
+  expect(await run.relayUntilTaken(card)).toBe("queued")
   const queued = await run.nextRun()
   queued.end()
 
@@ -532,7 +526,7 @@ test.each([
     const next = run.rollout({ thread: NEXT, made: 2 })
     await run.record(next)
     await holdsRole(run, next)
-    expect(await sentUntilTaken(run, tooLargeNotice(listenerCopy(large, next), 9))).toBe("done")
+    expect(await run.relayUntilTaken(tooLargeNotice(listenerCopy(large, next), 9))).toBe("done")
     run.send(run.mail("evt-after", "after it"))
     expect(await shows(run, next)).toContain("after it")
     expect(run.queuedRuns()).toBe(2)
@@ -624,7 +618,7 @@ test("a role that the next session took on its own does not hide its mail for wh
   await holdsRole(run, next)
 
   const toRole = { ...roleCopyOf(post), subject: legacyAgentSubject(NEXT) }
-  expect(await sentUntilTaken(run, toRole)).toBe("queued")
+  expect(await run.relayUntilTaken(toRole)).toBe("queued")
   expect(await shows(run, next)).toContain("to each session that follows")
 })
 
@@ -740,8 +734,12 @@ test.each([
     const next = run.rollout({ thread: NEXT, made: 2 })
     next.append(turnStarted, toolCallRow())
     await run.start(next)
-    run.send(run.mail("evt-next", "for the next session"))
-    await run.until("the message for the next session", () => run.waiting() === 1)
+    const toNext = run.mail("evt-next", "for the next session")
+    let last = run.send(toNext)
+    await run.until("the message for the next session", () => {
+      if (last.answers().includes("nak")) last = run.send(toNext)
+      return run.waiting() === 1
+    })
     next.append(toolResultRow("done"), turnEnded)
     const placing = await run.nextRun()
     expect(placing.thread).toBe(NEXT)

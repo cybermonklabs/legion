@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
@@ -28,7 +29,7 @@ func (s *server) readsWithItsListedProject(next http.HandlerFunc) http.HandlerFu
 func (s *server) holdOwnListedProject(r *http.Request) error {
 	caller, _, _ := core.AdmittedCallerOf(r)
 	viewer, carried := core.ViewerFrom(r.Context())
-	if !carried || !core.WritesByItsListAlone(caller.Credential) {
+	if !carried || !access.WritesByItsListAlone(caller.Credential) {
 		return nil
 	}
 	listed, err := s.CallerProject(r)
