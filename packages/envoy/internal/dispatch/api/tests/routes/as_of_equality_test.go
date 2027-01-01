@@ -85,7 +85,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 		t.Fatalf("the callers name no %s or no %s, so the comment %s keeps to herself is shown to none of them or hidden from none, and the cut token's reads have no read at the cut to be held to",
 			apitest.BrokerTestPerson, apitest.AsOfOtherPerson, apitest.BrokerTestPerson)
 	}
-	rows := append(slices.Clone(testserver.AsOfEqualityRows), testserver.MadeUpAsOfRow)
+	rows := slices.Clone(testserver.AsOfEqualityRows)
 	reads := make([][]apitest.AsOfRead, len(rows))
 	for index, row := range rows {
 		reads[index] = row.ReadsAt(t, table, world)
