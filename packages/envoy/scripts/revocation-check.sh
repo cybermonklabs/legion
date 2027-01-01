@@ -42,6 +42,7 @@ production() {
   [ -z "${REVOCATION_CHECK_CONTROL:-}" ] || refuse "production mode takes no negative control"
   [ -z "${REVOCATION_CHECK_SCALAR_SECONDS:-}" ] || refuse "REVOCATION_CHECK_SCALAR_SECONDS is an input of tenfold mode alone"
   [ -z "${REVOCATION_CHECK_TOKENS:-}" ] || refuse "REVOCATION_CHECK_TOKENS is an input of loss mode alone"
+  [ -z "${REVOCATION_CHECK_ENDED_ROWS:-}" ] || refuse "REVOCATION_CHECK_ENDED_ROWS is an input of tenfold mode alone"
   [ -n "${REVOCATION_CHECK_SUMMARY:-}" ] || refuse "set REVOCATION_CHECK_SUMMARY"
   [ ! -s "$REVOCATION_CHECK_SUMMARY" ] || refuse "REVOCATION_CHECK_SUMMARY already holds rows"
   [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] || refuse "set TMPDIR to a directory for the build"
@@ -86,7 +87,7 @@ airlock)
   RUN_DEFAULT=1500
   ;;
 tenfold)
-  CONTROLS="receipt-validity shared-bucket undercounted-peak short-steady introspect-503 introspect-timeout"
+  CONTROLS="receipt-validity shared-bucket undercounted-peak short-steady introspect-503 introspect-timeout ends-without-index"
   ROLES=(candidate-a candidate-b)
   EDGE_ROLE=""
   RUN_DEFAULT=3600
@@ -118,6 +119,12 @@ SCALAR_SECONDS="${REVOCATION_CHECK_SCALAR_SECONDS:-}"
 TOKENS="${REVOCATION_CHECK_TOKENS:-}"
 [ -z "$TOKENS" ] || [ "$MODE" = loss ] || refuse "REVOCATION_CHECK_TOKENS is an input of loss mode alone"
 [[ "$TOKENS" =~ ^([1-9][0-9]*)?$ ]] || refuse "REVOCATION_CHECK_TOKENS must be a whole number of tokens, not '$TOKENS'"
+ENDED_ROWS="${REVOCATION_CHECK_ENDED_ROWS:-}"
+[ -z "$ENDED_ROWS" ] || [ "$MODE" = tenfold ] || refuse "REVOCATION_CHECK_ENDED_ROWS is an input of tenfold mode alone"
+[[ "$ENDED_ROWS" =~ ^(0|[1-9][0-9]{0,5})?$ ]] && [ "${ENDED_ROWS:-0}" -le 200000 ] ||
+  refuse "REVOCATION_CHECK_ENDED_ROWS must be a whole number from 0 to 200000, not '$ENDED_ROWS'"
+[ "$CONTROL" != ends-without-index ] || [ "${ENDED_ROWS:-0}" -gt 0 ] ||
+  refuse "the control ends-without-index needs REVOCATION_CHECK_ENDED_ROWS: a search of an empty table costs nothing"
 NEEDS_BASELINE=false
 if [ "$MODE" = tokens ] || [ "$CONTROL" = baseline ]; then
   NEEDS_BASELINE=true
@@ -125,7 +132,7 @@ fi
 
 tools=(go git jq psql curl python3)
 [ "$MODE" != tokens ] || tools+=(tar)
-case "$CONTROL" in receipt-validity | shared-bucket | undercounted-peak | short-steady | watch-16s | json-jws | edge-gate-verify | edge-trust-hint | bucket-moves-back) tools+=(patch) ;; esac
+case "$CONTROL" in receipt-validity | shared-bucket | undercounted-peak | short-steady | watch-16s | json-jws | edge-gate-verify | edge-trust-hint | bucket-moves-back | ends-without-index) tools+=(patch) ;; esac
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || refuse "$tool is required on PATH"
 done
@@ -447,7 +454,7 @@ watch-16s)
   CANDIDATE_ROLE_IDENTITY="$CIPHER_COMMIT with controls/watch-16s.patch"
   WATCH_SOURCE="$SRC/watch-16s/tree/packages/envoy/internal/cipher/proxy/carried.go"
   ;;
-json-jws | edge-gate-verify | edge-trust-hint | bucket-moves-back)
+json-jws | edge-gate-verify | edge-trust-hint | bucket-moves-back | ends-without-index)
   echo "revocation-check: building the $CONTROL control's broker from this checkout..." >&2
   control_overlay "$CONTROL" ||
     stack_failed "controls/$CONTROL.patch does not apply to this checkout"
@@ -538,6 +545,7 @@ probe_args=("$MODE" --dir "$PROBE_DIR" --summary "$SUMMARY" --head "$CIPHER_COMM
 [ "$MODE" != airlock ] || probe_args+=(--watch-interval "$WATCH_INTERVAL")
 [ -z "$SCALAR_SECONDS" ] || probe_args+=(--scalar-cycle "${SCALAR_SECONDS}s")
 [ -z "$TOKENS" ] || probe_args+=(--tokens "$TOKENS")
+[ -z "$ENDED_ROWS" ] || probe_args+=(--ended-rows "$ENDED_ROWS")
 [ "$MODE" != loss ] || probe_args+=(--dispatch-binary "$BIN/dispatch" --listener-binary "$BIN/listener")
 if [ "$MODE" = tokens ]; then
   probe_args+=(--cipher-binary "$CANDIDATE_ROLE_BINARY" --candidate-holder "$BIN/candidate-holder" --baseline-holder "$BIN/baseline-holder")

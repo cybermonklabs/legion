@@ -168,6 +168,7 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	}
 	session := oauthstore.NewExchangeSession()
 	session.SetDPoPJWKThumbprint(prior.GetDPoPJWKThumbprint())
+	session.Origin = prior.Origin
 	session.SetActorToken(actor)
 	session.SetSubjectToken(map[string]any{"sub": name, "may_act": map[string]any{"sub": token.subject}})
 	session.Subject, session.Username = name, principal
