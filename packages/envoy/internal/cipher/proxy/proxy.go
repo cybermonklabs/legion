@@ -1093,10 +1093,8 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 	}
 	answerOf(w).carry()
 	proxy.ServeHTTP(plainWriter{
-		ResponseWriter: w,
-		maySendHint: func() bool {
-			return r.Context().Err() == nil && s.startCarriedAnswer(joined, nil) == nil
-		},
+		ResponseWriter:     w,
+		writeInformational: s.forwardInformational(carried, joined, toCommand, w, valuesRemovedHeader),
 	}, out)
 	return again
 }
@@ -1111,25 +1109,39 @@ func plainHTTPRefused(host string) string {
 // it logs, as cutMessage is for a call to a bound host.
 const plainCutMessage = "airlock proxy: a plain forward its grant no longer carries"
 
-// ReverseProxy writes informational answers directly, before ModifyResponse sees the final answer.
-// Check the cut before each hint and remove the service's value-removal header. The final answer
-// still has to start separately so the proxy can send a refusal if the watch cuts the call.
 type plainWriter struct {
 	http.ResponseWriter
-	maySendHint func() bool
+	writeInformational func(int)
 }
 
 func (w plainWriter) WriteHeader(status int) {
 	if informational(status) {
-		if !w.maySendHint() {
-			return
-		}
-		w.Header().Del(valuesRemovedHeader)
+		w.writeInformational(status)
+		return
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
 func (w plainWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// ReverseProxy writes informational answers before its final-response hook. Admit each write
+// under the carried lock. Track it separately from the final response so a cut can interrupt
+// a blocked flush while leaving room for a refusal when no write is in progress.
+func (s *Server) forwardInformational(ctx context.Context, call *carriedCall, command *commandSide, w http.ResponseWriter, omit ...string) func(int) {
+	return func(status int) {
+		s.carried.mu.Lock()
+		canWrite := ctx.Err() == nil && call.cutReason() == nil && command.startInformational()
+		s.carried.mu.Unlock()
+		if !canWrite {
+			return
+		}
+		defer command.finishInformational()
+		for _, header := range omit {
+			w.Header().Del(header)
+		}
+		w.WriteHeader(status)
+	}
+}
 
 // hijack takes the client's connection over from the outer server, with whatever the client
 // wrote behind its CONNECT in front of it: a client that did not wait for the "200 Connection

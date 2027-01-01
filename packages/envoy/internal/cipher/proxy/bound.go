@@ -445,12 +445,11 @@ func (s *Server) serveDecided(w http.ResponseWriter, r *http.Request, info connI
 	carried, cut := context.WithCancelCause(original)
 	defer cut(nil)
 	r = r.WithContext(carried)
-	served := &statusWriter{ResponseWriter: w}
 	// The command's side of the call, which the watcher ends too: the cancel above ends the
 	// call at the service, and neither the command's upload nor a write of the service's answer
 	// to the command is ended by it (commandSide).
-	toCommand := &commandSide{w: served}
-		defer toCommand.finish()
+	toCommand := &commandSide{w: w}
+	defer toCommand.finish()
 	end, message := func(why *cutCall) { cut(why); toCommand.stop(why) }, cutMessage
 	if decrypted, ok := r.Context().Value(decryptedKey{}).(net.Conn); ok && upgrading(r) && !exchange {
 		// An upgrade is the one request here whose connection outlives it, but for a token request,
@@ -469,6 +468,11 @@ func (s *Server) serveDecided(w http.ResponseWriter, r *http.Request, info connI
 	joined = s.watchCarried(connection, admitted, info, r, watched, id, message, end)
 	// The call leaves the watch as this function returns, before the cancel above.
 	defer s.leaveCarried(joined)
+	served := &statusWriter{
+		ResponseWriter: w,
+		writeInformational: s.forwardInformational(carried, joined, toCommand, w,
+			forwardedHeader, codeHeader, valuesRemovedHeader),
+	}
 	// refuseAs answers what this request is refused for, in a line that names c, and for a call the
 	// watch has ended, why it was: the end fails the read of its body and the questions asked for it,
 	// so what they answer says nothing of the request.
@@ -1328,16 +1332,17 @@ func (s *Server) refuseCarried(w http.ResponseWriter, r *http.Request, info conn
 //     sets a write deadline in the past too: on an HTTP/2 stream net/http resets that stream at
 //     once (RST_STREAM) and leaves the connection's other streams alone, and on an HTTP/1.1
 //     connection, which carries this call alone, the write fails and the connection closes.
-//     Before the answer has begun it sets none, so that refusal can be written.
+//     A write of an informational answer also needs that deadline while it is in progress.
 //
 // The watch runs on a goroutine of its own, so the steps are taken under one lock, and nothing
 // is set once the call's handler has returned and the writer is net/http's again.
 type commandSide struct {
-	w http.ResponseWriter
-	mu      sync.Mutex
-	started bool     // the call's answer has begun reaching the command (start)
-	ended   *cutCall // why the watcher has ended the call (stop), nil while it has not
-	done    bool     // the call's handler has returned (finish)
+	w                    http.ResponseWriter
+	mu                   sync.Mutex
+	started              bool     // the final answer has begun reaching the command (start)
+	writingInformational bool     // an informational answer is being written
+	ended                *cutCall // why the watcher has ended the call (stop), nil while it has not
+	done                 bool     // the call's handler has returned (finish)
 }
 
 // pastDeadline is the deadline that ends a read or a write at once: any instant before now.
@@ -1354,6 +1359,22 @@ func (c *commandSide) start() *cutCall {
 	return c.ended
 }
 
+func (c *commandSide) startInformational() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ended != nil {
+		return false
+	}
+	c.writingInformational = true
+	return true
+}
+
+func (c *commandSide) finishInformational() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.writingInformational = false
+}
+
 // stop ends the command's side of the call for why: its upload, and the service's answer where that
 // has begun reaching it.
 func (c *commandSide) stop(why *cutCall) {
@@ -1365,7 +1386,7 @@ func (c *commandSide) stop(why *cutCall) {
 	}
 	controller := http.NewResponseController(c.w)
 	_ = controller.SetReadDeadline(pastDeadline)
-	if c.started {
+	if c.started || c.writingInformational {
 		_ = controller.SetWriteDeadline(pastDeadline)
 	}
 }
@@ -2120,7 +2141,8 @@ func headerOf(headers [][2]string) http.Header {
 // the proxy in a 1xx.
 type statusWriter struct {
 	http.ResponseWriter
-	status int
+	writeInformational func(int)
+	status             int
 	// whole is whether the service's answer has no body (ModifyResponse). It is read by the
 	// flush ReverseProxy's own timer runs, on a goroutine of its own.
 	whole atomic.Bool
@@ -2143,10 +2165,7 @@ func (w *statusWriter) FlushError() error {
 
 func (w *statusWriter) WriteHeader(status int) {
 	if informational(status) {
-		w.Header().Del(forwardedHeader)
-		w.Header().Del(codeHeader)
-		w.Header().Del(valuesRemovedHeader)
-		w.ResponseWriter.WriteHeader(status)
+		w.writeInformational(status)
 		return
 	}
 	if w.status == 0 {

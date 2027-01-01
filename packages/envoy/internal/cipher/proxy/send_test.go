@@ -28,6 +28,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
@@ -747,6 +748,61 @@ func TestAPlainForwardDoesNotRelayHintsAfterItsPolicyCut(t *testing.T) {
 	if count := hints.Load(); count != 0 {
 		t.Errorf("the command received %d early hints after the policy cut; want none", count)
 	}
+}
+
+func TestThePolicyCutInterruptsAnEarlyHintWrite(t *testing.T) {
+	const plainHost = "plain.example.net"
+	writing, writeExpired := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(writeExpired) })
+	r := newRig(t, Options{}, func(conn net.Conn) net.Conn {
+		return &heldHintConn{Conn: conn, writing: writing, expired: writeExpired, resume: resume}
+	})
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		w.Header().Set("Link", "</style.css>; rel=preload")
+		w.WriteHeader(http.StatusEarlyHints)
+		select {
+		case <-request.Context().Done():
+		case <-t.Context().Done():
+		}
+	}))
+	t.Cleanup(service.Close)
+	t.Cleanup(resume)
+	r.addresses[plainHost] = []netip.Addr{netip.MustParseAddr("93.184.216.61")}
+	r.dialTo[net.JoinHostPort(plainHost, "80")] = service.Listener.Addr().String()
+
+	answer := r.callInBackground(r.client(workerPlaceholder), http.MethodGet, "http://"+plainHost+"/status", "")
+	testwait.Receive(t, "the allowed hint to reach the downstream socket's blocked write", writing)
+	r.grants.activate(rulesOn(boundHost, plainHost))
+	if _, expired := testwait.Within(writeExpired, 3*time.Second); !expired {
+		t.Error("the policy cut set no write deadline while an early hint was blocked")
+		return
+	}
+	if got := testwait.Receive(t, "the command to lose the blocked connection", answer); got.err == nil {
+		t.Errorf("the command received status %d (%s); want its blocked connection to close", got.answer.StatusCode, got.body)
+	}
+}
+
+type heldHintConn struct {
+	net.Conn
+	writing chan<- struct{}
+	expired <-chan struct{}
+	resume  func()
+}
+
+func (c *heldHintConn) Write(data []byte) (int, error) {
+	if bytes.HasPrefix(data, []byte("HTTP/1.1 103 ")) {
+		close(c.writing)
+		<-c.expired
+	}
+	return c.Conn.Write(data)
+}
+
+func (c *heldHintConn) SetWriteDeadline(when time.Time) error {
+	err := c.Conn.SetWriteDeadline(when)
+	if err == nil && when.Equal(pastDeadline) {
+		c.resume()
+	}
+	return err
 }
 
 // TestATunnelThePolicyOvertakesIsReadWhereTheNewPolicyBindsItsHost: a CONNECT to a host the policy
