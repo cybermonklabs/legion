@@ -613,10 +613,14 @@ describe("subagents read again from the session's records", () => {
     const session = "ses_resumed";
     const { context, fixture } = await started("resumed", session, file, () => entries);
     try {
-      expect(states(session, (await watched(session)).from)).toEqual([
+      const { from } = await watched(session);
+      expect(states(session, from)).toEqual([
         "ChronicPerch:completed",
         "DefiniteSparrow:completed",
       ]);
+      expect(
+        rows(session, from)?.map(({ endedAt, startedAt }) => (endedAt ?? 0) - (startedAt ?? 0))
+      ).toEqual([4396, 4711]);
       await fixture.handlers.get("session_switch")?.(
         { reason: "new" },
         recordedContext("ses_between", undefined, () => [])

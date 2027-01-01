@@ -84,6 +84,19 @@ export function recordedEnd(job: unknown): RecordedEnd | undefined {
 
 type TimedEnd = RecordedEnd & { readonly at?: unknown; readonly took?: unknown };
 
+function runOf(
+  end: TimedEnd,
+  startedAt: number,
+  recordedAt: number
+): { readonly startedAt: number; readonly endedAt: number } {
+  const took = finite(end.took);
+  const endedAt = Math.min(
+    finite(end.at) ?? (took === undefined ? recordedAt : startedAt + took),
+    recordedAt
+  );
+  return { endedAt, startedAt: took === undefined ? Math.min(startedAt, endedAt) : endedAt - took };
+}
+
 interface ChildRecord {
   readonly at: number;
   readonly turn: boolean;
@@ -107,30 +120,24 @@ const taskChildren = readOnce((message) => {
   const details = fields(fields(message)?.details);
   const parentToolCallId = fields(message)?.toolCallId;
   const starts = new Map<string, Frame>();
-  const ends = new Map<string, RecordedEnd>();
+  const ends = new Map<string, TimedEnd>();
   for (const raw of list(details?.progress)) {
     const item = fields(raw);
     const id = text(item?.id);
     if (id === undefined) continue;
     starts.set(id, { id, agent: item?.agent, description: item?.description, parentToolCallId });
     const end = recordedEnd(item);
-    if (end !== undefined) ends.set(id, end);
+    if (end !== undefined) ends.set(id, { ...end, took: item?.durationMs });
   }
   for (const raw of list(details?.results)) {
     const result = fields(raw);
     const id = text(result?.id);
     if (id === undefined) continue;
-    starts.set(id, {
-      id,
-      agent: result?.agent,
-      parentToolCallId,
-      ...starts.get(id),
-      took: result?.durationMs,
-    });
-    const status =
-      result?.aborted === true ? "aborted" : result?.exitCode === 0 ? "completed" : "failed";
+    starts.set(id, { id, agent: result?.agent, parentToolCallId, ...starts.get(id) });
+    const succeeded = result?.exitCode === 0 && text(result.error) === undefined;
+    const status = result?.aborted === true ? "aborted" : succeeded ? "completed" : "failed";
     const end = recordedEnd({ id, status });
-    if (end !== undefined) ends.set(id, end);
+    if (end !== undefined) ends.set(id, { ...end, took: result?.durationMs });
   }
   return { starts: [...starts.values()], ends: [...ends.values()] };
 });
@@ -286,6 +293,7 @@ export class SessionSubagents {
     const file = (id: unknown) => (folder === undefined ? undefined : `${folder}${text(id)}.jsonl`);
     const turnRunning = this.#turnRunning;
     const children = new Map<string, AgentStreamSubagent>();
+    const runBefore = new Map<string, number | undefined>();
     const noted = (row: AgentStreamSubagent | undefined) => {
       if (row !== undefined) children.set(row.id, row);
     };
@@ -300,21 +308,21 @@ export class SessionSubagents {
       if (record.activation) settle(record.at);
       if (record.turn) this.turnStarted();
       for (const start of record.starts) {
-        const sessionFile = file(start.id);
-        noted(this.#start({ ...start, sessionFile }, record.at - (finite(start.took) ?? 0)));
+        const id = text(start.id);
+        if (id !== undefined) runBefore.set(id, children.get(id)?.startedAt);
+        noted(this.#start({ ...start, sessionFile: file(id) }, record.at));
       }
       const jobs =
         record.jobs !== undefined && this.list().some(({ state }) => state === "running")
           ? jobEnds(record.jobs)
           : undefined;
-      for (const { id, state, at, took } of [...record.ends, ...(jobs ?? [])]) {
-        const row = this.#rows.get(id);
-        const started = row?.state === "running" ? row.startedAt : undefined;
-        if (started === undefined) continue;
-        const began = (finite(at) ?? Number.NaN) - (finite(took) ?? Number.NaN);
-        if (began > started) this.#start({ id, sessionFile: file(id) }, began);
-        const ran = started + (finite(took) ?? Number.NaN);
-        noted(this.#end(id, state, Math.min(finite(at) ?? finite(ran) ?? record.at, record.at)));
+      for (const end of [...record.ends, ...(jobs ?? [])]) {
+        const row = this.#rows.get(end.id);
+        if (row?.state !== "running" || row.startedAt === undefined) continue;
+        const { startedAt, endedAt } = runOf(end, row.startedAt, record.at);
+        if (startedAt <= (runBefore.get(end.id) ?? Number.NEGATIVE_INFINITY)) continue;
+        this.#rows.set(end.id, { ...row, startedAt });
+        noted(this.#end(end.id, end.state, endedAt));
       }
     }
     for (const { id, sessionFile, status, createdAt } of host.values()) {

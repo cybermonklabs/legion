@@ -695,6 +695,7 @@ describe("a session's subagents in each order its records reach the plugin", () 
       ],
       host: "idle",
       shown: ["Scout:completed:0:10"],
+      cold: ["Scout:completed:-2:10"],
     },
     {
       name: "a wait written a minute after the child settled, with no settle time or run length",
@@ -1014,6 +1015,109 @@ describe("a session's subagents in each order its records reach the plugin", () 
           }),
         }))
       );
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  const timed = (status: string, from: number, to: number) => ({
+    ...ended,
+    status,
+    durationMs: to - from,
+    settledAtMs: t + to,
+  });
+  const failedLater = "Apply patch failed";
+  test.each<[string, readonly unknown[], string[]]>([
+    [
+      "a sync call's child that succeeded",
+      [result(100, "task", { results: [{ id: "Scout", exitCode: 0, durationMs: 35 }] })],
+      ["Scout:completed:65:100"],
+    ],
+    [
+      "a sync call's child whose changes could not be applied",
+      [
+        result(100, "task", {
+          results: [{ id: "Scout", exitCode: 0, error: failedLater, durationMs: 35 }],
+        }),
+      ],
+      ["Scout:failed:65:100"],
+    ],
+    [
+      "a cancelled child of a sync call, with an error",
+      [
+        result(100, "task", {
+          results: [
+            { id: "Scout", exitCode: 1, aborted: true, error: "Cancelled", durationMs: 35 },
+          ],
+        }),
+      ],
+      ["Scout:incomplete:65:100"],
+    ],
+    [
+      "a background child that ended while a sync child held the call",
+      [
+        result(100, "task", {
+          progress: [
+            { id: "Scout", status: "failed", durationMs: 35 },
+            { id: "Peer", status: "completed", durationMs: 90 },
+          ],
+          results: [{ id: "Peer", exitCode: 0, durationMs: 90 }],
+        }),
+      ],
+      ["Scout:failed:65:100", "Peer:completed:10:100"],
+    ],
+    [
+      "a child whose job began before its call's result was written",
+      [spawned(4), result(90, "wait", { jobs: [timed("completed", 1, 60)] })],
+      ["Scout:completed:1:60"],
+    ],
+    [
+      "a child that ended before its call's result was written",
+      [spawned(10), result(90, "wait", { jobs: [timed("failed", 2, 6)] })],
+      ["Scout:failed:2:6"],
+    ],
+    [
+      "a child that ended before its call's result was written, with a settle time alone",
+      [
+        spawned(10),
+        result(90, "wait", {
+          jobs: [{ ...timed("completed", 2, 6), durationMs: undefined }],
+        }),
+      ],
+      ["Scout:completed:6:6"],
+    ],
+    [
+      "a child that ended just before its job's end was written, with a run length alone",
+      [spawned(10), input(40, "async-result", { jobs: [{ ...ended, durationMs: 35 }] })],
+      ["Scout:completed:5:40"],
+    ],
+    [
+      "a second run, before whose end a wait reports the first run's end again",
+      [
+        spawned(4),
+        result(40, "wait", { jobs: [timed("failed", 1, 30)] }),
+        spawned(50),
+        result(60, "wait", { jobs: [timed("failed", 1, 30)] }),
+        result(90, "wait", { jobs: [timed("completed", 48, 80)] }),
+      ],
+      ["Scout:completed:48:80"],
+    ],
+    [
+      "a second run whose records hold the first run's end only after it began",
+      [
+        spawned(4),
+        spawned(50),
+        result(60, "wait", { jobs: [timed("failed", 1, 30)] }),
+        result(90, "wait", { jobs: [timed("completed", 48, 80)] }),
+      ],
+      ["Scout:completed:48:80"],
+    ],
+  ])("a restart gives the recorded end and run length of %s", (_name, records, shown) => {
+    try {
+      setSystemTime(new Date(t + 100_000));
+      const { published, session } = opened(undefined);
+      session.restore(() => [person(0), ...records, answer(95)], true);
+      expect(listed(published.at(-1))).toEqual(shown);
     } finally {
       setSystemTime();
     }
