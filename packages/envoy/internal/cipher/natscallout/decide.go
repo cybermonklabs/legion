@@ -398,8 +398,8 @@ func operatorDecision(entry config.NATSService, user string, layout natslayout.L
 	switch user {
 	case natscred.ServiceUser:
 		grant = natsgrant.Operator(phase)
-		if layout.Step == natslayout.StepNative {
-			phase, grant = natsgrant.OperatorPhaseReleased, natslayout.OperatorAtNative()
+		if layout.Step == natslayout.StepNative && phase == natsgrant.OperatorPhaseReleased {
+			grant = natslayout.OperatorAtNative()
 		} else if held && layout.Step != natslayout.StepNone {
 			phase, grant = natsgrant.OperatorPhasePrepare, natsgrant.HeldClientsOperator()
 		}
