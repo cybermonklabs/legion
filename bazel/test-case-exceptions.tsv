@@ -21107,8 +21107,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestAskSubjectReadsAStoredAsk"]	300	-
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestAuthor"]	300	-
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestBlockQuestionReadsTheDecisionBlocksMarkdown"]	300	-
-//packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestBuildRecordReadsEachThread"]	300	-
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestBuildRecordReadsTheRecordBeforeTheText"]	300	-
+//packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestBuildRecordReadsTheSubjectsDocument"]	300	["//packages/envoy/internal/dispatch/reviewer:reviewer_test","go",["TestBuildRecordReadsEachThread"]]
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestDefineAsksForTheWordsBeforeTheirMeaning"]	300	-
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestDefineDefinesEachSelection"]	300	-
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestDefineOfNothing"]	300	-
