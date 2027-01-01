@@ -29,7 +29,6 @@ import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
 import { mockIssueReads } from "../inbox/inbox-page-fixture";
 import { setReplyDraft } from "../inbox/reply-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { STORE_NAMES, type StoreName } from "../writes/draft-store";
 import { entryNames } from "../writes/tab-storage";
 import { type KeptState, type KeptWrite, writeStorage } from "../writes/write-storage";
 import { AppDialog } from "./AppDialog";

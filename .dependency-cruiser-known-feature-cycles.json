@@ -1622,6 +1622,12 @@
   {
     "rule": "feature-cycle",
     "from": "writes",
+    "to": "ask-body",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "writes",
     "to": "conversation",
     "owner": "INFRA-7732"
   },

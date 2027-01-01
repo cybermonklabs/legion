@@ -25,7 +25,6 @@ import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { type AwayDraft, awayAddressOf, unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import type { StoreName } from "../writes/draft-store";
 import { AskCard } from "./AskCard";
 import { setAnswerDraft } from "./answer-drafts";
 import { answeredAsk, installAskCardApiMocks, thread } from "./ask-card-fixture";
