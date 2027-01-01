@@ -13,6 +13,7 @@ import {
 } from "node:fs/promises";
 import * as path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import * as ompNatives from "./omp-natives";
 import { backingStages, reopenHeld, resolveBinary } from "./omp-natives";
 
@@ -322,41 +323,46 @@ for (const row of [
         backingStages.openData = () =>
           Promise.reject(Object.assign(new Error("denied"), { code: "EACCES" }));
       } else if (row.name === "execute-only-swap-after-hold") {
-        backingStages.openData = async (fd) => {
+        backingStages.openData = async (fd, candidate) => {
           try {
-            return await reopenHeld(fd);
+            return await reopenHeld(fd, candidate);
           } catch (error) {
             dataError = error;
             throw error;
           }
         };
       }
-      const stopWatch = new AbortController();
       try {
         let resolution = resolveBinary(entry);
         if (row.name === "replace-fifo") {
-          resolution = Promise.race([
-            resolution,
-            new Promise<string>((_, reject) => {
-              AbortSignal.timeout(10_000).addEventListener(
-                "abort",
-                () => {
-                  reject(new Error("opening the replacement FIFO blocked"));
-                  try {
-                    closeSync(openSync(backing, constants.O_WRONLY | constants.O_NONBLOCK));
-                  } catch (error) {
-                    if (errorCode(error) !== "ENXIO") throw error;
-                  }
-                },
-                { once: true, signal: stopWatch.signal }
-              );
-            }),
-          ]);
+          let answered = false;
+          const answer = resolution.finally(() => {
+            answered = true;
+          });
+          resolution = settled(
+            "the resolver's answer for a FIFO put in place of omp.real",
+            answer
+          ).catch((error: unknown) => {
+            // The resolver blocked opening the FIFO: a writer lets its open return.
+            if (!answered) {
+              try {
+                closeSync(openSync(backing, constants.O_WRONLY | constants.O_NONBLOCK));
+              } catch (opened) {
+                if (errorCode(opened) !== "ENXIO") throw opened;
+              }
+            }
+            throw error;
+          });
         }
         if ("refuses" in row) {
           await expect(resolution).rejects.toThrow(row.refuses);
         } else if ("permissionError" in row) {
-          expect(errorCode(await resolution.catch((error: unknown) => error))).toBe("EACCES");
+          const error = await resolution.catch((error: unknown) => error);
+          expect(errorCode(error)).toBe("EACCES");
+          if (second) {
+            expect(String(error)).toContain(fallback);
+            expect(String(error)).not.toContain("/proc/self/fd/");
+          }
         } else {
           expect(await resolution).toBe(backing);
         }
@@ -366,7 +372,6 @@ for (const row of [
           expect(errorCode(dataError)).toBe("EACCES");
         }
       } finally {
-        stopWatch.abort();
         delete backingStages.observe;
         delete backingStages.openData;
       }

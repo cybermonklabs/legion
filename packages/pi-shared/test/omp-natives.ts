@@ -490,11 +490,19 @@ export const backingStages: {
     backing: string,
     detail?: { snap: BigIntStats; held: BigIntStats }
   ) => void | Promise<void>;
-  openData?: (fd: number) => Promise<FileHandle>;
+  openData?: (fd: number, backing: string) => Promise<FileHandle>;
 } = {};
 
-export function reopenHeld(fd: number): Promise<FileHandle> {
-  return open(`/proc/self/fd/${fd}`, constants.O_RDONLY | constants.O_NONBLOCK);
+// A failed reopen names the file the descriptor holds, not the /proc path it opens.
+export function reopenHeld(fd: number, backing: string): Promise<FileHandle> {
+  return open(`/proc/self/fd/${fd}`, constants.O_RDONLY | constants.O_NONBLOCK).catch(
+    (error: NodeJS.ErrnoException) => {
+      const failure = new Error(`cannot open ${backing} to read it: ${error.code}`, {
+        cause: error,
+      });
+      throw Object.assign(failure, { code: error.code, path: backing });
+    }
+  );
 }
 
 export function sameIdentity(
@@ -562,7 +570,7 @@ async function inspectBacking(
     try {
       const dataOpen =
         backingStages.openData ?? (linux ? reopenHeld : () => Promise.resolve(descriptor));
-      data = await dataOpen(descriptor.fd);
+      data = await dataOpen(descriptor.fd, backing);
     } catch (error) {
       const { code } = error as NodeJS.ErrnoException;
       if (!legacy || (code !== "EACCES" && code !== "EPERM") || !executeOnly(held)) throw error;
