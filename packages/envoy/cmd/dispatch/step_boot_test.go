@@ -544,6 +544,9 @@ func TestAPassReceiptForAnotherBuildReleasesNoWait(t *testing.T) {
 	}
 	releaseResult(t, env, 0, aID, "migrate")
 	requireParentStatusReceipts(t, db, aID)
+	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassMovedPostWritersCopy, bID); err != nil {
+		t.Fatal(err)
+	}
 
 	unlock := holdServingRegistry(t, db)
 	const waiterName = "receipt-build-b-waiter"
