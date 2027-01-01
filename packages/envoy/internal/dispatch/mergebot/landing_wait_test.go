@@ -533,7 +533,7 @@ func TestALandingKeepsASilentMemberWhenTheNextGroupTakesIt(t *testing.T) {
 	w := newWaitingLanding(t, 3)
 	const reason = "Dispatch holds no GitHub facts of #1"
 	w.pull(1).GitHubReadiness = nil
-	w.nextGroup(t, 1, 2, 3)
+	w.nextGroup(t, 1, 2)
 	w.step(t)
 	w.stepAfter(t, mergebot.LandingWaitLimit)
 	w.requireOpen(t, "at the limit when the next group still takes #1")
