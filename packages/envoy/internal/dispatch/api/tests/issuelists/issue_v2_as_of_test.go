@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -24,6 +25,7 @@ import (
 type issuePageAtCut struct {
 	Items []map[string]any `json:"items"`
 	Total int              `json:"total"`
+	Next  *string          `json:"next"`
 }
 
 func (p issuePageAtCut) keys() []string {
@@ -329,11 +331,73 @@ func TestTheV2IssueReadsRefuseAtACutWhatNoRecordGivesAndNameIt(t *testing.T) {
 			t.Errorf("GET %s as of the cut: status=%d body=%s, want 400 %s that begins with %s", target, past.Code, past.Body.String(), contracts.DispatchAsOfNotServed, named)
 		}
 	}
-	for sent, named := range map[string]string{"page_token=anything": "page_token", "claim=takeable": "claim=takeable"} {
-		past := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, "/api/v2/issues?"+sent, cut), nil, "alice")
-		if past.Code != http.StatusBadRequest || refusalCodeOf(past.Body.Bytes()) != contracts.DispatchAsOfNotServed || !strings.Contains(past.Body.String(), `"`+named+`: `) {
-			t.Errorf("GET /api/v2/issues?%s as of the cut: status=%d body=%s, want 400 %s that begins with %s", sent, past.Code, past.Body.String(), contracts.DispatchAsOfNotServed, named)
+	past := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, "/api/v2/issues?claim=takeable", cut), nil, "alice")
+	if past.Code != http.StatusBadRequest || refusalCodeOf(past.Body.Bytes()) != contracts.DispatchAsOfNotServed || !strings.Contains(past.Body.String(), `"claim=takeable: `) {
+		t.Errorf("GET /api/v2/issues?claim=takeable as of the cut: status=%d body=%s, want 400 %s that begins with claim=takeable", past.Code, past.Body.String(), contracts.DispatchAsOfNotServed)
+	}
+}
+
+// TestThePagesOfAnIssueListAtAPastTimeHoldTheListOfThatTime holds the pages that next names at a past
+// time to the whole list of that time, in each order of both lists, while the present list holds other
+// issues in another order. A page's token fits the past time that made it alone.
+func TestThePagesOfAnIssueListAtAPastTimeHoldTheListOfThatTime(t *testing.T) {
+	t.Parallel()
+	handler, database, settle := issuestest.NewIssueAtCutServer(t)
+	const project = "ATVP"
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Pages at a cut"}, "alice")
+	issues := make([]string, 5)
+	for index := range issues {
+		issues[index] = apitest.CreateAtCutIssue(t, handler, project, fmt.Sprintf("Row %d", index), nil)
+	}
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+issues[3], map[string]any{"status": "in_progress"}, "alice")
+	earlier := apitest.CutAfterSettling(t, database, settle)
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+issues[1], map[string]any{"status": "backlog"}, "alice")
+	cut := apitest.CutAfterSettling(t, database, settle)
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+issues[1], map[string]any{"status": "in_progress"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+issues[3], map[string]any{"status": "backlog"}, "alice")
+	apitest.CreateAtCutIssue(t, handler, project, "Made after the cut", nil)
+	settle()
+
+	for _, list := range []string{"/api/v2/issues?project=" + project, "/api/v2/projects/" + project + "/issues?"} {
+		for _, sort := range []string{"status", "-status", "rank", "-rank", "created", "-created"} {
+			target := strings.Replace(list+"&sort="+sort, "?&", "?", 1)
+			whole, _ := issuestest.ReadAsAlice[issuePageAtCut](t, handler, testserver.WithAsOf(t, target+"&limit=5", cut))
+			if whole.Total != 5 || len(whole.Items) != 5 || whole.Next != nil {
+				t.Fatalf("GET %s as of the cut lists %v of %d and names the next page %v, want the 5 issues and no next page", target, whole.keys(), whole.Total, whole.Next)
+			}
+			if present, _ := issuestest.ReadAsAlice[issuePageAtCut](t, handler, target); slices.Equal(present.keys(), whole.keys()) {
+				t.Fatalf("GET %s lists %v now and as of the cut: the fixture changes nothing", target, present.keys())
+			}
+			var read []string
+			page := testserver.WithAsOf(t, target+"&limit=2", cut)
+			for pages := 1; ; pages++ {
+				answer, _ := issuestest.ReadAsAlice[issuePageAtCut](t, handler, page)
+				if read = append(read, answer.keys()...); answer.Total != 5 {
+					t.Errorf("GET %s counts %d issues, want 5", page, answer.Total)
+				}
+				if answer.Next == nil {
+					break
+				}
+				if page = *answer.Next; pages == 3 {
+					t.Fatalf("the pages of %s as of the cut do not end: %v", target, read)
+				}
+			}
+			if !slices.Equal(read, whole.keys()) {
+				t.Errorf("the pages of %s as of the cut hold %v, want %v", target, read, whole.keys())
+			}
 		}
+	}
+
+	first, _ := issuestest.ReadAsAlice[issuePageAtCut](t, handler, testserver.WithAsOf(t, "/api/v2/issues?project="+project+"&limit=2", cut))
+	next, err := url.Parse(*first.Next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := next.Query()
+	kept.Del("as_of")
+	now := next.Path + "?" + kept.Encode()
+	for _, target := range []string{now, testserver.WithAsOf(t, now, earlier)} {
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusBadRequest, apicode.PageTokenFilters.Name())
 	}
 }
 

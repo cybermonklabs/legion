@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -224,6 +225,8 @@ type RouteRow struct {
 	Refusals    []apicode.Refusal
 	RefusalForm RefusalForm
 	List        ListBoundsForAPI
+	Orders      []keyset.Order
+	OwnPage     OwnPage
 
 	Authorities             []AuthorityRuleForAPI
 	CreatesCredential       bool

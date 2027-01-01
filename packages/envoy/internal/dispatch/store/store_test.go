@@ -277,6 +277,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	})
 
 	expectedIndexes := []string{
+		"issues_created_order",
+		"issues_project_created_order",
 		"issue_external_links_url",
 		"artifacts_one_primary",
 		"asks_open",
