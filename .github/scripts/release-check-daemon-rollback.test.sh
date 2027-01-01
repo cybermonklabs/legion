@@ -84,7 +84,7 @@ chmod +x "$work/bin/go"
 export PATH=$work/bin:$PATH
 
 repo=$work/repo
-git init -q "$repo"
+git init -q --template= "$repo"
 g() { git -C "$repo" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
 echo 'the release before the new migration' > "$repo/README"
 g add -A
