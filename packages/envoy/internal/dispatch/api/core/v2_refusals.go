@@ -99,6 +99,7 @@ var (
 	AskBlockRefusedRefusal       = apicode.Refusal{Condition: apicode.AskBlockRefused, Code: apicode.InvalidAskBlock}
 	AnsweredAskKeptRefusal       = apicode.Refusal{Condition: apicode.AnsweredAskBlockDropped, Code: apicode.AnsweredAskKept}
 	CiCheckRuleBrokenRefusal     = apicode.Refusal{Condition: apicode.CICheckRuleBroken, Code: apicode.InvalidCICheck}
+	RequirementIsANodeRefusal    = apicode.Refusal{Condition: apicode.RequirementBlockAdded, Code: apicode.RequirementIsANode}
 	CheckBranchesInvalidRefusal  = apicode.Refusal{Condition: apicode.CheckBranchesInvalid, Code: apicode.InvalidCheckBranches}
 	DocumentPastSizeBoundRefusal = apicode.Refusal{Condition: apicode.DocumentPastSizeBound, Code: apicode.CapExceededTooLarge}
 	DocumentLiveRefusal          = apicode.Refusal{Condition: apicode.DocumentOpenInRoom, Code: apicode.DocumentLive}
@@ -114,7 +115,7 @@ func MarkdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 func DocumentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return DocumentRefusals(append(MarkdownWriteRefusals(more...), retiredDocumentWrittenRefusal)...)
+	return DocumentRefusals(append(MarkdownWriteRefusals(more...), retiredDocumentWrittenRefusal, RequirementIsANodeRefusal)...)
 }
 
 func anchorRefusals(more ...apicode.Refusal) []apicode.Refusal {

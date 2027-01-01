@@ -19,7 +19,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"`plan_task` blocks of any document of the issue or of any descendant issue, at any status, name it in " +
 			"serves. gaps is one line per gap - `<block id> has no check`, and `<block id> has no plan task` only once " +
 			"the issue has a plan document - or the single line `the spec marks no requirements` for an issue with no " +
-			"spec (spec_artifact_id \"\") or a spec that marks none. Nothing is ever refused for a gap. 404 ISSUE_NOT_FOUND.",
+			"spec (spec_artifact_id \"\") or a spec that marks none. On an issue marked " +
+			"requirements_as_nodes (POST /api/v2/issues/{key}/requirements-as-nodes), gaps also holds `<block reference> is a requirement " +
+			"block, not a node`, or `a check block`, for each such block a current document of the issue holds, as one a " +
+			"person added in the browser editor. Nothing is ever refused for a gap. 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).getIssueCoverageV2,
 		Resource: "coverage", Kind: core.KindReportForAPI,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueCoverage{}},

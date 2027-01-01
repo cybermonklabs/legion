@@ -47,7 +47,7 @@ var (
 	NodeStateNotWritable = both("NODE_STATE_NOT_WRITABLE", http.StatusConflict, "The node does not take the state asked for, such as gone on a block of a document, or any state on a block of a comment or on a recorded result; the error names the node, its state and the state asked for.")
 	PointerInput         = both("POINTER_INPUT", http.StatusBadRequest, "A pointer names a kind or an action the route does not write, or no far end, or a from with an action other than retarget; the error names what it admits.")
 	RiskInput            = both("RISK_INPUT", http.StatusBadRequest, "A risk leaves out its lens, its heading, its early warning or its prevention; the error names the field.")
-	SettleNotPermitted   = both("SETTLE_NOT_PERMITTED", http.StatusForbidden, "The credential may not settle the node or take its settlement back; on a requirement or a check of an issue both need approve.")
+	SettleNotPermitted   = both("SETTLE_NOT_PERMITTED", http.StatusForbidden, "The credential may not settle the node or take its settlement back; on a requirement or a check of an issue both need approve, and so does marking an issue requirements_as_nodes.")
 	StateNotPermitted    = both("STATE_NOT_PERMITTED", http.StatusForbidden, "The credential may not move the node to the state: a person alone takes a node to gone, and any other caller moves only a node it wrote into or out of proposed or settled.")
 )
 
@@ -63,4 +63,11 @@ var (
 	DeleteNotPermitted   = v2Only("DELETE_NOT_PERMITTED", http.StatusForbidden, "The credential does not hold approve, and the requirement or check is not one it wrote itself that was never settled, or its delete is not one it wrote itself.")
 	RequirementHasChecks = both("REQUIREMENT_HAS_CHECKS", http.StatusConflict, "The write would leave a check serving no requirement that is not gone. The answer carries the checks: delete or move them in the same write, or keep a requirement they serve.")
 	InformedByUnreadable = v2Only("INFORMED_BY_UNREADABLE", http.StatusBadRequest, "informed_by names an ask, comment, message or constraint that is not of this issue, or that the writer cannot read; the error names that address; name only nodes of the issue that you can read.")
+)
+
+var (
+	// The refusals of an issue that holds its requirements and checks as nodes alone
+	// (graphstore.AttributeRequirementsAsNodes).
+	IssueHoldsRequirementBlocks = v2Only("ISSUE_HOLDS_REQUIREMENT_BLOCKS", http.StatusConflict, "A current document of the issue still holds a requirement or a check block, so the issue is not marked requirements_as_nodes; the error names each block. Write each as a node and take the block out of its document, then mark the issue.")
+	RequirementIsANode          = both("REQUIREMENT_IS_A_NODE", http.StatusBadRequest, "The issue holds its requirements and checks as nodes, and the write adds a requirement or a check block to one of its documents, so nothing was written; the error names the block and the command that writes it as a node.")
 )

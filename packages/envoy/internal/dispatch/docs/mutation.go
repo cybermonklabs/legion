@@ -425,6 +425,9 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 	if err := refuseCICheckBlocks(ctx, tx, artifactID, introduced); err != nil {
 		return nil, err
 	}
+	if err := refuseRequirementBlocks(ctx, tx, artifactID, written.tree, prior); err != nil {
+		return nil, err
+	}
 	if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, written.tree, prior); err != nil {
 		return nil, err
 	}
@@ -808,6 +811,9 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 			return seedWrite{}, err
 		}
 		if err := refuseCICheckBlocks(ctx, tx, artifactID, introducedCIChecks(checkBlockNodes(seeded.tree), nil)); err != nil {
+			return seedWrite{}, err
+		}
+		if err := refuseRequirementBlocks(ctx, tx, artifactID, seeded.tree, nil); err != nil {
 			return seedWrite{}, err
 		}
 		if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, seeded.tree, nil); err != nil {

@@ -23,12 +23,20 @@ import (
 )
 
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
 	query := core.V2Query[apiissues.IssueReadV2Query](r)
 	var shape core.ReadShape
 	shape.List("exclude", query.Exclude)
 	shape.List("include", query.Include)
 	core.NoteReadShape(r.Context(), shape)
+	answer, err := s.issueReadV2(r, r.PathValue("key"), query)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) issueReadV2(r *http.Request, key string, query apiissues.IssueReadV2Query) (apiissues.IssueReadV2, error) {
 	wants := func(member string) bool { return slices.Contains(query.Include, member) }
 	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
 	artifacts := apiissues.IssueArtifactsUnread
@@ -42,18 +50,16 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		ConversationNodes: wants("conversation_nodes"),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "no issue %s", key))
-		return
+		return apiissues.IssueReadV2{}, core.Errorf(apicode.IssueNotFound, "no issue %s", key)
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return apiissues.IssueReadV2{}, err
 	}
-	answer := apiissues.IssueReadV2{Issue: parts.Issue, PullRequest: parts.PullRequest, ConversationNodes: parts.ConversationNodes}
+	answer := apiissues.IssueReadV2{Issue: parts.Issue, PullRequest: parts.PullRequest, ConversationNodes: parts.ConversationNodes,
+		RequirementsAsNodes: parts.RequirementsAsNodes}
 	if readsArtifacts {
 		if answer.Artifacts, err = s.ArtifactRowsV2(r.Context(), r, parts.Artifacts, parts.Heads, core.ArtifactV2Include{}, asof.ElementsOf("/artifacts")); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return apiissues.IssueReadV2{}, err
 		}
 	}
 	if wants("blocks") {
@@ -81,8 +87,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if wants("open_asks") {
 		asks, err := s.openIssueAsksV2(r.Context(), r, key, "")
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return apiissues.IssueReadV2{}, err
 		}
 		answer.OpenAsks = &asks
 	}
@@ -98,8 +103,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if wants("legion") {
 		state, err := s.ReadLegionIssue(r.Context(), key, &parts.Issue)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return apiissues.IssueReadV2{}, err
 		}
 		answer.Legion = &state
 		answer.StartWait = state.StartWait
@@ -108,8 +112,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if wants("blocker_evidence") {
 		answer.BlockerEvidence, err = (&apiissues.Server{Server: s.Server}).ReadIssueBlockerEvidence(r.Context(), key, parts.Issue.LastSeq, parts.Issue.CreatedAt)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return apiissues.IssueReadV2{}, err
 		}
 	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
@@ -122,7 +125,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		reader.TextOf(&answer.ComponentsReasonTree, parts.Issue.Components.Reason)
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, answer)
+	return answer, nil
 }
 
 func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]displaymodel.AskV2, error) {

@@ -170,6 +170,7 @@ type IssueReadV2 struct {
 	PullRequest          *core.IssuePullRequest           `json:"pull_request,omitempty"`
 	ApprovalGate         *[]displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 	ConversationNodes    *bool                            `json:"conversation_nodes,omitempty"`
+	RequirementsAsNodes  bool                             `json:"requirements_as_nodes"`
 	ComponentsReasonTree displaymodel.DisplayTree         `json:"components_reason_tree,omitempty"`
 }
 

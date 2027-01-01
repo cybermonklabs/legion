@@ -71,6 +71,14 @@ var (
 	NodeInformedByUnreadable  = Condition{"informed_by names no node of the issue the writer reads"}
 )
 
+// Conditions specific to an issue that holds its requirements and checks as nodes alone (POST
+// /api/v2/issues/{key}/requirements-as-nodes, and the document writes of such an issue).
+var (
+	RequirementsAsNodesWithoutApprove = Condition{"requirements-as-nodes mark without approve"}
+	RequirementBlocksLeft             = Condition{"requirement or check block left in a current document"}
+	RequirementBlockAdded             = Condition{"requirement or check block added to a document of an issue marked requirements_as_nodes"}
+)
+
 // Conditions specific to the writes of an issue's constraints, risks, findings, pointers and node
 // states.
 var (

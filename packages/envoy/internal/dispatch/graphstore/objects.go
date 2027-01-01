@@ -37,6 +37,28 @@ func IssueNode(key, project string, who model.Actor, at time.Time) Node {
 	return objectNode(KindIssue, key, SupertagIssue, project, nil, who, at)
 }
 
+// AttributeRequirementsAsNodes is the value of an issue node that holds its requirements and checks
+// as nodes alone. Once true it is never taken back.
+const AttributeRequirementsAsNodes = "requirements_as_nodes"
+
+// RequirementsAsNodesSQL is true where the newest requirements_as_nodes value of the issue node whose
+// id is the SQL expression issue is asserted and true, read through the out-direction index of the
+// tuple log (graph_tuples_values).
+func RequirementsAsNodesSQL(issue string) string {
+	return `coalesce((select t.asserted and t.to_id = 'true' from graph_tuples t
+		where t.from_kind = '` + KindIssue + `' and t.from_id = ` + issue + `
+		and t.kind = '` + AttributeRequirementsAsNodes + `' and t.to_kind = '` + KindValue + `'
+		order by t.seq desc limit 1), false)`
+}
+
+func RequirementsAsNodes(ctx context.Context, q store.Queryer, issue string) (bool, error) {
+	var marked bool
+	if err := q.QueryRow(ctx, `select `+RequirementsAsNodesSQL("$1::text"), issue).Scan(&marked); err != nil {
+		return false, fmt.Errorf("read whether %s holds its requirements as nodes: %w", issue, err)
+	}
+	return marked, nil
+}
+
 func ArtifactNode(refKey, project, session string, who model.Actor, at time.Time) Node {
 	project, parties := SessionScope(project, session)
 	return objectNode(KindArtifact, refKey, SupertagDocument, project, parties, who, at)

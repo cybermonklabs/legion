@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A person marks an issue to hold its requirements and checks as nodes alone through
+  `POST /api/v2/issues/{key}/requirements-as-nodes`: a credential without approve is 403
+  SETTLE_NOT_PERMITTED, and while a current document of the issue holds a `:::requirement` or
+  `:::check` block the mark is 409 ISSUE_HOLDS_REQUIREMENT_BLOCKS naming each block. A second call
+  writes nothing, and no route takes the mark away. `GET /api/v1/issues/{key}` and
+  `GET /api/v2/issues/{key}` give `requirements_as_nodes`. On a marked issue a doc-edit, an upload or a
+  rebuild that adds a requirement or a check block is 400 REQUIREMENT_IS_A_NODE, which names the
+  `dispatch requirement` or `dispatch check` command to use; a block a person adds in the browser
+  editor stays as text, and the coverage read names it as a gap.
+time: 2027-01-01T00:36:54Z
+custom:
+  Issue: INFRA-1253

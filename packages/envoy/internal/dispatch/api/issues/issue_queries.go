@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -939,24 +940,30 @@ var everyIssueReadPart = IssueReadParts{
 }
 
 type IssueRead struct {
-	Issue             model.Issue                  `json:"-" dispatch:"private"`
-	Progress          model.IssueProgress          `json:"-" dispatch:"private"`
-	Blocks            []string                     `json:"-" dispatch:"private"`
-	PlanNeeds         *[]model.IssuePlanNeed       `json:"-" dispatch:"private"`
-	PlanNeededBy      *[]model.IssuePlanNeed       `json:"-" dispatch:"private"`
-	Artifacts         []model.Artifact             `json:"-" dispatch:"private"`
-	Heads             map[string]core.ArtifactHead `json:"-" dispatch:"private"`
-	artifactCount     int
-	versionCounts     map[string]int
-	asks              *asks.Answer
-	Children          []model.IssueChild     `json:"-" dispatch:"private"`
-	CommentCount      int                    `json:"-" dispatch:"private"`
-	ConversationNodes *bool                  `json:"-" dispatch:"private"`
-	DesignGates       []core.IssueDesignGate `json:"-" dispatch:"private"`
-	gatedSteps        []string
-	ReferencedByCount int                    `json:"-" dispatch:"private"`
-	PullRequest       *core.IssuePullRequest `json:"-" dispatch:"private"`
+	Issue               model.Issue                  `json:"-" dispatch:"private"`
+	Progress            model.IssueProgress          `json:"-" dispatch:"private"`
+	Blocks              []string                     `json:"-" dispatch:"private"`
+	PlanNeeds           *[]model.IssuePlanNeed       `json:"-" dispatch:"private"`
+	PlanNeededBy        *[]model.IssuePlanNeed       `json:"-" dispatch:"private"`
+	Artifacts           []model.Artifact             `json:"-" dispatch:"private"`
+	Heads               map[string]core.ArtifactHead `json:"-" dispatch:"private"`
+	artifactCount       int
+	versionCounts       map[string]int
+	asks                *asks.Answer
+	Children            []model.IssueChild     `json:"-" dispatch:"private"`
+	CommentCount        int                    `json:"-" dispatch:"private"`
+	ConversationNodes   *bool                  `json:"-" dispatch:"private"`
+	DesignGates         []core.IssueDesignGate `json:"-" dispatch:"private"`
+	gatedSteps          []string
+	ReferencedByCount   int                    `json:"-" dispatch:"private"`
+	PullRequest         *core.IssuePullRequest `json:"-" dispatch:"private"`
+	RequirementsAsNodes bool                   `json:"-" dispatch:"private"`
 }
+
+var issueLinksAndMarkStatement = `select
+	coalesce((select json_agg(json_build_object('url', l.url, 'kind', l.kind) order by l.url)
+		from issue_external_links l where l.issue_key = $1), '[]'::json),
+	` + graphstore.RequirementsAsNodesSQL("$1::text")
 
 func (s *Server) ReadIssue(ctx context.Context, who model.Actor, key string, trees bool, requested IssueReadParts) (core.IssueDetail, error) {
 	parts, err := s.ReadIssueParts(ctx, who, key, requested)
@@ -967,7 +974,7 @@ func (s *Server) ReadIssue(ctx context.Context, who model.Actor, key string, tre
 		Issue: parts.Issue, Blocks: parts.Blocks, PlanNeeds: parts.PlanNeeds, PlanNeededBy: parts.PlanNeededBy,
 		Progress: parts.Progress, PullRequest: parts.PullRequest,
 		CommentCount: parts.CommentCount, ConversationNodes: parts.ConversationNodes, Children: parts.Children, DesignGates: parts.DesignGates,
-		ApprovalGate: parts.ApprovalGate(),
+		ApprovalGate: parts.ApprovalGate(), RequirementsAsNodes: parts.RequirementsAsNodes,
 	}
 	if requested.ReferencedByCount {
 		read.ReferencedByCount = &parts.ReferencedByCount
@@ -1008,10 +1015,12 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 		read.Issue, read.Progress = issue, progress
 		return err
 	})
-	first.Queue(core.IssueExternalLinksStatement, key).Query(func(rows pgx.Rows) error {
-		scanned, err := core.ScanExternalLinks(rows)
-		links = scanned
-		return err
+	first.Queue(issueLinksAndMarkStatement, key).QueryRow(func(row pgx.Row) error {
+		var raw []byte
+		if err := row.Scan(&raw, &read.RequirementsAsNodes); err != nil {
+			return err
+		}
+		return json.Unmarshal(raw, &links)
 	})
 	switch {
 	case parts.Blocks && !atCut:

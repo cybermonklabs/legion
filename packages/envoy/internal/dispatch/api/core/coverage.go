@@ -29,16 +29,28 @@ const (
 func (s *Server) IssueCoverage(ctx context.Context, q Queryer, who model.Actor, issueKey string, trees *texttrees.Reader) (displaymodel.IssueCoverage, error) {
 	coverage := displaymodel.IssueCoverage{Issue: issueKey, Requirements: []displaymodel.RequirementCoverage{}, Gaps: []string{}}
 	var specRefKey string
+	var marked bool
 	err := q.QueryRow(ctx, `
 		select coalesce((select a.id::text from artifacts a where a.issue_key = $1 and a.is_primary), ''),
 		       coalesce((select a.ref_key from artifacts a where a.issue_key = $1 and a.is_primary), ''),
-		       exists (select 1`+RoleDocumentFrom("a", "", "$1", model.ArtifactRolePlan)+`)
-	`, issueKey).Scan(&coverage.SpecArtifactID, &specRefKey, &coverage.HasPlan)
+		       exists (select 1`+RoleDocumentFrom("a", "", "$1", model.ArtifactRolePlan)+`),
+		       `+graphstore.RequirementsAsNodesSQL("$1::text")+`
+	`, issueKey).Scan(&coverage.SpecArtifactID, &specRefKey, &coverage.HasPlan, &marked)
 	if err != nil {
 		return displaymodel.IssueCoverage{}, fmt.Errorf("read the documents of %s: %w", issueKey, err)
 	}
+	var blockGaps []string
+	if marked {
+		blocks, err := s.RequirementBlocksOf(ctx, q, issueKey)
+		if err != nil {
+			return displaymodel.IssueCoverage{}, err
+		}
+		for _, block := range blocks {
+			blockGaps = append(blockGaps, block.Ref+" is a "+block.Type+" block, not a node")
+		}
+	}
 	if coverage.SpecArtifactID == "" {
-		coverage.Gaps = []string{NoRequirementsGap}
+		coverage.Gaps = append([]string{NoRequirementsGap}, blockGaps...)
 		return coverage, nil
 	}
 	requirements, err := s.requirementBlocksIn(ctx, coverage.SpecArtifactID, trees)
@@ -46,7 +58,7 @@ func (s *Server) IssueCoverage(ctx context.Context, q Queryer, who model.Actor, 
 		return displaymodel.IssueCoverage{}, err
 	}
 	if len(requirements) == 0 {
-		coverage.Gaps = []string{NoRequirementsGap}
+		coverage.Gaps = append([]string{NoRequirementsGap}, blockGaps...)
 		return coverage, nil
 	}
 	descendants, err := refs.IssueDescendants(ctx, q, who, issueKey)
@@ -86,7 +98,51 @@ func (s *Server) IssueCoverage(ctx context.Context, q Queryer, who model.Actor, 
 		}
 	}
 	coverage.Requirements = requirements
+	coverage.Gaps = append(coverage.Gaps, blockGaps...)
 	return coverage, nil
+}
+
+// RequirementBlock is a requirement or a check block of a current document of an issue.
+type RequirementBlock struct {
+	Ref  string
+	Type string
+}
+
+// RequirementBlocksOf lists the requirement and check blocks that each current document of the issue
+// holds now, its room's live edits included: by document in creation order, then in document order.
+func (s *Server) RequirementBlocksOf(ctx context.Context, q Queryer, issueKey string) ([]RequirementBlock, error) {
+	rows, err := q.Query(ctx, `select artifacts.id::text, case when artifacts.is_primary then 'spec' else artifacts.slug end`+
+		LiveIssueArtifactsWhere+` and artifacts.kind = 'doc' order by created_at, id`, issueKey)
+	if err != nil {
+		return nil, fmt.Errorf("list the documents of %s: %w", issueKey, err)
+	}
+	documents, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ ID, Slug string }])
+	if err != nil {
+		return nil, fmt.Errorf("list the documents of %s: %w", issueKey, err)
+	}
+	var blocks []RequirementBlock
+	for _, document := range documents {
+		markdown, err := s.Deps.Docs.Text(ctx, document.ID)
+		if err != nil {
+			return nil, err
+		}
+		tree, err := pmdoc.ParseRendering(markdown)
+		if err != nil {
+			return nil, fmt.Errorf("read the blocks of document %s: %w", document.ID, err)
+		}
+		seen := map[string]bool{}
+		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+			id := node.ID()
+			if (node.Type != "requirement" && node.Type != "check") || id == "" || seen[id] {
+				return true
+			}
+			seen[id] = true
+			ref, _ := text.FormatBlockRef(text.Ref{Kind: "block", IssueKey: issueKey, ID: document.Slug, Block: id})
+			blocks = append(blocks, RequirementBlock{Ref: ref, Type: node.Type})
+			return true
+		})
+	}
+	return blocks, nil
 }
 
 var requirementStatesQuery = `

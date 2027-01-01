@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -247,6 +248,52 @@ func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, intr
 		}
 	}
 	return nil
+}
+
+// ErrRequirementIsANode refuses a write that adds a requirement or a check block to a document of an
+// issue that holds its requirements and checks as nodes alone.
+type ErrRequirementIsANode struct {
+	Issue, Type, BlockID string
+}
+
+func (e *ErrRequirementIsANode) Error() string {
+	command := "dispatch requirement --issue " + e.Issue + " --under <ref> --text <text>"
+	if e.Type == "check" {
+		command = "dispatch check --issue " + e.Issue + " --serves <requirement> --text <text>"
+	}
+	return fmt.Sprintf("%s holds its requirements and checks as nodes, so the write adding the %s block %s was refused and nothing was written: write it as a node with %s",
+		e.Issue, e.Type, e.BlockID, command)
+}
+
+func refuseRequirementBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node) error {
+	held := map[string]bool{}
+	if prior != nil {
+		pmdoc.Walk(prior, func(node *pmdoc.Node) bool {
+			if node.Type == "requirement" || node.Type == "check" {
+				held[node.ID()] = true
+			}
+			return true
+		})
+	}
+	var added *pmdoc.Node
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if added == nil && (node.Type == "requirement" || node.Type == "check") && !held[node.ID()] {
+			added = node
+		}
+		return added == nil
+	})
+	if added == nil {
+		return nil
+	}
+	address, err := addressOfDocument(ctx, tx, artifactID)
+	if err != nil || address.IssueKey == "" {
+		return err
+	}
+	marked, err := graphstore.RequirementsAsNodes(ctx, tx, address.IssueKey)
+	if err != nil || !marked {
+		return err
+	}
+	return &ErrRequirementIsANode{Issue: address.IssueKey, Type: added.Type, BlockID: added.ID()}
 }
 
 func (r *settlementReconciliation) reconcileCICheckBlocks(

@@ -195,6 +195,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			if err := refuseCICheckBlocks(ctx, tx, artifactID, introduced); err != nil {
 				return rebuiltDocument{}, err
 			}
+			if err := refuseRequirementBlocks(ctx, tx, artifactID, tree, stored); err != nil {
+				return rebuiltDocument{}, err
+			}
 			if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, tree, stored); err != nil {
 				return rebuiltDocument{}, err
 			}

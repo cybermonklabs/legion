@@ -239,6 +239,9 @@
         "string"
       ]
     },
+    "requirements_as_nodes": {
+      "type": "boolean"
+    },
     "resolved_priority": {
       "type": [
         "null",
@@ -301,6 +304,9 @@
     },
     "verification_artifact_id": {
       "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [
@@ -335,7 +341,8 @@
     "verification_artifact_id",
     "plan_artifact_id",
     "decisions_artifact_id",
-    "last_seq"
+    "last_seq",
+    "requirements_as_nodes"
   ],
   "type": "object"
 }

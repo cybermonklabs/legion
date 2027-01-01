@@ -666,6 +666,7 @@ type IssueDetail struct {
 	ApprovalGate         []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 	CommentCount         int                             `json:"comment_count,omitempty"`
 	ConversationNodes    *bool                           `json:"conversation_nodes,omitempty"`
+	RequirementsAsNodes  bool                            `json:"requirements_as_nodes"`
 	Artifacts            []ArtifactRead                  `json:"artifacts"`
 	ArtifactCount        *int                            `json:"artifact_count,omitempty"`
 	OpenAsks             []IssueOpenAsk                  `json:"open_asks"`

@@ -415,6 +415,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.InvalidAskBlock, invalidAskBlock.Error())
 		return
 	}
+	var requirementNode *docs.ErrRequirementIsANode
+	if errors.As(err, &requirementNode) {
+		WriteError(w, r, apicode.RequirementIsANode, requirementNode.Error())
+		return
+	}
 	var invalidCICheck *docs.ErrInvalidCICheck
 	if errors.As(err, &invalidCICheck) {
 		WriteError(w, r, apicode.InvalidCICheck, invalidCICheck.Error())

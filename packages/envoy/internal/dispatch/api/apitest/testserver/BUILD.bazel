@@ -314,6 +314,7 @@ go_library(
         "routes_v2_tour_projects.go",
         "routes_v2_tour_reference_reads.go",
         "routes_v2_tour_refusals.go",
+        "routes_v2_tour_requirements_as_nodes.go",
         "routes_v2_tour_rewrite_define.go",
         "routes_v2_tour_role_holders.go",
         "routes_v2_tour_run_reports.go",
