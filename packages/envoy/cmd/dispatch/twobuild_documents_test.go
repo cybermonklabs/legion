@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1384,6 +1385,16 @@ func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) 
 		return fmt.Sprintf("re-index queue rows %q, block index at its latest version with no store mark %v", owed, indexed),
 			!queued && indexed
 	})
+}
+
+const noOwnerOwedWindows = `not exists (select from document_block_versions where version is null or windows_owed_at is not null)
+	and not exists (select from comment_block_state where owed_at is not null or windows_owed_at is not null)
+	and not exists (select from message_block_state where owed_at is not null or windows_owed_at is not null)
+	and not exists (select from ask_block_state where owed_at is not null or windows_owed_at is not null)`
+
+func waitForNoOwnerOwedWindows(t *testing.T, db *store.Store) {
+	t.Helper()
+	waitForBlockIndex(t, db, "the head's block index to owe no owner blocks or windows", `select `+noOwnerOwedWindows)
 }
 
 func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) func(*testing.T) {
