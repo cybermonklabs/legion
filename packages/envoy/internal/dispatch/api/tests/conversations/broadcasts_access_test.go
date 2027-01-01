@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -39,9 +40,9 @@ type broadcastAccessRig struct {
 	deps     core.Deps
 }
 
-func newBroadcastAccessRig(t *testing.T) broadcastAccessRig {
+func newBroadcastAccessRig(t *testing.T, intercepts ...func(http.ResponseWriter, *http.Request) bool) broadcastAccessRig {
 	t.Helper()
-	listener, _ := apitest.NewBroadcastListener(t, broadcastAccessSessions)
+	listener, _ := apitest.NewBroadcastListener(t, broadcastAccessSessions, intercepts...)
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 	rig := broadcastAccessRig{handler: handler, database: database, deps: deps}
 	apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
@@ -260,6 +261,74 @@ func TestASendNamesNoSessionItsSenderDoesNotSee(t *testing.T) {
 				t.Errorf("%s: a send to %s alone %s", version, session, difference)
 			}
 		}
+	}
+}
+
+// The listener probes a session that has no registration and whose record it holds, which can take a
+// second or answer 503, and answers 404 at once for an id it knows nothing of. So a send that reads a
+// session its sender does not see tells that person, by the wait or by the refusal, that the session
+// exists. Here each read of VAULT's session answers the failed probe's 503: a person who does not see
+// VAULT gets the same refusal for that session as for a missing one, and for both before any session is
+// read. A send that also names a session she sees reads that one alone. The control is a person who
+// sees VAULT: that send reads the session and is refused for the failed probe.
+func TestASendReadsNoSessionItsSenderDoesNotSee(t *testing.T) {
+	t.Parallel()
+	var reads struct {
+		sync.Mutex
+		sessions []string
+	}
+	rig := newBroadcastAccessRig(t, func(w http.ResponseWriter, r *http.Request) bool {
+		session, read := strings.CutPrefix(r.URL.Path, "/v1/registry/")
+		if r.Method != http.MethodGet || !read {
+			return false
+		}
+		reads.Lock()
+		reads.sessions = append(reads.sessions, session)
+		reads.Unlock()
+		if session != "vaulted" {
+			return false
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"envoy: the probe of the session's relay subject failed"}`))
+		return true
+	})
+	testserver.MakeMessageProjectPrivate(t, rig.deps)
+	read := func() []string {
+		reads.Lock()
+		defer reads.Unlock()
+		return slices.Compact(slices.Sorted(slices.Values(reads.sessions)))
+	}
+
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		key := "-unread-" + uuid.NewString()
+		missing := rig.send(t, version, apitest.UnlistedPerson, "ghost"+key, "Anyone?", "ghost")
+		hidden := rig.send(t, version, apitest.UnlistedPerson, "vaulted"+key, "Anyone?", "vaulted")
+		if missing.Code != http.StatusBadRequest || !strings.Contains(missing.Body.String(), `"BROADCAST_EMPTY"`) {
+			t.Errorf("%s: a send to no session alone: status=%d body=%s, want 400 BROADCAST_EMPTY", version, missing.Code, missing.Body.String())
+		}
+		for _, difference := range apitest.AnswerDifferences(hidden, missing, strings.NewReplacer("ghost", "vaulted")) {
+			t.Errorf("%s: a send to VAULT's session alone %s", version, difference)
+		}
+		if sessions := read(); len(sessions) != 0 {
+			t.Errorf("%s: the refused sends read %v, want no session read", version, sessions)
+		}
+	}
+
+	beside := rig.send(t, "/api/v2", apitest.UnlistedPerson, uuid.NewString(), "Report your state.", "planner", "vaulted", "ghost")
+	if beside.Code != http.StatusCreated {
+		t.Errorf("a send to one session she sees beside a hidden and a missing one: status=%d body=%s, want 201", beside.Code, beside.Body.String())
+	} else {
+		testserver.AwaitBroadcastDeliveries(t, rig.handler, apitest.DecodeBody[apitest.BroadcastResponse](t, beside).ID)
+	}
+	if sessions := read(); !slices.Equal(sessions, []string{"planner"}) {
+		t.Errorf("that send read %v, want the session she sees alone", sessions)
+	}
+
+	control := rig.send(t, "/api/v2", apitest.ListedPerson, uuid.NewString(), "Anyone?", "vaulted")
+	if control.Code != http.StatusServiceUnavailable || !strings.Contains(control.Body.String(), `"ENVOY_UNAVAILABLE"`) ||
+		!slices.Contains(read(), "vaulted") {
+		t.Errorf("a send by a person who sees VAULT: status=%d body=%s after reads of %v, want 503 ENVOY_UNAVAILABLE from the session's read",
+			control.Code, control.Body.String(), read())
 	}
 }
 
