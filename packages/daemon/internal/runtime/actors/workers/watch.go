@@ -69,7 +69,7 @@ func Watch(ctx context.Context, kube kubernetes.Interface, namespaces []string, 
 	if _, err := nodes.Core().V1().Nodes().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		DeleteFunc: func(obj any) {
 			if node, ok := tombstone(obj).(*corev1.Node); ok {
-				gone("", node.Name)
+				_ = node
 			}
 		},
 	}); err != nil {
