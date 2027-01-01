@@ -284,6 +284,11 @@ But where a change fits into the document only without the links around its pict
 A suggestion shows the text it would remove and the text it would add. A person decides it:
 
 - **Accept suggestion** applies the change to the document.
+  Dispatch refuses it where somebody has written other words between the suggestion's words, where the suggestion's text stands in several places, or where it has no place in the text any more.
+  Reject it then, or make the suggestion again.
+  Dispatch also refuses an accept that would remove a picture, a footnote reference, HTML, a divider or a block without text between the words.
+  If an earlier accept removed one, choose the version from before that accept under **Version**, select what is missing and copy it, then paste it into the current document.
+  If no version holds it, insert it again.
 - **Reject suggestion** closes it and leaves the text as it was.
 
 Anyone can propose a suggestion, with **Suggest** or through an agent's tools. Only a person can

@@ -158,7 +158,7 @@ func beginRowSecurityTransaction(t *testing.T, ctx context.Context, database *St
 		t.Fatalf("begin a row-security transaction: %v", err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	return tx, tx.Conn().PgConn().PID()
+	return tx, BackendPID(tx)
 }
 
 func startRowSecurityStatement(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, args ...any) <-chan error {
