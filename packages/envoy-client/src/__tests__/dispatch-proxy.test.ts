@@ -2383,6 +2383,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   unfollowCommentThread: "unfollow",
   comment: "comment",
   suggest: "comment",
+  sendCheckInReport: "check-in",
   artifactComment: "comment",
   artifactSuggest: "comment",
   resolveComment: "resolve-comment",

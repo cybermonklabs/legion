@@ -1,0 +1,67 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "check_in_id": {
+      "description": "The issue's check-in that is not removed.",
+      "type": "string"
+    },
+    "due_at": {
+      "description": "The due time that a report sent now counts for: that of the newest reminder to the session, and before its first reminder the next due time.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "issue_open": {
+      "description": "Whether the issue is open. A closed issue's check-in takes no report.",
+      "type": "boolean"
+    },
+    "person": {
+      "description": "The login of the check-in's owner, the person who reads the report.",
+      "type": "string"
+    },
+    "report_id": {
+      "description": "The comment that is the check-in's report for due_at, or null while there is none. PATCH /api/v2/comments/{id} changes that report.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session_id": {
+      "description": "The agent session that the check-in names, the one session that sends its report.",
+      "type": "string"
+    },
+    "state": {
+      "description": "The check-in's state.",
+      "enum": [
+        "active",
+        "paused"
+      ],
+      "type": "string"
+    },
+    "tasks": {
+      "description": "The tasks under way, in the order of the issue's tasks: the report gives each a line, or names it in blocked.",
+      "items": {
+        "$ref": "#/components/schemas/CheckInReportFormTask"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "title": {
+      "description": "The issue's title.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "check_in_id",
+    "title",
+    "person",
+    "session_id",
+    "state",
+    "issue_open",
+    "due_at",
+    "report_id",
+    "tasks"
+  ],
+  "type": "object"
+}

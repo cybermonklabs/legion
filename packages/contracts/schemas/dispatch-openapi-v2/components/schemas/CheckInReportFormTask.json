@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "description": "The first line of the task's text in the plan, or empty where the plan gives none that the caller may read.",
+      "type": "string"
+    },
+    "task": {
+      "description": "The task's id in the issue's plan, which fields.tasks[].task and fields.blocked[].what name.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task",
+    "name"
+  ],
+  "type": "object"
+}

@@ -46,6 +46,7 @@ export * from "./dispatch-tools-constants";
 //carry:part packages/contracts/src/dispatch-tools/catalogue.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_followers.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_comment.ts
+//carry:part packages/contracts/src/dispatch-tools/dispatch_check_in.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_suggest.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_accept_suggestion.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_reject_suggestion.ts

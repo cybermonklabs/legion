@@ -1,0 +1,230 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { WithWriteRecipients } from "@legion/contracts";
+import type { CheckInReportFields, CheckInReportFormView } from "@legion/contracts/dispatch-api-v2";
+import { type CheckInReportSent, DispatchServiceError } from "../dispatch-http";
+import { type CommandContext, type DispatchToolResult, optionalString } from "./context";
+import { withWriteRecipients } from "./results";
+
+const WORD_LIMIT = 150;
+
+const LABEL =
+  /^(overall|finished|doing|from you|blocked(?:\s+[^:]{0,80})?|task\s+[^:]{1,80})\s*:(.*)$/i;
+
+export interface ParsedReportForm {
+  readonly report: CheckInReportFields;
+  readonly stray: readonly string[];
+}
+
+function stripChars(text: string, chars: string, { start = true, end = true } = {}): string {
+  let from = 0;
+  let to = text.length;
+  while (start && from < to && chars.includes(text[from] ?? "")) from++;
+  while (end && to > from && chars.includes(text[to - 1] ?? "")) to--;
+  return text.slice(from, to);
+}
+
+export function parseReportForm(text: string): ParsedReportForm {
+  const single: Record<"overall" | "finished" | "doing" | "from you", string[]> = {
+    overall: [],
+    finished: [],
+    doing: [],
+    "from you": [],
+  };
+  const blocked: [string, string[]][] = [];
+  const tasks = new Map<string, string[]>();
+  const stray: string[] = [];
+  let current: string[] | undefined;
+  for (const raw of text.split(/\r\n?|\n/)) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    const match = LABEL.exec(line.replace(/^[>*_\-\s]+/, ""));
+    const label = match && stripChars(match[1]?.trim() ?? "", "*_", { start: false }).trim();
+    const low = label?.replace(/\s+/g, " ").toLowerCase();
+    if (match && label && low && (low !== "task" || label.length > 4)) {
+      const body = stripChars((match[2] ?? "").trim(), "*_", { end: false }).trim();
+      const named = label.replace(/\s+/g, " ");
+      if (low.startsWith("task ")) {
+        const id = stripChars(
+          named.slice(5).trim().split(/\s+/)[0] ?? "",
+          "`*_\"'()"
+        ).toLowerCase();
+        current = tasks.get(id) ?? [];
+        tasks.set(id, current);
+      } else if (low.startsWith("blocked")) {
+        const entry: [string, string[]] = [stripChars(named.slice(7).trim(), "`*_"), []];
+        blocked.push(entry);
+        current = entry[1];
+      } else {
+        current = single[low as keyof typeof single];
+      }
+      if (body !== "") current?.push(body);
+    } else if (current !== undefined) {
+      current.push(line);
+    } else {
+      stray.push(line);
+    }
+  }
+  const joined = (parts: readonly string[]) => parts.join(" ").trim();
+  return {
+    report: {
+      overall: joined(single.overall),
+      finished: joined(single.finished),
+      doing: joined(single.doing),
+      blocked: blocked.map(([what, cause]) => ({ what, cause: joined(cause) })),
+      from_you: joined(single["from you"]),
+      tasks: [...tasks].map(([task, line]) => ({ task, line: joined(line) })),
+    },
+    stray,
+  };
+}
+
+function reminder(view: CheckInReportFormView, key: string, path: string): string {
+  const p = view.person;
+  return [
+    `Check-in due for ${key}. ${p} reads it on a phone. ${p} knows the goal and this thread, and has not seen your notes, your agents or your task names.`,
+    `1. Fill in the form below after each colon. Then run: dispatch check-in --issue ${key} --form-file ${path}`,
+    `2. Start the overall line with the answer to each question below that ${p} asked and nobody answered: yes or no, then why.`,
+    "3. Overall: does the work meet the deadline? Say on time, late or stuck, by how much, and the main reason.",
+    `4. Finished: what ${p} can now use or see that is new since your last check-in; a review that passed is not such a thing. Doing: what is being made now, and your own next step.`,
+    "5. Blocked: only work that stands still until a person or a system outside your team acts. Say who, what you asked them and when. If you do not know the cause, say so, and say what you do to find it.",
+    `6. From you: the one decision or act you need from ${p} now, with your recommendation. If you need one later, write "nothing now", then what comes and when. Else "nothing". If ${p} can decide it today, ask today, also for a fallback.`,
+    "7. Each task line: what works now, and what is left before the task is done. A state, not an order to somebody.",
+    `8. Write for a person who has never seen the code. Not the name of a part, a test or a fix, but what ${p} can now do with it, or what goes wrong without it. No task ids, agent names, commit ids, file names or issue keys.`,
+    '9. Before you run it, find the note behind each time, name, cause and "done". No note: take it out, or say "I expect" or "not known". A safety margin is not the limit.',
+    `10. One or two short sentences a line; under ${WORD_LIMIT} words above the task lines.`,
+  ].join("\n");
+}
+
+export function reportForm(view: CheckInReportFormView, key: string): string {
+  const p = view.person;
+  const tasks = view.tasks ?? [];
+  return `${[
+    `# Check-in for ${key}: ${view.title}`,
+    "# Write after each colon. Lines that start with # are from Dispatch, and it ignores them.",
+    "Overall: ",
+    "Finished: ",
+    "Doing: ",
+    '# One line for each thing that cannot go on: "Blocked <task or thing>: <what it waits for, who must act>". If nothing: "Blocked: nothing".',
+    "Blocked: ",
+    `# What ${p} must decide or do now, with your recommendation; or "nothing now" and what comes; or "nothing".`,
+    "From you: ",
+    ...(tasks.length === 0
+      ? []
+      : [
+          "",
+          "# One line for each task under way. Dispatch shows the task's name above your line.",
+          ...tasks.flatMap(({ task, name }) => [`# ${task}: "${name}"`, `Task ${task}: `]),
+        ]),
+  ].join("\n")}\n`;
+}
+
+function reported(view: CheckInReportFormView, key: string, id: string): DispatchToolResult {
+  return {
+    text: [
+      `Dispatch has the report of the check-in of ${key} for the due time ${view.due_at}: dispatch://${key}/comment/${id}.`,
+      `A check-in takes one report for each due time. To correct it, edit that comment: dispatch edit-comment --comment ${id} --body-file <path>.`,
+    ].join("\n"),
+    details: { issue: key, check_in_id: view.check_in_id, due_at: view.due_at, report_id: id },
+  };
+}
+
+function formFile(context: CommandContext, key: string, form: string): string {
+  const directory = mkdtempSync(
+    join(context.input.env?.["TMPDIR"] || tmpdir(), "dispatch-check-in-")
+  );
+  const path = join(directory, `${key}.txt`);
+  writeFileSync(path, form);
+  return path;
+}
+
+function strayAdvice(stray: readonly string[]): string[] {
+  return stray.length === 0
+    ? []
+    : [
+        `These lines stand before any label, and nobody sees them: ${stray.slice(0, 3).join(" | ")}`,
+      ];
+}
+
+export async function checkInCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const { args, actor, client, issue } = context;
+  const key = await client.resolveIssue(issue());
+  const view = await client.checkInReportForm(key);
+  if (!view.issue_open) {
+    return {
+      text: `${key} is closed. Its check-in takes no report.`,
+      details: { issue: key, check_in_id: view.check_in_id },
+      refused: true,
+    };
+  }
+  if (view.report_id !== null) return reported(view, key, view.report_id);
+  const filled = optionalString(args, "form");
+  if (filled === undefined) {
+    const form = reportForm(view, key);
+    const path = formFile(context, key, form);
+    return {
+      text: `${reminder(view, key, path)}\n\nThe form, also saved at ${path}:\n\n${form}`,
+      details: {
+        issue: key,
+        check_in_id: view.check_in_id,
+        due_at: view.due_at,
+        form_path: path,
+        tasks: view.tasks ?? [],
+      },
+    };
+  }
+  const { report, stray } = parseReportForm(filled);
+  let sent: WithWriteRecipients<CheckInReportSent>;
+  try {
+    sent = await client.sendCheckInReport(key, {
+      actor,
+      check_in_id: view.check_in_id,
+      fields: report,
+    });
+  } catch (error) {
+    if (
+      error instanceof DispatchServiceError &&
+      error.fromDispatch &&
+      error.code === "INVALID_INPUT"
+    ) {
+      return {
+        text: [
+          `${error.code}: Dispatch posted nothing. ${error.message}`,
+          "Fix the form and run the same command again.",
+          ...strayAdvice(stray),
+        ].join("\n"),
+        details: { issue: key, code: error.code, report, stray },
+        refused: true,
+      };
+    }
+    throw error;
+  }
+  const advice = [...sent.advice, ...strayAdvice(stray)];
+  const comment = `dispatch://${sent.issue_key}/comment/${sent.comment_id}`;
+  return withWriteRecipients(
+    {
+      text: [
+        `Sent the report for the due time ${view.due_at} in ${comment}. ${view.person} sees this in the check-in's thread:`,
+        "",
+        sent.body,
+        ...(advice.length === 0
+          ? []
+          : [
+              "",
+              `Advice (${view.person} does not see this). To correct the report, edit its comment: dispatch edit-comment --comment ${sent.comment_id} --body-file <path>.`,
+              ...advice.map((line) => `- ${line}`),
+            ]),
+      ].join("\n"),
+      details: {
+        issue: sent.issue_key,
+        comment_id: sent.comment_id,
+        check_in_id: view.check_in_id,
+        due_at: view.due_at,
+        advice,
+        report,
+      },
+    },
+    sent
+  );
+}
