@@ -740,9 +740,10 @@ A task of the issue that needs a task of an issue under it has no expected day u
 The **Agents** row on top shows how many agents worked at once.
 If the issue's work began more than 4 days ago and a step ran in the last 4 days, the timeline opens on those days;
 otherwise it opens on the last 2 weeks by the same rule, or else on all of the issue's time.
-**Zoom** changes how much time it shows.
+**Time shown** changes how much time it shows.
 When the finish or the due date falls outside that time, its day stands at the edge, and pressing it shows all of the time.
-**Changed in the last** dims each task that did not change in the time it names.
+**Only what changed in the last** dims each task that did not change in the time it names, and **Show all** dims none.
+On a narrow screen it reads **Changed in the last**, and **Show all** reads **All**.
 On a closed issue, the timeline ends where the issue closed and expects nothing more.
 
 For an issue that Legion does not run, the rows are the plan document's tasks, none of them with steps.

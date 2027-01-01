@@ -28,7 +28,8 @@ export const TIMELINE_WORDS = {
     `Agents at work: up to ${most} at once, ${open === undefined ? "" : `${open} now, `}${hours} of agent work in all.`,
   agent_count: (amount: number) => `${amount} agent${amount === 1 ? "" : "s"}`,
   by: (day: string) => `by ${day}`,
-  changed: "Changed in the last",
+  changed: "Only what changed in the last",
+  changed_short: "Changed in the last",
   chart: "Timeline",
   closed: "Closed",
   document: (name: string, day: string | undefined) =>
@@ -37,11 +38,11 @@ export const TIMELINE_WORDS = {
   due: (day: string) => `Due ${day}`,
   edge_open: "Show all",
   expected: (hours: string) => `${hours} expected`,
+  expected_estimate: (hours: string) => `The agent's estimate: ${hours}.`,
   expected_history: (project: string, times: number, range?: string) =>
     `${project} tasks take ${Math.round(times * 10) / 10} times as long as the agents estimate${range === undefined ? "" : ` ${range}`}.`,
   expected_no_history: "No history yet.",
   expected_history_failed: "The history could not be read.",
-  expected_written: (hours: string) => `The agent wrote ${hours}.`,
   folded: (count: number) => `${count} tasks, not started, no estimate`,
   child_closed: (status: string, day: string | undefined) =>
     day === undefined ? status : `${status} ${day}`,
@@ -201,7 +202,8 @@ export const TIMELINE_WORDS = {
   starts_when: (name: string, most: number) =>
     `Starts when ${cut(name)} ends, because at most ${most} ${most === 1 ? "task runs" : "tasks run"} at once.`,
   sent_back_key: "Sent back",
-  since: { day: "day", off: "Off", three_days: "3 days", week: "week" } satisfies Record<
+  show_all_short: "All",
+  since: { day: "day", off: "Show all", three_days: "3 days", week: "week" } satisfies Record<
     Since,
     string
   >,
@@ -214,6 +216,7 @@ export const TIMELINE_WORDS = {
   stopped_key: "Stopped",
   task: "Task",
   tasks: "Tasks",
+  time_shown: "Time shown",
   under_an_hour: "under 1h",
   unreadable: "Could not load the timeline.",
   waits_for: (title: string, more: number) =>
@@ -221,6 +224,5 @@ export const TIMELINE_WORDS = {
   waits_for_all: "Waits for:",
   waits_for_more: (more: number) => ` and ${more} more`,
   waits_on_this: (count: number) => `${count} tasks wait for this`,
-  zoom: "Zoom",
   zooms: { all: "All", four_days: "4 days", two_weeks: "2 weeks" } satisfies Record<Zoom, string>,
 } as const;

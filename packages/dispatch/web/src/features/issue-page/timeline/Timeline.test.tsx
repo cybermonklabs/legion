@@ -366,6 +366,111 @@ test("the first zoom is 4 days for work that began earlier, All draws the rest, 
   }
 });
 
+test("each row of time choices has its label before it, and below 40rem the second reads Changed in the last with its Show all drawn as All", () => {
+  const read = timelineRead([timelineTask("t1", { runs: [timelineRun("implement", -2, null)] })]);
+  const rowsOf = (view: RenderResult) =>
+    [...view.container.querySelectorAll("section[data-timeline] fieldset")].map((set) => ({
+      label: set.parentElement?.firstChild?.textContent ?? null,
+      name: set.getAttribute("aria-label"),
+      parts: [...set.querySelectorAll("button")].map((part) => [
+        part.textContent,
+        part.getAttribute("aria-label") ?? part.textContent,
+      ]),
+    }));
+  const wide = renderTimeline(read);
+  try {
+    expect(rowsOf(wide)).toEqual([
+      {
+        label: "Time shown",
+        name: "Time shown",
+        parts: [
+          ["All", "All"],
+          ["2 weeks", "2 weeks"],
+          ["4 days", "4 days"],
+        ],
+      },
+      {
+        label: "Only what changed in the last",
+        name: "Only what changed in the last",
+        parts: [
+          ["Show all", "Show all"],
+          ["day", "day"],
+          ["3 days", "3 days"],
+          ["week", "week"],
+        ],
+      },
+    ]);
+  } finally {
+    wide.unmount();
+  }
+  const media = spyOn(window, "matchMedia").mockImplementation(
+    (query: string) =>
+      ({
+        addEventListener: () => {},
+        addListener: () => {},
+        dispatchEvent: () => true,
+        matches: query === "(width < 40rem)",
+        media: query,
+        onchange: null,
+        removeEventListener: () => {},
+        removeListener: () => {},
+      }) as MediaQueryList
+  );
+  const narrow = renderTimeline(read);
+  try {
+    expect(rowsOf(narrow).map(({ label }) => label)).toEqual(["Time shown", "Changed in the last"]);
+    expect(rowsOf(narrow)[1]).toMatchObject({
+      name: "Only what changed in the last",
+      parts: [
+        ["All", "Show all"],
+        ["day", "day"],
+        ["3 days", "3 days"],
+        ["week", "week"],
+      ],
+    });
+  } finally {
+    narrow.unmount();
+    media.mockRestore();
+  }
+});
+
+test("a row draws no focus frame until the reader presses a key, and none again after a press with the pointer", async () => {
+  const user = userEvent.setup();
+  const view = renderTimeline(timelineRead([timelineTask("t1"), timelineTask("t2")]));
+  try {
+    const framed = () => {
+      const section = view.container.querySelector<HTMLElement>("section[data-timeline]");
+      return {
+        frameHidden: section?.classList.contains("[&_:focus-visible]:outline-none") ?? null,
+        keys: section?.hasAttribute("data-timeline-keys") ?? null,
+      };
+    };
+    act(() => rowOf(view, "t1").focus());
+    expect(framed(), "a focus the code sets draws a frame").toEqual({
+      frameHidden: true,
+      keys: false,
+    });
+    await user.keyboard("{Shift}{Control>}c{/Control}");
+    expect(framed(), "a modifier or a chord with Control counts as a key").toEqual({
+      frameHidden: true,
+      keys: false,
+    });
+    await user.keyboard("j");
+    expect(focusedRow()).toBe("t2");
+    expect(framed(), "j leaves the row it moved to without a frame").toEqual({
+      frameHidden: false,
+      keys: true,
+    });
+    await user.click(rowOf(view, "t1").querySelector("[data-timeline-track]") ?? rowOf(view, "t1"));
+    expect(framed(), "a press with the pointer leaves the frame drawn").toEqual({
+      frameHidden: true,
+      keys: false,
+    });
+  } finally {
+    view.unmount();
+  }
+});
+
 test("work that began within 4 days opens on All, and the due date draws its flag", () => {
   const view = renderTimeline(
     timelineRead([timelineTask("t1", { runs: [timelineRun("implement", -2, null)] })], {
@@ -1914,14 +2019,14 @@ test("expected hours scale the written estimate by the project's history, and th
   };
   expect(hoursOf(timelineRead(tasks, { estimate_ratio: RATIO }), "a")).toEqual({
     detail: [
-      "The agent wrote 10h. CORE tasks take 3.3 times as long as the agents estimate.",
+      "The agent's estimate: 10h. CORE tasks take 3.3 times as long as the agents estimate.",
       "1 agent",
     ],
-    title: "The agent wrote 10h. CORE tasks take 3.3 times as long as the agents estimate.",
+    title: "The agent's estimate: 10h. CORE tasks take 3.3 times as long as the agents estimate.",
     words: "14h of 33h expected",
   });
   expect(hoursOf(timelineRead(tasks, { estimate_ratio: null }), "a")).toMatchObject({
-    title: "The agent wrote 10h. No history yet.",
+    title: "The agent's estimate: 10h. No history yet.",
     words: "14h of 10h expected",
   });
   expect(hoursOf(timelineRead(tasks, { estimate_ratio: RATIO }), "b").words).toBe("3.3h expected");
@@ -2014,7 +2119,7 @@ test("a task whose only runs are planning has not started, and a quiet task says
       ["Under way: ", null, 1],
     ]);
     expect(["a", "b"].map((key) => detailLines(rowOf(view, key)).at(-1))).toEqual([
-      "The agent wrote 1h. No history yet.",
+      "The agent's estimate: 1h. No history yet.",
       "2 agents",
     ]);
     const line = rowOf(view, "b").querySelector<HTMLElement>(
@@ -2103,7 +2208,7 @@ test("a waiting task names every need it waits for, one to a line, on hover and 
     ]);
     expect(detailLines(rowOf(view, "d"))).toEqual([
       "Waits for:",
-      "The agent wrote 1h. No history yet.",
+      "The agent's estimate: 1h. No history yet.",
     ]);
     expect(detail?.querySelector("ul")?.classList.contains("mb-2")).toBe(true);
     expect(rowOf(view, "d").querySelector("[data-timeline-waits]")?.textContent).toBe(
@@ -2446,6 +2551,87 @@ test("the axis draws 5 to 8 dates across a wide screen and 3 or 4 across a phone
   expect(
     gaps.every((gap) => gap >= 63.5),
     `gaps: ${gaps}`
+  ).toBe(true);
+});
+
+test("a date on the axis whose label would touch Now, the due date or the finish is left out", () => {
+  const boxOf = (element: HTMLElement, width: number): DOMRect => {
+    const at = (Number.parseFloat(element.style.left) * width) / 100;
+    const y = element.classList.contains("bottom-6") ? -20 : 0;
+    const end = element.classList.contains("-translate-x-full");
+    const spans: [string, number, "middle" | "start"][] = [
+      ["data-timeline-tick", 40, "middle"],
+      ["data-timeline-now", 34, "middle"],
+      ["data-timeline-due", 90, "start"],
+      ["data-timeline-finish-label", 96, "start"],
+    ];
+    const span = spans.find(([attribute]) => element.hasAttribute(attribute));
+    if (span === undefined) return DOMRect.fromRect({ height: 0, width: 0, x: 0, y: 0 });
+    const [, size, from] = span;
+    const x = end ? at - size : from === "middle" ? at - size / 2 : at;
+    return DOMRect.fromRect({ height: 16, width: size, x, y });
+  };
+  const touchingOf = (read: IssueTimeline, width: number) => {
+    const rects = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ) {
+      return this.hasAttribute("data-timeline-head")
+        ? DOMRect.fromRect({ height: 24, width, x: 0, y: 0 })
+        : boxOf(this as HTMLElement, width);
+    });
+    const view = renderTimeline(read);
+    try {
+      const marks = [
+        ...view.container.querySelectorAll<HTMLElement>(
+          "[data-timeline-now], [data-timeline-due], [data-timeline-finish-label]"
+        ),
+      ].map((mark) => boxOf(mark, width));
+      const ticks = [...view.container.querySelectorAll<HTMLElement>("[data-timeline-tick]")];
+      const touches = (tick: HTMLElement) => {
+        const box = boxOf(tick, width);
+        return marks.some(
+          (mark) =>
+            box.left < mark.right + 4 &&
+            box.right > mark.left - 4 &&
+            box.top < mark.bottom &&
+            box.bottom > mark.top
+        );
+      };
+      return {
+        left: ticks.filter((tick) => tick.classList.contains("invisible")).length,
+        shownTouching: ticks.filter(
+          (tick) => !tick.classList.contains("invisible") && touches(tick)
+        ).length,
+        hiddenClear: ticks.filter((tick) => tick.classList.contains("invisible") && !touches(tick))
+          .length,
+      };
+    } finally {
+      view.unmount();
+      rects.mockRestore();
+    }
+  };
+  const reads = [-1200, -1000, -800].flatMap((start) => {
+    const tasks = [
+      timelineTask("a", {
+        done_at: hoursFromNow(start + 10),
+        runs: [timelineRun("implement", start, start + 10)],
+      }),
+      timelineTask("b", {
+        done_at: hoursFromNow(-490),
+        runs: [timelineRun("implement", -500, -490)],
+      }),
+    ];
+    const due = new Date(TIMELINE_NOW - 100 * HOUR).toLocaleDateString("en-CA");
+    return [timelineRead(tasks), timelineRead(tasks, { due_date: due })];
+  });
+  const found = [330, 358, 390, 414].flatMap((width) =>
+    reads.map((read) => touchingOf(read, width))
+  );
+  expect(found.map(({ shownTouching }) => shownTouching)).toEqual(found.map(() => 0));
+  expect(found.map(({ hiddenClear }) => hiddenClear)).toEqual(found.map(() => 0));
+  expect(
+    found.some(({ left }) => left > 0),
+    "no date touched a label, so nothing was left out"
   ).toBe(true);
 });
 
@@ -3329,7 +3515,7 @@ test("the page says how many tasks the read left out, a task done with no time i
     expect(row.querySelector("[data-timeline-facts]")?.textContent).toBe("took 2h, 1h expected");
     expect(row.querySelectorAll("[data-timeline-run]")).toHaveLength(2);
     expect(rowOf(view, "b").querySelector("[data-timeline-hours]")?.getAttribute("title")).toBe(
-      "The agent wrote 1h. The history could not be read."
+      "The agent's estimate: 1h. The history could not be read."
     );
     const button = view.container.querySelector<HTMLElement>("[data-timeline-finish-button]");
     if (button !== null) await user.click(button);

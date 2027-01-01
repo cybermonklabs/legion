@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { type RefObject, useEffect, useState } from "react";
 
 import { useKeymap } from "../../shell/keymap";
 import { bringOnScreen } from "../identity-block";
@@ -7,6 +7,26 @@ import { treeEnterKey, useTreeEntry } from "./tree-entry";
 export const TIMELINE_ROW = "[data-timeline-task]";
 
 const ROW_STOPS = "a[href], [data-timeline-run]";
+
+const MODIFIER_KEYS = new Set(["Alt", "AltGraph", "CapsLock", "Control", "Meta", "Shift"]);
+
+export function useKeysPressed(): boolean {
+  const [pressed, setPressed] = useState(false);
+  useEffect(() => {
+    const keyDown = (event: KeyboardEvent) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || MODIFIER_KEYS.has(event.key)) return;
+      setPressed(true);
+    };
+    const pointerDown = () => setPressed(false);
+    window.addEventListener("keydown", keyDown, true);
+    window.addEventListener("pointerdown", pointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", keyDown, true);
+      window.removeEventListener("pointerdown", pointerDown, true);
+    };
+  }, []);
+  return pressed;
+}
 
 export function useTimelineKeys({
   holdsEscape,

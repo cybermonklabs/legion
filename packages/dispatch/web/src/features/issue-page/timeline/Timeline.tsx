@@ -28,6 +28,7 @@ import { SegmentedControl } from "../../../components/SegmentedControl";
 import { pageGanttLink, pageGanttPlanned, pageTimelineArrow } from "../../../theme/classes";
 import { statusText } from "../../project/board-model";
 import { ENTRY_CONTROLS } from "../../shell/roving";
+import { useMediaQuery } from "../../shell/useDialog";
 import { pageChrome } from "../page-marks";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { FAILED_READ_RETRY } from "../tree-focus";
@@ -101,7 +102,7 @@ import {
   STATUS_LIMIT,
   STATUS_ROLES,
 } from "./timeline-children";
-import { TIMELINE_ROW, useTimelineKeys } from "./timeline-keys";
+import { TIMELINE_ROW, useKeysPressed, useTimelineKeys } from "./timeline-keys";
 import { axisOf, dayEnd, wallClock } from "./timeline-time";
 import { TIMELINE_WORDS } from "./timeline-words";
 
@@ -145,6 +146,7 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
   const placing = useRef(false);
   const heldFocus = useRef(false);
   const heldRun = useRef<string | null>(null);
+  const keysPressed = useKeysPressed();
   const sectionBox = useCallback((element: HTMLElement | null) => {
     section.current = element;
     if (element === null) return;
@@ -199,8 +201,9 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
     return (
       <section
         aria-label={TIMELINE_WORDS.chart}
-        className="min-w-0 text-page-ink outline-none"
+        className={`min-w-0 text-page-ink outline-none ${keysPressed ? "" : NO_FRAME_BEFORE_KEYS}`}
         data-timeline=""
+        data-timeline-keys={keysPressed ? "" : undefined}
         onBlur={focus.onBlur}
         onFocus={focusIn}
         ref={sectionBox}
@@ -246,11 +249,16 @@ const ZOOM_PARTS = [
   { label: TIMELINE_WORDS.zooms.four_days, value: "four_days" },
 ] as const satisfies readonly { label: string; value: Zoom }[];
 const SINCE_PARTS = [
-  { label: TIMELINE_WORDS.since.off, value: "off" },
+  { label: TIMELINE_WORDS.since.off, short: TIMELINE_WORDS.show_all_short, value: "off" },
   { label: TIMELINE_WORDS.since.day, value: "day" },
   { label: TIMELINE_WORDS.since.three_days, value: "three_days" },
   { label: TIMELINE_WORDS.since.week, value: "week" },
-] as const satisfies readonly { label: string; value: Since }[];
+] as const satisfies readonly { label: string; short?: string; value: Since }[];
+const NARROW_CONTROLS_QUERY = "(width < 40rem)";
+const NO_FRAME_BEFORE_KEYS = "[&_:focus-visible]:outline-none";
+const TICK_CLEARANCE = 4;
+const TICK_MARKS =
+  "[data-timeline-now], [data-timeline-due], [data-timeline-finish-label], [data-timeline-edge]";
 const TICK_ROOM = 64;
 const MOST_TICKS = 8;
 const LABEL_ROOM = 40;
@@ -262,6 +270,15 @@ const LINE_CLEARANCE = 8;
 interface Edges {
   readonly left: readonly string[];
   readonly right: readonly string[];
+}
+
+function touches(box: DOMRect, mark: DOMRect): boolean {
+  return (
+    box.left < mark.right + TICK_CLEARANCE &&
+    box.right > mark.left - TICK_CLEARANCE &&
+    box.top < mark.bottom &&
+    box.bottom > mark.top
+  );
 }
 
 function edgesOf(
@@ -488,9 +505,11 @@ function TimelineChart({
     () => kept?.zoom ?? firstZoom(read.tasks, read.outputs, now)
   );
   const [since, setSince] = useState<Since>(kept?.since ?? "off");
+  const narrow = useMediaQuery(NARROW_CONTROLS_QUERY);
   const [keyOpen, setKeyOpen] = useState(kept?.keyOpen ?? false);
   const keyId = `timeline-key-${read.issue_key}`;
   const [room, setRoom] = useState(MOST_TICKS * TICK_ROOM);
+  const [touching, setTouching] = useState<ReadonlySet<number>>(() => new Set());
   const [finishOpen, setFinishOpen] = useState(kept?.finishOpen ?? false);
   const finishId = `timeline-finish-${read.issue_key}`;
   const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
@@ -842,6 +861,22 @@ function TimelineChart({
     return () => seen.disconnect();
   }, []);
   useLayoutEffect(() => {
+    const element = head.current;
+    if (element === null) return;
+    const marks = [...element.querySelectorAll<HTMLElement>(TICK_MARKS)].map((mark) =>
+      mark.getBoundingClientRect()
+    );
+    const next = new Set(
+      [...element.querySelectorAll<HTMLElement>("[data-timeline-tick]")].flatMap((tick) => {
+        const box = tick.getBoundingClientRect();
+        return marks.some((mark) => touches(box, mark)) ? [Number(tick.dataset.timelineTick)] : [];
+      })
+    );
+    setTouching((held) =>
+      held.size === next.size && [...next].every((at) => held.has(at)) ? held : next
+    );
+  });
+  useLayoutEffect(() => {
     const frameBox = box.current?.getBoundingClientRect();
     if (frameBox === undefined) return;
     const trackOf = (key: string) =>
@@ -969,17 +1004,21 @@ function TimelineChart({
   return (
     <>
       <div className="mb-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 text-sm text-page-quiet">
-        <SegmentedControl
-          label={TIMELINE_WORDS.zoom}
-          onChange={setZoom}
-          parts={ZOOM_PARTS}
-          size="compact"
-          value={zoom}
-        />
         <span className="flex flex-wrap items-center gap-2" {...pageChrome}>
-          {TIMELINE_WORDS.changed}
+          {TIMELINE_WORDS.time_shown}
+          <SegmentedControl
+            label={TIMELINE_WORDS.time_shown}
+            onChange={setZoom}
+            parts={ZOOM_PARTS}
+            size="compact"
+            value={zoom}
+          />
+        </span>
+        <span className="flex flex-wrap items-center gap-2" {...pageChrome}>
+          {narrow ? TIMELINE_WORDS.changed_short : TIMELINE_WORDS.changed}
           <SegmentedControl
             label={TIMELINE_WORDS.changed}
+            narrow={narrow}
             onChange={setSince}
             parts={SINCE_PARTS}
             size="compact"
@@ -1070,8 +1109,8 @@ function TimelineChart({
             {shownTicks.map((tick) => (
               <span
                 aria-hidden="true"
-                className={`${label} text-page-quiet`}
-                data-timeline-tick=""
+                className={`${label} text-page-quiet ${touching.has(tick.at) ? "invisible" : ""}`}
+                data-timeline-tick={tick.at}
                 key={tick.at}
                 style={{ left: `${share(axis, tick.at)}%` }}
               >

@@ -451,7 +451,7 @@ function OutputLinks({
 
 function expectedDetail(task: TimelineTask, frame: Frame): string | undefined {
   if (task.estimate_minutes === null) return undefined;
-  const written = TIMELINE_WORDS.expected_written(hoursWords(task.estimate_minutes * MINUTE));
+  const written = TIMELINE_WORDS.expected_estimate(hoursWords(task.estimate_minutes * MINUTE));
   return `${written} ${
     frame.ratio !== null
       ? TIMELINE_WORDS.expected_history(frame.ratio.project, frame.ratio.median)
