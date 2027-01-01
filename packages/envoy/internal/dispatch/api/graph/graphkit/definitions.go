@@ -121,13 +121,23 @@ func ScanDefinition(row pgx.Row, after ...any) (DefinitionRead, error) {
 	return read, nil
 }
 
-// DefinitionsOf reads one page of the definitions that a person keeps and viewer may see, the
-// newest first, and how many there are.
-func (s *Server) DefinitionsOf(ctx context.Context, person string, viewer model.Viewer, page core.PageQuery) (items []DefinitionRead, total int, err error) {
-	kept := ` from definitions where person = $1 and ` + core.DefinitionVisible("definitions", "$3")
-	rows, err := s.Deps.Store.Pool.Query(ctx, `select `+DefinitionColumns+`, (select count(*)`+kept+`)`+kept+`
+const readingViewer = `(select viewer from reading)`
+
+func readingAs(credential string) string {
+	return `with reading as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as viewer) `
+}
+
+// DefinitionsOf reads one page of the definitions that a person keeps and the request's caller may
+// see, the newest first, and how many there are. Each statement decides the access in its own snapshot.
+func (s *Server) DefinitionsOf(ctx context.Context, person string, page core.PageQuery) (items []DefinitionRead, total int, err error) {
+	credential, err := core.CredentialArgumentIn(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	kept := ` from definitions where person = $1 and ` + core.DefinitionVisible("definitions", readingViewer)
+	rows, err := s.Deps.Store.Pool.Query(ctx, readingAs("$3")+`select `+DefinitionColumns+`, (select count(*)`+kept+`)`+kept+`
 		order by created_at desc, id desc limit $4 offset $5`,
-		person, conversationkit.IntervalOf(core.SideQuestionWait), access.VisibilityArgument(viewer), page.Limit, page.Offset)
+		person, conversationkit.IntervalOf(core.SideQuestionWait), credential, page.Limit, page.Offset)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -144,10 +154,26 @@ func (s *Server) DefinitionsOf(ctx context.Context, person string, viewer model.
 		return nil, 0, err
 	}
 	if len(items) == 0 && (page.Limit == 0 || page.Offset > 0) {
-		err = s.Deps.Store.Pool.QueryRow(ctx, `select count(*) from definitions where person = $1 and `+
-			core.DefinitionVisible("definitions", "$2"), person, access.VisibilityArgument(viewer)).Scan(&total)
+		err = s.Deps.Store.Pool.QueryRow(ctx, readingAs("$2")+`select count(*) from definitions where person = $1 and `+
+			core.DefinitionVisible("definitions", readingViewer), person, credential).Scan(&total)
 	}
 	return items, total, err
+}
+
+// DefinitionOf reads the definition id that a person keeps and the request's caller may see. The
+// statement decides the access in its own snapshot.
+func (s *Server) DefinitionOf(ctx context.Context, id, person string) (DefinitionRead, error) {
+	credential, err := core.CredentialArgumentIn(ctx)
+	if err != nil {
+		return DefinitionRead{}, err
+	}
+	read, err := ScanDefinition(s.Deps.Store.Pool.QueryRow(ctx, readingAs("$4")+`
+		select `+DefinitionColumns+` from definitions where id = $1::uuid and person = $3 and `+core.DefinitionVisible("definitions", readingViewer),
+		id, conversationkit.IntervalOf(core.SideQuestionWait), person, credential))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return DefinitionRead{}, core.Errorf(apicode.DefinitionNotFound, "you have no definition with the id %s", id)
+	}
+	return read, err
 }
 
 // DefineBound runs from the start of the POST, including input reads and the

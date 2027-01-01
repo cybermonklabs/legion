@@ -3,8 +3,6 @@ package graph
 import (
 	"cmp"
 	"context"
-
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -21,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -182,12 +179,7 @@ func (s *Server) replayDefinition(w http.ResponseWriter, r *http.Request, point 
 	if !ok {
 		return
 	}
-	viewer, err := s.CallerViewer(r)
-	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return
-	}
-	read, err := s.loadDefinition(r.Context(), point.DefinitionID, person.ID, viewer)
+	read, err := graphkit.Of(s.Server).DefinitionOf(r.Context(), point.DefinitionID, person.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -196,7 +188,7 @@ func (s *Server) replayDefinition(w http.ResponseWriter, r *http.Request, point 
 		if err := graphkit.Of(s.Server).ResumeDefinition(r.Context(), point.DefinitionID, person.ID); err != nil && r.Context().Err() == nil {
 			s.Log().Warn("dispatch: resume a stopped Define for a repeat of its request", "definition", point.DefinitionID, "error", err)
 		}
-		read, err = s.loadDefinition(r.Context(), point.DefinitionID, person.ID, viewer)
+		read, err = graphkit.Of(s.Server).DefinitionOf(r.Context(), point.DefinitionID, person.ID)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -392,16 +384,6 @@ func (s *Server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person stri
 	})
 }
 
-func (s *Server) loadDefinition(ctx context.Context, id, person string, viewer model.Viewer) (graphkit.DefinitionRead, error) {
-	read, err := graphkit.ScanDefinition(s.Deps.Store.Pool.QueryRow(ctx, `
-		select `+graphkit.DefinitionColumns+` from definitions where id = $1::uuid and person = $3 and `+core.DefinitionVisible("definitions", "$4"),
-		id, conversationkit.IntervalOf(core.SideQuestionWait), person, access.VisibilityArgument(viewer)))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return graphkit.DefinitionRead{}, core.Errorf(apicode.DefinitionNotFound, "you have no definition with the id %s", id)
-	}
-	return read, err
-}
-
 type definitionsQuery struct {
 	Limit int `query:"limit"`
 }
@@ -417,12 +399,7 @@ func (s *Server) listDefinitions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	viewer, err := s.CallerViewer(r)
-	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return
-	}
-	items, total, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, viewer, core.PageQuery{Limit: core.V2Query[definitionsQuery](r).Limit})
+	items, total, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, core.PageQuery{Limit: core.V2Query[definitionsQuery](r).Limit})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -439,12 +416,7 @@ func (s *Server) getDefinition(w http.ResponseWriter, r *http.Request) {
 	if !ok || !core.RequireUUIDPath(w, r, "definition", apicode.DefinitionNotFound) {
 		return
 	}
-	viewer, err := s.CallerViewer(r)
-	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return
-	}
-	read, err := s.loadDefinition(r.Context(), r.PathValue("id"), person.ID, viewer)
+	read, err := graphkit.Of(s.Server).DefinitionOf(r.Context(), r.PathValue("id"), person.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
