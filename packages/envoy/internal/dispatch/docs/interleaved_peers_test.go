@@ -170,8 +170,6 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	}
 }
 
-// marksAsText reads what these tests write as a text into the marks. A document that restored a part
-// that waits has them open as the map that they are, and no document opens one root as two types.
 func marksAsText(t *testing.T, doc *crdt.Doc) string {
 	t.Helper()
 	plain := newDocumentCopy()

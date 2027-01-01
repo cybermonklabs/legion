@@ -497,8 +497,6 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 	return won, refused, nil
 }
 
-// heldClocks is, for each client of refused, the clock up to which the stored document holds all of
-// its edits. An edit behind a gap is not held.
 func heldClocks(ctx context.Context, q store.Queryer, room string, refused map[crdt.ClientID]uint64) (map[crdt.ClientID]uint64, error) {
 	stored, err := storedEdits(ctx, q, room, math.MaxInt64, slices.Collect(maps.Keys(refused)))
 	if err != nil {
@@ -513,8 +511,6 @@ func heldClocks(ctx context.Context, q store.Queryer, room string, refused map[c
 	return held, nil
 }
 
-// repeatedCuts is what the edits that wait through a version repeat of the edits that a row holds too.
-// One folded row holds an edit only once, so a marker that still named it would say that it waits.
 func repeatedCuts(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
 	waiting, err := readGuardedCuts(ctx, q, room, through)
 	if err != nil || len(waiting.rows) == 0 {
@@ -560,8 +556,6 @@ func (c *guardedCuts) ranges() []guardedRange {
 	return ranges
 }
 
-// storedEdits is what the rows through a version hold of the edits of clients. An edit that a marker
-// says waits is not held, and neither is a row that an unfinished prune takes back.
 func storedEdits(ctx context.Context, q store.Queryer, room string, through int64, clients []crdt.ClientID) (*crdt.IDSet, error) {
 	rows, err := q.Query(ctx, `
 		select stored.update, `+rowMarkersSQL+`

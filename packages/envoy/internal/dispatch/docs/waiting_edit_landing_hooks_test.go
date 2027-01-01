@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// runAfter is an update with one run of letters of client that follows the item after.
 func runAfter(client crdt.ClientID, letters int, after crdt.ID) []byte {
 	const anOriginAndText = 0x84
 	update := []byte{1, 1}
@@ -209,9 +208,9 @@ func TestADocumentWithATextInItsMarksOpensAndTakesEdits(t *testing.T) {
 		t.Error("no edit waits in the opened document")
 	}
 	page.sendSync(ygsync.EncodeUpdate(missing))
-	page.readUntil("the answer to the edit that was missing", func() bool { return len(page.statuses) == 1 })
-	if page.statuses[0] != 1 {
-		t.Errorf("the edit that was missing was answered %d, want 1", page.statuses[0])
+	page.readUntil("the answer to the edit that was missing", func() bool { return len(page.statuses) == 2 })
+	if page.statuses[1] != 1 {
+		t.Errorf("the edit that was missing was answered %d, want 1", page.statuses[1])
 	}
 	waitForLandedAppends(t, service, room)
 	if waits := service.srv.GetDoc(room).PendingStats().Guarded; waits != 0 {

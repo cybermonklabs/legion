@@ -47,9 +47,6 @@ func isGuardedLanding(origin any) bool {
 
 var errOutsidePageRoots = errors.New("a page writes the text and the marks of a document only")
 
-// landedRootsCheck refuses by name what a landing writes outside pageRoots. The list that allowedRoots
-// gave a waiting edit does not outlive its restore from the store (crdt.Doc.ApplyGuardedUpdateV1), and
-// a list for the landing itself would name no edit to refuse.
 func landedRootsCheck(doc *crdt.Doc, next func(any, *crdt.ApplyView) error) func(any, *crdt.ApplyView) error {
 	roots := []crdt.SharedType{doc.GetXmlFragment(fragmentName), doc.GetMap(marksMapName)}
 	return func(origin any, view *crdt.ApplyView) error {
