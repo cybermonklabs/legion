@@ -56,9 +56,6 @@ func (s *SessionConsumers) Standing(ctx context.Context, sessionID string, subje
 	return start, covers(info.Config, filters), nil
 }
 
-// standingInfo leaves an open replacement open. The consumer can have passed mail of a topic that it lacked,
-// and only the replacement holds the start before that mail. It does not show whether it ever lacked one:
-// another process can have written the topic to it since.
 func (s *SessionConsumers) standingInfo(ctx context.Context, sessionID string) (*jetstream.ConsumerInfo, error) {
 	if s.fresh == nil {
 		return s.Info(ctx, sessionID)
@@ -103,7 +100,7 @@ func (s *SessionConsumers) NoteStart(ctx context.Context, sessionID string, kept
 	if start == 0 {
 		return false, nil
 	}
-	if _, err := s.recordDeregisteredFloor(ctx, sessionID, start-1, s.handedOutOf(name), time.Time{}, s.isPendingPastEnd(name)); err != nil {
+	if _, err := s.recordDeregisteredFloor(ctx, sessionID, start-1, s.handedOutFor(sessionID, name), time.Time{}, s.isPendingPastEnd(name)); err != nil {
 		return false, err
 	}
 	s.forgetStart(name)
@@ -141,8 +138,6 @@ func (s *SessionConsumers) DeleteHandedOver(ctx context.Context, sessionID strin
 	return deleted, nil
 }
 
-// forgetStart also takes the start from a create that can still be made: once that create is lost, its
-// start would be the pending one again, and the session would come back to mail that it has handled.
 func (s *SessionConsumers) forgetStart(name string) {
 	s.pendingMu.Lock()
 	s.setPendingStartLocked(name, 0)

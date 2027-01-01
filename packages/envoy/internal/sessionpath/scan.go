@@ -314,7 +314,8 @@ func (r *Records) logScan(complete bool, err error) {
 }
 
 // Measurements are what the alarms about moves go by. Oldest is since when the oldest record that is open,
-// says unknown or cannot be read has been so, and zero where none is. WentBack is the time of the newest
+// says unknown, cannot be read or still owes the end of the session's list on the new side has been so, and
+// zero where none is. WentBack is the time of the newest
 // change to the old side that this process has read, also after a later move of that session. Complete is
 // the time of the last complete look, and zero without one. NoBucket says that the last look heard that the
 // hub has no bucket for the records.

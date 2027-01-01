@@ -300,7 +300,7 @@ func (s *SessionConsumers) freshConfig(name, sessionID string, startSeq uint64, 
 		Durable:       name,
 		DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
 		OptStartSeq:   startSeq,
-		Metadata:      sessionConsumerMetadata(sessionID),
+		Metadata:      withStay(sessionConsumerMetadata(sessionID), s.returnOf(sessionID).Stay),
 	}
 	s.applySettings(&config, filters)
 	return config
@@ -318,12 +318,14 @@ func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStop
 		if err != nil {
 			return consumernames.Start{}, err
 		}
-		floor, recorded, err := s.resumeFloor(ctx, sessionID, state.id)
+		record, recorded, err := s.resumeRecordBy(ctx, sessionID, state.id, s.client.LastStoredMessage)
 		if err != nil {
 			return consumernames.Start{}, err
 		}
-		first := startSeq
+		first, floor := startSeq, record.Floor
 		switch {
+		case recorded && record.ofReturn:
+			return consumernames.Start{Seq: max(floor+1, state.firstStart())}, nil
 		case !recorded && unplaced == NotCreated:
 			return consumernames.Start{}, fmt.Errorf("%w: session %q", ErrPlaceUnknown, sessionID)
 		case !recorded && unplaced == AtOldestKept:
@@ -382,6 +384,9 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
+	if err := s.beginFreshStay(ctx, sessionID); err != nil {
+		return SessionConsumerStart{}, err
+	}
 	var result SessionConsumerStart
 	var lowered loweredStart
 	var judged judgedEnd
@@ -391,6 +396,7 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 		Lower:  startSeq,
 
 		StartDoubted: unplaced != AtOwnStart,
+		Placed:       s.returnOf(sessionID).Stay != 0,
 	})
 	s.deleteFinished(sessionID, sel.Deleted)
 	if lowered.unplaced {
@@ -482,7 +488,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 	}
 	var result SessionConsumerStart
 	var judged judgedEnd
-	create := s.freshCreate(sessionID, filters, &result, nil, &judged)
+	create, back := s.freshCreate(sessionID, filters, &result, nil, &judged), s.beginStay(sessionID)
 	for conflicts := 0; ; {
 		judged = judgedEnd{}
 		stream := s.joinStreamRead()
@@ -501,6 +507,9 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.publishedOver(ctx, sel, result, filters, nil)
 		}
 		name, info := sel.Record.Current, sel.Info
+		if !back.isOf(stayOf(info)) {
+			return SessionConsumerStart{}, notOfThisStay(sessionID)
+		}
 		s.forgetFormerEnd(sessionID, info.Created)
 		startSeq, cause := ackFloor(info)+1, s.recreateBeforeKeep(info, filters, drops)
 		if cause == "" {
@@ -547,7 +556,7 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 	if err != nil {
 		return SessionConsumerStart{}, false, err
 	}
-	if info == nil || info.NumAckPending != 0 {
+	if info == nil || info.NumAckPending != 0 || !s.beginStay(sessionID).isOf(stayOf(info)) {
 		return SessionConsumerStart{}, false, nil
 	}
 	if _, changed := s.updated(info.Config, filters); changed || s.filterUnanswered(info.Name).filters != nil {

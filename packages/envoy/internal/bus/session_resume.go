@@ -21,7 +21,8 @@ func SessionResumeSubject(sessionID string) string {
 }
 
 // SessionResumeRecord is what the delete of a session's consumer leaves for the next one. HandedOut is the last sequence
-// that the deleted one can have handed out, where that is past its floor.
+// that the deleted one can have handed out, where that is past its floor. Stay is the number of the stay that the
+// deleted one served (SetReturns).
 type SessionResumeRecord struct {
 	Floor     uint64    `json:"floor"`
 	StreamID  string    `json:"stream_id"`
@@ -29,6 +30,9 @@ type SessionResumeRecord struct {
 	Since     time.Time `json:"since,omitzero"`
 	Restart   string    `json:"restart,omitempty"`
 	Created   time.Time `json:"consumer_created,omitzero"`
+	Stay      uint64    `json:"stay,omitempty"`
+
+	ofReturn bool
 }
 
 // Counts reports whether a consumer that is made at now in the stream named streamID starts from r.
@@ -38,7 +42,7 @@ func (r SessionResumeRecord) Counts(streamID string, now time.Time) bool {
 
 func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID string, floor uint64, created time.Time) (uint64, error) {
 	s.forgetFormerEnd(sessionID, created)
-	return s.recordDeregisteredFloor(ctx, sessionID, floor, handedOut{}, created, false)
+	return s.recordDeregisteredFloor(ctx, sessionID, floor, handedOut{stay: s.stayHeld(sessionID)}, created, false)
 }
 
 func (s *SessionConsumers) recordDeregisteredFloor(ctx context.Context, sessionID string, floor uint64, handed handedOut, created time.Time, pastEnd bool) (uint64, error) {
@@ -52,7 +56,7 @@ func (s *SessionConsumers) recordDeregisteredFloor(ctx context.Context, sessionI
 			return 0, err
 		}
 	}
-	record := SessionResumeRecord{Floor: floor, HandedOut: handed.through(state.lastSeq), Created: created}
+	record := SessionResumeRecord{Floor: floor, HandedOut: handed.through(state.lastSeq), Created: created, Stay: handed.stay}
 	recorded, err := s.writeResumeFloor(ctx, sessionID, record, state, pastTheEnd, 0)
 	if err != nil {
 		return 0, err
@@ -100,8 +104,6 @@ type restartRecord struct {
 	prior *SessionResumeRecord
 }
 
-// replacedConsumer is what a restart keeps of the consumer that it replaces: the floor that the next one
-// starts after, when the consumer with that floor was created, and what was handed out before the next one.
 type replacedConsumer struct {
 	floor   uint64
 	created time.Time
@@ -147,7 +149,7 @@ func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, na
 			}
 		}
 	}
-	written := SessionResumeRecord{Floor: replaced.floor, HandedOut: replaced.handed.through(state.lastSeq), Restart: record.mark, Created: replaced.created}
+	written := SessionResumeRecord{Floor: replaced.floor, HandedOut: replaced.handed.through(state.lastSeq), Restart: record.mark, Created: replaced.created, Stay: replaced.handed.stay}
 	if _, err = s.writeResumeFloor(ctx, sessionID, written, state, pastTheEnd, last.Sequence); err != nil {
 		if preconditionLost(err) {
 			err = fmt.Errorf("%w: %w", errResumeRecordMoved, err)
@@ -235,9 +237,11 @@ func (s *SessionConsumers) resumeFloor(ctx context.Context, sessionID, streamID 
 type lastStoredRead func(ctx context.Context, subject string) (StoredMessage, error)
 
 func (s *SessionConsumers) resumeRecordBy(ctx context.Context, sessionID, streamID string, last lastStoredRead) (SessionResumeRecord, bool, error) {
+	back := s.returnOf(sessionID)
 	stored, err := last(ctx, SessionResumeSubject(sessionID))
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return SessionResumeRecord{}, false, nil
+		record, recorded := back.record(streamID)
+		return record, recorded, nil
 	}
 	if err != nil {
 		return SessionResumeRecord{}, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
@@ -247,8 +251,9 @@ func (s *SessionConsumers) resumeRecordBy(ctx context.Context, sessionID, stream
 		return SessionResumeRecord{}, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
 	}
 	s.forgetFormerEnd(sessionID, record.Created)
-	if !record.Counts(streamID, s.client.ownClock().Now()) {
-		return SessionResumeRecord{}, false, nil
+	if !back.isOf(record.Stay) || !record.Counts(streamID, s.client.ownClock().Now()) {
+		record, recorded := back.record(streamID)
+		return record, recorded, nil
 	}
 	return record, true, nil
 }
