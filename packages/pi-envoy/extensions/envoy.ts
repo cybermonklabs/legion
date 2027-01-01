@@ -322,8 +322,6 @@ import {
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
 import {
   type AcceptedUserTurn,
-  HANDLED_ATTEMPT_ENTRY,
-  HOST_RECORD_ENTRY,
   handledAttemptKey,
   handledMessages,
   isTargetedPost,
@@ -335,6 +333,7 @@ import {
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn";
 import { hostAgentRegistry } from "@legion/pi-shared/host-agent-registry";
+import { withoutHostIntent } from "@legion/pi-shared/host-intent";
 import {
   dropInjectedUserTurn,
   endInjectedUserTurns,
@@ -443,7 +442,6 @@ import {
   STARTUP_TURN_CAP_MS,
   startupTurnCap,
 } from "../src/card-wake";
-import { declareNoCarry } from "../src/carry-rules";
 import { controllerInbound } from "../src/controller-inbound";
 import {
   COMMAND_RECEIPT_ENTRY,
@@ -484,15 +482,12 @@ import {
   type TypedInputEnd,
 } from "../src/mail-harness";
 import {
-  CONSUMER_STATE_ENTRY,
   ENVOY_MESSAGE,
-  REPLAY_DELIVERED_ENTRY,
   REPLAY_NOTICE_ENTRY,
-  REPLAY_STATE_ENTRY,
   replayNotices,
   withRepeatNote,
 } from "../src/missed-messages";
-import { ompToolDescriber } from "../src/omp-tool-kinds";
+import { ompToolDescriber, readToolStartsAhead } from "../src/omp-tool-kinds";
 import { opensAsk } from "../src/opens-ask";
 import { createEntryRuntime, noticeDetails } from "../src/record-runtime";
 import { registrationProofStore } from "../src/registration-proof";
@@ -522,10 +517,9 @@ import {
 } from "../src/session-shutdown";
 import { type NativeBuild, openSessionWay, relayLease, type SessionWay } from "../src/session-way";
 import { sideTurn } from "../src/side-turn";
-import { registerStaleAsksStop, STALE_ASKS_PROMPTED_ENTRY } from "../src/stale-asks-stop";
+import { registerStaleAsksStop } from "../src/stale-asks-stop";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
-import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { SubagentInbox, showSubagentNotice } from "../src/subagent-inbox";
 import { SubagentTranscripts } from "../src/subagent-transcripts";
 import { refuseStep, stepWasRefused, taskWasAbandoned } from "../src/task-queue";
@@ -574,7 +568,6 @@ import {
   shellCommandStoppedReport,
   shellCommandWithheldReport,
 } from "../src/typed-shell";
-import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
 import {
   type CardDelivery,
   type FrameClaim,
@@ -786,34 +779,6 @@ const OPEN_ASKS_TIMEOUT_MS = 3_000;
 const LEGION_MANAGED_ENTRY = "legion-managed-session";
 
 const ASK_REMINDER_MESSAGE = "dispatch-ask-reminder";
-
-const ANSWERS_SENT_ENTRY = "envoy-answers-sent";
-
-const ENVOY_ENTRY_KINDS = [
-  ENVOY_MESSAGE,
-  ASK_REMINDER_MESSAGE,
-  ANSWERS_SENT_ENTRY,
-  AGENT_STREAM_BRANCH_ENTRY,
-  BORROWED_FOLLOWS_ENTRY,
-  CARD_DELIVERED_ENTRY,
-  COMMAND_RECEIPT_ENTRY,
-  CONSUMER_STATE_ENTRY,
-  DISPATCH_FIRST_ENTRY,
-  ENDED_SUBAGENT_MAIL_ENTRY,
-  HANDLED_ATTEMPT_ENTRY,
-  HOST_RECORD_ENTRY,
-  LEGION_MANAGED_ENTRY,
-  MESSAGE_TAKEN_ENTRY,
-  REPLAY_DELIVERED_ENTRY,
-  REPLAY_NOTICE_ENTRY,
-  REPLAY_STATE_ENTRY,
-  ROLE_ASKED_ENTRY,
-  ROLE_CLAIM_ENTRY,
-  RUNTIME_CONTEXT_ENTRY,
-  STALE_ASKS_PROMPTED_ENTRY,
-  STOP_WITHDRAWN_ENTRY,
-  USER_TURN_ORIGIN_ENTRY,
-];
 
 const ASK_SELF_CHECK_PROMPT = (
   asks: readonly Pick<OpenAsk, "question" | "age_seconds">[]
@@ -2115,7 +2080,6 @@ function installInboundDial(
   const renewRelayEpoch: EnvoyExtensionLater["renewRelayEpoch"] = (...args) =>
     later.renewRelayEpoch(...args);
   registerEnvoyMessageRenderer(pi);
-  declareNoCarry(pi, ENVOY_ENTRY_KINDS, (message, detail) => logger.warn(message, detail));
 
   const requireInbound = () => {
     const { inbound } = requireEnvoy().settings;
@@ -11742,15 +11706,17 @@ function installEnvoyToolsAndCardTimes(
   const execute: EnvoyExtensionLater["execute"] = (...args) => later.execute(...args);
   if (envoy.enabled) {
     for (const spec of envoyToolSpecs) {
-      pi.registerTool({
-        name: spec.name,
-        label: spec.name,
-        description: spec.description,
-        parameters: schemaFor(pi, spec.operation),
-        lenientArgValidation: true,
-        execute: async (_id, parameters, signal, _onUpdate, context) =>
-          execute(spec.operation, parameters, context, signal),
-      });
+      pi.registerTool(
+        withoutHostIntent({
+          name: spec.name,
+          label: spec.name,
+          description: spec.description,
+          parameters: schemaFor(pi, spec.operation),
+          lenientArgValidation: true,
+          execute: async (_id, parameters, signal, _onUpdate, context) =>
+            execute(spec.operation, parameters, context, signal),
+        })
+      );
     }
     registerEnvoyWhoamiCommand(pi, replyAddress);
   }
@@ -11760,7 +11726,9 @@ function installEnvoyToolsAndCardTimes(
     readingAhead = readingAhead
       .then(async () => {
         const branch = readBranch();
-        if (branch !== undefined) await readCardTimesAhead(branch);
+        if (branch === undefined) return;
+        await readCardTimesAhead(branch);
+        await readToolStartsAhead(branch);
       })
       .catch(() => undefined);
     return readingAhead;

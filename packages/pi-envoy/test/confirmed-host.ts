@@ -480,11 +480,12 @@ export async function bootRecordedHost(
     getBranch: () => journal.readBranch(),
     getEntries: () => [...journal.rows],
     getEntry: (id: string) => journal.rows.find((row) => row.id === id),
-    getLeafId: () => journal.branch().at(-1)?.id ?? null,
+    getLeafId: () => {
+      if (!journal.isReadable()) throw journal.refusal();
+      return journal.branch().at(-1)?.id ?? null;
+    },
     getSessionFile: () => join(sessionDirectory, `${journal.sessionId}.jsonl`),
     getSessionId: () => journal.sessionId,
-    isHistoryLoaded: () => journal.isReadable(),
-    loadHistory: () => Promise.reject(journal.refusal()),
     ensureOnDisk: async () => {
       onDisk.add(journal.sessionId);
     },
