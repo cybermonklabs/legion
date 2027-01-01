@@ -1355,14 +1355,19 @@ finish() {
     rm -rf -- "$turn_dir"
   fi
   if [ -e "$dir/manifest.json" ]; then
-    runner capture --label end >/dev/null || true
+    # A signal can end staging-run.ts before it removes its lock, and each later command then fails.
+    rmdir "$dir/.lock" 2>/dev/null || true
+    runner capture --label end >/dev/null || rmdir "$dir/.lock" 2>/dev/null || true
     runner cleanup --abort || printf 'cleanup of the issue in %s failed\n' "$dir/manifest.json" >&2
   fi
   exit "$status"
 }
 trap finish EXIT
-# Without this, a Ctrl-C during a command that succeeds ends the script with 0.
+# Without these, a signal can end bash before the EXIT trap has run, so the daemon stays down, and a Ctrl-C during a
+# command that succeeds ends the script with 0.
+trap 'exit 129' HUP
 trap 'exit 130' INT
+trap 'exit 143' TERM
 [ "$runtime" != tmux ] || restart_on_tmux
 
 runner create --case "agent-restart-$program-$what" --spec-file "$spec" || unknown "the issue was not made"
