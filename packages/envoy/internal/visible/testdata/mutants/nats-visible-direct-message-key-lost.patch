@@ -3,7 +3,7 @@
 # must fail: TestADirectMessagesKeysAreTheOnesDispatchWrites
 --- a/packages/envoy/internal/visible/direct.go
 +++ b/packages/envoy/internal/visible/direct.go
-@@ -35,7 +35,7 @@
+@@ -36,7 +36,7 @@
  var (
  	directMessageEventKeys = []string{"id", "issue_key", "artifact_id", "project", "seq", "type", "actor", "notify", "created_at", "payload"}
  	directMessageKeys      = []string{"id", "issue_key", "author", "body", "target", "in_reply_to", "broadcast_id",

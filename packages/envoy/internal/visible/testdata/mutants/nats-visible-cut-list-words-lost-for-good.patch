@@ -3,7 +3,7 @@
 # must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/shortened-list-of-items-list-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -421,7 +421,7 @@
+@@ -427,7 +427,7 @@
  		SeesResult:        func(project string) bool { return reader.seesResult(project, event.owner, private).now(&waits) },
  		SeesUnplaced:      func() bool { return reader.daemon || reader.seesUnplaced(private).now(&waits) },
  		SeesUnknownQuote:  func() bool { return reader.seesEvery(private).now(&waits) },

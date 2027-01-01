@@ -6,7 +6,7 @@
 # must fail: TestJudge/too-large-of-a-lost-public-project
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -249,7 +249,7 @@
+@@ -290,7 +290,7 @@
  	}
  	named, err := copied.projectsOf(text)
  	ofNone := err == nil && len(named)+len(copied.Projects) == 0

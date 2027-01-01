@@ -3,7 +3,7 @@
 # must fail: TestJudge/limited-channel-of-an-own-project-rights-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -386,7 +386,7 @@
+@@ -522,7 +522,7 @@
  }
  
  func (r Reader) names(project string) bool {

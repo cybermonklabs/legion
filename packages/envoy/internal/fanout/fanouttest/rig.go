@@ -464,14 +464,15 @@ func MailboxStream(maxBytes int64, identity string) nats.StreamConfig {
 // FanoutMaxBytes caps the rig's envoy_fanout, as production's.
 const FanoutMaxBytes = 1200 << 20
 
-// FanoutBucket is the stream of envoy_fanout: one value for each key, an age on each message (a
-// row's Nats-TTL), no roll-up, no delete of a message and a purge allowed (spec-v105's "Rows,
-// places and marks"), and at most FanoutMaxBytes, past which it refuses a write.
-func FanoutBucket() nats.StreamConfig {
+// FanoutBucket is the stream of envoy_fanout under identity: one value for each key, an age on each
+// message (a row's Nats-TTL), no roll-up, no delete of a message and a purge allowed (spec-v105's
+// "Rows, places and marks"), and at most FanoutMaxBytes, past which it refuses a write.
+func FanoutBucket(identity string) nats.StreamConfig {
 	cfg := topology.Store{Bucket: &nats.KeyValueConfig{Bucket: native.FanoutBucket, History: 1, Storage: nats.FileStorage, Replicas: 3, MaxBytes: FanoutMaxBytes}}.Config()
 	cfg.AllowMsgTTL = true
 	cfg.AllowRollup = false
 	cfg.DenyDelete, cfg.DenyPurge = true, false
+	cfg.Metadata = map[string]string{bus.StreamIDMetadataKey: identity}
 	return cfg
 }
 
@@ -502,9 +503,9 @@ func DeleteStores(ctx context.Context, urls []string) error {
 }
 
 // MakeStores makes the stores of the rig at urls: ENVOY_NOTIFICATIONS as the listener makes it
-// (bus.ConnectOwningStream with three copies) and then changed to LogStream, ENVOY_MAILBOXES as
-// MailboxStream under a new identity, and envoy_fanout as FanoutBucket. urls must be the rig's own servers:
-// they can be on other machines, so nothing here refuses one.
+// (bus.ConnectOwningStream with three copies) and then changed to LogStream, and ENVOY_MAILBOXES and
+// envoy_fanout as MailboxStream and FanoutBucket, each under a new identity. urls must be the rig's own
+// servers: they can be on other machines, so nothing here refuses one.
 func MakeStores(ctx context.Context, urls []string, mailboxMaxBytes int64) error {
 	client, err := bus.ConnectOwningStream(urls, bus.WithReplicas(3), bus.WithName("fanout-pace-rig"), bus.WithEnvironment(storesEnvironment))
 	if err != nil {
@@ -532,7 +533,7 @@ func MakeStores(ctx context.Context, urls []string, mailboxMaxBytes int64) error
 	if _, err := js.AddStream(&mailboxes, nats.Context(ctx)); err != nil {
 		return fmt.Errorf("make %s: %w", native.MailboxStream, err)
 	}
-	bucket := FanoutBucket()
+	bucket := FanoutBucket(id.New())
 	if _, err := js.AddStream(&bucket, nats.Context(ctx)); err != nil {
 		return fmt.Errorf("make %s: %w", bucket.Name, err)
 	}
