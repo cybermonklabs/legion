@@ -13,6 +13,7 @@ import {
   focusLost,
   focusWentWith,
   isIdle,
+  landingAhead,
   landWhole,
   ownStopOf,
   present,
@@ -80,7 +81,23 @@ const pageMovesAhead = new Set<object>();
 
 export function pageMoveAhead(move: object): () => void {
   pageMovesAhead.add(move);
-  return () => pageMovesAhead.delete(move);
+  const landed = landingAhead();
+  return () => {
+    pageMovesAhead.delete(move);
+    landed();
+  };
+}
+
+function landLater(land: () => void): () => void {
+  const landed = landingAhead();
+  const cancel = afterComponents(() => {
+    land();
+    landed();
+  });
+  return () => {
+    cancel();
+    landed();
+  };
 }
 
 interface ReaderPress {
@@ -121,7 +138,7 @@ export function useFocusAfterPress(main: RefObject<HTMLElement | null>): void {
   useEffect(() => {
     let forget = () => {};
     const handOn = (press: ReaderPress, again: boolean) => {
-      forget = afterComponents(() => {
+      forget = landLater(() => {
         const { back, byPointer, followsLink, from, handledByPart, landings } = press;
         if (!focusWentWith() || pageMovesAhead.size > 0) return;
         if (pressArmed()) {
@@ -166,7 +183,7 @@ export function useFocusAfterPress(main: RefObject<HTMLElement | null>): void {
     const press = lastPress.current;
     if (!moved && press?.followsLink !== true) return;
     const pressed = press?.from === before ? press.control : undefined;
-    afterComponents(() => {
+    landLater(() => {
       const pressedWent = pressed?.isConnected === false && focusLost();
       if (!pressedWent && !focusWentWith(moved ? undefined : press?.control)) return;
       if (press?.handledByPart()) return;

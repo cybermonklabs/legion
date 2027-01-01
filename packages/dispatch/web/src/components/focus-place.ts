@@ -1548,11 +1548,20 @@ function keepThroughRedraw(onSettled: () => void) {
 let frameLeft: HTMLElement | null = null;
 let newActs = 0;
 const framesYielding = new WeakMap<HTMLElement, object>();
+const landingsAhead = new Set<object>();
+
+export function landingAhead(): () => void {
+  const landing = {};
+  landingsAhead.add(landing);
+  return () => {
+    if (landingsAhead.delete(landing) && frameLeft !== null) frameTakesWhatIsLeft();
+  };
+}
 
 function frameTakesWhatIsLeft(): void {
   afterComponents(() => {
     const frame = frameLeft;
-    if (frame === null || armed !== null) return;
+    if (frame === null || armed !== null || landingsAhead.size > 0) return;
     frameLeft = null;
     if (frame.isConnected && focusLost()) focusNoScroll(frame);
   });
