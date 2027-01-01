@@ -21,7 +21,7 @@ import { KeptSelection } from "../../components/KeptSelection";
 import { QueryError } from "../../components/QueryError";
 import { useNearCards } from "../../lib/near-cards";
 import { mayChangeAnswer } from "../ask-body/answer-change";
-import { whatScrolls } from "../doc/readers-place";
+import { whatScrollsAt } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
@@ -67,6 +67,7 @@ import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
 import { withAnswered } from "./tree-answered";
+import { useReaderFirst, useTreeAfterAsks } from "./tree-first-paint";
 import {
   drawnItems,
   editedRow,
@@ -101,7 +102,7 @@ import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
 import { useClosedIssueLines } from "./useClosedIssueLines";
-import { treeReadError, useConversationTree } from "./useConversationTree";
+import { treeReadError } from "./useConversationTree";
 import { type NodePlace, type Opening, openingBefore, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
@@ -110,7 +111,7 @@ const TAP_TWICE = "(max-width: 79.99rem)";
 const TOUCH_FIRST = "(pointer: coarse)";
 
 function scrollerOf(element: HTMLElement): HTMLElement | null {
-  const box = whatScrolls(element);
+  const box = whatScrollsAt(element);
   if (box !== null) return box;
   const page = document.scrollingElement;
   return page instanceof HTMLElement && page.scrollHeight > page.clientHeight ? page : null;
@@ -135,7 +136,8 @@ function ReadersTree({
   target = null,
   reader,
 }: TreeTabProps & { readonly reader: string }): ReactNode {
-  const read = useConversationTree(issueKey, visible);
+  const read = useTreeAfterAsks(issueKey, visible);
+  const first = useReaderFirst(read.first !== undefined, scrollerOf);
   const titles = useTreeTitles(issueKey, read.nodes);
   const maySettle = !isClosed && read.first?.may_settle === true;
   const mayWrite = !isClosed && read.first?.may_write === true;
@@ -345,13 +347,13 @@ function ReadersTree({
     if (element === null) return;
     setShowing(null);
     if (!showing.into) {
-      focusRow(showing.id, true);
+      focusRow(showing.id, !first.scrolled(element));
       return;
     }
     element.focus({ preventScroll: true });
     (tab?.querySelector("[data-tree-crumbs]") ?? element).scrollIntoView({ block: "start" });
     afterOwnScroll.current();
-  }, [focusRow, itemOf, showing, tab]);
+  }, [first, focusRow, itemOf, showing, tab]);
 
   useLayoutEffect(() => {
     if (cameBack === null || !itemOf.has(cameBack)) return;
@@ -431,11 +433,12 @@ function ReadersTree({
         target !== null && tree.rows.has(target) ? target : hereOf(tree, reader, maySettle);
       if (id !== undefined) {
         setSelected(id);
-        focusRowSoon(id, !theReaderCameBack());
+        first.focusSoon(rowDomId(id), (scroll) => focusRow(id, scroll && !theReaderCameBack()));
       }
     }
   }, [
-    focusRowSoon,
+    first,
+    focusRow,
     lines,
     maySettle,
     mayWrite,
@@ -455,8 +458,8 @@ function ReadersTree({
     }
     if (!visible || target === shownTarget.current || !tree.rows.has(target)) return;
     shownTarget.current = target;
-    if (!theReaderCameBack()) showRow(target);
-  }, [showRow, target, tree.rows, visible]);
+    if (!theReaderCameBack() && !first.chose()) showRow(target);
+  }, [first, showRow, target, tree.rows, visible]);
 
   const changesAnswer = useCallback(
     (row: TreeRow): boolean => {

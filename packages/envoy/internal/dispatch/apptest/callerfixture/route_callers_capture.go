@@ -388,14 +388,20 @@ func (w *CallerWorld) Send(t *testing.T, mount CallerMount, request *http.Reques
 	return reply
 }
 
-func (w *CallerWorld) SendForBody(t *testing.T, mount CallerMount, request *http.Request) (reply CallerReply, body string) {
+type WalkedAnswer struct {
+	Status            int
+	ContentType, Text string
+}
+
+func (w *CallerWorld) SendForBody(t *testing.T, mount CallerMount, request *http.Request) (CallerReply, WalkedAnswer) {
 	t.Helper()
 	sent, key := request.Method+" "+request.URL.RequestURI(), request.Header.Get(contracts.IdempotencyKeyHeader)
 	if !mount.Socket {
 		response := httptest.NewRecorder()
 		w.Handler.ServeHTTP(response, request)
-		body = response.Body.String()
-		return CallerReplyOf(t, sent, response.Code, response.Result().Header, response.Body, key), body
+		header := response.Result().Header
+		body := WalkedAnswer{Status: response.Code, ContentType: header.Get("Content-Type"), Text: response.Body.String()}
+		return CallerReplyOf(t, sent, response.Code, header, response.Body, key), body
 	}
 	conn, response, err := apitest.DialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(w.listener.URL, "http")+request.URL.RequestURI(), request.Header)
 	if conn != nil {
@@ -408,5 +414,5 @@ func (w *CallerWorld) SendForBody(t *testing.T, mount CallerMount, request *http
 	if w.SocketServed != nil {
 		w.SocketServed(t)
 	}
-	return CallerReplyOf(t, sent, response.StatusCode, response.Header, response.Body, key), ""
+	return CallerReplyOf(t, sent, response.StatusCode, response.Header, response.Body, key), WalkedAnswer{}
 }
