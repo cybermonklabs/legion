@@ -5,6 +5,7 @@ body: |-
   A repository that a project has only through a pull request of this record is no longer one of the project's repositories, so the secrets broker refuses it to the project's agents. To keep it, link the pull request from the issue.
   Dispatch no longer reads the default branch of a repository that only this record ties to an issue. To have it read, name the repository on an issue or as a project's default.
   A Legion task that takes over a pull request stores no author where the stored head has none.
+  The live view `pipeline` leaves out a CI run whose pull request has no stored head and no link, for a reader who does not see every project.
 time: 2027-01-01T06:17:00Z
 custom:
   Issue: INFRA-10519
