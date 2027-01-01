@@ -1,0 +1,6 @@
+ARTIFACT_INPUT upload input refused
+ARTIFACT_KIND_MISMATCH upload of another kind than its artifact
+INVALID_ARTIFACT upload invalid
+INVALID_PRECONDITION precondition malformed
+INVALID_SESSION_ID session id malformed
+INVALID_UTF8 upload text not utf-8

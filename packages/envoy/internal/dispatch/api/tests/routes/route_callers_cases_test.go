@@ -35,8 +35,6 @@ func (at *mountedCase) name() string {
 	return at.entry.Name
 }
 
-// callerMountsOf are the mounts of route: itself, or each of its cases. A case is sent every caller,
-// because a caller that the choice lets through to the wrong case may be one that no list names.
 func callerMountsOf(route core.ApiRouteForTest) []callerMount {
 	if !route.HasCases() {
 		return []callerMount{{method: route.Method, pattern: route.Pattern, route: route}}
@@ -94,6 +92,22 @@ func (request callerRequest) toItsCase() callerRequest {
 			built.send.at = mount.at
 			return built
 		}
+	}
+}
+
+// A tour step writes to an address and names no case, so a case is sent the write of its entry.
+func TestACaseOfAWriteIsSentTheWriteOfItsEntry(t *testing.T) {
+	t.Parallel()
+	written := testserver.RegisteredRow(&core.Server{}, http.MethodPost, "/issues/{key}/handoffs")
+	row := core.RouteRowForTest{
+		Method: http.MethodPost, Pattern: "/made-up-handoffs", Versions: written.Versions, Body: written.Body,
+		Shape: written.Shape, Refusals: written.Refusals, RefusalForm: written.RefusalForm,
+		Cases: core.Cases{"issue": {Entry: written, Path: map[string]string{"key": "issue"}}},
+	}
+	cases := callerMountsOf(requestkit.MountRowForTest(row)[0])
+	requests := callerRequests(t, append(callerMounts(t), cases...))
+	if len(cases) != 1 || requests["POST /api/v2/made-up-handoffs (issue)"] == nil {
+		t.Errorf("the mounts %v of a write with one case have no request", cases)
 	}
 }
 
@@ -155,6 +169,8 @@ func callerHoldMounts(t *testing.T, s *core.Server) []callerMount {
 	return callerMountsOf(requestkit.MountRowForTest(listedHoldRow(s))[0])
 }
 
+// Each case is a mount of its own and is sent every caller, because a caller that the choice lets
+// through to the wrong case may be one that no list names.
 func TestEachCaseOfARouteIsAMountOfTheCallers(t *testing.T) {
 	t.Parallel()
 	row := listedHoldRow(&core.Server{})
