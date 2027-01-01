@@ -10,6 +10,7 @@ import {
   statusChangeRequest,
 } from "../../../api/client";
 import { mergeIssue } from "../../../api/issue-cache";
+import { signedInLogin } from "../../../api/query-client";
 import type {
   IssueDetails,
   IssueSummary,
@@ -23,7 +24,6 @@ import { newSendKey } from "../../../lib/send-key";
 import { doubtedNote } from "../../writes/keyed-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
 import { useWrites } from "../../writes/useWrites";
-import { signedInLogin } from "../../writes/write-store";
 
 const PARENT_STATUS_CONFLICT = "PARENT_STATUS_CONFLICT";
 

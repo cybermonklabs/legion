@@ -86,7 +86,8 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.T
 //   - conditional-reads: each GET step that answers 200 is read plain, under gzip, and then again
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
-//     body to its own tag, and a row that names NoETag carries no ETag.
+//     body to its own tag, and a row that names NoETag carries no ETag. A list read with
+//     continuation=true answers 200 again: its next holds the token of the list that the read keeps.
 func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
@@ -345,6 +346,14 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 						sending.Header.Set("If-None-Match", ifNoneMatch)
 					}
 					return tour.Serve(sending)
+				}
+				if request.Query.Get("continuation") == "true" {
+					first := read(false, "")
+					if again := read(false, first.Header().Get("ETag")); again.Code != http.StatusOK || again.Body.String() == first.Body.String() {
+						t.Errorf("%s: read 2, naming read 1's tag, answered %d %s, want 200 and the next address of the list that it keeps, which is not read 1's",
+							step.NameMethod(), again.Code, again.Body.String())
+					}
+					return
 				}
 				if requireConditionalReads(t, route, read) {
 					held++

@@ -103,6 +103,7 @@ func (k *Keeper) read(ctx context.Context, c *call, session string) (*reading, e
 	if place.Info.ID != row.Info.ID || r.CopyAt.StoreID != r.RecordAt.StoreID {
 		return nil, fmt.Errorf("%w: a store has another identity", ErrChanged)
 	}
+	r.recordMayBeNewer = r.RecordAt.Value.Seq > r.CopyAt.Value.Seq
 	return r, k.derive(c, r)
 }
 
