@@ -27,6 +27,15 @@ _WARMING_TESTS = [
 
 _SOURCE_NAMES_TESTS = ["scripts/source-names.test.ts"]
 
+# The model's refresh rows (surface history, surface steps, and the model's file, locks and
+# publication), which open a migrated model in each row, run apart from the other model rows, so
+# each run stays under half its time limit on a loaded machine.
+_MODEL_REFRESH_TESTS = [
+    "server/model/model.test.ts",
+    "server/model/surface-history.test.ts",
+    "server/model/surface-steps.test.ts",
+]
+
 _TEST_PATTERNS = [
     "**/*.test.ts",
     "**/*.test.tsx",
@@ -141,6 +150,7 @@ _COLLIDING_SURFACE_LANES = [
         "bun_test_store",
         "bun_test_service",
         "bun_test_warming",
+        "bun_test_model_refresh",
     ] + ["bun_test_" + lane for lane in _FOLDER_LANES] or target in _MORE_RUN_TARGETS or any([
         other < name and other_target == target
         for other, other_target in _SURFACE_TEST_TARGETS.items()
@@ -150,7 +160,7 @@ _COLLIDING_SURFACE_LANES = [
 _UNLISTED_TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS + _MODEL_REFRESH_TESTS,
 )
 
 _UNASSIGNED_SURFACE_TESTS = [
@@ -252,6 +262,13 @@ bun_test(
     name = "bun_test_warming",
     size = "small",
     srcs = _WARMING_TESTS,
+    data = _TEST_DATA,
+)
+
+bun_test(
+    name = "bun_test_model_refresh",
+    size = "small",
+    srcs = _MODEL_REFRESH_TESTS,
     data = _TEST_DATA,
 )
 
