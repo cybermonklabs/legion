@@ -24,6 +24,10 @@ func beforeDefiniteAskFlush(*nats.Conn) {}
 
 func afterDefiniteFlush(*nats.Conn) {}
 
+func afterDefiniteAskPublish(*nats.Conn) {}
+
+func beforeDefiniteRefusalHeard(*nats.Conn, error) {}
+
 type testHooks struct{}
 
 func (testHooks) ofClient() clientTestHooks { return clientTestHooks{} }

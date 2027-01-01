@@ -829,10 +829,11 @@ func definiteSettings(refused chan<- error, refusals *askRefusals) nats.Option {
 		o.DisconnectedErrCB, o.ReconnectErrCB = nil, nil
 		o.ClosedCB = func(*nats.Conn) { ended() }
 		o.NoCallbacksAfterClientClose = false
-		o.AsyncErrorCB = func(_ *nats.Conn, sub *nats.Subscription, err error) {
+		o.AsyncErrorCB = func(nc *nats.Conn, sub *nats.Subscription, err error) {
 			if sub != nil {
 				return
 			}
+			beforeDefiniteRefusalHeard(nc, err)
 			if subject, ok := publishRefusalOf(err); ok {
 				refusals.refusePublish(subject, err)
 				select {
@@ -1077,6 +1078,7 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 	if err != nil {
 		return nil, refusals.orRefusal(ctx, nc, reply, msg.Subject, err)
 	}
+	afterDefiniteAskPublish(nc)
 	refusals.sentTo(msg.Subject)
 	beforeDefiniteAskFlush(nc)
 	if err := nc.FlushWithContext(ctx); err != nil {
