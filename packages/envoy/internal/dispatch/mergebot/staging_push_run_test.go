@@ -42,14 +42,12 @@ func restartStagingBot(r *stagingRig) {
 func pushJobs(conclusion string) []mergebot.RunJob {
 	return []mergebot.RunJob{
 		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: conclusion},
-		{Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
 	}
 }
 
 func pushRedJobs() []mergebot.RunJob {
 	return []mergebot.RunJob{
 		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
-		{Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
 		{Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true},
 	}
 }
@@ -84,6 +82,14 @@ func TestStagingPushRunACancelledJobRunsTheGroupAgain(t *testing.T) {
 		len(d.calls) != 2 || d.calls[1].ref != s.Pushes[1].Ref || len(recoveryLeft(t, r)) != 0 {
 		t.Fatalf("a failure beside a cancelled job did not run the group again: pushes=%+v staging=%+v; %s", d.calls, s, r.logs.String())
 	}
+	for _, run := range []int64{200, 300} {
+		d.ended[run], r.g.jobs[run], r.g.failures[run] = "failure", r.g.jobs[100], r.g.failures[100]
+	}
+	r.step(t)
+	if s = r.first(t); s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 || s.Cancels["stopped sibling"] != 3 {
+		t.Fatalf("the third cancelled job did not stop the staging: %+v; %s", s, r.logs.String())
+	}
+	requireDeparturesName(t, r, map[int][]int{1: nil, 2: nil, 3: nil, 4: nil})
 }
 
 func TestStagingPushRunBindsTheRunOfItsOwnBranchAndResumesIt(t *testing.T) {
@@ -120,7 +126,7 @@ func TestStagingPushRunRequiresItsOwnCIOK(t *testing.T) {
 		jobs []mergebot.RunJob
 	}{
 		{"missing", nil},
-		{"dispatch_route_gates", []mergebot.RunJob{{Name: "ci-ok (dispatch)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: "private-names (dispatch)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}},
+		{"dispatch_route_verdict", []mergebot.RunJob{{Name: "ci-ok (dispatch)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}},
 		{"in_progress", []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -136,18 +142,15 @@ func TestStagingPushRunRequiresItsOwnCIOK(t *testing.T) {
 	}
 }
 
-func TestStagingPushRunAFailedPrivateNamesTurnsTheStagingRed(t *testing.T) {
+func TestStagingPushRunFailureOverridesSuccessfulCIOK(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
 	d.ended = map[int64]string{100: "failure"}
-	r.g.jobs[100] = []mergebot.RunJob{
-		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
-		{Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
-	}
+	r.g.jobs[100] = pushJobs("success")
 	r.step(t)
 	s := r.first(t)
 	if s.Verdict == mergebot.StagingPassed || s.Verdict == "" || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
-		t.Fatalf("a run ended failed by its private-names was not red: %+v; %s", s, r.logs.String())
+		t.Fatalf("a failed run with successful ci-ok was not red: %+v; %s", s, r.logs.String())
 	}
 	r2, d2 := pushStagingRig(t)
 	d2.ended = map[int64]string{100: "success"}
@@ -172,7 +175,7 @@ func TestStagingPushRunRequiresCIOKAtItsStagingHead(t *testing.T) {
 			r, d := pushStagingRig(t)
 			r.g.keepHeads = true
 			d.completed, d.conclusion = true, "success"
-			r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: tc.head, Status: "completed", Conclusion: "success"}, {Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
+			r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: tc.head, Status: "completed", Conclusion: "success"}}
 			r.step(t)
 			s := r.first(t)
 			if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || (s.Verdict == mergebot.StagingPassed) != tc.pass {
@@ -195,6 +198,27 @@ func TestStagingPushRunCancellationRecoversSameMembers(t *testing.T) {
 	if len(after.Pushes) != 2 || after.Pushes[1].Reason != mergebot.PushOutsideCancel || after.SHA != before.SHA || !reflect.DeepEqual(after.Members, before.Members) || after.Verdict != "" || len(recoveryLeft(t, r)) != 0 || len(d.calls) != 2 || d.calls[1].ref != after.Pushes[1].Ref {
 		t.Fatalf("outside cancellation did not recover: pushes=%+v staging=%+v", d.calls, after)
 	}
+}
+
+func TestStagingPushRunACancelledWorkflowNamesNoPullRequest(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.completed, d.conclusion = true, "cancelled"
+	r.g.everyRun(pushJobs("success"))
+	for range 3 {
+		r.step(t)
+	}
+	s := r.first(t)
+	left := recoveryLeft(t, r)
+	if s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 || s.Cancels["workflow"] != 3 || len(left) != 4 {
+		t.Fatalf("the third cancelled workflow did not stop the staging: staging=%+v left=%+v; %s", s, left, r.logs.String())
+	}
+	for _, row := range left {
+		if row.Reason != mergebot.LeftCancelledThrice || row.Run != 300 || row.Test != "workflow" {
+			t.Fatalf("departure has the wrong cause: %+v", row)
+		}
+	}
+	requireDeparturesName(t, r, map[int][]int{1: {}, 2: {}, 3: {}, 4: {}})
 }
 
 func TestStagingPushRunMissingRunUsesStartTimeoutRecovery(t *testing.T) {

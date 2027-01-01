@@ -5,6 +5,11 @@ import { asObject, field, stringField } from "./json.ts";
 
 export const credentialEnv = "OWNER_PROXY_ACT_CREDENTIAL";
 
+export function dispatchRetryWindowOpen(at: string): boolean {
+  const age = Date.now() - Date.parse(at);
+  return age >= 0 && age < 24 * 60 * 60 * 1_000 - 45_000;
+}
+
 export class ActAuthError extends Error {
   override name = "ActAuthError";
 }

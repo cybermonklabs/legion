@@ -1,16 +1,20 @@
+//go:build testhooks
+
 package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -439,22 +443,13 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	if queueHolds(service, later) {
 		t.Fatal("the queue took a note after Shutdown began")
 	}
-	own := fmt.Sprintf("goroutine %d ", shutdownID)
 	testwait.Until(t, "Shutdown to wait for the queue's worker while the queue's compaction was inside its fold", func() (string, bool) {
 		select {
 		case err := <-shutdown:
 			t.Fatalf("Shutdown returned (%v) while the queue's compaction was inside its fold", err)
 		default:
 		}
-		var trace string
-		for _, each := range goroutinetest.Traces() {
-			if strings.HasPrefix(each, own) {
-				trace = each
-				break
-			}
-		}
-		header, frames, _ := strings.Cut(trace, "\n")
-		return trace, strings.Contains(header, " [select") && strings.Contains(frames, "(*compactionQueue).awaitStopped(")
+		return goroutinetest.WaitsIn(shutdownID, "select", "docs.(*compactionQueue).awaitStopped")
 	})
 
 	release()
@@ -473,6 +468,63 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 		t.Fatalf("the queue's steps of the compacted document = %v, want its one compaction and no check after Shutdown", got)
 	}
 	requireRowsAsStored(t, database, later, untouched)
+}
+
+func TestShutdownGivesUpOwnershipWhileACompactionOutlivesItsTime(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	persist := NewPgVersioned(database)
+	fake := clocktest.New(time.Now())
+	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour, Clock: fake})
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
+	compacting := storeAgedRows(t, database, 4, 20*time.Minute)
+	untouched := storedRows(t, database, compacting)
+	owned := createDocument(t, database, "owned")
+	takeQueryOwner(t, service, owned)
+	held, release := holdCompactionFold(t, persist, compacting)
+
+	if _, err := persist.Load(context.Background(), compacting); err != nil {
+		t.Fatalf("load the document: %v", err)
+	}
+	fake.AwaitArmedAt(t, "the queue's first check of the document", fake.Now().Add(defaultCompactionTiming.firstCheck))
+	fake.Advance(defaultCompactionTiming.firstCheck)
+	testwait.Receive(t, "the queue's compaction to reach its hold", held)
+	if !service.roomOwners.Owns(compacting) {
+		t.Fatal("the held compaction does not own its document, so nothing here tests its give-up")
+	}
+
+	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Hour)
+	testcleanup.Add(t, cancel)
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- service.Shutdown(ctx) }()
+	waitFor(t, 10*time.Second, "Shutdown to stop the queue's intake", func() bool {
+		service.compactions.mu.Lock()
+		defer service.compactions.mu.Unlock()
+		return service.compactions.shut
+	})
+	fake.Advance(time.Hour)
+	if err := testwait.Receive(t, "Shutdown to return while the queue's compaction is still held", shutdown); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shutdown with a compaction past its time: %v", err)
+	}
+	given := make(map[string]roomowner.Standing)
+	for _, room := range []string{owned, compacting} {
+		standing, err := roomowner.Read(testwait.Context(t), database.Pool, room)
+		if err != nil || standing.Owner != "" {
+			t.Fatalf("ownership of document %s after shutdown = %+v (%v), want no owner", room, standing, err)
+		}
+		given[room] = standing
+	}
+
+	release()
+	testwait.Receive(t, "the queue's worker to stop once its compaction was released", service.compactions.done)
+	requireRowsAsStored(t, database, compacting, untouched)
+	after, err := roomowner.Read(testwait.Context(t), database.Pool, compacting)
+	if err != nil || after != given[compacting] {
+		t.Fatalf("ownership after the cancelled compaction ended = %+v (%v), want it as shutdown left it, %+v", after, err, given[compacting])
+	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -568,28 +620,23 @@ func (s *compactionSteps) of(room string) []compactionStepRecord {
 func (s *compactionSteps) await(t *testing.T, room string, from int, description string, want func(compactionStepRecord) bool) compactionStepRecord {
 	t.Helper()
 	var found compactionStepRecord
-	if !testwait.Holds(30*time.Second, 5*time.Millisecond, func() bool {
+	testwait.Until(t, description+" (the queue's steps of the room, each with its retry and its next)", func() (string, bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		for _, step := range s.steps[min(from, len(s.steps)):] {
-			if step.room == room && want(step) {
-				found = step
-				return true
+		var taken []string
+		for index, step := range s.steps {
+			if step.room != room {
+				continue
 			}
+			if index >= from && want(step) {
+				found = step
+				return "", true
+			}
+			taken = append(taken, fmt.Sprintf("retry %s, next %+v", step.retry, step.next))
 		}
-		return false
-	}) {
-		s.gaveUp(t, room, description)
-	}
+		return strings.Join(taken, "; "), false
+	})
 	return found
-}
-
-func (s *compactionSteps) gaveUp(t *testing.T, room, description string) {
-	t.Helper()
-	for index, step := range s.of(room) {
-		t.Logf("the queue's step %d of the room: retry %s, next %+v", index, step.retry, step.next)
-	}
-	t.Fatalf("timed out waiting for %s", description)
 }
 
 func recheckNow(service *Service) {
@@ -653,21 +700,75 @@ func holdAfterStep(t *testing.T, service *Service, room string, want func(compac
 	return release
 }
 
-func storeAgedRows(t *testing.T, database *store.Store, rows int, age time.Duration) string {
-	t.Helper()
-	artifactID := createDocument(t, database, "aged")
-	versioned := NewPgVersioned(database)
-	writer := newProofHistory(t, 101)
-	for index := range rows {
-		appendUpdates(t, versioned, artifactID, writer.write(fmt.Sprintf("Row %d.\n", index)))
-	}
-	ageUpdatesThrough(t, database, artifactID, everyVersion, age)
-	return artifactID
-}
-
 func loadStored(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	if _, err := service.persistence.Load(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document: %v", err)
 	}
+}
+
+func TestCompactionStopsAtTheEndOfTheNewestVersionInTheQueue(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name          string
+		upTo, typed   int
+		foldsToTheEnd bool
+	}{
+		{name: "sixteen edits after the end", upTo: 1, typed: compactMinRows},
+		{name: "sixteen edits up to the end", upTo: compactMinRows, typed: 3, foldsToTheEnd: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			history := newCraftedHistory(t, "First.\n")
+			typeEdits := func(edits int) (last int64) {
+				for range edits {
+					last = history.store(history.edit(appendBlocks(t, fmt.Sprintf("Edit %d.\n", history.next))), true)
+				}
+				return last
+			}
+			end := typeEdits(test.upTo)
+			history.version(history.markdown(), end)
+			typeEdits(test.typed)
+			ageUpdatesThrough(t, history.database, history.artifactID, everyVersion, typedAgo)
+			before := storedRows(t, history.database, history.artifactID)
+			service := newTestServiceOn(t, history.database)
+			steps := quickCompactionQueue(service, 50*time.Millisecond)
+
+			loadStored(t, service, history.artifactID)
+			const dueIn = compactMaxTailAge - typedAgo
+			step := steps.await(t, history.artifactID, 0, "the queue to leave the edits after the end for later", func(step compactionStepRecord) bool {
+				return step.next.kind == compactionLater
+			})
+			if wait := step.next.after; wait > dueIn || wait < dueIn-time.Minute {
+				t.Fatalf("the queue checks the document again in %s, want about %s, when the first edit after the end is %s old", wait, dueIn, compactMaxTailAge)
+			}
+			if test.foldsToTheEnd {
+				requireCompactedFrom(t, history.database, history.artifactID, before, end, end)
+			} else {
+				requireRowsAsStored(t, history.database, history.artifactID, before)
+			}
+			waitFor(t, 10*time.Second, "the queue to schedule the document's next check", func() bool {
+				return queueWaitsOn(service, history.artifactID)
+			})
+			if wait := queuedFor(service, history.artifactID); wait < dueIn-time.Minute {
+				t.Fatalf("the queue holds the document for %s, want the %s that the check gave", wait, step.next.after)
+			}
+
+			ageUpdatesThrough(t, history.database, history.artifactID, everyVersion, compactMaxTailAge+time.Minute)
+			from := steps.count()
+			recheckNow(service)
+			steps.await(t, history.artifactID, from, "the queue to fold the edits after the end", func(step compactionStepRecord) bool {
+				return step.next.kind == compactionAgain
+			})
+			if after := storedRows(t, history.database, history.artifactID); len(after) != 1 || after[0].version != before[len(before)-1].version {
+				t.Fatalf("the compacted document holds rows %v, want the head %d alone", rowVersions(after), before[len(before)-1].version)
+			}
+		})
+	}
+}
+
+func queuedFor(service *Service, room string) time.Duration {
+	q := service.compactions
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.rooms[room].at.Sub(q.clock.Now())
 }

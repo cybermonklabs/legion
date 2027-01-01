@@ -151,12 +151,9 @@ business.
    itself, at the head it read, under a message it writes rather than GitHub's default; it lands
    under the repository's own rules. The merge closes nothing by itself: the issue waits for its
    checks, and the coordinator writes no status for the wait.
-7. After the merge, the role `projects.<KEY>.production_check` names — the tester, by default —
-   drives the change in production and records what it observed, as results of the issue's checks
-   and on the pull request. The first read of the issue's checks after the merge starts the first
-   look; after that the agent names its own next look on each `pending` report, and nothing a
-   deployment publishes wakes it. A project that sets `off` opens no check.
-8. When each check of its Verification document passes, with its production check, the coordinator
+7. After the merge, the issue waits for the checks of its Verification document that run after the
+   merge. The coordinator opens no production check and starts no look of one.
+8. When each check of its Verification document passes, the coordinator
    asks Dispatch to close the issue. Dispatch closes it once its pull requests have merged, its
    checks pass and no child, defect or ask of it is open: it is Done. A check that fails after the
    merge is a defect Dispatch records, and the architect plans a new task of the same issue.

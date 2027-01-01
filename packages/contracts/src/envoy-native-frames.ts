@@ -113,7 +113,7 @@ const CANONICAL_TIME =
   /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{0,8}[1-9]))?Z$/;
 const DIGITS_U64 = SEQUENCE_MAX.toString().length;
 const NS_PER_SECOND = 1_000_000_000n;
-const INT64_MAX = 2n ** 63n - 1n;
+export const INT64_MAX = 2n ** 63n - 1n;
 
 export type NativeHeaders = readonly (readonly [name: string, value: string])[];
 
@@ -347,8 +347,6 @@ export function serviceFrameHeaderMaxBytes(contextCap: number): number {
   checkContextCap(contextCap);
   return SESSION_SERVICE_FRAME_HEADER_BASE_BYTES + sessionContextsLineBytes(contextCap);
 }
-
-export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 82_589 + 4_608;
 
 function checkSourceLimit(sourceLimit: number): void {
   if (!Number.isSafeInteger(sourceLimit) || sourceLimit < 1) {

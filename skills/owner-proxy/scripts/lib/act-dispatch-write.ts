@@ -6,10 +6,11 @@ import {
   authenticatedAct,
   decodeDispatchActRead,
   dispatchActJson,
+  dispatchRetryWindowOpen,
 } from "./act-request.ts";
 import { actResult, actText, authorizeAct, transitionAct } from "./act-state.ts";
 import type { ActWrite } from "./act-types.ts";
-import { dispatchCreateKey, dispatchRetryWindowOpen } from "./commands.ts";
+import { dispatchCreateKey } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field, stringField } from "./json.ts";
@@ -85,19 +86,21 @@ export async function sendDispatchCheckpoint(
   const echo = response.headers.get("idempotency-key") === write.key;
   const code = stringField(payload, "code").trim();
   const typed = typeof payload?.error === "string" && code !== "";
+  const success = response.status === (write.path.startsWith("/api/v2/") ? 201 : 200);
   const keyed = echo && typed && response.status === 409;
   const committedWithoutReceipt =
     (keyed && code === "KEY_COMMITTED") ||
     (echo &&
-      response.ok &&
+      success &&
       response.headers.get("idempotency-replayed")?.trim() === "?1" &&
       code === "ANSWER_NOT_KEPT");
   const inFlight = keyed && code === "KEY_IN_FLIGHT";
   const refused =
     echo &&
     typed &&
-    !committedWithoutReceipt &&
-    !inFlight &&
+    code !== "KEY_COMMITTED" &&
+    code !== "KEY_IN_FLIGHT" &&
+    code !== "ANSWER_NOT_KEPT" &&
     ((response.status >= 400 &&
       response.status < 500 &&
       ![401, 408, 429].includes(response.status)) ||
@@ -114,14 +117,17 @@ export async function sendDispatchCheckpoint(
   let outcome = "unsettled";
   if (committedWithoutReceipt) outcome = "committed_no_receipt";
   else if (inFlight) outcome = "in_flight";
-  else if (echo && response.ok && payload && !code) outcome = "receipt";
+  else if (echo && success && payload && !code) outcome = "receipt";
   const ids = field(field(payload, "write_recipients"), "event_ids");
   const sent = await transitionAct(ledger, entry, session, "sent", {
     http_status: response.status,
     dispatch_key_outcome: outcome,
-    ...(outcome === "receipt" && Array.isArray(ids) && { write_event_ids: ids }),
+    ...(outcome === "receipt" && ids !== undefined && { write_event_ids: ids }),
   });
-  return finishAct({ ...finish, entry: sent });
+  return finishAct({
+    ...(outcome === "receipt" || outcome === "committed_no_receipt" ? phase : finish),
+    entry: sent,
+  });
 }
 
 export async function recoverDispatchCheckpoint(

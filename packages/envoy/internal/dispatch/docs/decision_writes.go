@@ -46,7 +46,7 @@ func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error
 		if err != nil {
 			return err
 		}
-		_, err = rewriteLive(doc, nil, func(live *pmdoc.Node) bool {
+		_, err = rewriteLive(doc, func(live *pmdoc.Node) bool {
 			next, took := withoutBlocksFilled(live, dropped)
 			if !took {
 				return false
@@ -131,7 +131,7 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 		if err != nil {
 			return err
 		}
-		_, err = rewriteLive(doc, nil, func(live *pmdoc.Node) bool {
+		_, err = rewriteLive(doc, func(live *pmdoc.Node) bool {
 			for _, block := range added {
 				id := block.ID()
 				if blockIDHeld(live, id) {
@@ -273,8 +273,8 @@ func (r *issueRestore) refuseUnwrittenReadings() error {
 		}
 		id := converted.reading.ID()
 		if !r.readingsWritten[converted.askDocument.id][id] {
-			return fmt.Errorf("the decisions step wrote the reading of the section %q of %s into no block: %s holds no ask block %s to take it, so it converts nothing of %s this pass",
-				converted.section.title, r.decisions.address, converted.askDocument.address, converted.askBlock, r.issue)
+			return fmt.Errorf("the decisions step wrote the reading of the section %s of %s into no block: %s holds no ask block %s to take it, so it converts nothing of %s this pass",
+				converted.section.headingID(), r.decisions.address, converted.askDocument.address, converted.askBlock, r.issue)
 		}
 	}
 	return nil
@@ -297,7 +297,7 @@ func (r *issueRestore) writePresentDocuments(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			_, err = rewriteLive(doc, nil, func(live *pmdoc.Node) bool {
+			_, err = rewriteLive(doc, func(live *pmdoc.Node) bool {
 				return r.writePresent(id, live, edits, withAsk)
 			})
 			return err
@@ -358,7 +358,7 @@ func withDecisionsPartBlocks(children, blocks []*pmdoc.Node, pointer func(*pmdoc
 
 // kept for one release: decisions-step
 func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBlock, nodes map[string]askNodeAnswer) (*pmdoc.Node, error) {
-	decided := model.NewAskEditPrevious(restore.row)
+	decided := restore.row.Previous()
 	attrs := pmdoc.Attrs{BlockID: pmdoc.Some(restore.id)}
 	values := pmdoc.AskOfValues(&attrs.Block)
 	values.SetUrgency(pmdoc.AskUrgency(decided.Urgency))

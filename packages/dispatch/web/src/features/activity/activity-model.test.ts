@@ -243,9 +243,9 @@ function commentDelivery(receipt: {
   };
 }
 
-test("a mention receipt says whether the mention reached its target", () => {
+test("a mention receipt says whether the mention was sent to its target", () => {
   expect(activityDescription(commentDelivery({ state: "sent" }))).toEqual([
-    "delivered a comment mention to session:planner",
+    "sent a comment mention to session:planner",
   ]);
   expect(activityDescription(commentDelivery({ state: "failed" }))).toEqual([
     "could not deliver a comment mention to session:planner",
@@ -254,7 +254,7 @@ test("a mention receipt says whether the mention reached its target", () => {
     "queued a comment mention for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
   ]);
   expect(activityDescription(commentDelivery({ duplicate: true, state: "sent" }))).toEqual([
-    "already delivered a comment mention to session:planner",
+    "already sent a comment mention to session:planner",
   ]);
   expect(activityDescription(commentDelivery({ duplicate: true, state: "queued" }))).toEqual([
     "queued a comment mention for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
@@ -307,8 +307,10 @@ function messageDelivery(
   };
 }
 
-test("a message receipt says a queued message waits for the stopped session", () => {
-  expect(activityDescription(messageDelivery("sent"))).toEqual(["delivered a message"]);
+test("a message receipt says a sent message was sent, and a queued one waits for the stopped session", () => {
+  expect(activityDescription(messageDelivery("sent"))).toEqual([
+    "sent a message to session:planner",
+  ]);
   expect(activityDescription(messageDelivery("queued"))).toEqual([
     "queued a message for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
   ]);
@@ -476,5 +478,30 @@ test("an event of a type this build does not know reads as its type", () => {
   const items = buildActivityItems({ events: [event], lastReadSeq: 1, today: "2026-10-25" });
   expect(items.flatMap((item) => (item.kind === "event" ? [item.description] : []))).toEqual([
     ["recorded event artifact.archived"],
+  ]);
+});
+
+test("a row that stands for an event its reader may not see draws no line", () => {
+  const rows = [
+    message(1, "2026-10-25T09:00:00Z"),
+    { ...message(2, "2026-10-26T09:00:00Z"), payload: {}, type: "event.withheld" },
+    message(3, "2026-10-25T10:00:00Z"),
+  ] as DispatchEvent[];
+  const items = buildActivityItems({ events: rows, lastReadSeq: 3, today: "2026-10-27" });
+  expect(items.map((item) => (item.kind === "event" ? item.seq : item.kind))).toEqual([
+    "day-divider",
+    3,
+    1,
+  ]);
+});
+
+test("a result that its reader may not see reads as a result of the check alone", () => {
+  const check = { result_id: "res-1", check_issue: "CORE-1", check_block_id: "k1" };
+  const cut = (type: string, payload: object = check) =>
+    activityDescription({ ...projectEvent, issue_key: "CORE-1", payload, type } as DispatchEvent);
+  expect(cut("result.recorded")).toEqual(["recorded a result for check k1"]);
+  expect(cut("result.retracted")).toEqual(["retracted a result of check k1"]);
+  expect(cut("result.superseded", { ...check, supersedes: "res-0" })).toEqual([
+    "replaced the result for check k1",
   ]);
 });

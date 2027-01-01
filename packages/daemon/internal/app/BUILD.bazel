@@ -38,10 +38,12 @@ go_test(
     srcs = [
         "app_test.go",
         "main_test.go",
+        "private_names_retired_test.go",
         "start_test.go",
     ],
     embed = [":app"],
     deps = [
+        "//packages/daemon/internal/app/legiontest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/control",
         "//packages/daemon/internal/execfile",

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -43,14 +44,14 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	handler, _, cookie, asPerson, _ := testserver.NewCookieServerOn(t, database, 0)
-	if created := asPerson(http.MethodPost, "/api/v1/projects", map[string]string{"key": "EXP", "name": "Expiry"}); created.Code != http.StatusCreated {
+	if created := asPerson(http.MethodPost, "/api/v2/projects", map[string]string{"key": "EXP", "name": "Expiry"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", created.Code, created.Body.String())
 	}
 	expiry := testserver.DatabaseNow(t, database.Pool).Add(6*24*time.Hour + 123456*time.Microsecond)
 	mint := func(name string, scopes []string, expiresAt time.Time) apitest.AgentTokenResponse {
 		t.Helper()
-		minted := asPerson(http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
-			"name": name, "scopes": scopes, "expires_at": core.TimestampValueForTest(expiresAt),
+		minted := asPerson(http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
+			"name": name, "scopes": scopes, "expires_at": apiform.Timestamp(expiresAt),
 		})
 		if minted.Code != http.StatusCreated {
 			t.Fatalf("mint %q: status=%d body=%s", name, minted.Code, minted.Body.String())
@@ -59,14 +60,14 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	}
 	listedExpiry := func(id string) string {
 		t.Helper()
-		listed := asPerson(http.MethodGet, "/api/v1/me/agent-tokens", nil)
+		listed := asPerson(http.MethodGet, "/api/v2/me/agent-tokens", nil)
 		if listed.Code != http.StatusOK {
 			t.Fatalf("list the person's tokens: status=%d body=%s", listed.Code, listed.Body.String())
 		}
-		for _, token := range apitest.DecodeBody[[]struct {
+		for _, token := range apitest.DecodeBody[core.PageForTest[struct {
 			ID        string `json:"id"`
 			ExpiresAt string `json:"expires_at"`
-		}](t, listed) {
+		}]](t, listed).Items {
 			if token.ID == id {
 				return token.ExpiresAt
 			}
@@ -79,14 +80,14 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	other := mint("other", []string{model.ScopePerson}, expiry.Add(24*time.Hour))
 	readOnly := mint("read-only", []string{model.ScopeRead}, expiry)
 	revoked := mint("revoked", []string{model.ScopePerson}, expiry)
-	if response := asPerson(http.MethodDelete, "/api/v1/me/agent-tokens/"+revoked.ID, nil); response.Code != http.StatusNoContent {
+	if response := asPerson(http.MethodDelete, "/api/v2/me/agent-tokens/"+revoked.ID, nil); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the token: status=%d body=%s", response.Code, response.Body.String())
 	}
 	expired := mint("expired", []string{model.ScopePerson}, expiry)
 	setTokenExpiry(t, database, tokenKinds[0], expired.ID, testserver.DatabaseNow(t, database.Pool).Add(-time.Minute))
 	writingExpiry, otherExpiry, readOnlyExpiry := listedExpiry(writing.ID), listedExpiry(other.ID), listedExpiry(readOnly.ID)
-	if writingExpiry != core.TimestampValueForTest(expiry) {
-		t.Fatalf("the list answers expires_at %s for the token minted to expire at %s", writingExpiry, core.TimestampValueForTest(expiry))
+	if writingExpiry != apiform.Timestamp(expiry) {
+		t.Fatalf("the list answers expires_at %s for the token minted to expire at %s", writingExpiry, apiform.Timestamp(expiry))
 	}
 
 	server := httptest.NewServer(handler)
@@ -185,7 +186,7 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 			return answeredBy(apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues", issueBody, writing.Token))
 		}, http.StatusCreated, "", writingExpiry, false},
 		{"a token that writes, on a write the route's scope gate refuses", func(t *testing.T) tokenAnswered {
-			return answeredBy(apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "another"}, writing.Token))
+			return answeredBy(apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": "another"}, writing.Token))
 		}, http.StatusForbidden, "", writingExpiry, false},
 		{"a token that writes, replaying another token's keyed write", func(t *testing.T) tokenAnswered {
 			storedBy(t, http.MethodPost, "/api/v1/issues", replayBody, "k1", http.StatusCreated)
@@ -216,7 +217,7 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 			return keyed(t, http.MethodPost, "/api/v1/issues", olderBody, "k3", bearer(other.Token))
 		}, http.StatusCreated, "", otherExpiry, true},
 		{"a read-only token, on a read", func(t *testing.T) tokenAnswered {
-			return answeredBy(apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, readOnly.Token))
+			return answeredBy(apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, readOnly.Token))
 		}, http.StatusOK, "", readOnlyExpiry, false},
 		{"a read-only token, on a write the read-only gate refuses", func(t *testing.T) tokenAnswered {
 			return answeredBy(apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues", issueBody, readOnly.Token))
@@ -242,20 +243,20 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 			return answered
 		}, http.StatusSwitchingProtocols, "", writingExpiry, false},
 		{"the person's session cookie", func(*testing.T) tokenAnswered {
-			return answeredBy(asPerson(http.MethodGet, "/api/v1/whoami", nil))
+			return answeredBy(asPerson(http.MethodGet, "/api/v2/me", nil))
 		}, http.StatusOK, "", "", false},
 		{"the person's session cookie, replaying a token's keyed write", func(t *testing.T) tokenAnswered {
 			storedBy(t, http.MethodPost, "/api/v1/issues", replayBody, "k1", http.StatusCreated)
 			return keyed(t, http.MethodPost, "/api/v1/issues", replayBody, "k1", withCookie)
 		}, http.StatusCreated, "", "", true},
 		{"the shared token", func(t *testing.T) tokenAnswered {
-			return answeredBy(apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "agent-token"))
+			return answeredBy(apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, "agent-token"))
 		}, http.StatusOK, "", "", false},
 		{"a revoked token", func(t *testing.T) tokenAnswered {
-			return answeredBy(apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, revoked.Token))
+			return answeredBy(apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, revoked.Token))
 		}, http.StatusUnauthorized, "TOKEN_REVOKED", "", false},
 		{"an expired token", func(t *testing.T) tokenAnswered {
-			return answeredBy(apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, expired.Token))
+			return answeredBy(apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, expired.Token))
 		}, http.StatusUnauthorized, "TOKEN_EXPIRED", "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -291,8 +292,8 @@ func TestARepeatedKeyAnswersAnAskItsTokenMayNotReadAsAMissingOne(t *testing.T) {
 	now := testserver.DatabaseNow(t, rig.Database.Pool)
 	mint := func(name string, projects []string, lifetime time.Duration) askToken {
 		t.Helper()
-		expires := core.TimestampValueForTest(now.Add(lifetime))
-		minted := rig.AsPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+		expires := apiform.Timestamp(now.Add(lifetime))
+		minted := rig.AsPerson(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 			"name": name, "scopes": []string{model.ScopePerson}, "projects": projects, "expires_at": expires,
 		})
 		apitest.RequireTaken(t, "mint "+name, minted, http.StatusCreated)

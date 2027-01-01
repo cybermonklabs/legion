@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -49,7 +50,7 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 			rig := newRelayRig(t, listener)
 			earlier := appendEvent(t, rig.database, rig.broker, model.Event{
 				IssueKey: new(relayIssue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "An earlier word on T-1."},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "An earlier word on T-1."}},
 			})
 			comment := rig.mention(t, "Whoever takes the review first, a word.", nil, "role:"+role)
 			intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
@@ -87,8 +88,8 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 			})
 
 			if sends := listener.sendsUnder(key); len(sends) != 1 || sends[0].role != role || sends[0].session != "" ||
-				sends[0].answered != sendKeptPrefix+roleTopic {
-				t.Fatalf("the listener took %v under the mention's key, want one publish kept on %s (it took %v in all)", sends, roleTopic, listener.allSends())
+				sends[0].answered != sendKeptPrefix+subjectnamestest.RoleTopic(role) {
+				t.Fatalf("the listener took %v under the mention's key, want one publish kept on %s (it took %v in all)", sends, subjectnamestest.RoleTopic(role), listener.allSends())
 			}
 			attempt := commentAttempt(t, rig.database, comment, "role:"+role, 1)
 			if attempt.state != model.DeliveryStateQueued || attempt.sessionID != nil {

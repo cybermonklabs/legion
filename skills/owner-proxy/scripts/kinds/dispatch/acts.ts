@@ -153,9 +153,13 @@ export async function verifyDispatchAct(
     !(ask.answer === null ? ask.state !== "answered" : completeAnswer(ask.answer)) ||
     !history.every(completeAnswer)
   ) {
-    return { status: "unknown", reason: "Dispatch did not return the complete requested ask and answer history" };
+    return {
+      status: "unknown",
+      reason: "Dispatch did not return the complete requested ask and answer history",
+    };
   }
-  if (target.artifact) await readAsk(target, (requested) => (requested === path ? Promise.resolve(envelope) : get(requested)));
+  if (target.artifact)
+    await readAsk(target, async (requested) => (requested === path ? envelope : get(requested)));
   const unknown = {
     status: "unknown",
     reason: "The Dispatch answer could not be attributed to this session and credential",
@@ -174,25 +178,32 @@ export async function verifyDispatchAct(
   if (!expectedToken.trim() || !expectedSession.trim()) return unknown;
   const found = new Map<string, unknown>();
   for (const answer of [ask.answer, ...history]) {
-    const at = stringField(answer, "at");
-    const act = field(answer, "act");
     if (
-      matchesActText(field(answer, "text"), ctx.text) &&
-      isDeepStrictEqual(field(answer, "selected") ?? [], selected) &&
-      stringField(answer, "user").toLowerCase() === ctx.config.owner.email.toLowerCase()
+      !matchesActText(field(answer, "text"), ctx.text) ||
+      !isDeepStrictEqual(field(answer, "selected") ?? [], selected) ||
+      stringField(answer, "user").toLowerCase() !== ctx.config.owner.email.toLowerCase()
+    )
+      continue;
+    const act = field(answer, "act");
+    const session = stringField(act, "session");
+    const token = stringField(act, "token_id");
+    if (session === expectedSession && token === expectedToken) {
+      const at = stringField(answer, "at");
+      if (!found.has(at)) found.set(at, answer);
+    } else if (
+      act &&
+      (!session || session === expectedSession) &&
+      (!token || token === expectedToken)
     ) {
-      if (ownsAct(ctx, act, expectedToken)) found.set(at, found.get(at) ?? answer);
-      else if (
-        act &&
-        (stringField(act, "session") === "" || stringField(act, "token_id") === "") &&
-        ["", expectedSession].includes(stringField(act, "session")) &&
-        ["", expectedToken].includes(stringField(act, "token_id"))
-      )
-        return unknown;
+      return unknown;
     }
   }
-  if (found.size === 0)
-    return { status: "missing", reason: "Dispatch showed no matching answer in the requested ask's history" };
+  if (found.size === 0) {
+    return {
+      status: "missing",
+      reason: "Dispatch showed no matching answer in the requested ask's history",
+    };
+  }
   const [match] = found;
   if (found.size !== 1 || !match) return unknown;
   const [acted_at, answer] = match;

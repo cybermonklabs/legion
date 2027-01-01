@@ -225,7 +225,7 @@ func (r *WindowReconcile) readReadinessCensus(ctx context.Context, repo windowRe
 				} `json:"pullRequests"`
 			} `json:"repository"`
 		}
-		started, err := r.query(ctx, repo.windowRepo, query, map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
+		started, err := r.query(ctx, repo.windowRepo, query, windowPageVariables{Owner: repo.owner, Name: repo.name, Cursor: cursor}, &data, cost)
 		if err != nil {
 			return windowReadinessCensus{}, err
 		}
@@ -340,6 +340,10 @@ type windowReadinessSubject struct {
 	started time.Time
 }
 
+type windowReadFailure struct{ error }
+
+func (f windowReadFailure) Unwrap() error { return f.error }
+
 func readinessCoverageError(uncovered map[int]error) error {
 	if len(uncovered) == 0 {
 		return nil
@@ -350,14 +354,13 @@ func readinessCoverageError(uncovered map[int]error) error {
 
 func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int,
 	expected map[int]windowReadinessCensusHead, cost *windowPassCost) (map[int]error, error) {
-	vars := map[string]any{"owner": repo.owner, "name": repo.name}
+	vars := windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: numbers}
 	var declared, fields strings.Builder
-	for i, number := range numbers {
+	for i := range numbers {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
 		selection := windowReadinessIdentity + windowReadinessSelection +
 			` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, selection)
-		vars["n"+strconv.Itoa(i)] = number
 	}
 	var data windowDirectRead
 	started, err := r.query(ctx, repo.windowRepo, `query($owner:String!,$name:String!`+declared.String()+`){
@@ -371,10 +374,17 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 	observations := make([]windowReadinessSubject, 0, len(numbers))
 	missing := map[int]error{}
 	for i, number := range numbers {
-		p := data.Repository.Pulls["p"+strconv.Itoa(i)]
+		alias := "p" + strconv.Itoa(i)
+		p := data.Repository.Pulls[alias]
 		if p == nil || p.Number != number || p.Refused != "" {
 			missing[number] = fmt.Errorf("the batch did not answer #%d", number)
+			if failure := data.Repository.failures[alias]; failure != nil {
+				cost.leftUnreadError(repo.full, number, "GitHub refused the read of the pull request", windowReadFailure{failure}, "github_readiness_pull")
+			}
 			continue
+		}
+		if failure := data.Repository.stackFailures[alias]; failure != nil {
+			cost.leftUnreadError(repo.full, number, "GitHub refused the stack of the pull request", windowReadFailure{failure}, "github_readiness_stack")
 		}
 		if head, ok := expected[number]; ok && (p.State != "OPEN" || head != repo.censusHead(*p)) {
 			missing[number] = fmt.Errorf("the batch did not answer the listed pull request, head and target branch of #%d", number)
@@ -408,12 +418,22 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		}
 		var observation *mergewindow.GitHubReadiness
 		var verified map[windowReadinessReviewProof]bool
+		var reviewsFailed bool
 		if p.State == "OPEN" {
 			observation = r.githubReadiness(ctx, repo, p, subject.started, cost)
 			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
-				_ = r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost)
+				if err := r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost); errors.As(err, new(windowReadFailure)) {
+					reviewsFailed = true
+					cost.leftUnreadError(repo.full, p.Number, "could not read a page of the readiness reviews", err, "github_readiness_reviews")
+				}
 				if !p.ReviewsUnread {
-					observation.HeadApprovals, observation.AllApprovalsCurrent = currentHeadApprovals(p)
+					classicOff := false
+					if rules := observation.Rules; rules != nil && !rules.Reviews.LastPushApproval && slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool {
+						return v.State == "APPROVED" && v.Commit != nil && v.Commit.OID != p.Head
+					}) {
+						classicOff = r.readinessClassicOff(ctx, repo.windowRepo, rules.Ref, cost)
+					}
+					observation.HeadApprovals, observation.AllApprovalsCurrent = readinessApprovals(p, observation.Rules, classicOff)
 					verified = r.readVerifiedReadinessReviews(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
 				}
 			}
@@ -426,7 +446,11 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			if observation == nil {
 				incomplete[p.Number] = fmt.Errorf("#%d has no observation for its head and target base", p.Number)
 			} else if p.ReviewsUnread {
-				incomplete[p.Number] = fmt.Errorf("#%d: %s", p.Number, p.Causes[mergewindow.UnreadReviews])
+				cause := p.Causes[mergewindow.UnreadReviews]
+				if reviewsFailed {
+					cause = "the read of a page of its reviews failed"
+				}
+				incomplete[p.Number] = fmt.Errorf("#%d: %s", p.Number, cause)
 			} else {
 				incomplete[p.Number] = fmt.Errorf("evidence of #%d (review %q, conflict %q, rules %t, head checks %t, merge checks %t)",
 					p.Number, observation.Review, observation.Conflict, observation.Rules != nil, observation.HeadChecks != nil, observation.MergeChecks != nil)
@@ -436,7 +460,8 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 	return incomplete, nil
 }
 
-func currentHeadApprovals(p windowGitHubPull) (count int, allCurrent bool) {
+func readinessApprovals(p windowGitHubPull, rules *mergewindow.GitHubReadinessRules, classicOff bool) (count int, allCurrent bool) {
+	anyCommit := rules != nil && !rules.Reviews.LastPushApproval && classicOff
 	approvals := make(map[string]bool)
 	allCurrent = true
 	for _, review := range p.Reviews.Nodes {
@@ -446,7 +471,7 @@ func currentHeadApprovals(p windowGitHubPull) (count int, allCurrent bool) {
 		if !review.opinion() || review.Author.Login == "" || review.Commit.OID == "" {
 			return 0, false
 		}
-		if review.Commit.OID != p.Head {
+		if review.Commit.OID != p.Head && !anyCommit {
 			allCurrent = false
 			continue
 		}

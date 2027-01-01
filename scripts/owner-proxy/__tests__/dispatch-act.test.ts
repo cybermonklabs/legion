@@ -212,12 +212,20 @@ test("a saved Dispatch receipt links to the event that carries the original deci
   }
 });
 
-test("an otherwise complete read cannot confirm a different selected option", async () => {
+test("a source answer and event agreeing on a different option cannot confirm the verdict", async () => {
   const act = { session: judge, token_id: token };
   const answer = { user: owner, selected: ["Later"], text: words, at, act };
   const result = await verifyDispatchAct(fixture({ write_event_ids: [2712] }), async (path) => {
-    expect(path).toBe(readPath);
-    return { ask: { ...waiting, state: "answered", answer }, answers: [answer] };
+    if (path === readPath)
+      return { ask: { ...waiting, state: "answered", answer }, answers: [answer] };
+    if (!path.startsWith("/api/v2/events/2712?")) throw new Error(`Unexpected path ${path}`);
+    return {
+      id: 2712,
+      type: "ask.answered",
+      project: "DEMO",
+      actor: { kind: "user", id: owner, act },
+      payload: { id: askId, answer },
+    };
   });
   expect(result.status).toBe("missing");
 });
@@ -268,10 +276,11 @@ test("confirmation identifies the original answer after the source changes", asy
   }));
   expect(onlyOther.status).toBe("missing");
   const differentToken = { ...answer, act: { session: judge, token_id: "another-token" } };
-  expect(
-    (await verifyDispatchAct(fixture(), async () => ({ ask: changed, answers: [differentToken] })))
-      .status
-  ).toBe("missing");
+  const onlyDifferentToken = await verifyDispatchAct(fixture(), async () => ({
+    ask: changed,
+    answers: [differentToken, correction],
+  }));
+  expect(onlyDifferentToken.status).toBe("missing");
   const missingEvent = await verifyDispatchAct(fixture(), async () => ({
     ask: changed,
     answers: [{ ...answer, id: "native-block-only" }],
@@ -337,7 +346,8 @@ test("a committed receipt lookup stops after four full index pages", async () =>
   const match = await verifyDispatchAct(
     fixture({ source_event_head: 2690, dispatch_key_outcome: "committed_no_receipt" }),
     async (path) => {
-      if (path === readPath) return { ask: { ...waiting, state: "answered", answer }, answers: [answer] };
+      if (path === readPath)
+        return { ask: { ...waiting, state: "answered", answer }, answers: [answer] };
       const url = new URL(path, "https://dispatch.example");
       expect(url.pathname).toBe("/api/v1/events/log");
       const cursor = Number(url.searchParams.get("after"));

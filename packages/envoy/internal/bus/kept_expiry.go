@@ -18,17 +18,57 @@ import (
 
 const KeptRoleWindowMax = 3 * time.Hour
 
+// KeptCopyMargin is how much of its hour an event's old kept copy must have left to serve for the copy
+// that Dispatch's outbox keeps again. The notice of the copy's end is passed over while the event has no
+// record, so the copy must outlive the batch that writes the record: every send of a chain as long as a
+// batch, each answered at the end of its wait, and then the record.
+const KeptCopyMargin = 46 * time.Minute
+
+// KeptCopyStoreWait is the longest that one keep of Dispatch's outbox waits for the stream when it meets
+// one ended copy: the answer that names the copy, the read of it, and the answer to the next store.
+const KeptCopyStoreWait = 3 * publishAcknowledgementTimeout
+
+// KeptCopyStart is when the message of a kept copy was first kept, which a takeover's copy carries.
+func KeptCopyStart(stored StoredMessage) time.Time {
+	if !stored.Keep.Since.IsZero() {
+		return stored.Keep.Since
+	}
+	return stored.Time
+}
+
+// KeptCopyWindow is how long a copy is kept: the keep time that its sender asked for, else usual.
+func KeptCopyWindow(stored StoredMessage, usual time.Duration) time.Duration {
+	if stored.Keep.For > 0 {
+		return stored.Keep.For
+	}
+	return usual
+}
+
+// KeptCopyDeadline is the end of a copy's keep.
+func KeptCopyDeadline(stored StoredMessage, usual time.Duration) time.Time {
+	return KeptCopyStart(stored).Add(KeptCopyWindow(stored, usual))
+}
+
+// KeptCopyExpired reports whether a copy's keep has ended at now.
+func KeptCopyExpired(now time.Time, stored StoredMessage, usual time.Duration) bool {
+	return now.After(KeptCopyDeadline(stored, usual))
+}
+
 const KeptKeepForHeader = "Envoy-Keep-For"
 
 const KeptKeepKeyHeader = "Envoy-Keep-Key"
 
 type Keep struct {
-	For      time.Duration
-	Key      string
-	Since    time.Time
-	Receipts bool
-	Receipt  KeptReceipt
-	Origin   string
+	For         time.Duration
+	Key         string
+	Since       time.Time
+	Receipts    bool
+	Keyed       bool
+	Receipt     KeptReceipt
+	Origin      string
+	Copy        *KeptCopyIdentity
+	CopyInvalid bool
+	WriterCopy  *KeptCopyIdentity
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
 	// header took it past the server's max payload, and is given that copy. No header carries it.
 	OriginDropped func(contracts.Envelope)
@@ -37,6 +77,7 @@ type Keep struct {
 const (
 	KeptSinceHeader          = "Envoy-Keep-Since"
 	KeptReceiptsHeader       = "Envoy-Keep-Receipts"
+	KeptKeyedHeader          = "Envoy-Keep-Keyed"
 	KeptReceiptIDHeader      = "Envoy-Receipt-Id"
 	KeptReceiptKeyHeader     = "Envoy-Receipt-Key"
 	KeptReceiptRoleHeader    = "Envoy-Receipt-Role"
@@ -63,7 +104,13 @@ func ForwardKeep(origin string, keep Keep) Keep {
 }
 
 func KeepOf(subject string, header nats.Header) Keep {
+	if !keepHeadersTrusted(subject) {
+		return Keep{Origin: subject}
+	}
 	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
+	if _, _, kept := ParseKeptRoleSubject(subject); kept {
+		keep.Keyed = header.Get(KeptKeyedHeader) == "true"
+	}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
 	}
@@ -74,13 +121,21 @@ func KeepOf(subject string, header nats.Header) Keep {
 	if keepFor, ok := ParseKeepFor(header.Get(KeptKeepForHeader)); ok {
 		keep.For, keep.Key = keepFor, header.Get(KeptKeepKeyHeader)
 	}
-	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && originHeaderTrusted(subject) {
+	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && OriginHeaderTrusted(subject) {
 		keep.Origin = origin
 	}
+	keep.Copy, keep.CopyInvalid = keptIdentityOf(subject, header)
 	return keep
 }
 
-func originHeaderTrusted(subject string) bool {
+func keepHeadersTrusted(subject string) bool {
+	form, ok := contracts.PerSessionFormOf(subject)
+	return ok && form.Kind == contracts.PerSessionFormDispatch || OriginHeaderTrusted(subject)
+}
+
+// OriginHeaderTrusted reports whether KeepOf takes the origin of a message stored on subject from
+// its header: on the three-token agent subject and the listener's own lanes.
+func OriginHeaderTrusted(subject string) bool {
 	if session, agent := strings.CutPrefix(subject, contracts.AgentTopicPrefix); agent {
 		return session != "" && !strings.Contains(session, ".")
 	}
@@ -95,15 +150,18 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
+	if k.Receipts || k.Keyed || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
 		if header == nil {
-			header = make(nats.Header, 6)
+			header = make(nats.Header, 7)
 		}
 		if !k.Since.IsZero() {
 			header.Set(KeptSinceHeader, strconv.FormatInt(k.Since.UnixMilli(), 10))
 		}
 		if k.Receipts {
 			header.Set(KeptReceiptsHeader, "true")
+		}
+		if k.Keyed {
+			header.Set(KeptKeyedHeader, "true")
 		}
 		if k.Receipt.ID != "" {
 			header.Set(KeptReceiptIDHeader, k.Receipt.ID)
@@ -133,11 +191,17 @@ func ParseKeepFor(raw string) (time.Duration, bool) {
 
 const KeptExpiredSubjectPrefix = KeptTopicPrefix + "expired."
 
+// KeptExpiredSubject names the lane of the notices that a kept message of role expired, or that lane
+// of every role for role ">".
 func KeptExpiredSubject(role string) string {
 	return KeptExpiredSubjectPrefix + role
 }
 
 const PublishDedupePrefix = "publish."
+
+// DispatchTakeoverKeyPrefix opens the dedupe key of a takeover's copy of a Dispatch message that went out
+// under a PublishDedupePrefix key.
+const DispatchTakeoverKeyPrefix = PublishDedupePrefix + "takeover."
 
 type KeptCopyKind uint8
 
@@ -180,8 +244,16 @@ func dispatchCopyKind(dedupeKey, sourceEventID string) KeptCopyKind {
 		return KeptCopyDispatchDelivery
 	case !routeKey && !delivers:
 		return KeptCopyOutbox
+	case strings.HasPrefix(dedupeKey, DispatchTakeoverKeyPrefix) && NamesDispatchEvent(sourceEventID):
+		return KeptCopyOutbox
 	}
 	return KeptCopyUnanswered
+}
+
+// NamesDispatchEvent reports whether a source event id is the number of an event in Dispatch's store.
+func NamesDispatchEvent(sourceEventID string) bool {
+	_, err := strconv.ParseUint(sourceEventID, 10, 63)
+	return err == nil
 }
 
 const dispatchPostEventIDPrefix = "dispatch-post:"
@@ -225,6 +297,24 @@ func KeptAttemptMsgID(dedupeKey, role string, attempt int) string {
 	return id + keptAttemptSeparator + strconv.Itoa(attempt)
 }
 
+// CutKeptMsgID splits an id that KeptAttemptMsgID made for role, whatever its attempt, into its
+// dedupe key and what was put behind the id.
+func CutKeptMsgID(msgID, role string) (dedupeKey, rest string, ok bool) {
+	lane := KeptMsgID("", role)
+	at := strings.LastIndex(msgID, lane)
+	if at < 0 {
+		return "", "", false
+	}
+	rest = msgID[at+len(lane):]
+	if attempt, again := strings.CutPrefix(rest, keptAttemptSeparator); again {
+		rest = strings.TrimLeft(attempt, "0123456789")
+		if rest == attempt {
+			return "", "", false
+		}
+	}
+	return msgID[:at], rest, true
+}
+
 func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 	rest, ok := strings.CutPrefix(msgID, KeptMsgID(dedupeKey, role))
 	if !ok {
@@ -234,6 +324,7 @@ func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 	if !ok {
 		return 1
 	}
+	digits, _, _ = strings.Cut(digits, ":")
 	attempt, err := strconv.Atoi(digits)
 	if err != nil || attempt < 2 {
 		return 1
@@ -268,6 +359,7 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
 	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence)
-	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, msgIDHeader(msgID))
+	subject := KeptExpiredSubject(notice.Role)
+	_, err = c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("kept-expiry", msgID)))
 	return err
 }

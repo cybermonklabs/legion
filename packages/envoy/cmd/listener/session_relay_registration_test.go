@@ -139,6 +139,26 @@ func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) 
 		requireFrames(t, []relayedFrame{frame}, item)
 	})
 
+	t.Run("the active pods own late consumer create writes no entry", func(t *testing.T) {
+		t.Parallel()
+		rig := newRelayRigPatient(t)
+		const sessionID = "ses_late_on_active"
+		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+		held := holdCreates(t, rig.sessionConsumerRig, sessionID, nil)
+		landed := make(chan string, 1)
+		rig.deps.consumers.afterLand = func(id string) { landed <- id }
+		answerWhileCreateIsHeld(t, rig, sessionID, held)
+		store := openSessionStore(t, rig.url)
+		before := store.entry(t, sessionID)
+		item, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+		held.let()
+		testwait.Receive(t, "the late create's landing", landed)
+		requireFrames(t, standIn.receive(t, 1), item)
+		if after := store.entry(t, sessionID); after.revision != before.revision {
+			t.Fatalf("the active pod's late create moved its session's entry from revision %d to %d, want no write", before.revision, after.revision)
+		}
+	})
+
 	t.Run("a standby registration repair creates after the active relay ended", func(t *testing.T) {
 		t.Parallel()
 		rig, relayClock := newRelayRigOnFakeClock(t)
@@ -404,6 +424,54 @@ func TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay(t *testing.T) 
 			}
 		})
 	}
+}
+
+func answerWhileCreateIsHeld(t *testing.T, rig *relayRig, sessionID string, held *heldCreates) subscribeAnswer {
+	t.Helper()
+	fake := clocktest.New(time.Now())
+	rig.deps.clock, rig.deps.consumers.clock = fake, fake
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	registerInBackground(rig.sessionConsumerRig, sessionID, answers)
+	testwait.Receive(t, "the registration's create to reach the hub", held.entered)
+	grace := fake.Now().Add(consumerCreateGrace)
+	fake.AwaitArmedAt(t, "the registration's grace for its create", grace)
+	fake.Set(grace)
+	return decodeSubscribed(t, "the registration whose create is held", testwait.Receive(t, "the registration's answer", answers))
+}
+
+func TestAConsumerCreatedPastItsBoundIsRelayedWithoutAnotherRegistration(t *testing.T) {
+	t.Parallel()
+	rig, relayClock := newRelayRigOnFakeClock(t)
+	const sessionID = "ses_created_past_bound"
+	agent := contracts.LegacyAgentSubject(sessionID)
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	held := holdCreates(t, rig.sessionConsumerRig, sessionID, errors.New("the hub answered no create in this test"))
+	answer := answerWhileCreateIsHeld(t, rig, sessionID, held)
+	item, _ := rig.storeEvent(t, agent)
+	awaitLogLine(t, rig, "session relay paused: the session's consumer create is in flight")
+	held.let()
+	awaitLines(t, rig, relayFoundNoConsumer, sessionID, 1)
+	if _, err := rig.consumers.Ensure(testwait.Context(t), sessionID, []string{agent}, answer.Delivery.ConsumerStart); err != nil {
+		t.Fatalf("finish the create of %s after its bound: %v", sessionID, err)
+	}
+	lookForConsumer(t, relayClock, relayClock.Now(), 0)
+	requireFrames(t, standIn.receive(t, 1), item)
+}
+
+func TestARegistrationsRepairThatMakesTheConsumerStartsTheRelayThatEndedMeanwhile(t *testing.T) {
+	t.Parallel()
+	m := startMissingConsumer(t)
+	outlastMissingConsumer(t, m.fake, m.missed)
+	m.awaitRelayEnded(t)
+	delivery := m.deps.consumers
+	floor := repairFloor{seq: m.floor, created: m.entry(t, m.sessionID).ConsumerCreatedAt}
+	unlock := delivery.locks.lock(m.sessionID)
+	repair := delivery.confirmRegistered(testwait.Context(t), m.deps, m.sessionID, floor, &unlock)
+	unlock()
+	if !repair.created {
+		t.Fatalf("the registration's repair ended %+v, want the missing consumer made", repair)
+	}
+	m.requireRelayed(t)
 }
 
 func TestALateConsumerCreateRewritesOnlyTheEntryThatStillStands(t *testing.T) {

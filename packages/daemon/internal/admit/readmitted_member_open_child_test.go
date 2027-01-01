@@ -260,11 +260,11 @@ func TestACarriedOrphansEarlierWorkerIsStoppedWhenItLeavesItsTree(t *testing.T) 
 	until := fixedNow.Add(-time.Minute)
 	parent := coRoot
 	putIssue(t, pool, record.Issue{Key: coRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
-		Title: coRoot, Tree: coRoot, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 1, LingerUntil: &until})
+		Title: coRoot, Tree: coRoot, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 4, LingerUntil: &until})
 	seedGate(t, pool, record.DesignGate{Issue: coRoot, ArtifactID: "artifact-500", LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
 	putIssue(t, pool, record.Issue{Key: coOrphan, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: coOrphan, Tree: coRoot, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-		Rank: "B", LastDispatchSeq: 1})
+		Rank: "B", LastDispatchSeq: 3})
 	worker := putWorkerClaim(t, pool, coRoot, coOrphan, claim.RoleImplementer, 1, supervise.StateWorking)
 	markGivenEntry(t, pool, worker, 1)
 	spSeedPhase(t, pool, record.PhaseRow{Issue: coOrphan, Role: claim.RoleImplementer, Claim: worker})
@@ -274,15 +274,14 @@ func TestACarriedOrphansEarlierWorkerIsStoppedWhenItLeavesItsTree(t *testing.T) 
 			t.Fatalf("hand %s over from %s: %v", coOrphan, coRoot, err)
 		}
 	})
-	seedMirrorChild(t, pool, coOrphan, "todo", coRoot)
-	seedMirrorChild(t, pool, coOpenChild, "backlog", coOrphan)
+	seedMirrorChildAt(t, pool, coOrphan, "in_progress", coRoot, 3)
+	seedMirrorChildAt(t, pool, coOpenChild, "backlog", coOrphan, 2)
 	if earlier := entryRun(t, pool, coOrphan, claim.RoleImplementer); earlier.Mark != record.RunOpen || earlier.Ref.Generation() != 1 ||
 		earlier.Entry.Entry != 1 || earlier.Claim != worker {
 		t.Fatalf("the implementer's run before the hand-over = %+v, want generation 1's open run of entry 1 on %s", earlier, worker)
 	}
 
-	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: coOrphan, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: coOrphan, Parent: coRoot, Rank: "B", HandedOver: true, DaemonActor: true}, admission.engine)
+	applyMirrored(t, pool, admission, "handover", handOverEvent(coOrphan, coRoot, 4), admission.engine)
 	spPass(t, pool, admission)
 
 	orphan := issue(t, pool, coOrphan)

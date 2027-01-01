@@ -39,10 +39,27 @@ test("the arrows go round the tabs, Home and End go to the ends, and a key with 
   expect(press("ArrowRight")).toEqual(["Overview", true]);
   expect(press("End")).toEqual(["Files", true]);
   expect(press("Home")).toEqual(["Overview", true]);
+  expect(press("Home")).toEqual(["Overview", true]);
   expect(press("j")).toEqual(["Overview", false]);
   for (const modifier of ["altKey", "ctrlKey", "metaKey", "shiftKey"]) {
     expect(press("ArrowRight", { [modifier]: true }), modifier).toEqual(["Overview", false]);
   }
+});
+
+test("a tab's panel is a Tab stop unless the page says otherwise", () => {
+  render(
+    <>
+      <Tabs value="overview">
+        <TabPanel value="overview">Words alone</TabPanel>
+      </Tabs>
+      <Tabs value="overview">
+        <TabPanel tabIndex={-1} value="overview">
+          A form with its own stops
+        </TabPanel>
+      </Tabs>
+    </>
+  );
+  expect(screen.getAllByRole("tabpanel").map((panel) => panel.tabIndex)).toEqual([0, -1]);
 });
 
 test("a key that the page has handled on a tab does not move the focus again", () => {
@@ -61,14 +78,16 @@ test("a key that the page has handled on a tab does not move the focus again", (
   expect(document.activeElement).toBe(tab("Overview"));
 });
 
-test("the Tab key stops once, at the tab that had the focus last, and at another tab once that one is selected", () => {
+test("the Tab key stops once, at the tab that has the focus, and at the selected tab once the focus has left the list", () => {
   render(<Three />);
   expect(stops()).toEqual(["Overview"]);
   act(() => tab("Overview").focus());
   fireEvent.keyDown(tab("Overview"), { key: "ArrowRight" });
   expect(stops()).toEqual(["Notes"]);
-  act(() => tab("Notes").blur());
-  expect(stops()).toEqual(["Notes"]);
+  fireEvent.keyDown(tab("Notes"), { key: "ArrowRight" });
+  expect(stops()).toEqual(["Files"]);
+  act(() => tab("Files").blur());
+  expect(stops()).toEqual(["Overview"]);
   fireEvent.click(tab("Files"));
   expect(stops()).toEqual(["Files"]);
 });

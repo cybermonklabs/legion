@@ -87,7 +87,7 @@ func (rig *PrivateProjectRig) SweepSend(t *testing.T, token, method, path string
 			Code string `json:"code"`
 		}
 		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-			code = "NOT_JSON"
+			code = apitest.SweepNotJSON
 		} else {
 			code = body.Code
 		}

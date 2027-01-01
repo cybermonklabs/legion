@@ -34,15 +34,15 @@ func newProbeRig(t *testing.T, tracer pgx.QueryTracer) probeRig {
 	t.Helper()
 	database := storetest.Open(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, tracer)})
-	if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "PROBE", "name": "Probe project"}, "alice"); created.Code != http.StatusCreated {
+	if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "PROBE", "name": "Probe project"}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create the public project: status=%d body=%s", created.Code, created.Body.String())
 	}
 	var visibility string
 	if err := database.Pool.QueryRow(context.Background(), `select visibility from projects where key = 'PROBE'`).Scan(&visibility); err != nil || visibility != "public" {
 		t.Fatalf("the probe's project is %q (%v), want public", visibility, err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), `alter table comments drop constraint comments_one_owner`); err != nil {
-		t.Fatalf("drop comments_one_owner: %v", err)
+	if _, err := database.Pool.Exec(context.Background(), `alter table comments drop constraint comments_one_owner_or_session`); err != nil {
+		t.Fatalf("drop comments_one_owner_or_session: %v", err)
 	}
 	return probeRig{handler: handler, database: database}
 }
@@ -184,4 +184,26 @@ func (tracers bothTracers) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 func (tracers bothTracers) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	tracers.first.TraceQueryEnd(ctx, conn, data)
 	tracers.second.TraceQueryEnd(ctx, conn, data)
+}
+
+// TestAMessagesIDAnsweredAsAMissingCommentNamesItsCodeOnItsLine: a read of a comment by the id of a
+// message no comment holds is answered as a comment that is not there, by the handler run at an id
+// no row holds (answerAsUnheldID), and its access-log line names that answer's code as the line of a
+// truly absent id does.
+func TestAMessagesIDAnsweredAsAMissingCommentNamesItsCodeOnItsLine(t *testing.T) {
+	t.Parallel()
+	logged, logger := apitest.ServerLog()
+	database := storetest.Open(t)
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Logger: logger})
+	message := probeRig{handler: handler, database: database}.DirectMessage(t)
+	for index, id := range []string{message, uuid.NewString()} {
+		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+id, nil, "alice")
+		code := apitest.RefusalCode(answer.Body.Bytes())
+		if answer.Code != http.StatusNotFound || code != "COMMENT_NOT_FOUND" {
+			t.Fatalf("GET /api/v2/comments/%s answered %d %s, want 404 COMMENT_NOT_FOUND", id, answer.Code, answer.Body.String())
+		}
+		if line := apitest.OneAccessLogLine(t, logged, index); !strings.Contains(line, " code="+code) {
+			t.Errorf("the access-log line of GET /api/v2/comments/%s names no code=%s: %s", id, code, line)
+		}
+	}
 }

@@ -9,7 +9,7 @@ body: |-
   later release. A copy that can be named and not read takes nothing from the rest of its page: it has a
   `Fault`, and a session refuses it alone. `EncodeSessionMailAnswer` writes such a copy, and one of an
   unknown kind, by its name and its kind alone. The kind `too_large` is fan-out's word in place of a
-  text that was too large. A page holds at most 100 copies, 32 gaps, 16 copies given again and 64
+  text that was too large. A page holds at most 100 copies, 32 gaps, 16 copies given again and 65
   mailboxes. No released program sends or reads these calls yet.
 time: 2026-12-28T23:25:00Z
 custom:

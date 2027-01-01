@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch records the `owner-alone` plan of an issue opened from a pull request: the architect's acceptance alone, which merges that pull request, as the daemon's default steps give it. Dispatch refuses with `400 PLAN_INPUT` a lone acceptance that merges any other pull request. Dispatch took only the architect's implementation and acceptance together and refused that plan with `400 PLAN_INPUT`, so such an issue never got a plan and the daemon tried again at each reconcile.
+time: 2026-12-31T07:44:23Z
+custom:
+  Issue: INFRA-10246

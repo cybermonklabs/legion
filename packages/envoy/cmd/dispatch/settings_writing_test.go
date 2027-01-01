@@ -42,6 +42,7 @@ func writingSettingCases() map[string]func(t *testing.T) {
 	maps.Copy(cases, modelGroupCases(rewriteDefineModel, rewriteDefineGroup))
 	kind := cases[rewriteDefineModel+"KIND"]
 	cases[rewriteDefineModel+"KIND"] = func(t *testing.T) {
+		t.Parallel()
 		kind(t)
 		boot := resolveWith(t, nil)
 		rewriteDefine, err := newRewriteDefine(boot.Writing, modelpace.New(modelpace.Config{}))
@@ -56,8 +57,8 @@ func writingSettingCases() map[string]func(t *testing.T) {
 			body   any
 			code   string
 		}{
-			{"/api/v1/asks/" + ask + "/rewrites", nil, "REWRITE_NO_MODEL"},
-			{"/api/v1/definitions", map[string]any{"ask_id": ask, "words": []string{"the store"}}, "DEFINE_NO_MODEL"},
+			{"/api/v2/asks/" + ask + "/rewrites", nil, "REWRITE_NO_MODEL"},
+			{"/api/v2/definitions", map[string]any{"ask_id": ask, "words": []string{"the store"}}, "DEFINE_NO_MODEL"},
 		} {
 			response := serve(handler, personRequest(t, http.MethodPost, c.target, c.body, "alice"))
 			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"`+c.code+`"`) {

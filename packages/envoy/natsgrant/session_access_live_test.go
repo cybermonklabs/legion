@@ -31,8 +31,8 @@ func TestOnlyListenerAccountsCanReportSessionUseAndOnlyDispatchCanAnswer(t *test
 	sessionGrant, err := natsgrant.Session("access-session")
 	require.NoError(t, err)
 	server := testnats.StartGranted(t,
-		testnats.GrantedUser{Public: listenerKey, Grant: streamNamesServerGrant(natsgrant.Listener("access-listener"))},
-		testnats.GrantedUser{Public: dispatchKey, Grant: streamNamesServerGrant(natsgrant.Dispatch("access-dispatch"))},
+		testnats.GrantedUser{Public: listenerKey, Grant: streamNamesServerGrant(natsgrant.Listener("access-listener", storeWords))},
+		testnats.GrantedUser{Public: dispatchKey, Grant: streamNamesServerGrant(natsgrant.Dispatch("access-dispatch", storeWords))},
 		testnats.GrantedUser{Public: sessionKey, Grant: streamNamesServerGrant(sessionGrant)},
 		testnats.GrantedUser{Public: hostKey, Grant: streamNamesServerGrant(natsgrant.Host("access-host"))},
 	)
@@ -110,8 +110,8 @@ func newEdgeAccessHub(t *testing.T, widen func(*natsgrant.Permissions), handle f
 		widen(&grant)
 		admit(machine, grant)
 	}
-	admit("dispatch", natsgrant.Dispatch("access-dispatch"))
-	admit("cluster", natsgrant.Listener("access-listener"))
+	admit("dispatch", natsgrant.Dispatch("access-dispatch", storeWords))
+	admit("cluster", natsgrant.Listener("access-listener", storeWords))
 	server := testnats.StartGranted(t, users...)
 	hub.uri, hub.admin = server.URL(), testnats.Connect(t, server.AdminURL)
 	t.Cleanup(hub.admin.Close)
@@ -338,7 +338,7 @@ func TestABrokenInEdgeReportsASessionsUseAsItselfAlone(t *testing.T) {
 
 func TestSessionAccessSubjectsAreHeldByTheirOwnListenersAlone(t *testing.T) {
 	t.Parallel()
-	grants, err := natsgrant.Grants("access-session", []string{"edge-a", "edge-b.example"}, []string{"PRIV"}, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("access-session", []string{"edge-a", "edge-b.example"}, []string{"PRIV"}, storeWords, tableDaemonAccount)
 	require.NoError(t, err)
 	holds := func(entries []string, subject string) bool {
 		return slices.ContainsFunc(entries, func(entry string) bool { return bus.SubjectContains(strings.Fields(entry)[0], subject) })
@@ -362,7 +362,7 @@ func TestSessionAccessSubjectsAreHeldByTheirOwnListenersAlone(t *testing.T) {
 			require.Equal(t, dispatch, holds(grant.Publish, row.answers), "%s publishes %s", name, row.answers)
 		}
 		const privacyAnswer = "_INBOX_envoy._privacy_answer.answer"
-		require.Equal(t, inCluster, holds(grant.Subscribe, privacyAnswer), "%s subscribes %s", name, privacyAnswer)
+		require.Equal(t, inCluster || strings.HasPrefix(name, "DispatchListener("), holds(grant.Subscribe, privacyAnswer), "%s subscribes %s", name, privacyAnswer)
 		require.False(t, holds(grant.Publish, privacyAnswer), "%s publishes %s", name, privacyAnswer)
 		require.NotContains(t, grant.Subscribe, natsgrant.ReplyRoot+".>", "%s holds every reply under the root", name)
 	}

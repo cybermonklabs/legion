@@ -1,0 +1,14 @@
+# nats-proof-takes-an-export-to-an-undeclared-account: an export to an account that the file does not declare is compared, though nats-server loads such a file only in some tries.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/an_export_to_no_account_of_the_file
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/an_export_to_the_global_account_that_the_file_lacks
+--- a/packages/envoy/natsproof/forms.go
++++ b/packages/envoy/natsproof/forms.go
+@@ -121,7 +121,6 @@
+ 		for _, importer := range importers {
+ 			name, _ := importer.(string)
+ 			if _, declared := graph.Accounts[name]; !declared {
+-				o.add(where + ": an account that the file does not declare")
+ 			}
+ 		}
+ 		if answer, set := row["response_type"]; set && answer != "singleton" && answer != "stream" {

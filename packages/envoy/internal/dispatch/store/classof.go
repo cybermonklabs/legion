@@ -16,14 +16,14 @@ const (
 	Write = sqlclass.Write
 	// Copy is a COPY ... FROM.
 	Copy = sqlclass.Copy
-	// Bookkeeping changes rows of the request keys' and the edit queue's own tables alone.
+	// Bookkeeping changes rows of the request keys', the invocations' and the edit queue's own tables alone.
 	Bookkeeping = sqlclass.Bookkeeping
 )
 
 // ClassOf is what sql does to rows, read from its text alone. A text of several statements has the
 // class of the one that does the most, and a text that the reader cannot read is a Write.
 func ClassOf(sql string) Class {
-	return sqlclass.Inspect(sql, MigrationFunctionClass).SentClass()
+	return statementClasses.of(sql).class
 }
 
 // MigrationFunctionClass is what a call of the SQL function name does to rows, for a function that

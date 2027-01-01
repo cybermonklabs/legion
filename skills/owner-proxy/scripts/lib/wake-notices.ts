@@ -1,5 +1,4 @@
 import type { JsonValue, WorkItem } from "../kinds/registry.ts";
-import { actNotice, hasOwnerNoticeReceipt } from "./failure-notice.ts";
 import {
   type CapacityChange,
   capacityHistory,
@@ -8,76 +7,8 @@ import {
   VERDICT_AFTER_ARRIVAL_MS,
   VERDICT_AFTER_FREE_MS,
 } from "./wake-queue.ts";
-import { sendWakeReport } from "./wake-reports.ts";
 import { itemKey, stableRevision, type WakeEntry, type WakeState } from "./wake-state.ts";
 import { judgeActivity } from "./wake-work.ts";
-
-export { isActNotice } from "./failure-notice.ts";
-
-export function* unreportedActNotices(records: readonly WakeEntry[]) {
-  const attempted = new Map<string, WakeEntry>();
-  for (const row of records) {
-    if (row.type !== "report") continue;
-    if (typeof row.attempted_key === "string") attempted.set(row.attempted_key, row);
-    if (typeof row.failure_key === "string") attempted.set(row.failure_key, row);
-  }
-  for (const entry of records) {
-    const failure = actNotice(entry);
-    if (!failure?.key) continue;
-    const latest = attempted.get(failure.key);
-    if (
-      !latest ||
-      (!hasOwnerNoticeReceipt(latest) &&
-        !(Array.isArray(latest.delivery_pending) && latest.delivery_pending.length > 0))
-    )
-      yield failure;
-  }
-}
-
-export async function reportActNotices(state: WakeState): Promise<void> {
-  for (const failure of unreportedActNotices(state.records)) {
-    if (state.runtime.reportNotice) await sendWakeReport(state, failure);
-    else await state.report(failure);
-  }
-}
-
-export async function reportJudgmentFailures(state: WakeState): Promise<void> {
-  const scopes = new Map(state.runtime.sources.map((scope) => [scope.kind, scope]));
-  for (const entry of state.records) {
-    if (typeof entry.item !== "string" || typeof entry.project !== "string") continue;
-    const mode = scopes.get(entry.kind)?.mode(entry.project);
-    if (!mode || mode === "off") continue;
-    const fields = { kind: entry.kind, item: entry.item };
-    if (
-      entry.type === "verdict" &&
-      entry.verdict === "cannot_judge" &&
-      typeof entry.cannot_judge_reason === "string"
-    ) {
-      await state.report({
-        ...fields,
-        type: "cannot_judge",
-        key: `cannot_judge:${entry.id}`,
-        message: entry.cannot_judge_reason,
-      });
-    }
-    if (entry.type === "retry" && entry.attempts === 3) {
-      await state.report({
-        ...fields,
-        type: "judge_failed",
-        key: `judge_failed:${entry.id}`,
-        message: `Judgement failed three times: ${String(entry.reason ?? "No error was recorded")}`,
-      });
-    }
-    if (entry.type === "unknown") {
-      await state.report({
-        ...fields,
-        type: "unknown_write",
-        key: `unknown_write:${entry.id}`,
-        message: `The write for ${entry.item} has no confirmed source receipt.`,
-      });
-    }
-  }
-}
 
 type DeadlineItem = Pick<WorkItem, "kind" | "item" | "arrived" | "observed_at" | "free_at">;
 

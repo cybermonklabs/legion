@@ -229,6 +229,7 @@ func TestTheReplyPathStateTable(t *testing.T) {
 			life, seq := h.position()
 			h.subscribe(nil)
 			h.flush(nil, false)
+			h.expect("once the life is confirmed", look(true, ReplyConfirmed, confirmed, true, true))
 			h.refuse(nc, replyRefusal)
 			h.tick()
 			h.subscribe(nil)
@@ -257,6 +258,49 @@ func TestTheReplyPathStateTable(t *testing.T) {
 			h.expect("once the life is confirmed", look(true, ReplyConfirmed, confirmed, true, true))
 			pin.reportDrop()
 			h.expect("once the life's drop is reported and its callback not yet delivered", look(true, ReplyConfirmed, confirmed, false, true))
+		}},
+		{"a refusal that lasts, of a process never confirmed", func(h *replyHarness) {
+			nc := new(nats.Conn)
+			h.rp.observer.installed(nc, true)
+			refused := look(true, ReplyRefused, refusedProbe, false, false)
+			for life := range int32(2) {
+				h.current(h.pin(nc))
+				h.subscribe(nil)
+				h.flush(nil, true)
+				h.refusedProbes(14)
+				h.expect(fmt.Sprintf("after 28 s of life %d's refusal", life+1), refused.reconnecting(life))
+				h.tick()
+				h.expect(fmt.Sprintf("after 30 s of life %d's refusal", life+1), refused.reconnecting(life+1))
+				h.idle("once the reconnect is asked for")
+				h.refusals(fmt.Sprintf("after 30 s of life %d's refusal", life+1), slices.Repeat([]string{tableInbox + ".>"}, int(life)+1)...)
+				h.rp.observer.ended(nc)
+				h.rp.observer.began(nc)
+			}
+		}},
+		{"a refusal that lasts, of a process confirmed before, its connection lost in between", func(h *replyHarness) {
+			nc := h.confirmedLife()
+			h.refuse(nc, replyRefusal)
+			h.refusedProbes(10)
+			refused := look(true, ReplyRefused, refusedProbe, false, true).onceConfirmed()
+			h.expect("after 20 s of the first refusal", refused)
+			h.rp.observer.ended(nc)
+			h.expect("while the connection is lost", look(false, ReplyNotSubscribed, refusedProbe, false, true).onceConfirmed())
+			h.rp.observer.began(nc)
+			h.current(h.pin(nc))
+			h.subscribe(nil)
+			h.expect("once the next life's probe is sent", look(true, ReplyPending, refusedProbe, false, true).onceConfirmed())
+			h.flush(nil, true)
+			h.refusedProbes(14)
+			h.expect("after 28 s of the next life's refusal", refused)
+			h.tick()
+			h.expect("after 30 s of the next life's refusal", refused.reconnecting(1))
+			h.rp.observer.ended(nc)
+			h.rp.observer.began(nc)
+			h.expect("once the reconnect's life began", look(true, ReplyNotSubscribed, refusedProbe, false, true).onceConfirmed().reconnecting(1))
+			h.current(h.pin(nc))
+			h.subscribe(nil)
+			h.flush(nil, false)
+			h.expect("after the reconnect's life is confirmed", look(true, ReplyConfirmed, confirmed, true, true).reconnecting(1))
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -456,6 +500,15 @@ func (h *replyHarness) subscribe(err error) {
 func (h *replyHarness) flush(err error, refuseProbe bool) {
 	h.t.Helper()
 	h.next("FlushTimeout").answer <- fakeReplyAnswer{err: err, refuseProbe: refuseProbe}
+}
+
+func (h *replyHarness) refusedProbes(n int) {
+	h.t.Helper()
+	for range n {
+		h.tick()
+		h.subscribe(nil)
+		h.flush(nil, true)
+	}
 }
 
 func (h *replyHarness) lives(want uint64) {

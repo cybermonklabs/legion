@@ -4,10 +4,10 @@
 // holder refused (ServiceDeadLetter). Both are a contracts.Envelope from source envoy that names
 // the message, the role, the times and the reason, and no session but its reader. What only the
 // caller can work out - the key the sender gave the message, which the listener reads from how it
-// kept the copy - the caller hands in (Notice.Key). Every field a letter copies has a cap, so its
-// encoded body is at most 4,096 bytes, plus what a sender id past 128 escaped bytes adds: the
-// sender is never cut, since its session's client and the listener's relay compare the letter's
-// topic with its whole agent subject.
+// kept the copy - the caller hands in (Notice.Key).
+// Every copied value is bounded; listener keys retain their first 1024 escaped bytes.
+// The listener sends no dead letter whose encoded size reaches 16 KiB.
+// The sender is never cut, since delivery compares the letter's topic with its whole agent subject.
 package rolenotice
 
 import (
@@ -91,10 +91,12 @@ const (
 	Expired Reason = listenerwire.ReasonExpired
 	// DeliveryMode: the session that held the role does not take the message's delivery mode.
 	DeliveryMode Reason = "delivery_mode"
-	// KeyConflict: the message's key names a withdrawn forward for another role.
+	// KeyConflict: the message's key belongs to another message or another role's withdrawn forward.
 	KeyConflict Reason = "key_conflict"
-	// TooLarge: the message fits the bus only without the header that names where it was first published.
+	// TooLarge: the message no longer fits the bus with the data Envoy adds when it sends it to a session.
 	TooLarge Reason = "too_large"
+	// ForgedSource: the claimed publisher does not own the message's first-published subject.
+	ForgedSource Reason = "forged_source"
 	// RecipientRefused: the session that held the role took the message and refused it.
 	RecipientRefused Reason = listenerwire.ReasonRecipientRefused
 )
@@ -105,16 +107,21 @@ const (
 // copy from that session's subject or kept it for a repeat of a message it had kept before. Holder
 // belongs to Expired: a session holds the role at the drop, and did not take the message. It is no
 // id, because that session can be in a private project that the reader of the letter may not see.
+// Elsewhere belongs to Expired too: another program served the role at the drop, so Envoy says that nobody
+// read this copy, and nothing about who held the role.
 // Mode and Unreadable belong to DeliveryMode: the mode the message asked for, and that Envoy could
-// not read it. KeepFor gives a listener expiry's explicit keep duration. Zero means the ordinary
-// hour.
+// not read it. Metadata distinguishes required kept-copy identity metadata from an origin header
+// in a TooLarge refusal. KeepFor gives a listener expiry's explicit keep duration. Zero means the
+// ordinary hour.
 type Drop struct {
 	Reason     Reason
 	Forwarded  bool
 	Former     bool
 	Holder     bool
+	Elsewhere  bool
 	Mode       string
 	Unreadable bool
+	Metadata   bool
 	KeepFor    time.Duration
 }
 
@@ -143,7 +150,9 @@ func (d Drop) summary() string {
 func (d Drop) cause() string {
 	switch {
 	case d.Reason == KeyConflict:
-		return "its key is already in use for another role"
+		return "its key is already in use"
+	case d.Reason == ForgedSource:
+		return "Envoy cannot confirm the publisher that its source names"
 	case d.Reason == TooLarge && d.Forwarded:
 		return "it is too large for the message bus, and an earlier forward attempt may have reached a holder"
 	case d.Reason == TooLarge:
@@ -158,6 +167,8 @@ func (d Drop) cause() string {
 		return "its " + d.expiryPeriod() + " ended before Envoy confirmed that the session that held the role got it"
 	case d.Holder:
 		return "its " + d.expiryPeriod() + " ended before the session that holds the role now took it"
+	case d.Elsewhere:
+		return "nobody read this copy of it in its " + d.expiryPeriod()
 	}
 	return "Envoy found no live session that holds the role after its " + d.expiryPeriod() + " ended"
 }
@@ -179,9 +190,14 @@ func (d Drop) explanation() string {
 func (d Drop) causeText() string {
 	switch d.Reason {
 	case KeyConflict:
-		return "Envoy could not send this copy because its key names a withdrawn forward for another role." + d.earlierForward()
+		return "Envoy could not send this copy. Its key belongs to another message or another role's withdrawn forward." + d.earlierForward()
+	case ForgedSource:
+		return "Envoy could not confirm the publisher that the message's source names from the subject on which it was first published." + d.earlierForward()
 	case TooLarge:
-		return "Envoy adds a header that names where the message was first published. With that header, the message is too large for the message bus, so Envoy could not send it." + d.earlierForward()
+		if d.Metadata {
+			return "The message and its required kept-copy identity metadata exceed the message bus's size limit. Envoy does not store a copy without that metadata." + d.earlierForward()
+		}
+		return "Envoy adds data to a message when it sends the message to a session. With that data, the message is too large for the message bus, so Envoy could not send it." + d.earlierForward()
 	case DeliveryMode:
 		return d.modeText()
 	case RecipientRefused:
@@ -193,6 +209,8 @@ func (d Drop) causeText() string {
 			"The " + d.expiryPeriod() + " ended before Envoy confirmed that send. The message may have reached that session."
 	case d.Holder:
 		return "The " + d.expiryPeriod() + " ended before the session that holds the role now took the message."
+	case d.Elsewhere:
+		return "Nobody read this copy of the message in its " + d.expiryPeriod() + "."
 	}
 	return "Envoy found no live session that holds the role after the " + d.expiryPeriod() + " ended."
 }
@@ -221,7 +239,7 @@ func (d Drop) modeText() string {
 	return text
 }
 
-// KeyPrefix begins the message id and the dedupe key of every dead letter the listener sends.
+// KeyPrefix begins the deterministic identity used by daemon dead letters and rendered templates.
 const KeyPrefix = "envoy.dead-letter."
 
 // Notice is what a dead letter is about: the message Envoy dropped, as Envoy kept it, the role it
@@ -234,24 +252,15 @@ type Notice struct {
 	Drop              Drop
 }
 
-// ListenerDeadLetter is the listener's dead letter of n, the copy stored at sequence on n.Role's
-// kept lane, and the message id it is published under. Its message id is
-// envoy.dead-letter.<role>.<sequence> of the whole role, which no other copy has, so the stream
-// holds one dead letter for each copy however many walks and listeners send it, and listeners of
-// two versions send it under the same id; its event id is that key's (id.Keyed). Its dedupe
-// key is the same key with the role at its cap.
-//
-// reportTo is the report subject of the Legion daemon whose role publish under its own session
-// asked for receipts (the listener's daemonReports), "" for every other sender. The letter goes
-// there in place of the sender's agent subject, with the sender's key in source_dedupe_key, so the
-// daemon maps the letter onto its notice by a field. It is taken only where its escaped bytes are
-// no more than the agent subject's, so it never lengthens the body; a daemon's report subject,
-// notifications.legion.<project>.reports, is shorter than the agent subject of its session,
-// legion-daemon:<project>.
+// ListenerDeadLetter renders n and returns its deterministic daemon-report identity.
+// Session notices replace that identity with the nonce, event id and minted dedupe key stored in
+// their kept cursor before publishing.
+// reportTo selects a daemon's reports subject and carries the sender's bounded key in source_dedupe_key.
+// It is used only when it is no longer than the sender's agent subject after JSON escaping.
 func ListenerDeadLetter(n Notice, sequence uint64, reportTo string) (contracts.Envelope, string) {
 	seq := strconv.FormatUint(sequence, 10)
 	key := KeyPrefix + n.Role + "." + seq
-	letter := n.letter(id.Keyed(key), KeyPrefix+render(n.Role, roleCap)+"."+seq, n.Drop.summary(), n.Drop.explanation(), sameKey)
+	letter := n.letter(id.Keyed(key), KeyPrefix+render(n.Role, roleCap)+"."+seq, n.Drop.summary(), n.Drop.explanation(), sameKey, ShownValue(n.Key))
 	if reportTo != "" && escapedLen(reportTo) <= escapedLen(letter.Topic) {
 		letter.Topic, letter.SourceDedupeKey = reportTo, render(n.Key, sourceKeyCap)
 	}
@@ -271,10 +280,10 @@ func ServiceDeadLetter(n Notice, eventID, dedupeKey string) contracts.Envelope {
 	if n.Drop.Reason == RecipientRefused {
 		summary, explanation = n.Drop.summary(), n.Drop.explanation()
 	}
-	return n.letter(render(eventID, noticeIDCap), render(dedupeKey, noticeIDCap), summary, explanation, "")
+	return n.letter(render(eventID, noticeIDCap), render(dedupeKey, noticeIDCap), summary, explanation, "", render(n.Key, keyCap))
 }
 
-func (n Notice) letter(eventID, dedupeKey, summary, explanation, resend string) contracts.Envelope {
+func (n Notice) letter(eventID, dedupeKey, summary, explanation, resend, key string) contracts.Envelope {
 	role, source := render(n.Role, roleCap), ShownEventID(n.Copy.EventID)
 	text := strings.Join([]string{
 		"Envoy dropped a message that you published to role " + role + ".",
@@ -283,7 +292,7 @@ func (n Notice) letter(eventID, dedupeKey, summary, explanation, resend string) 
 		"Envoy kept the message at " + n.KeptAt.UTC().Format(time.RFC3339) +
 			". Envoy dropped the message at " + n.DroppedAt.UTC().Format(time.RFC3339) + ".",
 		explanation,
-		"The key of the message is " + render(n.Key, keyCap) + ". " + resend + SendAgain(n.Drop.Reason == TooLarge, n.Drop.received()),
+		"The key of the message is " + key + ". " + resend + SendAgain(n.Drop.Reason == TooLarge, n.Drop.received()),
 	}, "\n")
 	return contracts.Envelope{
 		EventID:        eventID,
@@ -304,6 +313,19 @@ const sameKey = "If you send the message again with the same key, Envoy can answ
 // ShownEventID is the event id of a dropped message as its letter shows it: whole within its cap,
 // and cut past it, so that no id makes a letter too large to send.
 func ShownEventID(eventID string) string { return render(eventID, sourceEventCap) }
+
+// ShownValue keeps a notice's copied value within 1024 escaped bytes, without splitting a rune.
+func ShownValue(value string) string {
+	used, end := 0, 0
+	for end < len(value) {
+		escaped, size := runeEscaped(value[end:])
+		if used+escaped > 1024 {
+			break
+		}
+		used, end = used+escaped, end+size
+	}
+	return value[:end]
+}
 
 // SendAgain tells the reader of a letter how to send its message again: shorter where its size ended
 // it, and naming itself a repeat where a session may have received it.

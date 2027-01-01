@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 var t0 = time.Now().UTC().Add(-72 * time.Hour).Truncate(time.Second)
@@ -176,11 +178,13 @@ func (w *world) job(id, run int64, attempt int, sha, status string, at time.Time
 		id, testRepo, sha, run, attempt, status, at, w.nextSeq(), testEpoch)
 }
 
-func (w *world) step() repairViewOracle { return repairViewOracle{pool: w.pool} }
+func (w *world) step() *RepairStep {
+	return NewRepairStep(w.pool, &lanerepair.Publisher{}, DefaultWaits, nil, metrics.New())
+}
 
 func (w *world) due(cutoff time.Time) []string {
 	w.t.Helper()
-	needs, err := w.step().dueNeeds(w.t.Context(), cutoff, cutoff)
+	needs, err := w.step().dueNeeds(w.t.Context(), w.pool, cutoff, cutoff, cutoff)
 	if err != nil {
 		w.t.Fatal(err)
 	}

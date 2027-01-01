@@ -1,5 +1,6 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load(":native_clock.bzl", "native_clock_carried")
 load(":native_clock_carried.bzl", "NATIVE_CLOCK_BUILD")
@@ -56,6 +57,7 @@ go_test(
     size = "small",
     srcs = [
         "bazelformat_test.go",
+        "biomeformat_test.go",
         "jj_immutable_test.go",
         "main_test.go",
         "modulemerge_test.go",
@@ -72,12 +74,14 @@ go_test(
     data = [
         "testdata/modulemerge/proxy.json",  # keep
         ":legion-carry",  # keep
+        "//bazel/bun:biome",
         "//tools/moves/internal/splittest:programs",  # keep
         "//tools/moves/internal/transform:files_testdata_specifiers_all",  # keep
     ],
     deadline = 60,  # keep
     embed = [":legion-carry_lib"],
     env = {
+        "LEGION_CARRY_BIOME": "$(rlocationpath //bazel/bun:biome)",
         "LEGION_CARRY_BINARY": "$(rlocationpath :legion-carry)",
         "SPLITTEST_PROGRAMS": "$(rlocationpaths //tools/moves/internal/splittest:programs)",
     },  # keep
@@ -97,6 +101,7 @@ go_test(
         "//tools/moves/internal/sealedbazel",
         "//tools/moves/internal/splittest",
         "//tools/moves/internal/testrepo",
+        "//tools/moves/internal/transform",
         "//tools/moves/internal/vcs",
         "@com_github_bazelbuild_buildtools//build",
         "@org_golang_x_mod//modfile",
@@ -115,6 +120,7 @@ go_test_part(
     ],
     data = [
         ":legion-carry",
+        "//bazel/bun:biome",
         "//bazel/tools:bazel",
         "@com_github_bazelbuild_buildtools//buildifier",
         "@com_github_bazelbuild_buildtools//buildozer",
@@ -123,6 +129,7 @@ go_test_part(
     ],
     deadline = 60,
     env = {
+        "LEGION_CARRY_BIOME": "$(rlocationpath //bazel/bun:biome)",
         "LEGION_CARRY_BINARY": "$(rlocationpath :legion-carry)",
         "LEGION_TEST_BAZEL": "$(rlocationpath //bazel/tools:bazel)",
         "LEGION_TEST_BAZEL_REGISTRY": "$(rlocationpath @legion_carry_default_registry//:registry.json)",
@@ -214,11 +221,13 @@ go_test_part(
         ":native_clock_results",
         ":native_clock_tagged",
         ":native_clock_targets",
+        "//bazel/bun:biome",
         "@native_clock_carried//.native-clock-pin:files.txt",
         "@native_clock_carried//.native-clock-pin:pin.txt",
     ],
     deadline = 60,
     env = {
+        "LEGION_CARRY_BIOME": "$(rlocationpath //bazel/bun:biome)",
         "LEGION_CARRY_BINARY": "$(rlocationpath :legion-carry)",
         "NATIVE_CLOCK_CARRIED": "$(rlocationpath :native_clock_carried_tar)",
         "NATIVE_CLOCK_COMPATIBILITY_PATCH": "$(rlocationpath native_clock_compatibility.diff)",
@@ -242,6 +251,19 @@ build_test(
     timeout = "short",
     tags = ["deadline:60"],
     targets = _NATIVE_CLOCK_BUILDS,
+)
+
+sh_test(
+    name = "native_clock_absent_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["native_clock_absent.test.sh"],
+    data = [
+        "//:go_work",
+        "@native_clock_carried//.native-clock-pin:absent.txt",
+    ],
+    env = {"NATIVE_CLOCK_ABSENT": "$(rlocationpath @native_clock_carried//.native-clock-pin:absent.txt)"},
+    tags = ["deadline:60"],
 )
 
 go_module_repos_test(

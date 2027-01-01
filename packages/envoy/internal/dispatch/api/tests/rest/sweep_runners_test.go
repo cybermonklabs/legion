@@ -8,7 +8,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -66,10 +67,10 @@ func TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass(t *testing.T
 	}
 
 	apitest.RunSweep(t, func(ctx context.Context) {
-		api.RunSuggestionOutcomeSweepForTest(ctx, firstPool, sweepHorizon(firstPool), nil, testserver.SweepRunnerSchedule)
+		asks.RunSuggestionOutcomeSweepForTest(ctx, firstPool, sweepHorizon(firstPool), nil, testserver.SweepRunnerSchedule)
 	})
 	apitest.RunSweep(t, func(ctx context.Context) {
-		api.RunSuggestionOutcomeSweepForTest(ctx, secondPool, sweepHorizon(secondPool), nil, testserver.SweepRunnerSchedule)
+		asks.RunSuggestionOutcomeSweepForTest(ctx, secondPool, sweepHorizon(secondPool), nil, testserver.SweepRunnerSchedule)
 	})
 	storetest.WaitForLockWaiters(t, gate, 2)
 	if err := gate.Rollback(context.Background()); err != nil {
@@ -94,9 +95,8 @@ func TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass(t *testing.T
 			t.Errorf("%s runner never held the cursor row: it made no pass of its own", runner)
 		}
 	}
-	if judged := countStatements(recorded(), judgingRule); judged != len(api.SuggestionRulesForTest(api.EverySuggestionForTest)) {
-		t.Fatalf("the rules ran %d times across the two runners, want the %d of one judging pass: the page was judged twice",
-			judged, len(api.SuggestionRulesForTest(api.EverySuggestionForTest)))
+	if judged := countStatements(recorded(), judgingRule); judged != 3 {
+		t.Fatalf("the rules ran %d times across the two runners, want the three of one judging pass: the page was judged twice", judged)
 	}
 }
 
@@ -108,16 +108,16 @@ func TestALoneSuggestionSweepRunnerPassesOnEveryWake(t *testing.T) {
 	wake := make(chan struct{}, 1)
 	fake := clocktest.New(apitest.FakeClockEpoch)
 	schedule := testserver.SweepRunnerSchedule
-	(*api.SuggestionScheduleClockForTest(&schedule)) = fake
+	(*asks.SuggestionScheduleClockForTest(&schedule)) = fake
 	waits := testserver.RecordSweepWaits(&schedule, func() int { return countStatements(statements.Statements(), cursorHeld) })
 	apitest.RunSweep(t, func(ctx context.Context) {
-		api.RunSuggestionOutcomeSweepForTest(ctx, pool, sweepHorizon(pool), wake, schedule)
+		asks.RunSuggestionOutcomeSweepForTest(ctx, pool, sweepHorizon(pool), wake, schedule)
 	})
 	apitest.SweepWaitAfterPage(t, "the boot pass", waits, 1).RequireRest(t, fake)
 
 	const wakes = 5
 	for woken := 1; woken <= wakes; woken++ {
 		wake <- struct{}{}
-		apitest.MoveToArmedPass(t, "the pass the last wake earned", waits, fake, api.SuggestionScheduleMinGapForTest(&schedule), woken).RequireRest(t, fake)
+		apitest.MoveToArmedPass(t, "the pass the last wake earned", waits, fake, asks.SuggestionScheduleMinGapForTest(&schedule), woken).RequireRest(t, fake)
 	}
 }

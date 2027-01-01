@@ -9,17 +9,26 @@ import (
 
 const marginChildEnv = "TESTWAIT_MARGIN_CHILD"
 
+var budgetVariables = []string{"LEGION_DEADLINE_END", "LEGION_DEADLINE_BUDGET", "TEST_TIMEOUT"}
+
 // TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline runs itself as a child, because a wait that
 // gives up fails the test it is in. The child's last wait is on a test whose deadline is Margin from
-// now, so it gives up at its first ask and no row lasts as long as its timeout.
+// now, so it gives up at its first ask and no row lasts as long as its timeout. The bubble row starts
+// its child with -test.timeout=0s and no outer budget (it unsets budgetVariables), so its bubble has
+// no bound.
 func TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline(t *testing.T) {
-	if os.Getenv(marginChildEnv) == "1" {
+	switch os.Getenv(marginChildEnv) {
+	case "1":
 		readTheMarginAsAChild(t)
+		return
+	case "bubble":
+		readABubblesGiveUpAsAChild(t)
 		return
 	}
 	for _, row := range []struct {
 		name    string
 		timeout time.Duration
+		bubble  bool
 		read    string
 		gaveUp  string
 	}{
@@ -43,11 +52,23 @@ func TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline(t *testing.T) {
 		},
 		{
 			name: "no timeout gives up never",
-			read: "no deadline: Context ends false, GiveUpAt bounded false; Margin 30s, CleanupShare 10s",
+			read: "no deadline: Context shows a deadline true, GiveUpContext ends false, GiveUpAt bounded false; Margin 30s, CleanupShare 10s",
+		},
+		{
+			name:   "no timeout and no budget gives a bubble's waits no give-up",
+			bubble: true,
+			read:   "a bubble with no deadline: GiveUpAt bounded false, GiveUpContext ends false, Context shows a deadline true",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			stdout, stderr, err := RunChild(t, os.Args[0], row.timeout, "^TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline$", marginChildEnv+"=1")
+			child := marginChildEnv + "=1"
+			if row.bubble {
+				child = marginChildEnv + "=bubble"
+				for _, variable := range budgetVariables {
+					setOrUnset(t, variable, "")
+				}
+			}
+			stdout, stderr, err := RunChild(t, os.Args[0], row.timeout, "^TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline$", child, "LEGION_ACTION_DEADLINE_MS=")
 			if !strings.Contains(stdout, row.read) {
 				t.Errorf("the child under -test.timeout %s did not log %q:\n%s\nstderr:\n%s", row.timeout, row.read, stdout, stderr)
 			}
@@ -66,16 +87,25 @@ func TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline(t *testing.T) {
 
 func readTheMarginAsAChild(t *testing.T) {
 	deadline, bounded := t.Deadline()
-	ctx := Context(t)
 	if !bounded {
-		_, ends := ctx.Deadline()
+		_, shows := Context(t).Deadline()
+		_, ends := GiveUpContext(t).Deadline()
 		_, givesUp := GiveUpAt(t)
-		t.Logf("no deadline: Context ends %t, GiveUpAt bounded %t; Margin %s, CleanupShare %s", ends, givesUp, Margin(), CleanupShare())
+		t.Logf("no deadline: Context shows a deadline %t, GiveUpContext ends %t, GiveUpAt bounded %t; Margin %s, CleanupShare %s", shows, ends, givesUp, Margin(), CleanupShare())
 		return
 	}
-	end, _ := ctx.Deadline()
+	end, _ := Context(t).Deadline()
 	t.Logf("Context ends %s before the deadline; Margin %s, CleanupShare %s", deadline.Sub(end), Margin(), CleanupShare())
 	Until(dueNow{t}, "a fact that never holds", func() (struct{}, bool) { return struct{}{}, false })
+}
+
+func readABubblesGiveUpAsAChild(t *testing.T) {
+	Bubble(t, func(t testing.TB) {
+		_, givesUp := GiveUpAt(t)
+		_, ends := GiveUpContext(t).Deadline()
+		_, shows := Context(t).Deadline()
+		t.Logf("a bubble with no deadline: GiveUpAt bounded %t, GiveUpContext ends %t, Context shows a deadline %t", givesUp, ends, shows)
+	})
 }
 
 type dueNow struct{ *testing.T }

@@ -116,7 +116,7 @@ function HandOnControl({
     );
   return (
     <div
-      className={`mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs ${page === null ? textMutedOnSurface : pageQuietText}`}
+      className={`mt-2 flex flex-wrap items-center gap-x-1 gap-y-1 text-xs ${page === null ? textMutedOnSurface : pageQuietText}`}
     >
       {}
       <span

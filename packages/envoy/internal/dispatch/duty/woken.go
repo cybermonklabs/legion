@@ -52,6 +52,7 @@ type WokenLoop struct {
 		Now() time.Time
 		NewTimer(time.Duration) clock.Timer
 	}
+	Hooks WokenHooks
 	// Waiting, when set, is told each time the loop is about to wait: at is the moment its one
 	// timer is armed for, with ok true; or the zero time with ok false when nothing is owed or
 	// due, so the loop holds no timer and waits for a wake alone - its rest, which it reports
@@ -100,7 +101,7 @@ func RunWokenFenced(ctx context.Context, loop WokenLoop) {
 }
 
 // MergeWakes is the one wake a WokenLoop reads, signalled by any of wakes: a loop woken by more
-// than one channel (legionfacts.Run). It keeps the shape a pglisten.Hub
+// than one channel (docs.Service.RunTaskProgressReconciliation). It keeps the shape a pglisten.Hub
 // wake has: a buffer of one and a send that never blocks, so any number of changes collapse into
 // one signal and a change that arrives while a pass runs earns a pass after it. A nil wake is left out,
 // and only nil wakes answer nil, which is a loop that runs at start and at each due time alone.
@@ -204,7 +205,7 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			case timer == nil:
 				timer = c.NewTimer(at.Sub(c.Now()))
 			case !at.Equal(armed):
-				timer.Reset(at.Sub(c.Now()))
+				timer.ResetAt(at)
 			}
 			armed, fire = at, timer.C()
 		} else {
@@ -227,6 +228,7 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			}
 			l.Waiting(at, ok)
 		}
+		l.Hooks.reportWait(wake, at, ok)
 		select {
 		case <-ctx.Done():
 			return
@@ -289,7 +291,7 @@ func later(a, b time.Time) time.Time {
 
 // Backoff is a retry's wait that begins at First and doubles each time it is taken, up to Max,
 // until it is Reset: the retry of a pass that met something whose end no wake announces
-// (legionfacts.Run's pass whose safe horizon held an event back),
+// (delivery's CI record watch, a try that could not attach),
 // so a brief one is retried soon after it ends and a long one costs one retry per Max once the
 // waits have grown to it. A new Backoff's first Next is First. It keeps the wait it last gave; the
 // doubling is Dispatch's one (retry.Backoff), which reads a Max below First as First.

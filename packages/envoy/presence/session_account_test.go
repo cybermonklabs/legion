@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -19,42 +18,22 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
-var sessionContext = strings.Repeat("c4", 32)
-
-func sessionPublish(t *testing.T) []string {
-	t.Helper()
-	position, err := native.NativePositionKeySubject("ses_a", sessionContext)
-	require.NoError(t, err)
-	return []string{
-		"$KV." + native.PresenceBucket + ".ses_a.*",
-		"$KV." + native.PositionsBucket + ".ses_a." + native.LegacyPositionToken,
-		position,
-	}
-}
-
-func sessionAccountsConfig(adminKey, sessionKey string, publish []string) string {
-	services := []string{"$KV." + native.PresenceBucket + ".>", "$KV." + native.PositionsBucket + ".>"}
-	quoted := make([]string, len(publish))
-	for i, subject := range publish {
-		quoted[i] = fmt.Sprintf("%q", subject)
-	}
+func sessionAccountsConfig(adminKey, sessionKey string) string {
+	service, publish := "$KV."+native.PresenceBucket+".>", "$KV."+native.PresenceBucket+".ses_a.*"
 	return fmt.Sprintf(`jetstream {}
 accounts {
   STORE: {
     jetstream: enabled
     users: [ { nkey: %q } ]
-    exports: [ { service: %q }, { service: %q } ]
+    exports: [ { service: %q } ]
   }
   SESSION: {
-    users: [ { nkey: %q, permissions: { publish: { allow: [%s] }, subscribe: { allow: [%q] } } } ]
-    imports: [
-      { service: { account: "STORE", subject: %q } },
-      { service: { account: "STORE", subject: %q } }
-    ]
+    users: [ { nkey: %q, permissions: { publish: { allow: [%q] }, subscribe: { allow: [%q] } } } ]
+    imports: [ { service: { account: "STORE", subject: %q } } ]
   }
 }
 no_auth_user: %q
-`, adminKey, services[0], services[1], sessionKey, strings.Join(quoted, ", "), natsgo.InboxPrefix+">", services[0], services[1], adminKey)
+`, adminKey, service, sessionKey, publish, natsgo.InboxPrefix+">", service, adminKey)
 }
 
 type sessionAccounts struct {
@@ -68,29 +47,28 @@ func startSessionAccounts(t *testing.T) *sessionAccounts {
 	t.Helper()
 	_, adminKey := testnats.User(t)
 	sessionSeed, sessionKey := testnats.User(t)
-	_, url := testnats.StartConfig(t, sessionAccountsConfig(adminKey, sessionKey, sessionPublish(t)), nil, true)
+	_, url := testnats.StartConfig(t, sessionAccountsConfig(adminKey, sessionKey), nil, true)
 	store := testnats.Connect(t, url)
 	t.Cleanup(store.Close)
-	for _, bucket := range []string{native.PresenceBucket, native.PositionsBucket} {
-		testnats.CreateKeyValueOn(t, store, &natsgo.KeyValueConfig{Bucket: bucket})
-	}
+	testnats.CreateKeyValueOn(t, store, &natsgo.KeyValueConfig{Bucket: native.PresenceBucket})
 	js, err := jetstream.New(store, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	session, errs := connectSeed(t, url, sessionSeed)
 	return &sessionAccounts{store: store, js: js, session: session, errs: errs}
 }
 
-func (s *sessionAccounts) last(t *testing.T, bucket, key string) *jetstream.RawStreamMsg {
+func (s *sessionAccounts) last(t *testing.T, key string) *jetstream.RawStreamMsg {
 	t.Helper()
 	ctx := testnats.Context(t)
-	stream, err := s.js.Stream(ctx, "KV_"+bucket)
+	stream, err := s.js.Stream(ctx, "KV_"+native.PresenceBucket)
 	require.NoError(t, err)
-	message, err := stream.GetLastMsgForSubject(ctx, "$KV."+bucket+"."+key)
-	require.NoError(t, err, "the bucket %s holds no message under %s", bucket, key)
+	message, err := stream.GetLastMsgForSubject(ctx, "$KV."+native.PresenceBucket+"."+key)
+	require.NoError(t, err, "the presence bucket holds no message under %s", key)
 	return message
 }
 
 func TestPresenceWriteFromTheSessionAccount(t *testing.T) {
+	t.Parallel()
 	s := startSessionAccounts(t)
 	ctx := testnats.Context(t)
 
@@ -107,7 +85,7 @@ func TestPresenceWriteFromTheSessionAccount(t *testing.T) {
 					return err
 				})
 				require.NoError(t, err)
-				message := s.last(t, native.PresenceBucket, v.Key)
+				message := s.last(t, v.Key)
 				require.Equal(t, revision, message.Sequence, "the revision the write answered")
 				require.Equal(t, v.Value, string(message.Data), "the bytes stored under %s", v.Key)
 				stored, err := native.DecodePresence(message.Data)
@@ -133,7 +111,7 @@ func TestPresenceWriteFromTheSessionAccount(t *testing.T) {
 		var refused *presence.Refused
 		require.ErrorAs(t, err, &refused)
 		require.ErrorIs(t, err, natsgo.ErrPermissionViolation, "the refusal is the server's permissions violation")
-		message := s.last(t, native.PresenceBucket, v.Key)
+		message := s.last(t, v.Key)
 		require.Equal(t, held, message.Sequence, "the refused write changed ses_b's key")
 		require.Equal(t, v.Value, string(message.Data))
 	})
@@ -198,7 +176,7 @@ func TestPresenceWriteCarriesNoPublicationID(t *testing.T) {
 	for i := 1; i < len(revisions); i++ {
 		require.Greater(t, revisions[i], revisions[i-1], "write %d's revision", i+1)
 	}
-	last := s.last(t, native.PresenceBucket, v.Key)
+	last := s.last(t, v.Key)
 	require.Equal(t, revisions[2], last.Sequence, "the key's last message")
 	encoded, err := native.EncodePresence(a)
 	require.NoError(t, err)

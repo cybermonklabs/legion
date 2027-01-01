@@ -39,16 +39,10 @@ func Defaults() Settings {
 	})
 }
 
-func ControllerDefaults() Settings {
+func ControllerStart() Settings {
 	s := Defaults()
 	s.ActPercent = shimwire.MemoryGuardControllerActDefault
 	s.Wait = shimwire.MemoryGuardControllerWaitDefault * time.Second
-	return s
-}
-
-func ControllerRolesDirStart() Settings {
-	s := Defaults()
-	s.ActPercent = shimwire.MemoryGuardControllerActDefault
 	return s
 }
 
@@ -246,6 +240,11 @@ const bandScanEvery = 10 * time.Second
 
 const stoppedEvery = time.Minute
 
+const (
+	longestCalmWait = time.Second
+	riseASecond     = 11 << 30
+)
+
 const noLimit = 1 << 62
 
 type Guard struct {
@@ -274,6 +273,7 @@ type Guard struct {
 	meminfoData                         []byte
 	smaps                               []byte
 	phase                               phase
+	lastReading, lastLimit              uint64
 	wait                                afterKill
 	window                              window
 	counterAt                           time.Time
@@ -435,7 +435,7 @@ func (g *Guard) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-g.clock.After(g.interval()):
+		case <-g.clock.After(g.nextWait()):
 		}
 		if !g.step(func() bool { return g.tick(false) }) {
 			<-ctx.Done()
@@ -476,6 +476,7 @@ func (g *Guard) tick(first bool) bool {
 		g.die(reason)
 		return false
 	}
+	g.lastReading, g.lastLimit = reading, limit
 	if g.observe != nil {
 		g.observe(now, reading, limit)
 	}
@@ -2495,10 +2496,14 @@ func (g *Guard) current() (Settings, bool) {
 	return g.settings, g.on
 }
 
-func (g *Guard) interval() time.Duration {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.settings.Interval
+func (g *Guard) nextWait() time.Duration {
+	s, on := g.current()
+	start := bandStart(g.lastLimit, s.ActPercent)
+	if !on || g.phase != armed || g.lastReading >= start {
+		return s.Interval
+	}
+	toBand := time.Duration(float64(start-g.lastReading) / riseASecond * float64(time.Second))
+	return max(s.Interval, min(toBand-s.Interval, longestCalmWait))
 }
 
 func (g *Guard) release() {

@@ -289,6 +289,54 @@ func TestTheHoldTable(t *testing.T) {
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&BacklinkCountsAsk, 1, 1)
 		}},
+		{"a try of several issue ranks refused a key holds each key it took below that key", func(r timerTest) {
+			recorded := recordTakes(r.t)
+			holder, tx := r.tx(), r.tx()
+			rows, err := r.pool.Query(r.ctx, `select p from unnest($1::text[]) p order by hashtext('issue-rank:' || p)::bigint`, []string{"ACME", "BETA"})
+			must(r.t, err)
+			ordered, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			must(r.t, err)
+			lower, higher := ordered[0], ordered[1]
+			r.sql(holder, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, higher)
+			rows, err = TryIssueRanks([]string{higher, lower}).Query(r.ctx, tx)
+			must(r.t, err)
+			refused, err := pgx.CollectOneRow(rows, pgx.RowToAddrOfStructByPos[struct {
+				Project string
+				Key     int64
+			}])
+			must(r.t, err)
+			if refused.Project != higher {
+				r.t.Fatalf("the try was refused %s's key; want %s's, which another transaction holds", refused.Project, higher)
+			}
+			r.counts(&IssueRank, 1, 0)
+			must(r.t, holder.Commit(r.ctx))
+			r.take(tx, LockIssueRank(lower))
+			r.counts(&IssueRank, 1, 0)
+			r.take(tx, LockIssueRank(higher))
+			r.counts(&IssueRank, 2, 0)
+			must(r.t, tx.Rollback(r.ctx))
+			r.counts(&IssueRank, 2, 2)
+			if takes := recorded(); len(takes) != 2 || takes[0].Class != IssueRank.Name || takes[1].Class != IssueRank.Name {
+				r.t.Errorf("the recorder took %v, want the try of %s and the take of its refused key", takes, IssueRank.Name)
+			}
+		}},
+		{"two spellings of one repository take one link-read key, timed once", func(r timerTest) {
+			recorded := recordTakes(r.t)
+			tx := r.tx()
+			for _, lock := range []Take{
+				LockPullRequestLinkRead("Example/Wait", 7),
+				LockPullRequestLinkRead("example/wait", 7),
+				LockPullRequestLinkReadPairs([]string{"EXAMPLE/WAIT", "example/Wait"}, []int{7, 7}),
+			} {
+				_, err := lock.Exec(r.ctx, tx)
+				must(r.t, err)
+			}
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&PullRequestLinkRead, 1, 1)
+			if takes := recorded(); len(takes) != 1 {
+				r.t.Errorf("the recorder took %v, want one take of the one key", takes)
+			}
+		}},
 		{"session hold ends at unlock", func(r timerTest) {
 			conn := r.conn()
 			lock := LockDocumentRoom("the-room", Exclusive, Session)
@@ -352,19 +400,18 @@ func TestTheHoldTable(t *testing.T) {
 			})
 			r.counts(&TestHook, 1, 1)
 		}},
-		{"SQL gate and trigger takes emit no series", func(r timerTest) {
+		{"a trigger's take emits no series", func(r timerTest) {
 			tx := r.tx()
 			r.sql(tx, `insert into delivery_session_groups (name,created_by,updated_by) values ('test', '{}', '{}')`)
-			r.sql(tx, `select public.owner_lock_fleet(600, 3600)`)
 			r.ownerLocks(tx, Exclusive, "issue:ACME-1")
 			var sqlOnly int
-			must(r.t, tx.QueryRow(r.ctx, `select count(*) from pg_locks where pid=pg_backend_pid() and locktype='advisory' and classid in (6900,1331121735)`).Scan(&sqlOnly))
-			if sqlOnly != 2 {
-				r.t.Fatalf("trigger and fleet took %d locks inside SQL, want both", sqlOnly)
+			must(r.t, tx.QueryRow(r.ctx, `select count(*) from pg_locks where pid=pg_backend_pid() and locktype='advisory' and classid = 6900`).Scan(&sqlOnly))
+			if sqlOnly != 1 {
+				r.t.Fatalf("the trigger took %d locks inside SQL, want one", sqlOnly)
 			}
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&OwnerIssue, 1, 1)
-			if text := string(r.met.Text(waitMetric, holdMetric)); strings.Contains(text, DeliveryChangeLog.Name) || strings.Contains(text, OwnerLockGate.Name) {
+			if text := string(r.met.Text(waitMetric, holdMetric)); strings.Contains(text, DeliveryChangeLog.Name) {
 				r.t.Errorf("lock takes inside SQL exposed metrics:\n%s", text)
 			}
 		}},

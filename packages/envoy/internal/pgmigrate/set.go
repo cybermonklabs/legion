@@ -57,7 +57,7 @@ type Migration struct {
 //     alone on its line with 64 lower-case hex digits, names a file of another version, or stands
 //     where Postgres reads it as part of a literal rather than as a comment (readReplaces);
 //   - a baseline's header is not its first line's marker, then `-- pgmigrate:from <commit>` and
-//     `-- pgmigrate:release <commit>`, each 40 lower-case hex digits, then one or more
+//     `-- pgmigrate:release <commit>`, each a whole SHA-1 commit id, then one or more
 //     `-- pgmigrate:covers <version>_<name>.up.sql sha256:<hex> applied sha256:<hex>` lines in
 //     version order, or any of those directives stands on another line of any file (readBaseline,
 //     misplacedMarker);
@@ -89,6 +89,12 @@ func Load(fsys fs.FS, dir string) ([]Migration, error) {
 // run Load on its embedded set to catch that first.
 func LoadBuilt(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, false)
+}
+
+// ValidateBaselines checks the baseline coverage and pinned records of migrations.
+// The migrations must already be in version order, as Load and LoadBuilt return them.
+func ValidateBaselines(migrations []Migration) error {
+	return errors.Join(checkBaselines(migrations)...)
 }
 
 func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
@@ -210,7 +216,9 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		}
 		start = end
 	}
-	problems = append(problems, checkBaselines(migrations)...)
+	if err := ValidateBaselines(migrations); err != nil {
+		problems = append(problems, err)
+	}
 	if len(problems) > 0 {
 		return nil, errors.Join(problems...)
 	}

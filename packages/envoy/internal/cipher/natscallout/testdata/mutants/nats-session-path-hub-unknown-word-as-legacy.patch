@@ -4,19 +4,11 @@
 # must fail: TestASessionIsRefusedUnlessItsPathIsKnown/no_stored_word
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -3,7 +3,6 @@
- import (
- 	"context"
- 	"errors"
--	"fmt"
- 	"time"
- 
- 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-@@ -60,7 +59,7 @@
+@@ -111,7 +111,7 @@
  	}
  	switch {
  	case !admission.Path.Known():
--		return unknown(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
+-		return natsgrant.Permissions{}, pathRefusal(session, sessionpath.RefusedTryAgain).because(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
 +		return today, nil
  	case admission.TwoSubscribes:
  		subscribes, err := natsgrant.Session(session)

@@ -147,7 +147,7 @@ func rankAcrossWaiter(t *testing.T, ctx context.Context, database *store.Store, 
 		default:
 		}
 		rows, err := database.Pool.Query(ctx, `select pid from pg_stat_activity
-			where datname = current_database() and application_name = any($1) and `+lockwaittest.WaitingOn("advisory"), currentWriters)
+			where datname = current_database() and split_part(application_name, ' ', 1) = any($1) and `+lockwaittest.WaitingOn("advisory"), currentWriters)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -240,4 +240,5 @@ func TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish(t *testing.
 		t.Errorf("the one order after both moves is %v; want %v, each moved issue directly between its neighbours and every other issue in its place", order, want)
 	}
 	requireRankAcrossEvents(t, ctx, database, since, board, map[string]string{m1: "", q1: m1, m2: "", p2: m2})
+	current.awaitLinesQueuedSoFar(t)
 }

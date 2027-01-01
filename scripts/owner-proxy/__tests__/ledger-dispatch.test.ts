@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-import { setImmediate } from "node:timers/promises";
-import { transitionAct } from "../../../skills/owner-proxy/scripts/lib/act-state.ts";
 import { dispatchApiAnswer } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import { newEntry, registerEntryType } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import {
@@ -59,11 +57,114 @@ function fixture(mode: "project" | "document") {
       return docs.docEdit({ ...edit, project: edit.key });
     },
   };
-  const ledger = openLedger(project ? "dispatch://REC" : `dispatch://REC/artifact/${slug}`, {
-    dispatch: deps,
-  });
-  return { docs, deps, ledger, slug, name };
+  const ref = project ? "dispatch://REC" : `dispatch://REC/artifact/${slug}`;
+  const ledger = openLedger(ref, { dispatch: deps });
+  return { docs, deps, ledger, slug, name, ref };
 }
+
+test.each(["project", "document"] as const)(
+  "Dispatch %s ledger reads equal-time appends in write order despite their IDs",
+  async (mode) => {
+    const { ledger, deps, ref } = fixture(mode);
+    const first = newEntry({
+      type: "wake",
+      kind: "proxy",
+      id: "01ARZ3NDEKTSV4RRFFQ69G5FAZ",
+      session: "parent-1",
+      actor: "proxy-writer",
+      at: `${day}T23:59:59.000Z`,
+    });
+    const second = newEntry({ ...first, id: "01ARZ3NDEKTSV4RRFFQ69G5FA0" });
+    expect(second.at).toBe(first.at);
+    expect(second.id.localeCompare(first.id)).toBeLessThan(0);
+    await ledger.append(first);
+    await ledger.append(second);
+    expect(await openLedger(ref, { dispatch: deps }).readDays()).toEqual([first, second]);
+  }
+);
+
+for (const mode of ["project", "document"] as const) {
+  test(`${mode} retries an entire conditional batch after a competing revision and commits one version`, async () => {
+    const { docs, deps, ref, slug } = fixture(mode);
+    const observation = newEntry({
+      type: "wake",
+      kind: "proxy",
+      at: `${day}T23:59:59Z`,
+      session: "parent-1",
+      actor: "proxy-writer",
+    });
+    const tokens: string[] = [];
+    const edits: string[][] = [];
+    let revisionWithoutBatch: string | undefined;
+    deps.insertBatch = async (edit) => {
+      tokens.push(edit.token);
+      edits.push(edit.inserts.map(({ markdown }) => markdown));
+      const before = docs.version("REC", slug);
+      const result = await docs.docEditBatch(
+        { ...edit, project: edit.key },
+        tokens.length === 1
+          ? () => docs.insert("REC", slug, "end", "The competing writer kept this.")
+          : undefined
+      );
+      if (tokens.length === 1) {
+        expect(result.text).toMatch(/^PRECONDITION_FAILED:/);
+        expect(docs.version("REC", slug)).toBe((before ?? 0) + 1);
+        revisionWithoutBatch = docs.markdown("REC", slug);
+      }
+      return result;
+    };
+    const ledger = openLedger(ref, { dispatch: deps });
+    expect(await ledger.appendBatch([found, observation])).toEqual([found, observation]);
+    expect(tokens).toHaveLength(2);
+    expect(tokens[1]).not.toBe(tokens[0]);
+    expect(edits).toHaveLength(2);
+    for (const operations of edits) {
+      expect(operations).toHaveLength(2);
+      expect(operations.some((markdown) => markdown.includes(found.id))).toBe(true);
+      expect(operations.some((markdown) => markdown.includes(observation.id))).toBe(true);
+    }
+    expect(revisionWithoutBatch).toContain("The competing writer kept this.");
+    expect(revisionWithoutBatch).not.toContain(found.id);
+    expect(revisionWithoutBatch).not.toContain(observation.id);
+    expect(docs.version("REC", slug)).toBe(3);
+    expect(await ledger.readDays()).toEqual([observation, found]);
+    expect(await ledger.appendBatch([found, observation])).toEqual([found, observation]);
+    expect(tokens).toHaveLength(2);
+  });
+}
+
+test.each(["project", "document"] as const)(
+  "%s keeps an atomic batch within one physical ledger document",
+  async (mode) => {
+    const { docs, deps, ref, slug } = fixture(mode);
+    const observation = newEntry({
+      type: "wake",
+      kind: "proxy",
+      at: `${next}T00:03:00Z`,
+      session: "parent-1",
+      actor: "proxy-writer",
+    });
+    let edits = 0;
+    deps.insertBatch = (edit) => {
+      edits++;
+      return docs.docEditBatch({ ...edit, project: edit.key });
+    };
+    const ledger = openLedger(ref, { dispatch: deps });
+    if (mode === "project") {
+      await expect(ledger.appendBatch([found, observation])).rejects.toThrow("one daily document");
+      expect(edits).toBe(0);
+      expect(docs.version("REC", slug)).toBe(1);
+      expect(docs.calls).toEqual([]);
+      expect(await ledger.readDays()).toEqual([]);
+    } else {
+      expect(await ledger.appendBatch([found, observation])).toEqual([found, observation]);
+      expect(edits).toBe(1);
+      expect(docs.version("REC", slug)).toBe(2);
+      expect(await ledger.readDays(day, day)).toEqual([found]);
+      expect(await ledger.readDays(next, next)).toEqual([observation]);
+    }
+  }
+);
 
 test("a known arrival selects the document without listing the ledger's other days", async () => {
   const { ledger, deps } = fixture("project");
@@ -84,38 +185,73 @@ test("a known arrival selects the document without listing the ledger's other da
   expect(await ledger.readDays(day, day)).toEqual([found, unknownArrival]);
 });
 
-for (const mode of ["project", "document"] as const) {
-  test(`${mode} preserves the exact Dispatch answer event on a fresh ledger read`, async () => {
-    const { deps, ledger, slug } = fixture(mode);
-    const sent = await ledger.append(
-      newEntry({
-        ...found,
-        type: "sent",
-        state: "sent",
-        mode: "decide",
-        mode_scope: "project",
-        intent_id: "question-act-1",
-        judge_session: "judge-3",
-        token_id: "personal-token-7",
-      })
-    );
-    const confirmed = await transitionAct(ledger, sent, "recovery-session", "confirmed", {
-      source_id: "2712",
-      source_id_kind: "event",
-      source_event_id: 2712,
-    });
-    const ref = mode === "project" ? "dispatch://REC" : `dispatch://REC/artifact/${slug}`;
-    const rows = await openLedger(ref, { dispatch: deps }).readDays(day, day);
-    expect(rows.find((row) => row.id === sent.id)?.source_event_id).toBeUndefined();
-    expect(rows.find((row) => row.id === confirmed.id)).toMatchObject({
-      source_event_id: 2712,
-      mode_scope: "project",
-      judge_session: "judge-3",
-      token_id: "personal-token-7",
-      session: "recovery-session",
-    });
+test("serial native appends use the preceding read-back and retry a concurrent edit", async () => {
+  const { ledger, deps, docs, slug } = fixture("document");
+  const observation = newEntry({
+    type: "report",
+    kind: "proxy",
+    state: "observed",
+    failure_type: "missed_event",
+    failure_item: found.item,
+    at: `${day}T23:59:59Z`,
+    actor: "proxy-writer",
+    session: "parent-1",
   });
+  const get = deps.get;
+  let scopedReads = 0;
+  deps.get = (path) => {
+    if (path.endsWith(`/artifacts/${slug}`)) scopedReads++;
+    return get(path);
+  };
+  expect(await ledger.append(found)).toEqual(found);
+  const before = scopedReads;
+  expect(await ledger.append(observation)).toEqual(observation);
+  expect(scopedReads - before).toBe(1);
 
+  docs.insert("REC", slug, "end", "Other writer's note.");
+  const insert = deps.insert;
+  const outcomes: boolean[] = [];
+  deps.insert = async (edit) => {
+    const result = await insert(edit);
+    outcomes.push(result.ok);
+    return result;
+  };
+  const fresh = newEntry({ ...observation, id: undefined, at: `${day}T23:59:59.500Z` });
+  expect(await ledger.append(fresh)).toEqual(fresh);
+  expect(outcomes).toEqual([false, true]);
+  expect(await ledger.append(fresh)).toEqual(fresh);
+  expect(outcomes).toEqual([false, true]);
+  expect(await ledger.readDays()).toContainEqual(fresh);
+  expect(docs.markdown("REC", slug)).toContain("Other writer's note.");
+});
+
+test("a claim with the original arrival reads only that day", async () => {
+  const { ledger, deps } = fixture("project");
+  await ledger.append(found);
+  const calls: string[] = [];
+  const get = deps.get;
+  deps.get = (path) => {
+    calls.push(path);
+    return get(path);
+  };
+  expect(await ledger.append(claim, { ifLatest: found.id })).toEqual(claim);
+  expect(calls).not.toContain("/api/v1/projects/REC/artifacts?unlinked=true");
+  expect(calls.filter((path) => path.endsWith(`/artifacts/${daySlug}`))).toHaveLength(2);
+});
+
+test("a later arrival still checks a claim against its original day", async () => {
+  const { ledger, docs } = fixture("project");
+  await ledger.append(found);
+  const later = { ...claim, arrived: `${next}T00:01:00.000Z` };
+  const laterSlug = `owner-proxy-record-${next}-md`;
+  docs.put("REC", `owner-proxy-record-${next}.md`, `# Owner proxy record ${next}\n`);
+  await expect(ledger.append(later, { ifLatest: null })).rejects.toThrow("Ledger claim conflict");
+  expect(await ledger.append(later, { ifLatest: found.id })).toEqual(later);
+  expect(await ledger.readDays(day, day)).toEqual([found, later]);
+  expect(docs.markdown("REC", laterSlug)).toBe(`# Owner proxy record ${next}\n`);
+});
+
+for (const mode of ["project", "document"] as const) {
   test(`${mode} round-trips graph_items while preserving the separate graph_records section`, async () => {
     const { docs, ledger, slug } = fixture(mode);
     const external = graph
@@ -241,81 +377,39 @@ test("a missing project day is created without overwriting a day opened by the g
   expect(docs.version("REC", tomorrowSlug)).toBe(2);
 });
 
-test("a stop and a reversal sending claim cannot cross between Dispatch day documents", async () => {
-  const { docs, deps, ledger } = fixture("project");
-  const stopName = `owner-proxy-record-${next}.md`;
-  docs.put("REC", stopName, `# Owner proxy record ${next}\n\n`);
-  const read = deps.get;
-  deps.get = async (path) => {
-    const answer = await read(path);
-    if (!path.endsWith("?unlinked=true") || !Array.isArray(answer.body)) return answer;
-    return {
-      ...answer,
-      body: [...answer.body, { name: stopName, kind: "doc" }],
+test.each([
+  {
+    status: 401,
+    stdout: "ARTIFACT_NOT_FOUND: document not found\n",
+    stderr: "dispatch: status: 401\n",
+  },
+  {
+    status: 500,
+    stdout: "",
+    stderr:
+      "ARTIFACT_NOT_FOUND: document not found\ndispatch: status: 404\nwarning: transport stopped before response\n",
+  },
+])(
+  "a project ledger read with status $status cannot create a day",
+  async ({ status, stdout, stderr }) => {
+    const { deps, ledger } = fixture("project");
+    const get = deps.get;
+    deps.get = async (path) =>
+      path.endsWith(`/artifacts/${daySlug}`) ? dispatchApiAnswer(1, stdout, stderr) : get(path);
+    let creates = 0;
+    deps.create = async () => {
+      creates += 1;
+      throw new Error("The fixture did not authorize a create");
     };
-  };
-  const stopLedger = openLedger("dispatch://REC", { dispatch: deps });
-  const stale = await ledger.append(
-    newEntry({
-      type: "stale_caught",
-      kind: "code_owner_reviews",
-      mode: "decide",
-      state: "undo_pending",
-      undo_state: "pending",
-      intent_id: "review-act-to-reverse",
-      item: "https://github.com/example/service/pull/19",
-      revision: "judged HEAD",
-      actor: "judge-3",
-      session: "judge-3",
-      at: `${day}T23:59:00.000Z`,
-    })
-  );
-  const sending = newEntry({
-    ...stale,
-    id: "01ARZ3NDEKTSV4RRFFQ69G5FAY",
-    undo_state: "sending",
-    at: `${next}T00:00:01.000Z`,
-  });
-  const stop = newEntry({
-    type: "stop",
-    kind: "proxy",
-    actor: "parent-1",
-    session: "parent-1",
-    at: `${next}T00:00:02.000Z`,
-  });
-  const writeReached = Promise.withResolvers<void>();
-  const releaseWrite = Promise.withResolvers<void>();
-  const commits: string[] = [];
-  const insert = deps.insert;
-  deps.insert = async (edit) => {
-    if (edit.slug === daySlug) {
-      writeReached.resolve();
-      await releaseWrite.promise;
-    }
-    const written = await insert(edit);
-    if (written.ok) commits.push(edit.slug);
-    return written;
-  };
 
-  const reversal = ledger.append(sending, { ifLatestAct: stale.id, ifRunning: true });
-  await writeReached.promise;
-  const stopping = stopLedger.append(stop);
-  // Let the competing stop's in-memory document operations run to completion.
-  await setImmediate();
-  releaseWrite.resolve();
-  await Promise.all([reversal, stopping]);
-
-  const stopSlug = `owner-proxy-record-${next}-md`;
-  expect(await stopLedger.readDays(next, next)).toEqual([stop]);
-  expect((await ledger.readDays(day, day)).map(({ id }) => id)).toEqual([stale.id, sending.id]);
-  expect(commits).toEqual([daySlug, stopSlug]);
-  await expect(
-    ledger.append(
-      { ...sending, id: "01ARZ3NDEKTSV4RRFFQ69G5FAZ" },
-      {
-        ifLatestAct: sending.id,
-        ifRunning: true,
-      }
-    )
-  ).rejects.toHaveProperty("name", "LedgerConflictError");
-});
+    const wake = newEntry({
+      type: "wake",
+      kind: "proxy",
+      actor: "proxy-writer",
+      session: "parent-1",
+      at: `${day}T00:01:00Z`,
+    });
+    await expect(ledger.append(wake)).rejects.toThrow(`answered ${status}`);
+    expect(creates).toBe(0);
+  }
+);

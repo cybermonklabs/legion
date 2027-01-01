@@ -6,42 +6,21 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func SubscribeRelay(t *testing.T, relay *core.EventStreamRelayForTest) (<-chan core.RelayedEventForTest, func(), int64) {
+func SubscribeRelay(t *testing.T, relay *events.EventStreamRelay) (<-chan events.RelayedEvent, func(), int64) {
 	t.Helper()
-	subscription, err := core.EventStreamRelaySubscribeForTest(relay, context.Background(), api.LiveEventsBufferForTest)
+	subscription, err := relay.Subscribe(context.Background(), access.LiveEventsBufferForTest)
 	if err != nil {
 		t.Fatalf("subscribe to the relay: %v", err)
 	}
-	testcleanup.Add(t, core.RelaySubscriptionCancelForTest(&subscription))
-	return core.RelaySubscriptionEventsForTest(&subscription), core.RelaySubscriptionCancelForTest(&subscription), core.RelaySubscriptionHeadForTest(&subscription)
+	testcleanup.Add(t, subscription.Cancel)
+	return subscription.Events, subscription.Cancel, subscription.Head
 }
 
-func RelayPublished(relay *core.EventStreamRelayForTest) int64 {
-	core.EventStreamRelayMuForTest(relay).Lock()
-	defer core.EventStreamRelayMuForTest(relay).Unlock()
-	if core.EventStreamRelayGenerationForTest(relay) == nil {
-		return 0
-	}
-	return core.RelayGenerationCursorForTest(core.EventStreamRelayGenerationForTest(relay))
-}
+func RelayPublished(relay *events.EventStreamRelay) int64 { return relay.StateForTest().Published }
 
-func RecordRelayDials(relay *core.EventStreamRelayForTest, deps core.Deps) *apitest.ListenerDials {
-	dials := &apitest.ListenerDials{}
-	(*core.EventStreamRelayDialForTest(relay)) = dials.Wrap(deps.Store.Pool.Listener)
-	return dials
-}
-
-func RelaySubscribers(relay *core.EventStreamRelayForTest) int {
-	core.EventStreamRelayMuForTest(relay).Lock()
-	defer core.EventStreamRelayMuForTest(relay).Unlock()
-	if core.EventStreamRelayGenerationForTest(relay) == nil {
-		return 0
-	}
-	return core.RelayGenerationStreamForTest(core.EventStreamRelayGenerationForTest(relay)).SubscriberCount()
-}
+func RelaySubscribers(relay *events.EventStreamRelay) int { return relay.StateForTest().Subscribers }

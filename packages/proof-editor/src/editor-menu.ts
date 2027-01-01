@@ -8,6 +8,7 @@ import {
 import { keydownHandler } from "@milkdown/prose/keymap";
 import type { EditorState } from "@milkdown/prose/state";
 import type { EditorView } from "@milkdown/prose/view";
+import { resizeObserverOf } from "./scroller-names";
 
 const menus = new WeakMap<EditorView, EditorMenu>();
 const shortcuts = new WeakMap<EditorView, Set<() => boolean>>();
@@ -52,10 +53,22 @@ export function insertControl(box: HTMLElement, name: string, icon: IconName): H
   return button;
 }
 
-function keepEditorFocus(button: HTMLButtonElement): void {
+function keepEditorFocus(control: HTMLElement): void {
   const keep = (event: Event) => event.preventDefault();
-  button.addEventListener("pointerdown", keep);
-  button.addEventListener("mousedown", keep);
+  control.addEventListener("pointerdown", keep);
+  control.addEventListener("mousedown", keep);
+}
+
+export function onMenuControlResize(
+  view: EditorView,
+  button: HTMLButtonElement,
+  place: () => void
+): () => void {
+  const Sizes = resizeObserverOf(view);
+  if (Sizes === undefined) return () => undefined;
+  const sizes = new Sizes(place);
+  sizes.observe(button);
+  return () => sizes.disconnect();
 }
 
 export function positionMenuControl(
@@ -105,8 +118,10 @@ export class EditorMenu {
       name: trigger.getAttribute("aria-label") ?? "",
     });
     this.dom.classList.add("proof-editor-menu");
+    keepEditorFocus(this.dom);
     box.append(this.dom);
     trigger.setAttribute("aria-expanded", "true");
+    box.ownerDocument.addEventListener("focusin", this.closeOnFocusElsewhere);
     menus.set(view, this);
   }
 
@@ -124,7 +139,6 @@ export class EditorMenu {
       this.choices = choices;
       this.buttons = choices.map((item, i) => {
         const button = createMenuItem(this.dom.ownerDocument, { label: item.label });
-        keepEditorFocus(button);
         button.addEventListener("click", () => {
           if (this.buttons[i] === button) this.pick(i);
         });
@@ -140,6 +154,10 @@ export class EditorMenu {
     this.dom.style.left = `${Math.max(0, Math.min(x, box.clientWidth - this.dom.offsetWidth))}px`;
     this.dom.style.top = `${bottom - bounds.top - box.clientTop + box.scrollTop + 4}px`;
   }
+
+  private readonly closeOnFocusElsewhere = ({ target }: FocusEvent): void => {
+    if (!this.dom.parentElement?.contains(target as Node)) this.close();
+  };
 
   private activate(index: number): void {
     const prior = this.buttons[this.active];
@@ -180,6 +198,7 @@ export class EditorMenu {
     if (!this.isOpen) return;
     menus.delete(this.view);
     this.trigger.setAttribute("aria-expanded", "false");
+    this.dom.ownerDocument.removeEventListener("focusin", this.closeOnFocusElsewhere);
     this.dom.remove();
   }
 }

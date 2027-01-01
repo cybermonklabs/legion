@@ -180,7 +180,7 @@ real_python=$(command -v python3)
 run_tool_check() {
   status=0
   out=$(
-    unset CIPHER_BINARY REVOCATION_CHECK_CONTROL REVOCATION_CHECK_RUN_SECONDS
+    unset CIPHER_BINARY REVOCATION_CHECK_CONTROL REVOCATION_CHECK_RUN_SECONDS REVOCATION_CHECK_SCALAR_SECONDS
     PATH="$tool_bin" "$BASH" "$here/revocation-check.sh" airlock 2>&1
   ) || status=$?
 }
@@ -206,5 +206,48 @@ python_reporting "3, 9"
 run_tool_check
 check "python3 3.9: the tool check passes to the next input's refusal" "$(contains "$out" "refused: set CIPHER_BINARY")"
 check "python3 3.9: the refusal does not name python3" "$(is "$(contains "$out" python3)" false)"
+
+echo "case: the interval of the single validations is 8 or 6 seconds, in tenfold mode alone"
+run_with_interval() {
+  status=0
+  out=$(
+    unset CIPHER_BINARY REVOCATION_CHECK_CONTROL REVOCATION_CHECK_RUN_SECONDS
+    REVOCATION_CHECK_SCALAR_SECONDS="$2" PATH="$tool_bin" "$BASH" "$here/revocation-check.sh" "$1" 2>&1
+  ) || status=$?
+}
+run_with_interval tenfold 7
+check "7 seconds: revocation-check.sh exits 2" "$(is "$status" 2)"
+check "7 seconds: the refusal names the two intervals" "$(contains "$out" "refused: REVOCATION_CHECK_SCALAR_SECONDS must be 8 or 6, not '7'")"
+run_with_interval airlock 6
+check "airlock mode: the interval is refused" "$(contains "$out" "refused: REVOCATION_CHECK_SCALAR_SECONDS is an input of tenfold mode alone")"
+production_inputs=(CIPHER_CHECK_API_URL CIPHER_CHECK_PROXY_URL CIPHER_CHECK_SESSION_DIR CIPHER_CHECK_SECRET CIPHER_MONITORING_PROJECT CIPHER_MONITORING_FILTER)
+for input in "${production_inputs[@]}"; do export "$input=example"; done
+run_with_interval production 6
+unset "${production_inputs[@]}"
+check "production mode: the interval is refused" "$(contains "$out" "refused: REVOCATION_CHECK_SCALAR_SECONDS is an input of tenfold mode alone")"
+for interval in 6 8 ""; do
+  run_with_interval tenfold "$interval"
+  check "interval '$interval': the check passes to the next input's refusal" "$(contains "$out" "refused: set CIPHER_BINARY")"
+done
+
+echo "case: the number of tokens is a whole number, in loss mode alone"
+run_with_tokens() {
+  status=0
+  out=$(
+    unset CIPHER_BINARY REVOCATION_CHECK_CONTROL REVOCATION_CHECK_RUN_SECONDS REVOCATION_CHECK_SCALAR_SECONDS
+    REVOCATION_CHECK_TOKENS="$2" PATH="$tool_bin" "$BASH" "$here/revocation-check.sh" "$1" 2>&1
+  ) || status=$?
+}
+for tokens in 0 many; do
+  run_with_tokens loss "$tokens"
+  check "$tokens tokens: revocation-check.sh exits 2" "$(is "$status" 2)"
+  check "$tokens tokens: the refusal names the input" "$(contains "$out" "refused: REVOCATION_CHECK_TOKENS must be a whole number of tokens, not '$tokens'")"
+done
+run_with_tokens tenfold 200
+check "tenfold mode: the number of tokens is refused" "$(contains "$out" "refused: REVOCATION_CHECK_TOKENS is an input of loss mode alone")"
+for tokens in 200 ""; do
+  run_with_tokens loss "$tokens"
+  check "tokens '$tokens': the check passes to the next input's refusal" "$(contains "$out" "refused: set CIPHER_BINARY")"
+done
 
 summary "revocation-check.sh selected module inputs and diagnostics"

@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -17,6 +19,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -572,7 +575,11 @@ func airlockVars(environ []string, released releasedEnv, release *AirlockRelease
 	if err != nil {
 		return nil, err
 	}
-	git := gitProxyPairs(released.gitPlan, released.inheritedGit, proxy)
+	plan := released.gitPlan
+	if files.bundle != "" {
+		plan = plan.withBundle()
+	}
+	git := gitProxyPairs(plan, released.inheritedGit, proxy)
 	vars := make(map[string]string, len(airlockProxyVars)+len(airlockBundleVars)+1+len(airlockTLSTrustVars)+len(git))
 	holds := [...]string{holdsProxy: proxy, holdsNoProxy: airlockNoProxy(environ, release), holdsNodeSwitch: "1"}
 	for _, v := range airlockProxyVars {
@@ -595,6 +602,21 @@ func airlockVars(environ []string, released releasedEnv, release *AirlockRelease
 }
 
 func airlockProxyURL(release *AirlockRelease) (string, error) {
+	return (releasedEnv{}).proxyURL(release)
+}
+
+func airlockCommandUser() string {
+	host, _ := os.Hostname()
+	session := cmp.Or(requestSessionID(), os.Getenv("LEGION_SESSION_ID"))
+	return cipheraddr.AirlockProxyUserFor(session, host, rand.Text())
+}
+
+func (r releasedEnv) proxyURL(release *AirlockRelease) (string, error) {
+	user := url.UserPassword(cmp.Or(r.proxyUser, cipheraddr.AirlockProxyUser), release.ProxyPassword)
+	if r.tlsProxy != "" {
+		direct := url.URL{Scheme: "https", User: user, Host: r.tlsProxy}
+		return direct.String(), nil
+	}
 	parsed, err := url.Parse(release.ProxyURL)
 	if err != nil {
 		return "", errors.New("the broker's airlock proxy URL (proxy_url) is not a URL")
@@ -602,16 +624,8 @@ func airlockProxyURL(release *AirlockRelease) (string, error) {
 	if parsed.Host == "" {
 		return "", errors.New("the broker's airlock proxy URL (proxy_url) names no host")
 	}
-	parsed.User = url.UserPassword(cipheraddr.AirlockProxyUser, release.ProxyPassword)
+	parsed.User = user
 	return parsed.String(), nil
-}
-
-func (r releasedEnv) proxyURL(release *AirlockRelease) (string, error) {
-	if r.tlsProxy == "" {
-		return airlockProxyURL(release)
-	}
-	direct := url.URL{Scheme: "https", User: url.UserPassword(cipheraddr.AirlockProxyUser, release.ProxyPassword), Host: r.tlsProxy}
-	return direct.String(), nil
 }
 
 const (
@@ -624,6 +638,14 @@ const (
 const gitConfigMaxCount = math.MaxInt32
 
 const githubHost = "github.com"
+
+const githubURL = "https://" + githubHost + "/"
+
+const githubOwnerStarts = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+const gitRouteProbeURL = githubURL
+
+const gitRouteProbeWait = 10 * time.Second
 
 const gitPlaceholderVar = "CIPHER_GIT_PLACEHOLDER"
 
@@ -651,6 +673,12 @@ func gitProxyPairs(plan gitPlan, inherited inheritedGitConfig, proxy string) map
 		add(key, "")
 		add(key, gitCredentialHelper)
 	}
+	if plan.keepsGitHub {
+		for _, start := range githubOwnerStarts {
+			prefix := githubURL + string(start)
+			add("url."+prefix+".insteadOf", prefix)
+		}
+	}
 	vars[gitConfigCountVar] = strconv.Itoa(n)
 	return vars
 }
@@ -659,13 +687,59 @@ type gitPlan struct {
 	hosts       []string
 	githubHosts []string
 	placeholder string
+	routed      bool
+	keepsGitHub bool
 }
 
-func planGitPairs(hosts, githubHosts []string, placeholder string) gitPlan {
-	return gitPlan{hosts: foldedHosts(hosts), githubHosts: foldedHosts(githubHosts), placeholder: placeholder}
+func planGitPairs(hosts, githubHosts []string, placeholder string, routed bool) gitPlan {
+	folded := foldedHosts(hosts)
+	return gitPlan{hosts: folded, githubHosts: foldedHosts(githubHosts), placeholder: placeholder, routed: routed,
+		keepsGitHub: routed && proxyrules.HostBound(folded, githubHost)}
 }
 
-func (p gitPlan) pairs() int { return 2*len(p.hosts) + 2*len(p.githubHosts) }
+func (p gitPlan) withBundle() gitPlan {
+	p.keepsGitHub = p.routed
+	return p
+}
+
+func (p gitPlan) pairs() int {
+	pairs := 2*len(p.hosts) + 2*len(p.githubHosts)
+	if p.keepsGitHub {
+		pairs += len(githubOwnerStarts)
+	}
+	return pairs
+}
+
+func gitHubRouted(environ []string) bool {
+	git := commandOnPath(environ, "git")
+	if git == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), gitRouteProbeWait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, git, "ls-remote", "--get-url", gitRouteProbeURL)
+	cmd.Env = environ
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	target, err := url.Parse(strings.TrimSpace(string(out)))
+	return err == nil && target.Scheme == "https" && target.Hostname() != "" && !strings.EqualFold(target.Hostname(), githubHost)
+}
+
+func commandOnPath(environ []string, name string) string {
+	for _, dir := range filepath.SplitList(envValue(environ, "PATH")) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			return candidate
+		}
+	}
+	return ""
+}
 
 const gitProxyAuthMethod = "basic"
 
@@ -1028,6 +1102,7 @@ type releasedEnv struct {
 	gitPlan      gitPlan
 	inheritedGit inheritedGitConfig
 	tlsProxy     string
+	proxyUser    string
 }
 
 func (r releasedEnv) command(environ []string) []string {
@@ -1234,7 +1309,8 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 	if len(github) == 1 {
 		githubHosts, placeholder = github[0].hosts, github[0].placeholder
 	}
-	plan := planGitPairs(hosts, githubHosts, placeholder)
+	routed := release != nil && git.takes && gitHubRouted(environ)
+	plan := planGitPairs(hosts, githubHosts, placeholder, routed)
 	for _, n := range names {
 		if n.held == nil || n.Variable == "" {
 			continue
@@ -1259,12 +1335,13 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 		}
 	}
 	var tlsProxy string
+	var bundleGitClash error
 	if release != nil {
 		var err error
 		if tlsProxy, err = airlockTLSProxy(environ); err != nil {
 			return releasedEnv{}, err
 		}
-		pairs := plan.pairs()
+		pairs, bundlePairs := plan.pairs(), plan.withBundle().pairs()
 		for _, n := range names {
 			for _, f := range n.fills {
 				switch {
@@ -1274,6 +1351,8 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 					return releasedEnv{}, refuseRelease("%s would change %s, which the command keeps as git's own configuration", n.Name, variableWords(f.variable))
 				case git.writes(f.variable, pairs):
 					return releasedEnv{}, refuseRelease("%s would go in %s, which the run sets itself for git", n.Name, variableWords(f.variable))
+				case bundleGitClash == nil && git.writes(f.variable, bundlePairs):
+					bundleGitClash = refuseRelease("%s would go in %s, which the run sets itself for git when it writes the trust bundle", n.Name, variableWords(f.variable))
 				}
 			}
 			for _, variable := range n.drops {
@@ -1293,8 +1372,10 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 			}
 		}
 		if git.takes && !git.fits(pairs) {
-			return releasedEnv{}, refuseRelease("the inherited GIT_CONFIG_COUNT of %d leaves no room for the %d pairs the run writes for git, which reads at most %d",
-				git.count, pairs, gitConfigMaxCount)
+			return releasedEnv{}, gitCountRefusal(git.count, pairs)
+		}
+		if bundleGitClash == nil && git.takes && !git.fits(bundlePairs) {
+			bundleGitClash = gitCountRefusal(git.count, bundlePairs)
 		}
 	}
 	released := releasedEnv{set: make(map[string]string, len(filledBy)), drop: make(map[string]bool, len(filledBy)), gitPlan: plan, inheritedGit: git, tlsProxy: tlsProxy}
@@ -1310,5 +1391,13 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 			released.drop[variable] = true
 		}
 	}
+	if released.bundleClash == nil {
+		released.bundleClash = bundleGitClash
+	}
 	return released, nil
+}
+
+func gitCountRefusal(count, pairs int) error {
+	return refuseRelease("the inherited GIT_CONFIG_COUNT of %d leaves no room for the %d pairs the run writes for git, which reads at most %d",
+		count, pairs, gitConfigMaxCount)
 }

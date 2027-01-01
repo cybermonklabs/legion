@@ -1,13 +1,14 @@
 package main
 
 import (
-	"encoding/json"
-	"errors"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 type copyScope struct {
@@ -19,66 +20,33 @@ type copyScope struct {
 	form   contracts.PerSessionForm
 	isForm bool
 
-	text   frameprojects.Text
-	direct bool
+	copied  visible.Copy
+	text    frameprojects.Text
+	refusal string
 }
 
-func copyScopeOf(reader, subject, origin string, data []byte) copyScope {
-	scope := copyScope{reader: reader, session: sessionNamedBy(subject), subject: subject, origin: origin, text: frameprojects.Read(data)}
-	scope.form, scope.isForm = contracts.PerSessionFormOf(subject)
-	if scope.text.Delivery != nil && errors.Is(scope.text.EventErr, frameprojects.ErrDispatchProjectUnread) {
-		var err error
-		if scope.direct, err = scope.ownDirectMessage(); err != nil {
-			scope.text.EventErr = err
-		}
+func checkedCopyScope(reader, origin string, frame copyrules.StoredFrame) copyScope {
+	copied := visible.CopyOf(frame, origin)
+	copied.ProjectsKnown = true
+	if refusal := frame.Refusal(); refusal != "" {
+		return copyScope{reader: reader, origin: origin, copied: copied, refusal: refusal}
 	}
+	subject := frame.Subject()
+	scope := copyScope{reader: reader, session: contracts.SubjectSession(subject), subject: subject, origin: origin, copied: copied, text: copied.Text()}
+	scope.form, scope.isForm = contracts.PerSessionFormOf(subject)
 	return scope
 }
 
-func messageScope(reader string, msg bus.SessionMessage) copyScope {
-	return copyScopeOf(reader, msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin, msg.Data)
-}
-
 func scopeDecides(stored bus.SessionMessage, scope string) bool {
-	var item contracts.Envelope
-	return scope == stored.Subject || json.Unmarshal(stored.Data, &item) != nil || bus.OriginNamesMore(scope, item)
-}
-
-func (s copyScope) ownDirectMessage() (bool, error) {
-	named, err := directMessageSession(s.text.Event, s.text.Delivery)
-	if err == nil && named == "" {
-		named, err = directPostSession(s.text.Event, s.text.Delivery)
+	if scope == stored.Subject {
+		return true
 	}
-	if err != nil || named == "" {
-		return false, err
-	}
-	return named == s.reader || s.subject == contracts.LegacyAgentSubject(s.reader) && named == sessionNamedBy(s.origin), nil
-}
-
-func sessionNamedBy(subject string) string {
-	if form, ok := contracts.PerSessionFormOf(subject); ok {
-		return form.Session
-	}
-	rest, agent := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
-	if !agent {
-		return ""
-	}
-	if _, target, scoped := strings.Cut(rest, "."); scoped {
-		return target
-	}
-	return rest
+	item, err := roleframe.DecodeEnvelope(stored.Data)
+	return err != nil || bus.OriginNamesMore(scope, item)
 }
 
 func (s copyScope) ownForm() bool {
 	return s.isForm && s.session == s.reader
-}
-
-func (s copyScope) ownDispatchForm() bool {
-	return s.ownForm() && s.form.Kind == contracts.PerSessionFormDispatch
-}
-
-func (s copyScope) ownSubject() bool {
-	return (s.session == s.reader && strings.HasPrefix(s.subject, contracts.AgentTopicPrefix)) || s.ownDispatchForm()
 }
 
 func (s copyScope) agentSubjectProject() (project string, scoped bool) {

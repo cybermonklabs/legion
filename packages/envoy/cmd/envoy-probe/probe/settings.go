@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The settings the probe reads from its environment (README.md). The hub's NATS credential and
@@ -24,6 +25,12 @@ const (
 	ReceiptBoundSetting = "ENVOY_PROBE_RECEIPT_BOUND"
 	MetricsAddrSetting  = "ENVOY_PROBE_METRICS_ADDR"
 	TokenFileSetting    = "ENVOY_PROBE_TOKEN_FILE"
+	// NativeSessionSetting is the id of one more session, which the probe holds on the native path;
+	// unset, it holds none.
+	NativeSessionSetting = "ENVOY_PROBE_NATIVE_SESSION_ID"
+	// NativeNATSURLsSetting names the NATS servers of that session alone; empty, it dials those of
+	// NATSURLsSetting.
+	NativeNATSURLsSetting = "NATIVE_NATS_URLS"
 	// ControlAddrSetting is the observation build's control server's loopback address; every
 	// other build refuses it at its start (cmd/envoy-probe).
 	ControlAddrSetting = "ENVOY_PROBE_CONTROL_ADDR"
@@ -47,6 +54,9 @@ type Settings struct {
 	ReceiptBound time.Duration
 	MetricsAddr  string
 	TokenFile    string
+
+	NativeSessionID string
+	NativeNATSURLs  []string
 }
 
 // LoadSettings reads the probe's settings from getenv, refusing each one that is missing or
@@ -64,12 +74,7 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 	if s.ListenerURL, err = listenerURL(value(ListenerURLSetting)); err != nil {
 		return Settings{}, err
 	}
-	for _, raw := range strings.Split(value(NATSURLsSetting), ",") {
-		if raw = strings.TrimSpace(raw); raw != "" {
-			s.NATSURLs = append(s.NATSURLs, raw)
-		}
-	}
-	if len(s.NATSURLs) == 0 {
+	if s.NATSURLs = natsURLs(value(NATSURLsSetting)); len(s.NATSURLs) == 0 {
 		return Settings{}, fmt.Errorf("%s is required: the hub's NATS URLs, comma separated", NATSURLsSetting)
 	}
 	for _, id := range []struct {
@@ -102,7 +107,33 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 		return Settings{}, err
 	}
 	s.TokenFile = value(TokenFileSetting)
+	s.NativeSessionID = value(NativeSessionSetting)
+	nativeServers := value(NativeNATSURLsSetting)
+	s.NativeNATSURLs = natsURLs(nativeServers)
+	switch {
+	case s.NativeSessionID == "" && nativeServers != "":
+		return Settings{}, fmt.Errorf("%s is set and %s is not: only the session on the native path dials those servers, so name that session or leave them out", NativeNATSURLsSetting, NativeSessionSetting)
+	case nativeServers != "" && len(s.NativeNATSURLs) == 0:
+		return Settings{}, fmt.Errorf("%s is set and names no server: give the NATS URLs, comma separated, or leave it empty", NativeNATSURLsSetting)
+	case s.NativeSessionID == "":
+	case !native.ValidNativeSessionID(s.NativeSessionID):
+		return Settings{}, fmt.Errorf("%s names no session of the native path: its id has at most %d letters, digits and the characters \"-\", \"_\", \"=\" and \"/\"", NativeSessionSetting, native.NativeSessionIDMaxBytes)
+	case s.NativeSessionID == s.SessionID, s.NativeSessionID == s.SenderID:
+		return Settings{}, fmt.Errorf("%s names the session of %s or of %s: a session takes one mail path, so the session on the native path is a third one", NativeSessionSetting, SessionSetting, SenderSetting)
+	case s.TokenFile != "":
+		return Settings{}, fmt.Errorf("%s and %s are both set: the hub admits a session to the native path by a broker credential of its own, which a probe with a bearer file does not trade for, so unset one of them", NativeSessionSetting, TokenFileSetting)
+	}
 	return s, nil
+}
+
+func natsURLs(raw string) []string {
+	var servers []string
+	for _, server := range strings.Split(raw, ",") {
+		if server = strings.TrimSpace(server); server != "" {
+			servers = append(servers, server)
+		}
+	}
+	return servers
 }
 
 func listenerURL(raw string) (string, error) {

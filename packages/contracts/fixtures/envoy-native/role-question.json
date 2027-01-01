@@ -1,6 +1,5 @@
 {
-  "description": "The question who holds a role, as a service asks it: the header that carries its authority, and the subject for each caller. A caller without a subject asks another way or not at all.",
-  "authority_header": "Envoy-Role-Authority",
+  "description": "The question who holds a role, as a service asks it: the subject for each caller. A caller without a subject asks another way or not at all.",
   "subjects": [
     { "kind": "daemon", "identity": "daemon-a", "subject": "envoy.roles.v1.read.daemon.daemon-a" },
     {

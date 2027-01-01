@@ -18,6 +18,14 @@ type CutProxy struct {
 
 func NewCutProxy(t testing.TB, upstream string) *CutProxy {
 	t.Helper()
+	return newCutProxy(t, upstream, func(client, server net.Conn) {
+		go func() { _, _ = io.Copy(server, client); server.Close() }()
+		go func() { _, _ = io.Copy(client, server); client.Close() }()
+	})
+}
+
+func newCutProxy(t testing.TB, upstream string, relay func(client, server net.Conn)) *CutProxy {
+	t.Helper()
 	ln, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
@@ -44,8 +52,7 @@ func NewCutProxy(t testing.TB, upstream string) *CutProxy {
 			p.mu.Lock()
 			p.conns = append(p.conns, client, server)
 			p.mu.Unlock()
-			go func() { _, _ = io.Copy(server, client); server.Close() }()
-			go func() { _, _ = io.Copy(client, server); client.Close() }()
+			relay(client, server)
 		}
 	}()
 	t.Cleanup(func() {

@@ -1,8 +1,8 @@
 import { type DispatchActCheck, verifyDispatchAct } from "../kinds/dispatch/acts.ts";
 import { verifyGitHubAct, verifyGitHubUndo } from "../kinds/github/acts.ts";
+import { dispatchRetryWindowOpen } from "./act-request.ts";
 import { actResult, actText, authorizeAct, githubRepository, transitionAct } from "./act-state.ts";
 import type { ActWrite, UndoCheck } from "./act-types.ts";
-import { dispatchRetryWindowOpen } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
 import { recordDispatchCommittedUnattributed } from "./dispatch-committed-unattributed.ts";
 import type { ProxyEntry } from "./entry.ts";
@@ -131,9 +131,14 @@ export async function finishAct(options: Finish) {
         session,
       });
     }
-    if (checked.status === "missing" && !github && !committedUnattributed && entry.dispatch_key_outcome !== "receipt") {
-      if (intent && dispatchRetryWindowOpen(intent.at)) return actResult(entry, "pending");
-    }
+    if (
+      checked.status === "missing" &&
+      intent &&
+      !committedUnattributed &&
+      entry.dispatch_key_outcome !== "receipt" &&
+      dispatchRetryWindowOpen(intent.at)
+    )
+      return actResult(entry, "pending");
     const row = await transitionAct(ledger, entry, session, "unknown", {
       reason: checked.reason,
       ...(committedUnattributed && { state: "committed_unattributed" }),

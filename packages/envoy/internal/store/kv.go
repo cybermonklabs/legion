@@ -125,6 +125,7 @@ type Registry struct {
 	serviceSince    func() time.Time
 	mu              sync.RWMutex
 	cache           kvwatch.Copy[storedRow]
+	unanswered      map[string]unansweredRemoval
 	chunks          *kvchunk.Chunks
 	index           *subjectIndex
 	watcher         *kvwatch.Watcher
@@ -133,10 +134,14 @@ type Registry struct {
 	roleHolders     kvwatch.Copy[string]
 	roleRepair      roleClaimRepair
 	renewalFailures renewalFailures
+	sharedFailures  *sharedRenewalFailures
+	removals        openRemovals
 	legacySubjects  LegacySubjectCounter
 	timers          clock.Clock
 	reaperCounters  ReaperCounters
 	subjectGuard    bus.JetStreamAPI
+	roleGuard       bus.KeyGuard
+	holderElsewhere HolderElsewhere
 }
 
 type OpenOption func(*openOpts)
@@ -151,11 +156,12 @@ type openOpts struct {
 	roleWatch      []kvwatch.Option
 	legacySubjects LegacySubjectCounter
 	reaperCounters ReaperCounters
-	bucketWrap     func(bus.KeyValue) bus.KeyValue
+	bucketWrap     bus.KeyValueWrap
 	requestWait    time.Duration
 	staleBound     time.Duration
 	unreadable     *metrics.Counter
 	scanIdle       time.Duration
+	sharedFailures string
 }
 
 func newOpenOpts(options []OpenOption) openOpts {
@@ -168,6 +174,21 @@ func newOpenOpts(options []OpenOption) openOpts {
 
 func WithLogger(log *slog.Logger) OpenOption {
 	return func(o *openOpts) { o.log = log }
+}
+
+// HolderElsewhere says whether sessionID holds a role which another program serves.
+type HolderElsewhere func(ctx context.Context, role, sessionID string) (bool, error)
+
+// GuardRoles has guard say, for each read and each write of a role's claim from now on, whether this
+// registry may act on that role now. A refusal is the error of the read or the write, as a claim that nobody
+// can read is, and nothing was written. A renewal, the release of the roles that a rule refuses, and the
+// reaper pass over such a role and report no failure. A session's interest row keeps the notice lane of
+// such a role where elsewhere names the session as its holder, and as it is where elsewhere cannot say.
+// The watched copy of the claims and a scan of the bucket ask no guard.
+func (r *Registry) GuardRoles(guard bus.KeyGuard, elsewhere HolderElsewhere) {
+	r.kvMu.Lock()
+	defer r.kvMu.Unlock()
+	r.roleGuard, r.holderElsewhere = guard, elsewhere
 }
 
 func WithReplicas(n int) OpenOption {
@@ -203,10 +224,6 @@ type ReaperCounters struct {
 
 func WithReaperCounters(counters ReaperCounters) OpenOption {
 	return func(o *openOpts) { o.reaperCounters = counters }
-}
-
-func WithBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) OpenOption {
-	return func(o *openOpts) { o.bucketWrap = wrap }
 }
 
 func WithRoleClaimWatch(options ...kvwatch.Option) OpenOption {
@@ -265,9 +282,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	if err != nil {
 		return nil, err
 	}
-	if opts.bucketWrap != nil {
-		kv = opts.bucketWrap(kv)
-	}
+	kv = opts.bucketWrap.Apply(kv)
 	roleKV, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
 	if err != nil {
 		return nil, err
@@ -299,6 +314,9 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	}
 	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, interestWatch...)
 	r.roleWatcher = r.newRoleWatcher(roleKV, opts.roleWatch...)
+	if opts.sharedFailures != "" {
+		r.sharedFailures = newSharedRenewalFailures(r, conn, opts.sharedFailures)
+	}
 	r.watcher.Start()
 	r.roleWatcher.Start()
 	return r, nil
@@ -360,6 +378,7 @@ func (r *Registry) ReadErr() error {
 func (r *Registry) StopWatch() {
 	r.watcher.Stop()
 	r.roleWatcher.Stop()
+	r.sharedFailures.close()
 }
 
 func (r *Registry) EndWatch(ctx context.Context) {
@@ -388,10 +407,26 @@ func (r *Registry) Logger() *slog.Logger {
 	return r.logger()
 }
 
+// Serves says whether the guard lets this registry act on role now.
+func (r *Registry) Serves(role string) bool { return r.refusal(role) == nil }
+
+func (r *Registry) refusal(role string) error {
+	if guard, _ := r.guards(); guard != nil {
+		return guard(role)
+	}
+	return nil
+}
+
+func (r *Registry) guards() (bus.KeyGuard, HolderElsewhere) {
+	r.kvMu.RLock()
+	defer r.kvMu.RUnlock()
+	return r.roleGuard, r.holderElsewhere
+}
+
 func (r *Registry) roles() bus.KeyValue {
 	r.kvMu.RLock()
 	defer r.kvMu.RUnlock()
-	return r.roleKV
+	return r.roleKV.WithKeyGuard(r.roleGuard)
 }
 
 func (r *Registry) rewatchInterest(ctx context.Context, conn *nats.Conn, rolesRequired bool) error {

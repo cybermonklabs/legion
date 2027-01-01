@@ -5,6 +5,7 @@ package testserver
 import (
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -41,16 +42,16 @@ func askFlowTourSteps() []TourStep {
 			},
 		}
 	}
-	written := func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) { tour.questionBlock(t, issue) }
+	written := func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) { tour.QuestionBlock(t, issue) }
 	decided := func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) {
-		tour.Answer(t, tour.questionBlock(t, issue), "Left.")
+		tour.Answer(t, tour.QuestionBlock(t, issue), "Left.")
 		AwaitSettled(t, tour.Database, issue.Document)
 	}
 	insert := map[string]any{"op": "insert", "after": "end", "markdown": apitest.TourQuestionBlock}
 	remove := map[string]any{"op": "delete", "block": "tour-way"}
 	openAsks := func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) {
 		tour.Ask(t, issue)
-		tour.questionBlock(t, issue)
+		tour.QuestionBlock(t, issue)
 		tour.ApprovalRequest(t, issue)
 	}
 	steps := []TourStep{
@@ -64,7 +65,7 @@ func askFlowTourSteps() []TourStep {
 		{
 			Method: http.MethodPut, Pattern: "/asks/{id}/state", Name: "the answer of a question block", Status: http.StatusOK, Missing: askMissing,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{Path: map[string]string{"id": tour.questionBlock(t, tour.Issue(t))}, Body: map[string]any{
+				return TourRequest{Path: map[string]string{"id": tour.QuestionBlock(t, tour.Issue(t))}, Body: map[string]any{
 					"state": "answered", "selected": []string{"Left"}, "text": "West it is.", "expected_edited_at": nil,
 				}, As: alice}
 			},
@@ -96,6 +97,24 @@ func askFlowTourSteps() []TourStep {
 				issue := tour.Issue(t)
 				tour.ApprovalRequest(t, issue)
 				return TourRequest{Path: map[string]string{"id": issue.Document}, Body: map[string]any{"state": "approved"}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/events/{id}", Status: http.StatusOK,
+			Missing: []TourMissing{{Param: "id", Value: "9223372036854775807", Code: apicode.NotFound}},
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				ask := tour.approvalRequest(t, issue)
+				if ask.OpenedEventID <= 0 {
+					t.Fatalf("approval ask %s has no opening event ID", ask.ID)
+				}
+				SettleServed(t, tour.Served)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				return TourRequest{
+					Path:  map[string]string{"id": strconv.FormatInt(ask.OpenedEventID, 10)},
+					Query: url.Values{"assignee": {"me"}, "kind": {"approval"}, "project": {project}},
+					As:    alice,
+				}
 			},
 		},
 		{
@@ -201,7 +220,7 @@ func (tour *RouteTour) Answer(t *testing.T, ask, text string) {
 		map[string]any{"state": "answered", "text": text, "expected_edited_at": nil}, http.StatusOK)
 }
 
-func (tour *RouteTour) questionBlock(t *testing.T, issue apitest.TourIssue) string {
+func (tour *RouteTour) QuestionBlock(t *testing.T, issue apitest.TourIssue) string {
 	t.Helper()
 	tour.Edit(t, issue, map[string]any{"op": "insert", "after": "end", "markdown": apitest.TourQuestionBlock})
 	id, _, _ := strings.Cut(strings.TrimPrefix(apitest.TourQuestionBlock, ":::ask{#"), "}")
@@ -210,6 +229,15 @@ func (tour *RouteTour) questionBlock(t *testing.T, issue apitest.TourIssue) stri
 
 func (tour *RouteTour) ApprovalRequest(t *testing.T, issue apitest.TourIssue) string {
 	t.Helper()
-	return apitest.DecodeBody[apitest.OutsideApprovalAnswer](t, apitest.OutsideSession(apitest.TourSession).Must(t, tour.Handler, http.MethodPost,
-		apitest.ApprovalRequestsAt("v2", issue.Document), map[string]any{"summary": "The tour's spec as it stands."}, http.StatusCreated)).Ask.ID
+	return tour.approvalRequest(t, issue).ID
+}
+
+func (tour *RouteTour) approvalRequest(t *testing.T, issue apitest.TourIssue) *apitest.OutsideAsk {
+	t.Helper()
+	answer := apitest.DecodeBody[apitest.OutsideApprovalAnswer](t, apitest.OutsideSession(apitest.TourSession).Must(t, tour.Handler, http.MethodPost,
+		apitest.ApprovalRequestsAt("v2", issue.Document), map[string]any{"summary": "The tour's spec as it stands."}, http.StatusCreated))
+	if answer.Ask == nil {
+		t.Fatalf("the approval request for %s returned no ask", issue.Document)
+	}
+	return answer.Ask
 }

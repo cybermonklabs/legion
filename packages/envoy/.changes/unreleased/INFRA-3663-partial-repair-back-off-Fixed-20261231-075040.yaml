@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The delivery reconcile's repair of partial pull requests no longer reads a row GitHub refuses on
+  every pass. A row whose read fails, other than on a rate limit, a 404 or an App that is not
+  installed, or whose pull request GitHub reports unmerged, is read again after a back-off: 15
+  minutes, then the time since its first refusal, at most one day. That is at most 8 reads on its
+  first day and 1 a day after. It is completed once GitHub answers. Before, such a row was read on
+  each five-minute pass for as long as GitHub refused it.
+time: 2026-12-31T07:50:40Z
+custom:
+    Issue: INFRA-3663

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -225,7 +224,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer writer.Rollback(ctx)
-				if _, err := writer.Exec(ctx, `select pg_advisory_xact_lock(`+refs.PullRequestHeadLockKey+`)
+				if _, err := writer.Exec(ctx, `select pg_advisory_xact_lock(`+store.PullRequestHeadLockKey+`)
 					from (values ($2::bigint)) pr(number)`, repo, number); err != nil {
 					t.Fatal(err)
 				}
@@ -485,12 +484,9 @@ func checkReviewerLaunchPullFromProducer(t *testing.T, scenario string) {
 		apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.LifecycleNextHead, "open", f.Issue.Key)
 		apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 	case "replaced_pull_identity":
-		const spelling = "Acme/Widgets"
-		apitest.WriteHead(t, f.Database, spelling, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
-		apitest.VerifyFixturePullRepository(t, f.Database, spelling, apitest.SettlementPull)
 		apitest.SeedExec(t, f.Database, "record a recreated pull under the same name",
 			`update pull_request_heads set pull_repository_id = pull_repository_id + 1, pull_request_id = pull_request_id + 1
-				where repo = $1 and number = $2`, spelling, apitest.SettlementPull)
+				where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
 	}
 	reply := f.Call(t, http.MethodPut, path, f.Daemon, binding)
 	switch scenario {

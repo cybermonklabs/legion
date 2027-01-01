@@ -122,7 +122,12 @@ test("a trade without the path options sends the body and the client headers of 
   expect(got).toBe(
     ["POST /v1/oauth/token", `content-length: ${body.length}`, "dpop: <proof>", "", body].join("\n")
   );
-  expect([token.path, token.pathProblem]).toEqual(["", ""]);
+  expect([token.path, token.pathPlace, token.pathProblem, token.listDiffers]).toEqual([
+    "",
+    null,
+    "",
+    "",
+  ]);
 });
 
 test("replaced sessions go with each trade until an admission", async () => {
@@ -141,6 +146,33 @@ test("replaced sessions go with each trade until an admission", async () => {
   client.admitted();
   expect(await trade()).toEqual([["legacy native"], []]);
   expect(trades.length).toBe(3);
+});
+
+test("a program that names its paths asks for the word member", async () => {
+  const words = ["full", "limited"] as const;
+  const { client, clock, trades } = await rig(
+    (count) =>
+      granted(count, {
+        envoy_path: "native",
+        authority: {
+          scope: "projects",
+          read_only: false,
+          approve_only: false,
+          projects: ["INFRA"],
+          binding_generation: 0,
+          on_behalf_of: "person:ada@example.com",
+          member: words[count - 1],
+        },
+      }),
+    { paths: ["native"] }
+  );
+  for (const word of words) {
+    const { authority } = await client.token();
+    expect(trades.at(-1)?.form.getAll("envoy_member")).toEqual(["true"]);
+    expect(authority?.member).toBe(word);
+    clock.now += 600_000;
+  }
+  expect(trades.length).toBe(2);
 });
 
 test("only the newest sixteen replaced sessions are named", async () => {
@@ -203,33 +235,105 @@ test("a trade that failed for a token to try again is made again a half minute l
   expect(waits).toEqual([30_000, 30_000, 30_000]);
 });
 
-test.each([["envoy_path"], ["envoy_path_problem"]])(
-  "an answer whose %s is no text is no token",
-  async (name) => {
-    const { client } = await rig((count) => granted(count, { [name]: 7 }), {
-      sleep: (_ms, closed) => {
-        const { promise, resolve } = Promise.withResolvers<void>();
-        closed?.addEventListener("abort", () => resolve(), { once: true });
-        return promise;
-      },
-    });
-    const refusal = await refusalOf(() => client.token());
-    expect(refusal?.message).toContain(`answered a ${name} that is no text`);
-  }
-);
+test.each([
+  ["access projects", "projects access"],
+  ["projects words\nof a newer broker", "projects"],
+  ["words\nof a newer broker", ""],
+])("a token of another list whose answer says %j names %j", async (said, want) => {
+  const { client } = await rig(
+    (count) => granted(count, { envoy_path_problem: "another_list", envoy_list_differs: said }),
+    { paths: ["legacy", "native"] }
+  );
+  expect((await client.token()).listDiffers).toBe(want);
+});
+
+test("a token of another list names what differs, and is traded again at its half-life alone", async () => {
+  const { client, clock } = await rig(
+    (count) =>
+      granted(count, {
+        envoy_path: "native",
+        envoy_path_problem: "another_list",
+        envoy_list_differs: "projects access",
+      }),
+    { paths: ["legacy", "native"] }
+  );
+  const token = await client.token();
+  expect([token.path, token.pathProblem, token.listDiffers]).toEqual([
+    "native",
+    "another_list",
+    "projects access",
+  ]);
+  expect(client.renewalOf(token)).toBe(clock.now + 450_000);
+});
 
 test.each([
-  ["an older file", {}, ["", ""]],
-  ["a path", { envoy_path: "native" }, ["native", ""]],
+  ["envoy_path", 7, "a envoy_path that is no text"],
+  ["envoy_path_problem", 7, "a envoy_path_problem that is no text"],
+  ["envoy_list_differs", 7, "a envoy_list_differs that is no text"],
+  ["envoy_path_place", "1", "an envoy_path_place that is no count"],
+  ["envoy_path_place", -1, "an envoy_path_place that is no count"],
+])("an answer whose %s is malformed is no token: %p", async (name, value, said) => {
+  const { client } = await rig((count) => granted(count, { [name]: value }), {
+    sleep: (_ms, closed) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      closed?.addEventListener("abort", () => resolve(), { once: true });
+      return promise;
+    },
+  });
+  const refusal = await refusalOf(() => client.token());
+  expect(refusal?.message).toContain(`answered ${said}`);
+});
+
+const TOKEN_FILES: readonly [
+  string,
+  Record<string, unknown>,
+  readonly string[] | undefined,
+  number?,
+][] = [
+  ["an older file", {}, ["", "", ""]],
+  ["a path", { envoy_path: "native" }, ["native", "", ""]],
+  [
+    "the path of a session that never moved",
+    { envoy_path: "legacy", envoy_path_place: 0 },
+    ["legacy", "", ""],
+    0,
+  ],
+  [
+    "the path of a session that moved there and back",
+    { envoy_path: "legacy", envoy_path_place: 2 },
+    ["legacy", "", ""],
+    2,
+  ],
   [
     "a path and a problem",
     { envoy_path: "native", envoy_path_problem: "program_too_old" },
-    ["native", "program_too_old"],
+    ["native", "program_too_old", ""],
   ],
-  ["a problem alone", { envoy_path_problem: "try_again" }, ["", "try_again"]],
+  [
+    "another list",
+    {
+      envoy_path: "native",
+      envoy_path_problem: "another_list",
+      envoy_list_differs: "projects identity",
+    },
+    ["native", "another_list", "projects identity"],
+  ],
+  [
+    "another list in words that are not known",
+    { envoy_path_problem: "another_list", envoy_list_differs: "words\nof a newer broker" },
+    ["", "another_list", ""],
+  ],
+  ["a problem alone", { envoy_path_problem: "try_again" }, ["", "try_again", ""]],
   ["a path that is no text", { envoy_path: 1 }, undefined],
   ["a problem that is no text", { envoy_path_problem: ["try_again"] }, undefined],
-] as const)("a token file hands on the path and its problem: %s", async (_name, extra, want) => {
+  ["differences that are no text", { envoy_list_differs: ["projects"] }, undefined],
+  ["a place that is no count", { envoy_path: "native", envoy_path_place: "1" }, undefined],
+  ["a place below 0", { envoy_path: "native", envoy_path_place: -1 }, undefined],
+];
+
+test.each(
+  TOKEN_FILES.map(([name, extra, want, place = null]) => [name, { extra, want, place }] as const)
+)("a token file hands on the path and its problem: %s", async (_name, { extra, want, place }) => {
   const dir = makeDirectory();
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   await writeFile(join(dir, "key.pem"), privateKey.export({ type: "pkcs8", format: "pem" }));
@@ -259,5 +363,9 @@ test.each([
     return;
   }
   const token = client.tokenSync();
-  expect([token.accessToken, token.path, token.pathProblem]).toEqual([accessToken, ...want]);
+  expect([token.accessToken, token.path, token.pathProblem, token.listDiffers]).toEqual([
+    accessToken,
+    ...want,
+  ]);
+  expect(token.pathPlace).toBe(place);
 });

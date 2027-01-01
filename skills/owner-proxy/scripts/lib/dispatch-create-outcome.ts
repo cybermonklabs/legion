@@ -1,5 +1,5 @@
-import type { CommandResult } from "./commands.ts";
-import { asObject, stringField } from "./json.ts";
+import type { CommandResult } from "./command-process.ts";
+import { asObject, field, stringField } from "./json.ts";
 
 export class DispatchCreateRefused extends Error {
   override name = "DispatchCreateRefused";
@@ -9,10 +9,20 @@ export class DispatchCreateRefused extends Error {
   }
 }
 
+export function matchesDispatchCreateActor(author: unknown, session: string): boolean {
+  const act = field(author, "act");
+  const token = field(act, "token_id");
+  return (
+    field(author, "kind") === "session" &&
+    field(author, "id") === session &&
+    field(author, "proven") === true &&
+    (act == null || (asObject(act) !== null && (token === undefined || token === "")))
+  );
+}
+
 export type DispatchCreateOutcome =
   | { status: "created" | "replayed"; receipt: unknown }
-  | { status: "committed_no_receipt" }
-  | { status: "in_flight" }
+  | { status: "committed_no_receipt" | "in_flight" }
   | { status: "refused"; code: string }
   | { status: "uncertain"; detail: string };
 
@@ -30,7 +40,7 @@ export function decodeDispatchCreateOutcome(result: CommandResult): DispatchCrea
     }
     if (status === "committed_no_receipt" || status === "in_flight") return { status };
   }
-  const code = stringField(payload, "code").trim();
+  const code = stringField(payload, "code");
   if (!result.timedOut && result.code === 1 && status === "refused" && code) {
     return { status, code };
   }

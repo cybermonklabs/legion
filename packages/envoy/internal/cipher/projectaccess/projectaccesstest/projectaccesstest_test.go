@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	currentMembershipRoute  = "/api/v1/projects/%s/membership"
-	releasedMembershipRoute = "/api/v1/access/projects/%s"
+	currentMembershipRoute  = "/api/v2/projects/%s/membership"
+	releasedMembershipRoute = "/api/v1/projects/%s/membership"
+	oldestMembershipRoute   = "/api/v1/access/projects/%s"
 )
 
 func fixtureRequest(t *testing.T, server *Server, method, path, bearer string) (int, map[string]any) {
@@ -48,6 +49,7 @@ func TestNewServerRefusesReleasedProjectRoute(t *testing.T) {
 		{releasedMembershipRoute, false, http.StatusNotFound, "NOT_FOUND", 0},
 		{currentMembershipRoute, false, http.StatusOK, "", 1},
 		{releasedMembershipRoute, true, http.StatusNotFound, "NOT_FOUND", 1},
+		{oldestMembershipRoute, true, http.StatusNotFound, "NOT_FOUND", 1},
 		{currentMembershipRoute, true, http.StatusServiceUnavailable, "", 2},
 	} {
 		server.SetProjectsDown(read.projectsDown)
@@ -61,12 +63,12 @@ func TestNewServerRefusesReleasedProjectRoute(t *testing.T) {
 			t.Fatalf("GET %s counted %d project calls, want %d", path, calls, read.projectCalls)
 		}
 	}
-	if calls := server.Calls(); calls != 4 {
-		t.Fatalf("the four requests counted %d calls, want 4", calls)
+	if calls := server.Calls(); calls != 5 {
+		t.Fatalf("the five requests counted %d calls, want 5", calls)
 	}
 }
 
-func TestReleasedServerAnswersBothProjectRoutesAlike(t *testing.T) {
+func TestReleasedServerAnswersEachProjectRouteAlike(t *testing.T) {
 	t.Parallel()
 	const person = "Bob+tag@Example.com"
 	server := NewReleasedServer(t, map[string]Row{
@@ -103,12 +105,14 @@ func TestReleasedServerAnswersBothProjectRoutesAlike(t *testing.T) {
 		if status != c.status || code != c.code || answer["visible"] != c.visible {
 			t.Fatalf("%s on the current route = %d %v, want %d, code %q and visible %v", c.name, status, answer, c.status, c.code, c.visible)
 		}
-		oldStatus, oldAnswer := fixtureRequest(t, server, c.method, fmt.Sprintf(releasedMembershipRoute, c.key)+query, c.bearer)
-		if oldStatus != status || !reflect.DeepEqual(oldAnswer, answer) {
-			t.Errorf("%s on the old route = %d %v, want the current route's %d %v", c.name, oldStatus, oldAnswer, status, answer)
+		for _, route := range []string{releasedMembershipRoute, oldestMembershipRoute} {
+			oldStatus, oldAnswer := fixtureRequest(t, server, c.method, fmt.Sprintf(route, c.key)+query, c.bearer)
+			if oldStatus != status || !reflect.DeepEqual(oldAnswer, answer) {
+				t.Errorf("%s on %s = %d %v, want the current route's %d %v", c.name, route, oldStatus, oldAnswer, status, answer)
+			}
 		}
-		if counted := server.ProjectCalls() - before; counted != 2 {
-			t.Errorf("%s counted %d project calls for the two routes, want 2", c.name, counted)
+		if counted := server.ProjectCalls() - before; counted != 3 {
+			t.Errorf("%s counted %d project calls for the three routes, want 3", c.name, counted)
 		}
 	}
 }

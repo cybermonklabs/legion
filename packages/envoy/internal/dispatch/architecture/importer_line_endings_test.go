@@ -129,7 +129,7 @@ func TestAnImportProjectsProseWithItsLoneCRsAsLineFeeds(t *testing.T) {
 		tree, held := stored[key]
 		if !held {
 			t.Errorf("the table holds no display tree of %s's prose %q", id, prose)
-		} else if wanted := pmdoc.DisplayJSON(prose, pmdoc.DisplayLatest); !bytes.Equal(tree, wanted) {
+		} else if wanted := pmdoc.DisplayJSONWithout(prose, pmdoc.DisplayLatest, nil); !bytes.Equal(tree, wanted) {
 			t.Errorf("the stored display tree of %s's prose is\n\t%s\nwant\n\t%s", id, tree, wanted)
 		}
 	}

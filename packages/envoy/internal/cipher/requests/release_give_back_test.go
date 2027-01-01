@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,8 +29,7 @@ import (
 // and ZED_KEY, a stored one, which the grant's name order reads after it. minted is every token
 // the stand-in minted, in order. The broker reads APP_KEY's metadata from the stand-in's
 // installations listing, as a session's release of a name behind the airlock does in place of a
-// mint, and has no airlock proxy: a token a release minted for a check that must mint has no pod's
-// proxy to go to, so the release gives it back.
+// mint.
 type giveBackFixture struct {
 	*requests.Machine
 	local        *memory.Store
@@ -41,14 +39,6 @@ type giveBackFixture struct {
 
 	mu     sync.Mutex
 	minted []string
-}
-
-// checkProfile is APP_KEY's profile of standInRepository alone, in the value form form: a release
-// of it behind the airlock makes its provider check by a mint (secrets.Metadata.CheckMints), since
-// GitHub says whether an installation reaches a repository only to a token request.
-func checkProfile(form string) string {
-	return `{"name": "APP_KEY", "github": {"accounts": ["` + standInOwner + `"], "repositories": ["` + standInOwner + `/` + standInRepository +
-		`"], "permissions": {"contents": "read", "metadata": "read"}, "value": "` + form + `"}}`
 }
 
 // newGiveBackFixtureOf is the fixture of APP_KEY served through the profiles of file, which
@@ -151,12 +141,10 @@ func (f *giveBackFixture) live(t *testing.T) (minted, live []string) {
 // - ZED_KEY's own read, the airlock's split of it, the recheck of its stored source, the airlock
 // placeholders for it, the release's grant.used row, or the proxy's own release of an airlock
 // name - the release hands nothing over, and the token it minted is revoked at GitHub rather than
-// left live for an hour with no holder. So is the token a session's release minted for APP_KEY
-// behind the airlock for a check that must mint, when no proxy of its pod takes it. A session's
-// release of APP_KEY behind the airlock whose check its metadata answers mints nothing, so it gives
-// nothing back. A release that hands its token over - the session's for a name the airlock does
-// not hold back, the proxy's for one it does - revokes nothing, which is what says the revoke is
-// for a token nobody holds.
+// left live for an hour with no holder. A session's release of APP_KEY behind the airlock mints
+// nothing, so it gives nothing back. A release that hands its token over - the session's for a name
+// the airlock does not hold back, the proxy's for one it does - revokes nothing, which is what says
+// the revoke is for a token nobody holds.
 // If this test fails because it is brittle, delete it.
 func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 	t.Parallel()
@@ -166,8 +154,6 @@ func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		rules proxyrules.Rules
-		// profile is APP_KEY's profile, and "" for policytest.AppProfile's.
-		profile string
 		// breakIt makes the failure, after the grant exists and before the release.
 		breakIt func(t *testing.T, f *giveBackFixture)
 		// airlockRelease releases the grant as the airlock's proxy does (AirlockValues), and
@@ -182,9 +168,6 @@ func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 		{name: "a release that succeeds", live: 1},
 		{name: "a release that succeeds with APP_KEY behind the airlock", rules: appBehind, nothingMinted: true},
 		{name: "the proxy's release that succeeds", rules: appBehind, airlockRelease: true, live: 1},
-		{name: "a release whose check minted, with no proxy to hand the token to", rules: appBehind, profile: checkProfile(githubname.ValueInstallations)},
-		{name: "a release whose check minted and whose grant.used row cannot be written", rules: appBehind, profile: checkProfile(githubname.ValueInstallations), want: errAnyFailure,
-			breakIt: func(t *testing.T, f *giveBackFixture) { renameTable(t, f, "audit") }},
 		{name: "a later name whose value the store no longer holds", want: requests.ErrSecretNotInStore,
 			breakIt: func(t *testing.T, f *giveBackFixture) { f.local.Delete(policytest.ID("ZED_KEY")) }},
 		{name: "a later name the airlock cannot split", rules: zedForAWS, want: requests.ErrAirlockValueShape},
@@ -231,11 +214,7 @@ func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 			breakIt: func(t *testing.T, f *giveBackFixture) { renameTable(t, f, "audit") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			profile := tc.profile
-			if profile == "" {
-				profile = policytest.AppProfile("APP_KEY")
-			}
-			f := newGiveBackFixtureOf(t, tc.rules, policytest.KindsFile(profile))
+			f := newGiveBackFixtureOf(t, tc.rules, policytest.KindsFile(policytest.AppProfile("APP_KEY")))
 			if tc.breakIt != nil {
 				tc.breakIt(t, f)
 			}
@@ -275,17 +254,28 @@ func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 
 // TestAReleaseDoesNotWaitOnItsGiveBack: a give-back runs in the background, so a release answers
 // at once however long GitHub takes to answer the revoke. The give-back here holds until the test
-// lets it go, and the session's release of APP_KEY behind the airlock whose check minted a token
-// no proxy takes, which gives that token back, and the release whose grant.used row fails, which
-// gives it back too, each answer while it is still held; once it is let go it runs, with the
-// secret's name and the value minted.
+// lets it go, and the session's release of APP_KEY outside the airlock and the proxy's read of it
+// behind the airlock, each of which minted a token before its grant.used row failed, answer while
+// it is still held; once it is let go it runs, with the secret's name.
 // If this test fails because it is brittle, delete it.
 func TestAReleaseDoesNotWaitOnItsGiveBack(t *testing.T) {
 	t.Parallel()
-	appBehind := proxyrules.Rules{Names: []proxyrules.Binding{{Name: "APP_KEY", Kind: "example"}}}
-	for _, failing := range []bool{false, true} {
-		t.Run(fmt.Sprintf("a release that fails: %t", failing), func(t *testing.T) {
-			f := newGiveBackFixtureOf(t, appBehind, policytest.KindsFile(checkProfile(githubname.ValueInstallations)))
+	for _, tc := range []struct {
+		name    string
+		rules   proxyrules.Rules
+		release func(ctx context.Context, f *giveBackFixture) error
+	}{
+		{"the session's release", proxyrules.Rules{}, func(ctx context.Context, f *giveBackFixture) error {
+			_, err := f.Values(ctx, f.grantID, f.enrollmentID, requests.ReleaseCall{})
+			return err
+		}},
+		{"the proxy's read", proxyrules.Rules{Names: []proxyrules.Binding{{Name: "APP_KEY", Kind: "example"}}}, func(ctx context.Context, f *giveBackFixture) error {
+			_, _, err := f.AirlockValues(ctx, f.grantID)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGiveBackFixtureOf(t, tc.rules, policytest.KindsFile(policytest.AppProfile("APP_KEY")))
 			held := make(chan struct{})
 			let := sync.OnceFunc(func() { close(held) })
 			defer let()
@@ -294,16 +284,11 @@ func TestAReleaseDoesNotWaitOnItsGiveBack(t *testing.T) {
 				<-held
 				gaveBack = append(gaveBack, name)
 			}}
-			if failing {
-				renameTable(t, f, "audit")
-			}
+			renameTable(t, f, "audit")
 			answered := make(chan error, 1)
-			go func() {
-				_, err := f.Values(t.Context(), f.grantID, f.enrollmentID, requests.ReleaseCall{})
-				answered <- err
-			}()
-			if err := testwait.Receive(t, "the release to answer while its give-back is held", answered); (err != nil) != failing {
-				t.Fatalf("the release answered %v, want a failure %t", err, failing)
+			go func() { answered <- tc.release(t.Context(), f) }()
+			if err := testwait.Receive(t, "the release to answer while its give-back is held", answered); err == nil {
+				t.Fatal("the release succeeded with no grant.used row to write; want it to fail")
 			}
 			let()
 			f.WaitGiveBacks()
@@ -317,37 +302,27 @@ func TestAReleaseDoesNotWaitOnItsGiveBack(t *testing.T) {
 // TestAGiveBackIsHandedTheProfilesValueForm: a release gives each value it hands nobody back with
 // the value form of the GitHub profile it was minted for (Machine.GiveBacks), so the minter's
 // GiveBack reads the value as that form says instead of guessing it from the value's text. APP_KEY
-// of the installations form, behind the airlock with a profile whose check mints, so the session's
-// release gives the check's token back when no proxy takes it, and APP_KEY of the value-token form,
-// outside the airlock in a release whose grant.used row fails, are each given back as their own
-// form, and the token minted is revoked at GitHub. A value-token profile behind the airlock is
-// served its scope's token, which no give-back takes.
+// of the installations form and of the value-token form, each outside the airlock in a release
+// whose grant.used row fails, are given back as their own form, and the token minted is revoked at
+// GitHub. A value-token profile behind the airlock is served its scope's token, which no give-back
+// takes.
 func TestAGiveBackIsHandedTheProfilesValueForm(t *testing.T) {
 	t.Parallel()
-	appBehind := proxyrules.Rules{Names: []proxyrules.Binding{{Name: "APP_KEY", Kind: "example"}}}
-	for _, row := range []struct {
-		form, profile string
-		rules         proxyrules.Rules
-		// failing breaks the release's grant.used row, so a release that hands its token to the
-		// session hands it to nobody.
-		failing bool
-	}{
-		{githubname.ValueInstallations, checkProfile(githubname.ValueInstallations), appBehind, false},
-		{githubname.ValueToken, `{"name": "APP_KEY", "github": {"accounts": ["` + standInOwner + `"], "permissions": {"metadata": "read"}, "value": "token"}}`, proxyrules.Rules{}, true},
+	for _, row := range []struct{ form, profile string }{
+		{githubname.ValueInstallations, policytest.AppProfile("APP_KEY")},
+		{githubname.ValueToken, `{"name": "APP_KEY", "github": {"accounts": ["` + standInOwner + `"], "permissions": {"metadata": "read"}, "value": "token"}}`},
 	} {
 		t.Run(row.form, func(t *testing.T) {
-			f := newGiveBackFixtureOf(t, row.rules, policytest.KindsFile(row.profile))
+			f := newGiveBackFixtureOf(t, proxyrules.Rules{}, policytest.KindsFile(row.profile))
 			giveBack := f.GiveBacks[policy.TypeGitHubApp]
 			var forms []string
 			f.GiveBacks = map[string]requests.GiveBack{policy.TypeGitHubApp: func(ctx context.Context, name, value, given string) {
 				forms = append(forms, given)
 				giveBack(ctx, name, value, given)
 			}}
-			if row.failing {
-				renameTable(t, f, "audit")
-			}
-			if _, err := f.Values(t.Context(), f.grantID, f.enrollmentID, requests.ReleaseCall{}); (err != nil) != row.failing {
-				t.Fatalf("Values: %v; want a failure %t", err, row.failing)
+			renameTable(t, f, "audit")
+			if _, err := f.Values(t.Context(), f.grantID, f.enrollmentID, requests.ReleaseCall{}); err == nil {
+				t.Fatal("Values succeeded with no grant.used row to write; want it to fail")
 			}
 			f.WaitGiveBacks()
 			if len(forms) != 1 || forms[0] != row.form {

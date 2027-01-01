@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While a project is private, an answer of Dispatch's API no longer says where an agent of that project works to people who do not see it. They still read what the agent wrote and who wrote it, but not the title, folder, machine or terminal of its session.
+time: 2026-12-31T09:00:00Z
+custom:
+  Issue: INFRA-10021

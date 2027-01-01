@@ -20,7 +20,9 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -64,8 +66,8 @@ func (rig *LiveSocketRig) HubOnClock(fake *clocktest.Fake) *HubRig {
 	return hub
 }
 
-func DeliverySubscribe(sub string, view core.DeliveryLiveView) api.LiveSubscribe {
-	return api.LiveSubscribe{Type: "subscribe", Sub: sub, View: core.LiveView{DeliveryLiveView: view}}
+func DeliverySubscribe(sub string, view core.DeliveryLiveView) access.LiveSubscribe {
+	return access.LiveSubscribe{Type: "subscribe", Sub: sub, View: core.LiveView{DeliveryLiveView: view}}
 }
 
 func (rig *LiveSocketRig) Sockets(t *testing.T, n int) []*core.LiveSocketForTest {
@@ -253,10 +255,10 @@ func (c *SocketClient) Delta(t *testing.T, sub string) core.DeliveryLiveDelta {
 	return delta
 }
 
-func (c *SocketClient) Refusal(t *testing.T, sub, code string) core.LiveError {
+func (c *SocketClient) Refusal(t *testing.T, sub, code string) dispatchwire.LiveError {
 	t.Helper()
 	frame := c.Next(t, code+" for "+strconv.Quote(sub))
-	refusal, ok := frame.(core.LiveError)
+	refusal, ok := frame.(dispatchwire.LiveError)
 	if !ok || refusal.Sub != sub || refusal.Code != code {
 		t.Fatalf("frame = %+v, want %s for %q", frame, code, sub)
 	}
@@ -272,7 +274,7 @@ func (c *SocketClient) Refusals(t *testing.T, code string, subs ...string) {
 	for len(waiting) > 0 {
 		switch frame := DecodeSocketFrame(t, c.Take(t, code+" for each of "+strings.Join(subs, ", "))).(type) {
 		case core.LiveHeartbeat:
-		case core.LiveError:
+		case dispatchwire.LiveError:
 			if frame.Code != code || !waiting[frame.Sub] {
 				t.Fatalf("frame = %+v, want %s for one of %v not yet refused", frame, code, subs)
 			}
@@ -291,12 +293,6 @@ func (c *SocketClient) Event(t *testing.T, sub string) core.LiveEventFrame {
 		t.Fatalf("frame = %+v, want an event of %s", frame, sub)
 	}
 	return event
-}
-
-func (c *SocketClient) Quiet(t *testing.T, within time.Duration, why, what string) {
-	t.Helper()
-	testwait.Span(t, within, why)
-	c.SentNothingUnread(t, what)
 }
 
 func (c *SocketClient) SentNothingUnread(t *testing.T, what string) {
@@ -379,17 +375,17 @@ func DecodeSocketFrame(t *testing.T, data []byte) any {
 	case "freshness":
 		return apitest.DecodeSocketFrameAs[core.DeliveryLiveFreshness](t, data)
 	case "error":
-		return apitest.DecodeSocketFrameAs[core.LiveError](t, data)
+		return apitest.DecodeSocketFrameAs[dispatchwire.LiveError](t, data)
 	case "heartbeat":
 		return apitest.DecodeSocketFrameAs[core.LiveHeartbeat](t, data)
 	case "events_start":
-		return apitest.DecodeSocketFrameAs[api.LiveEventsStart](t, data)
+		return apitest.DecodeSocketFrameAs[access.LiveEventsStart](t, data)
 	case "event":
 		return apitest.DecodeSocketFrameAs[core.LiveEventFrame](t, data)
 	case "agent":
 		return apitest.DecodeSocketFrameAs[core.LiveAgentFrame](t, data)
 	case "ended":
-		return apitest.DecodeSocketFrameAs[api.LiveEnded](t, data)
+		return apitest.DecodeSocketFrameAs[access.LiveEnded](t, data)
 	}
 	t.Fatalf("a frame of no known type: %.200s", data)
 	return nil

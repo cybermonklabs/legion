@@ -65,6 +65,30 @@ func TestTheBookkeepingRulesNameEachTriggerTheyRefuse(t *testing.T) {
 			trigger:   "request_keys_wire_answer",
 		},
 		{
+			name: "a trigger whose function writes a bookkeeping table and another one",
+			apply: `create table fixture_keys (key text);
+				create function fixture_note_key() returns trigger language plpgsql as $$
+				begin
+					update request_keys set owner = owner where login = new.login and idempotency_key = new.idempotency_key;
+					insert into fixture_keys values (new.idempotency_key);
+					return new;
+				end $$;
+				create trigger fixture_note_key after insert on request_key_steps
+				for each row execute function fixture_note_key()`,
+			migration: "same",
+			trigger:   "fixture_note_key",
+		},
+		{
+			name: "request_keys_wire_answer's function redefined by an execute, which the migrations' text does not show",
+			apply: `create table fixture_answers (key text);
+				do $do$ begin
+					execute $create$create or replace function request_keys_wire_answer() returns trigger language plpgsql as $$
+						begin insert into fixture_answers values (new.idempotency_key); return new; end $$$create$;
+				end $do$`,
+			migration: "same",
+			trigger:   "request_keys_wire_answer",
+		},
+		{
 			name: "request_keys_wire_answer re-created on a function no migration defines",
 			apply: `create function fixture_unlisted_answer() returns trigger language plpgsql as $$
 				begin return new; end $$;
@@ -87,7 +111,7 @@ func TestTheBookkeepingRulesNameEachTriggerTheyRefuse(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			db := openMigratedTestStore(t, latestVersion)
-			if _, err := db.Pool.Exec(t.Context(), tc.apply); err != nil {
+			if err := runScript(t.Context(), db, tc.apply); err != nil {
 				t.Fatalf("apply the fixture: %v", err)
 			}
 			migration := ""
@@ -100,6 +124,24 @@ func TestTheBookkeepingRulesNameEachTriggerTheyRefuse(t *testing.T) {
 			}
 		})
 	}
+}
+
+// databaseFunctions gives the class of each function of public as db holds it, whoever made it. A function that writes
+// bookkeeping tables alone keeps the class Bookkeeping.
+func databaseFunctions(t *testing.T, db *Store) map[string]sqlclass.Class {
+	t.Helper()
+	var definitions string
+	if err := db.Pool.QueryRow(t.Context(), `
+		select string_agg(pg_get_functiondef(oid), E';\n' order by oid) from pg_proc
+		where pronamespace = 'public'::regnamespace and prokind in ('f', 'p')
+		  and not exists (select from pg_depend where classid = 'pg_proc'::regclass and objid = pg_proc.oid and deptype = 'e')`).Scan(&definitions); err != nil {
+		t.Fatal(err)
+	}
+	classes, err := functionlist.ReadExact(fstest.MapFS{"database/1_functions.up.sql": {Data: []byte(definitions + ";\n")}}, "database")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return classes
 }
 
 func migrationFunctions(t *testing.T, fixture string) map[string]sqlclass.Class {
@@ -125,9 +167,9 @@ func migrationFunctions(t *testing.T, fixture string) map[string]sqlclass.Class 
 	return classes
 }
 
-func bookkeepingTableOffences(t *testing.T, db *Store, functions map[string]sqlclass.Class) []string {
+func bookkeepingTableOffences(t *testing.T, db *Store, defined map[string]sqlclass.Class) []string {
 	t.Helper()
-	tables := sqlclass.BookkeepingTables()
+	tables, functions := sqlclass.BookkeepingTables(), databaseFunctions(t, db)
 	rows, err := db.Pool.Query(t.Context(), `
 		select format('%s has trigger %I running %s', tgrelid::regclass, tgname, tgfoid::regproc),
 		       case when pronamespace = 'public'::regnamespace then proname end
@@ -160,7 +202,7 @@ func bookkeepingTableOffences(t *testing.T, db *Store, functions map[string]sqlc
 	var offences []string
 	for _, row := range found {
 		if row.Function != nil {
-			if class, held := functions[*row.Function]; held && class != sqlclass.Write {
+			if _, held := defined[*row.Function]; held && functions[*row.Function] != sqlclass.Write {
 				continue
 			}
 		}

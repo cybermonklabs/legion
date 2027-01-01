@@ -23,6 +23,7 @@ type interestMarkerCollector struct {
 	log          *slog.Logger
 	purgeAge     time.Duration
 	purgeRefused bool
+	hooks        markerCollectorHooks
 }
 
 type interestPass struct {
@@ -49,7 +50,7 @@ func (c *interestMarkerCollector) run(ctx context.Context, js func() nats.JetStr
 	<-ticks.C()
 	for {
 		ticks.Took()
-		_, _ = c.pass(js(), nil)
+		_, _ = c.pass(js())
 		ticks.Next()
 		select {
 		case <-ctx.Done():
@@ -62,7 +63,7 @@ func (c *interestMarkerCollector) run(ctx context.Context, js func() nats.JetStr
 	}
 }
 
-func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(*interestPass)) (uint64, error) {
+func (c *interestMarkerCollector) pass(js nats.JetStreamContext) (uint64, error) {
 	kv := c.registry.interests()
 	var pass interestPass
 	read1, err := kv.ReadStreamState(context.Background())
@@ -81,16 +82,14 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 			pass.newest = entry.Created
 		}
 		return nil
-	}, kvwatch.ScanMetaOnly())
+	}, kvwatch.ScanMetaOnly(), kvwatch.ScanFailOnUnread())
 	stops.Wait()
 	if err != nil {
 		c.refuse(slog.LevelWarn, "its scan of the bucket did not complete", &pass, slog.String("error", err.Error()))
 		return 0, nil
 	}
 	pass.scan = &scan
-	if afterScan != nil {
-		afterScan(&pass)
-	}
+	c.hooks.scanned(&pass)
 	read2, err := kv.ReadStreamState(context.Background())
 	eventline.APIError("interestMarkerCollector.pass", "STREAM.INFO", err)
 	if err != nil {

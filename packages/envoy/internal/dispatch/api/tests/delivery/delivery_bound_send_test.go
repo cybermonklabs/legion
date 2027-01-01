@@ -159,6 +159,7 @@ func TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt(t *tes
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			message := urgent(test.name)
+			testserver.AwaitIntentsSettled(t, database, message.ID)
 			strandStoredAttempt(t, database, "message_deliveries", "message_id", message.ID, test.claimed, "'2 minutes'")
 			apitest.StrandIntentsForARetry(t, database, message.ID)
 			listener.forget()
@@ -174,6 +175,9 @@ func TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt(t *tes
 			}
 			if state := testserver.AwaitAttemptSettled(t, database, message.ID, "", test.wantAttempt); state != "sent" {
 				t.Fatalf("retry = attempt %d %s, want attempt %d sent", test.wantAttempt, state, test.wantAttempt)
+			}
+			if test.wantAttempt == 2 && testserver.ReadMessageDelivery(t, database, message.ID, 2).Duplicate {
+				t.Fatal("attempt 2 is marked duplicate, want a send of its own")
 			}
 			want := test.wantSend(message)
 			if sends := listener.Answered(); len(sends) != 1 || sends[0] != want {

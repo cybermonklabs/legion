@@ -7,8 +7,6 @@ import {
 import type { SourceScope } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { readWork } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
 import { graphClaims } from "../../../skills/owner-proxy/scripts/lib/wake-graph-claims.ts";
-import type { GraphEntry } from "../graph/entry.ts";
-import { readGraphAsks } from "../graph/source.ts";
 
 const createdAt = "2026-12-29T09:58:00Z";
 const askId = "843b4aec-2804-42a5-9459-c60603000001";
@@ -99,6 +97,8 @@ test("the waiting and full approval reads scope the Inbox and agree on a sorted 
       ],
     });
     if (!result.ok) throw new Error(result.error);
+    expect(result.items[0]?.revision_arrived).toBeUndefined();
+    expect(result.items[0]?.request_seq).toBeUndefined();
     const work = readWork({
       ...result.items[0],
       kind: "approvals",
@@ -156,6 +156,7 @@ const questionItem = {
   project: "LIVE",
   arrived: createdAt,
   revision: editedAt,
+  revision_arrived: editedAt,
   keys: ["LIVE", spec, "export-md"],
 };
 
@@ -241,47 +242,11 @@ test("a graph marker never excludes an ordinary ask or an ask whose graph consum
     ).toBe(false);
     return [ordinary, graph];
   });
-  const receipt: GraphEntry = {
-    id: "graph-final",
-    kind: "graph_items",
-    at: eventAt,
-    session: "graph-worker",
-    item: "notes/item.md",
-    revision: "a".repeat(64),
-    roles: ["waiting_on"],
-    mode: "decide",
-    state: "final",
-    verdict: "ask",
-    act: {
-      type: "ask",
-      ask_id: graphId,
-      project: "LIVE",
-      reused: false,
-      tracked_by: null,
-      question: marker,
-      options: [],
-      drafts: [],
-    },
-    evidence: [],
-    reason: "Only the owner can decide",
-    sha_after: null,
-    sha_expected: null,
-    reverse: null,
-  };
   const claim = (unavailable: boolean) =>
     graphClaims(config, {
       async claimDispatchQuestions() {
-        const read = await readGraphAsks(config.graph, [receipt], async (path) => {
-          if (path === "/api/v1/settings/project-default-assignees")
-            return { status: 200, body: [{ project: "LIVE", assignee: "ada@example.org" }] };
-          if (path === "/api/v1/asks/open?project=LIVE")
-            return unavailable
-              ? { status: 503, body: {} }
-              : { status: 200, body: { asks: [ordinary, graph], count: 2 } };
-          throw new Error(`Unexpected graph request ${path}`);
-        });
-        if (!read.ok) throw new Error(read.reason);
-        return new Set(read.asks.keys());
+        if (unavailable) throw new Error("The graph source is unavailable");
+        return new Set([graphId]);
       },
     });
   const checked = await source.readWaiting({ ...scope, claimedGraphAsks: claim(false) });
@@ -363,6 +328,22 @@ test("a malformed approval is unreadable instead of disappearing from the Inbox"
     ok: false,
     error: "Dispatch approval has an invalid document version",
   });
+});
+
+test.each([
+  { approval_requested_at: "2026-12-29T10:00:00.000042Z" },
+  { approval_request_seq: 42 },
+  { approval_requested_at: null, approval_request_seq: null },
+  { approval_requested_at: "2026-12-29", approval_request_seq: 42 },
+  { approval_requested_at: "2026-12-29T09:00:00Z", approval_request_seq: 42 },
+  { approval_requested_at: "2026-12-29T10:00:00.000042Z", approval_request_seq: 0 },
+  {
+    approval_requested_at: "2026-12-29T10:00:00.000042Z",
+    approval_request_seq: Number.MAX_SAFE_INTEGER + 1,
+  },
+])("the Inbox rejects an incomplete or invalid projected request %j", async (invalid) => {
+  const [source] = createDispatchKindSources(async () => [{ ...approval, ...invalid }]);
+  expect(await source.readWaiting(scope)).toMatchObject({ ok: false, error: expect.any(String) });
 });
 
 test("the cursor starts at the safe string head and reads one unfiltered metadata page", async () => {

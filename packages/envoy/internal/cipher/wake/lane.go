@@ -14,37 +14,43 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// LaneInbox is the inbox prefix of the lane's connection, under which the stream's acknowledgements
-// come back: the one subject family the connection's grant must let it subscribe to.
-const LaneInbox = "_INBOX_envoy._broker_wake"
-
 // Lane publishes wakes on the broker's wake lane, notifications.envoy.brokerwake.<session>, over a
 // connection of its own.
 type Lane struct {
-	conn *nats.Conn
-	js   jetstream.JetStream
+	urls  []string
+	token natscred.TokenReader
+	conn  *nats.Conn
+	js    jetstream.JetStream
 }
 
-// OpenLane connects to the hub at urls as the service whose platform token stands in tokenFile, the
-// file that setting names, read again at each login. It returns before the connection stands, since
-// the broker's own auth service can be the one that admits it.
-func OpenLane(urls []string, tokenFile, setting string) (*Lane, error) {
+// NewLane returns a lane to the hub at urls for the service whose platform token stands in tokenFile,
+// the file that setting names, read again at each login. It refuses a file that holds no token and
+// connects to nothing: Dial does.
+func NewLane(urls []string, tokenFile, setting string) (*Lane, error) {
 	token := natscred.ServiceFile(tokenFile, setting)
 	if _, err := token.Read(); err != nil {
 		return nil, fmt.Errorf("the broker's wake lane: %w", err)
 	}
-	conn, err := bus.Dial("envoy-broker-wake", urls, func(string) (string, bool) { return "", false },
-		bus.WithCredential(natscred.Service(token)), bus.WithInboxPrefix(LaneInbox),
+	return &Lane{urls: urls, token: token}, nil
+}
+
+// Dial connects the lane. It tries once, for up to the connection's timeout, and returns also where
+// the connection does not stand yet, since the broker's own auth service can be the one that admits
+// it. So a caller starts that service first.
+func (l *Lane) Dial() error {
+	conn, err := bus.Dial("envoy-broker-wake", l.urls, func(string) (string, bool) { return "", false },
+		bus.WithCredential(natscred.Service(l.token)), bus.WithInboxPrefix(bus.BrokerWakeInbox),
 		bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground(), bus.WithSilentCutDetection())
 	if err != nil {
-		return nil, fmt.Errorf("the broker's wake lane: %w", err)
+		return fmt.Errorf("the broker's wake lane: %w", err)
 	}
 	js, err := jetstream.New(conn)
 	if err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("the broker's wake lane: %w", err)
+		return fmt.Errorf("the broker's wake lane: %w", err)
 	}
-	return &Lane{conn: conn, js: js}, nil
+	l.conn, l.js = conn, js
+	return nil
 }
 
 func (l *Lane) send(ctx context.Context, owed owedWake) error {
