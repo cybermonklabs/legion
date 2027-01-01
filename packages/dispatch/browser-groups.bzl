@@ -727,6 +727,7 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/conversation-tree-contents-depth.e2e.ts",
+            "e2e/inbox-ask-card.e2e.ts",
         ],
     },
 ]
