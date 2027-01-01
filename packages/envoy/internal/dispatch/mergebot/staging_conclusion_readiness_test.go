@@ -240,16 +240,17 @@ func TestStagingConclusionWaitsForTheGitWorkersAnswer(t *testing.T) {
 // A concluded staging waits for the git worker only while its answer is the one fact that can
 // change the member's verdict, and within the staging's stall bound. An answer that the member's
 // stack is not up to date at its head does not change at these heads, and a failed required check
-// refuses the member whatever the answer, so the conclusion ends the staging not ready at once; a
-// worker that never answers leaves the staging stalled 30 minutes after its run completed. The
-// TestStagingConclusionWaitsForTheGitWorkersAnswer cases are the control: the same staging waits
-// where the missing answer is the only fact it lacks.
+// or an issue whose acceptance has not passed refuses the member whatever the answer, so the
+// conclusion ends the staging not ready at once; a worker that never answers leaves the staging
+// stalled 30 minutes after its run completed. The TestStagingConclusionWaitsForTheGitWorkersAnswer
+// cases are the control: the same staging waits where the missing answer is the only fact it lacks.
 //
-// Fails where the conclusion waits on any unread git answer, or returns before the stall bound
-// while it waits: the staging then holds the repository's slot with no end.
+// Fails where the conclusion waits on any unread git answer, waits before it reads the issue, or
+// returns before the stall bound while it waits: the staging then holds the repository's slot for a
+// member it cannot take, or with no end.
 func TestStagingConclusionWaitsForTheGitWorkerOnlyWhileItsAnswerCanChangeTheVerdict(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"stale_stack", "failed_check", "stalls"} {
+	for _, kind := range []string{"stale_stack", "failed_check", "issue_refuses", "stalls"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			r := newStagingRig(t)
@@ -275,6 +276,14 @@ func TestStagingConclusionWaitsForTheGitWorkerOnlyWhileItsAnswerCanChangeTheVerd
 				}
 				if failed == 0 {
 					t.Fatalf("setup: #1 has no ci-ok result at its head to fail: %+v", pr.GitHubReadiness.HeadChecks)
+				}
+			case "issue_refuses":
+				pr.GitConflict = nil
+				if !pr.Rank.HasIssue {
+					t.Fatalf("setup: #1 claims no issue: %+v", pr.Rank)
+				}
+				r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+					return mergebot.IssueResults{Read: true, AcceptanceRequired: true}, nil
 				}
 			case "stalls":
 				pr.GitConflict = nil
