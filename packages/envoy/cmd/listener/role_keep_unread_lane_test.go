@@ -252,6 +252,32 @@ func TestARoleWithNothingBehindItsUnreadRecordIsToldOfOnce(t *testing.T) {
 	b.requireGaps(t, "once the record can be read", role)
 }
 
+func TestTheSweepThatReadsARecordAgainWakesTheRoleForWhatItOwes(t *testing.T) {
+	t.Parallel()
+	const role = "blocked-record-wake"
+	b := newBlockedLanes(t, takesAll)
+	done := keepUnended(t, b.direct, role)
+	keepUnended(t, b.direct, role)
+	at := writeCursor(t, b.direct, role, bus.KeptRoleCursor{Kept: done}, 0)
+	b.reads.Block(bus.KeptGap{From: at, Through: at})
+	keepUnended(t, b.direct, role+"-other")
+	sweep := newKeptRoleSweep()
+
+	for range 2 {
+		sweepAgain(t, b.cfg, sweep)
+	}
+	b.requireGaps(t, "while nobody can read the record", role, bus.KeptGap{Through: at, Cursor: at})
+	if wakes := sweptRoleWakes(t, b.direct, role); len(wakes) != 0 {
+		t.Errorf("while nobody can read the record the sweeps woke the role %d times, want none: what it owes is not known", len(wakes))
+	}
+
+	b.reads.Heal()
+	sweepAgain(t, b.cfg, sweep)
+	if wakes := sweptRoleWakes(t, b.direct, role); len(wakes) != 1 {
+		t.Errorf("the sweep that read the record again woke the role %d times, want once", len(wakes))
+	}
+}
+
 func TestARecordThatCanBeReadAgainIsNotReplaced(t *testing.T) {
 	t.Parallel()
 	s := serveInsideABlock(t, false)
