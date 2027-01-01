@@ -205,51 +205,81 @@ async function expectLandedAt(page: Page, place: string, why: string): Promise<v
     .toBe(place);
 }
 
-async function focusOn(page: Page, rowId: string): Promise<void> {
-  await stepTo(page, threadsRow(page, rowId), `the row ${rowId}`);
+async function walkToThread(page: Page, rowId: string): Promise<void> {
+  await walkTo(page, LIST, threadsRow(page, rowId), `the row ${rowId}`, threadsAddressNames);
 }
 
-async function stepTo(page: Page, row: Locator, name: string): Promise<void> {
-  await expect(row).toBeVisible();
-  for (const step of ["j", "k"]) {
-    for (let press = 0; press < 30; press += 1) {
-      if (await row.evaluate((element) => element === document.activeElement)) return;
-      await page.keyboard.press(step);
-      await nextFrames(page);
-    }
-  }
-  await expect(row, `j and k never reached ${name}`).toBeFocused();
+function inboxAddressNames(url: URL, rowId: string): boolean {
+  return url.searchParams.get("item") === rowId;
 }
 
-async function walkTo(page: Page, row: Locator, name: string): Promise<void> {
+function threadsAddressNames(url: URL, rowId: string): boolean {
+  const reply = replyRowId("");
+  const record = rowId.startsWith(reply) ? rowId.slice(reply.length) : rowId;
+  return url.pathname.endsWith(`/threads/${encodeURIComponent(record)}`);
+}
+
+/** Walks a list by `j` and `k` to one row. Beside the list the keys move the selection, the
+ *  address follows it, and the focus stays where it was: on the page's body, or on the row the
+ *  selection moves to. In one column they move the focus. */
+async function walkTo(
+  page: Page,
+  list: string,
+  row: Locator,
+  name: string,
+  addressNames: (url: URL, rowId: string) => boolean
+): Promise<void> {
   await expect(row).toBeVisible();
-  const target = await row.getAttribute("data-inbox-row");
-  const selected = () =>
+  const target = (await row.getAttribute("data-inbox-row")) ?? "";
+  const beside = (await page.getByTestId("inbox-pane").count()) > 0;
+  const fromBody = await page.evaluate(() => document.activeElement === document.body);
+  const at = () =>
     page.evaluate(
-      () =>
-        document
-          .querySelector("[data-testid='inbox-list'] [data-inbox-selected='true']")
-          ?.getAttribute("data-inbox-row") ?? "none"
+      ({ beside, list }) => {
+        const rows = document.querySelector(list);
+        const here = beside
+          ? rows?.querySelector("[data-inbox-selected='true']")
+          : document.activeElement?.closest("[data-inbox-row]");
+        return here?.getAttribute("data-inbox-row") ?? "none";
+      },
+      { beside, list }
     );
-  const walked: string[] = [await selected()];
+  const order = await page
+    .locator(`${list} [data-inbox-row]`)
+    .evaluateAll((rows) => rows.map((each) => each.getAttribute("data-inbox-row") ?? ""));
+  const walked: string[] = [await at()];
   for (let press = 0; press < 40 && walked.at(-1) !== target; press += 1) {
-    const from = walked.at(-1);
-    await page.keyboard.press("j");
-    await expect
-      .poll(selected, { message: `j moved the selection on from ${from}` })
-      .not.toBe(from);
-    walked.push(await selected());
+    const from = walked.at(-1) ?? "none";
+    const step = order.indexOf(from) > order.indexOf(target) ? "k" : "j";
+    await page.keyboard.press(step);
+    await expect.poll(at, { message: `${step} moved on from ${from}` }).not.toBe(from);
+    walked.push(await at());
   }
-  console.log(`j walked the selection through ${walked.join(" > ")}`);
-  await expect(selectedRow(page), `j never reached ${name}`).toHaveAttribute(
+  console.log(
+    `j and k walked ${beside ? "the selection" : "the focus"} through ${walked.join(" > ")}`
+  );
+  if (!beside) {
+    await expect(row, `j and k never reached ${name}`).toBeFocused();
+    return;
+  }
+  await expect(selectedRow(page), `j and k never reached ${name}`).toHaveAttribute(
     "data-inbox-row",
-    target ?? ""
+    target
   );
   await expect
-    .poll(() => new URL(page.url()).searchParams.get("item"), {
+    .poll(() => addressNames(new URL(page.url()), target), {
       message: `the address names ${name}`,
     })
-    .toBe(target);
+    .toBe(true);
+  if (fromBody) {
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement === document.body), {
+        message: `j and k beside the list left the focus on the page on the way to ${name}`,
+      })
+      .toBe(true);
+  } else {
+    await expect(row, `the focus went with the selection to ${name}`).toBeFocused();
+  }
 }
 
 async function whereIs(target: Locator): Promise<string> {
@@ -590,7 +620,7 @@ for (const under of PAGES) {
     const spec = buildIssuePath({ key: seeded.key, kind: "spec" });
     await page.goto(under.threads(seeded.key));
     await setDefaultFont(page, 32);
-    await focusOn(page, seeded.far);
+    await walkToThread(page, seeded.far);
     await page.keyboard.press("o");
     await expectLandedAt(page, `${spec}#b-${FAR}`, "o on the far decision opened the spec");
     const decision = block(page, FAR);
@@ -621,7 +651,7 @@ for (const under of PAGES) {
       "columns"
     );
 
-    await focusOn(page, seeded.far);
+    await walkToThread(page, seeded.far);
     await expect(threadsPane(page)).toContainText(FAR_QUESTION);
     const atFar = addressOf(page);
     await pressOWithTextHeld(page, seeded.specId);
@@ -634,9 +664,13 @@ for (const under of PAGES) {
     await page.goBack();
     await expectAt(page, atFar, "Back returned to the Threads tab");
     await expect(threadsRow(page, seeded.far)).toBeVisible();
+    await expect(
+      threadsRow(page, seeded.far),
+      "Back after o with the focus on the page put the focus on the selected row, as in the Inbox"
+    ).toBeFocused();
     await expect(threadsPane(page)).toContainText(FAR_QUESTION);
 
-    await focusOn(page, seeded.second);
+    await walkToThread(page, seeded.second);
     await expect(threadsPane(page)).toContainText(SECOND_QUESTION);
     await page.keyboard.press("l");
     await expect
@@ -660,7 +694,7 @@ for (const under of PAGES) {
     await expectAt(page, atSecond, "Back returned to the second decision");
     await expect(threadsPane(page)).toContainText(SECOND_QUESTION);
 
-    await focusOn(page, seeded.plan);
+    await walkToThread(page, seeded.plan);
     await expect(threadsPane(page)).toContainText(PLAN_QUESTION);
     await page.keyboard.press("o");
     await expectLandedAt(
@@ -672,7 +706,7 @@ for (const under of PAGES) {
     await page.goBack();
     await expect(threadsPane(page)).toContainText(PLAN_QUESTION);
 
-    await focusOn(page, replyRowId(seeded.later));
+    await walkToThread(page, replyRowId(seeded.later));
     await expect(threadsPane(page)).toContainText(SECOND_COMMENT);
     const atLater = addressOf(page);
     await page.keyboard.press("o");
@@ -685,13 +719,13 @@ for (const under of PAGES) {
     await page.goBack();
     await expectAt(page, atLater, "Back after Forward returned to the comment's thread");
 
-    await focusOn(page, seeded.question);
+    await walkToThread(page, seeded.question);
     await expect(threadsPane(page)).toContainText(QUESTION);
     await expectStays(page, seeded.question, QUESTION, "a question in no document");
     expect(await helpOffersO(page), "the help offers o on a question in no document").toBe(false);
-    await focusOn(page, seeded.far);
+    await walkToThread(page, seeded.far);
     expect(await helpOffersO(page), "the help offers o on a decision of the spec").toBe(true);
-    await focusOn(page, replyRowId(seeded.message));
+    await walkToThread(page, replyRowId(seeded.message));
     await expect(threadsPane(page)).toContainText(MESSAGE);
     await expectStays(page, replyRowId(seeded.message), MESSAGE, "a message");
 
@@ -704,7 +738,7 @@ for (const under of PAGES) {
           })
         : route.fallback()
     );
-    await focusOn(page, seeded.plan);
+    await walkToThread(page, seeded.plan);
     const atRefused = addressOf(page);
     await page.keyboard.press("o");
     await expectLandedAt(page, `${planPage}#b-${PLAN}`, "o on the refused plan's decision");
@@ -715,6 +749,10 @@ for (const under of PAGES) {
     );
     await page.goBack();
     await expectAt(page, atRefused, "Back from the refused plan");
+    await expect(
+      threadsRow(page, seeded.plan),
+      "Back from the refused plan put the focus on the selected row, as in the Inbox"
+    ).toBeFocused();
   });
 
   // SLOW(>=2s): it seeds two documents and six threads, and follows o out of the tab twice.
@@ -734,7 +772,7 @@ for (const under of PAGES) {
       "single"
     );
 
-    await focusOn(page, seeded.far);
+    await walkToThread(page, seeded.far);
     await expect(threadsPane(page)).toHaveCount(0);
     await pressOWithTextHeld(page, seeded.specId);
     await expectLandedAt(
@@ -747,19 +785,19 @@ for (const under of PAGES) {
     await expectAt(page, threads, "Back returned to the list");
     await expect(threadsRow(page, seeded.far)).toBeVisible();
 
-    await focusOn(page, replyRowId(seeded.later));
+    await walkToThread(page, replyRowId(seeded.later));
     await page.keyboard.press("o");
     const viaO = await expectCommentLanded(page, seeded, true);
     await page.goBack();
     await expectAt(page, threads, "Back returned to the list from the plan");
     await expect(threadsRow(page, replyRowId(seeded.later))).toBeVisible();
 
-    await focusOn(page, seeded.question);
+    await walkToThread(page, seeded.question);
     await expectStays(page, seeded.question, undefined, "a question in no document");
-    await focusOn(page, replyRowId(seeded.message));
+    await walkToThread(page, replyRowId(seeded.message));
     await expectStays(page, replyRowId(seeded.message), undefined, "a message");
 
-    await focusOn(page, replyRowId(seeded.first));
+    await walkToThread(page, replyRowId(seeded.first));
     await page.keyboard.press("Enter");
     await expect(threadsPane(page)).toContainText(FIRST_COMMENT);
     await threadsPane(page).getByTestId("inbox-pane-scroller").focus();
@@ -812,7 +850,7 @@ for (const under of PAGES) {
             timeout: DWELL_MS + 10_000,
           })
           .toBe(true);
-        await focusOn(page, later);
+        await walkToThread(page, later);
         await expect(threadsPane(page)).toContainText(SECOND_COMMENT);
         const reply = threadsPane(page).locator(REPLY_BOX).first();
         await reply.fill(words);
@@ -840,7 +878,7 @@ for (const under of PAGES) {
         await expect(threadsPane(page), "the single layout opens no thread by itself").toHaveCount(
           0
         );
-        await focusOn(page, later);
+        await walkToThread(page, later);
         await page.keyboard.press("Enter");
         await expect(readingViewOf(page, later), "Enter opened the row's thread").toBeVisible();
         await readingView(page).locator(REPLY_BOX).first().fill(words);
@@ -886,11 +924,20 @@ for (const [conversation, reader] of INBOX_READERS) {
       await page.goto("/?assignee=everyone");
       const decision = await decisionWithARowAfter(page, seeded);
       const far = inboxList(page).locator(`[data-inbox-row="${decision.id}"]`);
-      await walkTo(page, far, decision.name);
+      await walkTo(page, INBOX_LIST, far, decision.name, inboxAddressNames);
       await expect(selectedRow(page), `j opened ${decision.name}`).toHaveAttribute(
         "data-inbox-row",
         decision.id
       );
+      const atDecision = addressOf(page);
+      await page.keyboard.press("o");
+      await landedFromTheInbox(page, reader, `${spec}#b-${decision.block}`, decision);
+      await page.goBack();
+      await expectAt(page, atDecision, "Back returned to the Inbox");
+      await expect(
+        far,
+        "Back after o with the focus on the page put the focus on the selected row"
+      ).toBeFocused();
       await replyOf(page.getByTestId("inbox-pane"), decision).fill(DRAFT);
       await page.keyboard.press("Escape");
       await expect(far, "Escape from the words gave the Inbox's row the focus").toBeFocused();
@@ -925,7 +972,7 @@ for (const [conversation, reader] of INBOX_READERS) {
       await expect(readingView(page)).toHaveCount(0);
       const decision = await decisionWithARowAfter(page, seeded);
       const far = inboxList(page).locator(`[data-inbox-row="${decision.id}"]`);
-      await stepTo(page, far, decision.name);
+      await walkTo(page, INBOX_LIST, far, decision.name, inboxAddressNames);
       await page.keyboard.press("Enter");
       await expect(readingViewOf(page, decision.id), `Enter opened ${decision.name}`).toBeVisible();
       await replyOf(readingView(page), decision).fill(DRAFT);
