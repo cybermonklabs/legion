@@ -1761,7 +1761,9 @@ Cancellation and errors close it without sending an unlock.
 The dial and cleanup each have a five-second bound.
 A running VACUUM has no statement deadline.
 
-Each qualifying heap gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration` and `verbose` with the raw heap VERBOSE summary.
+Each qualifying heap gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `lock_timeout` and `verbose` with the raw heap VERBOSE summary.
+`lock_timeout` is the value the pass's own session reported for its `lock_timeout` when it set it for the VACUUM (`set_config`'s own result), in the server's own rendering: `30s` in a deployment.
+It is empty only where the pass failed before or at the statement that sets that timeout.
 A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
 `reported_new_relfrozenxid` is present only when PostgreSQL reports a new value.
 A successful unchanged freeze under an old snapshot can omit that report.
@@ -1777,8 +1779,9 @@ Below-threshold heaps get no run line.
 
 `DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age.
 `DISPATCH_TEST_HNSW_FREEZE_INTERVAL` sets a positive interval no longer than one hour.
+`DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT` sets the VACUUM's `lock_timeout` in whole milliseconds, at most `30s`, in place of the 30 seconds above.
 Only `dispatchd-test`, the build with `-tags testhooks`, takes them; the production build refuses each by name.
-Neither belongs in a deployment.
+None belongs in a deployment.
 The scenario and seed proof driver independently requires a loopback PostgreSQL address.
 
 ## Embedding write counts
@@ -2613,6 +2616,9 @@ with the Go tag `testhooks`, serves, keep their `/api/v1` rules the same way.
 `GET /api/v2` lists every route with its method, who may call it, what it serves and a
 description, with no credential, and the [HTTP API reference](/legion/dispatch/reference/api/) is
 the same list.
+
+`/api/internal` holds the calls that only Dispatch's own programs make, such as the Legion daemon's.
+`GET /api/v2` and the references leave them out, and `GET /api/internal/openapi` describes them.
 
 `/api/v1` is deprecated. `GET /api/v1` and the
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes. An answer of theirs
