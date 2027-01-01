@@ -430,7 +430,7 @@ func walkRecorded(ctx context.Context, q Querier, table string, selected []strin
 		visit(Recorded{
 			Version:  version,
 			Identity: Identity{Name: string(rawName), Checksum: string(rawChecksum)},
-			Unnamed:  rawName == nil,
+			Unnamed:  false,
 			Applied:  string(rawApplied),
 		})
 	}
