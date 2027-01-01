@@ -2409,6 +2409,7 @@ It tells the losses that are due, and it asks the server nothing about the sessi
 A full registration decides when its record lands whether it has anything to judge: a front gap on its answer, a gap it confirms, or mail its record holds as owed (`expiryOwed`); it judges after the reconcile of the record's topics (`answerRegistration`).
 Where it finds no front gap itself, its answer leaves out the one that a start of this listener's relay after the registration recorded, whether that write lands before the registration's record or after it: the start's first frame alone tells that gap, or the session's next registration where no mail has brought a frame by then.
 Where it finds that gap itself, the answer and the frame both tell it, under one key.
+An answer that tells the gap of a lost topic is judged as one that finds a front gap itself (`sessionDeliveryOutcome.frontGone`).
 What the record owed before that start, which the start's front notice can take in, the answer still tells once it is due, as a notice of its own (`KnownExpiry.ReportBeside`).
 The front's notice keeps what the answer did not tell of it and takes in nothing else, so a loss that the registration finds is told by a notice of its own.
 Where the session confirmed that front before the start reported it again, the report goes, and what it covered beside the gap is told by a notice of its own (`KnownExpiry.ConfirmBeside`).

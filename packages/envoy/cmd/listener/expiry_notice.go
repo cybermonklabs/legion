@@ -99,10 +99,10 @@ func gapWithoutNotice(owed string) (bool, bus.RelayGapReason) {
 
 // expiryAsk is what a notice rests on beside the record. A registration asks nothing about the consumer, and names it
 // by the time at which it was made, since a session that comes back has no relay yet. It brings the mark it was heard
-// at, and leaves to their first frames the front reports of relay starts after it. Where its own answer says a gap of
-// the front, it leaves none: the answer has that report's key then, so that a host shows the gap once. A relay's start
-// brings its run, the mark it started at and the position of its restart, and sends its front gap itself. The stream's
-// first sequence and the consumer's start are for the log line alone.
+// at, and leaves to their first frames the front reports of relay starts after it. Where its own answer says a gap, of
+// the front or of a lost topic, it leaves none: the answer has that report's key then, so that a host shows the gap
+// once. A relay's start brings its run, the mark it started at and the position of its restart, and sends its front gap
+// itself. The stream's first sequence and the consumer's start are for the log line alone.
 type expiryAsk struct {
 	confirmed, gone  *session.ExpiryKey
 	made             time.Time
