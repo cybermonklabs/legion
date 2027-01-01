@@ -1,0 +1,10 @@
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -10331,7 +10331,6 @@
+     const registered = (): void => {
+       if (vars.shuttingDown) return;
+       established = true;
+-      stopStartupRetry();
+       notify(context, "envoy: this session is registered", "warning");
+     };
+     stopStartupRetry();

@@ -1,0 +1,11 @@
+--- a/packages/pi-envoy/src/session-timers.ts
++++ b/packages/pi-envoy/src/session-timers.ts
+@@ -73,7 +73,7 @@
+   delayMs: number,
+   failed: (error: unknown) => void
+ ): Timer {
+-  const handle = plainTimers.setTimeout(passive(run, failed), delayMs);
++  const handle = plainTimers.setTimeout(run, delayMs);
+   handle.unref?.();
+   return handle;
+ }

@@ -1,0 +1,25 @@
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -6961,7 +6961,7 @@
+     }
+     agentStreamContextHeld = { session, usage, readAt: now };
+     if (agentStreamContextTrailing !== undefined) return;
+-    agentStreamContextTrailing = passiveTimeout(
++    agentStreamContextTrailing = vars.activeSessionContext?.setTimeout(
+       () => {
+         agentStreamContextTrailing = undefined;
+         const held = agentStreamContextHeld;
+@@ -6975,12 +6975,7 @@
+           Math.max(Date.now(), dueAt)
+         );
+       },
+-      dueAt - now,
+-      (error) =>
+-        logger.warn("envoy: could not publish agent stream context", {
+-          error: messageFor(error),
+-          sessionID: session,
+-        })
++      dueAt - now
+     );
+   };
+ 

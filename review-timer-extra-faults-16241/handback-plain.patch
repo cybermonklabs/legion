@@ -1,0 +1,11 @@
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -2424,7 +2424,7 @@
+     scheduleHandBack: (run) => {
+       const context = vars.activeSessionContext;
+       if (vars.shuttingDown || !envoy.enabled || context === undefined) return undefined;
+-      return countedInterval(context, run, envoy.heartbeatMs);
++      return passiveInterval(run, envoy.heartbeatMs, () => undefined);
+     },
+     recordsAnswer: () => recordsFor({ vars, session: vars.sessionID })?.answering() !== false,
+     handCard,
