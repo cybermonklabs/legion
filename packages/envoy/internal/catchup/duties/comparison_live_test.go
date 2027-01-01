@@ -40,6 +40,8 @@ func (k *seenLists) Compare(_ context.Context, _ *stores.Store, session string) 
 	return nil
 }
 
+func (*seenLists) NameAgain(context.Context, *stores.Store, string) error { return nil }
+
 func (k *seenLists) take() []string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
