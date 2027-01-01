@@ -147,7 +147,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		{"the header on the older route", "/api/v1/search" + query, "on", true, true},
 		{"the header on the v2 route", "/api/v2/search-results" + query, "on", true, true},
 		{"no header at a past time", testserver.WithAsOf(t, present, cut), "", false, false},
-		{"the header at a past time", testserver.WithAsOf(t, present, cut), "on", true, false},
+		{"the header at a past time", testserver.WithAsOf(t, present, cut), "on", false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			named, shape, read := search(t, row.target, hiddenRowsReader, row.header)

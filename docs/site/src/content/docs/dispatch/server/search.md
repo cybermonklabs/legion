@@ -389,8 +389,9 @@ Ordinary indexing does not touch this list, so it can hold documents that were e
 `DISPATCH_MEANING_VECTOR_ARMS` turns on reads alone: the copies in `meaning_vectors`, their repairs, the graph builds and the prewarm run either way, so that the graphs are ready before a search needs them.
 Turn it on only once the `meaning_vectors` fill is done and the graphs are built and recorded warm ([the store's rules for them](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#meaning-vectors)).
 Until the fill is done, a search reads `embeddings` whatever the setting says, because `meaning_vectors` lacks every vector written before it existed.
-With the setting on, a search of the present finds comments and documents by meaning too; a search at a past time still finds them by their words alone.
-The header `Dispatch-Meaning-Vector-Arms: on` does for its own search, of the present or at a past time, what the setting does for every search.
+With the setting on, a search of the present finds comments and documents by meaning too.
+The header `Dispatch-Meaning-Vector-Arms: on` does for its own search of the present what the setting does for every search.
+Neither changes a search at a past time: it compares every embedded text of `embeddings`, because a walk of a graph can miss a text, and it finds comments and documents by their words alone.
 The related-item check does not read the header.
 Each arm then reads only the vectors of the projects that the reader may read, so a row that the reader may not read changes no result by meaning.
 The vectors of a private project stand in the default partition, beside those of other projects: no arm walks a graph there, and each read of it names the projects' keys.
@@ -515,8 +516,8 @@ Hash operations use `work_mem` times `hash_mem_multiplier` (2 by default); pgvec
 The count's matching-row cap does not bound the work of building its bitmap.
 
 Search's meaning statements inline `q`, the one-row query-parameter CTE, and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
-With `DISPATCH_MEANING_VECTOR_ARMS` off and without its header, a search by meaning at a past time takes the embedded texts nearest first, and tests whether an ask or a message stood then only when it reaches one of its texts (`searchAsOfPostWindows`).
-Such a search also compares every embedded text of the kinds it searches, in one project or in all (`search_texts_nearest`): it orders by the distance plus 0, which no vector index can serve.
+A search by meaning at a past time takes the embedded texts nearest first, and tests whether an ask or a message stood then only when it reaches one of its texts (`searchAsOfPostWindows`).
+It also compares every embedded text of the kinds it searches, in one project or in all (`search_texts_nearest`): it orders by the distance plus 0, which no vector index can serve.
 The walk of a vector index is approximate and can miss a text, and PostgreSQL would choose it wherever the estimated cost of the tests hides the difference between the walk and the sort.
 A text whose distance is not a number, as that of a zero vector, is left out, as a vector index leaves it out.
 The comparison is a function so that PostgreSQL plans it by itself and gives it up to two parallel workers: the search's own statement gets none, because it calls functions that no worker may run.
@@ -535,8 +536,6 @@ Without a free connection the search reads on its own, with the same answer.
 It waits at most 10 ms for one (`searchBesideWait`), because it holds a connection meanwhile, and searches that wait longer for each other's connections could stop every search of a full pool.
 A search whose second connection cannot open its transaction reads on its own too, and logs a warning.
 So does one that cannot export its snapshot: it begins its transaction again, and asks for no second connection.
-With `DISPATCH_MEANING_VECTOR_ARMS` on and the `meaning_vectors` fill done, such a search asks for no second connection, because its vector queue has helper connections of its own.
-Until that fill is done there is no queue, and the search shares its reads as with the setting off.
 The step `second_connection` of the search's record says which it was: `ok`, `timed_out` where none was free, or `failed` where the transaction did not open.
 With a second connection the step `words_read` leaves out the ranking of the documents, which has no step of its own, so a shorter `words_read` there is no gain by itself.
 A statement planned ahead holds its known arguments in its text, which PostgreSQL logs when the statement fails, so the arguments with the search's words come with the late ones (`searchTypedParams`).

@@ -80,7 +80,7 @@ func PresentQueueArguments(t testing.TB, ctx context.Context, served *api.Server
 		return arguments
 	}
 	queue := core.ServerNewMeaningQueueForTest(served.Server, parameters, arms, core.MeaningVectorReadProjectsForTest(parameters),
-		core.SearchParametersBoundClockForTest(parameters).Now().Add(core.SearchStatementBoundForAPI), identity, nil)
+		core.SearchParametersBoundClockForTest(parameters).Now().Add(core.SearchStatementBoundForAPI), identity)
 	if err := core.MeaningQueueJoinForTest(queue, ctx, tx, vector); err != nil {
 		t.Fatalf("run the meaning queue of %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}

@@ -1419,7 +1419,7 @@ func TestWalksOfColdGraphsHaveOneSecondTogether(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
 	arm := core.MeaningVectorIssueArmForTest
-	q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{Clock: clock}, []*core.MeaningVectorArmKindForTest{arm}, nil, clock.Now().Add(time.Minute), "", nil)
+	q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{Clock: clock}, []*core.MeaningVectorArmKindForTest{arm}, nil, clock.Now().Add(time.Minute), "")
 	queue := func(kind core.MeaningItemKindForTest, project string) {
 		core.MeaningQueueQueueForTest(q, core.NewMeaningItemForTest(core.MeaningItemFieldsForTest{Kind: kind, Arm: arm, Project: project, Cold: kind == core.MeaningWalkItemForTest}))
 	}

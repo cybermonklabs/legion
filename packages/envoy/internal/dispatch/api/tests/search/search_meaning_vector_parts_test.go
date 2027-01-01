@@ -91,7 +91,6 @@ func vectorPartsProbeArm(name string) *core.MeaningVectorArmKindForTest {
 		Selection: "e.id",
 		Live:      func(string) string { return "true" }, Readable: "true",
 		Filters: func(core.SearchWindowForTest) string { return "" },
-		AtCut:   func(string, string) string { return "true" },
 		Projection: name + ` as (
   select 'issue' as kind, 'meaning' as list, null::text, null::uuid, null::uuid, id, null::text, null::text, null::text[],
          null::text, null::text, null::text, null::text, null::text, null::timestamptz, false, 1 - distance
@@ -101,15 +100,11 @@ func vectorPartsProbeArm(name string) *core.MeaningVectorArmKindForTest {
 	})
 }
 
-const (
-	vectorPartsCut   = `'2026-01-01T00:00:00Z'::timestamptz`
-	vectorPartsModel = "test"
-)
+const vectorPartsModel = "test"
 
-func vectorPartsItem(t *testing.T, arm *core.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, cut string, model string, own ...any) explaintest.Statement {
+func vectorPartsItem(t *testing.T, arm *core.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, model string, own ...any) explaintest.Statement {
 	t.Helper()
-	statement := core.MeaningItemArmStatementForTest(*core.NewMeaningItemArmForTest(core.MeaningItemArmFieldsForTest{Arm: arm, Opener: core.SearchQOpenerForTest(12, true), Window: core.SearchSinceForTest, Seen: core.SearchMeaningSeenParamForTest,
-		Cut: cut, Projected: core.MeaningVectorArmKindNameForTest(arm)}), kind)
+	statement := core.MeaningItemArmStatementForTest(*core.NewMeaningItemArmForTest(core.MeaningItemArmFieldsForTest{Arm: arm, Opener: core.SearchQOpenerForTest(12, true), Window: core.SearchSinceForTest, Seen: core.SearchMeaningSeenParamForTest}), kind)
 	arguments := append(core.SearchMeaningQueryArgumentsForTest(t.Context(), core.SearchParameters{Viewer: apitest.EveryProjectViewer}, apitest.QueryVector(), model), own...)
 	for _, unread := range core.MeaningItemStatementUnreadForTest(&statement) {
 		if unread <= len(arguments) {
@@ -422,7 +417,7 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	walk := func(project string) (bool, []string) {
 		t.Helper()
 		return vectorPartsRun(t, vectorPartsTx(t, db, "set local enable_sort = off"),
-			vectorPartsItem(t, arm, core.MeaningWalkItemForTest, "", vectorPartsModel, vectorPartsWalk(project, 10)...))
+			vectorPartsItem(t, arm, core.MeaningWalkItemForTest, vectorPartsModel, vectorPartsWalk(project, 10)...))
 	}
 	if gate, got := walk("VLKA"); !gate || !slices.Equal(got, []string{"near", "far"}) {
 		t.Fatalf("the walk of VLKA answered its gate %t and %v, want it open and near then far, and no stale source", gate, got)
@@ -430,7 +425,7 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	if gate, got := walk("MISSING"); gate || len(got) != 0 {
 		t.Errorf("the walk of a project with no graph answered its gate %t and %v, want it closed and no rows", gate, got)
 	}
-	exact := vectorPartsItem(t, arm, core.MeaningExactItemForTest, "", vectorPartsModel, []string{"VLKA"})
+	exact := vectorPartsItem(t, arm, core.MeaningExactItemForTest, vectorPartsModel, []string{"VLKA"})
 	if _, got := vectorPartsRun(t, vectorPartsTx(t, db), exact); !slices.Equal(got, []string{"near", "far"}) {
 		t.Errorf("the exact read returned %v, want near then far and no stale source", got)
 	}
@@ -438,7 +433,7 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	limit := *core.SearchWindowLimitForTest()
 	*core.SearchWindowLimitForTest() = "limit 1"
 	testcleanup.Add(t, func() { *core.SearchWindowLimitForTest() = limit })
-	candidates := vectorPartsItem(t, arm, core.MeaningCandidatesItemForTest, "", vectorPartsModel,
+	candidates := vectorPartsItem(t, arm, core.MeaningCandidatesItemForTest, vectorPartsModel,
 		[]string{"VLKB", "VLKB"}, []string{"wide", "narrow"}, []string{"wide", "narrow"}, []string{"VLKB"},
 		[]string{}, []string{}, []string{}, []float64{})
 	if _, got := vectorPartsRun(t, vectorPartsTx(t, db), candidates); !slices.Equal(got, []string{"narrow"}) {
@@ -506,7 +501,7 @@ func TestTheQueueTakesEachSliceByItsState(t *testing.T) {
 		return *core.NewMeaningSliceForTest(core.MeaningSliceFieldsForTest{Arm: arm, Project: project, Reach: store.MeaningReach{State: state, Copies: 7000}})
 	}
 	queueOf := func(failed bool) *core.MeaningQueueForTest {
-		q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{}, (*core.MeaningVectorArmKindsForTest()), nil, time.Now().Add(time.Minute), "test", nil)
+		q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{}, (*core.MeaningVectorArmKindsForTest()), nil, time.Now().Add(time.Minute), "test")
 		var read []core.MeaningSliceForTest
 		if !failed {
 			for _, arm := range []*core.MeaningVectorArmKindForTest{core.MeaningVectorIssueArmForTest, core.MeaningVectorDocumentArmForTest()} {
@@ -561,7 +556,7 @@ func TestTheQueueMarksASliceThatMoves(t *testing.T) {
 		{"a small document slice", core.MeaningVectorDocumentArmForTest(), 1, 1},
 		{"a large document slice", core.MeaningVectorDocumentArmForTest(), 1 << 20, 0},
 	} {
-		q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{}, (*core.MeaningVectorArmKindsForTest()), nil, time.Now().Add(time.Minute), "test", nil)
+		q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{}, (*core.MeaningVectorArmKindsForTest()), nil, time.Now().Add(time.Minute), "test")
 		core.MeaningQueueBuildForTest(q, []core.MeaningSliceForTest{*core.NewMeaningSliceForTest(core.MeaningSliceFieldsForTest{
 			Arm: row.arm, Project: "MOVE", Reach: store.MeaningReach{State: store.MeaningReachMoving, Copies: row.copies}})}, false)
 		items := core.MeaningQueueSharedForTest(q)
@@ -576,7 +571,7 @@ func TestTheQueueMarksASliceThatMoves(t *testing.T) {
 	}
 	filtered := core.SearchParameters{Clock: clocktest.New(time.Now())}
 	(*core.SearchParametersAuthorForTest(&filtered)) = "alice"
-	q := core.ServerNewMeaningQueueForTest(&core.Server{}, filtered, (*core.MeaningVectorArmKindsForTest()), nil, time.Now().Add(time.Minute), "test", nil)
+	q := core.ServerNewMeaningQueueForTest(&core.Server{}, filtered, (*core.MeaningVectorArmKindsForTest()), nil, time.Now().Add(time.Minute), "test")
 	core.MeaningQueueBuildForTest(q, []core.MeaningSliceForTest{*core.NewMeaningSliceForTest(core.MeaningSliceFieldsForTest{
 		Arm: core.MeaningVectorIssueArmForTest, Project: "MOVE", Reach: store.MeaningReach{State: store.MeaningReachMoving, Copies: 1 << 20}})}, false)
 	requireQueue := func(when string, want ...string) {
@@ -702,18 +697,18 @@ func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
 	}
 }
 
-func vectorPartsTimedWindows(t *testing.T, db *store.Store, windows []struct {
-	id       string
-	cosine   float64
-	embedded string
+func vectorPartsWindows(t *testing.T, db *store.Store, windows []struct {
+	id     string
+	cosine float64
+	stale  bool
 }) {
 	t.Helper()
 	ctx := t.Context()
 	for axis, window := range windows {
 		if _, err := db.Pool.Exec(ctx, `insert into public.embeddings
 			(kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
-			values ('issue', $1, $1, 'same', 'same', 'test', $2::vector, $3::timestamptz)`,
-			window.id, embed.Literal(apitest.AngledVector(window.cosine, 2+axis)), window.embedded); err != nil {
+			values ('issue', $1, $1, 'same', case when $3 then 'another' else 'same' end, 'test', $2::vector, now())`,
+			window.id, embed.Literal(apitest.AngledVector(window.cosine, 2+axis)), window.stale); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -726,33 +721,13 @@ func vectorPartsTimedWindows(t *testing.T, db *store.Store, windows []struct {
 	}
 }
 
-// TestAWalkAtACutTestsTheCutInsideItsWalk holds a walk item at a cut (meaningItemArm.cut) to
-// testing each copy's source row against the cut inside the walk, before the walk's limit: the
-// window nearest the query was embedded after the cut, and a walk of one window that tested the
-// cut after its limit would hand up that window alone and keep nothing. The walk of VLKA's issue
-// graph must hand up the window embedded before the cut.
-func TestAWalkAtACutTestsTheCutInsideItsWalk(t *testing.T) {
-	t.Parallel()
-	db := vectorPartsDatabase(t)
-	vectorPartsTimedWindows(t, db, []struct {
-		id       string
-		cosine   float64
-		embedded string
-	}{{"after", 0.99, "2026-06-01T00:00:00Z"}, {"before", 0.6, "2025-06-01T00:00:00Z"}})
-	walk := vectorPartsItem(t, vectorPartsProbeArm("probe"), core.MeaningWalkItemForTest, vectorPartsCut, vectorPartsModel, vectorPartsWalk("VLKA", 1)...)
-	gate, ids := vectorPartsRun(t, vectorPartsTx(t, db, "set local enable_sort = off"), walk)
-	if !gate || !slices.Equal(ids, []string{"before"}) {
-		t.Fatalf("the walk at the cut answered its gate %t and %v, want it open and before, the one window embedded at or before the cut", gate, ids)
-	}
-}
-
 func vectorPartsShortWalk(t *testing.T, db *store.Store) (walked, kept []string) {
 	t.Helper()
 	arm := vectorPartsProbeArm("probe")
 	tx := vectorPartsTx(t, db, "set local hnsw.ef_search = 1", "set local hnsw.iterative_scan = off",
 		"set local enable_seqscan = off", "set local enable_sort = off")
-	_, walked = vectorPartsRun(t, tx, vectorPartsItem(t, arm, core.MeaningWalkItemForTest, vectorPartsCut, vectorPartsModel, vectorPartsWalk("VLKA", 2)...))
-	short, read := vectorPartsRun(t, tx, vectorPartsItem(t, arm, core.MeaningShortItemForTest, vectorPartsCut, vectorPartsModel, []string{"VLKA"}, len(walked)))
+	_, walked = vectorPartsRun(t, tx, vectorPartsItem(t, arm, core.MeaningWalkItemForTest, vectorPartsModel, vectorPartsWalk("VLKA", 2)...))
+	short, read := vectorPartsRun(t, tx, vectorPartsItem(t, arm, core.MeaningShortItemForTest, vectorPartsModel, []string{"VLKA"}, len(walked)))
 	if !short {
 		return walked, walked
 	}
@@ -761,23 +736,22 @@ func vectorPartsShortWalk(t *testing.T, db *store.Store) (walked, kept []string)
 
 // TestAWalkThatComesBackShortIsReadExactly holds the short item (meaningShortItem) to reading a
 // slice exactly where its walk came back with fewer windows than its limit. The walk keeps one
-// candidate with no iterative scan, and that candidate was embedded after the cut, so the walk
-// hands up nothing; the two windows embedded before the cut must still be the slice's rows, each
-// once.
+// candidate with no iterative scan, and that candidate's text has changed since it was embedded, so the
+// walk hands up nothing; the two windows of present texts must still be the slice's rows, each once.
 func TestAWalkThatComesBackShortIsReadExactly(t *testing.T) {
 	t.Parallel()
 	db := vectorPartsDatabase(t)
-	vectorPartsTimedWindows(t, db, []struct {
-		id       string
-		cosine   float64
-		embedded string
-	}{{"after", 0.99, "2026-06-01T00:00:00Z"}, {"early", 0.7, "2025-06-01T00:00:00Z"}, {"earlier", 0.6, "2025-01-01T00:00:00Z"}})
+	vectorPartsWindows(t, db, []struct {
+		id     string
+		cosine float64
+		stale  bool
+	}{{"stale", 0.99, true}, {"near", 0.7, false}, {"nearby", 0.6, false}})
 	walked, kept := vectorPartsShortWalk(t, db)
 	if len(walked) >= 2 {
 		t.Fatalf("control: the walk of one candidate handed up %v, want fewer than its limit of 2", walked)
 	}
-	if !slices.Equal(kept, []string{"early", "earlier"}) {
-		t.Fatalf("the slice whose walk came back short keeps %v, want early then earlier, read exactly", kept)
+	if !slices.Equal(kept, []string{"near", "nearby"}) {
+		t.Fatalf("the slice whose walk came back short keeps %v, want near then nearby, read exactly", kept)
 	}
 }
 
@@ -791,7 +765,7 @@ func TestAFullWalkTakesNoCountAndNoExactRead(t *testing.T) {
 	arm := vectorPartsProbeArm("probe")
 	shortItems := func(handed int) []*core.MeaningItemForTest {
 		t.Helper()
-		q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{}, []*core.MeaningVectorArmKindForTest{arm}, nil, time.Now().Add(time.Minute), vectorPartsModel, nil)
+		q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{}, []*core.MeaningVectorArmKindForTest{arm}, nil, time.Now().Add(time.Minute), vectorPartsModel)
 		rows := make([]string, handed)
 		for index := range rows {
 			id := strconv.Itoa(index)
@@ -825,11 +799,11 @@ func TestAFullWalkTakesNoCountAndNoExactRead(t *testing.T) {
 func TestAnUnregisteredArmReadsWhereItsStatementPlacesIt(t *testing.T) {
 	t.Parallel()
 	db := vectorPartsDatabase(t)
-	vectorPartsTimedWindows(t, db, []struct {
-		id       string
-		cosine   float64
-		embedded string
-	}{{"near", 0.99, "2025-06-01T00:00:00Z"}, {"far", 0.6, "2025-06-01T00:00:00Z"}})
+	vectorPartsWindows(t, db, []struct {
+		id     string
+		cosine float64
+		stale  bool
+	}{{"near", 0.99, false}, {"far", 0.6, false}})
 	arm := vectorPartsProbeArm("leg")
 	if slices.Contains((*core.MeaningVectorArmKindsForTest()), arm) {
 		t.Fatal("control: the probe arm is registered")
@@ -838,8 +812,8 @@ func TestAnUnregisteredArmReadsWhereItsStatementPlacesIt(t *testing.T) {
 		name      string
 		statement explaintest.Statement
 	}{
-		{"walked", vectorPartsItem(t, arm, core.MeaningWalkItemForTest, "", vectorPartsModel, vectorPartsWalk("VLKA", 10)...)},
-		{"read exactly", vectorPartsItem(t, arm, core.MeaningExactItemForTest, "", vectorPartsModel, []string{"VLKA"})},
+		{"walked", vectorPartsItem(t, arm, core.MeaningWalkItemForTest, vectorPartsModel, vectorPartsWalk("VLKA", 10)...)},
+		{"read exactly", vectorPartsItem(t, arm, core.MeaningExactItemForTest, vectorPartsModel, []string{"VLKA"})},
 	} {
 		if _, ids := vectorPartsRun(t, vectorPartsTx(t, db, "set local enable_sort = off"), item.statement); !slices.Equal(ids, []string{"near", "far"}) {
 			t.Errorf("%s: the unregistered arm read %v, want near then far", item.name, ids)
@@ -856,7 +830,7 @@ func TestTheSmallSlicesOfAKindAreReadInFewStatements(t *testing.T) {
 	arm := vectorPartsProbeArm("probe")
 	served := &api.ServerForTest{Server: &core.Server{}}
 	bound := int64(core.ServerMeaningGraphKindOfForTest(served.Server, arm).ExactBound)
-	q := core.ServerNewMeaningQueueForTest(served.Server, core.SearchParameters{}, []*core.MeaningVectorArmKindForTest{arm}, nil, time.Now().Add(time.Minute), vectorPartsModel, nil)
+	q := core.ServerNewMeaningQueueForTest(served.Server, core.SearchParameters{}, []*core.MeaningVectorArmKindForTest{arm}, nil, time.Now().Add(time.Minute), vectorPartsModel)
 	var read []core.MeaningSliceForTest
 	for _, slice := range []struct {
 		project string

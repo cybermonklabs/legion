@@ -112,8 +112,8 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 				if shape != core.SearchShapeNoneForTest {
 					t.Fatalf("%s as %s, who may not read VAULT, ran as %q, want %q", form.target, login, shape, core.SearchShapeNoneForTest)
 				}
-			} else if !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
-				t.Fatalf("%s as %s ran as %q, want the arms over meaning_vectors", form.target, login, shape)
+			} else if present := !strings.Contains(form.target, core.AsOfParameterForTest+"="); strings.HasSuffix(shape, core.SearchShapeVectorsForTest) != present {
+				t.Fatalf("%s as %s ran as %q, want the arms over meaning_vectors run: %t", form.target, login, shape, present)
 			}
 		}
 		return answers
@@ -211,7 +211,7 @@ func TestAWalkAfterItsPartitionIsDetachedIsNotCurrent(t *testing.T) {
 	search := vectorPartsTx(t, db, "set local enable_sort = off", "select 1 from pg_class limit 1")
 	walk := func(tx pgx.Tx, project string) (bool, []string) {
 		t.Helper()
-		return vectorPartsRun(t, tx, vectorPartsItem(t, arm, core.MeaningWalkItemForTest, "", vectorPartsModel, vectorPartsWalk(project, 10)...))
+		return vectorPartsRun(t, tx, vectorPartsItem(t, arm, core.MeaningWalkItemForTest, vectorPartsModel, vectorPartsWalk(project, 10)...))
 	}
 	control := vectorPartsTx(t, db, "set local enable_sort = off")
 	if current, found := walk(control, "VLKA"); !current || !slices.Equal(found, []string{"VLKA-1"}) {

@@ -902,7 +902,7 @@ var MeaningQueueJoinForTest = (*meaningQueue).join
 // MeaningQueueMarkMovedForTest runs the look of a search over projects that lost its first reader,
 // on the search's transaction tx, and returns the causes it marks the page with.
 func MeaningQueueMarkMovedForTest(ctx context.Context, s *Server, tx pgx.Tx, projects []string, deadline time.Time) []string {
-	q := s.newMeaningQueue(SearchParameters{}, nil, projects, deadline, "", nil)
+	q := s.newMeaningQueue(SearchParameters{}, nil, projects, deadline, "")
 	q.reader, q.readerReleased = meaningFirstHelper, true
 	q.markMoved(ctx, tx)
 	return q.degraded()
@@ -1032,16 +1032,14 @@ func NewMeaningItemAnswerForTest(f MeaningItemAnswerFieldsForTest) *meaningItemA
 }
 
 type MeaningItemArmFieldsForTest struct {
-	Arm       *meaningVectorArmKind
-	Opener    string
-	Window    searchWindow
-	Seen      int
-	Cut       string
-	Projected string
+	Arm    *meaningVectorArmKind
+	Opener string
+	Window searchWindow
+	Seen   int
 }
 
 func NewMeaningItemArmForTest(f MeaningItemArmFieldsForTest) *meaningItemArm {
-	return &meaningItemArm{arm: f.Arm, opener: f.Opener, window: f.Window, seen: f.Seen, cut: f.Cut, projected: f.Projected}
+	return &meaningItemArm{arm: f.Arm, opener: f.Opener, window: f.Window, seen: f.Seen}
 }
 
 type MeaningPrewarmPassFieldsForTest struct {
@@ -1108,12 +1106,11 @@ type MeaningVectorArmKindFieldsForTest struct {
 	Projection          string
 	ExactWhenUnwalkable bool
 	ExactWhenShort      bool
-	AtCut               func(cut string, credential string) string
 	Graph               store.MeaningGraphKind
 }
 
 func NewMeaningVectorArmKindForTest(f MeaningVectorArmKindFieldsForTest) *meaningVectorArmKind {
-	return &meaningVectorArmKind{name: f.Name, kind: f.Kind, selection: f.Selection, live: f.Live, readable: f.Readable, filters: f.Filters, projection: f.Projection, exactWhenUnwalkable: f.ExactWhenUnwalkable, exactWhenShort: f.ExactWhenShort, atCut: f.AtCut, graph: f.Graph}
+	return &meaningVectorArmKind{name: f.Name, kind: f.Kind, selection: f.Selection, live: f.Live, readable: f.Readable, filters: f.Filters, projection: f.Projection, exactWhenUnwalkable: f.ExactWhenUnwalkable, exactWhenShort: f.ExactWhenShort, graph: f.Graph}
 }
 
 type MeaningVectorParamsFieldsForTest struct {

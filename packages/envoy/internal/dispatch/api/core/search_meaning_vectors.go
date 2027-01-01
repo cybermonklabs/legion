@@ -102,7 +102,7 @@ func meaningVectorArmFinds(own searchOwnWindowKind, arm *meaningVectorArmKind, p
 		notStatus = `
                               and not (v.author_kind = 'system' and ` + refs.StatusCommentAuthorSQL(searchStatusStoredAuthorSQL("l.id")) + `)`
 	}
-	return `select from meaning_vectors v` + meaningVectorSourceRead(own.windowKind, "$11", "") + `
+	return `select from meaning_vectors v` + meaningVectorSourceRead(own.windowKind, "$11") + `
                             where v.project_key = ` + own.project + ` and v.project_key = any(` + reached + `)
                               and v.kind = '` + own.windowKind + `'
                               and v.owner_id = l.id and v.model = $11` + notStatus + `
@@ -115,7 +115,7 @@ func meaningVectorRowsSQL(arm *meaningVectorArmKind) string {
    where v.project_key = $1 and v.kind = '` + arm.kind + `' and v.id > $3 order by v.id limit $4
 )
 select (select count(*) from v), (select max(v.id) from v), (select ` + arm.rowsCounted + `
-          from v` + arm.reads + meaningVectorSourceRead(arm.kind, "v.model", "") + arm.rowsJoins + `
+          from v` + arm.reads + meaningVectorSourceRead(arm.kind, "v.model") + arm.rowsJoins + `
          where ` + arm.live("$2") + `)`
 }
 

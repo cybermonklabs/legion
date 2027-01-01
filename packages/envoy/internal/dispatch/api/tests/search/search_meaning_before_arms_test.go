@@ -784,8 +784,9 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 			response := get(t, token, path)
 			found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 			api.ServerDetachedForTest(rig.Served).Wait()
-			if shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape; strings.HasSuffix(shape, core.SearchShapeVectorsForTest) != arms {
-				t.Fatalf("GET %s ran as %q, want the arms over meaning_vectors run: %t", path, shape, arms)
+			vectors := arms && !strings.Contains(path, core.AsOfParameterForTest+"=")
+			if shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape; strings.HasSuffix(shape, core.SearchShapeVectorsForTest) != vectors {
+				t.Fatalf("GET %s ran as %q, want the arms over meaning_vectors run: %t", path, shape, vectors)
 			}
 			return response, found
 		}
