@@ -13,7 +13,7 @@ ISOLATED = {
 _DOWN_FILES = ["TestEveryDownFileRestoresTheSchemaBeforeItsUp"]
 
 # keep
-_DOWN_FILE_PARTS = 6
+_DOWN_FILE_PARTS = 8
 
 # keep
 _BY_SERVICE = {
@@ -81,14 +81,11 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/dispatch/accesslog",
-        "//packages/envoy/internal/dispatch/apirefusal",
-        "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/filetext",
-        "//packages/envoy/internal/dispatch/githubauthority",
-        "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/roles",
@@ -155,7 +152,6 @@ go_test(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/asof",
-        "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
@@ -164,8 +160,6 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
-        "//packages/envoy/internal/dispatch/githubauthority",
-        "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
