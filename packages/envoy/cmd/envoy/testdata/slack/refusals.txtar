@@ -1,5 +1,6 @@
 # Each refusal before the call exits 1, says nothing was posted, asks agent-secrets nothing and
-# calls no Slack.
+# calls no Slack. The whole stderr of a channel refusal is the text today's slack_post tool gave for
+# the same channel (today-captures-r5/04-slack-post.json #14 to #18), after the code.
 fake-start slack SLACK_POST_API_URL
 env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
 
@@ -7,6 +8,18 @@ exits 1 $CLI_BINARY slack message send --channel D0123ABCD --message hello
 ! stdout .
 stderr '^NOT_A_CHANNEL: "D0123ABCD" is a direct message conversation: Legion posts only in Slack channels, by the operator''s decision that Legion never sends a person a direct message\. Name a channel by its id, which starts with C \(a mention''s channel_id\); nothing was posted$'
 stderr '^Applied: no$'
+exits 1 $CLI_BINARY slack message send --channel U0CAPTURE1 --message-file body.txt
+! stdout .
+stderr '\ANOT_A_CHANNEL: "U0CAPTURE1" is a person, and Slack delivers a post to a person as a direct message: Legion posts only in Slack channels, by the operator''s decision that Legion never sends a person a direct message\. Name a channel by its id, which starts with C \(a mention''s channel_id\); nothing was posted\nApplied: no\n\z'
+exits 1 $CLI_BINARY slack message send --channel W0CAPTURE1 --message-file body.txt
+! stdout .
+stderr '\ANOT_A_CHANNEL: "W0CAPTURE1" is a person, and Slack delivers a post to a person as a direct message: Legion posts only in Slack channels, by the operator''s decision that Legion never sends a person a direct message\. Name a channel by its id, which starts with C \(a mention''s channel_id\); nothing was posted\nApplied: no\n\z'
+exits 1 $CLI_BINARY slack message send --channel G0CAPTURE1 --message-file body.txt
+! stdout .
+stderr '\ANOT_A_CHANNEL: "G0CAPTURE1" starts with G, which Slack gives a group direct message: Legion posts only in Slack channels, by the operator''s decision that Legion never sends a person a direct message\. Name a channel by its id, which starts with C \(a mention''s channel_id\); nothing was posted\nApplied: no\n\z'
+exits 1 $CLI_BINARY slack message send --channel general --message-file body.txt
+! stdout .
+stderr '\ANOT_A_CHANNEL: "general" is not a Slack channel id: Legion posts only in Slack channels, by the operator''s decision that Legion never sends a person a direct message\. Name a channel by its id, which starts with C \(a mention''s channel_id\); nothing was posted\nApplied: no\n\z'
 exits 1 $CLI_BINARY slack message send --channel U0123ABCD --message hello --json
 ! stdout .
 stderr '"code":"NOT_A_CHANNEL"'
@@ -17,8 +30,26 @@ stderr 'starts with G, which Slack gives a group direct message'
 exits 1 $CLI_BINARY slack message send --channel '#general' --message hello
 stderr '"#general" is not a Slack channel id'
 
+# Usage errors exit 2 before anything else. A missing --channel is cobra's required-flag error.
+exits 2 $CLI_BINARY slack message send --message-file body.txt
+! stdout .
+stderr '\Aenvoy slack message send was not called: 1 problem\n- required flag\(s\) "channel" not set\n- Allowed flags: '
+exits 2 $CLI_BINARY slack message send --channel= --message-file body.txt
+! stdout .
+stderr '\Aenvoy slack message send was not called: 1 problem\n- --channel needs a channel ID\.\n- Allowed flags: '
+exits 2 $CLI_BINARY slack message send --channel C00000000
+stderr 'Supply the body with exactly one of --message or --message-file'
+exits 2 $CLI_BINARY slack message send --channel C00000000 --message hello --message-file body.txt
+stderr 'Supply the body with exactly one of --message or --message-file'
+exits 2 $CLI_BINARY slack message send --channel C00000000 --message-file missing.txt
+! stdout .
+stderr '\Aenvoy slack message send was not called: 1 problem\n- --message-file missing\.txt could not be read: [^\n]+\n- Allowed flags: '
+! exists $FAKE_ARGS
+fake-idle slack
+
 exits 1 $CLI_BINARY slack message send --channel C00000000 --message 'See http://dispatch.example-ns.svc.cluster.local:8766/issues/ACME-12'
-stderr '^LINK_INSIDE_CLUSTER: the reply links http://dispatch\.example-ns\.svc\.cluster\.local:8766/issues/ACME-12, an address inside the cluster nobody in Slack can open; link Dispatch''s dashboard instead \(dispatch prints it when DISPATCH_PUBLIC_URL is set\); nothing was posted$'
+! stdout .
+stderr '\ALINK_INSIDE_CLUSTER: the reply links http://dispatch\.example-ns\.svc\.cluster\.local:8766/issues/ACME-12, an address inside the cluster nobody in Slack can open; link Dispatch''s dashboard instead \(dispatch prints it when DISPATCH_PUBLIC_URL is set\); nothing was posted\nApplied: no\n\z'
 env DISPATCH_URL=http://dispatch:8766
 env DISPATCH_PUBLIC_URL=https://dispatch.example.org
 exits 1 $CLI_BINARY slack message send --channel C00000000 --message 'See dispatch:8766/issues/ACME-12'
@@ -26,36 +57,32 @@ stderr 'the reply links dispatch:8766, an address inside the cluster'
 env DISPATCH_URL=
 env DISPATCH_PUBLIC_URL=
 
+# The secret name, the API URL and agent-secrets: the whole stderr is the text of today's
+# slack-post.ts (ae66beb1fd56) at lines 358, 363, 369 and 377, after the code.
 env SLACK_POST_SECRET_NAME=
-exits 1 $CLI_BINARY slack message send --channel C00000000 --message hello
-stderr '^SECRET_NAME_UNSET: SLACK_POST_SECRET_NAME is unset or empty: '
+exits 1 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt
+! stdout .
+stderr '\ASECRET_NAME_UNSET: SLACK_POST_SECRET_NAME is unset or empty: slack_post posts with the secrets broker''s Slack bot token that this variable names, and this session''s deployment named none; post with the Slack tool your deployment''s instructions name; nothing was posted\nApplied: no\n\z'
 env SLACK_POST_SECRET_NAME=xoxb-1234-abcd
-exits 1 $CLI_BINARY slack message send --channel C00000000 --message hello
-stderr '^SECRET_NAME_INVALID: SLACK_POST_SECRET_NAME must name a secrets broker secret'
+exits 1 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt
+! stdout .
+stderr '\ASECRET_NAME_INVALID: SLACK_POST_SECRET_NAME must name a secrets broker secret, in capital letters and digits joined by single underscores, such as ACME_SLACK_BOT_TOKEN; its value is not quoted here, in case it holds a token; post with the Slack tool your deployment''s instructions name; nothing was posted\nApplied: no\n\z'
 ! stderr xoxb-1234
 env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
 
 env SLACK_POST_API_URL=http://slack.example/api
-exits 1 $CLI_BINARY slack message send --channel C00000000 --message hello
-stderr '^API_URL_INVALID: SLACK_POST_API_URL must be an https URL, or http on a loopback host; nothing was posted$'
+exits 1 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt
+! stdout .
+stderr '\AAPI_URL_INVALID: SLACK_POST_API_URL must be an https URL, or http on a loopback host; nothing was posted\nApplied: no\n\z'
 env SLACK_POST_API_URL=https://slack.example/api
 
 env PATH=/usr/bin:/bin
-exits 1 $CLI_BINARY slack message send --channel C00000000 --message hello
-stderr '^BROKER_CLIENT_MISSING: agent-secrets is not on PATH: slack_post takes the bot token from the secrets broker, which this session is not enrolled with; nothing was posted$'
+exits 1 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt
+! stdout .
+stderr '\ABROKER_CLIENT_MISSING: agent-secrets is not on PATH: slack_post takes the bot token from the secrets broker, which this session is not enrolled with; nothing was posted\nApplied: no\n\z'
 
 ! exists $FAKE_ARGS
 fake-idle slack
-
-# Usage errors exit 2 before anything else.
-exits 2 $CLI_BINARY slack message send --message hello
-stderr 'channel'
-exits 2 $CLI_BINARY slack message send --channel C00000000
-stderr 'Supply the body with exactly one of --message or --message-file'
-exits 2 $CLI_BINARY slack message send --channel C00000000 --message hello --message-file body.txt
-stderr 'Supply the body with exactly one of --message or --message-file'
-exits 2 $CLI_BINARY slack message send --channel C00000000 --message-file missing.txt
-stderr '^USAGE|^Usage|missing\.txt'
 
 -- body.txt --
 hello

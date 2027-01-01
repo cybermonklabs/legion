@@ -269,3 +269,120 @@ func TestSlackMessageSendKeepsTheTokenOutOfTheLivePostersArguments(t *testing.T)
 		}
 	})
 }
+
+type slackSend struct {
+	exit           int
+	stdout, stderr string
+	elapsed        time.Duration
+	broker         *slackposttest.Broker
+	slack          *slackposttest.Slack
+}
+
+func sendThroughFakes(t *testing.T, envoy, mode, stdin string, args ...string) slackSend {
+	t.Helper()
+	run := slackSend{broker: slackposttest.NewBroker(t), slack: slackposttest.NewSlack(t, slackposttest.Fixed(slackposttest.Posted()), nil)}
+	cmd := exec.CommandContext(t.Context(), envoy, append([]string{"slack", "message", "send"}, args...)...)
+	cmd.Env = append(run.broker.Env(mode, run.slack.URL), "HOME="+t.TempDir(), "TMPDIR="+t.TempDir(), "SLACK_POST_SECRET_NAME="+slackposttest.SecretName)
+	cmd.Stdin = strings.NewReader(stdin)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	start := time.Now()
+	err := cmd.Run()
+	run.elapsed = time.Since(start)
+	if cmd.ProcessState == nil {
+		t.Fatalf("envoy slack message send did not run: %v", err)
+	}
+	run.exit, run.stdout, run.stderr = cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()
+	return run
+}
+
+// The limit and its words are today's slack_post: capture today-captures-r5/04-slack-post.json #13
+// refuses a text of 4001 characters, before the broker and Slack, with the problem "text is 1
+// characters over the 4000-character limit (4001/4000)"; here the flag that held the text is the
+// path. A character is a UTF-16 code unit, the length JavaScript gives the string today's schema
+// reads, so 2000 emoji are 4000 characters.
+func TestSlackMessageSendRefusesATextOverFourThousandCharactersBeforeTheBroker(t *testing.T) {
+	envoy := cmdtest.Build(t, "envoy")
+	dir := t.TempDir()
+	file := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	over, emojiOver := strings.Repeat("x", 4001), strings.Repeat("\U0001F600", 2000)+"x"
+	for _, tc := range []struct {
+		name, stdin, flag string
+		args              []string
+	}{
+		{"--message", "", "--message", []string{"--message", over}},
+		{"--message-file PATH", "", "--message-file", []string{"--message-file", file("over.txt", over)}},
+		{"--message-file -", over, "--message-file", []string{"--message-file", "-"}},
+		{"4001 characters in 2001 code points", "", "--message-file", []string{"--message-file", file("emoji-over.txt", emojiOver)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := sendThroughFakes(t, envoy, "granted", tc.stdin, append([]string{"--channel", "C00000000"}, tc.args...)...)
+			want := "envoy slack message send was not called: 1 problem\n- " + tc.flag + " is 1 characters over the 4000-character limit (4001/4000)\n- Allowed flags: "
+			if run.exit != 2 || run.stdout != "" || !strings.HasPrefix(run.stderr, want) {
+				t.Errorf("exit %d, stdout %q, stderr %q; want exit 2, no stdout and stderr starting %q", run.exit, run.stdout, run.stderr, want)
+			}
+			if calls, reads, posts := run.broker.Calls(t), run.slack.Reads(), run.slack.Calls(); len(calls) != 0 || len(reads) != 0 || len(posts) != 0 {
+				t.Errorf("agent-secrets ran %d times and Slack got %d reads and %d posts; want none", len(calls), len(reads), len(posts))
+			}
+		})
+	}
+	for _, tc := range []struct{ name, text string }{
+		{"4000 characters", strings.Repeat("x", 4000)},
+		{"2000 emoji", strings.Repeat("\U0001F600", 2000)},
+	} {
+		t.Run(tc.name+" post", func(t *testing.T) {
+			run := sendThroughFakes(t, envoy, "granted", "", "--channel", "C00000000", "--message-file", file(tc.name+".txt", tc.text))
+			if run.exit != 0 || run.stderr != "" {
+				t.Fatalf("exit %d, stderr %q; want exit 0 and an empty stderr", run.exit, run.stderr)
+			}
+			posts := run.slack.Calls()
+			var body struct {
+				Text string `json:"text"`
+			}
+			if len(posts) != 1 || json.Unmarshal(posts[0].Body, &body) != nil || body.Text != tc.text {
+				t.Errorf("Slack got %d posts; want one that holds the whole text", len(posts))
+			}
+		})
+	}
+}
+
+// The words and the 30 s are today's slack-post.ts (ae66beb1fd56): POST_TIMEOUT_MS = 30_000 (line
+// 15), and a poster killed at that time gives line 429 before the broker's release line and line 432
+// after it. The first posted nothing (exit 1); the second may have posted (exit 75). The fake
+// broker's retry-timeout mode logs one retry line and never releases; timeout-after-inject logs the
+// release line and never runs the poster.
+func TestSlackMessageSendStopsWaitingAfterThirtySeconds(t *testing.T) {
+	t.Parallel()
+	envoy := cmdtest.Build(t, "envoy")
+	body := filepath.Join(t.TempDir(), "body.txt")
+	if err := os.WriteFile(body, []byte("Filed as ACME-12."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, mode, stderr string
+		exit               int
+	}{
+		{"the broker releases nothing", "retry-timeout", `BROKER_TIMEOUT: the secrets broker did not release ACME_SLACK_BOT_TOKEN within 30 s (2026/12/21 11:36:20 WARN retrying after HTTP 503 POLICY_STALE operation="request a grant" retry=1 wait=1s); nothing was posted` + "\nApplied: no\n", 1},
+		{"the poster gives no answer after the release", "timeout-after-inject", "POSTER_TIMEOUT: slack_post got no answer within 30 s: the message may have been posted, and posting it again may post it twice\nApplied: unknown\n", 75},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			run := sendThroughFakes(t, envoy, tc.mode, "", "--channel", "C00000000", "--message-file", body)
+			if run.exit != tc.exit || run.stdout != "" || !strings.HasPrefix(run.stderr, tc.stderr) {
+				t.Errorf("exit %d, stdout %q, stderr %q; want exit %d, no stdout and stderr starting %q", run.exit, run.stdout, run.stderr, tc.exit, tc.stderr)
+			}
+			if run.elapsed < 30*time.Second || run.elapsed > 45*time.Second {
+				t.Errorf("the command ended after %s; want the 30 s wait and no more than 45 s", run.elapsed)
+			}
+			if calls, reads, posts := run.broker.Calls(t), run.slack.Reads(), run.slack.Calls(); len(calls) != 1 || len(reads) != 0 || len(posts) != 0 {
+				t.Errorf("agent-secrets ran %d times and Slack got %d reads and %d posts; want one broker call and no Slack request", len(calls), len(reads), len(posts))
+			}
+		})
+	}
+}

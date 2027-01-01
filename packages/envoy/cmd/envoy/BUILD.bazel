@@ -334,6 +334,7 @@ go_test(
         "seam_release_test.go",
         "session_broadcast_test.go",
         "session_list_test.go",
+        "slack_color_linux_test.go",
         "slack_test.go",
         "socket_refusals_test.go",
         "socket_results_test.go",

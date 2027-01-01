@@ -32,7 +32,7 @@ func addSlackMessageSend(program *clikit.Program, parent *cobra.Command) {
 
 func slackArgs(cmd *cobra.Command, _ []string) error {
 	problems := bodyProblems(cmd, true)
-	if channel, _ := cmd.Flags().GetString("channel"); channel == "" {
+	if channel, _ := cmd.Flags().GetString("channel"); cmd.Flags().Changed("channel") && channel == "" {
 		problems = append(problems, "--channel needs a channel ID.")
 	}
 	if thread, _ := cmd.Flags().GetString("thread-ts"); cmd.Flags().Changed("thread-ts") && thread == "" {
