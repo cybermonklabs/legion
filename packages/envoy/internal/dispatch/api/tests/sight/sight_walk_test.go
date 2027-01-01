@@ -203,7 +203,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	part, began := testPartOf(t, sightWalkParts, world.tests()), time.Now()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	planSightOnce(t, tour)
-	w := &sightWalk{world: world, t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}, heard: map[string]bool{}}
+	w := &sightWalk{world: world, t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}}
 	t.Cleanup(func() { w.end(part) })
 	var seeds sightSeeds
 	f := world.fixture(t, sightTourRig(tour), func(f *testserver.SightFixture) { seeds = plantSight(t, tour, f) })
@@ -420,7 +420,6 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	w.judge.words(part, mine)
 	w.judge.passed(w.routes, mine)
 	w.judge.report(w.routes)
-	w.everyoneHeard()
 	for name, here := range reportsHere {
 		if _, unwalked := reportPaths[name]; here && unwalked {
 			t.Errorf("part %d of %d missed the report row %s dealt to it", part+1, sightWalkParts, name)

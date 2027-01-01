@@ -18,7 +18,6 @@ import (
 const filteredBefore = "it said so when this list was made"
 
 var filteredSights = map[string]string{
-	"GET /api/v2/ci-verification":                     filteredBefore,
 	"GET /api/v2/design-gate-changes":                 filteredBefore,
 	"GET /api/v2/issues":                              filteredBefore,
 	"GET /api/v2/reference-reads":                     filteredBefore,
