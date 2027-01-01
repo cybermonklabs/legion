@@ -149,8 +149,13 @@ export function openMail(
 
 function read(item: RoleGiven | SessionGiven): { readonly id: string; readonly text: string } {
   switch (item.kind) {
-    case "message":
-      return { id: item.mail.message_id, text: item.envelope.payload_summary };
+    case "message": {
+      const { message_id: id } = item.mail;
+      return {
+        id: item.givenAgain ? `${id} ${item.givenAt}` : id,
+        text: item.envelope.payload_summary,
+      };
+    }
     case "copy":
       return { id: item.mail.copy, text: item.envelope.payload_summary };
     case "gap": {
@@ -168,6 +173,22 @@ function read(item: RoleGiven | SessionGiven): { readonly id: string; readonly t
   }
 }
 ```
+
+A message with `givenAgain` is one that an operator gives again, or that a server brought late.
+The host shows it although it knows the message, once for each `givenAt`, so it keeps the two together.
+
+The host saves each part of a `save` whole, before its promise resolves, and `start` gives the newest of each back:
+
+- **`projectRecord`** says which projects the session had and which it has lost.
+  Only the library reads it.
+  `start` returns the newest one unchanged, `"none"` where the session never had one, and `"lost"` where the host's record is gone.
+- **Without it nothing of a lost project is shown either.**
+  But a start cannot know that a project was lost while the program was away, and a project that only a sign-in showed as lost comes back as `mail-may-be-missing`, without its name and times.
+- **`list`** comes back as `savedList`, and the changes that `answered` names are dropped from `changes`.
+- **`notices`** are lines for the agent, and each comes once: `project-lost` and `project-back` name a project and its times.
+
+`tellSession` says `project-gone` at the moment at which a project is lost: the host then answers "not-now" for each open message of it that it has not shown.
+It says `sign-in-refused` where another connection of the session holds another list of projects, and the library tries again by itself.
 
 `opening.signIn` is what `brokerSignIn` returns.
 `change` follows a topic and ends one, `want` asks for a role, `close` stops the program, and `end` ends the session.
@@ -225,6 +246,53 @@ export async function clear(
 
 The interface stands in `src/native/mail-open.ts`, `src/native/mail-options.ts` and `src/native/host.ts`.
 What the host has to save is in [`ARCHITECTURE.md`](ARCHITECTURE.md#what-a-host-relies-on).
+
+### A session that moves between the two mail paths
+
+The session's token says on which path its mail is, and `openSessionMail` opens a connection on the new one alone.
+A host whose sessions can move passes `movingHost` of its own host, so that a message which both paths bring is shown once.
+`handling` is the work on a message that the old path gave and that is not handled yet.
+`start` opens the old path, which takes the changes first and in this order:
+
+```ts
+import type { SessionMailHost, TopicChange } from "@legion/envoy-client/session-mail";
+
+export interface OldSide {
+  handling(id: string): Promise<void> | undefined;
+  start(changes: readonly TopicChange[]): void;
+}
+
+export function movingHost(host: SessionMailHost, old: OldSide): SessionMailHost {
+  return {
+    ...host,
+    give: async (item) => {
+      const handling = item.kind === "message" ? old.handling(item.mail.message_id) : undefined;
+      if (handling === undefined) return host.give(item);
+      await handling;
+      item.answer("handled-before");
+    },
+    tellSession: (notice) => {
+      host.tellSession(notice);
+      if (notice.kind === "old-path") old.start(notice.changes);
+    },
+  };
+}
+```
+
+Before a move to the new path, stop the old one.
+Then call `openSessionMail` with each change that had no answer there in `start.changes`.
+`wholeList` gives the topics that the old path followed.
+The service says "try again" until the old path is through, and the library waits for that.
+A topic that the service has added from the old path comes in `save`, in `takenOn` with the reason `move`.
+
+While no path is known, `path-unknown` has the reason that the token gives.
+No connection opens meanwhile, one that stands goes on while the token's rights stay the same, and the library asks for a token again by itself.
+
+After a move back, mail and receipts go on until the connection ends, and then `old-path` comes; other rights end it at once.
+Its `changes` are those that have had no answer.
+The library opens nothing any more, so `close` it, and open a new one after a later move.
+The roles that the session had asked for with `want` end with it: ask for them again on `openRoleMail`.
+A change that the agent makes on the old path takes the place of one of the same topic that still waits, so leave the older one out of the next `start.changes`.
 
 ## Dispatch
 

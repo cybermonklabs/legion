@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func ClaimHolder(actor model.Actor, liveTitle string) string {
@@ -69,6 +70,9 @@ func (s *Server) seesHolder(ctx context.Context, q Queryer, viewer model.Viewer,
 }
 
 func (s *Server) logUnjudgedHolder(ctx context.Context, err error) {
+	if store.EndedByClient(ctx, err) {
+		return
+	}
 	s.Log().WarnContext(ctx, "dispatch: the refusal of a claim leaves without its holder's title and state, since it could not be read whether its caller sees that agent",
 		append([]any{"operation", RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 }
