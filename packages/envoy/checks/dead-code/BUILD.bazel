@@ -16,8 +16,10 @@ _PENDING = [
     # keep: dead-only-search
     "internal/dispatch/graphstore",
     "internal/dispatch/text",
+    "internal/dispatch/versions",
     # keep: dead-only-platform
     "internal/dispatch/asks",
+    "internal/dispatch/envoy",
     "internal/dispatch/subjectnames",
     # keep: delivery
     "internal/dispatch/delivery",

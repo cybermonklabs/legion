@@ -328,7 +328,7 @@ func TestAStoredOpenPullRequestTakesTheAnswerAtTheNextPass(t *testing.T) {
 					t.Fatalf("the stored row ranks #1 by %+v; want no issue, as the older rule stored it", before.rank)
 				}
 				stale, err := delivery.StalePullRequestHeads(t.Context(), r.h.Store.Pool, delivery.PullRequestHeadBatch,
-					time.Now().Add(-delivery.ReconcileInterval/2))
+					time.Now(), time.Now().Add(-delivery.ReconcileInterval/2))
 				if err != nil {
 					t.Fatalf("list the stale head rows: %v", err)
 				}

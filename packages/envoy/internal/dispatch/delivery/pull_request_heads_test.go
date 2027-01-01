@@ -26,7 +26,8 @@ import (
 
 // ListStalePullRequestHeads is the offer of a pass that starts now.
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
-	return StalePullRequestHeads(ctx, pool, limit, time.Now().Add(-ReconcileInterval/2))
+	now := time.Now()
+	return StalePullRequestHeads(ctx, pool, limit, now, now.Add(-ReconcileInterval/2))
 }
 
 // recordPullRequestHead records payload as the listener's envelope, with GitHub's ids where the
