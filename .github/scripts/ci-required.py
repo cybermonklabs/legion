@@ -487,13 +487,13 @@ def related_targets(changed, definitions, script_tests, census):
     if changed & CLIENT_INPUTS or any(
             name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
         targets[CLIENT] = RELATED_TESTS[CLIENT]
-    if unnamed := sorted({f'//{package}:{name}' for package, names in targets.items() for name in names} - NAMED_LABELS):
-        sys.exit(f'RELATED_TESTS does not name the related tests {unnamed}: name them, so that the selector '
-                 'guards them.')
     return labels_in(targets, definitions)
 
 
 def labels_in(targets, definitions):
+    if unnamed := sorted({f'//{package}:{name}' for package, names in targets.items() for name in names} - NAMED_LABELS):
+        sys.exit(f'RELATED_TESTS does not name the related tests {unnamed}: name them, so that the selector '
+                 'guards them.')
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')

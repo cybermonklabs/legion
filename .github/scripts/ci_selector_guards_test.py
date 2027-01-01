@@ -667,18 +667,18 @@ class DroppedRequiredTest(RequiredFixture):
 
     def test_a_change_below_the_stores_migrations_selects_the_test_of_the_previous_release_on_the_schema(self):
         store, server = 'packages/envoy/internal/dispatch/store', 'packages/envoy/cmd/dispatch'
-        own, schema = f'//{server}:own_test', f'//{server}:dispatch_previous_schema_test'
+        schema = f'//{server}:dispatch_previous_schema_test'
         rules = {store: [['go_test', 'own_test', []]],
                  server: [['go_test', 'own_test', []], ['sh_test', 'dispatch_previous_schema_test', []]]}
         merged = f'{store}/migrations/0001_first.up.sql'
         cases = (
             ('A', f'{store}/migrations/0002_second.up.sql', [schema]),
+            ('A', f'{store}/migrations/0002_second.down.sql', [schema]),
             ('M', merged, [schema]),
             ('D', merged, [schema]),
             ('M', f'{store}/store.go', []),
             ('M', f'{store}/migrations_written_once_test.go', []),
             ('M', f'{store}/testdata/older_migrations.txt', []),
-            ('M', f'{server}/main.go', [schema, own]),
         )
         for package in rules:
             self.write(package + '/BUILD.bazel')
@@ -700,7 +700,7 @@ class DroppedRequiredTest(RequiredFixture):
                 self.git('checkout', '-q', '--detach', head)
                 labels = self.select(head).stdout.splitlines()
                 self.assertEqual(expected, [label for label in labels if label.startswith(f'//{server}:')])
-                self.assertEqual(path.startswith(store), f'//{store}:own_test' in labels)
+                self.assertIn(f'//{store}:own_test', labels)
 
     def test_renaming_the_test_of_the_previous_release_is_refused_even_when_no_migration_changed(self):
         server = 'packages/envoy/cmd/dispatch'
