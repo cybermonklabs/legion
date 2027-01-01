@@ -977,7 +977,7 @@ func TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch(t *testing.T) {
 
 // TestDispatchKeepsABrokerAnswerTenMinutesAtMost: once the broker stops holding a token live,
 // Dispatch refuses it no later than ten minutes after the live answer it remembered, on a new
-// request (GET /api/v2/me) and on an open socket's re-resolution (CallerStillResolves),
+// request (GET /api/v2/me) and on an open socket's re-resolution (callerStillResolves),
 // so a person the broker stops serving loses Dispatch within that bound. The broker's live answer
 // expires an hour after it was given, so the token's own expiry ends nothing here. The cache reads
 // the verifier's clock (ciphertoken.Options.Now), a fake the row moves to ten minutes past the
@@ -997,8 +997,12 @@ func TestDispatchKeepsABrokerAnswerTenMinutesAtMost(t *testing.T) {
 		t.Fatalf("whoami while the broker holds the token live: status=%d body=%s", who.Code, who.Body.String())
 	}
 	socket := caller.Presenting(t, http.MethodGet, "/ws/live", token, nil)
+	socket = socket.WithContext(context.WithValue(socket.Context(), core.BrokerSocketKeptKeyForTest{}, &core.BrokerSocketKeptForTest{}))
 	if _, _, err := api.ServerOptionalActorForTest(served, socket); err != nil {
 		t.Fatalf("the socket's upgrade while the broker holds the token live: %v", err)
+	}
+	if err := api.ServerCallerStillResolvesForTest(served, socket); err != nil {
+		t.Fatalf("the open socket's caller while the broker holds the token live: %v", err)
 	}
 
 	rig.Broker.Says(token, ciphertoken.Introspection{Active: false})

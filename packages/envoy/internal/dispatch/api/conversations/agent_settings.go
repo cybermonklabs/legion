@@ -88,7 +88,7 @@ type agentSettingResponse struct {
 const noSettingResponder = "no session is listening for the change"
 
 func (s *Server) showsAgent(w http.ResponseWriter, r *http.Request, sessionID, unseen string) bool {
-	seen, err := s.SeesAgent(r.Context(), sessionID)
+	seen, err := s.SeesAgent(r.Context(), w, sessionID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false

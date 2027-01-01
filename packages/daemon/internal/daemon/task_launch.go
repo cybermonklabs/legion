@@ -42,7 +42,7 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	if err != nil {
 		return err
 	}
-	if pending || slot.Ready {
+	if !legacyProductionTask(slot.Key) && (pending || slot.Ready) {
 		if !pending {
 			var basis string
 			if len(slot.DependencyInputs) != 0 {
@@ -173,6 +173,11 @@ func (w *workflowRuntime) bindTaskText(ctx context.Context, client dispatch.Task
 func taskCustodyRefusal(err error) bool {
 	var refused *dispatch.Error
 	return errors.As(err, &refused) && (refused.Status == http.StatusConflict || refused.Status == http.StatusNotFound)
+}
+
+func dispatchForbidden(err error) bool {
+	var refused *dispatch.Error
+	return errors.As(err, &refused) && refused.Status == http.StatusForbidden
 }
 
 const launchPullIdentityUnavailable = "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"
@@ -993,7 +998,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 		}
 	}
-	if strings.HasPrefix(slot.Key, "generated/production/") &&
+	if legacyProductionTask(slot.Key) &&
 		(confirmed.Placement.PullRequest <= 0 || confirmed.Placement.Repository == "" || !preparedCommit(confirmed.Placement.Revision)) {
 		return store.ErrTaskCustodyChanged
 	}
@@ -1609,7 +1614,7 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		}
 		return b
 	}
-	if strings.HasPrefix(slot.Key, "generated/production/") {
+	if legacyProductionTask(slot.Key) {
 		return b
 	}
 	b.Repository, b.PullRequest = attempt.Definition.Repository, attempt.Definition.PullRequest
@@ -2002,7 +2007,6 @@ func (w *workflowRuntime) importStoppedTask(ctx context.Context, issue string, s
 }
 
 func (w *workflowRuntime) issueStoppedBetween(ctx context.Context, issue string, started, closed time.Time) (bool, error) {
-	labeled := false
 	for after := int64(0); ; {
 		page, err := w.dispatch.EventsPage(ctx, issue, after)
 		if err != nil {
@@ -2013,10 +2017,9 @@ func (w *workflowRuntime) issueStoppedBetween(ctx context.Context, issue string,
 				Type      string    `json:"type"`
 				CreatedAt time.Time `json:"created_at"`
 				Payload   struct {
-					Status  string   `json:"status"`
-					Labels  []string `json:"labels"`
-					Changed []string `json:"changed"`
-					Parent  any      `json:"parent"`
+					Status            string   `json:"status"`
+					Changed           []string `json:"changed"`
+					LegionLabelChange string   `json:"legion_label_change"`
 				} `json:"payload"`
 			}
 			if err := json.Unmarshal(raw, &event); err != nil {
@@ -2027,10 +2030,8 @@ func (w *workflowRuntime) issueStoppedBetween(ctx context.Context, issue string,
 			}
 			stop := event.Type == intake.StopReachedEventType || event.Type == "issue.closed"
 			if intake.IsIssueEvent(event.Type) {
-				now := dispatch.CarriesLegionLabel(event.Payload.Labels)
-				stop = stop || labeled && !now && event.Payload.Parent == nil ||
+				stop = stop || event.Payload.LegionLabelChange == "removed" ||
 					slices.Contains(event.Payload.Changed, "status") && intake.TaskIssueParked(event.Payload.Status)
-				labeled = now
 			}
 			if stop && event.CreatedAt.After(started) {
 				return true, nil
@@ -2599,7 +2600,7 @@ func (w *workflowRuntime) formerAgentStays(ctx context.Context, former store.Sav
 func taskLaunchEndSaid(snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) bool {
 	a, _ := taskAttemptOf(snapshot, launch.Attempt)
 	return slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
-		return l.Number == launch.Launch && l.Retired && l.EndedAt == nil
+		return l.Number == launch.Launch && l.Retired && l.EndedAt == nil && l.EndResult != report.RepositoryCorrected
 	})
 }
 

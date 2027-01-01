@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from measure_test import FakeClock
-from quality_judge_test import publish_prompt
+from quality_judge_test import IN_PROCESS_RESAMPLES, publish_prompt
 from quality_outcome_test import baseline_row
 from quality_run import MODES, write_saved_run
 from quality_run_test import SearchHandler, write_rows
@@ -41,6 +41,30 @@ class DispatchFixture(V2Reads):
             self.routes[file_path(ISSUE, f"set-v{version}-jsonl-gz")] = data(
                 *(later[version](row) if version > 1 else row for row in rows),
                 meta=header(version, frozen=version != 3))
+
+
+class GateRun:
+    """A test that runs the gate in process against self.client: each artifact the gate writes is kept
+    in self.records, and each bootstrap takes IN_PROCESS_RESAMPLES resamples."""
+
+    def patch_gate(self, enter):
+        def write_artifact(issue, name, path, **_):
+            self.records.setdefault((issue, name), []).append(Path(path).read_bytes())
+
+        enter(patch("quality_score.BOOTSTRAP_RESAMPLES", IN_PROCESS_RESAMPLES))
+        for target in ("score_set.ReadOnlyDispatch", "quality_gate.ReadOnlyDispatch"):
+            enter(patch(target, return_value=self.client))
+        for target in ("quality_gate.write_artifact", "score_set.write_artifact", "quality_judge.write_artifact"):
+            enter(patch(target, side_effect=write_artifact))
+
+    def run_gate(self, commit, *args, status=0):
+        argv = ["gate", "--issue", CHANGE, "--commit", commit, "--set-issue", ISSUE,
+                "--cache", str(self.root / "cache"), "--model-under-test", "none", "--aim", "short", *args]
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            result = main(argv)
+        self.assertEqual(result, status, err.getvalue() + out.getvalue())
+        return out.getvalue(), err.getvalue()
 
 
 class EarlyRefusalTest(unittest.TestCase):
