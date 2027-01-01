@@ -268,16 +268,30 @@ func (m *mover) serveSignIn(w http.ResponseWriter, r *http.Request) {
 			m.atFirst()
 		}
 	})
+	m.service.Lock()
 	m.requests++
-	if m.requests != m.cutAt {
+	isCut, after := m.requests == m.cutAt, m.cutAfter
+	m.service.Unlock()
+	if !isCut {
 		m.service.ServeHTTP(w, r)
 		return
 	}
-	if m.cutAfter {
+	if after {
 		m.service.ServeHTTP(httptest.NewRecorder(), r)
 	}
 	m.kill()
 	panic(http.ErrAbortHandler)
+}
+
+func (m *mover) atSignIn(change func()) {
+	m.service.Lock()
+	defer m.service.Unlock()
+	change()
+}
+
+func (m *mover) signedInPath() (path string) {
+	m.atSignIn(func() { path = m.service.Path })
+	return path
 }
 
 func (m *mover) kill() {
