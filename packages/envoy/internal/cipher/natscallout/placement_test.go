@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -222,6 +224,44 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 				}
 				require.Equal(t, row.want[occupant], r.account(t, occupant, row.tags...), "%+v from a server tagged %q", occupant, row.tags)
 			}
+		})
+	}
+}
+
+// Each step this release carries places every session in CLIENTS, where no client may publish on
+// catch-up's session subjects (TestNoAdmittedKindPublishesACatchupSession), so a session on native is
+// refused there. With no step tag it is admitted. A session on legacy and a program too old for native,
+// which publishes nothing, are placed where the server's tags say.
+func TestASessionOnNativeIsRefusedWhereAStepPlacesItInClients(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, account string
+		tags          []string
+	}{
+		{"no-tag", placementAccount, nil},
+		{"only-private-projects", placementAccount, []string{natsgrant.PrivateProjectsServerTag}},
+		{"first-hold", "CLIENTS", []string{firstHoldTag}},
+		{"containment", "CLIENTS", []string{containmentTag}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPlacementRig(t)
+			r.setPhase(t, natsgrant.OperatorPhaseReleased)
+			r.deps.NativeGrant, r.deps.Lists = natsgrant.NativeSession, listAnswer("a-list", nil, nil)
+			for _, admission := range []sessionpath.Admission{{Path: sessionpath.Legacy}, {Path: sessionpath.Native, TwoSubscribes: true}} {
+				r.deps.Paths = pathAnswer(admission, nil, nil)
+				require.Equal(t, row.account, r.account(t, sessionOccupant, row.tags...), "%+v", admission)
+			}
+			r.deps.Paths = onPath(sessionpath.Native)
+			if row.account != "CLIENTS" {
+				require.Equal(t, row.account, r.account(t, sessionOccupant, row.tags...))
+				return
+			}
+			decision, user, refused := r.placed(t, sessionOccupant, row.tags...)
+			require.NotNil(t, refused, "the session on native was admitted into %s", audience(user))
+			require.Equal(t, labelPathTryAgain, refused.Label)
+			require.ErrorContains(t, refused.Cause, "places a session on the path native in CLIENTS")
+			require.Equal(t, Decision{}, decision)
 		})
 	}
 }
@@ -571,7 +611,8 @@ func with(grant natsgrant.Permissions, publish, subscribe []string) natsgrant.Pe
 // holds the connection cut's grant to the same: any other account, and any subject more or less, is
 // refused.
 // The one other exception is a connection's request about its own login, in the exact grants of the
-// role service's two sign-ins (natsgrant.RoleStorage, natsgrant.RoleService) and outside $SYS.
+// role service's two sign-ins (natsgrant.RoleStorage, natsgrant.RoleService) and of the read service's
+// (natsgrant.CatchupAnswer), and outside $SYS.
 func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 	t.Parallel()
 	census := natsgrant.HoldCensus()
@@ -619,6 +660,10 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		{"role-storage-in-sys", "$SYS", natsgrant.RoleStorage(), false},
 		{"role-storage-with-a-ping", "ROLE", with(natsgrant.RoleStorage(), []string{natsgrant.HoldCensusConnz}, nil), false},
 		{"role-storage-with-a-sys-subscribe", "ROLE", with(natsgrant.RoleStorage(), nil, []string{"$SYS.ACCOUNT.>"}), false},
+		{"catchup-answer", "SERVING", natsgrant.CatchupAnswer(), true},
+		{"catchup-answer-in-sys", "$SYS", natsgrant.CatchupAnswer(), false},
+		{"catchup-answer-with-a-ping", "SERVING", with(natsgrant.CatchupAnswer(), []string{natsgrant.HoldCensusConnz}, nil), false},
+		{"login-info-in-the-storage-login", "CATCHUP_STORE", with(natsgrant.CatchupStore(), []string{natsgrant.LoginSubject}, nil), false},
 		{"login-info-in-another-kind", "CLIENTS", with(natsgrant.Daemon(), []string{natsgrant.LoginSubject}, nil), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -642,7 +687,8 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 // server's own tag: on a server that names no step, in the configured account;
 // on a server whose render names the first hold, in that step's CLIENTS. The two servers carry
 // their own configuration, as the pods of a rolling hub do, and the auth service's replicas decide
-// with the same Decide and BROKER_NATS_ACCOUNT, $G, for both.
+// with the same Decide and BROKER_NATS_ACCOUNT, $G, for both. A session on native gets into the first
+// server alone.
 func TestServersOfTwoStepsAreEachAnsweredByTheirOwn(t *testing.T) {
 	t.Parallel()
 	before := testnats.NewCalloutKeys(t)
@@ -652,6 +698,7 @@ func TestServersOfTwoStepsAreEachAnsweredByTheirOwn(t *testing.T) {
 		withHubTimeout(t, "server_tags: ["+fmt.Sprintf("%q", firstHoldTag)+"]\n"+testnats.CalloutAccountsConfig(after, testnats.CalloutAccounts{JetStream: "JETSTREAM", Clients: "CLIENTS"}), patientTimeout(t)),
 		[]string{"-js"}, false, testnats.AwaitSeed(after.ServiceSeed))
 	r := newPlacementRig(t, config.NATSListener)
+	onNative := newSession(t, "ses_native", 15*time.Minute)
 	for _, server := range []struct {
 		url  string
 		keys testnats.CalloutKeys
@@ -659,7 +706,13 @@ func TestServersOfTwoStepsAreEachAnsweredByTheirOwn(t *testing.T) {
 		settings := serviceSettings(t, server.url, server.keys)
 		settings.Services = r.services
 		settings.Account = config.GlobalNATSAccount
-		startServiceWith(t, settings, Deps{Introspect: r.deps.Introspect, ServiceToken: r.deps.ServiceToken}, Decide)
+		startServiceWith(t, settings, Deps{Introspect: introspector(r.session, onNative), ServiceToken: r.deps.ServiceToken, NativeGrant: natsgrant.NativeSession, Lists: listAnswer("a-list", nil, nil),
+			Paths: func(_ context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+				if login.Session == onNative.id {
+					return sessionpath.Admission{Path: sessionpath.Native}, nil, nil
+				}
+				return sessionpath.Admission{Path: sessionpath.Legacy}, nil, nil
+			}}, Decide)
 	}
 	for url, want := range map[string]string{beforeURL: config.GlobalNATSAccount, afterURL: "CLIENTS"} {
 		listener, err := connectWithServiceToken(t, url, string(config.NATSListener)+"-token")
@@ -668,6 +721,13 @@ func TestServersOfTwoStepsAreEachAnsweredByTheirOwn(t *testing.T) {
 		session, err := connectSession(t, url, r.session, nil)
 		require.NoError(t, err, "the session was not admitted by the server whose account is %s", want)
 		require.Equal(t, want, testnats.ConnAccount(t, session), "the session")
+		native, err := connectSession(t, url, onNative, nil)
+		if want == "CLIENTS" {
+			require.ErrorIs(t, err, nats.ErrAuthorization, "the session on native at the server whose account is %s", want)
+			continue
+		}
+		require.NoError(t, err, "the session on native was not admitted by the server whose account is %s", want)
+		require.Equal(t, want, testnats.ConnAccount(t, native), "the session on native")
 	}
 }
 
@@ -736,9 +796,10 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // service user holds under a step), built for the reviewed rows' projects, beside ClickHouse's and
 // the reviewed rows' session's. An operation the list marks as one that does not cross, a lane that
 // stays in the kind's account, is admitted too and crosses through no service import at all. The three
-// barrier publishes alone are admitted by no grant: the listener's denies them. No issued grant of a
-// listener admits a subject of a protected family that another client writes, such as a role's kept
-// session or daemon lane, and no service import carries one out of its account. Only the reviewed
+// barrier publishes and a project's instructions alone are admitted by no grant: the listener's denies
+// them. No issued grant of a listener admits a subject of a protected family that another client
+// writes, such as a role's kept session or daemon lane, and no service import carries one out of its
+// account. Only the reviewed
 // operations are checked: no operation is read off a grant's wildcards, since notifications.> is no
 // evidence of a publisher. The control rows drop from the proof-frontier grant the pull of its
 // durable, which crosses, and from the edge listener's its project's role lanes, which do not, and
@@ -761,7 +822,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	}
 	operations := reviewed.SupportedOperations()
 	require.NotEmpty(t, operations)
-	barriers := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier"}
+	refused := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier", "notifications.legion.p1.input.v1.x"}
 	refusedToListeners := []string{
 		"notifications.envoy.kept.session.p1.s1",
 		"notifications.envoy.kept.daemon.p1.r1",
@@ -776,13 +837,16 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 		"notifications.envoy.catchup.visibility",
 		"notifications.envoy.agentinput.cut",
 		"notifications.envoy.context.p1",
+		"notifications.legion.p1.input.v1.x",
 	}
 	r := newPlacementRig(t, kinds...)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
 	for step, tag := range stepTags {
 		t.Run(step, func(t *testing.T) {
-			require.ElementsMatch(t, barriers, ungranted(operations, grants, step), "operations at %s that their kind's grant does not admit", step)
-			layout, err := natslayout.Declared(natslayout.Step(step), natslayout.Inputs{})
+			require.ElementsMatch(t, refused, ungranted(operations, grants, step), "operations at %s that their kind's grant does not admit", step)
+			inputs, err := natslayout.TopologyInputs(nil)
+			require.NoError(t, err)
+			layout, err := natslayout.Declared(natslayout.Step(step), inputs)
 			require.NoError(t, err)
 			var streams []string
 			for _, store := range layout.StoreAccounts() {
@@ -829,7 +893,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 				grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool { return server.SubjectMatchesFilter(dropped, entry) })
 				narrowed[kind] = append(narrowed[kind], grant)
 			}
-			require.ElementsMatch(t, append(slices.Clone(barriers), dropped), ungranted(operations, narrowed, "containment"), kind)
+			require.ElementsMatch(t, append(slices.Clone(refused), dropped), ungranted(operations, narrowed, "containment"), kind)
 		}
 	})
 }

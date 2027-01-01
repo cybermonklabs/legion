@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 
@@ -31,20 +32,20 @@ func RegisterSearchDegraded(registry *metrics.Registry) *metrics.Counter {
 	}
 	counter := registry.NewCounter(searchDegradedMetric, "Search answers marked degraded, by the reason the answer names and its cause")
 	for _, mark := range [][2]string{
-		{contracts.SearchDegradedEmbedderUnavailable, core.SearchCauseSlotsBusy},
-		{contracts.SearchDegradedEmbedderUnavailable, core.SearchFallbackEmbedFailed},
-		{contracts.SearchDegradedEmbedderUnavailable, core.SearchFallbackEmbedTimeout},
-		{contracts.SearchDegradedEmbedderUnavailable, core.SearchFallbackEmbedCancelled},
-		{contracts.SearchDegradedEmbedderUnavailable, core.SearchFallbackNoEmbedder},
+		{contracts.SearchDegradedEmbedderUnavailable, searchkit.SearchCauseSlotsBusy},
+		{contracts.SearchDegradedEmbedderUnavailable, searchkit.SearchFallbackEmbedFailed},
+		{contracts.SearchDegradedEmbedderUnavailable, searchkit.SearchFallbackEmbedTimeout},
+		{contracts.SearchDegradedEmbedderUnavailable, searchkit.SearchFallbackEmbedCancelled},
+		{contracts.SearchDegradedEmbedderUnavailable, searchkit.SearchFallbackNoEmbedder},
 		{contracts.SearchDegradedMeaningTimeout, ""},
 		{contracts.SearchDegradedIndexesBuilding, ""},
-		{contracts.SearchDegradedMeaningPartial, core.SearchCauseGraphMissing},
-		{contracts.SearchDegradedMeaningPartial, core.SearchCauseGraphCold},
-		{contracts.SearchDegradedMeaningPartial, core.SearchCauseReachFailed},
-		{contracts.SearchDegradedMeaningPartial, core.SearchCauseGraphHeld},
-		{contracts.SearchDegradedMeaningPartial, core.SearchCauseFilterBudget},
+		{contracts.SearchDegradedMeaningPartial, searchkit.SearchCauseGraphMissing},
+		{contracts.SearchDegradedMeaningPartial, searchkit.SearchCauseGraphCold},
+		{contracts.SearchDegradedMeaningPartial, searchkit.SearchCauseReachFailed},
+		{contracts.SearchDegradedMeaningPartial, searchkit.SearchCauseGraphHeld},
+		{contracts.SearchDegradedMeaningPartial, searchkit.SearchCauseFilterBudget},
 	} {
-		counter.Declare(core.SearchDegradedLabels(mark[0], mark[1])...)
+		counter.Declare(searchkit.SearchDegradedLabels(mark[0], mark[1])...)
 	}
 	return counter
 }
@@ -53,15 +54,21 @@ const searchRecordWriteNote = "Writes nothing itself. Each search the route serv
 
 type searchRouteRecord struct {
 	server  *core.Server
-	trace   *core.SearchTrace
+	trace   *searchkit.SearchTrace
 	writer  searchStatusWriter
 	request *http.Request
 }
 
-func (s *Server) startSearchRecord(w http.ResponseWriter, r *http.Request) *searchRouteRecord {
-	trace := core.NewSearchTrace()
+func (s *Server) startSearchRecord(w http.ResponseWriter, r *http.Request) (*searchRouteRecord, bool) {
+	record, admitted := s.Detached.Reserve()
+	if !admitted {
+		s.WriteHandlerError(w, r, core.ErrShuttingDown)
+		return nil, false
+	}
+	trace := searchkit.NewSearchTrace()
+	trace.Record = record
 	return &searchRouteRecord{server: s.Server, trace: trace, writer: searchStatusWriter{ResponseWriter: w},
-		request: r.WithContext(core.WithSearchTrace(r.Context(), trace))}
+		request: r.WithContext(searchkit.WithSearchTrace(r.Context(), trace))}, true
 }
 
 func (rec *searchRouteRecord) finish() {
@@ -75,7 +82,7 @@ func (rec *searchRouteRecord) finish() {
 		status = accesslog.StatusClientClosed
 	}
 	trace.HttpStatus = &status
-	rec.server.StoreSearchRecord(rec.request.Context(), trace)
+	searchkit.Of(rec.server).StoreSearchRecord(rec.request.Context(), trace)
 }
 
 type searchStatusWriter struct {

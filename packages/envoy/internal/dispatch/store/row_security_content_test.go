@@ -7,7 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestMigratedContentStampsOldWritersAndRefusesMissingParents(t *testing.T) {
@@ -35,7 +38,7 @@ func TestGoingStoredContentRefusesMissingRequestsAndPlanRows(t *testing.T) {
 		`insert into going_plan_landings (run_id, plan, row, step, call, answer)
 			values ('99000000-0000-4000-8000-000000000001', 1, 0, 1, 1, '{"ok":true}')`,
 	} {
-		if _, err := database.Pool.Exec(t.Context(), statement); !ReadSQLState(err).Is("23503") {
+		if _, err := database.Pool.Exec(t.Context(), statement); !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
 			t.Errorf("missing Going parent returned %v, want foreign_key_violation", err)
 		}
 	}
@@ -197,6 +200,7 @@ func TestTheEventOfAChildBelongsToTheParentToo(t *testing.T) {
 func TestAnAgentsAnswerInADefinitionIsOfTheAgentsProjectToo(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	for _, project := range []string{"SEEN", "SHUT"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}

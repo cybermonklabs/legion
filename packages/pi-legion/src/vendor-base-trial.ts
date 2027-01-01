@@ -226,10 +226,11 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
   };
   const decide = async (
     issueKey: string | undefined
-  ): Promise<{ exposure: TrialExposure; config?: TrialConfig }> => {
+  ): Promise<{ exposure: TrialExposure; config?: TrialConfig; undecided?: true }> => {
     const read = config();
     if (!read.config)
       return {
+        undecided: true,
         exposure: {
           experiment: null,
           arm: null,
@@ -244,12 +245,16 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
     if (now < trial.start || now >= trial.end)
       return { exposure: { ...base, arm: null, status: "inactive" } };
     if (!issueKey)
-      return { exposure: { ...base, arm: null, status: "excluded", detail: "no issue key" } };
+      return {
+        undecided: true,
+        exposure: { ...base, arm: null, status: "excluded", detail: "no issue key" },
+      };
     let owner: string | undefined;
     try {
       owner = await assignee(issueKey);
     } catch (error) {
       return {
+        undecided: true,
         exposure: {
           ...base,
           arm: null,
@@ -272,17 +277,25 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
 
     async blocks(
       input: TrialInput & { readonly blocks: readonly string[] }
-    ): Promise<{ blocks?: string[]; exposure: TrialExposure }> {
-      const { exposure, config: trial } = await decide(input.issueKey);
-      if (!trial || exposure.status !== "applied") return { exposure };
+    ): Promise<{ blocks?: string[]; exposure: TrialExposure; undecided: boolean }> {
+      const { exposure, config: trial, undecided = false } = await decide(input.issueKey);
+      if (!trial || exposure.status !== "applied") return { exposure, undecided };
       try {
         const vendor = await module(trial.module);
-        const blocks = vendor.vendorBase(input.blocks, input.model, { subagent: input.subagent, ...(input.tools ? { tools: input.tools } : {}) });
+        const blocks = vendor.vendorBase(input.blocks, input.model, {
+          subagent: input.subagent,
+          ...(input.tools ? { tools: input.tools } : {}),
+        });
         const version = vendor.VERSION;
-        if (!blocks) return { exposure: { ...exposure, status: "not_applicable", version } };
-        return { blocks, exposure: { ...exposure, version } };
+        if (!blocks) {
+          return { exposure: { ...exposure, status: "not_applicable", version }, undecided };
+        }
+        return { blocks, exposure: { ...exposure, version }, undecided };
       } catch (error) {
-        return { exposure: { ...exposure, status: "failed", detail: String(error) } };
+        return {
+          exposure: { ...exposure, status: "failed", detail: String(error) },
+          undecided: true,
+        };
       }
     },
 

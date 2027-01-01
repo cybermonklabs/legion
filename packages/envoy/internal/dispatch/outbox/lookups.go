@@ -390,7 +390,7 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 // credit list jsonb_array_elements refuses - backs off the events that read it and holds back
 // their owners' later session copies, and nothing else. A recipient read that fails for the stop
 // or for the connection fails every event that asked it, as each run alone would.
-func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups, error) {
+func loadLookups(ctx context.Context, db store.Queryer, relaying *relayingIntents, want *wanted) (*lookups, error) {
 	found := &lookups{
 		asks: map[string][]string{}, roots: map[string]threadRoot{},
 		messages: map[string]json.RawMessage{}, documents: map[string][]string{},
@@ -442,7 +442,7 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 		}
 		found.privateArchitectProjects = private
 	}
-	if err := loadEventIntents(ctx, db, slices.Sorted(maps.Keys(want.events)), found); err != nil {
+	if err := loadEventIntents(ctx, db, relaying, slices.Sorted(maps.Keys(want.events)), found); err != nil {
 		return nil, err
 	}
 	return found, nil
@@ -573,6 +573,12 @@ func failRecipients(ids []string, kind string, err error, failed map[string]erro
 	}
 }
 
+var askSessionAuthorsSQL = `
+		select a.id::text, coalesce(a.author->>'id', '')
+		from ` + askrows.Unchecked(askrows.ID, askrows.Author) + ` a
+		where a.id = any($1::text[]::uuid[]) and a.author->>'kind' = 'session'
+	`
+
 func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
@@ -586,11 +592,7 @@ func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *l
 			found.asks[askID] = append(found.asks[askID], follower.SessionID)
 		}
 	}
-	rows, err := db.Query(ctx, `
-		select a.id::text, coalesce(a.author->>'id', '')
-		from `+askrows.Unchecked(askrows.ID, askrows.Author)+` a
-		where a.id = any($1::text[]::uuid[]) and a.author->>'kind' = 'session'
-	`, ids)
+	rows, err := db.Query(ctx, askSessionAuthorsSQL, ids)
 	if err != nil {
 		return fmt.Errorf("load the batch's ask authors: %w", err)
 	}

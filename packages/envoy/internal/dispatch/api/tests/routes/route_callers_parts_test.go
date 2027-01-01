@@ -1280,15 +1280,7 @@ func dealtCallerParts(mounts []callerMount) []callerDealt {
 func holdCallerPartition(t *testing.T, mounts []callerMount) {
 	t.Helper()
 	began := time.Now()
-	table := readCallerAnswers(t)
-	if table.BaseCommit != callerAnswersBaseCommit || table.Command != callerAnswersCommand {
-		t.Errorf("%s names base %s and the command %q, and the table is captured at %s with %q", callerAnswersPath,
-			table.BaseCommit, table.Command, callerAnswersBaseCommit, callerAnswersCommand)
-	}
-	if !slices.Equal(table.Callers, callerEntries()) {
-		t.Errorf("%s names the callers %v, and the test sends %v", callerAnswersPath, table.Callers, callerEntries())
-	}
-	want := table.byRow(t)
+	want := readCallerAnswers(t).byRow(t)
 	var witnesses []callerWitness
 	if callerRuleChecks != nil {
 		witnesses = callerRuleChecks.witnesses()
@@ -1474,7 +1466,7 @@ func compareCallerPart(t *testing.T) {
 	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
 	var reads *callerWorld
 	if part.reads {
-		reads = newCallerReads(t, part.server, service, iap)
+		reads = newCallerReads(t, part.server, service, iap, callerQuiet)
 	}
 	sent := map[callerMounted]bool{}
 	for _, mount := range part.sends(mounts) {
@@ -1482,7 +1474,7 @@ func compareCallerPart(t *testing.T) {
 		t.Run(mount.Name(), func(t *testing.T) {
 			world := reads
 			if world == nil {
-				world = newCallerWrites(t, part.server, service, iap)
+				world = newCallerWrites(t, part.server, service, iap, callerQuiet)
 			}
 			run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))
 		})

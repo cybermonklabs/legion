@@ -94,11 +94,25 @@ function stateSeed(at: number): BlockSeed<{
 }
 
 async function coverage(): Promise<string> {
-  const response = await fetch(new URL("/api/v1/search/coverage", baseUrl), {
-    headers: await userHeaders("alice"),
-  });
-  const body = await response.text();
-  expect(response.status, `GET /api/v1/search/coverage answered ${body}`).toBe(200);
+  let status = 0;
+  let body = "";
+  await expect
+    .poll(
+      async () => {
+        const response = await fetch(new URL("/api/v1/search/coverage", baseUrl), {
+          headers: await userHeaders("alice"),
+        });
+        status = response.status;
+        body = await response.text();
+        return body;
+      },
+      {
+        message: "the server did not activate search upkeep again after the reset or the restore",
+        timeout: 15_000,
+      }
+    )
+    .not.toContain("SEARCH_COVERAGE_NOT_FILLED");
+  expect(status, `GET /api/v1/search/coverage answered ${body}`).toBe(200);
   const { kinds, total } = JSON.parse(body) as { total: unknown; kinds: { issue: unknown } };
   return JSON.stringify({ issue: kinds.issue, total }, (key, value: unknown) =>
     key.endsWith("_seconds") ? undefined : value

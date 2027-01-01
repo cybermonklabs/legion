@@ -1,5 +1,11 @@
 import { setTimeout as pause } from "node:timers/promises";
-import { ControllerFeedEventPayloadSchema } from "@legion/contracts";
+import {
+  ControllerFeedEventPayloadSchema,
+  canonicalTopic,
+  ROLE_TOPIC_PREFIX,
+  roleProject,
+  roleSubject,
+} from "@legion/contracts";
 import type { InboundEnvelope } from "@legion/envoy-client/delivery";
 import { DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { customEntries } from "@legion/pi-shared/custom-entry";
@@ -51,11 +57,13 @@ export function readWrittenControllerFeeds(
 export function readControllerFeed(
   envelope: InboundEnvelope | undefined
 ): ControllerFeed | "invalid" | undefined {
+  const topic = envelope?.topic === undefined ? "" : canonicalTopic(envelope.topic).canonical;
+  const lane = topic.startsWith(ROLE_TOPIC_PREFIX) ? topic.slice(topic.lastIndexOf(".") + 1) : "";
   if (
     envelope?.source !== "dispatch" ||
     envelope.payload === undefined ||
-    !envelope.topic?.startsWith("notifications.role.legion-") ||
-    !envelope.topic.endsWith("-controller")
+    !lane.startsWith("legion-") ||
+    !lane.endsWith("-controller")
   ) {
     return undefined;
   }
@@ -68,7 +76,7 @@ export function readControllerFeed(
   const header = manifestHeader.safeParse(data);
   if (!header.success) return undefined;
   const role = `legion-${header.data.project.toLowerCase()}-controller`;
-  if (envelope.topic !== `notifications.role.${role}`) return "invalid";
+  if (topic !== roleSubject(roleProject(role), role)) return "invalid";
   if (!Object.hasOwn(header.data.payload, "parts")) return { role };
   const manifest = manifestShape.safeParse(data);
   if (!manifest.success) return "invalid";

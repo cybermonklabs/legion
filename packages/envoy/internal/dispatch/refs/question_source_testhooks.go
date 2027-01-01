@@ -1,0 +1,28 @@
+//go:build testhooks
+
+package refs
+
+// QuestionHooks run between the reads of a question map, each where it is set. A nil set runs
+// nothing.
+type QuestionHooks struct{ AfterScope, BeforeCopy, BeforeCopySnapshot func() }
+
+func (h *QuestionHooks) run(hook func(*QuestionHooks) func()) {
+	if h == nil {
+		return
+	}
+	if run := hook(h); run != nil {
+		run()
+	}
+}
+
+func (h *QuestionHooks) RunAfterScope() {
+	h.run(func(h *QuestionHooks) func() { return h.AfterScope })
+}
+
+func (h *QuestionHooks) RunBeforeCopy() {
+	h.run(func(h *QuestionHooks) func() { return h.BeforeCopy })
+}
+
+func (h *QuestionHooks) RunBeforeCopySnapshot() {
+	h.run(func(h *QuestionHooks) func() { return h.BeforeCopySnapshot })
+}

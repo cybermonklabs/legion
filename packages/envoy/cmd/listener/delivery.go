@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
@@ -61,6 +62,7 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 type listenerDeliveryHandlerConfig struct {
 	client                     *bus.Client
 	controllerDeliveryGate     bool
+	probeRequest               coreRequest
 	storedReader               storedReader
 	laneRefused                *metrics.Counter
 	sourceRefused              *metrics.FixedCounter
@@ -120,6 +122,8 @@ type listenerDeliveryHandlerConfig struct {
 	keptScanMax                int
 	placeAge                   time.Duration
 	keptDrainMax               int
+	keptSearchMax              uint64
+	sweeping                   bool
 }
 
 func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
@@ -148,6 +152,10 @@ func (cfg listenerDeliveryHandlerConfig) keptDrainBound() int {
 		return cfg.keptDrainMax
 	}
 	return roleKeepDrainMax
+}
+
+func (cfg listenerDeliveryHandlerConfig) keptSearchBound() uint64 {
+	return cmp.Or(cfg.keptSearchMax, keptSearchReach)
 }
 
 func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
@@ -430,7 +438,7 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 		Source:         "envoy",
 		SourceEventID:  item.EventID,
 		Topic:          bus.ExceptionTopicPrefix + item.Topic,
-		DedupeKey:      "envoy.exception." + exceptionID,
+		DedupeKey:      bus.DeliveryExceptionDedupePrefix + exceptionID,
 		IssuedAt:       contracts.NowMillis(),
 		PayloadSummary: "delivery exception: " + reason,
 		Payload:        string(payload),
@@ -1019,7 +1027,7 @@ func judgeFollowedTopic(rules followedTopicRules, sessionID string, item contrac
 		verdict = followedTopicEcho
 	case modeErr != nil:
 		verdict, err = followedTopicModeUnreadable, modeErr
-	case target != nil && mode != "" && !hasCapability(target.Capabilities, mode):
+	case target != nil && mode != "" && !slices.Contains(target.Capabilities, mode):
 		verdict, err = followedTopicModeNotAdvertised, errors.New("the session does not advertise delivery mode "+mode)
 	}
 	if verdict != followedTopicDeduped && rules.attemptCache.Seen(key, sessionID) {
@@ -1098,7 +1106,7 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 		message.answer(end, 0)
 		return
 	}
-	mode, modeErr := payloadDeliveryMode(item.Payload)
+	mode, modeErr := native.DeliveryMode(item.Payload)
 
 	var failed bool
 	var deadDeliveries int

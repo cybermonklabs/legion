@@ -33,8 +33,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
@@ -603,19 +605,22 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 		}
 	}
 
-	t.Run("a: the round took the pod, and the launch now keeps a volume", func(t *testing.T) {
-		log := &logBuffer{}
-		g := newRig(t, nil, withOptions(sandboxBlock(SandboxMicroVM)))
-		loc := g.spawn(workerSpec(t))
-		s := g.sandbox(name)
-		if len(s.Spec.VolumeClaimTemplates) != 0 {
-			t.Fatalf("the Sandbox built with keep_volume off owns %+v, or this case proves nothing", s.Spec.VolumeClaimTemplates)
-		}
-		r2 := restartedOver(t, g, loc, logged(log, keptVolumes(SandboxMicroVM)))
-		roundOver(t, g, r2, loc)
-		g.clearActions()
-		remade(t, g, resumeTester(t, g, r2, loc), s.UID, loc.Sandbox.PodUID, true, log, replacedToKeepVolume)
-	})
+	keeps := map[string]func(*Options){"": keptVolumes(SandboxMicroVM), ", under a limit of 1 with no kept volume": keptLimit(1)}
+	for under, keeping := range keeps {
+		t.Run("a: the round took the pod, and the launch now keeps a volume"+under, func(t *testing.T) {
+			log := &logBuffer{}
+			g := newRig(t, nil, withOptions(sandboxBlock(SandboxMicroVM)))
+			loc := g.spawn(workerSpec(t))
+			s := g.sandbox(name)
+			if len(s.Spec.VolumeClaimTemplates) != 0 {
+				t.Fatalf("the Sandbox built with keep_volume off owns %+v, or this case proves nothing", s.Spec.VolumeClaimTemplates)
+			}
+			r2 := restartedOver(t, g, loc, logged(log, keeping))
+			roundOver(t, g, r2, loc)
+			g.clearActions()
+			remade(t, g, resumeTester(t, g, r2, loc), s.UID, loc.Sandbox.PodUID, true, log, replacedToKeepVolume)
+		})
+	}
 
 	t.Run("b: the round took the pod, and the launch now keeps none", func(t *testing.T) {
 		log := &logBuffer{}
@@ -651,17 +656,19 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 			replacedForVolumeChange,
 		},
 	} {
-		t.Run(row, func(t *testing.T) {
-			log := &logBuffer{}
-			g := newRig(t, []k8sruntime.Object{
-				tc.template(t, sandboxObject(t, name, "uid-sandbox-other", modeRunning, labels)),
-				podObject(name, "uid-pod-old", "uid-sandbox-other", labels, runningStatus()),
-			}, withOptions(logged(log, keptVolumes(SandboxMicroVM))))
-			g.suspendDelay.Store(int64(50 * time.Millisecond))
-			roundOver(t, g, g.r, sandboxLocator(workerToken, "uid-pod-old"))
-			g.clearActions()
-			remade(t, g, g.spawn(workerSpec(t)), "uid-sandbox-other", "uid-pod-old", true, log, tc.reason)
-		})
+		for under, keeping := range keeps {
+			t.Run(row+under, func(t *testing.T) {
+				log := &logBuffer{}
+				g := newRig(t, []k8sruntime.Object{
+					tc.template(t, sandboxObject(t, name, "uid-sandbox-other", modeRunning, labels)),
+					podObject(name, "uid-pod-old", "uid-sandbox-other", labels, runningStatus()),
+				}, withOptions(logged(log, keeping)))
+				g.suspendDelay.Store(int64(50 * time.Millisecond))
+				roundOver(t, g, g.r, sandboxLocator(workerToken, "uid-pod-old"))
+				g.clearActions()
+				remade(t, g, g.spawn(workerSpec(t)), "uid-sandbox-other", "uid-pod-old", true, log, tc.reason)
+			})
+		}
 	}
 
 	for row, tc := range map[string]struct{ built, now func(*Options) }{
@@ -695,15 +702,17 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 		})
 	}
 
-	t.Run("e: a live pod of the other disk shape, replaced for a moved address", func(t *testing.T) {
-		log := &logBuffer{}
-		g := newRig(t, nil, withOptions(sandboxBlock(SandboxMicroVM)))
-		loc := g.spawn(workerSpec(t))
-		old := g.sandbox(name).UID
-		r2 := restartedOver(t, g, loc, logged(log, keptVolumes(SandboxMicroVM), moveStream))
-		g.clearActions()
-		remade(t, g, resumeTester(t, g, r2, loc), old, loc.Sandbox.PodUID, true, log, replacedToKeepVolume)
-	})
+	for under, keeping := range keeps {
+		t.Run("e: a live pod of the other disk shape, replaced for a moved address"+under, func(t *testing.T) {
+			log := &logBuffer{}
+			g := newRig(t, nil, withOptions(sandboxBlock(SandboxMicroVM)))
+			loc := g.spawn(workerSpec(t))
+			old := g.sandbox(name).UID
+			r2 := restartedOver(t, g, loc, logged(log, keeping, moveStream))
+			g.clearActions()
+			remade(t, g, resumeTester(t, g, r2, loc), old, loc.Sandbox.PodUID, true, log, replacedToKeepVolume)
+		})
+	}
 
 	for row, config := range map[string]func(*Options){
 		"f: a Sandbox of a microVM project that already has the kept shape":         keptVolumes(SandboxMicroVM),
@@ -1239,7 +1248,7 @@ func TestAResumeIntoAKeptPodRecordedAtAnotherContractInstallsThePinnedPair(t *te
 				script = agent[2]
 			}
 			slot, _ := spec.Claim.Slot()
-			_, installed := pluginRoots(pluginGenDir(roleStateHome(slot), spec.Generation))
+			_, installed := pluginRoots(rolestart.PluginGenDir(launcher.RoleStateHome(string(slot)), spec.Generation))
 			if tc.installs == nil {
 				if strings.Contains(script, runtime.PiLegionPackage+"@") || slices.Contains(agent, installed) {
 					t.Fatalf("the start %q installs a plugin pair, want none", agent)
@@ -1249,7 +1258,7 @@ func TestAResumeIntoAKeptPodRecordedAtAnotherContractInstallsThePinnedPair(t *te
 				}
 				return
 			}
-			for _, source := range []string{bunSpec(runtime.PiLegionPackage, tc.installs.PiLegion), bunSpec(runtime.PiEnvoyPackage, tc.installs.PiEnvoy)} {
+			for _, source := range []string{runtime.PiLegionPackage + "@" + tc.installs.PiLegion, runtime.PiEnvoyPackage + "@" + tc.installs.PiEnvoy} {
 				if !strings.Contains(script, source) {
 					t.Errorf("the start's install names no %s, want the pair %+v installed:\n%s", source, *tc.installs, script)
 				}

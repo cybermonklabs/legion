@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -21,51 +20,56 @@ import (
 
 func messageTo(t *testing.T, issue, sessionID, words string) string {
 	t.Helper()
-	return payloadJSON(t, map[string]any{
-		"event":    apiEvent(issue, "message.created", message(issue, words, "session:"+sessionID)),
-		"delivery": map[string]any{"attempt": 1, "mode": "steer"},
-	})
+	return payloadOf(t, personsSend(t, sessionID, sessionID, issue, words, "", "m-1:steer"))
 }
 
 func childOf(t *testing.T, parent, words string) string {
 	t.Helper()
-	return payloadJSON(t, issueEvent("INFRA", "issue.created", map[string]any{"title": words, "parent": parent}))
+	return payloadOf(t, dispatchEventFrame(t, "INFRA", "issue.created", map[string]any{"title": words, "parent": parent}, "", ""))
+}
+
+func commentTo(t *testing.T, sessionID, words string) string {
+	t.Helper()
+	return payloadOf(t, sentComment(t, sessionID, "INFRA-7", words, "session:"+sessionID, "c-1:steer"))
 }
 
 func quoting(t *testing.T, project, sessionID, words string) string {
 	t.Helper()
-	reply := comment("INFRA-7", words)
-	reply.ReplyBlock = &model.ReplyBlock{Node: "comment/" + parentID + "#b1", BlockID: "b1", Text: "the words that it quotes"}
-	reply.ReplyBlockProjects = &[]string{project}
-	return payloadJSON(t, map[string]any{
-		"event":    apiEvent("INFRA-7", "comment.created", reply),
-		"delivery": map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": "session:" + sessionID},
-	})
+	return replacedIn(t, "commentTo", commentTo(t, sessionID, words), `"reply_block":null`,
+		`"reply_block":{"node":"comment/11111111-1111-4111-8111-111111111111#b1","block_id":"b1","text":"the words that it quotes","removed":false},"reply_block_projects":`+payloadJSON(t, []string{project}), 1)
 }
 
-func commentBy(t *testing.T, author model.Actor, sessionID, words string) string {
+func commentBy(t *testing.T, author dispatchActor, sessionID, words string) string {
 	t.Helper()
-	said := comment("INFRA-7", words)
-	said.Author = author
-	event := apiEvent("INFRA-7", "comment.created", said)
-	event.Actor = author
-	return payloadJSON(t, map[string]any{
-		"event":    event,
-		"delivery": map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": "session:" + sessionID},
-	})
+	comment := replacedIn(t, "commentTo", commentTo(t, sessionID, words), `"actor":`+personJSON, `"actor":`+author.written, 1)
+	return replacedIn(t, "commentTo", comment, `"author":`+personJSON, `"author":`+author.written, 1)
 }
 
 func checkWithResultOf(t *testing.T, project, words string) string {
 	t.Helper()
-	return payloadJSON(t, issueEvent("INFRA", frameprojects.CheckStateEventType, map[string]any{
+	return payloadOf(t, dispatchEventFrame(t, "INFRA", frameprojects.CheckStateEventType, map[string]any{
 		"check": words, "roles": []string{"tester"}, "results": []string{"r-1"},
 		"result_sources": []map[string]string{{"project": project, "role": "tester"}},
-	}))
+	}, "", ""))
 }
 
 func noticeAbout(t *testing.T, words string, projects ...string) string {
 	t.Helper()
-	return payloadJSON(t, issueEvent("INFRA", frameprojects.UndeliveredEventType, model.RoleUndeliveredEventPayload{EventID: 7, Reason: words, EventProjects: projects}))
+	const name = `role.undelivered on INFRA-1, of an event of ["INFRA" "PRIV"]`
+	notice := replacedIn(t, name, payloadOf(t, dispatchFrame(t, name)), `"reason":""`, `"reason":`+payloadJSON(t, words), 1)
+	return replacedIn(t, name, notice, `"event_projects":["INFRA","PRIV"]`, `"event_projects":`+payloadJSON(t, projects), 1)
+}
+
+func dispatchClassOf(t *testing.T, payload string) string {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
+		t.Fatalf("decode the payload %s: %v", payload, err)
+	}
+	if _, delivered := fields["delivery"]; delivered {
+		return contracts.ControllerDeliveryDeliberate
+	}
+	return contracts.ControllerDeliveryRoutine
 }
 
 func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
@@ -76,8 +80,7 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 	)
 	private, public := messageTo(t, "PRIV-7", target, words), messageTo(t, "INFRA-7", target, words)
 	direct, unread := messageTo(t, "", target, words), messageTo(t, "", "ses_another", words)
-	namesTwo, delegated := commentBy(t, payloadPerson, target, words), payloadPerson
-	delegated.Act = &model.ActorAct{Session: "ses_another", SessionProven: true}
+	namesTwo := commentTo(t, target, words)
 	listed := func(projects ...string) *privateProjects {
 		now := time.Now()
 		copied := newPrivateProjects(nil, logging.New("test"))
@@ -98,7 +101,7 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 		{"a public item with a public parent", "dispatch", childOf(t, "CORE-1", words), listed("PRIV"), true, false},
 		{"a public item that quotes a private comment", "dispatch", quoting(t, "PRIV", target, words), listed("PRIV"), false, false},
 		{"a public item that quotes a public comment", "dispatch", quoting(t, "CORE", target, words), listed("PRIV"), true, false},
-		{"a public comment of a person through another agent", "dispatch", commentBy(t, delegated, target, words), listed("PRIV"), true, false},
+		{"a public comment of a person through another agent", "dispatch", commentBy(t, actorNamed(t, "alice, through ses_foreign_member"), target, words), listed("PRIV"), true, false},
 		{"a check with a result of another public project", "dispatch", checkWithResultOf(t, "CORE", words), listed("PRIV"), true, false},
 		{"a check with a result of the private project", "dispatch", checkWithResultOf(t, "PRIV", words), listed("PRIV"), false, false},
 		{"a notice of an event of another public project", "dispatch", noticeAbout(t, words, "INFRA", "CORE"), listed("PRIV"), true, false},
@@ -123,6 +126,9 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 				legionAgentEntry(target, "INFRA-204", "implementer"))
 			item := listenerTestEnvelope(contracts.LegacyAgentSubject(target), "stored-private-item")
 			item.Source, item.Payload = row.source, row.payload
+			if row.source == "dispatch" {
+				item.ControllerDelivery = dispatchClassOf(t, row.payload)
+			}
 			if row.payload == namesTwo {
 				item.MentionDedupeKeys = map[string]string{target: "key-1", "ses_another": "key-2"}
 			}
@@ -160,8 +166,9 @@ func TestARecordOnAPrivateSubjectGoesToNoDaemonWithOrWithoutAList(t *testing.T) 
 	t.Parallel()
 	const consumer, target, seq = "listener-private-record", "ses_private_record_agent", uint64(7)
 	private := privateRecordMessage(t, "PRIV")
+	private.Data = routineCopy(t, private.Data)
 	publicSubject := contracts.PublicForm(private.Subject)
-	public := bus.SessionMessage{Subject: publicSubject, Data: routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "public"}), publicSubject, "")}
+	public := bus.SessionMessage{Subject: publicSubject, Data: routineCopy(t, dispatchEventFrame(t, "PRIV", "plan.recorded", map[string]string{"body": "public"}, publicSubject, ""))}
 	for _, row := range []struct {
 		name      string
 		private   *privateProjects

@@ -38,13 +38,6 @@ type Object struct {
 	Name                string
 }
 
-func (o Object) answerKind() string {
-	if o.Kind == SuiteRuns {
-		return "check_suite"
-	}
-	return o.Kind
-}
-
 // Answer is one answer of a read: its kind and id, GitHub's HTTP status, whether GitHub's body was
 // past what the hub or the client takes (TooLarge), and GitHub's body, nil where GitHub answered
 // none or the read failed.
@@ -65,8 +58,10 @@ type Answer struct {
 // which publishes nothing.
 type Reader func(ctx context.Context, client *githubapp.Client, token string, o Object) ([]Answer, error)
 
-// Read is one read of an object: the object, the copy stream's last sequence when the read began
-// and the stream's epoch (bus.StreamEpoch: microseconds), the read's time, and its answers.
+// Read is one read of an object: the object, a stream's last sequence when the read began and that
+// stream's epoch (bus.StreamEpoch: microseconds), the read's time, and its answers. The stream is
+// CopyStream for a read that ReadInEpoch makes, and the notification stream for a read that the
+// backfill fills itself, its lane start's cover among them.
 type Read struct {
 	Object        Object
 	Boundary      uint64
@@ -180,17 +175,13 @@ func withoutMember(object json.RawMessage, keep func(key string, value json.RawM
 func (r Read) inputs(f Fields, traceID string) []contracts.RepairInput {
 	inputs := make([]contracts.RepairInput, len(r.Answers))
 	for i, answer := range r.Answers {
-		kind := answer.Kind
-		if kind == "" {
-			kind = r.Object.answerKind()
-		}
 		reason := f.Reason
 		if answer.Status != http.StatusOK {
 			reason = contracts.RepairReadFailed
 		}
 		last := r.Object.Kind == SuiteRuns && i == len(r.Answers)-1
 		inputs[i] = contracts.RepairInput{
-			Kind: kind, Repo: r.Object.Repo, ObjectID: answer.ID, ObjectName: r.Object.Name,
+			Kind: answer.Kind, Repo: r.Object.Repo, ObjectID: answer.ID, ObjectName: r.Object.Name,
 			Attempt: r.Object.Attempt, Need: f.Need, HeadSHA: r.Object.HeadSHA, Reason: reason,
 			Boundary: r.Boundary, BoundaryEpoch: r.BoundaryEpoch, ReadAt: r.ReadAt,
 			Status: answer.Status, Phase: contracts.RepairPhaseObject, TooLarge: answer.TooLarge,

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -110,6 +111,17 @@ func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *role
 	return newRoleRigOn(t, url, client, testnats.Connect(t, url))
 }
 
+func newRoleRigAs(t *testing.T, adminURL, userURL, seed string) *roleRig {
+	t.Helper()
+	envoybustest.ProvisionStream(t, []string{adminURL}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{userURL}, envoybustest.WithEnvironment(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatalf("connect the outbox's client as the granted user: %v", err)
+	}
+	t.Cleanup(func() { envoybustest.Close(t, client) })
+	return newRoleRigOn(t, adminURL, client, testnats.Connect(t, adminURL))
+}
+
 // expireForwardAck advances the bus's acknowledgement clock, leaving the flush on its own clock.
 func expireForwardAck(t *testing.T, ack *clocktest.Fake) {
 	t.Helper()
@@ -181,6 +193,11 @@ func (r *roleRig) claimRegisteredAt(t *testing.T, role, holder string, age time.
 	if _, _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
+	r.registeredAt(t, holder, age)
+}
+
+func (r *roleRig) registeredAt(t *testing.T, holder string, age time.Duration) {
+	t.Helper()
 	record, err := json.Marshal(roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: roleRigNow().Add(-age).UnixMilli()})
 	if err != nil {
 		t.Fatalf("encode the record of %s: %v", holder, err)
@@ -192,6 +209,35 @@ func (r *roleRig) claimRegisteredAt(t *testing.T, role, holder string, age time.
 	if _, err := kv.Put(holder, record); err != nil {
 		t.Fatalf("register %s as last seen %s ago: %v", holder, age, err)
 	}
+}
+
+// registerThenClaim registers holder before it claims role, as a session's plugin does, so a reader
+// that the claim wakes finds holder live. It reports what failed, as claimUnder does.
+func (r *roleRig) registerThenClaim(holder, role string) error {
+	if err := r.sessions.Put(holder, roleresolution.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+		return fmt.Errorf("register %s: %w", holder, err)
+	}
+	if _, _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
+		return fmt.Errorf("claim %s for %s: %w", role, holder, err)
+	}
+	return nil
+}
+
+func (r *roleRig) lastStored(t *testing.T, subject string) contracts.Envelope {
+	t.Helper()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	stored, err := js.GetLastMsg(testnatsstream.NotificationsStream, subject)
+	if err != nil {
+		t.Fatalf("read the last message on %s: %v", subject, err)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &item); err != nil {
+		t.Fatalf("decode the last message on %s: %v", subject, err)
+	}
+	return item
 }
 
 // sessionBucket is the session bucket on the test's own connection, which these tests read and
@@ -213,6 +259,13 @@ func (r *roleRig) roleClaim(t *testing.T, role string) roleresolution.RoleClaim 
 		t.Fatalf("read %s's claim: %v", role, err)
 	}
 	return claim
+}
+
+func (r *roleRig) release(t *testing.T, role, holder string) {
+	t.Helper()
+	if _, err := r.registry.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, envoystore.RoleReleaseAuthority{Force: true}, nil); err != nil {
+		t.Fatalf("release %s's claim of %s: %v", holder, role, err)
+	}
 }
 
 // countingDeps is the rig's dependencies with the outbox's two counters on a registry of its own,
@@ -742,7 +795,7 @@ func TestGateOffLeavesARoutineRoleCopyPendingAndDeliversADeliberateCopy(t *testi
 	seedSecondIssue(t, rig.database, "TT-2")
 	deliberate := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new("TT-2"), Type: "subscription.remove_requested", Actor: author, Notify: true,
-		Payload: map[string]any{"session_id": addressed, "topics": []any{"notifications.dispatch.issue.TT-2.>"}},
+		Payload: model.SubscriptionRemovedEventPayload{SessionID: addressed, Topics: []string{"notifications.dispatch.issue.TT-2.>"}},
 	})
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
@@ -779,11 +832,11 @@ func TestGateOffRoutineDebtDoesNotHoldDeliberateMail(t *testing.T) {
 			author := model.Actor{Kind: "user", ID: "alice"}
 			routine := model.Event{
 				IssueKey: new(issue), Type: "message.created", Actor: author,
-				Payload: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new(issue), Body: "for the role"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new(issue), Body: "for the role"}},
 			}
 			deliberate := model.Event{
 				IssueKey: new(issue), Type: "subscription.remove_requested", Actor: model.Actor{Kind: "session", ID: holder},
-				Payload: map[string]any{"session_id": holder, "topics": []any{"notifications.dispatch.issue.TT-1.>"}},
+				Payload: model.SubscriptionRemovedEventPayload{SessionID: holder, Topics: []string{"notifications.dispatch.issue.TT-1.>"}},
 			}
 			first, second := deliberate, routine
 			if tc.routineFirst {
@@ -893,11 +946,11 @@ func TestUnreadableControllerClaimsDoNotHoldDeliberateMail(t *testing.T) {
 			actor := model.Actor{Kind: "user", ID: "alice"}
 			routine := appendEvent(t, rig.database, rig.broker, model.Event{
 				IssueKey: new(relayIssue), Type: "issue.updated", Actor: actor, Notify: true,
-				Payload: map[string]any{"changed": []string{"title"}, "title": "A routine issue update."},
+				Payload: model.IssueEventPayload{Issue: model.Issue{Title: "A routine issue update."}, Changed: []string{"title"}},
 			})
 			batched := appendEvent(t, rig.database, rig.broker, model.Event{
 				IssueKey: new(relayIssue), Type: "subscription.remove_requested", Actor: model.Actor{Kind: "session", ID: holder},
-				Payload: map[string]any{"session_id": holder, "topics": []any{"notifications.dispatch.issue.T-1.>"}},
+				Payload: model.SubscriptionRemovedEventPayload{SessionID: holder, Topics: []string{"notifications.dispatch.issue.T-1.>"}},
 			})
 
 			post := createdID(t, "a later deliberate message", dispatchAs(t, handler, http.MethodPost,

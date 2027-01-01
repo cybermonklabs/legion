@@ -26,6 +26,8 @@ func TestCredentialCoversDecidesOnlyPrivateProjects(t *testing.T) {
 		{"carol's token that lost its whole list", Credential{Lost: true}, []string{"", "PUB"}},
 		{"a token of no person that lost its whole list", Credential{Lost: true}, []string{"", "PUB"}},
 		{"a token of no person that lists PRIV", Credential{Listed: []string{"PRIV"}}, []string{"", "PRIV", "PUB"}},
+		{"the token that lists PRIV of a person who does not see it", Credential{Listed: []string{"PRIV"}, Unseen: true}, []string{"", "PUB"}},
+		{"the token that lists PUB of a restricted member who is not on its list", Credential{Listed: []string{"PUB"}, Restricted: true, Unseen: true}, []string{"PUB"}},
 	} {
 		for project, isPrivate := range private {
 			if got, want := CredentialCovers(test.cred, project, isPrivate), slices.Contains(test.covers, project); got != want {

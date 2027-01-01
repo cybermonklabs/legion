@@ -227,7 +227,7 @@ func TestWorkUsesTheNextRankedArchitectWhenTheFirstIsAController(t *testing.T) {
 		comment := seedComment(t, rig.database, issue, actor, body, nil)
 		event := appendEvent(t, rig.database, rig.broker, model.Event{
 			IssueKey: new(issue), Type: "comment.created", Actor: actor, Notify: true,
-			Payload: map[string]any{"id": comment, "body": body},
+			Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, Body: body}},
 		})
 		outbox.scan(ctx, unfenced{})
 		return event
@@ -271,7 +271,7 @@ func TestAVacantArchitectDoesNotArmAnOverdueRetry(t *testing.T) {
 	      values ('TT-2', 'TT', 2, 'Child', '{"kind":"user","id":"alice"}', 'V', 'TT-1')`)
 	fact := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("TT-1"), Type: "child.status", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{"child_key": "TT-2", "from": "todo", "to": "in_progress"},
+		Payload: model.ChildStatusEventPayload{ChildKey: "TT-2", From: "todo", To: "in_progress"},
 	})
 	const session = "ses_retry_architect"
 	subject := contracts.LegacyAgentSubject(session)
@@ -305,7 +305,7 @@ func TestAVacantArchitectDoesNotArmAnOverdueRetry(t *testing.T) {
 		t.Errorf("retry for the departed architect: (%v, %v), want no timer", wait, ok)
 	}
 	ordinary := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueEventPayload{},
 	})
 	exec(`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, ordinary.ID)
 	if wait, ok := outbox.nextRetry(ctx, false); !ok || wait < 50*time.Minute {

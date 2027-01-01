@@ -459,6 +459,7 @@ var passTakenFields = []string{"Source", "SourceSession", "Topic", "DedupeKey", 
 
 var passWrittenFields = []string{
 	"IgnoredFormat", "Format", "EventID", "SourceEventID", "SourceDedupeKey", "IssuedAt", "KeptAt", "HolderEpoch", "MentionDedupeKeys", "Role",
+	"IgnoredControllerDelivery", "ControllerDelivery", "IgnoredDispatchDeliberate", "DispatchDeliberate",
 	"PayloadRef", "TraceID", "Sender", "GithubEvent", "GithubBody", "GithubBodyOmitted",
 }
 
@@ -488,7 +489,7 @@ func TestEachEnvelopeFieldOfASessionsHandOverIsTakenOrWrittenNew(t *testing.T) {
 			t.Errorf("envelope field %s is taken %t and written new %t; sort it into one of passTakenFields and passWrittenFields", field.Name, taken, written)
 			continue
 		}
-		if field.Name == "IgnoredFormat" {
+		if strings.HasPrefix(field.Name, "Ignored") {
 			continue
 		}
 		changed := base
@@ -501,6 +502,8 @@ func TestEachEnvelopeFieldOfASessionsHandOverIsTakenOrWrittenNew(t *testing.T) {
 			}
 		case reflect.Int64:
 			value.SetInt(1)
+		case reflect.Uint8:
+			value.SetUint(1)
 		case reflect.Float64:
 			value.SetFloat(1)
 		case reflect.Map:
@@ -727,9 +730,10 @@ func TestAStopAfterTheSubscriptionWasSentAgainAnswersNewHandOversBusy(t *testing
 	if late := rig.send(t, request).require(t, "a send after the stop", http.StatusServiceUnavailable); late.refusal.Code != listenerwire.CodeListenerStopping {
 		t.Fatalf("the send after the stop answered %s, want the code %s", late.body, listenerwire.CodeListenerStopping)
 	}
-	if lines := passLines(t, rig.harness.logs.String(), map[string]any{"msg": "listener publish", "outcome": listenerwire.CodeListenerStopping, "publication_id": request.PublicationID}); len(lines) != 1 {
-		t.Fatalf("the send after the stop has %d lines with the outcome %s, want one:\n%s", len(lines), listenerwire.CodeListenerStopping, rig.harness.logs.String())
-	}
+	testwait.Eventually(t, "the refused send's line, which says that the listener stops", func() bool {
+		return len(passLines(t, rig.harness.logs.String(), map[string]any{"msg": "listener publish", "outcome": listenerwire.CodeListenerStopping,
+			"publication_id": request.PublicationID})) == 1
+	})
 	if !rig.pass.await(testwait.Context(t)) {
 		t.Fatal("the stop waited for a subscription that is gone")
 	}
@@ -1002,10 +1006,14 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		t.Parallel()
 		rig := newPassRig(t)
 		key := "shared-" + id.New()
+		startSessionStandIn(t, rig.url, passHolder, answerDone)
 		rig.claimed(t, passHolder, passRole, "INFRA")
 		rig.send(t, passOf(t, passSession(passOther, "INFRA"), passEnvelope(passRole, "agent", passOther, key, "the first sender's words"))).
 			require(t, "the first sender's send", http.StatusOK)
+		handed := rig.stored(t, contracts.LegacyAgentSubject(passHolder))
+		awaitAcked(t, rig.consumers, passHolder, handed[len(handed)-1].Sequence)
 		rig.logsRead = rig.harness.logs.Len()
+		rig.holdDrains(t)
 		rig.released(t, passHolder, passRole)
 		const next = "ses_pass_next"
 		rig.claimed(t, next, passRole, "INFRA")

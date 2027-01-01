@@ -122,8 +122,9 @@ Each package below belongs to one part or is shared by several; its line names t
 ## How it is built and run
 
 - The TypeScript packages are one Bun workspace.
-  The root `go.work` binds the Go modules (`packages/daemon`, `packages/daemon/stockgit`, `packages/envoy`, `packages/envoy/infra` and `tools`), so Go and Bazel resolve one version of each dependency across them.
-  The test-only `packages/atefake` module has its own workspace so the Agent Substrate fork does not raise dependency versions in shipped modules.
+  The root `go.work` binds the Go modules (`packages/atefake`, `packages/daemon`, `packages/daemon/stockgit`, `packages/envoy`, `packages/envoy/infra` and `tools`), so Go and Bazel resolve one version of each dependency across them.
+  `packages/atefake` is a test-only module: no shipped program links it.
+  But its go.mod, which requires the Agent Substrate fork, is in the same workspace, so the fork's go.mod sets the least version of each library that it shares with a shipped program, as it did for viper, cast and logrus.
   CI runs the tests through Bazel; `README.md`, "Development", has the commands.
 
 - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.
@@ -146,8 +147,8 @@ Each package below belongs to one part or is shared by several; its line names t
   The fixed-version AWS provider reserves before preparing its source and treats every refusal as fatal.
   Only the Listener's comparison-pin writer receives the deploy key.
 
-- Each project runs one daemon: on a shared box, with its tmux server (`docs/deployment.md`), or on Kubernetes, with one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
-  A host runs one Envoy listener for its sessions (`packages/envoy/docs/architecture.md`); a pod reaches the listener at the deployment's `envoy_url`.
+- Each project runs one daemon: on a shared box, with its tmux server, or on Kubernetes, with one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
+  A host runs one Envoy listener for its sessions; a pod reaches the listener at the deployment's `envoy_url`.
   The Dispatch server's processes share one Postgres database, and NATS JetStream hubs carry Envoy's streams.
 
 ## Component notes

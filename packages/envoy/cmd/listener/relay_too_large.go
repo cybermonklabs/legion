@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
@@ -224,7 +225,7 @@ func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) n
 		role:           original.Role,
 		traceID:        original.TraceID,
 	}
-	owner, name, named, err := eventRepository(subject, data)
+	owner, name, named, err := copyrules.EventRepository(subject, data)
 	switch {
 	case err != nil:
 		held.repoUnread = true

@@ -4,9 +4,9 @@
 # must fail: TestAResidualKeptPublishFromCLIENTSIsNotStored
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -483,8 +483,7 @@
- 	for _, subject := range bus.StreamCarriedSubjects() {
+@@ -531,8 +531,7 @@
  		switch subject {
+ 		case bus.PrivateLegionWakeSubjects():
  		case bus.KeptTopicPrefix + ">":
 -			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">",
 -				bus.ControllerDeliveryPermits+">", bus.ControllerDeliveryDuplicates+">", bus.UnseenSessionSubject)

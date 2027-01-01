@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  The update round's message to the roles of an issue whose Sandbox the daemon reads as one without a kept volume now says so:
+  "This issue's disk is not kept: it ends with this pod, and the next pod starts on a new disk without the files left on it."
+  Before, every issue got the same text about new and kept volumes.
+  An issue whose next pod remounts a kept volume, and an issue whose Sandbox the daemon cannot read, get that text as before.
+time: 2026-12-31T12:54:15Z
+custom:
+  Issue: INFRA-3605

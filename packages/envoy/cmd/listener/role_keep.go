@@ -533,12 +533,12 @@ type roleKeepGuards struct {
 	cancel    context.CancelFunc
 	running   inflight
 	awaiting  func()
-	walked    atomic.Pointer[keptCopyWalk]
+	walks     keptWalks
 }
 
 func newRoleKeepGuards() *roleKeepGuards {
 	handovers, cancel := context.WithCancel(context.Background())
-	return &roleKeepGuards{handovers: handovers, cancel: cancel}
+	return &roleKeepGuards{handovers: handovers, cancel: cancel, walks: keptWalks{asked: make(chan struct{}, 1)}}
 }
 
 func (g *roleKeepGuards) keepSearch(lane keptLane, searched bus.KeptSearch) {
@@ -772,7 +772,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		if held, inside, err = heldKeptRoleCopy(ctx, cfg, role, seq); err != nil {
 			return false, fmt.Errorf("the role %s message under %s: %w", role, msgID, err)
 		}
-		return inside, nil
+		return inside && !underAnothersKey(cfg, held.item, item), nil
 	})
 	switch {
 	case err != nil:
@@ -946,6 +946,7 @@ func retryUnreadLanes(cfg listenerDeliveryHandlerConfig, role string) bool {
 	if _, waits := asleep.LoadOrStore(role, true); waits {
 		return true
 	}
+	cfg.sweeping = false
 	started := startHandover(cfg, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
 		ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 		defer cancel()
@@ -1036,6 +1037,7 @@ const (
 	roleKeepHolderMoved
 	roleKeepCopyWaits
 	roleKeepDrainFailed
+	roleKeepAwaitsWalk
 )
 
 type roleKeepDrainResult struct {
@@ -1045,6 +1047,7 @@ type roleKeepDrainResult struct {
 	waiting     uint64
 	unconfirmed bool
 	searched    bus.KeptSearch
+	awaited     *keptWalkAwaited
 }
 
 func roleKeepDrainBackoff(last time.Duration) time.Duration {
@@ -1224,7 +1227,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			stored, result.searched, err = nextKeptCopyOn(ctx, cfg, keptLane, after, result.searched)
 		} else {
 			stored, err = cfg.client.StoredMessageAt(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, role), keptLane.subject(), retry.Sequence)
-			if errors.Is(err, nats.ErrMsgNotFound) {
+			if errors.Is(err, nats.ErrMsgNotFound) || errors.Is(err, bus.ErrUnreadableSubject) {
 				absent, proofErr := keptOwedCopyAbsent(ctx, cfg.client, retry.Sequence, lane.seq)
 				if lostConnection(proofErr) != nil || ctx.Err() != nil {
 					result.end = roleKeepDrainFailed
@@ -1269,6 +1272,10 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 				return result, nil
 			}
 			result.end = roleKeepLaneDrained
+			return result, nil
+		}
+		if errors.As(err, &result.awaited) {
+			result.end, result.waiting = roleKeepAwaitsWalk, kept+1
 			return result, nil
 		}
 		if err != nil {
@@ -1847,7 +1854,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	if claim.kind == keptCopyModeClaimed {
 		switch {
 		case kind == bus.KeptCopySession:
-			mode, err := payloadDeliveryMode(item.Payload)
+			mode, err := native.DeliveryMode(item.Payload)
 			return endDrop(nil, rolenotice.Drop{Reason: rolenotice.DeliveryMode, Mode: mode, Unreadable: err != nil})
 		case kind.IsDispatch():
 			return endDrop(nil, rolenotice.Drop{Reason: rolenotice.DeliveryMode})

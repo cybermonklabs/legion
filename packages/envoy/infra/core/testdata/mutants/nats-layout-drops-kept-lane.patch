@@ -3,9 +3,9 @@
 # must fail: TestEveryClosedListFamilyAndLegionLaneStillLands/kept-lane
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -483,8 +483,8 @@
- 	for _, subject := range bus.StreamCarriedSubjects() {
+@@ -531,8 +531,8 @@
  		switch subject {
+ 		case bus.PrivateLegionWakeSubjects():
  		case bus.KeptTopicPrefix + ">":
 -			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">",
 +			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">",

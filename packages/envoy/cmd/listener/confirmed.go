@@ -99,6 +99,17 @@ func (cfg listenerDeliveryHandlerConfig) checkRoleForwardDelivery(subject string
 	return nil
 }
 
+func (d *listenerDeps) roleFirstCopyTooLarge(ctx context.Context, holder string, item contracts.Envelope, msgID string, keep bus.Keep) error {
+	if !ordinaryRoleDelivery(item) || !d.delivery.controllerDeliveryGate {
+		return d.client.FirstCopyTooLarge(item, msgID, keep)
+	}
+	state, err := d.client.ControllerDeliveryState(ctx, holder)
+	if err != nil || state.Controller || state.Pending || state.Epoch == 0 {
+		return d.client.FirstCopyTooLarge(item, msgID, keep)
+	}
+	return d.client.AutomaticFirstCopyTooLarge(item, msgID, keep, state.Epoch)
+}
+
 func forwardRefused(err error) bool {
 	return errors.Is(err, bus.ErrRefused) || errors.Is(err, bus.ErrPublishDenied)
 }
@@ -210,10 +221,7 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 }
 
 func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, bus.StoredMessage, bool) {
-	held, stored, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwardedTo(recipient), seq)
-	if err == nil {
-		err = refuseForgedCopy(*s.d.delivery, stored)
-	}
+	held, stored, err := readStoredFrame(ctx, s.d.client, *s.d.delivery, contracts.LegacyAgentSubject(recipient), s.forwardedTo(recipient), seq)
 	if err == nil {
 		return held, stored, true
 	}
@@ -282,16 +290,20 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	if s.handoffAsked != nil {
 		optedOut = !*s.handoffAsked
 	}
-	handed, duplicate, err := s.d.handoff.handOffForRequest(s.ctx, legionHandoffTarget{
+	handed, stored, err := s.d.handoff.handOffForRequest(s.ctx, legionHandoffTarget{
 		roleToken: s.role, optedOut: optedOut, confirmMiss: s.missConfirmed,
 	}, s.record, s.sender, &s.item)
+	duplicate := false
+	if stored != nil {
+		handed, duplicate = stored.handoff, s.record.answerStored(&s.item, stored.held, s.sender)
+	}
 	switch {
 	case err != nil:
 		s.refused(s.shownHandoffError(err))
 		return
 	case handed != nil:
 		s.accept(duplicate, func() {
-			s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: s.shownRecipient(handed.TargetSession), Duplicate: duplicate, Warnings: s.warnings})
+			s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: shownHandoffRecipient(s.ctx, s.d, s.scope, s.private, handed), Duplicate: duplicate, Warnings: s.warnings})
 			s.holder = handed.TargetSession
 			s.settle(sendHandedOff)
 		})
@@ -331,7 +343,12 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		return
 	}
 	s.refuse(nil, func() {
-		refuseRole(s.w, s.role, s.shownHolder(result))
+		shown := s.shownHolder(result)
+		var held []string
+		if shown.State == roles.Unclaimed {
+			held = s.heldUnderProjects()
+		}
+		refuseRole(s.w, s.role, shown, held)
 		publishRefusalException(*s.d.delivery, s.item, result)
 		outcome := sendHolderLapsed
 		if result.State == roles.Unclaimed {
@@ -412,14 +429,43 @@ func (s *roleSend) keepHistorical(result roles.Resolution) {
 	}
 }
 
+// heldUnderProjects are the topics on which the roles of projects that have s's bare name are held, as this listener's
+// copy of the claims has them. It leaves out each role and each holder that the sender may not know of.
+func (s *roleSend) heldUnderProjects() []string {
+	asked, _ := contracts.RoleClaimOf(s.role)
+	if asked.Project != contracts.NoProject {
+		return nil
+	}
+	claims, err := s.d.registry.RolesBySession()
+	if err != nil {
+		return nil
+	}
+	var held []string
+	for holder, keys := range claims {
+		for _, key := range keys {
+			project, name := contracts.ParseRoleClaimKey(key)
+			if project == contracts.NoProject || name != asked.Role {
+				continue
+			}
+			if shown, err := s.private.holds(key); err == nil && shown && s.shownRecipient(holder) != "" {
+				held = append(held, contracts.RoleTopicPrefix+key)
+			}
+		}
+	}
+	slices.Sort(held)
+	return held
+}
+
 func (s *roleSend) shownRecipient(id string) string {
-	readCtx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
+	return shownRecipient(s.ctx, s.d, s.scope, s.private, id)
+}
+
+func shownRecipient(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) string {
+	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
-	named, err := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, id)
+	named, err := sessionShown(readCtx, d, scope, hold, id)
 	if err == nil && named {
-		var hidden bool
-		hidden, err = s.private.hidesSession(s.d.sessions, s.d.known, id)
-		named = !hidden
+		named, err = holdShowsAgent(readCtx, d, hold, id)
 	}
 	if err != nil || !named {
 		return ""
@@ -427,13 +473,30 @@ func (s *roleSend) shownRecipient(id string) string {
 	return id
 }
 
+func sessionShown(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) (bool, error) {
+	named, err := scope.namesHolderConfirmed(ctx, d.sessions, id)
+	if err != nil || !named {
+		return false, err
+	}
+	hidden, err := hold.hidesSession(d.sessions, d.known, id)
+	return !hidden, err
+}
+
+func holdShowsAgent(ctx context.Context, d *listenerDeps, hold *privateHold, id string) (bool, error) {
+	if !hold.mayHide() {
+		return true, nil
+	}
+	return agentShows(d.handoff.agentEntry(ctx, id, hold), hold)
+}
+
 func (s *roleSend) shownHandoffError(err error) error {
 	var failed *handoffFailed
-	if !errors.As(err, &failed) || s.shownRecipient(failed.session) != "" {
+	if !errors.As(err, &failed) || shownHandoffRecipient(s.ctx, s.d, s.scope, s.private, failed.handoff) != "" {
 		return err
 	}
-	return hideHolder(s.d.delivery.logger, "listener's legion hand-off of a role message failed; its answer names no session", s.role, failed.session,
-		strings.ReplaceAll(err.Error(), failed.session, "(hidden)"), err)
+	session := failed.handoff.TargetSession
+	return hideHolder(s.d.delivery.logger, "listener's legion hand-off of a role message failed; its answer names no session", s.role, session,
+		strings.ReplaceAll(err.Error(), session, "(hidden)"), err)
 }
 
 func (s *roleSend) keepFailed(err error) {
@@ -690,6 +753,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 	}
 	past.keep.OriginDropped = originDropReport(*d.delivery, originCopyRoute, send.origin())
 	pastLate := false
+	var beyond pastPlanted
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {
 			resolvedAt = d.delivery.now()
@@ -722,7 +786,9 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				return
 			}
 			subject := contracts.LegacyAgentSubject(send.holder)
-			attempt, msgID, keep := past.forward(send.forwardedTo(send.holder), send.holder, subject, resolvedAt)
+			forwarded := send.forwardedTo(send.holder)
+			attempt, sentAs, keep := past.forward(forwarded, send.holder, subject, resolvedAt)
+			msgID := beyond.from(sentAs)
 			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
 			if past.msgID == "" && send.keep {
 				key := sendersKey(item.DedupeKey)
@@ -732,7 +798,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				}
 			}
 			if past.msgID == "" && attempt.Source == "dispatch" {
-				if err := d.client.FirstCopyTooLarge(attempt, msgID, keep); err != nil {
+				if err := d.roleFirstCopyTooLarge(ctx, send.holder, attempt, msgID, keep); err != nil {
 					send.refused(err)
 					return
 				}
@@ -769,6 +835,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			}
 			if err == nil {
 				send.record.charge.stored()
+				if ack.Duplicate && send.planted(ctx, ack.Sequence) {
+					send.settleForward(msgID)
+					beyond = pastPlanted{sentAs: sentAs, msgID: pastOtherMsgID(bus.KeyedMsgID(forwarded, subject), ack.Sequence)}
+					continue
+				}
 				answered, withdrawn := send.answeredLateForward(ctx, resolvedAt, attempt, msgID, past.keep, ack)
 				if answered {
 					return

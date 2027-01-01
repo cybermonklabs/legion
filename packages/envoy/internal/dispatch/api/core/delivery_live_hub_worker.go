@@ -148,6 +148,7 @@ type deliveryViewRead struct {
 	p0Read            int64
 	prs, runs         int
 	unfetchable       unfetchableCount
+	lastEventAt       *time.Time
 	lastError         *string
 	times             deliveryRecomputeTimes
 	marks             map[string]int
@@ -158,10 +159,10 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	h.mu.Lock()
 	spec, epoch, heard := view.spec, g.epoch, g.heard
 	h.mu.Unlock()
-	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: cause})
+	h.hooks.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: cause})
 
 	read, err := h.read(g, view, spec, epoch)
-	h.note(deliveryHubNote{what: "recompute read", view: spec.key, cause: cause, through: read.seq})
+	h.hooks.note(deliveryHubNote{what: "recompute read", view: spec.key, cause: cause, through: read.seq})
 
 	classes := spec.classes()
 	code, message, refused := classes.reads.refusal(err)
@@ -206,7 +207,7 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		}
 		view.settings, view.pop, view.pipe, view.readFrom = read.settings, read.pop, read.pipe, read.from
 		view.body, view.seq, view.changedAt = &read.body, read.seq, read.changedAt
-		view.from, view.at, view.expiry = read.from, read.at, read.expiry
+		view.unfetchable, view.from, view.at, view.expiry = read.unfetchable, read.from, read.at, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
 		sending := time.Now()
 		sent = h.sendLocked(g, view, checked, now)
@@ -217,7 +218,7 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		if !g.known {
 			kept := g.fresh
 			g.fresh = deliveryFreshnessHeard{
-				lastEventAt: read.settings.LastEventAt, lastReconcileAt: read.settings.LastReconcileAt,
+				lastEventAt: read.lastEventAt, lastReconcileAt: read.settings.LastReconcileAt,
 				lastError: read.lastError, unfetchable: read.unfetchable,
 			}
 			g.sent, g.known = g.verdictLocked(now), true
@@ -263,7 +264,7 @@ func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 		return read, err
 	}
 	read.seq, read.changedAt = head.Seq, head.At
-	h.note(deliveryHubNote{what: "recompute position", view: spec.key, through: read.seq})
+	h.hooks.note(deliveryHubNote{what: "recompute position", view: spec.key, through: read.seq})
 	h.mu.Lock()
 	view.readingSeq, view.reading = read.seq, true
 	for sub := range view.subs {
@@ -330,7 +331,8 @@ func (h *DeliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 }
 
 func (read *deliveryViewRead) noteSight(pop deliveryPopulation) {
-	read.lastError = read.settings.LastError
+	read.lastEventAt, read.lastError = read.settings.LastEventAt, read.settings.LastError
+	read.settings.LastEventAt = SeenDeliveryEventAt(pop.missesProject, read.lastEventAt)
 	read.settings.LastError = SeenDeliveryError(pop.missesProject, read.lastError)
 }
 
@@ -419,7 +421,7 @@ func (h *DeliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	view.computing = true
 	spec, settings, pop, pipe := view.spec, view.settings, view.pop, view.pipe
 	h.mu.Unlock()
-	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: deliveryCauseExpiry})
+	h.hooks.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: deliveryCauseExpiry})
 
 	now := h.Clock.Now()
 	var times deliveryRecomputeTimes
@@ -484,7 +486,7 @@ func (h *DeliveryHub) finishRecompute(spec deliveryLiveSpec, cause string, start
 		ms(times.read), ms(times.compute), ms(times.encode), ms(times.revision), ms(times.diff),
 		ms(board.cards), ms(board.priority), ms(board.telemetry), ms(board.wait), ms(other),
 		recomputeMarks(marks))
-	h.note(deliveryHubNote{what: "recompute end", view: spec.key, cause: cause, sent: sent})
+	h.hooks.note(deliveryHubNote{what: "recompute end", view: spec.key, cause: cause, sent: sent})
 }
 
 func recomputeMarks(marks map[string]int) string {
@@ -529,20 +531,28 @@ func (h *DeliveryHub) joinedUncheckedLocked(g *hubGeneration, sub *deliverySub, 
 
 func (h *DeliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 	sent := h.answerBodyLocked(sub)
-	if sub.needsVerdict {
-		sub.needsVerdict = false
-		if g.known {
-			sub.conn.Send(g.freshnessFrameLocked(g.sent, g.missesLocked(sub.conn, sub.epoch)))
-		}
+	misses := g.missesLocked(sub.conn, sub.epoch)
+	owed := g.countAnsweredLocked(sub) && misses || sub.needsVerdict
+	sub.needsVerdict = false
+	if owed && g.known {
+		g.sendFreshnessLocked(sub.conn, misses)
 	}
 	return sent
+}
+
+func (sub *deliverySub) position() (seq int64, changedAt *time.Time) {
+	if sub.missesProject {
+		return 0, nil
+	}
+	return sub.view.seq, sub.view.changedAt
 }
 
 func (h *DeliveryHub) answerBodyLocked(sub *deliverySub) bool {
 	view := sub.view
 	sub.told = apicode.Code{}
+	seq, changedAt := sub.position()
 	if sub.needsSnapshot {
-		sub.conn.Send(view.body.snapshot(sub.id, view.seq, view.changedAt))
+		sub.conn.Send(view.body.snapshot(sub.id, seq, changedAt))
 		sub.revs, sub.needsSnapshot = view.body.revs, false
 		return true
 	}
@@ -550,7 +560,7 @@ func (h *DeliveryHub) answerBodyLocked(sub *deliverySub) bool {
 	if !changed {
 		return false
 	}
-	delta.Sub, delta.Seq, delta.ChangedAt = sub.id, strconv.FormatInt(view.seq, 10), view.changedAt
+	delta.Sub, delta.Seq, delta.ChangedAt = sub.id, strconv.FormatInt(seq, 10), changedAt
 	sub.conn.Send(delta)
 	sub.revs = view.body.revs
 	return true

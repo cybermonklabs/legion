@@ -22,10 +22,7 @@ func TestHistoricalDispatchMailRollbackRefuses(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			down, err := migrationFiles.ReadFile("migrations/" + name + ".down.sql")
 			require.NoError(t, err)
-			tx, err := database.Pool.Begin(ctx)
-			require.NoError(t, err)
-			defer tx.Rollback(ctx)
-			_, err = tx.Exec(ctx, string(down))
+			err = runScript(ctx, database, string(down))
 			require.True(t, ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState),
 				"PostgreSQL cannot prove that the broker copy is settled or that release cannot repeat: %v", err)
 		})

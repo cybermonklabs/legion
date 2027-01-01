@@ -146,7 +146,7 @@ func (s *cutStand) requireNothingCut(t *testing.T) {
 
 func newListsStand(t *testing.T) *cutStand {
 	t.Helper()
-	s := newCutStandOn(t, nativeBuild(""))
+	s := newCutStandOn(t, deployedTimesBuild())
 	s.startCutting(t, s.withEntries(twoLists()...)...)
 	if _, err := s.db.Exec(t.Context(), `create table finished_looks (session text not null, generation text not null);
 		create function note_finished_look() returns trigger language plpgsql security definer set search_path from current as $$

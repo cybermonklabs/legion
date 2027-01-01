@@ -47,16 +47,6 @@ func (r *passRig) plants(t *testing.T, subject string, data []byte, msgID string
 	return ack.Sequence
 }
 
-func (r *passRig) drainsItsLane(t *testing.T) {
-	t.Helper()
-	if err := drainKeptRole(testwait.Context(t), *r.deps.delivery, passRole, time.Now); err != nil {
-		t.Fatalf("drain the role's kept lane: %v", err)
-	}
-	if head, err := readKeptLaneHead(testwait.Context(t), r.harness.client, keptLane{role: passRole}); err != nil || head.left {
-		t.Fatalf("the drain left the lane %+v (%v), want it drained", head, err)
-	}
-}
-
 func TestAKeptMessagePassesACopyThatCannotBeItsOwn(t *testing.T) {
 	t.Parallel()
 	const ordinary, minted, daemon, older, post = "own-key-", bus.PublishDedupePrefix, "legion-outbox:", "older-", "dispatch-post-"
@@ -67,28 +57,49 @@ func TestAKeptMessagePassesACopyThatCannotBeItsOwn(t *testing.T) {
 		forward.DedupeKey += "-other"
 		return marshalListenerEnvelope(t, forward)
 	}}
-	for _, row := range []struct {
+	forged := plantedCopy{"a copy with a forged source", agent, func(t *testing.T, forward contracts.Envelope) []byte {
+		forward.Source = "github"
+		return marshalListenerEnvelope(t, forward)
+	}}
+	otherWords := plantedCopy{"its own key with other words", agent, marshalListenerEnvelope}
+	const gone = "a copy that left the stream"
+	left := plantedCopy{gone, agent, marshalListenerEnvelope}
+	type keptRow struct {
 		name, key string
 		planted   []plantedCopy
 		conflict  bool
-	}{
-		{"an ordinary key", ordinary, []plantedCopy{undecodable}, false},
-		{"an ordinary key", ordinary, []plantedCopy{elsewhere}, false},
-		{"an ordinary key", ordinary, []plantedCopy{another}, false},
-		{"an ordinary key, twice", ordinary, []plantedCopy{undecodable, elsewhere}, false},
-		{"the daemon's key", daemon, []plantedCopy{undecodable}, false},
-		{"the daemon's key", daemon, []plantedCopy{elsewhere}, false},
-		{"a copy that an older listener kept", older, []plantedCopy{undecodable}, false},
-		{"a copy that an older listener kept", older, []plantedCopy{elsewhere}, false},
-		{"Dispatch's post", post, []plantedCopy{undecodable}, false},
-		{"Dispatch's post", post, []plantedCopy{elsewhere}, false},
-		{"a minted key", minted, []plantedCopy{another}, false},
-		{"a minted key", minted, []plantedCopy{undecodable}, true},
-		{"a minted key", minted, []plantedCopy{elsewhere}, true},
-	} {
-		t.Run(row.name+", "+row.planted[len(row.planted)-1].name, func(t *testing.T) {
+		checked   bool
+	}
+	rows := []keptRow{
+		{"an ordinary key", ordinary, []plantedCopy{undecodable}, false, false},
+		{"an ordinary key", ordinary, []plantedCopy{elsewhere}, false, false},
+		{"an ordinary key", ordinary, []plantedCopy{another}, false, false},
+		{"an ordinary key, twice", ordinary, []plantedCopy{undecodable, elsewhere}, false, false},
+		{"the daemon's key", daemon, []plantedCopy{undecodable}, false, false},
+		{"the daemon's key", daemon, []plantedCopy{elsewhere}, false, false},
+		{"a copy that an older listener kept", older, []plantedCopy{undecodable}, false, false},
+		{"a copy that an older listener kept", older, []plantedCopy{elsewhere}, false, false},
+		{"Dispatch's post", post, []plantedCopy{undecodable}, false, false},
+		{"Dispatch's post", post, []plantedCopy{elsewhere}, false, false},
+		{"a minted key", minted, []plantedCopy{another}, false, false},
+		{"a minted key", minted, []plantedCopy{undecodable}, true, false},
+		{"a minted key", minted, []plantedCopy{elsewhere}, true, false},
+		{"a minted key", minted, []plantedCopy{forged, undecodable}, false, true},
+	}
+	for _, checked := range []bool{false, true} {
+		rows = append(rows, keptRow{"a minted key", minted, []plantedCopy{otherWords}, true, checked},
+			keptRow{"a minted key", minted, []plantedCopy{left}, true, checked})
+	}
+	for _, other := range []plantedCopy{forged, undecodable, another, elsewhere} {
+		rows = append(rows, keptRow{"a minted key", minted, []plantedCopy{other}, false, true})
+	}
+	for _, row := range rows {
+		t.Run(fmt.Sprintf("%s, %s, source check %t", row.name, row.planted[len(row.planted)-1].name, row.checked), func(t *testing.T) {
 			t.Parallel()
-			rig := newPassRig(t)
+			rig := newSourceRulePassRig(t, row.checked)
+			if row.checked {
+				addStreamSubject(t, rig.harness.client.JS(), "notifications.envoy.notice.>")
+			}
 			item := passEnvelope(passRole, "agent", passSender, row.key+id.New(), "the kept message")
 			keep := func() string {
 				return rig.route(t, rig.token, item, nil).require(t, "the message for a silent holder", http.StatusAccepted).taken.EventID
@@ -126,15 +137,20 @@ func TestAKeptMessagePassesACopyThatCannotBeItsOwn(t *testing.T) {
 			planted := 0
 			first := msgID
 			for _, other := range row.planted {
-				msgID = pastOtherMsgID(first, rig.plants(t, other.subject, other.data(t, forward), msgID))
-				if other.subject == agent {
+				seq := rig.plants(t, other.subject, other.data(t, forward), msgID)
+				msgID = pastOtherMsgID(first, seq)
+				if other.name == gone {
+					if err := rig.harness.client.JS().DeleteMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t))); err != nil {
+						t.Fatalf("take the planted copy out of the stream: %v", err)
+					}
+				} else if other.subject == agent {
 					planted++
 				}
 			}
 			item.EventID = keep()
 			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
 			rig.comesBack(t)
-			rig.drainsItsLane(t)
+			rig.requireDrained(t, *rig.deps.delivery)
 			sent := rig.stored(t, agent)[planted:]
 			if row.conflict {
 				if len(sent) != 0 {
@@ -181,7 +197,7 @@ func TestAKeptRepeatIsNotHeldUpByARecordOfACopyThatCannotBeItsOwn(t *testing.T) 
 			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
 			rig.deps.delivery.dedupeCache.RecordForward(forwardDigest(passHolder, first.SourceSession, first.DedupeKey, first), passHolder, planted)
 			rig.comesBack(t)
-			rig.drainsItsLane(t)
+			rig.requireDrained(t, *rig.deps.delivery)
 			if after := rig.stored(t, agent); len(after) != before {
 				t.Fatalf("the holder's subject holds %d messages, want the %d from before: the message came once already", len(after), before)
 			}
@@ -226,7 +242,7 @@ func TestAKeptSendIsHeldToTheFormThatItsHolderGets(t *testing.T) {
 			}
 			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
 			rig.comesBack(t)
-			rig.drainsItsLane(t)
+			rig.requireDrained(t, *rig.deps.delivery)
 			forwards := rig.forwards(t, passHolder)
 			if len(forwards) != 2 || forwards[1].EventID != accepted.EventID || forwards[1].DedupeKey != roleForwardDedupePrefix+key {
 				t.Fatalf("the holder was sent %d messages, want two and the one at the limit under %s", len(forwards), roleForwardDedupePrefix+key)
@@ -473,6 +489,7 @@ func eachMessageArrivesOncePastEachChain(t *testing.T, sends keyedSends, chains 
 		t.Run("one server", func(t *testing.T) {
 			t.Parallel()
 			rig := newSizedRig(t, options...)
+			startWalksThatOnlyClaimsWake(t, rig.cfg)
 			for n, chain := range part {
 				t.Run(strings.Join(append([]string{"behind"}, chain...), ", "), func(t *testing.T) {
 					t.Parallel()
@@ -628,7 +645,7 @@ func TestARecordOfAnotherSessionsCopyIsNoDelivery(t *testing.T) {
 	rig.deps.delivery.dedupeCache.Record(bus.MsgIDKey(item), passHolder)
 	rig.deps.delivery.dedupeCache.RecordForward(forwardDigest(passHolder, item.SourceSession, item.DedupeKey, item), passHolder, planted)
 	rig.comesBack(t)
-	rig.drainsItsLane(t)
+	rig.requireDrained(t, *rig.deps.delivery)
 	if got := rig.forwards(t, passHolder); len(got) != 1 || got[0].EventID != item.EventID {
 		t.Fatalf("the holder's subject holds %+v, want the kept message", got)
 	}
@@ -834,7 +851,7 @@ func testTheRouteAndTheDrainFindOneMessagePastWithdrawnCopies(t *testing.T, opti
 					continue
 				}
 				keepUnderCallersKey(t, rig.harness.client, passRole, message(words), bus.Keep{})
-				rig.drainsItsLane(t)
+				rig.requireDrained(t, *rig.deps.delivery)
 			}
 			stored, err := readStoredFrom(testwait.Context(t), rig.harness.client, agent, last+1)
 			if err != nil {

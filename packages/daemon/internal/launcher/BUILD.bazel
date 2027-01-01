@@ -1,4 +1,20 @@
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The live cases need the launcher's guard to run as the first process of its own container.
+# Ordinary runs skip them unless the live-test opt-in is set.
+# keep
+LIVE_TESTS = [
+    "TestControllerPodMemoryGuardLiveSandbox",
+    "TestIssuePodMemoryGuardLiveSandbox",
+]
+
+# keep
+CONTROLLER_MEMORYGUARD_TESTS = [
+    "TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall",
+    "TestControllerPodMemoryGuardEndsTheLargestWhenTheReadingJumpsAboveTheMark",
+    "TestControllerPodMemoryGuardRunsOnlyInTheContainersFirstProcess",
+]
 
 # keep
 POOL_WSS_TESTS = [
@@ -20,6 +36,7 @@ go_library(
         "gitpack.go",
         "homelayers.go",
         "launcher.go",
+        "launchrules.go",
         "layout.go",
         "leakcheck.go",
         "memoryguard.go",
@@ -70,6 +87,7 @@ go_library(
         "//packages/daemon/internal/redial",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/omprules",
         "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
@@ -155,6 +173,7 @@ go_test(
         "agentlogin_test.go",
         "agentorders_test.go",
         "agentprocess_test.go",
+        "agentreports_test.go",
         "agentroute_test.go",
         "agentrun_test.go",
         "agentstart_test.go",
@@ -180,13 +199,14 @@ go_test(
         "homelayers_test.go",
         "issue_disk_test.go",
         "launcher_test.go",
+        "launchfiles_test.go",
+        "launchrules_test.go",
         "leak_check_test.go",
         "main_test.go",
         "memoryguard_agent_test.go",
         "memoryguard_census_test.go",
         "memoryguard_linux_test.go",
         "memoryguard_live_test.go",
-        "memoryguard_reaping_test.go",
         "memoryguard_test.go",
         "memoryguard_warmup_test.go",
         "memoryguard_watchman_test.go",
@@ -228,6 +248,7 @@ go_test(
         "testpg_recovery_test.go",
         "testpg_reset_line_test.go",
         "testpg_test.go",
+        "unsaved_test.go",
         "virtual_test.go",
         "volumedelete_deleter_test.go",
         "volumedelete_reply_test.go",
@@ -251,7 +272,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(POOL_WSS_TESTS),
+        anchored(POOL_WSS_TESTS + CONTROLLER_MEMORYGUARD_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -277,6 +298,7 @@ go_test(
     tools = [
         "git",
         "jj",
+        "omp",
         "postgresql_server",
         "tar",
         "watchman",
@@ -294,17 +316,20 @@ go_test(
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/memoryguard",
+        "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/omprules",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stream/transport",
+        "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
@@ -314,6 +339,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/launcherwire",
+        "//packages/envoy/legionacp",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
@@ -359,4 +385,37 @@ go_test_part(
         "jj",
         "watchman",
     ],
+)
+
+# The controller guard cases use fixture cgroup files and need no user namespace.
+# keep
+go_test_part(
+    name = "launcher_controller_memoryguard_test",
+    size = "small",
+    timeout = "short",
+    of = "launcher_test",
+    args = [
+        "-test.run",
+        anchored(CONTROLLER_MEMORYGUARD_TESTS),
+    ],
+    deadline = 60,
+    env = {},
+    race = "on",
+    services = [],
+    tags = ["x86_64"],
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# On demand: build launcher_live_binary, set LEGION_MEMORY_GUARD_LIVE=1, and run it
+# as PID 1 in its own gVisor container with a cgroup v1 memory limit and python3.
+# Use -test.run to name the test and set its scenario from memoryguard_live_test.go.
+# launcher_controller_memoryguard_test uses fixture cgroup files in CI.
+# keep
+go_test_by_hand(
+    name = "launcher_live",
+    of = "launcher_test",
+    tests = LIVE_TESTS,
 )

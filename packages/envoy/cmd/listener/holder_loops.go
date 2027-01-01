@@ -54,8 +54,7 @@ func (h *holderLoops) start(ctx context.Context) []<-chan struct{} {
 			},
 		}),
 		d.registry.StartInterestMarkerCollector(ctx, d.client.JS, 5*time.Minute),
-		startKeptRoleSweep(ctx, *d.delivery, roleWakeInterval,
-			sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)),
+		startKeptRoleSweep(ctx, *d.delivery),
 		startSessionConsumerSweep(ctx, clock.Real(), d.consumers, d, h.sweep,
 			h.sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), h.sessionConsumerSweepInterval)),
 	}

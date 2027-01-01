@@ -1,6 +1,6 @@
 /*
  * disposable: the helper that the prepush strace control's overlay of the leak guard's push tests
- * runs before the shared leak check reads its update lines (scripts/e2e/docs/prepush-strace-helpers.md).
+ * runs before the shared leak check reads its update lines.
  *
  *   disposable
  *

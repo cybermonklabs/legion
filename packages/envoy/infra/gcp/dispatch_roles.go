@@ -183,15 +183,15 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 	return resolved, nil
 }
 
-const dispatchConnectionsPerPod = 141
+const dispatchConnectionsPerPod = 143
+
+const dispatchWorkerLeaseCallers = 52
 
 const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
 
 const dispatchSharedPoolSetting = "DISPATCH_POOL_SIZE_SHARED"
 
 const dispatchIndexBuildConnections = 6
-
-const dispatchWorkerLeaseCallers = 50
 
 type dispatchPoolRow struct {
 	name         string

@@ -9,6 +9,8 @@ package access_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -20,15 +22,21 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // - withinProjectScope, for a comment on the private project's issue: 403 PROJECT_SCOPE, the
@@ -97,9 +105,10 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		rig.RefusedAsMissing(t, []string{private}, http.StatusNotFound, "PROJECT_NOT_FOUND", apitest.PrivateTestProject, apitest.MissingProject,
 			ask(apitest.ScopedToken, apitest.PrivateTestProject), ask(apitest.ScopedToken, apitest.MissingProject))
 		apitest.RequireTaken(t, "the question of the token that names the private project", ask(apitest.NamingToken, apitest.PrivateTestProject)(), http.StatusCreated)
-		apitest.RequireTaken(t, "a person's question of a project that does not exist", rig.AsPerson(t, http.MethodPost, "/api/v2/going-requests", map[string]any{
-			"words": "What is going on there?", "project": apitest.MissingProject,
-		}), http.StatusCreated)
+		missing := rig.AsPerson(t, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "What is going on there?", "project": apitest.MissingProject})
+		if code, _ := testserver.RefusalOf(t, missing); missing.Code != http.StatusNotFound || code != "PROJECT_NOT_FOUND" {
+			t.Errorf("a person's question of a project that does not exist: %d %s, want 404 PROJECT_NOT_FOUND", missing.Code, missing.Body.String())
+		}
 	})
 }
 
@@ -221,16 +230,16 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 		read       func(tx pgx.Tx, caller core.ProjectTie, key string) error
 	}{
 		{"readCreateParent", "PARENT_INPUT", func(tx pgx.Tx, caller core.ProjectTie, key string) error {
-			_, _, err := core.ReadCreateParentForTest(ctx, tx, caller, key)
+			_, _, err := issuekit.ReadCreateParentForTest(ctx, tx, caller, key)
 			return err
 		}},
 		{"validateIssueParent", "PARENT_INPUT", func(tx pgx.Tx, caller core.ProjectTie, key string) error {
-			return core.ValidateIssueParentForTest(ctx, tx, own, caller, key)
+			return issuekit.ValidateIssueParentForTest(ctx, tx, own, caller, key)
 		}},
 		{"writeBlockedBy", "BLOCKED_BY_INPUT", func(tx pgx.Tx, caller core.ProjectTie, key string) error {
-			return core.WriteBlockedByForTest(ctx, tx, nil, own, apitest.BrokerTestProject, caller, *core.NewIssueWaitsInputForTest(core.IssueWaitsInputFieldsForTest{
+			return issuekit.WriteBlockedByForTest(ctx, tx, nil, own, apitest.BrokerTestProject, caller, *core.NewIssueWaitsInputForTest(core.IssueWaitsInputFieldsForTest{
 				Targets: []string{key}, Provided: true, Field: core.BlockedByMemberForTest,
-			}))
+			}), nil)
 		}},
 	} {
 		t.Run(site.name, func(t *testing.T) {
@@ -447,14 +456,20 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 		apitest.RequireTaken(t, "the retraction of the token that names the private project", retract(apitest.NamingToken, result, "The run was against the wrong commit.")(), http.StatusCreated)
 	})
 
-	t.Run("the unlisted person's token naming the private project records on k1, and its retraction answers as a missing result", func(t *testing.T) {
+	t.Run("the unlisted person's token naming the private project is answered as by a missing check and a missing result", func(t *testing.T) {
 		testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 		unlisted := rig.NamingTokenOf(apitest.UnlistedPerson)
-		recorded := rig.Send(t, unlisted, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil))
-		apitest.RequireTaken(t, "the unlisted person's token's result on k1", recorded, http.StatusCreated)
+		record := func(token, check string) func() *httptest.ResponseRecorder {
+			return func() *httptest.ResponseRecorder {
+				return rig.Send(t, token, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody(check, "pass", apitest.NewHeadCommit, nil))
+			}
+		}
+		rig.RefusedAsMissing(t, []string{own, parent}, http.StatusBadRequest, "UNKNOWN_CHECK", "k1", "k9", record(unlisted, "k1"), record(unlisted, "k9"))
+		recorded := record(apitest.NamingToken, "k1")()
+		apitest.RequireTaken(t, "the member's token's result on k1", recorded, http.StatusCreated)
 		result := apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result
 		if result.CheckIssueKey != parent {
-			t.Fatalf("the unlisted person's token's result is on the check of %s, want the check of %s", result.CheckIssueKey, parent)
+			t.Fatalf("the member's token's result is on the check of %s, want the check of %s", result.CheckIssueKey, parent)
 		}
 		retract := func(id string) func() *httptest.ResponseRecorder {
 			return func() *httptest.ResponseRecorder {
@@ -754,6 +769,13 @@ func TestWriteAudienceHidesChildFactsOutsideTheWritersProjects(t *testing.T) {
 	const restrictedPerson = "bob@example.com"
 	apitest.SeedExec(t, rig.Database, "add a person who can write public issues",
 		`insert into people (email, member_kind) values ($1, 'full')`, restrictedPerson)
+	for session, project := range map[string]string{
+		architect: apitest.BrokerTestProject, ordinaryRecipient: apitest.BrokerTestProject,
+		privateObserver: apitest.PrivateTestProject, childArchitect: apitest.PrivateTestProject,
+	} {
+		apitest.SeedExec(t, rig.Database, "record the project that the recipient session works in",
+			`insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
+	}
 	for _, row := range []struct {
 		name                                         string
 		privateParent, seesBoth, architectLacksScope bool
@@ -878,6 +900,57 @@ func TestWriteAudienceHidesChildFactsOutsideTheWritersProjects(t *testing.T) {
 	}
 }
 
+func TestAKeptWriteAnswerLeavesOutAChildFactOnceItsChildIsHidden(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		Settle:            time.Hour,
+		IssuesTestOptions: apitest.IssuesTestOptions{ParentStatusRuleProjects: []string{apitest.BrokerTestProject, apitest.PrivateTestProject}},
+	})
+	const restrictedPerson = "bob@example.com"
+	apitest.SeedExec(t, rig.Database, "add a person who can write public issues",
+		`insert into people (email, member_kind) values ($1, 'full')`, restrictedPerson)
+	parent := rig.Issue(t, apitest.BrokerTestProject, "kept answer parent", nil)
+	child := rig.Issue(t, apitest.PrivateTestProject, "kept answer child", map[string]any{"parent": parent})
+	written := rig.Issue(t, apitest.BrokerTestProject, "kept answer public grandchild", map[string]any{"parent": child})
+	apitest.SeedExec(t, rig.Database, "close the child and grandchild before reopening the grandchild",
+		`update issues set status = 'done', closed_at = now() where key = any($1)`, []string{child, written})
+	from := apitest.LastEventID(t, rig.Database)
+	key := uuid.NewString()
+	send := func() *httptest.ResponseRecorder {
+		request := apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPatch, "/api/v1/issues/"+written, map[string]any{"status": "in_progress"}, "", ""), restrictedPerson)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.Serve(request)
+	}
+	first := send()
+	apitest.RequireTaken(t, "move the public issue into work while no project is private", first, http.StatusOK)
+	var childFactID int64
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select id from events where id > $1 and issue_key = $2 and type = 'child.status'
+		and payload->>'child_key' = $3
+	`, from, parent, child).Scan(&childFactID); err != nil {
+		t.Fatalf("committed child fact for %s about %s: %v", parent, child, err)
+	}
+	named := func(response *httptest.ResponseRecorder) bool {
+		t.Helper()
+		answer := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, response).Recipients
+		if answer == nil {
+			t.Fatalf("write returned no audience: %s", response.Body.String())
+		}
+		return slices.Contains(answer.EventIDs, childFactID)
+	}
+	if !named(first) {
+		t.Fatalf("while no project is private, the write answer lacks child fact %d: %s", childFactID, first.Body.String())
+	}
+	rig.MakePrivate(t)
+	again := send()
+	if again.Code != http.StatusOK || !apitest.Replayed(again) {
+		t.Fatalf("the repeat once %s is private: %d %s, want the kept answer", apitest.PrivateTestProject, again.Code, again.Body.String())
+	}
+	if named(again) {
+		t.Errorf("once %s is private, the kept answer still names child fact %d about %s: %s", apitest.PrivateTestProject, childFactID, child, again.Body.String())
+	}
+}
+
 func TestWriteAudienceIsUnknownWhileAChildFactWaitsForItsArchitect(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour})
@@ -997,11 +1070,19 @@ func TestWriteAudienceFiltersHiddenChildEventsAndUnnamedPeopleTogether(t *testin
 		})
 		return selected, errors.New("recipient resolution incomplete")
 	}
+	from := apitest.LastEventID(t, rig.Database)
 	request := apitest.BrokerRequest(t, http.MethodPatch, "/api/v1/issues/"+written, map[string]any{"status": "in_progress"}, "", "")
 	response := rig.Serve(apitest.WithPerson(request, apitest.AccessRestricted))
 	apitest.RequireTaken(t, "reopen the visible grandchild", response, http.StatusOK)
-	if visibleID == 0 || childFactID == 0 || unresolvedID == 0 {
-		t.Fatalf("expected three committed events: visible=%d hidden child fact=%d unresolved private update=%d", visibleID, childFactID, unresolvedID)
+	if unresolvedID == 0 {
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
+			select id from events where id > $1 and issue_key = $2 and type = 'issue.updated'
+		`, from, child).Scan(&unresolvedID); err != nil {
+			t.Fatalf("committed update of the private child %s: %v", child, err)
+		}
+	}
+	if visibleID == 0 || childFactID == 0 {
+		t.Fatalf("expected the visible event and the child fact to reach the resolver: visible=%d hidden child fact=%d", visibleID, childFactID)
 	}
 	answer := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, response).Recipients
 	if answer == nil {
@@ -1018,5 +1099,179 @@ func TestWriteAudienceFiltersHiddenChildEventsAndUnnamedPeopleTogether(t *testin
 	}
 	if !audienceNamesRecipient(answer, "person", apitest.AccessRestricted) || audienceNamesRecipient(answer, "person", apitest.AccessFull) {
 		t.Errorf("recipients %v, want %s named and %s absent", answer.Items, apitest.AccessRestricted, apitest.AccessFull)
+	}
+}
+
+func TestAWriterWhoDoesNotSeeTheParentReplacesItAndNeverRemovesIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	above := rig.Issue(t, apitest.PrivateTestProject, "Above a public issue", nil)
+	beside := rig.Issue(t, apitest.BrokerTestProject, "Another public issue", nil)
+	below := rig.Issue(t, apitest.BrokerTestProject, "Below a private issue", map[string]any{"parent": above})
+	rig.MakePrivate(t)
+	for _, write := range []struct {
+		version, writer  string
+		parent           any
+		answered, stored string
+	}{
+		{"v1", apitest.UnlistedPerson, nil, `null`, above},
+		{"v2", apitest.UnlistedPerson, nil, `null`, above},
+		{"v2", apitest.UnlistedPerson, beside, `"` + beside + `"`, beside},
+		{"v2", apitest.BrokerTestPerson, above, `"` + above + `"`, above},
+		{"v2", apitest.BrokerTestPerson, nil, `null`, ""},
+	} {
+		what := fmt.Sprintf("%s sends the parent %v by %s", write.writer, write.parent, write.version)
+		answer := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/"+write.version+"/issues/"+below,
+			map[string]any{"parent": write.parent, "title": "Below, as " + what}, write.writer)
+		apitest.RequireTaken(t, what, answer, http.StatusOK)
+		body := answer.Body.String()
+		if !strings.Contains(body, `"parent":`+write.answered) || write.writer == apitest.UnlistedPerson && strings.Contains(body, above) {
+			t.Errorf("%s: %s, want the parent %s and no word of a hidden one", what, body, write.answered)
+		}
+		if stored := apitest.CountRows(t, rig.Database, "select count(*) from issues where key = $1 and coalesce(parent_key, '') = $2", below, write.stored); stored != 1 {
+			t.Errorf("%s: %s does not have the parent %q", what, below, write.stored)
+		}
+	}
+}
+
+func TestAClearOfTheParentAnswersAsWithNoParentWhereItsWriterDoesNotSeeIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	above := rig.Issue(t, apitest.PrivateTestProject, "Above public issues", nil)
+	beside := rig.Issue(t, apitest.BrokerTestProject, "Beside the public issues", nil)
+	issues := map[string]map[bool]string{}
+	for _, state := range []string{"open", "closed", "Legion's"} {
+		issues[state] = map[bool]string{}
+		for _, hidden := range []bool{true, false} {
+			fields := map[string]any{}
+			if hidden {
+				fields["parent"] = above
+			}
+			if state == "Legion's" {
+				fields["labels"] = []string{"legion"}
+			}
+			key := rig.Issue(t, apitest.BrokerTestProject, fmt.Sprintf("An issue %s below a private one: %t", state, hidden), fields)
+			if state == "closed" {
+				apitest.RequireTaken(t, "close "+key, rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}), http.StatusOK)
+			}
+			issues[state][hidden] = key
+		}
+	}
+	rig.MakePrivate(t)
+	type outcome struct {
+		status, events int
+		code           string
+		moved, updated bool
+	}
+	for _, state := range []string{"open", "closed", "Legion's"} {
+		for _, field := range []string{"", "rank", "title", "status"} {
+			for _, version := range []string{"v1", "v2"} {
+				more, want := map[string]any{}, outcome{status: http.StatusOK, events: 1, moved: true, updated: true}
+				if state == "closed" {
+					want = outcome{status: http.StatusConflict, code: "ISSUE_CLOSED"}
+				}
+				switch field {
+				case "rank":
+					more[field] = map[string]any{map[string]string{"v1": "after", "v2": "before"}[version]: beside}
+				case "title":
+					more[field] = "The same parent, by " + version
+				case "status":
+					more[field] = map[string]string{"v1": "todo", "v2": "backlog"}[version]
+				}
+				answers := map[bool]outcome{}
+				for hidden, key := range issues[state] {
+					body := maps.Clone(more)
+					body["parent"] = nil
+					read := func() (seq int64, updated time.Time, events int) {
+						if err := rig.Database.Pool.QueryRow(t.Context(), `select last_seq, updated_at, (select count(*) from events where issue_key = key)
+							from issues where key = $1`, key).Scan(&seq, &updated, &events); err != nil {
+							t.Fatal(err)
+						}
+						return seq, updated, events
+					}
+					seq, updated, events := read()
+					answer := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/"+version+"/issues/"+key, body, apitest.UnlistedPerson)
+					afterSeq, afterUpdated, afterEvents := read()
+					refusal := struct{ Code string }{}
+					if answer.Code != http.StatusOK {
+						refusal = apitest.DecodeBody[struct{ Code string }](t, answer)
+					}
+					answers[hidden] = outcome{status: answer.Code, code: refusal.Code, events: afterEvents - events, moved: afterSeq > seq, updated: afterUpdated.After(updated)}
+					if strings.Contains(answer.Body.String(), above) {
+						t.Errorf("%s of %v to an issue that is %s names the parent that its writer does not see: %s", version, body, state, answer.Body)
+					}
+				}
+				if answers[true] != want || answers[false] != want {
+					t.Errorf("%s with %v beside a null parent, on an issue that is %s: %+v below a hidden parent and %+v with no parent, want %+v for both",
+						version, more, state, answers[true], answers[false], want)
+				}
+			}
+		}
+		if stored := apitest.CountRows(t, rig.Database, "select count(*) from issues where key = $1 and parent_key = $2", issues[state][true], above); stored != 1 {
+			t.Errorf("the issue that is %s lost the parent that its writer does not see", state)
+		}
+	}
+}
+
+func TestTheCheckOfAClearAnswersAsWithNoParentWhereItsCallerDoesNotSeeIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	above := rig.Issue(t, apitest.PrivateTestProject, "Above a checked issue", nil)
+	below := rig.Issue(t, apitest.BrokerTestProject, "Checked below a private issue", map[string]any{"parent": above})
+	alone := rig.Issue(t, apitest.BrokerTestProject, "Checked with no parent", nil)
+	blocker := rig.Issue(t, apitest.BrokerTestProject, "Waited for", nil)
+	rig.MakePrivate(t)
+	patch := testserver.IntrospectionRoute(t, api.ServerRoutesForTest(rig.Served), "PATCH /api/v2/issues/{key}")
+	outsider := apitest.CredentialClass{Name: "a person who is not on the list", Request: func(t *testing.T, method, path string, body any) *http.Request {
+		return apitest.NewDispatchRequest(t, method, path, body, apitest.UnlistedPerson)
+	}}
+	for _, key := range []string{below, alone} {
+		advice := testserver.DirectStepAdvice(t, rig.BrokerTokenRig, outsider, *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
+			Route: &patch, Path: "/api/v2/issues/" + key, Values: core.StepPathForTest{"key": key}, Body: []byte(`{"parent":null,"blocked_by":["` + blocker + `"]}`),
+		}))
+		if advice.Step.Verdict != "at-call" || advice.Step.Reason != "RULE_AT_CALL" || strings.Contains(advice.Raw, above) {
+			t.Errorf("the check of a null parent beside a blocker for %s answers %s, want a rule that the call itself judges and no word of %s", key, advice.Raw, above)
+		}
+	}
+}
+
+func TestAParentSetWhileAClearOfItWaitsIsNotRemoved(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	above := rig.Issue(t, apitest.PrivateTestProject, "Set above a public issue", nil)
+	key := rig.Issue(t, apitest.BrokerTestProject, "Moved below a private issue", nil)
+	rig.MakePrivate(t)
+	holder, err := rig.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if err := store.LockOwner(t.Context(), holder, store.IssueOwner(key)); err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"parent": nil}, apitest.UnlistedPerson)
+	}()
+	if early, ended, _ := storetest.AwaitOwnerLockWaiter(t, rig.Database, "the clear", answered); ended {
+		t.Fatalf("the clear answered %d %s while its issue was held", early.Code, early.Body)
+	}
+	if _, err := holder.Exec(t.Context(), `update issues set parent_key = $2 where key = $1`, key, above); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	answer := testwait.Receive(t, "the clear's answer", answered)
+	apitest.RequireRefused(t, answer, http.StatusConflict, "PARENT_CONTENDED")
+	if body := answer.Body.String(); strings.Contains(body, above) || strings.Contains(body, "'s parent") {
+		t.Errorf("the refused clear tells its writer of a parent that they do not see: %s", body)
+	}
+	if stored := apitest.CountRows(t, rig.Database, "select count(*) from issues where key = $1 and parent_key = $2", key, above); stored != 1 {
+		t.Errorf("the clear removed a parent that was set after it read the issue")
 	}
 }

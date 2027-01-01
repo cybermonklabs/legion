@@ -241,7 +241,7 @@ func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, eff
 		} else if !errors.Is(err, nats.ErrMsgNotFound) {
 			sendErr = errors.Join(ErrUnacknowledged, sendErr, err)
 		} else if storedByAnotherWrite(sendErr) {
-			ack, sendErr = c.readStoredDuplicate(record, effect, sendErr)
+			ack, sendErr = c.readStoredDuplicate(record, session, effect, sendErr)
 		}
 	}
 	if result == DeliveryPermitCanceled && errors.Is(sendErr, ErrDeliveryPermitLost) {
@@ -353,7 +353,7 @@ func (c *Client) PublishAutomaticEnvelopeUntil(ctx context.Context, session, sub
 
 func (c *Client) automaticDeliveryDeadline(deadline func() time.Time) func() error {
 	return func() error {
-		if deadline != nil && !c.windowTime().Now().Before(deadline()) {
+		if deadline != nil && !c.windowClock.Now().Before(deadline()) {
 			return ErrWindowDeadline
 		}
 		return nil
@@ -374,8 +374,12 @@ func (c *Client) publishAutomaticEnvelope(ctx context.Context, session, subject 
 	if err != nil {
 		return StoredAck{}, err
 	}
+	laterCopy := item.KeptAt != nil || keep.Origin != ""
 	return c.storeAutomaticDelivery(ctx, session, nats.Msg{Subject: subject, Header: header, Data: data}, item.ControllerDelivery == ControllerDeliveryArchitect, func(message *nats.Msg) error {
-		return c.fitForward(message, item, keep.OriginDropped)
+		if err := c.fitForward(message, item, keep.OriginDropped); err != nil {
+			return err
+		}
+		return windowSendTooLarge(message, laterCopy, c.payloadLimit())
 	}, forwardDeadline, beforePublish)
 }
 
@@ -388,7 +392,7 @@ func storedByAnotherWrite(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.ErrorCode == jsAtomicPublishContainsDuplicateMessage
 }
 
-func (c *Client) readStoredDuplicate(ctx context.Context, effect nats.Msg, refusal error) (StoredAck, error) {
+func (c *Client) readStoredDuplicate(ctx context.Context, session string, effect nats.Msg, refusal error) (StoredAck, error) {
 	messageID := effect.Header.Get(nats.MsgIdHdr)
 	probe := nats.Header{}
 	probe.Set(nats.MsgIdHdr, messageID)
@@ -405,8 +409,28 @@ func (c *Client) readStoredDuplicate(ctx context.Context, effect nats.Msg, refus
 		return StoredAck{}, errors.Join(refusal, err)
 	}
 	header, err := nats.DecodeHeadersMsg(stored.HeaderBlock)
-	if err != nil || stored.Subject != effect.Subject || stored.MsgID != messageID || header.Get(ControllerDeliveryEpochHeader) != "" {
+	if err != nil || stored.MsgID != messageID {
 		return StoredAck{}, errors.Join(refusal, err)
 	}
+	plain := stored.Subject == effect.Subject && header.Get(ControllerDeliveryEpochHeader) == ""
+	if !plain && !c.admittedOnOtherForm(ctx, session, stored, header, effect) {
+		return StoredAck{}, refusal
+	}
 	return StoredAck{Sequence: stored.Sequence, Duplicate: true}, nil
+}
+
+func (c *Client) admittedOnOtherForm(ctx context.Context, session string, stored StoredMessage, header nats.Header, effect nats.Msg) bool {
+	epoch := effect.Header.Get(ControllerDeliveryEpochHeader)
+	if epoch == "" || header.Get(ControllerDeliveryEpochHeader) != epoch || !otherSessionForm(stored.Subject, effect.Subject, session) {
+		return false
+	}
+	other := effect
+	other.Subject = stored.Subject
+	marker, err := c.LastStoredMessage(ctx, automaticDeliveryDuplicate(session, other))
+	return err == nil && marker.Sequence+1 == stored.Sequence
+}
+
+func otherSessionForm(stored, subject, session string) bool {
+	agent := contracts.LegacyAgentSubject(session)
+	return stored == agent && contracts.DispatchFormFor(subject, session) || subject == agent && contracts.DispatchFormFor(stored, session)
 }

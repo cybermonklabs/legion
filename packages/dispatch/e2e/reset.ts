@@ -125,6 +125,7 @@ const tables = [
   "priority_members",
   "search_items",
   "search_items_queue",
+  "search_items_unwritten",
   "file_text_search_owed",
   "search_term_queue",
   "search_coverage_issues",
@@ -165,6 +166,7 @@ const tables = [
   "session_reached_projects",
   "route_roster",
   "access_groups",
+  "access_losses",
   "machine_login_revocations",
   "dpop_proofs",
   "going_requests",
@@ -186,6 +188,7 @@ const tables = [
   "github_snippet_refs",
   "github_read_claims",
   "pull_request_attribution_moves",
+  "pull_request_commit_read_heads",
   "pull_request_link_reads",
   "pull_request_moves_owed",
   "pull_request_reads_owed",
@@ -354,7 +357,7 @@ const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/search/leased_fill.go)";
 const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
 const keptCoverageCounts =
-  "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
+  "the search coverage counts (migration 20261124011834): until the database first switches to search upkeep, the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed. Once it has switched (search_upkeep_switched), those triggers write nothing, and no server folds or reads either table";
 const keptWordCounts =
   "the search word counts and their list (migration 20261219040000_search_word_counts): the reset's own delete of search_items fires the counts' three statement triggers, which take each project's counts down by the rows it removed, so search_word_counts comes out empty and each project's row of search_word_projects holds no item and its place on the list as before, which the triggers and the walk split by its cursor (search_word_counts_hold); a delete of either in the same statement would meet the triggers' changes as counts below zero, and the triggers would list every such project again and log a warning for it";
 const keptQuestionRevisions =
@@ -528,7 +531,7 @@ const kept: Readonly<Record<string, Kept>> = {
   meaning_vectors_residency: {
     class: "server",
     reason:
-      "which meaning graphs a prewarm pass read into shared buffers, one row for each graph, and the epoch of the server start it read them in (migrations 20261221080933 and 20261223070100): a reset leaves shared buffers as they are, and an emptied record would make every search leave out each large document or comment slice, marked meaning_partial, and walk each large issue, ask or message slice cold, until the next pass reads every graph again (internal/dispatch/api/core/meaning_vectors_residency.go)",
+      "which meaning graphs a prewarm pass read into shared buffers, one row for each graph, and the epoch of the server start it read them in (migrations 20261221080933 and 20261223070100): a reset leaves shared buffers as they are, and an emptied record would make every search leave out each large document or comment slice, marked meaning_partial, and walk each large issue, ask or message slice cold, until the next pass reads every graph again (internal/dispatch/api/search/searchkit/meaning_vectors_residency.go)",
   },
   meaning_vectors_stale_sweep: {
     class: "server",
@@ -576,12 +579,12 @@ const kept: Readonly<Record<string, Kept>> = {
   comment_watermarks: {
     class: "fires",
     reason:
-      "its deferred triggers on comments write a list's row again at the reset's commit, so a delete here would not hold; the comment list's validator hashes the issue's created_at for that reason (internal/dispatch/api/core/comment_queries.go)",
+      "its deferred triggers on comments write a list's row again at the reset's commit, so a delete here would not hold; the comment list's validator hashes the issue's created_at for that reason (internal/dispatch/api/core/conversationkit/comment_queries.go)",
   },
   comment_list_marks: {
     class: "fires",
     reason:
-      "its deferred triggers on comments write a comment's mark again at the reset's commit, as they write comment_watermarks, so a delete here would not hold; a list a server kept is built whole again for an issue under a key taken again, since its created_at differs (internal/dispatch/api/core/comment_list_rows.go)",
+      "its deferred triggers on comments write a comment's mark again at the reset's commit, as they write comment_watermarks, so a delete here would not hold; a list a server kept is built whole again for an issue under a key taken again, since its created_at differs (internal/dispatch/api/core/conversationkit/comment_list_rows.go)",
   },
   backlink_counts: { class: "server", reason: keptAskCounts },
   backlink_marks: { class: "fires", reason: keptAskCounts },
@@ -635,7 +638,7 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
   index_build_declarations: {
     class: "server",
     reason:
-      "the runner's declaration of each marked build it recorded, built or owed, which the step writes in the transaction that records the build's version (internal/dispatch/store/index_builds.go): rows of the schema, as schema_migrations' are; emptied, the database would keep each version and lose the declarations every server's overdue check reads, and no boot writes them again, since it applies no version it holds",
+      "the runner's declaration of each marked build it recorded, built or owed, which the step writes in the transaction that records the build's version (internal/dispatch/store/index_builds.go), and the version-zero row of a search or meaning-vector build's first try or of the meaning graphs' queue (internal/dispatch/store/background_first_try.go): rows of the schema, as schema_migrations' are; emptied, the database would keep each version and lose the declarations every server's overdue check reads, and no boot writes a step's row again, since it applies no version it holds, while a first try's row would come back with a later time",
   },
   agent_activity_fill: { class: "server", reason: keptFillOwed },
   user_agent_unread_fill: { class: "server", reason: keptFillOwed },

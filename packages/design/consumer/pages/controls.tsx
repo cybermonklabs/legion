@@ -28,8 +28,8 @@ import { type ReactNode, useId, useState } from "react";
 export const title = "Controls";
 
 const NAMED_ICON_ROWS = [
-  ["icons", ["clock", "chevron-down", "more", "order"]],
-  ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-right"]],
+  ["icons", ["clock", "chevron-down", "more", "order", "pin"]],
+  ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-left", "chevron-right"]],
   ["icons-solid", ["dots", "funnel", "info", "sliders"]],
   ["icons-signs", ["check", "check-box", "pencil", "square-plus", "warning"]],
   ["icons-marks", ["arrow-up-right", "grip", "rows", "shift"]],
@@ -97,6 +97,16 @@ export function Page() {
           </Button>
         </div>
       </Section>
+      <Section heading="Compact">
+        <div className={CONTROL_ROW} data-row="compact">
+          <Button onClick={press} size="compact" variant="primary">
+            Approve v3
+          </Button>
+          <Button onClick={press} size="compact">
+            Request changes
+          </Button>
+        </div>
+      </Section>
       <Section heading="Held">
         <div className="flex flex-col gap-4">
           <div className={CONTROL_ROW} data-row="held">
@@ -116,6 +126,9 @@ export function Page() {
             </Button>
             <Button onClick={press} refused="Checks have not passed" variant="danger-outline">
               Revert
+            </Button>
+            <Button onClick={press} refused="Checks have not passed" variant="plain">
+              Postpone
             </Button>
             <Button onClick={press} pending>
               Rebuild

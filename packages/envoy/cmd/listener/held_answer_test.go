@@ -45,7 +45,7 @@ func heldCopy(t *testing.T, client *bus.Client, subject string) contracts.Envelo
 func (a heldAnswer) requireHeld(t *testing.T, what string, kept contracts.Envelope, duplicate bool) {
 	t.Helper()
 	a.requireStatus(t, what, http.StatusOK)
-	if !reflect.DeepEqual(a.envelope, kept) {
+	if !reflect.DeepEqual(a.envelope.ForBroker(), kept.ForBroker()) {
 		t.Fatalf("%s answered event_id %s issued_at %d, want the stored copy, event_id %s issued_at %d:\nanswer %+v\nstored %+v",
 			what, a.envelope.EventID, a.envelope.IssuedAt, kept.EventID, kept.IssuedAt, a.envelope, kept)
 	}

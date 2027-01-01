@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"math/rand/v2"
 	"runtime"
 	"slices"
 	"strings"
@@ -644,6 +646,8 @@ type catchUpFaultTx struct {
 	fault error
 }
 
+func (tx catchUpFaultTx) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx catchUpFaultTx) Query(ctx context.Context, statement string, args ...any) (pgx.Rows, error) {
 	if statement == catchUpStatement {
 		return nil, tx.fault
@@ -658,9 +662,8 @@ func TestAnEditWhoseCatchUpQueryFailsAnswersUnavailable(t *testing.T) {
 		name        string
 		conditional bool
 		ops         func(tree *pmdoc.Node) []model.EditOp
-		fails       int
 	}{
-		{name: "a text edit", fails: 1, ops: func(*pmdoc.Node) []model.EditOp { return replaceOp("Alpha", "Able") }},
+		{name: "a text edit", ops: func(*pmdoc.Node) []model.EditOp { return replaceOp("Alpha", "Able") }},
 		{name: "a table row delete with a precondition", conditional: true, ops: func(tree *pmdoc.Node) []model.EditOp {
 			return []model.EditOp{{Op: "delete_row", Block: tree.Children[0].ID(), Index: []byte("1")}}
 		}},
@@ -692,8 +695,8 @@ func TestAnEditWhoseCatchUpQueryFailsAnswersUnavailable(t *testing.T) {
 			if _, err := service.ApplyOps(joined, artifactID, ops, preloadedAgent, precondition); !errors.Is(err, ErrServiceUnavailable) || !errors.Is(err, timeout) {
 				t.Fatalf("the edit whose catch-up query failed answered %v, want ErrServiceUnavailable (503 DOC_SERVICE_UNAVAILABLE) with the query's own error", err)
 			}
-			if failed := loggedLines(logs.String(), `msg="dispatch: a document room failed"`); len(failed) != row.fails {
-				t.Fatalf("the failed query failed the room %d times, want %d:\n%s", len(failed), row.fails, strings.Join(failed, "\n"))
+			if failed := loggedLines(logs.String(), `msg="dispatch: a document room failed"`); len(failed) != 1 {
+				t.Fatalf("the failed query failed the room %d times, want once:\n%s", len(failed), strings.Join(failed, "\n"))
 			}
 		})
 	}
@@ -1012,6 +1015,59 @@ func refusedPageFlushLossVerdict(t *testing.T, invalidated bool) {
 	}
 }
 
+func TestAGuardedRowEditReadsItsDocumentOnlyBeforeTheLock(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		open bool
+	}{{name: "no page has the document open"}, {name: "a page has the document open", open: true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, database, loads, artifactID := newPreloadService(t, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\nkeep\n")
+			if row.open {
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatalf("open the document: %v", err)
+				}
+			}
+			ops := []model.EditOp{{Op: "delete_row", Block: persistedProofTree(t, database, artifactID).Children[0].ID(), Index: []byte("1")}}
+			precondition := &model.EditPrecondition{Document: tokenOfStored(t, database, artifactID)}
+			loaded, err := loadEdit(context.Background(), service, artifactID)
+			if err != nil {
+				t.Fatalf("prepare the edit before the lock: %v", err)
+			}
+			copied := loaded.Value(preloadedEditKey{}).(*preloadedEdit).read.tree.Node()
+			if copied == nil {
+				t.Fatal("the edit read no tree before the lock")
+			}
+			read, loadedBefore := readForkReads(service), loads.loads.Load()
+			var outcome EditOutcome
+			if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
+				if _, err := service.joinLiveWrite(joined, ledgerFrom(joined), artifactID); err != nil {
+					return err
+				}
+				checked, err := service.prevalidationTree(joined, artifactID)
+				if err != nil {
+					return err
+				}
+				if checked != copied {
+					t.Error("the row is looked up in another tree than that of the copy made before the lock")
+				}
+				outcome, err = service.ApplyOps(joined, artifactID, ops, preloadedAgent, precondition)
+				return err
+			}); err != nil {
+				t.Fatalf("delete the row: %v", err)
+			}
+			if got, want := readForkReads(service).minus(read).read, uint64(1); got != want {
+				t.Errorf("the edit read a whole document %d times under the lock, want %d, the one that it wrote", got, want)
+			}
+			if got := loads.loads.Load() - loadedBefore; got != 0 {
+				t.Errorf("the edit loaded the document %d times under the lock, want none", got)
+			}
+			requireEditStored(t, database, artifactID, outcome, "| Key | Value |\n| --- | --- |\n| retain | row |\n\nkeep\n")
+		})
+	}
+}
+
 func TestAnEditCatchUpStreamsEachRowBeforeItReadsTheNext(t *testing.T) {
 	t.Parallel()
 	for _, guarded := range []bool{false, true} {
@@ -1108,6 +1164,142 @@ func (r *catchUpStreamRows) Err() error {
 	return r.Rows.Err()
 }
 
+type pageChanges struct {
+	rng  *rand.Rand
+	peer *roomPeer
+	undo *crdt.UndoManager
+}
+
+func (c *pageChanges) letters() (*crdt.YXmlText, int) {
+	texts := slices.DeleteFunc(c.peer.texts(), func(text *crdt.YXmlText) bool {
+		return text.Len() < 6 || strings.HasPrefix(text.ToString(), "Copies ")
+	})
+	text := texts[c.rng.IntN(len(texts))]
+	return text, 1 + c.rng.IntN(text.Len()-4)
+}
+
+func (c *pageChanges) types() {
+	text, at := c.letters()
+	c.undo.StopCapturing()
+	c.peer.send(func(txn *crdt.Transaction) { text.Insert(txn, at, "typed"[:1+c.rng.IntN(5)], nil) })
+}
+
+func (c *pageChanges) deletes() {
+	text, at := c.letters()
+	c.undo.StopCapturing()
+	c.peer.send(func(txn *crdt.Transaction) { text.Delete(txn, at, 1+c.rng.IntN(3)) })
+}
+
+func (c *pageChanges) undoes() {
+	c.peer.pending = c.peer.doc.StateVector()
+	c.undo.Undo()
+	c.peer.flush()
+}
+
+func TestACopyBroughtUpToDateIsTheCopyMadeNow(t *testing.T) {
+	t.Parallel()
+	for seed := range uint64(4) {
+		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			holdRoomsResident(t, service)
+			seedServiceText(t, service, artifactID, "# Copies 0\n\nalphaalphaalpha\n\nbravobravobravo\n\n- charliecharlie\n- deltadeltadelta\n\nechoechoechoecho\n")
+			peer := newRoomPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, nil)
+			page := &pageChanges{
+				rng: rand.New(rand.NewPCG(seed, 7364)), peer: peer,
+				undo: crdt.NewUndoManager(peer.doc, []crdt.SharedType{peer.fragment}),
+			}
+			defer page.undo.Destroy()
+			agents := 0
+			agentEdits := func() {
+				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
+					{Op: "replace", Find: fmt.Sprintf("Copies %d", agents), With: fmt.Sprintf("Copies %d", agents+1)},
+					{Op: "insert", After: "end", Markdown: "agentagentagent"},
+				}, preloadedAgent, nil); err != nil {
+					t.Fatalf("seed %d: another agent's edit: %v", seed, err)
+				}
+				agents++
+				peer.sync()
+			}
+			page.types()
+			page.deletes()
+			for round := range 16 {
+				at := fmt.Sprintf("seed %d, round %d", seed, round)
+				waitForLandedAppends(t, service, artifactID)
+				loaded, err := loadEdit(testwait.Context(t), service, artifactID)
+				if err != nil {
+					t.Fatalf("%s: the copy before the lock: %v", at, err)
+				}
+				copied := loaded.Value(preloadedEditKey{}).(*preloadedEdit).loaded.Doc
+				switch round {
+				case 0:
+				case 1:
+					page.deletes()
+				default:
+					for range 1 + page.rng.IntN(5) {
+						[]func(){page.types, page.types, page.deletes, page.undoes, agentEdits}[page.rng.IntN(5)]()
+					}
+				}
+				waitForLandedAppends(t, service, artifactID)
+				if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
+					op, err := service.openLiveOperation(joined, artifactID)
+					if err != nil {
+						return err
+					}
+					defer op.abandon()
+					if op.fork != copied {
+						t.Fatalf("%s: the edit did not take the copy that it made before its lock", at)
+					}
+					if credited := op.write.state.creditSeq.Load(); op.write.forkSeq != credited {
+						t.Errorf("%s: the edit counts the authors of its text through change %d, want %d", at, op.write.forkSeq, credited)
+					}
+					fresh, _, _, err := service.forkPoint(artifactID, peer.room(), crdt.NewClientID(), nil)
+					if err != nil {
+						return err
+					}
+					if problem := copyDifference(op.fork, fresh); problem != "" {
+						t.Errorf("%s: %s", at, problem)
+					}
+					return nil
+				}); err != nil {
+					t.Fatalf("%s: take the lock: %v", at, err)
+				}
+			}
+			if agents == 0 {
+				t.Fatalf("seed %d made no agent's edit", seed)
+			}
+		})
+	}
+}
+
+func copyDifference(kept, fresh *crdt.Doc) string {
+	if got, want := kept.StateVector(), fresh.StateVector(); !maps.Equal(got, want) {
+		return fmt.Sprintf("the copy brought up to date stands at %v, a new copy at %v", got, want)
+	}
+	if got, want := crdt.DeleteSetFromDoc(kept), crdt.DeleteSetFromDoc(fresh); !sameDeletes(want, got) {
+		return "the copy brought up to date holds other deletions than a new copy: " + deleteDifference(got, want)
+	}
+	if got, want := kept.PendingStats(), fresh.PendingStats(); got.Items != want.Items || got.DeleteRanges != want.DeleteRanges {
+		return fmt.Sprintf("the copy brought up to date parks %+v, a new copy %+v", got, want)
+	}
+	got, err := treeOf(kept)
+	if err != nil {
+		return fmt.Sprintf("read the copy brought up to date: %v", err)
+	}
+	want, err := treeOf(fresh)
+	if err != nil {
+		return fmt.Sprintf("read a new copy: %v", err)
+	}
+	if !got.EqualWithBlockIDs(want) {
+		return "the copy brought up to date reads as another tree than a new copy"
+	}
+	if got, want := allTextRuns(kept), allTextRuns(fresh); !slices.Equal(got, want) {
+		return fmt.Sprintf("the copy brought up to date holds the text %q, a new copy %q", got, want)
+	}
+	return ""
+}
+
 type timedRoomLoad struct {
 	VersionedStore
 	loading func()
@@ -1180,6 +1372,8 @@ type crashingCatchUpTx struct {
 	pgx.Tx
 	crash func()
 }
+
+func (tx *crashingCatchUpTx) Unwrapped() pgx.Tx { return tx.Tx }
 
 func (tx *crashingCatchUpTx) Query(ctx context.Context, statement string, args ...any) (pgx.Rows, error) {
 	if statement == catchUpStatement {

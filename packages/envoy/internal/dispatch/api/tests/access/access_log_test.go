@@ -31,7 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -205,7 +208,7 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 				}
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, r)
-				if _, found := response.Result().Header[api.StoredFilePickerUploadForTest]; found {
+				if _, found := response.Result().Header[requestkit.StoredFilePickerUploadForTest]; found {
 					t.Error("response carries private upload metadata")
 				}
 				return response, apitest.OneAccessLogLine(t, logged, before)
@@ -225,10 +228,10 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 			if response.Code != wantStatus {
 				t.Fatalf("upload: status=%d, want %d: %s", response.Code, wantStatus, response.Body)
 			}
-			var created core.ArtifactUploadResponseForTest
+			var created documents.ArtifactUploadResponseForTest
 			var want []string
 			if row.picked {
-				created = apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, response)
+				created = apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, response)
 				if created.Version.Number != 2 {
 					t.Fatalf("picker upload stored version %d, want version 2", created.Version.Number)
 				}
@@ -1177,7 +1180,11 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		testwait.Pause(late)
+		select {
+		case <-time.After(late):
+		case <-r.Context().Done():
+			return
+		}
 		_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
 	}))
 	testcleanup.Add(t, listener.Close)
@@ -1271,7 +1278,7 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 	}
 	q := strings.TrimSpace(query.Get("q"))
 	normalized, _ := json.Marshal([]any{q, query.Get("project"), query.Get("number_project"), query.Get("status"),
-		query.Get("author"), "", 0, core.SearchDefaultLimitForTest, 0, query.Get("keywords_only") == "true", false, asOf})
+		query.Get("author"), "", 0, searchkit.SearchDefaultLimitForTest, 0, query.Get("keywords_only") == "true", false, asOf})
 	textSum := sha256.Sum256([]byte(q))
 	requestSum := sha256.Sum256(normalized)
 	emptyKey := hmac.New(sha256.New, nil)
@@ -1340,9 +1347,9 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		bound := 100 * time.Millisecond
 		(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
 		testserver.EndSearchStatementsAt(t, served, bound)
-		settings := (*core.SearchKeywordScanForTest)
-		(*core.SearchKeywordScanForTest) = []string{`set local statement_timeout = 'not a duration'`}
-		testcleanup.Add(t, func() { (*core.SearchKeywordScanForTest) = settings })
+		settings := (*searchkit.SearchKeywordScanForTest)
+		(*searchkit.SearchKeywordScanForTest) = []string{`set local statement_timeout = 'not a duration'`}
+		testcleanup.Add(t, func() { (*searchkit.SearchKeywordScanForTest) = settings })
 		release := apitest.HoldMeaningStatements(t, database)
 		defer release()
 		before := len(apitest.AccessLines(t, logged))
@@ -1362,9 +1369,9 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		const hedge, bound = 100 * time.Millisecond, 2 * time.Second
 		w := testserver.NewHedgeWorld(t, hedge)
 		testserver.EndSearchStatementsAt(t, w.Served, bound)
-		settings := (*core.SearchKeywordScanForTest)
-		(*core.SearchKeywordScanForTest) = []string{`set local statement_timeout = 'not a duration'`}
-		testcleanup.Add(t, func() { (*core.SearchKeywordScanForTest) = settings })
+		settings := (*searchkit.SearchKeywordScanForTest)
+		(*searchkit.SearchKeywordScanForTest) = []string{`set local statement_timeout = 'not a duration'`}
+		testcleanup.Add(t, func() { (*searchkit.SearchKeywordScanForTest) = settings })
 		release := apitest.HoldMeaningStatements(t, w.Database)
 		defer release()
 		before := len(apitest.AccessLines(t, logged))
@@ -1374,8 +1381,8 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		if len(lines) != 1 {
 			t.Fatalf("hedged search wrote %d access lines, want one", len(lines))
 		}
-		if fallback := accesslogtest.Field(lines[0], "search_fallback"); fallback != core.SearchFallbackKeywordForTest {
-			t.Fatalf("hedged search request line names search_fallback=%q, want %q: %s", fallback, core.SearchFallbackKeywordForTest, lines[0])
+		if fallback := accesslogtest.Field(lines[0], "search_fallback"); fallback != searchkit.SearchFallbackKeywordForTest {
+			t.Fatalf("hedged search request line names search_fallback=%q, want %q: %s", fallback, searchkit.SearchFallbackKeywordForTest, lines[0])
 		}
 		key := accesslogtest.Field(lines[0], "search_key")
 		if key == "" {
@@ -1531,13 +1538,13 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 			url.Values{"q": {"lighthouse"}, "kind": {"document", "issue", "issue"}}},
 		{"every kind named explicitly",
 			base(),
-			url.Values{"q": {"lighthouse"}, "kind": core.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {"lighthouse"}, "kind": searchkit.SearchIndexedKindsForTest[:]}},
 		{"every kind named for a number of nine digits",
 			url.Values{"q": {nineDigitNumber}},
-			url.Values{"q": {nineDigitNumber}, "kind": core.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {nineDigitNumber}, "kind": searchkit.SearchIndexedKindsForTest[:]}},
 		{"every kind named for a run ID at a cut",
 			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}},
-			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}, "kind": core.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}, "kind": searchkit.SearchIndexedKindsForTest[:]}},
 		{"as_of sent twice",
 			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}},
 			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}}},
@@ -1554,7 +1561,7 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 
 	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
 		_, unnamed := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}}, false)
-		_, named := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}, "kind": core.SearchIndexedKindsForTest[:]}, false)
+		_, named := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}, "kind": searchkit.SearchIndexedKindsForTest[:]}, false)
 		if unnamed == named {
 			t.Errorf("%s named a run ID's search %s both with no kind and with every kind, which list its results in different orders; want two keys", path, named)
 		}
