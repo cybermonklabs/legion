@@ -2599,8 +2599,25 @@ function headingFaults(
   return page.evaluate(({ columns, funnels, touch, widths }) => {
     const faults: string[] = [];
     for (const [column, width] of Object.entries(widths)) {
-      const drawn = document.querySelector(`th[data-column="${column}"]`)?.getBoundingClientRect();
-      if (drawn?.width !== width) faults.push(`${column}: ${drawn?.width} px wide, not ${width}`);
+      const heading = document.querySelector<HTMLTableCellElement>(`th[data-column="${column}"]`);
+      const value = document.querySelector<HTMLElement>(
+        `tr[data-issue-row] > :nth-child(${(heading?.cellIndex ?? -1) + 1}) > *`
+      );
+      if (!heading || !value?.parentElement) {
+        faults.push(`${column}: no value`);
+        continue;
+      }
+      const edges = getComputedStyle(value.parentElement);
+      value.style.width = "max-content";
+      const need =
+        value.getBoundingClientRect().width +
+        Number.parseFloat(edges.borderLeftWidth) +
+        Number.parseFloat(edges.paddingLeft) +
+        Number.parseFloat(edges.paddingRight);
+      value.style.width = "";
+      const drawn = heading.getBoundingClientRect().width;
+      const expected = Math.max(width, Math.ceil(need));
+      if (drawn !== expected) faults.push(`${column}: ${drawn} px wide, not ${expected}`);
     }
     const middle = ({ left, right }: { left: number; right: number }) => (left + right) / 2;
     const show = (control: Element) => {
