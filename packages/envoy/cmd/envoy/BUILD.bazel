@@ -75,6 +75,7 @@ go_binary(
     gotags = ["testhooks"],
     pure = "on",
     race = "off",
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
 )
 
 # keep
