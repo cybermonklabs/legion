@@ -16,6 +16,7 @@ import { IssueWritesProvider } from "./useIssueHeaderWrites";
 
 export { ChildrenSection } from "./IssueChildrenSection";
 export { NewIssueTabs } from "./NewIssueTabs";
+export { PAGE_WORDS } from "./NoTooltips";
 
 export default function NewIssueFrame({ beside, head, over, route }: IssueFrameProps): ReactNode {
   useIssuePageDrawn();

@@ -1,15 +1,22 @@
-import { lazy, type ReactNode, useDeferredValue } from "react";
+import { lazy, type ReactNode, use, useDeferredValue } from "react";
 
+import { PageWordsProvider } from "../../components/tooltips";
 import { IssuePage as OneIssuePage } from "../issue/IssuePage";
 import type { IssuePageFrame } from "../issue/issue-frame";
 import { TODAYS_FRAME } from "../issue/TodaysIssueFrame";
 import { openedOnNewPage } from "../refs/page-routes";
 import { useIssuePageChoice } from "./choice";
-import { NoTooltips } from "./NoTooltips";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import type { IssuePageChoice } from "./stored-choice";
 
-const importNewFrame = () => import("./NewIssueFrame");
+let newFrame: Promise<typeof import("./NewIssueFrame")> | undefined;
+
+// One promise for every draw, as `use` needs. The page's words come with the frame, so a reader of
+// the other frame does not load them.
+function importNewFrame() {
+  newFrame ??= import("./NewIssueFrame");
+  return newFrame;
+}
 
 const FRAMES: Readonly<Record<IssuePageChoice, IssuePageFrame>> = {
   outline: {
@@ -30,11 +37,12 @@ export function IssuePage(): ReactNode {
   // A choice made in another browser tab reaches an open page. Deferred, it leaves the page as it
   // stands, with the line being written, until the other frame's code is here.
   const drawn = useDeferredValue(choice);
+  const words = drawn === "outline" ? use(importNewFrame()).PAGE_WORDS : null;
   return (
     <FollowingReaderActsProvider choice={drawn}>
-      <NoTooltips off={drawn === "outline"}>
+      <PageWordsProvider words={words}>
         <OneIssuePage {...FRAMES[drawn]} />
-      </NoTooltips>
+      </PageWordsProvider>
     </FollowingReaderActsProvider>
   );
 }

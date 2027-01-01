@@ -465,6 +465,13 @@ test("the issue page follows a change of its project's gate", async ({ browser }
   }
 });
 
+// Below 1280 px by touch the app gives each button a box of 44 px. From 1280 px a chip is 28 px and a
+// text button one line of 20 px, and the press area around each is 44 px.
+function detailsHeights(width: number, requests: number): number[] {
+  const reviews = Array.from({ length: 2 * requests }, () => (width < 1280 ? 44 : 20));
+  return [...(width < 1280 ? [44, 44] : [28, 28]), ...reviews];
+}
+
 for (const { beside, header, inDetails, key, properties, query, requests, widths } of [
   {
     beside: " and takes none from the status, the priority or the assignee",
@@ -554,6 +561,13 @@ for (const { beside, header, inDetails, key, properties, query, requests, widths
         return {
           chipLines: new Set(tops(chips)).size,
           coarse: matchMedia("(any-pointer: coarse)").matches,
+          cut: reviews
+            .filter((button) =>
+              [button, ...button.querySelectorAll("*")].some(
+                (part) => part.scrollWidth > part.clientWidth && part.clientWidth > 0
+              )
+            )
+            .map(nameOf),
           heights: [...chips, ...reviews].map((control) => control.getBoundingClientRect().height),
           properties: properties.length,
           wrong: [...wrong],
@@ -575,7 +589,10 @@ for (const { beside, header, inDetails, key, properties, query, requests, widths
           if (held !== "") {
             expect(drawn.chipLines, `UNKNOWN: the approvals stand on one line ${where}`).toBe(2);
           }
-          expect(drawn.heights, where).toEqual(Array.from({ length: 2 + 2 * requests }, () => 28));
+          expect(drawn.heights, where).toEqual(
+            inDetails ? detailsHeights(width, requests) : Array.from({ length: 4 }, () => 28)
+          );
+          expect(drawn.cut, `the words of a control are cut ${where}`).toEqual([]);
           expect.soft(drawn.wrong, where).toEqual([]);
         }
       }

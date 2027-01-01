@@ -22,12 +22,6 @@ export const PAGE_WORDS: PageWords = {
   pageChrome,
 };
 
-export function NoTooltips({
-  children,
-  off = true,
-}: {
-  children: ReactNode;
-  off?: boolean;
-}): ReactNode {
-  return <PageWordsProvider words={off ? PAGE_WORDS : null}>{children}</PageWordsProvider>;
+export function NoTooltips({ children }: { children: ReactNode }): ReactNode {
+  return <PageWordsProvider words={PAGE_WORDS}>{children}</PageWordsProvider>;
 }

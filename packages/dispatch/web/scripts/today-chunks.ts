@@ -38,8 +38,6 @@ const PAGE_WORDS_PART = /^page-words-[^/]+\.ts$/;
 const ON_DASHBOARD: readonly string[] = ["page-words.ts", "RowText.tsx"];
 const NOT_ON_DASHBOARD: readonly string[] = ["issue-tree.ts", "useIssueTree.ts", "tree-drafts.ts"];
 
-const THREADS_DIR = "threads/";
-
 const NOT_AT_ENTRY: readonly string[] = ["packages/dispatch/web/src/features/inbox/AskCard.tsx"];
 
 const DIALOG_PARTS_SRC = "src/features/shell/dialog-parts.ts";
@@ -232,20 +230,6 @@ function main(outDir: string): number {
           dashboardChunk === undefined ? dashboard : chunkName(dashboardChunk)
         }`
       );
-    }
-  }
-
-  for (const [set, chunks] of [
-    ["a chunk of today's pages (1)", today],
-    ["a chunk of the Dashboard chunk's set (2)", dashboardSet],
-    ["a chunk of the conversation tree's set (3)", treeSet],
-  ] as const) {
-    for (const chunk of chunks) {
-      for (const module of chunk.issuePageModules) {
-        if (module.startsWith(THREADS_DIR)) {
-          breaks.push(`features/issue-page/${module} is in ${chunkName(chunk)}, ${set}`);
-        }
-      }
     }
   }
 

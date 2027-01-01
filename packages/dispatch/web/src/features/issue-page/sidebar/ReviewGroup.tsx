@@ -80,7 +80,8 @@ function ReviewRows({
       marks={rowMarks(PROPERTY_LABELS.approval)}
     >
       <div
-        className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
+        // The 44 px press areas of a 28 px chip and a 20 px text button need 20 px between them.
+        className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:gap-y-6"
         data-node-words=""
         data-testid="issue-review"
       >
