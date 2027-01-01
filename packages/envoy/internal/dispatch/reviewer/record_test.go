@@ -54,12 +54,12 @@ func seedRecords(t *testing.T, database *store.Store) seeded {
 	version := func(id string, number int, markdown string, written time.Time) {
 		exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, $3, $4) returning id`, id, number, markdown, written)
 	}
-	spec := document("PRJ-1", "spec", true, nil)
-	version(spec, 1, "# Spec\n\nThe first version.\n", at(-48*time.Hour))
-	version(spec, 2, "# Spec\n\nA version written after the text.\n", at(time.Hour))
 	s.notes = document("PRJ-1", "notes", false, nil)
 	version(s.notes, 1, "# Notes\n\nThe east region is the quiet one.\n\n:::ask{#blk urgency=\"med\" multiple=\"false\"}\nWhich store?\n\n"+
 		"- A: one store\n- B: see [the memo](https://memo.test)\n:::\n", at(-24*time.Hour))
+	spec := document("PRJ-1", "spec", true, nil)
+	version(spec, 1, "# Spec\n\nThe first version.\n", at(-48*time.Hour))
+	version(spec, 2, "# Spec\n\nA version written after the text.\n", at(time.Hour))
 	s.handbook = document(nil, "handbook", false, nil)
 	version(s.handbook, 1, "# Handbook\n\nHow we work.\n", at(-24*time.Hour))
 

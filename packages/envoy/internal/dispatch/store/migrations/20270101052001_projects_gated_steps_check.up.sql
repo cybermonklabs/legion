@@ -7,10 +7,12 @@
 -- {spec}, since {} says that the project gates nothing. Production held no such list of 30 on 1 January 2027.
 --
 -- Locks: ACCESS EXCLUSIVE on projects alone, to the commit. The table has one row for each project, so the update and the
--- check's read of it end at once. Its own migration, since projects is in busy_tables.txt.
+-- check's read of it end at once. Each later read and write of projects waits behind the request for this lock, so after
+-- half a second this migration gives up, having applied nothing, and the runner tries it again. Its own migration, since
+-- projects is in busy_tables.txt.
 --
 -- A rollback is an image rollback.
-set local lock_timeout = '3s';
+set local lock_timeout = '500ms';
 
 -- squawk-ignore ban-drop-constraint
 alter table public.projects drop constraint projects_gated_steps_check;
