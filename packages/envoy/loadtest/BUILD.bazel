@@ -750,6 +750,7 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/live",
+        "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cistore",
