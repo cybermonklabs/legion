@@ -386,8 +386,10 @@ export function harness(documentDeleteHint = false) {
   async function coldLoad(kept: SavedRows, heldAtStartup = false) {
     const fresh = keptTab();
     for (const [name, raw] of kept) fresh.storage.setItem(name, raw);
+    view.container.remove();
+    // The old tree still owns its portals and removes them itself, so they stay attached.
     for (const node of Array.from(document.body.children)) {
-      if (!bodyBeforePage.has(node)) node.remove();
+      if (!bodyBeforePage.has(node)) node.setAttribute("hidden", "");
     }
     abandoned.push({ view, writes, unlisten, tab });
     resetWriteStorage();

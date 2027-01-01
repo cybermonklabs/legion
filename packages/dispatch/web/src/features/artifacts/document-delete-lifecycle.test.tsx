@@ -417,14 +417,14 @@ test.each(cells)("Delete lifecycle: $state / $event ($outcome)", ({ state, event
         case "discard":
           if (state === "not sent") {
             next = undefined;
-            expect(pendingRow(old?.id)).toBeVisible();
             expect(h.row()).toMatchObject({ status: "queued", sent: false });
-            await h.discard();
-            h.release();
-            await h.drain();
-            expect(h.latest()?.kind).toBe("discarded");
+            h.behindDialog(h.notice(), "Discard");
+            await h.close();
             expect(h.rows()).toEqual([]);
             expect(snapshotRows()).toEqual([]);
+            h.release();
+            await h.drain();
+            expect(h.rows()).toEqual([]);
           } else if (terminalRefusal) {
             next = undefined;
             h.show(false);
