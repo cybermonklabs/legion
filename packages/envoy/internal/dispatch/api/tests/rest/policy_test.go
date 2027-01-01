@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -68,7 +69,7 @@ func TestTheStatusChangeComesFromPolicy(t *testing.T) {
 		row.Handler = func(w http.ResponseWriter, _ *http.Request) {
 			core.WriteJSON(w, http.StatusBadRequest, map[string]string{"code": "WIDGET_INPUT", "error": "the widget is not one"})
 		}
-		return api.MountRowForTest(row)[1]
+		return requestkit.MountRowForTest(row)[1]
 	}
 	answer := func(route core.ApiRouteForTest) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
@@ -113,7 +114,7 @@ func TestTheLiveSocketRefusesACutByItsPolicy(t *testing.T) {
 		row := testserver.MadeUpRow()
 		row.Read = core.ReadEntryForTest{Writes: core.ReadWritesNothingForTest, AsOf: core.AsOfAnswersForTest, AtACut: "At a cut the widgets answer what they were then."}
 		row.RefusesCut = refuses
-		route := api.MountRowForTest(row)[1]
+		route := requestkit.MountRowForTest(row)[1]
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
 		response := httptest.NewRecorder()
