@@ -176,13 +176,31 @@ func TestFixedExperimentGroupsCloseAfterTheArchitectChecksTheDelivery(t *testing
 				return attempt
 			}
 			implemented := finish("implementer", implementer, work.published("The change is ready"))
+			wantInputs := []string{implemented}
 			if group == "default" {
-				finish("reviewer", f.Worker(t, "session-reviewer"), report.Facts{Summary: "Independent review", Verdict: "pass", Commit: work.head, Body: "{}"})
+				wantInputs = append(wantInputs, finish("reviewer", f.Worker(t, "session-reviewer"),
+					report.Facts{Summary: "Independent review", Verdict: "pass", Commit: work.head, Body: "{}"}))
 			}
-			finish("acceptance", architect, report.Facts{Summary: "Accepted the change", Verdict: "pass", Commit: work.head})
+			wantInputs = append(wantInputs, finish("acceptance", architect,
+				report.Facts{Summary: "Accepted the change", Verdict: "pass", Commit: work.head}))
 			settleRounds(t, f.Settler, f.Issue.Key)
 			merger := nextChangeMergerOf(t, f.Workflow(t), "implementer")
 			mergeAttempt := testserver.TakeGeneratedRolesTask(t, f, merger)
+			workflow := f.Workflow(t)
+			merge := apitest.TaskAttemptIn(t, workflow, mergeAttempt)
+			var inputs []string
+			for _, input := range merge.Inputs {
+				attempt := apitest.TaskAttemptIn(t, workflow, input.Attempt)
+				if attempt.Report == nil || attempt.Report.Commit != work.head {
+					t.Fatalf("merger input %s has report %+v, want evidence at accepted revision %s", attempt.ID, attempt.Report, work.head)
+				}
+				inputs = append(inputs, attempt.ID)
+			}
+			slices.Sort(inputs)
+			slices.Sort(wantInputs)
+			if !slices.Equal(inputs, wantInputs) {
+				t.Fatalf("merger took inputs %v, want %v", inputs, wantInputs)
+			}
 			mergeWorker := f.Worker(t, "session-merger")
 			mergeBinding := work.confirm(t, f, mergeAttempt, mergeWorker, work.head)
 			work.merged(t, f)
