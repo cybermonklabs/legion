@@ -72,7 +72,7 @@ func CommitStoredNothing(err error) bool {
 	refused := state.PgError()
 	return refused != nil && refused.SeverityUnlocalized == "ERROR" &&
 		(state.IntegrityConstraintViolation() || state.TransactionRollback() && !state.Is(pgerrcode.StatementCompletionUnknown) || state.ObjectNotInPrerequisiteState() ||
-			pgerrcode.IsPLpgSQLError(refused.Code) || state.Is(pgerrcode.QueryCanceled))
+			state.PLpgSQLError() || state.Is(pgerrcode.QueryCanceled))
 }
 
 type beforeCommitKey struct{}

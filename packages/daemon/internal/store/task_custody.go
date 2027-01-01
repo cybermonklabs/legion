@@ -341,6 +341,17 @@ func ReadTaskTeam(ctx context.Context, pool *Pool, project, issue, run string) (
 	})
 }
 
+func ReadIssueTree(ctx context.Context, pool *Pool, project, issue string) (string, error) {
+	return ReadOnly(pg.WithFirst(ctx), pool, "read the tree of a task's issue", func(ctx context.Context, tx pgx.Tx) (string, error) {
+		var tree string
+		err := tx.QueryRow(ctx, `select tree from issues where project = $1 and key = $2`, project, issue).Scan(&tree)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
+		}
+		return tree, err
+	})
+}
+
 type OutstandingOutsideTask struct {
 	Source string
 	Team   string

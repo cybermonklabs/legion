@@ -40,17 +40,11 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 	read *verifiedCloseCheckRead, writer core.IssueWriter,
 ) (bool, error) {
 	c.Cancelled = false
-	held, found, err := c.ReadHeld(ctx, tx, before.Key)
+	held, found, err := c.Admit(ctx, tx, writer, before.Key, before.Project, before.Parent)
 	if err != nil {
 		return false, err
 	}
-	if err := c.Authorize(ctx, tx, writer, before.Key, before.Project, before.Parent, held, found); err != nil {
-		return false, err
-	}
 	if found {
-		if err := c.RefuseChangedRequest(held); err != nil {
-			return false, err
-		}
 		if held.RefusedForChecks() {
 			return s.judgeCheckRefusalAgain(ctx, tx, before, c, read, held)
 		}
@@ -60,15 +54,10 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 	record := core.IssueCloseRecord{Issue: before.Key, RequestID: c.RequestID, ExpectedRevision: c.Expected, Actor: c.Actor,
 		Revision: int64(before.LastSeq), RequestReason: c.Reason}
 	switch {
-	case before.Status == "done" && (c.Reason == "" || c.Expected == record.Revision):
+	case c.AlreadyClosed(before):
 		record.Outcome = closeOutcomeAlreadyClosed
 	case c.Expected != record.Revision:
-		result := "stays open"
-		if before.Status == "done" {
-			result = "is already closed"
-		}
-		record.Refuse(apicode.CloseRevisionStale, fmt.Sprintf("%s %s: its revision is %d, not the %d this close expected. "+
-			"Read the issue again and close it at its current revision under a new request_id.", before.Key, result, record.Revision, c.Expected))
+		record.Refuse(apicode.CloseRevisionStale, core.CloseRevisionStaleReason(before, c.Expected))
 	default:
 		blockers, err := s.VerifiedCloseBlockers(ctx, tx, before, read, c.Sees, c.Inclusions)
 		if err != nil {
@@ -145,7 +134,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 	inclusions map[workflowstore.MergeInclusion]bool,
 ) ([]closeBlock, error) {
 	var blocks []closeBlock
-	children, err := openChildren(ctx, q, before.Key)
+	children, err := OpenChildren(ctx, q, before.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -438,13 +427,13 @@ func closeAskRule(ctx context.Context, q core.Queryer, key string) ([]string, er
 	return asks, nil
 }
 
-// openChildren reads the direct children of the closing issue whose status is not done. R41 ("A
+// OpenChildren reads the direct children of the closing issue whose status is not done. R41 ("A
 // parent cannot close before its children") holds at each level, so the child rule counts direct
 // children only, for the verified and the reasoned close alike: a done child with an open issue
 // beneath it does not hold its parent's close. Within the parent status rule's projects such a done
 // child is a violation the repair reopens. The stop of a reasoned cancellation still reaches every
 // open descendant through closed ones (issue_stop_fanout.go).
-func openChildren(ctx context.Context, q core.Queryer, key string) ([]core.CloseReasonDetail, error) {
+func OpenChildren(ctx context.Context, q core.Queryer, key string) ([]core.CloseReasonDetail, error) {
 	rows, err := q.Query(ctx, `select key, project_key from issues where parent_key = $1 and status <> 'done' order by key`, key)
 	if err != nil {
 		return nil, fmt.Errorf("read the open children of %s: %w", key, err)
