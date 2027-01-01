@@ -869,10 +869,17 @@ The four share one module, which pins their dependency versions, and one image; 
   A `block[]` attribute may share a name with the graph's own links only where the pairs of ends differ (`blockwire.NamesBlockEdges`).
 
 - With `DISPATCH_RECIPIENTS_AT_COMMIT=on` a write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.
+  An edit also records, under a negative `place`, a session that left the thread, or that only a document credits on a claimed issue, where an earlier mention of its comment has not reached that session.
+  A mention of a role counts for a session from the first attempt that names that session.
+  The outbox decides that copy by every attempt of the mention: it holds the edit while one can still reach the session, sends it where none did, and sends nothing where one did.
+  A pending attempt of a role that names no session yet can reach the role's holder alone, or any session while the holder cannot be read.
+  An edit with no mark follows the same rule.
   It is off by default: an outbox of a build that does not know the mark can hold the publisher hold during a roll, and would send a marked event by its own lookups.
   A role recipient stays a role until delivery resolves its holder.
   The answers view reads recorded session recipients and pending mention or message intents from their commit; a role adds no session item until an attempt reaches its holder.
   An event with no mark keeps the lookup path, whose record names each session that a copy reached, and every process with the role `api` catches up the older publisher's recorded session destinations before serving and throughout its life.
+  Each pass looks up the recipients of an event with no mark again, so if a publisher is killed between a send and its record and the route changes before the next pass, a late copy can follow a newer event to the same session.
+  That ends once every waiting event has a mark.
   The lookup path writes a recipient row only for a destination whose send NATS confirmed.
   Where a fast batch's answer is that confirmation, it writes the row only while the batch's take still holds the publisher hold, since a later take may have sent the event again.
 
@@ -1175,6 +1182,15 @@ The four share one module, which pins their dependency versions, and one image; 
   The empty list of answers that a hidden agent gives records nothing either, and neither does a read of the answers that is refused for its query.
   The answers record the use before they read the list, so that the list is judged with the record and its cursor passes over nothing that waited for one.
   Only the read itself finds out that a cursor is stale, so that refusal leaves the record.
+  While nobody is a limited member, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it (`recordSessionUse`).
+  What that request writes can keep the session alone as its owner, so each case is a warning with its reason (lock, time or error) and the count of such cases with that reason since the server started.
+  Once a person is a limited member, such a request is refused instead, unless a second try within the server's transaction bound records the use.
+  It is refused too, after the same second try, while the token lists a project that is not public and the session's record lacks that project, because the record alone places an agent in a project, and without it the agent shows to a reader who may not see that project (`access.SessionUseRequired`).
+  Where the token is held to that one project, the record also has to place the session in a project (`agent_sessions.project_key`), because a list of projects alone hides no agent in `envoy-dispatch issue-records`.
+  It is refused too where an agent of which Dispatch has no record reads its own answers with a personal token while a project is private: the record decides whether the agent finds its direct messages, and the cursor of a list that left one out would pass over it.
+  The error says that a retry helps, and a later read with the same cursor, once the session's use can be recorded, gives the messages.
+  Every other request goes on beside a private project, so a record that cannot be written holds up no agent of another project.
+  Where the project's Legion fence holds up the record, the request does not go on without it: it waits within its transaction bound, because its own write needs the same gate.
 
 - While a project is private, a full member who may not see it finds each agent that Dispatch has a record of, and reads its conversation, unless a record names a project that the member does not see.
   `session_clause_visible` holds that rule for one agent and `access.RosterSessionsSQL` for a list of them, and `TestRosterSessionsMatchTheScalarVisibilityRule` holds the two equal.
@@ -1732,7 +1748,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A row whose stored pair does not name its `last_seq` has no hour, and the read dates it from its issue's event of that number.
   A member with no event has no hour and no date, since the read looks for an event only where `last_seq` is above 0.
 
-- `issue_last_event`, each issue's newest event id, is written by the statement triggers on `events`, the event append's upsert and the release pass `issue-last-event-fill` alone (`internal/dispatch/store/README.md`); `changed_after=` reads it, and no column of `issues` carries it, so the append's update of `issues` stays heap-only.
+- `issue_last_event`, each issue's newest event id, is written by the statement triggers on `events`, the event append's upsert and the release pass `issue-last-event-fill` alone; `changed_after=` reads it, and no column of `issues` carries it, so the append's update of `issues` stays heap-only.
   `issue_folds`, each issue's key and title folded as the Board's `q=` matches them, and `issues_never_appended`, the issues at `last_seq` 0, are written by `ENABLE ALWAYS` row triggers on `issues` alone, in the writing transaction, and each is filled by its migration in one transaction with its triggers; the append, which writes `last_seq` from one value above 0 to another, runs neither trigger's function.
   `issue_list_times`, each issue's `updated_at` and `closed_at`, is written by two row triggers on `issues` in the writing transaction, and its migration fills it in one transaction with them; they are not `ENABLE ALWAYS`, so a write that fires no trigger leaves it behind until `envoy-dispatch refill-issue-list-times` writes it again.
 
@@ -2125,6 +2141,52 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `GET /healthz` needs no credential, so of a failed read of GitHub it gives only the kind (`githubreads.Failure.Public`).
   The words of the failure can name an issue, a branch or a file of a private project, so the server logs them instead.
+
+- Event delivery state lives in `event_delivery_state`, one row keyed by the immutable event id.
+  Its only index is the primary key, so changing a delivery value can use a HOT update; an unchanged outcome writes no row.
+  `event_delivery_queue` holds only outstanding events and their owner, feed lane, creation time and retry time.
+  `event_delivery_publications` holds the publication keys of people's words for recipient catch-up and session-answer cursors.
+  Readers use `event_delivery`, `event_delivery_outstanding` and `event_delivery_published`; state-row presence chooses the delivery values, preserving a null owed snapshot.
+  Pending commands stay outside the queue, and events complete on insert never enter it.
+  The append writes state in its transaction, and a keyed bridge copies an older build's event writes in that same transaction.
+  The `seed-event-delivery-state` boot repair copies at most 500 rows per transaction below the safe event horizon and resumes its stored cursor after a restart.
+  A page waits for no event that another transaction holds: it copies the others, keeps its cursor in front of that event and tries it again.
+  The migration records the highest legacy event id after waiting for earlier event writers, and seeding finishes only through that fixed watermark.
+  During seeding the views include legacy rows with no state, so publication and recipient catch-up continue.
+  Settlement locks its events in id order and then their state, in both phases; the later phase changes state alone.
+  One settlement writes every owner whose last answer is in by then, and the answers that arrive while it runs are taken before the next one.
+  Its state, queue, recipient and graph changes share one SQL statement, so a failed settlement records none of them.
+  A settlement that the database refuses for its data is written again owner by owner within the same time limit, so only the owner whose data is refused stays unrecorded; after any other failure every owner of it does.
+  The events of an owner left unrecorded are sent again under the same message ids.
+  Single acknowledgements and refusals can be recorded after a lost take; batched acknowledgements, scheduling and owed snapshots require the current take.
+  A settlement accepts a late recipient row only while the event remains unpublished, so it cannot appear below the recipient catch-up cursor.
+  The row of a session's late copy is the exception: `internal/dispatch/outbox/late_copies.go` writes it once the event is published.
+  That write names the session among the event's destinations under the locks of a settlement, in the same order, and schedules nothing again.
+  Rollout keeps `legacy_writes = true` in this release and mirrors changed delivery values to the old columns for rolling readers and image rollback.
+  A release after the last legacy reader may disable those writes only once seeding is complete and no legacy writer or rollback target remains.
+  At least one further release keeps the bridge and old columns; their later removal also retires the old event indexes through the store's index retirement mechanism.
+  A rollback from state-only mode must reconcile the old columns before starting a legacy build.
+
+- The counts of what the outbox owes by destination come from the resolution its batches send by, never from a second rule or from `owed_keys`, which can be older than a change of a dependency, of a role's holder or of the recipients of an unmarked event (`internal/dispatch/outbox/owed.go`).
+  The count and the read of the oldest item list owed events from `event_delivery_outstanding`, as the publisher does, and take their delivery values from `event_delivery`.
+  The publisher hold's holder makes that read beside its sends, in one read-only snapshot under one deadline, and a scrape of `/metrics` reads only its last answer.
+  A read that cannot name what every event owes publishes no count at all, since a partial count reads as a smaller backlog.
+  It reads the role claim first for a simple forward written by a session, and the holder's session only when that claim names the author.
+  A comment's copy that waits behind its own mentions and a role no claim can name need full resolution.
+  A role bucket that does not answer hides every count while an unsent event needs it, and none otherwise.
+  A claim read that the bus refuses leaves the role forward and a copy waiting on a pending role mention owed, as it does for the publisher.
+  A complete count omits string bodies only in its own event-row projection and builds validated routing metadata through the publisher's shared envelope helper; published payloads and the ordered oldest-item read retain every body.
+  That projection loads each stored payload once, by an empty-path extraction inside the row's one-row lateral read, since each JSON operator on the stored column would load a large body again.
+  Selected-plan dependents are read by page through the same plan decoder and newest-plan comparison that scalar callers use.
+  The count reads its events by pages of 1,000, resolves each role once in a read, and asks at most sixteen role holders at once.
+  A read of the count gets 12 s, and the next starts 5 s after it ends.
+  A sample is dated at its read's start and served until the next read ends, so two reads and the 5 s between them must take less than the 30 s after which it counts as missing.
+
+- The oldest-item sampler uses that same resolver, with the role windows captured from the running product in the rig's existing configuration record.
+  It refuses a missing captured value, an invalid duration or a different product commit before opening credentials.
+  Each private JSONL reading includes `read_duration_seconds` for `total`, `postgres`, `role_claim` and `session`, including failed reads.
+  Total time includes connection acquisition and snapshot cleanup; PostgreSQL time covers query calls and row consumption but excludes pool acquisition and the independent cleanup context.
+  The role and session phases sum their calls, so calls made in parallel can sum to more than total elapsed time.
 
 - Each rule that a write the capability route can plan a step for (a binding of the going catalogue, or a non-GET `/api/v2` route with a command binding) runs on its caller, its inputs or its stored rows is one predicate that the write and `POST /api/v2/me/capability-checks` both call, or, where only the write itself or an outside service decides it, a rule the route names at call time, with each rule the write meets after it.
   A refusal that only a lock not taken in time or another writer's concurrent change decides, or that only stored state no write of this server produces can cause, is neither.
@@ -4295,6 +4357,51 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The lists of issues, asks and messages that a filter keeps take no place, because the walk and the full read that they stand before take none: a list within its bound replaces both, and one past its bound adds only the list, which reads no vector if its items pass the bound, and stops one vector past it if only their vectors do.
   It gives the place back only once every helper has given back its connection, so the place bounds the search's work in the process and not in the database, where a cancelled helper's backend can run its statement until PostgreSQL finds the closed socket.
 
+- Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockVectors` in [`internal/dispatch/embedqueue/store.go`](internal/dispatch/embedqueue/store.go) does.
+  A writer of windows takes the owner's search upkeep slot before these rows, because the embedder does.
+
+- Every database login can read the names, bounds and constraints of all tables, and those of a partition of `meaning_vectors` hold its project's key.
+  So a project that is private, or whose latest privacy preparation is not cancelled, has no partition, and its vectors stand in the default partition.
+  The pass that makes the partitions moves such a project's vectors out to the default partition, and back into a partition once the project may have one.
+  Both ways go in steps that commit on their own, and a later pass goes on from the step where one stopped, also after a switch halfway.
+  After 5 s on one project a pass looks after the others, in both directions.
+  Do not let it stop for the build of a graph: until that build ended, a half-moved private project would keep its key in names, and the moved vectors of a half-moved public one would stay out of reach.
+  A walk through a project's vectors passes over those that a writer holds, and the next walk takes them.
+  A walk that moved nothing ends the project's turn if more vectors are left than the last step may take: any at all on the way out, and more than a batch on the way back, where the attach takes the rest.
+  A later pass goes on.
+  Without that rule the walks would follow each other for as long as the writer holds the vectors, and the pass would not end.
+  During a move out, a read of `meaning_vectors` finds only the vectors that have moved; during a move back, it finds only those that have not, until the partition is attached with all of them.
+
+- Each step that makes a name with the project's key holds the project's owner lock (`LockOwner`) from its question whether the project is hidden to its commit, because a switch takes that lock too: once `MeaningVectorNamesHoldKey` answers no for a private project, no later step may make one.
+  A move back takes the lock on the default partition only for its last few vectors and the attach, which reads the default partition once.
+  A step that needs an exclusive lock on the partition or the default partition first locks both `in share update exclusive mode`, before any advisory lock and with a `lock_timeout` above `deadlock_timeout`, so that PostgreSQL cancels a routine autovacuum there.
+  Only then does it take its advisory locks and ask for the exclusive lock within 500 ms.
+  Keep that order, although advisory locks come first elsewhere: every write of the project waits for its owner lock, and none waits for a lock in that mode, which conflicts with a vacuum and with no write.
+  The two steps that make a name, the one that makes the table and the attach, take the project's owner lock among them; the detach and the drop of the graphs take none.
+  Under that lock the attach moves at most one batch, and with more left it goes back to the batches.
+  It counts what is left between that first lock and the owner lock, so that a large project gets its table without waiting and no writer waits for the count.
+  Do not count earlier: the count's own lock on the default partition stays until the step commits, and the step would then wait for another server's attach while that one waits for it.
+  The statement that moves them counts again under the lock, and moves none if more than a batch is left, because a writer can have committed vectors during the wait.
+  Look for the project's vectors in the order of the primary key: the table's statistics are from before the batches, so without `order by` the planner can read the vectors of every other project in the default partition before it finds the few that are left, while the project's writers wait.
+  The drop of an emptied partition has the longer limit itself instead, because autovacuum cleans the partition's TOAST table on its own, `lock table` cannot reach that table, and nobody else waits for a detached one.
+  An autovacuum against wraparound is not cancelled, nor is the build of a graph: the step gives up, and a later pass goes on from there.
+  So the key of a project made private while its graph is built stands in names until that build ends.
+  While a release rolls out, a server of a release without this rule can make the partition again; the next pass of a newer server takes it away.
+
+- While a vector stands in a detached partition, the triggers that delete or clear its copy, and the repair of its owner, do not reach it.
+  So each move compares the vectors with their sources and queues an owner repair where the source or the owner's place in the project is gone.
+  On the way out a batch does so for the vectors that it moves, and on the way back the comparison follows the attach.
+  A batch out also leaves out a vector whose source is gone or has no vector, because no writer can change that while the batch holds the owner's key.
+  Let it leave out a vector for no other reason: a move of an issue to another project and the deletion of a comment take no owner key, so the batch moves those vectors and queues the repair of their owner.
+  It first tries the owners' keys, exclusively, and compares in a later statement, because a statement that did both would compare with a snapshot from before the keys.
+  On the way out the vectors of an owner whose key a writer holds stay for the next walk: the batch would wait for the copy that the writer has written, while the writer can wait for the key of another owner that the batch holds.
+  Every writer of a source takes the owner's key first, and a batch of the owner repair tries it too, so a batch out and a repair leave each other's owner for a later turn.
+  On the way back the batches take no owner key and pass over only the rows that another transaction has locked; a repair that waits for such a batch gives way after 100 ms and tries again.
+  After the attach nothing moves any more, so the comparison queues each owner whose key it does not get.
+  Do not queue every owner that moves: the repair job takes `MeaningVectorOwnerRepairBatch` owners a minute, oldest first, so a large project would hold up the repairs of all others.
+  The table `<partition>_unchecked` keeps the place of the comparison on the way back, from the attach to its end, so a stop does not lose it.
+  The last step of an attach queues each owner that it moves under its lock, because a delete planned before the attach can miss the moved copy; those are at most the few vectors that were left.
+
 - Postgres ends a session of Dispatch that sits idle in a transaction for 15 seconds (`internal/dispatch/store/idle_transaction.go`), so a process that freezes or loses its link lets go of its locks.
   A transaction that waits for longer work outside Postgres first gives that work a limit of its own, and lets its session sit idle for 15 seconds more than that limit: its lock never goes free while the work that it protects still runs.
   One exception is the close of a deleted document's room: once begun, it runs to its end and may outlive the document's lock, and it closes only the room that it took.
@@ -4535,12 +4642,25 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One path goes the other way: a read trade of a sign-in locks its login and then the key that its token is bound to.
   That makes no circle, because this key is never the login's own: the exchange refuses a `DPoP-Holder` proof by the key that proves the sign-in.
 
+- The sign-ins at the hub that wait at the same moment write their paths and lists in one transaction (`logindb.Writes`), so a wave after a restart of the hub waits for the disk once for each batch, not once or twice for each session.
+  They wait as the reads below do (`logindb.Together`), for one batch at a time.
+  None is answered before that commit, and none waits for others to come: one that finds no batch under way goes out at once.
+  A batch that fails says nothing about the sign-ins in it, so each of them then writes alone.
+  A batch locks its rows in the order of table and session, and the clean-ups skip locked rows.
+  A new statement that locks several of these rows in one transaction has to do one of the two, or it can end in a deadlock with a batch.
+
+- A sign-in asks the login's database only in one of the 64 places for decisions, and for 200 ms a question (`logindb.Ask`).
+  Its write waits for the shared commit outside of them (`logindb.Wait`), as one of at most 1,024, so a disk that stands still holds up neither a service nor a session that writes nothing.
+  That wait may take what is left of the decision's 1.5 s, less the 200 ms of a list that is still to come and 100 ms for the answer, and never less than a question may.
+  Past the bound a write waits in its place, and for no longer than a question.
+  A new question of a sign-in to that database has to go through `logindb.Ask`, or one that hangs keeps a place for the whole decision.
+
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
   The login's own pools (`logindb.OpenPool`) run with `enable_seqscan = off`: PostgreSQL can keep a plan from the time when a table was nearly empty, and would then read all of it at each login once it is full.
   So every statement on them needs a fitting index, since without one PostgreSQL still reads the whole table and gives no error.
-  The reads of a token and of a person's hold and kind run on the broker's main pool, so each turns full reads off for its own statement (`oauthstore.ReadByKey`).
+  The reads of a token, of who holds its session's name and of a person's hold and kind run on the broker's main pool, so each turns full reads off for its own statement (`oauthstore.ReadByKey`).
   So does the read of a token's path in a copy that serves no hub, which has no pool of the login's own.
   The deletes of the login's expired rows keep no plan, for the same reason.
 
