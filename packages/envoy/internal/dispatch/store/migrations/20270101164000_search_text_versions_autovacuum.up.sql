@@ -1,6 +1,8 @@
 -- 20270101164000_search_text_versions_autovacuum.up.sql
 --
--- Autovacuum vacuums search_text_versions once 2 % of its rows are dead or new. The default is 20 %.
+-- Autovacuum vacuums search_text_versions once its dead rows pass 50 plus 2 % of its rows, or its new rows
+-- pass 1,000 plus 2 % of its rows times the share of its pages that are not frozen. The default of both
+-- shares is 20 %.
 --
 -- Why. The index search_text_versions_item_start can answer whether a text had a version by a past
 -- time. PostgreSQL answers from the index alone only for rows on pages that vacuum has marked as
@@ -8,12 +10,15 @@
 -- its own page and of the page of the version that it ends. With the default, about half of the pages
 -- of a table of 1.5 million rows had no mark.
 --
+-- Both shares are set, because the new rows can be the only ones that count: the write of an end leaves
+-- a dead row, but a read of its page can remove that row before a vacuum comes.
+--
 -- The limit is a share and not a fixed number of rows, unlike that of issues
--- (20261221144802_issues_autovacuum). What a search pays follows the share of the pages without a
--- mark. And a vacuum that removes dead rows reads every index of the table whole, the large keyword
--- index among them, so with a fixed number a table that is written more often would pay for that more
--- often. A new version ends the one before it, so dead and new rows grow together and both shares are
--- the same.
+-- (20261221144802_issues_autovacuum), because every vacuum of this table reads its whole keyword index.
+-- The limit and that index grow together with the table. With a fixed number, a larger table that is
+-- written more often would have a larger index read more often. The limit for new rows falls towards
+-- 1,000 as more of the table is frozen. At 30,600 new versions a day that makes from about one to about
+-- 30 vacuums a day, and no read and no write of a row waits for one.
 --
 -- Locks. Setting these parameters takes SHARE UPDATE EXCLUSIVE on the table. No read and no write of
 -- its rows waits for that lock. The lock waits for a VACUUM, an ANALYZE, an index build or other DDL on
