@@ -16,7 +16,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+func seedComponentModel(t *testing.T, database *store.Store, project string) {
+	t.Helper()
+	for _, statement := range []string{
+		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
+			values ($1, 1, 'example/architecture', 'main', 1, '{"kind":"system","id":"test"}')`,
+		`insert into architecture_snapshots (id, project_key, commit, files) values (903, $1, 'c1', '{}')`,
+		`insert into components (project_key, id, title, prose, parent, snapshot_id, source_id) values
+			($1, 'platform', 'The platform', '', null, 903, 1), ($1, 'api', 'Public API', '', 'platform', 903, 1)`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement, project); err != nil {
+			t.Fatalf("seed the component model: %v", err)
+		}
+	}
+}
 
 func advanceIDs(advances []model.IssueAdvance) []string {
 	ids := make([]string, len(advances))
@@ -42,7 +58,7 @@ func TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut(t *testing.T) {
 	settle()
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time())
-	apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v1/priorities/"+priority, nil, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v2/priorities/"+priority, nil, "alice")
 	settle()
 
 	issueTarget := "/api/v1/issues/" + issue.Key
@@ -72,6 +88,10 @@ func TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut(t *testing.T) {
 	if _, listed := issuestest.ListedRow(filtered, issue.Key); !listed {
 		t.Errorf("the listing at the cut of the work that advances %s lists %d issues without %s: the issue advanced the live priority then", priority, len(filtered), issue.Key)
 	}
+	requireV2AnswersTheOldReadAtTheCut(t, handler, project, cut, issue.Key)
+	if page, _ := issuestest.ReadAsAlice[issuePageAtCut](t, handler, testserver.WithAsOf(t, "/api/v2/issues?advances="+priority, cut)); !slices.Equal(page.keys(), []string{issue.Key}) {
+		t.Errorf("the /api/v2 list at the cut of the work that advances %s holds %v, want [%s]", priority, page.keys(), issue.Key)
+	}
 }
 
 // TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen: each issue's component attachment
@@ -89,17 +109,7 @@ func TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen(t *testing.T) 
 	handler, database, settle := issuestest.NewIssueAtCutServer(t)
 	const project = "ASCM"
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Components read at a cut"}, "alice")
-	for _, statement := range []string{
-		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
-			values ('ASCM', 1, 'example/architecture', 'main', 1, '{"kind":"system","id":"test"}')`,
-		`insert into architecture_snapshots (id, project_key, commit, files) values (903, 'ASCM', 'c1', '{}')`,
-		`insert into components (project_key, id, title, prose, parent, snapshot_id, source_id) values
-			('ASCM', 'platform', 'The platform', '', null, 903, 1), ('ASCM', 'api', 'Public API', '', 'platform', 903, 1)`,
-	} {
-		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("seed the component model: %v", err)
-		}
-	}
+	seedComponentModel(t, database, project)
 	none := map[string]any{"mode": "none", "reason": "No component at the cut"}
 	platform := map[string]any{"mode": "explicit", "ids": []string{"platform"}}
 	create := func(title string, body map[string]any) string {
@@ -122,6 +132,7 @@ func TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen(t *testing.T) 
 	}
 	settle()
 
+	requireV2AnswersTheOldReadAtTheCut(t, handler, project, cut, ownNone, inheritsNone, inheritsExplicit, ownExplicit)
 	issues := []struct {
 		name     string
 		key      string

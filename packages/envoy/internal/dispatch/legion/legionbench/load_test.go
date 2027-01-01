@@ -48,6 +48,7 @@ func versionBeforeIssueSessions(t *testing.T) int {
 // and columns of these migrations even in a database from before issue_sessions.
 var migrationsTheLoadNeeds = []string{
 	"20261223090100_event_recipients",
+	"20261229085819_event_delivery_state",
 	"20270101022739_deploys_current_and_receipts",
 }
 
