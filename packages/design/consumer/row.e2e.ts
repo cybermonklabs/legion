@@ -87,6 +87,40 @@ test("Proposed text has 4.5:1 contrast in both schemes", async ({ page }, info) 
   }
 });
 
+test("a kind, an author and a day stand on one 12 px line, each sign 12 px wide", async ({
+  page,
+}) => {
+  for (const scheme of SCHEMES) {
+    await openRows(page, 1440, scheme);
+    const line = page.getByTestId("signed-forms");
+    await expect(line.getByText("21 Dec 2026", { exact: true })).toBeVisible();
+    const feet: number[] = [];
+    for (const words of ["quiet question", "Ada Kim", "Author unknown", "21 Dec 2026"]) {
+      const drawn = line.getByText(words, { exact: true });
+      feet.push(
+        await drawn.evaluate((element) => {
+          const text = document.createRange();
+          text.selectNodeContents(element);
+          return text.getBoundingClientRect().bottom;
+        })
+      );
+      await expect(drawn).toHaveCSS("font-size", "12px");
+      expect
+        .soft((await paintWitness(drawn, "color")).ink, `${scheme} ${words}`)
+        .toEqual((await paintWitness(line, "color")).ink);
+    }
+    expect
+      .soft(Math.max(...feet) - Math.min(...feet), `${scheme}: the words' feet, one below another`)
+      .toBeLessThan(0.6);
+    const signs = line.locator("svg");
+    await expect(signs).toHaveCount(5);
+    for (const sign of await signs.all()) {
+      expect.soft(await box(sign)).toMatchObject({ height: 12, width: 12 });
+    }
+    await expect(line.locator("[tabindex]")).toHaveCount(0);
+  }
+});
+
 test("the general Row folds without overflow at desktop and phone widths", async ({
   page,
 }, info) => {

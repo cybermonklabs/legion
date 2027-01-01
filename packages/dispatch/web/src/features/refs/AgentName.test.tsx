@@ -9,7 +9,6 @@ import { ApiError, api } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
 import type { Actor, Agent, AgentStateRow } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
-import { AskAvatar } from "../ask-body/ask-agent";
 import { Avatar } from "../conversation/Avatar";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "./AgentName";
 import {
@@ -605,7 +604,8 @@ test("initials are the icon alone when a name starts with one, else the first le
       <ul>
         {ids.map((id) => (
           <li key={id}>
-            {text.initials({ id, kind: "session" })}|<AskAvatar actor={{ id, kind: "session" }} />|
+            {text.initials({ id, kind: "session" })}|
+            <Avatar actor={{ id, kind: "session" }} size="small" />|
             <Avatar actor={{ id, kind: "session" }} />
           </li>
         ))}
@@ -619,6 +619,28 @@ test("initials are the icon alone when a name starts with one, else the first le
       INITIALS.map(([, initials]) => `${initials}|${initials}|${initials}`)
     );
     expect(agents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+});
+
+test("an agent whose name is not known has the agent's sign, not letters, in both badges", async () => {
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
+  const client = newClient();
+  const id = "0000000000000000";
+  seedChunk(client, namesValues({ sessions: [id] }), []);
+  const { view } = renderWith(
+    <>
+      <Avatar actor={{ id, kind: "session" }} size="small" />
+      <Avatar actor={{ id, kind: "session" }} />
+    </>,
+    client
+  );
+  try {
+    await act(async () => {});
+    expect(view.container.textContent).toBe("");
+    expect(view.container.querySelectorAll('svg[data-kind-glyph="agent"]')).toHaveLength(2);
   } finally {
     view.unmount();
     agents.mockRestore();

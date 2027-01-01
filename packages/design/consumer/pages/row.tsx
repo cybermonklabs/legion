@@ -1,11 +1,20 @@
 import {
   type CompactRowProps,
   Row,
-  type RowKind,
   type RowMark,
   type RowStatusState,
 } from "@legion/design/compositions";
-import { Kind, Link, Person, Priority, Status, Time } from "@legion/design/forms";
+import {
+  Kind,
+  type KindValue,
+  Link,
+  Person,
+  PersonAvatar,
+  Priority,
+  Status,
+  shortDay,
+  Time,
+} from "@legion/design/forms";
 import { Button, TooltipsOff } from "@legion/design/ui";
 import { type MouseEvent, type ReactNode, useId, useRef, useState } from "react";
 
@@ -22,16 +31,25 @@ const STATUSES = [
   "retro",
   "done",
 ] as const;
-const KINDS: readonly RowKind[] = [
-  { kind: "question", word: "Question" },
-  { kind: "decision", word: "Decision" },
-  { kind: "approval", word: "Approval" },
-  { kind: "thread", word: "Thread" },
-  { kind: "message", word: "Message" },
-  { kind: "requirement", word: "Requirement" },
-  { kind: "check", word: "Check" },
-  { kind: "document", word: "Document" },
-  { kind: "file", word: "File" },
+const KINDS: readonly KindValue[] = [
+  { kind: "question", word: "question" },
+  { kind: "decision", word: "decision" },
+  { kind: "requirement", word: "statement" },
+  { kind: "check", word: "check" },
+  { kind: "result", word: "result" },
+  { kind: "plan-task", word: "plan task" },
+  { kind: "plan-role", word: "plan role" },
+  { kind: "child-issue", word: "child issue" },
+  { kind: "comment", word: "comment" },
+  { kind: "message", word: "message" },
+  { kind: "reading", word: "reading" },
+  { kind: "callout", word: "note" },
+  { kind: "component", word: "component" },
+  { kind: "conclusion", word: "conclusion" },
+  { kind: "document", word: "document" },
+  { kind: "handoff", word: "handoff" },
+  { kind: "image", word: "image" },
+  { kind: "issue", word: "issue" },
 ];
 const STATES = [
   ["Idle", "idle"],
@@ -147,7 +165,7 @@ const COMPACT_ROWS = [
     id: "issue",
     label: "Mark INFRA-123456",
     writer: { kind: "agent", name: "Legion architect with a long display name" },
-    kind: { kind: "thread", word: "Thread" },
+    kind: { kind: "comment", word: "Thread" },
     unread: true,
     reference: {
       key: "INFRA-123456",
@@ -187,7 +205,7 @@ const COMPACT_ROWS = [
     id: "approved",
     label: "Mark approved requirement",
     writer: { kind: "person", name: "Robin Diaz" },
-    kind: { kind: "approval", word: "Approval" },
+    kind: { kind: "question", word: "Approval" },
     reference: { key: "CORE-72" },
     title: "Keep approval on the same line",
     previewText: "Verification approved the changes.",
@@ -197,7 +215,7 @@ const COMPACT_ROWS = [
     id: "changed",
     label: "Mark changed approval",
     writer: { kind: "person", name: "Robin Diaz" },
-    kind: { kind: "approval", word: "Approval" },
+    kind: { kind: "question", word: "Approval" },
     reference: { key: "CORE-73" },
     title: "The record changed after approval",
     previewText: "Read the change before approving again.",
@@ -207,7 +225,7 @@ const COMPACT_ROWS = [
     id: "refused",
     label: "Mark changes requested",
     writer: { kind: "person", name: "Robin Diaz" },
-    kind: { kind: "approval", word: "Approval" },
+    kind: { kind: "question", word: "Approval" },
     reference: { key: "CORE-74" },
     title: "Make the evidence easier to find",
     previewText: "Verification requests one change.",
@@ -217,7 +235,7 @@ const COMPACT_ROWS = [
     id: "not-requested",
     label: "Mark unrequested approval",
     writer: { kind: "person", name: "Robin Diaz" },
-    kind: { kind: "approval", word: "Approval" },
+    kind: { kind: "question", word: "Approval" },
     reference: { key: "CORE-75" },
     title: "Approval has not been requested",
     previewText: "The description is ready for a first read.",
@@ -349,7 +367,30 @@ export function Page() {
           ))}
         </div>
         {/* design-allow handHeader: a gallery of the forms side by side, not a card's byline */}
+        <div
+          className="flex flex-wrap items-baseline gap-4 text-xs text-page-quiet"
+          data-testid="signed-forms"
+        >
+          <Kind quiet value={{ kind: "question", word: "quiet question" }} />
+          <Person mark="sign" tooltip={false} value={{ kind: "person", name: "Ada Kim" }} />
+          <Person
+            mark="sign"
+            tooltip={false}
+            value={{ kind: "person", name: "Robin Diaz", reader: true }}
+          />
+          <Person mark="sign" tooltip={false} value={{ kind: "agent", name: "Planner" }} />
+          <Person mark="sign" tooltip={false} value={{ kind: "unknown" }} />
+          <Time value={{ relative: shortDay(AGE.dateTime), dateTime: AGE.dateTime }} />
+        </div>
         <div className="flex flex-wrap items-center gap-4">
+          <PersonAvatar value={{ kind: "person", name: "Ada Kim-Williams" }} />
+          <PersonAvatar solid value={{ kind: "person", name: "Ada" }} />
+          <PersonAvatar value={{ kind: "agent" }} />
+          <PersonAvatar size="medium" value={{ kind: "agent", name: "Planner" }} />
+          <PersonAvatar size="large" value={{ kind: "person", name: "Ada Kim-Williams" }} />
+        </div>
+        {/* design-allow handHeader: a gallery of the forms side by side, not a card's byline */}
+        <div className="flex flex-wrap items-center gap-4 text-xs text-text-muted">
           <Person value={{ kind: "person", name: "Ada Kim-Williams", href: "#row" }} />
           <Person
             value={{

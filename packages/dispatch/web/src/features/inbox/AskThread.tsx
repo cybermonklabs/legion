@@ -25,7 +25,6 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
-import { AskAvatar } from "../ask-body/ask-agent";
 import {
   HeldFoot,
   ReplySent,
@@ -33,6 +32,7 @@ import {
   usePaneHoldsFoot,
   useReplySent,
 } from "../ask-body/held-foot";
+import { Avatar } from "../conversation/Avatar";
 import {
   MentionField,
   type MentionFieldHandle,
@@ -136,7 +136,7 @@ const AskReply = memo(function AskReply({
           className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${tooltips ? textMutedOnSurface : pageQuietText}`}
           data-quote-skip=""
         >
-          <AskAvatar actor={comment.author} />
+          <Avatar actor={comment.author} size="small" />
           <span className="min-w-0 whitespace-nowrap [&_a]:whitespace-normal" data-reply-byline="">
             <AgentName actor={comment.author} inline />
             <ThreadOn owner={threadOn} /> · <Timestamp at={comment.created_at} />

@@ -1,20 +1,29 @@
+import { PersonAvatar, type PersonAvatarProps } from "@legion/design/forms";
 import type { ReactNode } from "react";
 
 import type { Actor } from "../../api/types";
-import { surfaceMutedStrongBg } from "../../theme/classes";
-import { textSecondaryOnSurface } from "../../theme/shell-classes";
+import { useTooltips } from "../../components/tooltips";
 import { useAgentText } from "../refs/AgentName";
 
-export function Avatar({ actor }: { actor: Actor }): ReactNode {
+export function Avatar({
+  actor,
+  size = "medium",
+}: {
+  actor: Actor;
+  size?: PersonAvatarProps["size"];
+}): ReactNode {
+  const tooltips = useTooltips();
   const text = useAgentText(actor);
+  const agent = actor.kind === "session";
+  const unnamed = agent && text.label(actor).startsWith("session:");
   return (
-    <span
-      aria-hidden="true"
-      className={`grid h-8 w-8 shrink-0 place-content-center place-items-center overflow-hidden text-xs font-semibold whitespace-nowrap ${
-        actor.kind === "session" ? "rounded-md" : "rounded-full"
-      } ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`}
-    >
-      {text.initials(actor)}
-    </span>
+    <PersonAvatar
+      size={size}
+      solid={!tooltips}
+      value={{
+        kind: agent ? "agent" : "person",
+        ...(unnamed ? {} : { initials: text.initials(actor) }),
+      }}
+    />
   );
 }
