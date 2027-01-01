@@ -132,7 +132,7 @@ type Runtime struct {
 	launchTakes                              runtime.LaunchTakes
 	launchTook                               runtime.LaunchTook
 	launchMarkRefused                        func(ctx context.Context, target runtime.GatewayClassTarget)
-	tellPodFailed                            func(runtime.PodFailure)
+	tellPodFailed                            func(context.Context, runtime.PodFailure) error
 	launchAfterTemplate, launchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	podShapes                                map[podShapeKey]string
 	cacheConfig                              RepositoryCache

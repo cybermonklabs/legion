@@ -1,8 +1,11 @@
 package sandbox
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,7 +68,9 @@ func (g *rig) endPod(name string) {
 }
 
 func withPodFailures(told chan<- runtime.PodFailure) rigOption {
-	return withOptions(func(o *Options) { o.PodFailed = func(f runtime.PodFailure) { told <- f } })
+	return withOptions(func(o *Options) {
+		o.PodFailed = func(_ context.Context, f runtime.PodFailure) error { told <- f; return nil }
+	})
 }
 
 func (g *rig) endedAsFrozen(name string) bool {
@@ -131,6 +136,40 @@ func TestALookEndsAFrozenPodAndItsAgentDiedAlsoWhileThePodStays(t *testing.T) {
 	}
 	if len(told) != 0 {
 		t.Errorf("the daemon was told again: %+v, want one word of one pod", <-told)
+	}
+}
+
+func TestAFrozenPodIsRecordedBeforeItEnds(t *testing.T) {
+	t.Parallel()
+	var away atomic.Bool
+	away.Store(true)
+	asked, modes := make(chan string, 64), make(chan string, 64)
+	var g *rig
+	name, loc := SandboxName(workerToken), rolesLocator(workerToken, recorded)
+	g = runningIssuePod(t, withOptions(func(o *Options) {
+		o.PodFailed = func(_ context.Context, f runtime.PodFailure) error {
+			asked <- f.PodUID
+			if away.Load() {
+				return errors.New("the store is away")
+			}
+			modes <- string(g.sandbox(name).mode())
+			return nil
+		}
+	}))
+	g.answers(name)
+	g.freeze(name, recorded)
+	g.observed(loc)
+	if uid := testwait.Receive(t, "the try to record the frozen pod", asked); uid != recorded {
+		t.Fatalf("the daemon was told of pod %s, want %s", uid, recorded)
+	}
+	g.eventually("a second try, because the first did not record it", func() bool { g.observed(loc); return len(asked) > 0 })
+	if g.endedAsFrozen(name) {
+		t.Fatal("the pod was ended before the daemon recorded that it did not answer")
+	}
+	away.Store(false)
+	g.eventually("the recorded pod to be ended", func() bool { g.observed(loc); return g.endedAsFrozen(name) })
+	if mode := testwait.Receive(t, "the Sandbox at the time of the record", modes); mode != string(modeRunning) {
+		t.Errorf("the Sandbox was %s when the daemon recorded the pod, want %s", mode, modeRunning)
 	}
 }
 

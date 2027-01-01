@@ -40,13 +40,17 @@ func (e frozenEnd) meanToEnd(_ context.Context, r *Runtime, _ *sandbox) {
 	r.meanToEndPod(string(e.uid), e.end)
 }
 
+// endFrozenPod records the pod before it ends it, because no later look finds a pod that was ended. A second
+// record of the same pod counts nothing.
 func (r *Runtime) endFrozenPod(ctx context.Context, s *sandbox, pod *corev1.Pod) (*sandbox, error) {
 	end := fmt.Errorf("the launcher of pod %s on node %s did not answer, so the daemon ended the pod", pod.Name, pod.Spec.NodeName)
+	if err := r.recordPodFailure(ctx, s, pod, "", true, end); err != nil {
+		return nil, fmt.Errorf("record that it did not answer: %w", err)
+	}
 	ended, err := r.suspendOver(ctx, s, pod, frozenEnd{ownEnd{uid: pod.UID, end: end.Error()}})
 	if err != nil {
 		return nil, err
 	}
-	r.podFailed(s, pod, "", true, end)
 	r.log.Warn("sandbox runtime: the launcher of this pod does not answer; the daemon ended the pod",
 		"sandbox", s.Name, "pod", pod.UID, "node", pod.Spec.NodeName)
 	return ended, nil

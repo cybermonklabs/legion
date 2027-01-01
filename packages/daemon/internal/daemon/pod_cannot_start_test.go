@@ -132,6 +132,14 @@ func TestThreePodsThatFreezeWithinADayAreToldToTheController(t *testing.T) {
 	freeze(4)
 	freeze(5)
 	r.told(1, "after three frozen pods within a day, with an agent ready between them")
+	freeze(5)
+	r.ready(claim.RoleImplementer)
+	freeze(5)
+	freeze(6)
+	freeze(7)
+	r.told(1, "after an agent was ready, a replay of the last pod and two more frozen pods")
+	freeze(8)
+	r.told(2, "after an agent was ready and three more frozen pods")
 }
 
 func TestAPodFailureOfNoIssueOrBeforeTheWorkflowIsToldToNobody(t *testing.T) {
@@ -141,7 +149,9 @@ func TestAPodFailureOfNoIssueOrBeforeTheWorkflowIsToldToNobody(t *testing.T) {
 		r.now = r.now.Add(time.Minute)
 		r.record(runtime.PodFailure{At: r.now, Pod: "agents/controller"})
 	}
-	(&podFailures{}).failed(runtime.PodFailure{Issue: "LEGION-1", At: r.now})
+	if err := (&podFailures{}).failed(t.Context(), runtime.PodFailure{Issue: "LEGION-1", At: r.now}); err == nil {
+		t.Error("a daemon without its workflow says that it recorded the failure")
+	}
 	if rows := outboxRows(t, r.pool); rows != 0 {
 		t.Errorf("%d rows queued, want none", rows)
 	}
