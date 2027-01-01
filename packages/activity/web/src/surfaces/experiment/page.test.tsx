@@ -47,7 +47,9 @@ import {
   split,
 } from "./page.fixture";
 
-const { fireEvent, render, waitFor, within } = await registerDom("http://activity.test/experiment");
+const { act, fireEvent, render, waitFor, within } = await registerDom(
+  "http://activity.test/experiment"
+);
 // React DOM checks for a document when it loads, so the page loads after the DOM.
 const { default: surface, ExperimentPage } = await import("./index");
 
@@ -1123,7 +1125,9 @@ test("a scope with no project and no single experiment reads nothing, and a set 
   );
   for (const button of set.container.querySelectorAll("li button")) fireEvent.click(button);
   set.unmount();
-  await Bun.sleep(20);
+  // React runs the surface's effects, and so any read it starts, before act returns: a scope
+  // that reads one experiment is already in `asked` here.
+  await act(async () => {});
   expect(served.asked).toEqual([]);
   expect(allText).toContain("The list of experiments is read for one project.");
   expect(chosen).toEqual([
