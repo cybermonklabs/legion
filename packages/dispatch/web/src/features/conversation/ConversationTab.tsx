@@ -25,9 +25,9 @@ import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
-import { PHONE_THREAD_ATTRIBUTE } from "../../lib/browser-timing-draws";
 import { useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
+import { PHONE_THREAD_ATTRIBUTE } from "../../lib/timing-contract";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,

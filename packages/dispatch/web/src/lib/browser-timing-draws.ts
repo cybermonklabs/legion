@@ -1,5 +1,10 @@
-import { ariaHiddenByPage } from "./aria-hidden";
-import { PRESS_LIMIT_MS, RENDER_SOURCE, type RenderTiming } from "./timing-contract";
+import { HIDDEN_BY_PAGE } from "./aria-hidden";
+import {
+  PHONE_THREAD_ATTRIBUTE,
+  PRESS_LIMIT_MS,
+  RENDER_SOURCE,
+  type RenderTiming,
+} from "./timing-contract";
 
 export interface ElementPaint extends PerformanceEntry {
   readonly element: Element | null;
@@ -23,12 +28,13 @@ export const DRAW_ATTRIBUTES = [
   "hidden",
 ];
 const FIRST_SCREEN_ATTRIBUTES = [...DRAW_ATTRIBUTES, "data-front"];
-export const PHONE_THREAD_ATTRIBUTE = "data-phone-thread";
 export const MARGIN_OR_PHONE_THREAD = `[data-margin-sheet], [${PHONE_THREAD_ATTRIBUTE}]`;
 
 export function visible(element: Element, allowPendingMarkdown = false): boolean {
-  const hidden = allowPendingMarkdown ? "[hidden]" : "[hidden], [data-markdown-pending]";
-  if (element.closest(hidden) !== null || ariaHiddenByPage(element)) return false;
+  const hidden = allowPendingMarkdown
+    ? `[hidden], ${HIDDEN_BY_PAGE}`
+    : `[hidden], ${HIDDEN_BY_PAGE}, [data-markdown-pending]`;
+  if (element.closest(hidden) !== null) return false;
   if (element.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) {
     return false;
   }

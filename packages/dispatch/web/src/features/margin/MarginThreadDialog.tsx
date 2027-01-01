@@ -1,7 +1,7 @@
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
 
-import { PHONE_THREAD_ATTRIBUTE } from "../../lib/browser-timing-draws";
+import { PHONE_THREAD_ATTRIBUTE } from "../../lib/timing-contract";
 import { borderDefault } from "../../theme/shell-classes";
 import type { MarginDrawer } from "../issue-page/margin-slot";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";

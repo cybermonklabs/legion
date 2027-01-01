@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 
 import { holdModal } from "./modals";
-import { hiddenByModal, holdPageModal } from "./page-modal";
+import { holdPageModal } from "./page-modal";
 
 const release: (() => void)[] = [];
 
@@ -46,14 +46,16 @@ test("a modal that stays in the page is all that is read until it closes", () =>
   ]);
 });
 
-test("only what the modal itself hid is said to be hidden by it, and nothing once it closes", () => {
+test("only what the modal itself hid is marked as behind it, and nothing once it closes", () => {
   document.body.innerHTML = PAGE;
   const close = holdPageModal(byId("details"));
-  const hidden = () =>
-    ["header", "article", "details", "footer"].filter((id) => hiddenByModal(byId(id)));
-  expect(hidden()).toEqual(["header", "article"]);
+  const marked = () =>
+    ["header", "article", "details", "footer"].filter((id) =>
+      byId(id).hasAttribute("data-behind-modal")
+    );
+  expect(marked()).toEqual(["header", "article"]);
   close();
-  expect(hidden()).toEqual([]);
+  expect(marked()).toEqual([]);
 });
 
 test("the page's live notices and the modal's open popups are still read", () => {

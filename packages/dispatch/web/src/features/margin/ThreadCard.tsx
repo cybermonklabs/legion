@@ -533,7 +533,7 @@ export function ThreadCard({
   const decidedWithNoSend =
     decided !== undefined && (heldReply === undefined || replyDeleted !== null);
   const showsReplyComposer = expanded && replyOpen && replyDeleted === null && !decidedWithNoSend;
-  const focusTaken = showsReplyComposer && reply?.focus ? reply.focusTaken : undefined;
+  const focusTaken = showsReplyComposer ? reply?.focusTaken : undefined;
   useEffect(() => focusTaken?.(), [focusTaken]);
   const canOpenReply =
     (!replyOpen || (onOpenReply !== undefined && decided === undefined)) &&
@@ -567,7 +567,7 @@ export function ThreadCard({
           box="margin-thread-reply"
           closed={isClosed}
           finishing={terminalSuggestion}
-          focusOnReply={reply?.focus}
+          focusOnReply={reply === undefined || reply.focusTaken !== undefined}
           frame={composerClassName}
           inline
           key={`${replyParent.id}:${replyMentions !== undefined}`}

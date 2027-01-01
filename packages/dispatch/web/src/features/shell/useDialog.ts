@@ -350,7 +350,7 @@ interface DialogFocusOptions extends Pick<UseDialogOptions, "initialFocusRef" | 
   readonly away: boolean;
   readonly containerRef: RefObject<HTMLElement | null>;
   readonly open: boolean;
-  readonly shown: HTMLElement | boolean | null;
+  readonly shown: HTMLElement | true | null;
 }
 
 function useDialogFocus({
@@ -375,7 +375,7 @@ function useDialogFocus({
   }, [open]);
 
   useLayoutEffect(() => {
-    if (shown === null || shown === false) return;
+    if (!shown) return;
     const container = containerRef.current;
     const before = focusRecord.current;
     const record = recordOpening(container, openerRef.current, namedFieldRef.current);
@@ -388,7 +388,7 @@ function useDialogFocus({
   }, [containerRef, openerRef, shown]);
 
   useEffect(() => {
-    if (shown === null || shown === false) return;
+    if (!shown) return;
     const container = containerRef.current;
     const record = focusRecord.current;
     const dropFrame =
@@ -457,7 +457,14 @@ export function useDialog<T extends HTMLElement>({
     };
   }, [shown]);
 
-  useDialogFocus({ away, containerRef, initialFocusRef, open, restoreFocusTo, shown });
+  useDialogFocus({
+    away,
+    containerRef,
+    initialFocusRef,
+    open,
+    restoreFocusTo,
+    shown: shown || null,
+  });
 
   return { containerRef };
 }

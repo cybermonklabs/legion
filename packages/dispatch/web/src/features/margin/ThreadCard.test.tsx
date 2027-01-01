@@ -418,8 +418,6 @@ test("an expanded text thread can keep its posts visible with Reply closed", asy
     onToggle,
     reply: {
       close: () => {},
-      focus: false,
-      focusTaken: () => {},
       isOpen: false,
       mutationKey: undefined,
       open: () => undefined,

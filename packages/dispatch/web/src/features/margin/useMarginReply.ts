@@ -32,8 +32,7 @@ export interface MarginReply {
   readonly post: ThreadComment | undefined;
   readonly mutationKey: MutationKey | undefined;
   readonly isOpen: boolean;
-  readonly focus: boolean;
-  readonly focusTaken: () => void;
+  readonly focusTaken?: (() => void) | undefined;
   readonly mentions?: Mentions;
   close(): void;
   open(id: string, options?: OpenOptions): MutationKey | undefined;
@@ -129,8 +128,7 @@ function useReplyState(
     openIn,
     reply: {
       close: () => setSaved({ choice: "closed", scope }),
-      focus: open?.focus === true,
-      focusTaken,
+      focusTaken: open?.focus === true ? focusTaken : undefined,
       isOpen: open !== undefined,
       mentions: open?.mentions,
       mutationKey: post === undefined ? undefined : marginReplySendKey(post.id),
@@ -154,8 +152,6 @@ export function useListedReplies(
     const post = preferredPost(thread, undefined, held);
     return {
       close: () => {},
-      focus: false,
-      focusTaken: () => {},
       isOpen: false,
       mutationKey: post === undefined ? undefined : marginReplySendKey(post.id),
       open: (id, options) => openIn(thread, id, options),

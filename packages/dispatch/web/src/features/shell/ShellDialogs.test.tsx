@@ -112,15 +112,17 @@ function Shell({ onOne }: { onOne: () => void }): ReactNode {
   ]);
   return (
     <>
-      <button type="button">A row</button>
-      <Link to="/another">Another page</Link>
-      <button onClick={() => navigate(-1)} type="button">
-        Back
-      </button>
-      <button onClick={() => navigate("/projects/OPS/issues", { replace: true })} type="button">
-        Correct the address
-      </button>
-      <p data-testid="address">{useLocation().pathname}</p>
+      <main>
+        <button type="button">A row</button>
+        <Link to="/another">Another page</Link>
+        <button onClick={() => navigate(-1)} type="button">
+          Back
+        </button>
+        <button onClick={() => navigate("/projects/OPS/issues", { replace: true })} type="button">
+          Correct the address
+        </button>
+        <p data-testid="address">{useLocation().pathname}</p>
+      </main>
       <ShellSearch onClose={() => setSearching(false)} open={searching} />
       <ShellDialogs
         creating={creating}
@@ -403,7 +405,7 @@ test("Enter before the dialog's code has come sends nothing once the page has mo
   const { dialog, user } = openPage("Create issue", ON_INFRA, ON_CORE);
   await user.keyboard("cA title{Enter}");
   await arrives();
-  await user.click(screen.getByText("Back"));
+  await user.click(screen.getByRole("button", { hidden: true, name: "Back" }));
   expect(titleField(), "the title is still held").not.toHaveAttribute("readonly");
   await act(async () => read.resolve([CORE, INFRA]));
   await settled();
@@ -420,7 +422,7 @@ test("Enter before the dialog's code has come sends nothing once the page has mo
   const { user } = openPage("Create issue", "/projects/CORE/documents", ON_CORE);
   await user.keyboard("cA title{Enter}");
   await arrives();
-  await user.click(screen.getByText("Back"));
+  await user.click(screen.getByRole("button", { hidden: true, name: "Back" }));
   await act(async () => read.resolve([CORE]));
   await settled();
   expect(sent()).toEqual([]);
@@ -549,7 +551,7 @@ test("Enter in the filter before the list's code has come does nothing", async (
 test("a dialog on its way closes as the page moves on, and its code opens nothing", async () => {
   const { dialog, user } = openPage("Create issue");
   await user.keyboard("ca");
-  await user.click(screen.getByText("Another page"));
+  await user.click(screen.getByRole("link", { hidden: true, name: "Another page" }));
   expect(dialog()).toBeNull();
   await arrives();
   expect(dialog()).toBeNull();
@@ -613,7 +615,7 @@ test("Search: Enter before its code has come opens nothing once a person went ba
   recordRecent("alice", KEPT);
   const { address, dialog, user } = openPage("Search", ...openedFrom(ON_CORE));
   await user.keyboard("/{Enter}{Escape}/{Enter}");
-  await user.click(screen.getByText("Back"));
+  await user.click(screen.getByRole("button", { hidden: true, name: "Back" }));
   expect(address()).toBe("/");
   expect(dialog(), "it stayed open over another page").toBeNull();
   await user.keyboard("/{Enter}");
@@ -735,7 +737,7 @@ test("Search: opened before its code has come, it acts on the page and the selec
     const { address, user } = openPage("Search", "/projects/CORE/issues");
     await user.keyboard("/");
     setSelectedIssues([]);
-    await user.click(screen.getByText("Correct the address"));
+    await user.click(screen.getByRole("button", { hidden: true, name: "Correct the address" }));
     expect(address()).toBe("/projects/OPS/issues");
     const line = () => screen.getByTestId("search-scope");
     expect(line()).toHaveTextContent("Acting on CORE-1 and CORE-2");
