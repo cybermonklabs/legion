@@ -317,7 +317,9 @@ export function codexToolDescriber(
       const output = Array.isArray(content) && content.length === 1 ? content[0] : undefined
       const found = facts(toolCallId, toolName)
       const stopped =
-        found?.ran !== true && STOPPED_OUTPUT.test(text(fields(output)?.["text"]) ?? "")
+        found !== undefined &&
+        found.ran !== true &&
+        STOPPED_OUTPUT.test(text(fields(output)?.["text"]) ?? "")
       const view =
         found === undefined
           ? undefined
