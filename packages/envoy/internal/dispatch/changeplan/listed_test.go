@@ -150,8 +150,11 @@ func TestTheDocumentTheWordsNameIsFoundAmongTheDocumentsOfTheirIssue(t *testing.
 			if want := []string{specAtEnd}; !slices.Equal(got, want) {
 				t.Fatalf("plan = %s, want %s", got, want)
 			}
-			if !slices.Contains(*source.notes, "Read "+documentPath) {
+			if !slices.Contains(*source.notes, "Read the documents of DEMO-7") {
 				t.Errorf("notes = %q; want the read of the issue's documents", *source.notes)
+			}
+			if !slices.Contains(*source.notes, "Read the spec of DEMO-7") || slices.ContainsFunc(*source.notes, func(note string) bool { return strings.Contains(note, "a-spec") }) {
+				t.Errorf("notes = %q; want the read of the spec in the words the plan shows for it, with no id", *source.notes)
 			}
 			if strings.Contains(outcome.Proposal.Summary, "a-spec") || strings.Contains(outcome.Proposal.Summary, "batch") {
 				t.Errorf("summary = %q; want words a person reads, with no id and no route words", outcome.Proposal.Summary)
@@ -272,8 +275,8 @@ func TestAnAgentSessionTheWordsNameIsFoundAmongTheSessionsThoughItsPathHasNoList
 		if got := shownCall(t, outcome.Proposal.Changes[0]); got != want {
 			t.Errorf("%q: plan = %s, want %s", words, got, want)
 		}
-		if !slices.Contains(*source.notes, "Read /api/v2/agents") {
-			t.Errorf("%q: notes = %q; want the read of the agent sessions, the list its declared word names", words, *source.notes)
+		if !slices.Contains(*source.notes, "Listed agent sessions") || slices.ContainsFunc(*source.notes, func(note string) bool { return strings.Contains(note, "/api/") }) {
+			t.Errorf("%q: notes = %q; want the read of the agent sessions, the list its declared word names, in words and with no path", words, *source.notes)
 		}
 		if strings.Contains(outcome.Proposal.Summary, "s-7") || strings.Contains(outcome.Proposal.Summary, "s-8") {
 			t.Errorf("%q: summary = %q; want the session's title, not its id", words, outcome.Proposal.Summary)

@@ -109,7 +109,7 @@ func TestAnAnswerToAnAskTakesItsRevisionFromTheAskAndItsOptionFromTheWords(t *te
 					}
 				}
 			}
-			if !slices.Contains(*source.notes, "Read "+askPath) {
+			if !slices.Contains(*source.notes, "Read one ask") {
 				t.Errorf("notes = %q, want the read of the ask", *source.notes)
 			}
 			placed := false
@@ -259,13 +259,14 @@ func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOneAndElseAsksWhichAsk(t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			notes := &[]string{}
 			source := hearing(scripted{
 				issues:  map[string]Issue{"OPS-9": {Key: "OPS-9", Project: "OPS", Title: "Rotate the certificates"}},
 				choices: map[string]string{"route": reply, "path:key": "OPS-9", "value:ask_id": tc.chosen},
 				scores:  map[string]float64{"fits:value:ask_id": tc.fits},
 				yes:     map[string]bool{"touch:ask_id": true},
 				reads:   map[string]string{"/api/v2/issues/OPS-9/asks": tc.asks},
-				notes:   &[]string{},
+				notes:   notes,
 			}, `{"body":"`+said+`"}`)
 			request := Request{Words: tc.words, Page: going.Page{Project: "OPS", Issue: "OPS-9", Path: "/issues/OPS-9"}}
 			outcome, err := PlanChosen(t.Context(), source, request, catalogue)
@@ -277,6 +278,9 @@ func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOneAndElseAsksWhichAsk(t
 				for _, change := range outcome.Proposal.Changes {
 					got = append(got, shownCall(t, change))
 				}
+			}
+			if !slices.Contains(*notes, "Read the asks of OPS-9") {
+				t.Errorf("notes = %q, want the read of the asks in the words a question's read shows", *notes)
 			}
 			switch {
 			case tc.want == "" && (len(got) != 0 || !strings.Contains(outcome.Question, "ask")):
