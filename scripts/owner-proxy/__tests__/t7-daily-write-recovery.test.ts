@@ -55,6 +55,40 @@ for (const expired of [false, true]) {
   });
 }
 
+test("records a new asking timestamp before a question retry reuses its key", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    const firstAt = "2026-12-30T00:10:00.000Z";
+    const retryAt = "2026-12-30T00:11:00.000Z";
+    const session = "same-question-writer";
+    await fixture.update({ faults: ["transport lost"], questionPostAsking: [] });
+
+    const first = await fixture.run(undefined, session, firstAt);
+    expect(first.exitCode, first.stderr).toBe(0);
+    const interrupted = await fixture.read();
+    expect(interrupted.posts).toHaveLength(1);
+    expect(interrupted.asks).toEqual([]);
+    const [key] = interrupted.posts;
+    expect(interrupted.questionPostAsking).toEqual([{ key, timestamps: [firstAt] }]);
+
+    const retry = await fixture.run(undefined, session, retryAt);
+    expect(retry.exitCode, retry.stderr).toBe(0);
+    const delivered = await fixture.read();
+    expect(delivered.posts).toEqual([key, key]);
+    expect(delivered.asks).toHaveLength(1);
+    expect(delivered.questionPostAsking).toEqual([
+      { key, timestamps: [firstAt] },
+      { key, timestamps: [firstAt, retryAt] },
+    ]);
+    const rows = (await fixture.rows()).filter(
+      (row) => row.type === "learning_batch" && row.state === "asking" && row.batch_key === key
+    );
+    expect(rows.map(({ at, request_key }) => ({ at, request_key }))).toEqual([
+      { at: firstAt, request_key: key },
+      { at: retryAt, request_key: key },
+    ]);
+  });
+});
+
 test("an unreadable opening log leaves the ask pending and records one notice", async () => {
   await withDailyLearningFixture(async (fixture) => {
     await fixture.update({ faults: ["in_flight"] });

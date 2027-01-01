@@ -23,6 +23,11 @@ import {
   getDailyFact,
 } from "./learning-daily-history-read.ts";
 import { dailyPublications } from "./learning-daily-publication.ts";
+import {
+  afterLearningSendMargin,
+  type LearningSendAttempt,
+  learningSendWriter,
+} from "./learning-daily-write-recovery.ts";
 import { learningReviewAskId, reviewAskId } from "./learning-review-ref.ts";
 import { type Ledger, stopIsCurrent } from "./ledger.ts";
 import type { WakeState } from "./wake-state.ts";
@@ -79,7 +84,7 @@ export interface DailyAskCandidate {
   project: string;
   issue?: string;
   artifact?: string;
-  sessions: string[];
+  attempts: LearningSendAttempt[];
 }
 
 export function possibleDailyAsk(candidates: readonly DailyAskCandidate[]) {
@@ -107,21 +112,13 @@ export function possibleDailyAsk(candidates: readonly DailyAskCandidate[]) {
           );
           if (!matches.length) return true;
           if (native.kind === "approval") return false;
-          const author = asObject(native.author);
-          const authorId = author?.id;
-          if (
-            native.kind !== "question" ||
-            author?.proven !== true ||
-            typeof authorId !== "string" ||
-            !authorId ||
-            author.act != null
-          )
-            return true;
-          if (author.kind === "user") return false;
-          return (
-            author.kind !== "session" ||
-            matches.some(({ sessions }) => sessions.length === 0 || sessions.includes(authorId))
-          );
+          if (native.kind !== "question") return true;
+          return matches.some(({ attempts }) => {
+            const writer = learningSendWriter(attempts, native.author);
+            if (writer === "own") return true;
+            if (writer === "independent") return false;
+            return !afterLearningSendMargin(attempts, native.created_at);
+          });
         },
         () => true
       );
@@ -162,7 +159,7 @@ export async function* pendingDailyAsks(
           project: batch.issue?.split("-")[0] ?? project,
           issue: batch.issue,
           artifact: batch.artifact,
-          sessions: rows.filter(({ state }) => state === "asking").map(({ session }) => session),
+          attempts: rows.filter(({ state }) => state === "asking"),
         });
       const terminal = records.findLast(
         (row) =>

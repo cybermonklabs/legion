@@ -128,6 +128,7 @@ interface LiveStageFixture {
     author?: { kind: "user" | "session"; id: string; proven?: true };
     sentAt?: string;
     hold?: "own" | "uncertain";
+    unreadableHandBack?: boolean;
   };
   changeDuringFacts?: "edit" | "hand-back";
   approvalScenario?: "intact" | "hand-back-after-verdict";
@@ -504,6 +505,20 @@ const fixtures: LiveStageFixture[] = [
           ? { approval: { ...approvedDocument, documents: [approvedDocument] } }
           : { options: [{ label: fixture.label }, { label: otherOption }] }),
       };
+      const unreadableHandBack = fixture.terminalLearningApproval?.unreadableHandBack;
+      const approvalOpener = fixture.terminalLearningApproval?.author
+        ? {
+            id: 103,
+            seq: 3,
+            type: unreadableHandBack ? "ask.handed_back" : "ask.opened",
+            project: "TEST",
+            artifact_id: approvedDocument.artifact_id,
+            issue_key: null,
+            actor: fixture.terminalLearningApproval.author,
+            created_at: unreadableHandBack ? arrived : ask.created_at,
+            payload: ask,
+          }
+        : undefined;
       const queuedRetry =
         !fixture.standalone &&
         (fixture.rejectHold !== undefined || fixture.name === "refused late response");
@@ -642,6 +657,14 @@ function dispatchRead(path) {
       }
       return {
         ask: snapshot,
+        ...${JSON.stringify(
+          approvalOpener
+            ? {
+                approval_requested_at: approvalOpener.created_at,
+                approval_request_seq: approvalOpener.seq,
+              }
+            : {}
+        )},
         replies: ${ordinary} && asOf !== arrived ? ${JSON.stringify([ownerReply, requesterReply])} : [],
       };
     }
@@ -667,6 +690,10 @@ function dispatchRead(path) {
       if (!existsSync(transition)) writeFileSync(transition, "updated");
       return asOf === null || Date.parse(asOf) >= Date.parse(comment.created_at) ? [comment] : [];
     }
+    case "/api/v1/artifacts/${approvalDocument.artifact_id}/events":
+      if (url.search === "?after=2&order=asc&limit=1" && ${Boolean(approvalOpener)})
+        return ${JSON.stringify(approvalOpener && !unreadableHandBack ? [approvalOpener] : [])};
+      break;
     case "/api/v2/issues/TEST-42/events":
     case "/api/v2/artifacts/${approvalDocument.artifact_id}/events":
       if (!approval) break;
@@ -1640,6 +1667,15 @@ parentPort.postMessage(JSON.stringify(outcome) + "\\n");
       name: "a human request created before the recorded failure reaches judgment",
       createdAt: "2026-01-01T23:59:40.000Z",
       record: { author: { kind: "user", id: "maintainer@example.test", proven: true } },
+    },
+    {
+      name: "the latest hand-back is unreadable and the original author is human",
+      createdAt: "2026-01-01T23:58:40.000Z",
+      record: {
+        author: { kind: "user", id: "maintainer@example.test", proven: true },
+        hold: "uncertain",
+        unreadableHandBack: true,
+      },
     },
     {
       name: "an unreadable writer on an earlier request stays held",

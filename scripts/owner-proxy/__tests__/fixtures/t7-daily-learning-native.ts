@@ -95,6 +95,7 @@ type State = {
   asks: NativeAsk[];
   faults: string[];
   posts: string[];
+  questionPostAsking?: { key: string; timestamps: string[] }[];
   calls: string[];
   requests?: { argv: string[]; stdin?: string }[];
   edits: unknown[];
@@ -151,6 +152,7 @@ type State = {
 
 const nativePreload = String.raw`import assert from 'node:assert/strict';
 import { fstatSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { openLedger } from ${JSON.stringify(ledgers)};
 const source = ${JSON.stringify(source)};
 const eventTypes = new Set(${JSON.stringify(Object.keys(EVENT_TYPE_MEMBERS))});
 const spec = ${JSON.stringify(spec)};
@@ -396,7 +398,16 @@ if (method === 'POST') {
   if (!isAsk && !isEdit && !isProposal &&
       !(specArtifact && route === root + '/approval-requests') &&
       !(issue && route === issueRoot + '/comments')) return refuse(404, 'NOT_FOUND');
-  if (isAsk) state.posts.push(key);
+  if (isAsk) {
+    state.posts.push(key);
+    if (state.questionPostAsking) {
+      const rows = await openLedger(env.T7_DAILY_LEDGER).readDays();
+      const timestamps = rows.filter((row) =>
+        row.type === 'learning_batch' && row.state === 'asking' && row.request_key === key
+      ).map(({ at }) => at);
+      state.questionPostAsking.push({ key, timestamps });
+    }
+  }
   if (isProposal) (state.proposalPosts ??= []).push(key);
   const cached = (state.receiptCache ??= {})[key];
   if (cached) {
@@ -447,6 +458,7 @@ if (method === 'POST') {
     assert.equal(body.anchor, undefined);
     assert.deepEqual(Object.keys(body).sort(), ['asked_of', 'multiple', 'options', 'question']);
     const fault = state.faults.shift();
+    if (fault === 'transport lost') return finish(1, 200, 'dispatch: connection reset');
     if (fault === 'refused') return rejected('ISSUE_CLOSED', 409);
     if (fault === 'in_flight' || fault === 'committed missing')
       return pending(fault === 'in_flight' ? 'in_flight' : 'committed_no_receipt');
@@ -1081,7 +1093,7 @@ interface Fixture {
   holds(
     refs: string[],
     includeGenerated?: boolean,
-    stage?: "wake"
+    stage?: "wake" | "judge"
   ): Promise<{ held: boolean[]; generated: string[] }>;
 }
 
@@ -1111,6 +1123,7 @@ export async function withDailyLearningFixture(
       PATH: `${dir}:${process.env.PATH}`,
       BUN_OPTIONS: `--preload=${preload}`,
       T7_DAILY_STATE: state,
+      T7_DAILY_LEDGER: ledger,
     };
     const learningTo =
       options?.learningTo === undefined ? "dispatch://CASE-88" : options.learningTo;
@@ -1559,22 +1572,28 @@ parentPort.postMessage(result);
           installNativeFixture(() => {
             throw new Error("The hold probe cannot interrupt its private worker");
           });
-          import { holdDailyLearningCards, holdUnreceiptedLearningAsks } from ${JSON.stringify(scheduling)};
+          import { holdDailyLearningCards, holdUnreceiptedLearningAsks, isOwnLearningAsk } from ${JSON.stringify(scheduling)};
           import { decisionQualification } from ${JSON.stringify(evidence)};
           import { loadConfig } from ${JSON.stringify(configuration)};
           import { openLedger } from ${JSON.stringify(ledgers)};
+          const refs = ${JSON.stringify(refs)};
           const state = {
             ownerHolds: [],
-            latest: new Map(),
+            latest: new Map(refs.map((ref) => [ref, { kind: 'questions', item: ref }])),
             runtime: { sources: [] },
             report: (failure) => { throw new Error(failure.message); },
           };
-          const refs = ${JSON.stringify(refs)};
           const config = loadConfig(${JSON.stringify(config)});
           const ledger = openLedger(${JSON.stringify(ledger)});
-          if (${stage === "wake"}) await holdDailyLearningCards(config, ledger, state);
-          else await holdUnreceiptedLearningAsks(config, ledger, state, refs[0]);
-          const held = refs.map((ref) => state.ownerHolds.some((holds) => holds('questions', ref)));
+          const held = [];
+          if (${stage === "judge"}) {
+            const rows = await ledger.readDays();
+            for (const ref of refs) held.push(await isOwnLearningAsk(config, rows, ref));
+          } else {
+            if (${stage === "wake"}) await holdDailyLearningCards(config, ledger, state);
+            else await holdUnreceiptedLearningAsks(config, ledger, state, refs[0]);
+            held.push(...refs.map((ref) => state.ownerHolds.some((holds) => holds('questions', ref))));
+          }
           const generated = ${JSON.stringify(includeGenerated)}
             ? (await decisionQualification(config, await ledger.readDays())).generated
             : [];

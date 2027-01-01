@@ -18,6 +18,37 @@ function answer(text: string, id: string) {
   };
 }
 
+async function recordLearningDay(
+  record: (fields: Record<string, unknown>) => Promise<void>,
+  previousDay: string
+) {
+  await record({
+    type: "learning_day",
+    day: previousDay,
+    item: "dispatch://owner-proxy/daily-learning",
+    mode: "shadow",
+    state: "final",
+    arrived: `${previousDay}T00:10:00Z`,
+    revision: previousDay,
+    learning_owner: owner,
+    learning_issue: "CASE-88",
+    source_cursor: 12,
+    edits: [
+      {
+        artifact: "891ed017-ac56-4ae6-9b40-65f4da98dd6b",
+        slug: "spec-service-md",
+        project: "CASE",
+        document: "spec-service.md",
+        block: null,
+        old: null,
+        text: ordinary.text,
+        words: dispatchCreateKey("learning-words", ordinary.text, "[]"),
+        source: "dispatch://CASE-24/comment/331ed017-ac56-4ae6-9b40-65f4da98dd6b",
+      },
+    ],
+  });
+}
+
 test("a recorded open learning ask stays with the owner", async () => {
   await withDailyLearningFixture(async (fixture) => {
     const askId = "d65c14d0-9348-4886-ac01-93218eb3cecf";
@@ -42,31 +73,7 @@ test("a missing opening log keeps the lost-response ask held across restart", as
   await withDailyLearningFixture(async (fixture) => {
     const previousDay = "2026-12-30";
     const key = dispatchCreateKey("learning-daily-ask", owner, previousDay, "0");
-    await fixture.record({
-      type: "learning_day",
-      day: previousDay,
-      item: "dispatch://owner-proxy/daily-learning",
-      mode: "shadow",
-      state: "final",
-      arrived: `${previousDay}T00:10:00Z`,
-      revision: previousDay,
-      learning_owner: owner,
-      learning_issue: "CASE-88",
-      source_cursor: 12,
-      edits: [
-        {
-          artifact: "891ed017-ac56-4ae6-9b40-65f4da98dd6b",
-          slug: "spec-service-md",
-          project: "CASE",
-          document: "spec-service.md",
-          block: null,
-          old: null,
-          text: ordinary.text,
-          words: dispatchCreateKey("learning-words", ordinary.text, "[]"),
-          source: "dispatch://CASE-24/comment/331ed017-ac56-4ae6-9b40-65f4da98dd6b",
-        },
-      ],
-    });
+    await recordLearningDay(fixture.record, previousDay);
     await fixture.record({
       type: "learning_batch",
       state: "asking",
@@ -143,6 +150,102 @@ test("a missing opening log keeps the lost-response ask held across restart", as
       expect.objectContaining({ item: "dispatch://CASE-88", required_read: recoveryPath }),
     ]);
     expect(current.posts.filter((key) => key === original.posts[0])).toHaveLength(1);
+  });
+});
+
+test("uses every question send window when Dispatch cannot prove the writer", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    const previousDay = "2026-12-30";
+    const firstAt = `${previousDay}T00:10:00.000Z`;
+    const latestAt = `${previousDay}T00:30:00.000Z`;
+    await recordLearningDay(fixture.record, previousDay);
+    const key = dispatchCreateKey("learning-daily-ask", owner, previousDay, "0");
+    for (const [session, at] of [
+      ["question-writer", firstAt],
+      ["retry-writer", latestAt],
+    ]) {
+      await fixture.record({
+        type: "learning_batch",
+        state: "asking",
+        session,
+        actor: `agent:${session}`,
+        at,
+        batch_key: key,
+        learning_issue: "CASE-88",
+        request_key: key,
+        request_key_since: firstAt,
+      });
+    }
+
+    const insideAt = `${previousDay}T00:40:00.000000Z`;
+    const unknown = { kind: "session", id: "b55ffbd8-990c-4cd7-a7b9-4f9280ec30de", proven: false };
+    const candidates = [
+      {
+        id: "76330a69-2bb1-435c-b9c4-98064184f31f",
+        createdAt: insideAt,
+        author: unknown,
+        text: "Confirm the selection on the pending recovery question.",
+      },
+      {
+        id: "8e4177b6-027d-4d7c-b2f4-f4a1ec48befe",
+        createdAt: insideAt,
+        author: { kind: "user", id: "colleague@example.test", proven: true },
+        text: "Keep a verified replica before switching traffic.",
+      },
+      {
+        id: "ae67885b-25e7-46f3-89d2-105417a3a91f",
+        createdAt: `${previousDay}T00:45:41.000000Z`,
+        author: unknown,
+        text: "Restore the verified backup before deleting any copy.",
+      },
+    ];
+    const events = candidates.map(({ id, createdAt, author, text }, index) => {
+      const ownerAnswer = answer(text, `b${index + 2}`);
+      return {
+        id: index + 13,
+        at: ownerAnswer.at,
+        text,
+        type: "ask.answered" as const,
+        issue: "CASE-88",
+        privateProject: true,
+        payload: {
+          id,
+          kind: "question",
+          project: "CASE",
+          issue_key: "CASE-88",
+          artifact_id: null,
+          created_at: createdAt,
+          author,
+          asked_of: owner,
+          options: [],
+          question: "Which backup should be kept?",
+          answer: ownerAnswer,
+        },
+      };
+    });
+    await fixture.update({
+      events: [{ ...ordinary, privateProject: true }, ...events],
+      missingRead: { path: recoveryPath },
+      modelInputs: [],
+      modelFault: "empty",
+    });
+    const next = await fixture.run(day, "next-day-reader", `${day}T02:00:00Z`);
+    expect(next.exitCode, next.stderr).toBe(0);
+    const refs = candidates.map(({ id }) => `dispatch://CASE-88/ask/${id}`);
+    const wake = await fixture.holds(refs, false, "wake");
+    const judge = await fixture.holds(refs, false, "judge");
+    expect({
+      wakeHolds: wake.held,
+      judgeHolds: judge.held,
+      ownerWords: (await fixture.read()).modelInputs?.flat().sort(),
+    }).toEqual({
+      wakeHolds: [true, false, false],
+      judgeHolds: [true, false, false],
+      ownerWords: [
+        "Keep a verified replica before switching traffic.",
+        "Restore the verified backup before deleting any copy.",
+      ],
+    });
   });
 });
 

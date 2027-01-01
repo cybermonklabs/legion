@@ -475,6 +475,22 @@ test.each([eventHead(root), eventPage(root, 2)])(
     const delegated = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000010`;
     const otherSession = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000011`;
     const missingAsk = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000012`;
+    const requester = { kind: "user", id: owner, proven: true };
+    const handBacks = [
+      {
+        at: betweenAt,
+        actor: { kind: "session", id: writer, proven: true },
+        unreadable: true,
+        held: true,
+      },
+      { at: withinMargin, held: true },
+      { at: laterAt, held: false },
+      { at: betweenAt, actor: requester, held: false },
+      { at: laterAt, actor: requester, edited: true, held: true },
+    ].map((entry, index) => ({
+      ...entry,
+      ref: `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-${String(13 + index).padStart(12, "0")}`,
+    }));
     const askReads: string[] = [];
     const nativeAsks = new Map([
       [possible, { created_at: at }],
@@ -499,7 +515,38 @@ test.each([eventHead(root), eventPage(root, 2)])(
         otherSession,
         { created_at: at, author: { kind: "session", id: "different-writer", proven: true } },
       ],
+      ...handBacks.map(({ ref }) => [ref, { created_at: at, author: requester }] as const),
     ]);
+    const openingEvents = new Map(
+      [lateOwn, sameSpecHuman, otherSession, ...handBacks.map(({ ref }) => ref)].map(
+        (ref, index) => {
+          const point = nativeAsks.get(ref);
+          const handBack = handBacks.find((entry) => entry.ref === ref);
+          const payload = {
+            id: ref.slice(ref.lastIndexOf("/") + 1),
+            kind: "approval",
+            issue_key: null,
+            artifact_id: artifact,
+            ...point,
+          };
+          return [
+            ref,
+            {
+              id: 970 + index,
+              seq: 70 + index,
+              type: handBack ? (handBack.edited ? "ask.edited" : "ask.handed_back") : "ask.opened",
+              project: "CASE",
+              issue_key: null,
+              artifact_id: artifact,
+              actor: handBack ? handBack.actor : point?.author,
+              created_at: handBack?.at ?? point?.created_at,
+              unreadable: handBack?.unreadable,
+              payload,
+            },
+          ] as const;
+        }
+      )
+    );
     const edit = { ...first, block, version: 2, editKey: `owner-proxy:${"c".repeat(64)}` };
     const reports: string[] = [];
     const record = (fields: Record<string, unknown>) =>
@@ -572,11 +619,16 @@ test.each([eventHead(root), eventPage(root, 2)])(
             };
           const native = nativeAsks.get(ref);
           expect(native).toBeDefined();
+          const opening = openingEvents.get(ref);
           askReads.push(ref);
           return {
             stdout: new Response(
               JSON.stringify({
                 ask: { id, kind: "approval", issue_key: null, artifact_id: artifact, ...native },
+                ...(opening && {
+                  approval_request_seq: opening.seq,
+                  approval_requested_at: opening.created_at,
+                }),
                 replies: [],
               })
             ).body,
@@ -585,6 +637,16 @@ test.each([eventHead(root), eventPage(root, 2)])(
             kill() {},
           };
         }
+        const opening = Array.from(openingEvents.values()).find(
+          ({ seq }) => read === `${root}/events?after=${seq - 1}&order=asc&limit=1`
+        );
+        if (opening)
+          return {
+            stdout: new Response(JSON.stringify(opening.unreadable ? [] : [opening])).body,
+            stderr: new Response("").body,
+            exited: Promise.resolve(0),
+            kill() {},
+          };
         asked.push(read);
         const missing = read === path;
         if (!missing) expect(read).toBe(eventHead(root));
@@ -614,6 +676,7 @@ test.each([eventHead(root), eventPage(root, 2)])(
         found(delegated, "CASE", artifact, laterAt),
         found(otherSession, "CASE", artifact),
         found(missingAsk, "CASE", artifact, laterAt),
+        ...handBacks.map(({ ref, at }) => found(ref, "CASE", artifact, at)),
       ]);
       state.ownerHolds.length = 0;
       const lastSend = record({ ...sending, id: undefined, at: lastSendAt });
@@ -638,6 +701,7 @@ test.each([eventHead(root), eventPage(root, 2)])(
         otherSession: false,
         missingAsk: true,
       });
+      expect(handBacks.map(({ ref }) => isHeld(ref))).toEqual(handBacks.map(({ held }) => held));
       expect(askReads).toContain(lateOwn);
       expect(askReads).toContain(sameSpecHuman);
       expect(state.ownerHolds.some((holds) => holds("approvals", later))).toBe(false);

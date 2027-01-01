@@ -2,26 +2,18 @@ import { matchingAsk } from "./dispatch-ask.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { UnreadableJudgeFact } from "./judge-read-failures.ts";
-import { requestMicros } from "./judge-request.ts";
+import { projectedApprovalRequest, sameRequestArrival } from "./judge-request.ts";
 import type { AppliedSpecEdit } from "./learning-daily-followups.ts";
 import { followupID, positiveFollowupNumber } from "./learning-daily-followups-entries.ts";
 import { approvalFollowupEvent, approvalFollowupKey } from "./learning-daily-followups-native.ts";
 import { type DailyFactRead, dailyReadKey, getDailyFact } from "./learning-daily-history-read.ts";
-import { dailyWriteEvents } from "./learning-daily-write-recovery.ts";
-import { LEARNING_CREATE_TIMEOUT_MS, learningWriter } from "./learning-dispatch-create.ts";
+import {
+  afterLearningSendMargin,
+  dailyWriteEvents,
+  type LearningSendOwnership,
+  learningSendWriter,
+} from "./learning-daily-write-recovery.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
-
-/** @internal Dispatch uses KeyedBookkeeping for the claim and IdempotencyRunLimit for the handler. */
-const dispatchKeyClaimLimitMs = 10_000;
-const dispatchKeyedRunLimitMs = 10 * 60_000;
-const dispatchClockSkewMs = 5 * 60_000;
-const approvalSendMarginMicros =
-  BigInt(
-    LEARNING_CREATE_TIMEOUT_MS +
-      dispatchKeyClaimLimitMs +
-      dispatchKeyedRunLimitMs +
-      dispatchClockSkewMs
-  ) * 1_000n;
 
 interface ApprovalFollowup {
   rows: ProxyEntry[];
@@ -126,66 +118,56 @@ export function recordedDailyApprovalReadFailure(
   );
 }
 
-type ApprovalOwnership = "own" | "independent" | "uncertain";
-
-function recordedApprovalWriter(
-  pending: PendingApproval,
-  value: unknown
-): ApprovalOwnership | undefined {
-  const author = asObject(value);
-  if (typeof author?.id !== "string" || !author.id.trim()) return;
-  const act = asObject(author.act);
-  const isPendingSession = (id: unknown) => pending.attempts.some(({ session }) => session === id);
-  if (author.kind === "session" && isPendingSession(author.id)) {
-    return learningWriter(author, author.id) ? "own" : "uncertain";
-  }
-  if (isPendingSession(act?.session)) return "uncertain";
-  if (author.kind === "system" && author.act === undefined) return "independent";
-  if (author.kind !== "user" && (author.kind !== "session" || author.proven !== true)) return;
-  if (author.proven !== undefined && author.proven !== true) return;
-  if (
-    author.act === undefined ||
-    (typeof act?.session === "string" && act.session.trim() && act.session_proven === true)
-  )
-    return "independent";
-}
-
-function approvalCreatedAfterSend(
-  pending: PendingApproval,
-  createdAt: unknown,
-  failure?: Record<string, unknown>
-) {
-  const created = requestMicros(createdAt);
-  if (created === undefined) return false;
-  if (failure) {
-    const failed = requestMicros(failure.at);
-    if (failed === undefined || created <= failed) return false;
-  }
-  return pending.attempts.every(({ at }) => {
-    const sent = requestMicros(at);
-    return sent !== undefined && created > sent + approvalSendMarginMicros;
-  });
-}
-
 export async function unresolvedDailyApprovalOwnership(
   pending: PendingApproval,
   id: string,
   failure?: Record<string, unknown>
-): Promise<ApprovalOwnership> {
+): Promise<LearningSendOwnership> {
   const path = `/api/v1/asks/${id}`;
-  let ask: Record<string, unknown>;
   try {
-    ask = matchingAsk(await getDailyFact(path), id, path);
+    const envelope = await getDailyFact(path);
+    const ask = matchingAsk(envelope, id, path);
+    if (ask.kind !== "approval" || ask.issue_key !== null || ask.artifact_id !== pending.artifact)
+      return "uncertain";
+
+    const opening = projectedApprovalRequest(envelope, ask.created_at);
+    if (!opening) {
+      const originalWriter = learningSendWriter(pending.attempts, ask.author);
+      return originalWriter !== "own" &&
+        originalWriter !== "uncertain" &&
+        afterLearningSendMargin(pending.attempts, ask.created_at, failure)
+        ? "independent"
+        : "uncertain";
+    }
+
+    const page = await getDailyFact(
+      `/api/v1/artifacts/${pending.artifact}/events?after=${opening.request_seq - 1}&order=asc&limit=1`
+    );
+    const event = Array.isArray(page) && page.length === 1 ? asObject(page[0]) : null;
+    const payload = asObject(event?.payload);
+    if (
+      event?.seq !== opening.request_seq ||
+      !positiveFollowupNumber(event.id) ||
+      event.artifact_id !== pending.artifact ||
+      event.issue_key !== null ||
+      (event.type !== "ask.opened" && event.type !== "ask.handed_back") ||
+      payload?.kind !== "approval" ||
+      payload.id !== id ||
+      payload.artifact_id !== pending.artifact ||
+      payload.issue_key !== null ||
+      !sameRequestArrival(event.created_at, opening.arrived)
+    )
+      return "uncertain";
+    return (
+      learningSendWriter(pending.attempts, event.actor) ??
+      (afterLearningSendMargin(pending.attempts, event.created_at, failure)
+        ? "independent"
+        : "uncertain")
+    );
   } catch (error) {
     if (error instanceof WakeDeadlineExceeded) throw error;
     return "uncertain";
   }
-  if (ask.kind !== "approval" || ask.issue_key !== null || ask.artifact_id !== pending.artifact)
-    return "uncertain";
-  return (
-    recordedApprovalWriter(pending, ask.author) ??
-    (approvalCreatedAfterSend(pending, ask.created_at, failure) ? "independent" : "uncertain")
-  );
 }
 
 export async function* dailyApprovalEventMatches(

@@ -2,6 +2,7 @@ import { dispatchCreateKey } from "./commands.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { UnreadableJudgeFact } from "./judge-read-failures.ts";
+import { requestMicros } from "./judge-request.ts";
 import type { LearningJournal } from "./learning-daily-asks.ts";
 import {
   readLearning,
@@ -10,13 +11,67 @@ import {
 } from "./learning-daily-events.ts";
 import { DailyReadFailure } from "./learning-daily-history-read.ts";
 import {
+  LEARNING_CREATE_TIMEOUT_MS,
   type LearningDispatchCreate,
   LearningUnattributedError,
+  learningWriter,
 } from "./learning-dispatch-create.ts";
 import { appendRunReportOnce } from "./run-report-file.ts";
 
 const requestKeyTtlMs = 24 * 60 * 60 * 1000;
 const unknownFailure = "dispatch_write_unknown";
+const dispatchKeyClaimLimitMs = 10_000;
+const dispatchKeyedRunLimitMs = 10 * 60_000;
+const dispatchClockSkewMs = 5 * 60_000;
+const learningSendMarginMicros =
+  BigInt(
+    LEARNING_CREATE_TIMEOUT_MS +
+      dispatchKeyClaimLimitMs +
+      dispatchKeyedRunLimitMs +
+      dispatchClockSkewMs
+  ) * 1_000n;
+
+export type LearningSendAttempt = Pick<ProxyEntry, "at" | "session">;
+export type LearningSendOwnership = "own" | "independent" | "uncertain";
+
+export function learningSendWriter(
+  attempts: readonly LearningSendAttempt[],
+  value: unknown
+): LearningSendOwnership | undefined {
+  const actor = asObject(value);
+  if (typeof actor?.id !== "string" || !actor.id.trim() || !attempts.length) return;
+  const act = asObject(actor.act);
+  const isPendingSession = (id: unknown) => attempts.some(({ session }) => session === id);
+  if (actor.kind === "session" && isPendingSession(actor.id)) {
+    return learningWriter(actor, actor.id) ? "own" : "uncertain";
+  }
+  if (isPendingSession(act?.session)) return "uncertain";
+  if (actor.kind === "system" && actor.act === undefined) return "independent";
+  if (actor.kind !== "user" && (actor.kind !== "session" || actor.proven !== true)) return;
+  if (actor.proven !== undefined && actor.proven !== true) return;
+  if (
+    actor.act === undefined ||
+    (typeof act?.session === "string" && act.session.trim() && act.session_proven === true)
+  )
+    return "independent";
+}
+
+export function afterLearningSendMargin(
+  attempts: readonly LearningSendAttempt[],
+  openedAt: unknown,
+  failure?: { at?: unknown }
+) {
+  const opened = requestMicros(openedAt);
+  if (opened === undefined || !attempts.length) return false;
+  if (failure) {
+    const failed = requestMicros(failure.at);
+    if (failed === undefined || opened <= failed) return false;
+  }
+  return attempts.every(({ at }) => {
+    const sent = requestMicros(at);
+    return sent !== undefined && opened > sent + learningSendMarginMicros;
+  });
+}
 
 export async function recordDailyWriteAttempt(
   write: LearningDispatchCreate,
@@ -33,6 +88,7 @@ export async function recordDailyWriteAttempt(
   const key = expired ? dispatchCreateKey("learning-daily-resend", write.key, previous) : previous;
   if (
     write.operation === "learning_daily_approval" ||
+    write.operation === "learning_daily_ask" ||
     !last ||
     expired ||
     last.session !== session
