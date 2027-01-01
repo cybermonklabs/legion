@@ -1,6 +1,7 @@
 package cmdtest
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -56,11 +57,13 @@ func TestAWaitForAnExitThatDoesNotComePrintsTheEndOfTheOutputAndTheStacks(t *tes
 		fmt.Printf("the first line\n%s", strings.Repeat("a line between them\n", giveUpLimit/len("a line between them\n")))
 		refuseToExit()
 	case "wait":
-		cmd := exec.Command(os.Args[0], "-test.run="+run)
+		ctx, pastDeadline := context.WithCancel(context.Background())
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run="+run)
 		cmd.Env = append(os.Environ(), refusesToExitEnv+"=process")
 		p := Start(t, "the process", cmd)
 		p.WaitForOutput(t, "the last line")
 		p.Terminate(t)
+		pastDeadline()
 		p.WaitExit(dueNow{t}, "SIGTERM")
 	default:
 		stdout, stderr, err := testwait.RunChild(t, os.Args[0], time.Minute, run, "TEST_TOTAL_SHARDS=", refusesToExitEnv+"=wait")

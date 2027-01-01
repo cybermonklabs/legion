@@ -121,10 +121,9 @@ func (r *retroLineRig) nextChange(issue *inFlightIssue, number int) int {
 func (r *retroLineRig) openGate(issue string) {
 	t := r.t
 	t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": r.workerOf(issue, claim.RoleArchitect).grant(), "issue": issue, "artifactId": r.specs[issue], "version": 1}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register_gate of %s = %d %s, want 200", issue, status, body)
+	r.workerOf(issue, claim.RoleArchitect)
+	if err := registerGateFact(t.Context(), r.apply, r.dispatch.base, r.dispatch.token, issue, record.DesignStepSpec, r.specs[issue], 1); err != nil {
+		t.Fatal(err)
 	}
 	r.waitPhaseOf(issue, phase.Planning)
 }

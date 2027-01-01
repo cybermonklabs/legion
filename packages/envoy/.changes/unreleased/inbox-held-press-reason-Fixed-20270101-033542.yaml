@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'In the Inbox, a press held back just after the person''s own earlier press (a send, a cancel, or a send that had just come back) no longer says "this appeared just as you pressed", and no longer names a document version that did not change. The press is still held back for the rest of the second. No line shows then, because the card already shows what the earlier press did, and a line left from an earlier held press goes away.'
+time: 2027-01-01T03:35:42Z
+custom:
+  Issue: INFRA-6758

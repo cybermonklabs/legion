@@ -20,8 +20,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_role_storage_live_test.go
 # gazelle:exclude layout_session_move_live_test.go
 # gazelle:exclude layout_todays_operations_live_test.go
-# gazelle:exclude layout_waiting_edge_live_test.go
-# gazelle:exclude layout_waiting_items_live_test.go
 # gazelle:exclude live_containment_test.go
 # gazelle:exclude live_control_test.go
 # gazelle:exclude live_evidence_test.go
@@ -175,6 +173,7 @@ go_test(
     ],
     deadline = 60,  # keep
     embed = [":core"],
+    race = "on",  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/aws/rendering",
@@ -227,8 +226,8 @@ go_tagged_test(
         ":core",
         "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/listener:listener_test_paced_relay",
+        "//packages/envoy/cmd/listener:listener_test_store_wait",
         "@ci_nats_2_15_4_alpine",
     ],
     deadline = 60,
@@ -245,13 +244,16 @@ go_tagged_test(
             {
                 "binaries": [
                     {
-                        "flags": [],
-                        "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                        "flags": [
+                            "-ldflags",
+                            "-X main.storeRequestWaitBuild=2h0m0s",
+                        ],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_store_wait)",
                     },
                     {
                         "flags": [
                             "-ldflags",
-                            "-X main.relayPauseFirstBuild=250ms -X main.relayReceiptWaitBuild=500ms",
+                            "-X main.storeRequestWaitBuild=2h0m0s -X main.relayPauseFirstBuild=250ms -X main.relayReceiptWaitBuild=500ms",
                         ],
                         "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_paced_relay)",
                     },
@@ -317,8 +319,6 @@ go_test(
         "layout_role_storage_live_test.go",
         "layout_session_move_live_test.go",
         "layout_todays_operations_live_test.go",
-        "layout_waiting_edge_live_test.go",
-        "layout_waiting_items_live_test.go",
         "live_containment_test.go",
         "live_control_test.go",
         "live_evidence_test.go",

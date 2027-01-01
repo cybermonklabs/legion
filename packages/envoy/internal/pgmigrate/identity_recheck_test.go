@@ -7,7 +7,6 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -42,7 +41,12 @@ func recheckTableRows(t *testing.T, ctx context.Context, conn *pgx.Conn, name st
 	return rows
 }
 
-func TestRecheckAllJudgesEveryRowAsReconcileDoes(t *testing.T) {
+// TestRecheckRecordedJudgesEveryRowAsReconcileDoes checks that a recheck of a version the table does
+// not record answers as reading every row and Reconcile do, and leaves the same rows: with no kept
+// judgment (RecheckRecorded) and with one (RecheckRecordedSince), twice, over every store migration
+// and crafted rows of each kind. After the first recheck the kept judgment holds exactly where the
+// rows the table then holds judge clean, and the second recheck answers from its digest compare there.
+func TestRecheckRecordedJudgesEveryRowAsReconcileDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	conn := connect(t, ctx, testpg.URL(t))
@@ -108,52 +112,54 @@ func TestRecheckAllJudgesEveryRowAsReconcileDoes(t *testing.T) {
 		}
 	}
 	scenarios = append(scenarios, scenario{"matching, a version column scanning cannot read", "oid", crafted, craftedRows["matching"], true})
+	unrecorded := Migration{Version: math.MaxInt32, Name: "2147483647_unrecorded.up.sql", Checksum: "unrecorded"}
 	refused, backfilled := 0, 0
 	for i, s := range scenarios {
-		old, fresh := fmt.Sprintf("recheck_old_%d", i), fmt.Sprintf("recheck_new_%d", i)
-		recheckTable(t, ctx, conn, old, s.versionType, s.rows)
-		recheckTable(t, ctx, conn, fresh, s.versionType, s.rows)
-		read, wantErr := readRecorded(ctx, conn, old, IdentityColumnNames)
-		if (wantErr != nil) != s.unreadable {
-			t.Fatalf("%s: reading every row answered %v, want an error %t", s.name, wantErr, s.unreadable)
+		old, none, kept := fmt.Sprintf("recheck_old_%d", i), fmt.Sprintf("recheck_none_%d", i), fmt.Sprintf("recheck_kept_%d", i)
+		for _, table := range []string{old, none, kept} {
+			recheckTable(t, ctx, conn, table, s.versionType, s.rows)
 		}
-		var wantFixes []Fix
-		if wantErr == nil {
-			wantFixes, wantErr = reconcileRows(ctx, conn, old, s.migrations, read)
-		}
-		gotFixes, gotErr := recheckAll(ctx, conn, fresh, s.migrations)
-		if !reflect.DeepEqual(gotFixes, wantFixes) || strings.ReplaceAll(fmt.Sprint(gotErr), fresh, old) != fmt.Sprint(wantErr) {
-			t.Errorf("%s: recheckAll answered %v, %v; reading every row and Reconcile answered %v, %v", s.name, gotFixes, gotErr, wantFixes, wantErr)
-		}
-		if got, want := recheckTableRows(t, ctx, conn, fresh), recheckTableRows(t, ctx, conn, old); got != want {
-			t.Errorf("%s: recheckAll left the rows %s; reading every row and Reconcile left %s", s.name, got, want)
-		}
-		if wantErr != nil {
-			refused++
-		}
-		if len(wantFixes) > 0 {
-			backfilled++
+		var judged Judged
+		for round := 1; round <= 2; round++ {
+			read, wantErr := readRecorded(ctx, conn, old, IdentityColumnNames)
+			if (wantErr != nil) != s.unreadable {
+				t.Fatalf("%s: reading every row answered %v, want an error %t", s.name, wantErr, s.unreadable)
+			}
+			var wantFixes []Fix
+			if wantErr == nil {
+				wantFixes, wantErr = reconcileRows(ctx, conn, old, s.migrations, read)
+			}
+			for _, path := range []struct {
+				table  string
+				judged *Judged
+			}{{none, nil}, {kept, &judged}} {
+				applied, gotFixes, gotErr := RecheckRecordedSince(ctx, conn, path.table, s.migrations, unrecorded, path.judged)
+				if applied || !reflect.DeepEqual(gotFixes, wantFixes) || strings.ReplaceAll(fmt.Sprint(gotErr), path.table, old) != fmt.Sprint(wantErr) {
+					t.Errorf("%s, recheck %d on %s: answered %t, %v, %v; reading every row and Reconcile answered %v, %v", s.name, round, path.table, applied, gotFixes, gotErr, wantFixes, wantErr)
+				}
+				if got, want := recheckTableRows(t, ctx, conn, path.table), recheckTableRows(t, ctx, conn, old); got != want {
+					t.Errorf("%s, recheck %d on %s: left the rows %s; reading every row and Reconcile left %s", s.name, round, path.table, got, want)
+				}
+			}
+			if round == 1 {
+				clean := false
+				if after, err := readRecorded(ctx, conn, old, IdentityColumnNames); err == nil {
+					fixes, err := Reconcile(s.migrations, after)
+					clean = err == nil && len(fixes) == 0
+				}
+				if judged.holds(s.migrations) != clean {
+					t.Errorf("%s: after the first recheck the kept judgment holds %t; want %t, as the rows the table then holds judge clean %t", s.name, judged.holds(s.migrations), clean, clean)
+				}
+			}
+			if round == 1 && wantErr != nil {
+				refused++
+			}
+			if round == 1 && len(wantFixes) > 0 {
+				backfilled++
+			}
 		}
 	}
 	if refused == 0 || backfilled == 0 {
 		t.Fatalf("%d scenarios refused and %d backfilled, so the comparison does not reach every judgement", refused, backfilled)
-	}
-}
-
-func TestRawVersionReadsADigitVersionAsScanningItDoes(t *testing.T) {
-	t.Parallel()
-	for _, text := range []string{"", "0", "7", "007", "-1", "+1", "1a", " 1", "1 ", "20261224052013", strconv.Itoa(math.MaxInt), strconv.Itoa(math.MaxInt) + "0", "9223372036854775808", "99999999999999999999"} {
-		got, ok := rawVersion([]byte(text))
-		want, err := strconv.ParseInt(text, 10, strconv.IntSize)
-		digits := text != ""
-		for _, c := range text {
-			digits = digits && '0' <= c && c <= '9'
-		}
-		switch {
-		case !digits && ok:
-			t.Errorf("rawVersion(%q) read %d; want it left to scanning, as the text is not all digits", text, got)
-		case digits && (ok != (err == nil) || ok && int64(got) != want):
-			t.Errorf("rawVersion(%q) = %d, %t; strconv.ParseInt reads %d, %v", text, got, ok, want, err)
-		}
 	}
 }

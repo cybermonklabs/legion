@@ -225,7 +225,7 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 				return List(asof.WithCut(t.Context(), asof.CutAt(f.now)), f.database.Pool, *model.ServerViewer, session, window, commandOutcomes)
 			}},
 			{"the after read", func() ([]model.SessionAnswer, error) {
-				change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, session, cursor, f.newest(t), week, commandOutcomes)
+				change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, session, false, cursor, f.newest(t), week, commandOutcomes)
 				if len(change.Removed) != 0 {
 					t.Errorf("the after read with command_outcomes=%t names %v removed, want nothing", commandOutcomes, change.Removed)
 				}

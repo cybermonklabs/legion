@@ -427,6 +427,7 @@ go_library(
         "read_class_drive.go",
         "read_class_drive_rig.go",
         "read_class_drive_seed.go",
+        "read_deadline.go",
         "read_only_token.go",
         "read_round_trip_routes.go",
         "read_round_trip_seed.go",
@@ -705,6 +706,7 @@ go_library(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
@@ -734,6 +736,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/logform",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions/filltest",
         "//packages/envoy/internal/dispatch/upkeep",
@@ -787,11 +790,15 @@ go_test(
     timeout = "short",  # keep
     srcs = [
         "broker_token_test.go",
+        "default_logger_test.go",
         "references_access_scalars_test.go",
         "sight_calls_test.go",
     ],
     embed = [":apitest"],
-    deps = ["//packages/envoy/internal/testwait"],
+    deps = [
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
+    ],
 )
 
 # keep

@@ -348,17 +348,19 @@ func TestExtractTerminatesArtifactSlugsAtMarkdownPunctuation(t *testing.T) {
 // its fragment is the parsed block id as EncodeBlockID writes it and the parsed pin. The
 // references its `inCode` column names, and no others, are read as written in a code context
 // (inCodeRefs), which is the fact the delivering parties of a comment are dropped by.
+// Its issueList cells name the selectors ParseIssueList reads, or null for a rejected query.
 func TestExtractMatchesTheSharedTextTable(t *testing.T) {
 	raw, err := os.ReadFile("testdata/dispatch-text-references.json")
 	if err != nil {
 		t.Fatalf("read table: %v", err)
 	}
 	var rows []struct {
-		Body    string   `json:"body"`
-		Origin  string   `json:"origin"`
-		Refs    []string `json:"refs"`
-		InCode  []string `json:"inCode"`
-		Grammar bool     `json:"grammar"`
+		Body      string          `json:"body"`
+		Origin    string          `json:"origin"`
+		Refs      []string        `json:"refs"`
+		InCode    []string        `json:"inCode"`
+		Grammar   bool            `json:"grammar"`
+		IssueList json.RawMessage `json:"issueList"`
 	}
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		t.Fatalf("parse table: %v", err)
@@ -366,8 +368,24 @@ func TestExtractMatchesTheSharedTextTable(t *testing.T) {
 	if len(rows) == 0 {
 		t.Fatal("the shared text table is empty")
 	}
+	listCases := 0
 
 	for _, row := range rows {
+		if row.IssueList != nil {
+			listCases++
+			var want *IssueList
+			if err := json.Unmarshal(row.IssueList, &want); err != nil {
+				t.Fatalf("parse issue list for %q: %v", row.Body, err)
+			}
+			got, ok := ParseIssueList(row.Body)
+			if want == nil {
+				if ok {
+					t.Errorf("ParseIssueList(%q) = %#v, want no list", row.Body, got)
+				}
+			} else if !ok || !reflect.DeepEqual(got, *want) {
+				t.Errorf("ParseIssueList(%q) = %#v, %t; want %#v", row.Body, got, ok, *want)
+			}
+		}
 		if row.Grammar {
 			// Only mentions.Mentions, which reads a bare key, a `#id` and an id prefix, cites these.
 			continue
@@ -402,6 +420,9 @@ func TestExtractMatchesTheSharedTextTable(t *testing.T) {
 				t.Errorf("Extract() reads %#v in code; want %#v", code, wantCode)
 			}
 		})
+	}
+	if listCases == 0 {
+		t.Fatal("shared reference table contains no issue-list cases")
 	}
 }
 
@@ -1022,5 +1043,42 @@ func TestIsPartyNamesTheThreePartyKinds(t *testing.T) {
 			t.Errorf("%s is kind %q and IsParty is %v, want %v",
 				reference, found[0].Kind, found[0].IsParty(), party)
 		}
+	}
+}
+
+func TestParseIssueList(t *testing.T) {
+	t.Parallel()
+	want := IssueList{
+		Projects:   []string{"CORE", "OTHER"},
+		Statuses:   []string{"done", "todo"},
+		Labels:     []string{"needs review", "🚀", "ﬀ"},
+		Priorities: []string{"P0", "none"},
+	}
+	const address = "dispatch://issues?project=CORE&project=OTHER&status=todo&status=done&label=ﬀ&label=%F0%9F%9A%80&label=needs+review&priority=P0&priority=none"
+	if got, ok := ParseIssueList(address); !ok || !reflect.DeepEqual(got, want) {
+		t.Errorf("ParseIssueList(%q) = %#v, %t; want %#v", address, got, ok, want)
+	}
+	for _, address := range []string{
+		"dispatch://issues?",
+		"dispatch://issues/other?label=x",
+		"dispatch://issues?assignee=x",
+		"dispatch://issues?label=x&label=",
+		"dispatch://issues?label=%0a",
+		"dispatch://issues?label=x followed by prose",
+		"dispatch://issues?project=core",
+		"dispatch://issues?status=unknown",
+		"dispatch://issues?label=x#fragment",
+	} {
+		if got, ok := ParseIssueList(address); ok {
+			t.Errorf("ParseIssueList(%q) = %#v, want no list", address, got)
+		}
+	}
+}
+
+func TestIssueQueryDoesNotNameAGraphReference(t *testing.T) {
+	t.Parallel()
+	const source = "dispatch://issues?project=CORE&label=verified&status=todo&priority=P0"
+	if got := Extract(source, NewOrigins("https://dispatch.test")); len(got) != 0 {
+		t.Errorf("Extract(%q) includes graph references: %#v", source, got)
 	}
 }

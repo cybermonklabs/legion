@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -639,10 +639,10 @@ func TestAPlanOfABotsOpenPullRequestDeliversItsAcceptedHeadByItsMerge(t *testing
 			for _, check := range checks {
 				run(check, rig.Worker(t, "session-"+check), "{}")
 			}
-			settled := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Settler: apiMoveDelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}
-			checked := *apiMoveDelivery.NewHeadStatesForTest(apiMoveDelivery.HeadStatesFieldsForTest{Repo: repo, Head: apitest.TaskWorkflowHead, PullRequests: []int{73}})
-			if _, err := apiMoveDelivery.CheckStatesSettlerPublishForTest(settled.Settler, t.Context(), rig.Issue.Key, nil, 0, *apiMoveDelivery.NewCheckStatesComputedForTest(apiMoveDelivery.CheckStatesComputedFieldsForTest{
-				Artifact: &rig.Issue.Document, PullScopeOwed: settled.ScopeMarks(t), Heads: []apiMoveDelivery.HeadStatesForTest{checked},
+			settled := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Settler: apidelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}
+			checked := *apidelivery.NewHeadStatesForTest(apidelivery.HeadStatesFieldsForTest{Repo: repo, Head: apitest.TaskWorkflowHead, PullRequests: []int{73}})
+			if _, err := apidelivery.CheckStatesSettlerPublishForTest(settled.Settler, t.Context(), rig.Issue.Key, nil, 0, *apidelivery.NewCheckStatesComputedForTest(apidelivery.CheckStatesComputedFieldsForTest{
+				Artifact: &rig.Issue.Document, PullScopeOwed: settled.ScopeMarks(t), Heads: []apidelivery.HeadStatesForTest{checked},
 			})); err != nil {
 				t.Fatalf("settle the checks' reports at P's head: %v", err)
 			}
@@ -662,12 +662,12 @@ func TestAPlanOfABotsOpenPullRequestDeliversItsAcceptedHeadByItsMerge(t *testing
 			var merged workflowstore.TaskWorkflow
 			for _, pruned := range []bool{false, true} {
 				if pruned {
-					computed, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(settled.Settler, t.Context(), rig.Issue.Key)
+					computed, err := apidelivery.CheckStatesSettlerComputeForTest(settled.Settler, t.Context(), rig.Issue.Key)
 					if err != nil {
 						t.Fatalf("compute the check states after P's merge: %v", err)
 					}
-					(*apiMoveDelivery.CheckStatesComputedPullScopeOwedForTest(&computed)) = settled.ScopeMarks(t)
-					if _, err := apiMoveDelivery.CheckStatesSettlerPublishForTest(settled.Settler, t.Context(), rig.Issue.Key, nil, 0, computed); err != nil {
+					(*apidelivery.CheckStatesComputedPullScopeOwedForTest(&computed)) = settled.ScopeMarks(t)
+					if _, err := apidelivery.CheckStatesSettlerPublishForTest(settled.Settler, t.Context(), rig.Issue.Key, nil, 0, computed); err != nil {
 						t.Fatalf("drop P's check set after its merge: %v", err)
 					}
 				}
@@ -840,11 +840,7 @@ func TestTaskPlanBindsAPullRequestOnlyWithGitHubsIDs(t *testing.T) {
 			if recorded == test.unrecorded {
 				t.Fatalf("the default repository write recorded a repository id = %t, want %t", recorded, !test.unrecorded)
 			}
-			at := time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)
-			apitest.SeedExec(t, rig.Database, "store a read head of the pull request holding no GitHub ids", `
-				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at,
-					verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
-				values ($1, 73, $2, 'deps/x', 'main', 'open', $3, $3, $1, $2, $3)`, repo, apitest.TaskWorkflowHead, at)
+			storeOpenHead(t, rig.Database, repo, 73)
 			rig.SetPlan(t, map[string]any{"id": "prior", "role": "reviewer"})
 			before := testserver.ReadOriginalPullWorkflow(t, rig)
 			calls := testserver.ServeOriginalPull(t, rig, test.github, repo)
@@ -948,10 +944,9 @@ func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
 			_, pullID := apitest.TestPullIDs(repo, 73)
 			at := time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)
 			if !tc.deliveryOnly {
-				apitest.SeedExec(t, rig.Database, "store another pull request of this name and number, without its repository's id", `
-					insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at,
-						verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_request_id)
-					values ($1, 73, $2, 'deps/x', 'main', 'open', $3, $3, $1, $2, $3, $4)`, repo, apitest.TaskWorkflowHead, at, pullID+1)
+				storeOpenHead(t, rig.Database, repo, 73)
+				apitest.SeedExec(t, rig.Database, "make it another pull request, without its repository's id", `
+					update pull_request_heads set pull_request_id = $1 where number = 73`, pullID+1)
 			}
 			credit := func(issue string) {
 				t.Helper()

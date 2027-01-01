@@ -58,7 +58,6 @@ func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testin
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheTextsAsksReadTheAnswerOffTheAsksNodeNotItsRow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

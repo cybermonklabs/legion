@@ -60,6 +60,8 @@ const CORNER: Readonly<Record<TextCorner, string>> = {
   full: "rounded-full any-pointer-coarse:before:rounded-full",
 };
 
+const OPEN_GROUND = "aria-expanded:bg-surface-hover";
+
 function isLink(variant: SharedLook | OwnLookVariant | TextVariant): variant is LinkVariant {
   return variant === "link" || variant === "link-danger";
 }
@@ -73,7 +75,8 @@ function pressLook(
 ): string {
   if (hasSharedLook(variant)) {
     const wraps = wrap === "over-a-note" ? WRAPS_OVER_A_NOTE : WRAPS;
-    return `${buttonLook(variant, square, fill, size)}${wrap ? ` ${wraps}` : ""}`;
+    const open = variant === "ghost" ? ` ${OPEN_GROUND}` : "";
+    return `${buttonLook(variant, square, fill, size)}${open}${wrap ? ` ${wraps}` : ""}`;
   }
   if (isLink(variant)) return `${TEXT_LINK} ${wrap ? LINK_WRAPS : LINK_FITS} ${LINK_TONE[variant]}`;
   if (variant === "secondary-small") {

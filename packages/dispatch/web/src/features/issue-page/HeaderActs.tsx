@@ -48,7 +48,6 @@ export function HeaderActs({
             data-issue-action="pin"
             onClick={onPin}
             pending={pinning}
-            size="compact"
             variant="ghost"
             {...pageChrome}
           >
@@ -69,7 +68,6 @@ export function HeaderActs({
             data-issue-action="close"
             onClick={onClose}
             pending={held}
-            size="compact"
             variant="ghost"
             {...pageChrome}
           >

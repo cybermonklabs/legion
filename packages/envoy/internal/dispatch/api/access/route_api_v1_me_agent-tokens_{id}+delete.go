@@ -20,7 +20,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).revokeAgentToken(arg0, arg1)
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodDelete, "/me/agent-tokens/{id}"),
+	Successor:   core.SuccessorIs(http.MethodDelete, "/tokens/{id}"),
 	WriteClass:  core.ScopeSessionForAPI,
 	ID:          &core.IdRoute{Reason: "a personal agent token id"},
 	ApproveOnly: true,

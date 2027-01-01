@@ -23,7 +23,7 @@ import {
 import { countOf, waitingOf } from "./dashboard-support";
 import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
-import { gotoIssue, issuePage, openDetails, phase } from "./issue-page";
+import { closeDetails, gotoIssue, issuePage, openDetails, phase } from "./issue-page";
 import { detailsRow } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import {
@@ -363,6 +363,17 @@ async function expectFirstLineInPlace(
     await expect(closeControl(page), `Close issue has no words ${at}`).toHaveText(
       CONTROL_LABELS.close_issue
     );
+    for (const [name, part] of [
+      ["Pin", pinControl(page)],
+      ["Close issue", closeControl(page)],
+      ["Details", headDetails(page)],
+    ] as const) {
+      expect(
+        await part.evaluate((control) => getComputedStyle(control).fontSize),
+        `${name}'s words are not 14 px ${at}`
+      ).toBe("14px");
+    }
+    await expectOpenGrounds(page, at);
   }
   await expect(pinControl(page)).toHaveAccessibleName(CONTROL_LABELS.pin_issue);
   await expect(closeControl(page)).toHaveAccessibleName(CONTROL_LABELS.close_issue);
@@ -378,6 +389,43 @@ const LINE_PARTS = [
   { name: "pull request", selector: '[data-testid="issue-pull-request"]' },
   { name: "count", selector: '[data-testid="issue-whose-turn"]' },
 ];
+
+const NO_GROUND = "rgba(0, 0, 0, 0)";
+
+function groundOf(control: Locator): Promise<string> {
+  return control.evaluate((element) => getComputedStyle(element).backgroundColor);
+}
+
+async function expectOpenGrounds(page: Page, at: string): Promise<void> {
+  await page.mouse.move(0, 0);
+  await openDetails(page);
+  await expect(headDetails(page), `Details does not read open ${at}`).toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
+  await expect
+    .poll(() => groundOf(headDetails(page)), {
+      message: `Details draws no ground while Details is open ${at}`,
+    })
+    .not.toBe(NO_GROUND);
+  await closeDetails(page);
+  await actionsControl(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(actionsControl(page), `"⋯" does not read open ${at}`).toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
+  await expect
+    .poll(() => groundOf(actionsControl(page)), {
+      message: `"⋯" draws no ground while its menu is open ${at}`,
+    })
+    .not.toBe(NO_GROUND);
+  await page.keyboard.press("Escape");
+  await expect(actionsControl(page), `"⋯" stays open after Escape ${at}`).toHaveAttribute(
+    "aria-expanded",
+    "false"
+  );
+}
 
 async function expectUnderTheLine(page: Page, width: number): Promise<void> {
   const at = `at ${width} px`;
