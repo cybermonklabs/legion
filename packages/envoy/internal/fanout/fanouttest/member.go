@@ -35,7 +35,8 @@ type MemberConfig struct {
 // Member runs a server of a rig and reads the machine that it runs on. A rig asks it over HTTP for all
 // that it needs of the server beside NATS's own ports, so the server can be on a machine of its own.
 type Member struct {
-	cfg MemberConfig
+	cfg  MemberConfig
+	hold syncHold
 
 	mu      sync.Mutex
 	started int
@@ -111,6 +112,8 @@ type memberAsk struct {
 	Groups       map[string]string `json:"groups,omitempty"`
 	Newest       int64             `json:"newest,omitempty"`
 	Firsts       bool              `json:"firsts,omitempty"`
+	Held         bool              `json:"held,omitempty"`
+	Wait         time.Duration     `json:"wait,omitempty"`
 }
 
 const (
@@ -126,6 +129,7 @@ const (
 	askWatched    = "/watched"
 	askFiles      = "/files"
 	askDrop       = "/drop"
+	askSlow       = "/slow"
 
 	ofDisk = "disk"
 	ofUse  = "use"
@@ -199,7 +203,7 @@ func (m *Member) answer(ctx context.Context, what string, ask memberAsk) (any, e
 	case askPorts:
 		return m.prepare(ask.Name)
 	case askStart:
-		return nil, m.start(ask.Cluster, ask.Routes, ask.MaxFileStore)
+		return nil, m.start(ask)
 	case askState:
 		return m.state()
 	case askLog:
@@ -215,14 +219,19 @@ func (m *Member) answer(ctx context.Context, what string, ask memberAsk) (any, e
 		}
 		timing, stop := context.WithTimeout(ctx, ask.For)
 		defer stop()
-		timed, err := timeSyncs(timing, m.cfg.Dir, ask.Writers, ask.Every)
+		timed, err := timeSyncs(timing, m.cfg.Dir, m.holdOf(ask), ask.Writers, ask.Every)
 		return syncTimes(timed), err
 	case askFiles:
 		return m.files(ask)
 	case askDrop:
 		return nil, m.drop(ask)
+	case askSlow:
+		if ask.Held {
+			m.hold.wait.Store(int64(ask.Wait))
+		}
+		return nil, nil
 	case askWatch:
-		return nil, m.watch(ask.Of)
+		return nil, m.watch(ask)
 	case askWatched:
 		m.mu.Lock()
 		stop := m.watches[ask.Of]
@@ -293,7 +302,14 @@ func (m *Member) prepare(name string) (memberPorts, error) {
 	return m.conf, nil
 }
 
-func (m *Member) start(cluster string, routes []string, maxFileStore int64) error {
+func (m *Member) holdOf(ask memberAsk) *syncHold {
+	if ask.Held {
+		return &m.hold
+	}
+	return nil
+}
+
+func (m *Member) start(ask memberAsk) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(m.held) == 0 {
@@ -301,11 +317,11 @@ func (m *Member) start(cluster string, routes []string, maxFileStore int64) erro
 	}
 	m.release()
 	var quoted []string
-	for _, route := range routes {
+	for _, route := range ask.Routes {
 		quoted = append(quoted, strconv.Quote("nats-route://"+route))
 	}
 	conf := filepath.Join(m.dir, "nats.conf")
-	if err := os.WriteFile(conf, []byte(memberConfig(m.name, m.conf.Client, m.conf.Monitor, filepath.Join(m.dir, "store"), maxFileStore, cluster, m.conf.Cluster, quoted)), 0o600); err != nil {
+	if err := os.WriteFile(conf, []byte(memberConfig(m.name, m.conf.Client, m.conf.Monitor, filepath.Join(m.dir, "store"), ask.MaxFileStore, ask.Cluster, m.conf.Cluster, quoted)), 0o600); err != nil {
 		return err
 	}
 	log, err := os.Create(filepath.Join(m.dir, "nats.log"))
@@ -315,7 +331,7 @@ func (m *Member) start(cluster string, routes []string, maxFileStore int64) erro
 	cmd := exec.Command(m.cfg.Server, "-c", conf)
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "NATS_") })
 	cmd.Stdout, cmd.Stderr = log, log
-	if err := errors.Join(cmd.Start(), log.Close()); err != nil {
+	if err := errors.Join(m.holdOf(ask).run(cmd.Start), log.Close()); err != nil {
 		return fmt.Errorf("start the server: %w", err)
 	}
 	server := &memberServer{cmd: cmd, exited: make(chan struct{})}
@@ -367,11 +383,12 @@ func (m *Member) state() (memberState, error) {
 	}
 }
 
-func (m *Member) watch(of string) error {
+func (m *Member) watch(ask memberAsk) error {
+	of := ask.Of
 	var stop func() (any, error)
 	switch of {
 	case ofDisk:
-		watched, err := watchDisk(m.cfg.Dir)
+		watched, err := watchDisk(m.cfg.Dir, m.holdOf(ask))
 		if err != nil {
 			return err
 		}
@@ -401,6 +418,7 @@ func (m *Member) watch(of string) error {
 
 // Stop ends each watch, and stops the server with SIGTERM, and with SIGKILL after 30 seconds.
 func (m *Member) Stop() error {
+	m.hold.wait.Store(0)
 	m.mu.Lock()
 	server, watches := m.server, m.watches
 	m.server, m.watches = nil, map[string]func() (any, error){}
