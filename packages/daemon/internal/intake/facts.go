@@ -52,6 +52,11 @@ type DispatchIssue struct {
 
 	SessionProven bool
 
+	// ListedWrite is what the Dispatch event of the status write a boot listing reads showed of the issue. The
+	// listing shows the issue's newest parent and links, and that event can be an earlier one. It is nil on the fact
+	// of an event, whose Parent and Links are that event's own.
+	ListedWrite *StatusWrite
+
 	DaemonActor bool
 
 	PersonActor string
@@ -102,6 +107,15 @@ type DispatchIssue struct {
 type PullRequestLink struct {
 	Repo   string
 	Number int
+}
+
+// StatusWrite is what the Dispatch event of a status write showed of its issue besides the status: its parent and
+// the pull requests it linked. ParentKnown and LinksKnown are false where the event's payload did not carry them.
+type StatusWrite struct {
+	Parent      string
+	ParentKnown bool
+	Links       []PullRequestLink
+	LinksKnown  bool
 }
 
 type RepositoryRefusalKind uint8

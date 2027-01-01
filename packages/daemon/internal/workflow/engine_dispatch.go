@@ -211,9 +211,11 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 // owningArchitectsClose says whether a done on a child whose close waits closes it: the done of the architect that
 // owns the child, by a session Dispatch proved, whose claim holds its role, and that owns the child both under its
-// recorded parent and under the parent this event gives it. A child held with its task stopped keeps the set-back,
-// where stoppedMergeVerifies takes its merge. A linked pull request that holds the close holds this done too: holds
-// names them for the set-back.
+// recorded parent and under the parent this event gives it. A boot listing's done also needs that ownership under the
+// parent the done's own event gave the child, since the listing shows the newest parent. A child held with its task
+// stopped keeps the set-back, where stoppedMergeVerifies takes its merge. A linked pull request that holds the close
+// holds this done too, with one the done's own event links that the record has not taken yet: holds names them for
+// the set-back.
 func (e *Engine) owningArchitectsClose(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, string, error) {
 	if !fact.SessionProven || record.HeldFor(issue, record.HoldTaskStopped) {
 		return false, "", nil
@@ -225,18 +227,62 @@ func (e *Engine) owningArchitectsClose(ctx context.Context, tx pgx.Tx, issue rec
 	if owns, err = e.ownsUnderParent(ctx, tx, issue, architect.Issue, fact.Parent); err != nil || !owns {
 		return false, "", err
 	}
+	if fact.ListedWrite != nil {
+		if !fact.ListedWrite.ParentKnown {
+			return false, "", nil
+		}
+		if owns, err = e.ownsUnderParent(ctx, tx, issue, architect.Issue, fact.ListedWrite.Parent); err != nil || !owns {
+			return false, "", err
+		}
+	}
 	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
-	if err != nil || len(holds) == 0 {
+	if err != nil {
+		return false, "", err
+	}
+	listed, err := e.listedLinkHolds(ctx, tx, issue, fact.ListedWrite)
+	if err != nil || len(holds) == 0 && len(listed) == 0 {
 		return err == nil, "", err
 	}
+	holds = append(holds, listed...)
 	named := make([]string, 0, len(holds))
 	for _, held := range holds {
 		named = append(named, held.named())
 	}
 	e.logOnCommit(ctx, "workflow: linked pull requests hold the close of the owning architect's done", "issue", issue.Key,
-		"session", fact.ActorSession, "holds", len(holds))
+		"session", fact.ActorSession, "holds", len(holds), "listed", len(listed))
 	return false, fmt.Sprintf(" Linked pull requests hold its close: %s. Close or withdraw each pull request, or remove its link, then write done on it again, or a person closes it.",
 		strings.Join(named, "; ")), nil
+}
+
+// listedLinkHolds are the pull requests that the event of a boot listing's status write links on the issue and that
+// the record has not taken: boot takes the links after the listing, where intake takes an event's links before it
+// judges the close. Each holds the close as it would once taken: one Legion has not read, or one open for the issue.
+func (e *Engine) listedLinkHolds(ctx context.Context, tx pgx.Tx, issue record.Issue, write *intake.StatusWrite) ([]heldLink, error) {
+	if write == nil || !write.LinksKnown {
+		return nil, nil
+	}
+	taken, err := e.store.PullRequestLinksOf(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	var holds []heldLink
+	for _, link := range write.Links {
+		given := record.PullRequestLink{Issue: issue.Key, Repo: link.Repo, Number: link.Number}
+		if own := e.issueNameOf(issue, link.Repo); own != "" {
+			given.Repo = own
+		}
+		if slices.ContainsFunc(taken, sameLink(given)) || slices.ContainsFunc(holds, func(held heldLink) bool { return sameLink(given)(held.link) }) {
+			continue
+		}
+		row, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, given.Repo, given.Number)
+		if err != nil {
+			return nil, err
+		}
+		if row == nil || openLinkRowHoldsClose(issue.Key, row.Issue, row.State) {
+			holds = append(holds, heldLink{link: given, row: row})
+		}
+	}
+	return holds, nil
 }
 
 func (e *Engine) ownsUnderParent(ctx context.Context, tx pgx.Tx, issue record.Issue, architect, parent string) (bool, error) {

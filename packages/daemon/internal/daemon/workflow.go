@@ -502,6 +502,8 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 					}
 					if change.Actor.Kind == "session" && !change.DaemonActor {
 						fact.ActorSession, fact.SessionProven = change.Actor.ID, change.SessionProven
+						write := change.Write
+						fact.ListedWrite = &write
 					}
 					if change.WriteID != "" {
 						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
