@@ -474,7 +474,7 @@ func TestARefusedReplySubscriptionIsTheAnswerWhereTheConnectionIsLostBeforeTheFl
 }
 
 func askPastItsReplyRefusal(ctx context.Context, nc *nats.Conn, subject string, then func() error) (*nats.Msg, error) {
-	refusals := replyRefusalsOf(nc)
+	refusals := askRefusalsOf(nc)
 	return askAdmitted(ctx, nc, &nats.Msg{Subject: subject}, nil, func() (func(), error) {
 		if err := nc.FlushWithContext(ctx); err != nil {
 			return nil, err
