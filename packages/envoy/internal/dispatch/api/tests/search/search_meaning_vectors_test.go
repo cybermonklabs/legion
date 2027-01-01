@@ -75,8 +75,9 @@ func graphs(t testing.TB, database *store.Store) {
 		if err != nil {
 			t.Fatalf("build the meaning vector graphs: %v", err)
 		}
-		settled, err := meaningwork.Settled(ctx, database.Pool,
-			store.MeaningPartitionOwedSQL, store.MeaningPartitionMustGoSQL, store.MeaningPartitionAwaitsGraphSQL)
+		settled, err := meaningwork.Settled(ctx, database.Pool, meaningwork.Conditions{
+			PartitionOwed: store.MeaningPartitionOwedSQL, PartitionMustGo: store.MeaningPartitionMustGoSQL, AwaitsGraph: store.MeaningPartitionAwaitsGraphSQL,
+		})
 		if err != nil {
 			t.Fatalf("read whether a meaning vector graph is owed: %v", err)
 		}

@@ -76,7 +76,7 @@ func TestARefusedWaitGivesNoOtherAnswerAndWritesNoWarning(t *testing.T) {
 			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}, Logger: logger})
 			apitest.CreateListedIssues(t, handler, "CORE", 1)
 			return handler, func(int) *http.Request {
-				return apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/projects/CORE/related?title=listed", nil, "alice")
+				return apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/projects/CORE/related-searches", map[string]any{"title": "listed"}, "alice")
 			}
 		},
 		"a GitHub snippet": func(t *testing.T, logger *slog.Logger) (http.Handler, func(int) *http.Request) {
