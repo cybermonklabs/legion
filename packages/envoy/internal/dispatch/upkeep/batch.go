@@ -52,14 +52,10 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		if err != nil {
 			return err
 		}
-		expired, err := tx.Exec(ctx, `delete from search_upkeep_enqueues where written_at < now() - interval '7 days'`)
-		if err != nil {
-			return err
-		}
 		selected = len(marks)
 		if selected == 0 {
 			deleted, err := deleteMarkTexts(ctx, tx)
-			if err == nil && deleted == 0 && expired.RowsAffected() == 0 {
+			if err == nil && deleted == 0 {
 				return errNoBatchWrites
 			}
 			return err
@@ -139,9 +135,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 	if err == nil && progressed {
 		r.Logger.Info(AppliedMessage, "first_id", first, "last_id", last,
 			"numeric_marks", numeric, "issues", issues, "queued", applied.queued,
-			"satisfied", applied.satisfied, "repairs", applied.repairs,
-			"issue_text_marks", applied.textMarks, "superseded_marks", applied.superseded,
-			"superseded_markdown_bytes", applied.supersededBytes, "committed_at", time.Now())
+			"satisfied", applied.satisfied, "repairs", applied.repairs, "committed_at", time.Now())
 	}
 	return progressed || full, err
 }
