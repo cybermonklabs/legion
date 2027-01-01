@@ -3707,3 +3707,32 @@ test("the agents strip says at least when the read left tasks out, whose runs it
     TIMELINE_WORDS.agents_now(1, 1, true),
   ]);
 });
+
+test("a row's name is its title, state, hours and date, and its runs stay in its details and its track", async () => {
+  const seven = Array.from({ length: 7 }, (_, index) => index + 1);
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("a", {
+        label: "Write the parser.",
+        runs: seven.map((index) => timelineRun("implement", -20 + 2 * index, -19 + 2 * index)),
+      }),
+    ])
+  );
+  try {
+    const row = rowOf(view, "a");
+    const name = [
+      row.querySelector("[data-node-words]")?.textContent,
+      row.querySelector("[data-plan-facts]")?.textContent,
+    ].join(" ");
+    expect(name).not.toContain("Implement");
+    expect(name.length).toBeLessThan(120);
+    expect(view.getByRole("treeitem", { name })).toBe(row);
+    expect(row.querySelectorAll('[role="img"][aria-label^="Implement"]')).toHaveLength(7);
+    await userEvent.setup().click(row);
+    expect(row.querySelector("[data-timeline-detail]")?.textContent).toContain(
+      TIMELINE_WORDS.more_runs(4)
+    );
+  } finally {
+    view.unmount();
+  }
+});

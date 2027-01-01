@@ -484,7 +484,8 @@ export function GanttChart({
 /**
  * One row of the chart (the prototype's `.prow`, and its `.pitem` card at 760 px and below): its
  * words - its label, its facts, and its details where the caller opens them - and its track. The
- * row's name is what it draws, which begins with its label. The track draws the axis's lines, the
+ * row's name is its label and its facts; its details and its track stay inside it for a reader to
+ * reach. The track draws the axis's lines, the
  * time still expected of the row, the caller's own shapes, the finish line, the now line and the
  * due mark.
  *
@@ -541,8 +542,10 @@ function BarRow({
   >(undefined);
   const plannedStyle = planned === undefined ? undefined : spanStyle(axis, planned);
   const details = draw({ kind: "details", row });
+  const nameId = `plan-row-${encodeURIComponent(row.key)}`;
   return (
     <div
+      aria-labelledby={`${nameId}-words ${nameId}-facts`}
       aria-level={1}
       className={`${CHART_COLUMNS} min-h-[54px] cursor-pointer items-stretch border-t outline-none max-[761px]:my-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:gap-x-2 max-[761px]:gap-y-1 max-[761px]:rounded-lg max-[761px]:border max-[761px]:border-l-4 max-[761px]:border-l-page-step max-[761px]:px-3 max-[761px]:py-2 ${pageLineBorder} ${
         focused ? pageFocusedRow : ""
@@ -587,12 +590,14 @@ function BarRow({
         <p
           className={`text-sm leading-prose break-words ${pageInkText} ${open ? "" : "line-clamp-2"} max-[761px]:-order-2 max-[761px]:min-w-0 max-[761px]:basis-full`}
           data-node-words=""
+          id={`${nameId}-words`}
         >
           {draw({ kind: "label", row })}
         </p>
         <div
           className={`mt-px min-w-0 text-xs ${pageQuietText} max-[761px]:basis-full`}
           data-plan-facts=""
+          id={`${nameId}-facts`}
         >
           {draw({ kind: "facts", row })}
         </div>
