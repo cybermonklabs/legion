@@ -21,10 +21,6 @@ const readerFixtures = "leanreader/testdata"
 
 const readerWitness = "Witness.lean"
 
-// readerNative is :leanreader_native, Reader.lean compiled with the r24 toolchain. Run by
-// `lean --run`, the reader holds the addresses at which Lean maps its own imports, so a witness
-// that imports Lean reads all of Init, Std and Lean again into memory: about 2 GB for each read.
-// The compiled reader imports nothing of its own, so the witness's import maps them in place.
 const readerNative = "leanreader/reader"
 
 type readerDeclaration struct {
@@ -257,8 +253,6 @@ func readerToolchain(t *testing.T, variable string) string {
 	return lean
 }
 
-// fixtureNativeReader returns the absolute path of readerNative, which Bazel supplies to the
-// fixture parts, or "" outside Bazel, where the fixtures run Reader.lean with `lean --run`.
 func fixtureNativeReader(t *testing.T) string {
 	t.Helper()
 	if os.Getenv("TEST_SRCDIR") == "" {
@@ -338,9 +332,6 @@ func buildLeanFixtureImports(t *testing.T, lean, project string) {
 	}
 }
 
-// runLeanReader reads file in project with the reader compiled at native, or with Reader.lean run
-// by `lean --run` when native is "". The compiled reader uses the libraries of toolchain, which
-// must be the toolchain that compiled it.
 func runLeanReader(t *testing.T, toolchain, native, project, file string) readerAnswer {
 	t.Helper()
 	command, reader, how := native, []string{}, "compiled reader"

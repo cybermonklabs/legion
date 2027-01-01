@@ -281,9 +281,6 @@ genrule(
     ],
 )
 
-# Reader.lean compiled with the r24 toolchain, for the leanreader_fixtures parts. Run by
-# `lean --run`, the reader keeps Lean's own imports mapped, so each witness's `import Lean` reads
-# about 2 GB of .olean files again into memory; the compiled reader imports nothing of its own.
 # keep
 genrule(
     name = "leanreader_native",
