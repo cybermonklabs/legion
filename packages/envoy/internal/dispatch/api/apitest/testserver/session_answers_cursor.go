@@ -45,9 +45,9 @@ func (f *AnswersFixture) ChangesAfter(t *testing.T, session, cursor string) disp
 	return apitest.DecodeBody[displaymodel.SessionAnswersChanges](t, response)
 }
 
-// catchUpAnswers runs the recipients' catch-up pass until its cursor passes every published
-// person's event: a pass moves the cursor only below the oldest start of another transaction open
-// in the database that can write events, and not at all while it cannot read such a start.
+// CatchUpAnswers runs the recipients' catch-up pass until its cursor passes every published
+// person's event. Between passes it can wait for the oldest pending publication to become
+// readable. It keeps regular polling for the last publication margin before the test gives up.
 func (f *AnswersFixture) CatchUpAnswers(t *testing.T) {
 	t.Helper()
 	began := time.Now()
@@ -60,15 +60,14 @@ func (f *AnswersFixture) CatchUpAnswers(t *testing.T) {
 	defer func() {
 		t.Logf("answer-load-catch-up passed=%t bounded=%t initial_slack_ns=%d",
 			passedWait, bounded, limit.Sub(began).Nanoseconds())
-		t.Logf("answer-margin-defer skipped_polls=%d", deferred)
+		t.Logf("answer-margin-defer delayed_passes=%d", deferred)
 		t.Logf("answer-fixture-catch-up polls=%d read=%d written=%d hidden=%d pass_ns=%d check_ns=%d total_ns=%d",
 			polls, read, written, hidden, passWork.Nanoseconds(), checkWork.Nanoseconds(), time.Since(began).Nanoseconds())
 	}()
 	testwait.Until(t, "the answers catch-up pass to pass every published person's event", func() (struct{}, bool) {
-		now := time.Now()
-		if now.Before(nextPass) && (!bounded || now.Before(limit)) {
+		if delay := time.Until(nextPass); delay > 0 && (!bounded || nextPass.Before(limit.Add(-store.RecipientsCatchUpMargin))) {
 			deferred++
-			return struct{}{}, false
+			time.Sleep(delay)
 		}
 		polls++
 		started := time.Now()
