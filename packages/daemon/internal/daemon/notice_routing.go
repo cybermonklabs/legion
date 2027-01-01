@@ -247,6 +247,7 @@ type recomposedCatchUp struct {
 	tree     record.CatchUpTree
 	reason   string
 	decided  string
+	kept     *record.KeptDecisions
 	withheld bool
 }
 
@@ -299,18 +300,37 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		recomposed = &recomposedCatchUp{tree: state, reason: workflow.CatchUpReason(payload.CatchUp.Relaunch, reason),
 			decided: payload.CatchUp.Decided}
 		if kept := payload.CatchUp.Kept; kept != nil {
-			gates, err := workflow.ReadKeptGates(ctx, tx, r.records, tree.root.Key, *kept)
+			standing, err := r.keptAfterTakeBack(ctx, tx, *kept)
 			if err != nil {
 				return err
 			}
-			recomposed.decided, _ = workflow.KeptDecisionsTask(gates, r.gatedSteps, tree.root.Key, *kept)
-			recomposed.withheld = workflow.KeptApprovalWithheld(gates, r.gatedSteps, tree.root.Key, kept.KeptApproval)
+			recomposed.kept = &standing
+			gates, err := workflow.ReadKeptGates(ctx, tx, r.records, tree.root.Key, standing)
+			if err != nil {
+				return err
+			}
+			recomposed.decided, _ = workflow.KeptDecisionsTask(gates, r.gatedSteps, tree.root.Key, standing)
+			recomposed.withheld = workflow.KeptApprovalWithheld(gates, r.gatedSteps, tree.root.Key, standing.KeptApproval)
 		}
 		return nil
 	}); err != nil {
 		return record.Issue{}, treeSnapshot{}, nil, fmt.Errorf("read the tree of notice row %d: %w", row.ID, err)
 	}
 	return issue, tree, recomposed, nil
+}
+
+func (r *outbox) keptAfterTakeBack(ctx context.Context, tx pgx.Tx, kept record.KeptDecisions) (record.KeptDecisions, error) {
+	standing := record.KeptDecisions{KeptApproval: kept.KeptApproval}
+	for _, mark := range kept.Decisions {
+		reopened, err := r.records.KeptAskReopened(ctx, tx, mark)
+		if err != nil {
+			return record.KeptDecisions{}, err
+		}
+		if !reopened {
+			standing.Decisions = append(standing.Decisions, mark)
+		}
+	}
+	return standing, nil
 }
 
 func (r *outbox) goalCheckPlanLink(ctx context.Context, issue string, plan record.PlanVersion) string {

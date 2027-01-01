@@ -2595,7 +2595,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		if recomposed != nil {
 			delivered := *payload.CatchUp
-			delivered.CatchUpTree, delivered.Decided = recomposed.tree, recomposed.decided
+			delivered.CatchUpTree, delivered.Decided, delivered.Kept = recomposed.tree, recomposed.decided, recomposed.kept
 			payload.CatchUp, payload.Reason = &delivered, recomposed.reason
 			withheld = &recomposed.withheld
 		}
