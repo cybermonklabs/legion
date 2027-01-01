@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  DELIVERY_CAPABILITIES,
   DELIVERY_DUPLICATE_WINDOW_MS,
   HIDDEN_DELIVERY_CAUSE,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
@@ -7,6 +8,8 @@ import {
   STORE_UNCONFIRMED_CAUSE,
 } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
+
+import deliveryModes from "../../../../../contracts/fixtures/session-delivery-modes.json";
 
 import {
   acceptedAttemptFailure,
@@ -19,7 +22,6 @@ import {
   failedMentions,
   failureGuidance,
   isSafeRetry,
-  type JudgedRow,
   keptForRole,
   keptForRoleParts,
   noDeliveryLine,
@@ -231,22 +233,23 @@ test("a broadcast is a BTW unless every selected session takes Aside and one ref
 
 const EVERY_MODE = ["aside", "btw", "steer"];
 
-const JUDGED_ROWS: readonly (readonly [JudgedRow, readonly string[]])[] = [
-  [{ capabilities: [], from_record: true, state: "unresponsive" }, EVERY_MODE],
-  [{ capabilities: null, from_record: true, state: "unresponsive" }, EVERY_MODE],
-  [{ capabilities: [], state: "stopped" }, EVERY_MODE],
-  [{ capabilities: ["aside"], from_record: true, state: "unresponsive" }, ["aside"]],
-  [{ capabilities: ["future-capability"], from_record: true }, ["future-capability"]],
-  [{ capabilities: [], from_record: false, state: "unresponsive" }, []],
-  [{ capabilities: [], state: "unresponsive" }, []],
-  [{ capabilities: null, state: "live" }, []],
-];
+test("the shared cases of delivery modes are not empty", () => {
+  expect(deliveryModes.cases.length).toBeGreaterThan(0);
+});
 
-for (const [row, judged] of JUDGED_ROWS) {
-  test(`a session row ${JSON.stringify(row)} is judged to take ${JSON.stringify(judged)}`, () => {
-    expect([...deliveryCapabilities(row)].sort()).toEqual([...judged]);
+for (const { name, session, takes } of deliveryModes.cases) {
+  test(`${name}, is judged to take the modes of its shared case`, () => {
+    const judged = deliveryCapabilities(session);
+    expect(
+      Object.fromEntries(DELIVERY_CAPABILITIES.map((mode) => [mode, judged.includes(mode)]))
+    ).toEqual(takes);
   });
 }
+
+test("a listed capability that is no delivery mode is kept", () => {
+  const listed = ["future-capability"];
+  expect(deliveryCapabilities({ capabilities: listed, from_record: true })).toEqual(listed);
+});
 
 test("a target names the modes of its session or its role's holder, each mode for one known by its record alone", () => {
   const recorded = { capabilities: [], from_record: true, roles: ["reviewer"], session_id: "s1" };

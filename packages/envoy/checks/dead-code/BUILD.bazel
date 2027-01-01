@@ -61,7 +61,6 @@ _PENDING = [
     "internal/dispatch/api/core",
     "internal/dispatch/api/core/requestkit",
     "internal/dispatch/api/going",
-    "internal/dispatch/api/usecases",
     # keep: apirefusal
 ]
 
