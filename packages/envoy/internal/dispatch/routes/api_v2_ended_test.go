@@ -118,9 +118,10 @@ func TestTheMergeBotTargetReportsAnswerThatTheyMovedToTheInternalAddress(t *test
 	const path = "/api/v2/merge-bot/target-reports"
 	response := serveAt(handler, http.MethodGet, path+"?repo=acme/widgets&commit=0123456789abcdef0123456789abcdef01234567")
 	refusal := requireCodedRefusal(t, "the ended target reports route", response, http.StatusGone, "API_ROUTE_ENDED")
-	if want := "Dispatch no longer serves GET " + path + ". Only Dispatch's own programs need it now, at GET /api/internal/merges. "; !strings.HasPrefix(refusal.Error, want) ||
-		refusal.Hint != "GET /api/internal/merges" {
-		t.Errorf("GET %s answered %q with the hint %q, want an answer that starts with %q and the hint GET /api/internal/merges", path, refusal.Error, refusal.Hint, want)
+	const successor = "GET /api/internal/merge-bot/target-reports"
+	if want := "Dispatch no longer serves GET " + path + ". Only Dispatch's own programs need it now, at " + successor + ". "; !strings.HasPrefix(refusal.Error, want) ||
+		refusal.Hint != successor {
+		t.Errorf("GET %s answered %q with the hint %q, want an answer that starts with %q and the hint %s", path, refusal.Error, refusal.Hint, want, successor)
 	}
 }
 

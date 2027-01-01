@@ -35,7 +35,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		Target:    "/api/v2/merge-window/labels?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
 		Statement: apitest.StatementOf(`\bfrom\s+merge_window_label_writes\b`),
 	},
-	"GET /api/internal/merges": {Target: "/api/internal/merges?kind=target_reports&repo=" + apitest.DriveWindowRepo + "&commit=0123456789abcdef0123456789abcdef01234567",
+	"GET /api/internal/merge-bot/target-reports": {Target: "/api/internal/merge-bot/target-reports?repo=" + apitest.DriveWindowRepo + "&commit=0123456789abcdef0123456789abcdef01234567",
 		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_target_report_chunks\b`)},
 })
 
