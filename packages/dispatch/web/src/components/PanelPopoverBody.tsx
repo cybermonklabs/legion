@@ -4,7 +4,15 @@ import {
   type PopoverPopupProps,
   type PopoverProps,
 } from "@legion/design/ui";
-import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { firstFocusableIn, focusPanelOnPress } from "./focus-place";
@@ -86,11 +94,10 @@ export function PanelPopoverBody({
     };
   }, [inner, popup, staysPut]);
   useRoomToOpen(makesRoom ? popup : null, anchorRef, putAt);
-  const takesFocus = useRef(focusOnOpen);
-  takesFocus.current = focusOnOpen;
+  const takesFocus = useEffectEvent(() => focusOnOpen);
   useLayoutEffect(() => {
     if (popup === null || popup.contains(document.activeElement)) return;
-    if (!takesFocus.current && heldFocus?.current !== true) return;
+    if (!takesFocus() && heldFocus?.current !== true) return;
     const first = firstFocusableIn(popup, () => true) ?? popup;
     const chosen = first
       .closest("[role='radiogroup']")

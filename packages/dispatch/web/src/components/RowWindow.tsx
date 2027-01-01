@@ -178,19 +178,6 @@ export function useRowWindow({
   const list = useRef<HTMLElement | null>(null);
 
   useLayoutEffect(() => {
-    const node = list.current;
-    if (node === null) return;
-    const scrollBox = scroller?.current ?? null;
-    const boxTop =
-      scrollBox === null ? 0 : scrollBox.getBoundingClientRect().top + scrollBox.clientTop;
-    const start =
-      node.getBoundingClientRect().top -
-      boxTop +
-      (scrollBox === null ? window.scrollY : scrollBox.scrollTop);
-    if (Math.abs(start - margin) >= 1) setMargin(start);
-  });
-
-  useLayoutEffect(() => {
     const before = placed.current.keys;
     placed.current = { keys, virtualizer };
     if (sharedScroll !== undefined || before === keys || readersRow === null) return;
@@ -330,6 +317,15 @@ export function useRowWindow({
   return {
     listRef: (node) => {
       list.current = node;
+      if (node === null) return;
+      const scrollBox = scroller?.current ?? null;
+      const boxTop =
+        scrollBox === null ? 0 : scrollBox.getBoundingClientRect().top + scrollBox.clientTop;
+      const start =
+        node.getBoundingClientRect().top -
+        boxTop +
+        (scrollBox === null ? window.scrollY : scrollBox.scrollTop);
+      if (Math.abs(start - margin) >= 1) setMargin(start);
     },
     measure: virtualizer.measureElement,
     mounted: items.map((item, at) => {
@@ -503,7 +499,8 @@ function PageButtonControl({
   readonly paging: Paging;
 }): ReactNode {
   if (paging.shown === "end") return null;
-  const state = button.reading ?? "ready";
+  const { reading, ref, words } = button;
+  const state = reading ?? "ready";
   return (
     <div className="mt-3 grid">
       <Button
@@ -512,10 +509,10 @@ function PageButtonControl({
           armHeldClick(event);
           paging.press();
         }}
-        pending={button.reading !== undefined}
-        ref={button.ref}
+        pending={reading !== undefined}
+        ref={ref}
       >
-        {button.words[state]}
+        {words[state]}
       </Button>
     </div>
   );
@@ -583,12 +580,10 @@ export function RowWindow<Row>({
   words,
   ...windowOptions
 }: RowWindowProps<Row>): ReactNode {
-  const keySequence = useRef<readonly string[]>([]);
-  const before = keySequence.current;
-  if (before.length !== rows.length || rows.some((row, index) => rowKey(row) !== before[index])) {
-    keySequence.current = rows.map(rowKey);
+  const [keys, setKeys] = useState<readonly string[]>(() => rows.map(rowKey));
+  if (keys.length !== rows.length || rows.some((row, index) => rowKey(row) !== keys[index])) {
+    setKeys(rows.map(rowKey));
   }
-  const keys = keySequence.current;
   const rowsWindow = useRowWindow({
     ...windowOptions,
     after,
