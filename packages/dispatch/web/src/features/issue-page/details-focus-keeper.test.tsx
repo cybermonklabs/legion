@@ -32,6 +32,7 @@ import {
   useFillMarginSlot,
   useMarginDrawer,
 } from "./margin-slot";
+import { NoTooltips } from "./NoTooltips";
 import { CONTROL_LABELS } from "./page-words";
 
 const PAGE = "the page";
@@ -136,7 +137,7 @@ function drawBox<S>(active: boolean, initial: S, draw: Draw<S>): Drawn<S> {
       initial={initial}
     />
   );
-  const view = render(fixture());
+  const view = render(fixture(), { wrapper: NoTooltips });
   return {
     change: async (state) => {
       await act(async () => handle.set(state));
@@ -1427,7 +1428,8 @@ test("Details' own drawer keeps the focus inside it when the control that held i
           <NewPageRoot />
         </DetailsDrawerShell>
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: NoTooltips }
   );
   try {
     await user.click(screen.getByRole("button", { name: "Open Details" }));
