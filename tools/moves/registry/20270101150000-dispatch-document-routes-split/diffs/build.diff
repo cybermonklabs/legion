@@ -1,0 +1,27 @@
+diff --git a/packages/envoy/internal/dispatch/api/documents/BUILD.bazel b/packages/envoy/internal/dispatch/api/documents/BUILD.bazel
+index 18d0b5163971f7eea62857456fedf136bb99a923..dbae9d4adbfe7dbfd6242b50c60b05aaa6b716db 100644
+--- a/packages/envoy/internal/dispatch/api/documents/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/documents/BUILD.bazel
+@@ -9,18 +9,22 @@ go_library(
+         "artifact_changes.go",
+         "artifact_changes_nohooks.go",
+         "artifact_changes_testhooks.go",
++        "artifact_edits.go",
+         "artifact_files.go",
+         "artifact_items.go",
+         "artifact_rebuild.go",
+         "artifact_rebuild_testhooks.go",
+         "artifact_removal.go",
+         "artifact_rename.go",
++        "artifact_text.go",
+         "artifact_upload_multipart.go",
+         "artifact_upload_multipart_count.go",
+         "artifact_upload_multipart_header.go",
+         "artifact_upload_multipart_reader.go",
+         "artifact_upload_preparation.go",
++        "artifact_uploads.go",
+         "artifact_version_stream.go",
++        "artifact_versions.go",
+         "artifacts.go",
+         "artifacts_testhooks.go",
+         "ask_kit.go",
