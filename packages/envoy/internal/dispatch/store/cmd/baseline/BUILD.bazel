@@ -11,6 +11,7 @@ go_library(
         "catalog.go",
         "choose.go",
         "compare.go",
+        "covered.go",
         "cut.go",
         "driver.go",
         "dump.go",

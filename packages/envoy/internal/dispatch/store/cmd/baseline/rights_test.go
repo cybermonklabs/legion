@@ -431,30 +431,42 @@ func TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	held := slices.DeleteFunc(slices.Clone(set), func(m pgmigrate.Migration) bool { return !slices.Contains(files, m.Name) })
-	if len(held) != len(files) {
-		t.Fatalf("the shipped set holds %d of the %d files", len(held), len(files))
-	}
+	newest, _ := pgmigrate.NewestBaseline(set)
 	declared := slices.Concat(guards, dumpedBlocks)
+	var roles []string
 	for _, g := range declared {
 		if !slices.Contains(files, g.file) {
 			t.Errorf("%s declares a statement and this test does not list it", g.file)
 		}
+		if g.role != "" {
+			roles = append(roles, g.role)
+		}
 	}
-	if _, err := guardStatements(held, math.MaxInt, declared); err != nil {
-		t.Fatal(err)
-	}
-	_, _, last, roles := byPlace(held, math.MaxInt, guards)
+	_, _, last, _ := byPlace(set, math.MaxInt, guards)
 	for _, judge := range judgesOfRights {
 		if !slices.ContainsFunc(last, func(g guard) bool { return g.file == judge }) {
 			t.Errorf("no baseline repeats the block of %s after its rights", judge)
 		}
 	}
-	if err := refuseUnknownKinds(held, math.MaxInt, declared, roles); err != nil {
-		t.Errorf("the cut refuses a file whose statements are declared: %v", err)
-	}
-	for _, needless := range declaredForNothing(held, declared, roles, databaseGuard) {
-		t.Errorf("the cut refuses nothing without the declaration of %s", needless)
+	for name, migrations := range map[string][]pgmigrate.Migration{"the shipped set": set, "the shipped set without its covered files": withoutCoveredFiles(set)} {
+		held := slices.DeleteFunc(slices.Clone(migrations), func(m pgmigrate.Migration) bool { return !slices.Contains(files, m.Name) })
+		gone := slices.DeleteFunc(slices.Clone(files), func(file string) bool {
+			return slices.ContainsFunc(held, func(m pgmigrate.Migration) bool { return m.Name == file })
+		})
+		for _, file := range gone {
+			if !slices.ContainsFunc(newest.Baseline.Covers, func(c pgmigrate.Covered) bool { return c.Identity.Name == file }) {
+				t.Errorf("%s does not hold %s, and its newest baseline does not name it", name, file)
+			}
+		}
+		if _, err := guardStatements(held, math.MaxInt, declared); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if err := refuseUnknownKinds(held, math.MaxInt, declared, roles); err != nil {
+			t.Errorf("%s: the cut refuses a file whose statements are declared: %v", name, err)
+		}
+		for _, needless := range declaredForNothing(held, declared, roles, append(gone, databaseGuard)...) {
+			t.Errorf("%s: the cut refuses nothing without the declaration of %s", name, needless)
+		}
 	}
 }
 
