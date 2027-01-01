@@ -315,7 +315,7 @@ func (d *listenerDeps) resolveAtService(ctx context.Context, caller *roleCaller,
 	case errors.Is(err, nats.ErrKeyNotFound):
 		registration = d.sessions.LastSeenEntry(ctx, held.Holder)
 	default:
-		return roles.Resolution{}, fmt.Errorf("read the registration of role %s's holder: %w", role, err)
+		return roles.Resolution{}, &roles.ReadError{Step: roles.SessionRead, Holder: held.Holder, Err: err}
 	}
 	if registration.ClientInstanceID == held.HolderClientInstanceID {
 		held.LastSeenEntry, held.LastSeen = registration, registration.UpdatedAt

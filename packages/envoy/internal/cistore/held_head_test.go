@@ -147,6 +147,7 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 		record func(r *heldRig, h head)
 		level  string
 		held   int
+		gaps   []any
 		fields map[string]any
 	}{
 		{
@@ -208,7 +209,22 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 				missed.attemptEnds(h, "501", 2, "2026-11-19T15:46:00Z")
 			},
 			level:  "WARN",
+			gaps:   []any{"501 suite short of its runs"},
 			fields: heldFields(2, []any{}, []any{}),
+		},
+		{
+			name: "a rerun short of a job whose own end is missing too, each of which the line names",
+			h:    head{"example-org", "example-repo", "43", "5e1d00000000000000000000000000000000000d"},
+			record: func(r *heldRig, h head) {
+				missed := &missedRig{heldRig: r}
+				missed.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+				missed.attempt(h, "501", 2, "2026-11-19T15:40:00Z")
+				missed.job(h, 201, 2)
+				r.record(actionsRun(h, "test", 201, "501", "2026-11-19T15:41:00Z", "2026-11-19T15:45:00Z"), completedSuite(h, "501", 2, "2026-11-19T15:46:00Z"))
+			},
+			level:  "WARN",
+			gaps:   []any{"501 suite short of its runs", "501 completion of suite's newest attempt unknown"},
+			fields: heldFields(1, []any{}, []any{}),
 		},
 		{
 			name: "no check with a run id",
@@ -245,6 +261,9 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 			}
 			fields := maps.Clone(tc.fields)
 			fields["every_check_finished"] = tc.level == "WARN"
+			if tc.gaps != nil {
+				fields["held"] = tc.gaps
+			}
 			assertHeldLine(t, r.wantHeldLines(1, "at the bound")[0], tc.level, tc.h, st, fields)
 
 			r.pass(bound)
