@@ -48,7 +48,7 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
 
   await page.goto(`/issues/${issue.key}`);
   const header = page.locator("header");
-  await expect(page.getByRole("heading", { name: "Pinned" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
 
   await header.getByRole("button", { name: "Pin issue" }).click();
   await expect(header.getByRole("alert")).toContainText("Could not save pin status.");
@@ -56,7 +56,7 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
   await expect(retry).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("pin-error-retry.png"), fullPage: true });
   await expect(header.getByRole("button", { name: "Pin issue" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Pinned" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
 
   const retryResponse = page.waitForResponse(
     (response) =>
@@ -75,7 +75,7 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
 
   await page.goto("/");
   await page.goto(`/issues/${issue.key}`);
-  await expect(page.getByRole("heading", { name: "Pinned" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Unpin issue" })).toBeVisible();
 
   await context.close();

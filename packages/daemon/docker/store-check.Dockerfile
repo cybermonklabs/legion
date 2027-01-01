@@ -7,6 +7,7 @@ COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /
 COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 RUN go-third-party-notices.sh --install
 COPY go.work go.work.sum ./
+COPY packages/atefake/go.mod packages/atefake/go.sum packages/atefake/
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/daemon/stockgit/go.mod packages/daemon/stockgit/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/

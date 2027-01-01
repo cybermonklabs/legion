@@ -1,0 +1,16 @@
+# nats-stores-fanouts-silence-counts-as-the-logs: the silence of fan-out's store counts as the log's own.
+# package: ./internal/catchup/stores/
+# must fail: TestOnlyTheLogsOwnRefusalOrSilenceSpeaksForTheNextEntry/fan-out_does_not_answer
+# package: ./internal/catchup/lists/
+# must fail: TestARenewalTellsWhetherTheLogTakesNothing/fan-out_does_not_give_its_part_of_the_identity
+--- a/packages/envoy/internal/catchup/stores/outcome.go
++++ b/packages/envoy/internal/catchup/stores/outcome.go
+@@ -82,7 +82,7 @@
+ // at the entry's number, an entry that is too large, a subject that cannot be read, a request that found no place here,
+ // a caller that has left, and the part of the log's identity that fan-out's store did not give.
+ func LogTakesNothing(err error) bool {
+-	for _, other := range []error{context.Canceled, ErrLossUnread, ErrNoPlace, bus.ErrUnreadableSubject, jetstream.ErrKeyRevisionMismatch} {
++	for _, other := range []error{context.Canceled, ErrNoPlace, bus.ErrUnreadableSubject, jetstream.ErrKeyRevisionMismatch} {
+ 		if errors.Is(err, other) {
+ 			return false
+ 		}

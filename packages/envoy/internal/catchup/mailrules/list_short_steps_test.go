@@ -74,6 +74,13 @@ func (s *St) losses(yield func(modelAction, St, fault)) {
 		t.N = int8(n)
 		yield(modelAction{kind: actionExpire}, t, "")
 	}
+	if bound.outlived && s.Expired == 0 && s.idle() && s.C.E.I != 0 && s.top().S == s.C.E.S && s.Row.S == s.C.E.S && s.Last > s.C.E.S {
+		t := *s
+		t.Expired, t.First = 1, s.C.E.S+1
+		clear(t.Log[:t.N])
+		t.N = 0
+		yield(modelAction{kind: actionOutlived}, t, "")
+	}
 	if int(s.Ll) < bound.log {
 		for k := int8(1); int(k) <= bound.deep && s.Last-k >= 1; k++ {
 			t := *s
@@ -242,7 +249,14 @@ func (s *St) call(p int, yield func(modelAction, St, fault)) {
 
 func (s *St) service(yield func(modelAction, St, fault)) {
 	t := *s
-	if _, _, f := t.reconcile(Req{}); t != *s || f != "" {
+	moved, d, f := t.reconcile(Req{})
+	if f == "" && !moved && d.Gap {
+		later := t
+		if _, next, _ := later.reconcile(Req{}); next.Gap {
+			f = "AGAIN each reading tells one gap anew"
+		}
+	}
+	if t != *s || f != "" {
 		yield(modelAction{kind: actionRow}, t, f)
 	}
 	t = *s
