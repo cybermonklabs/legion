@@ -28,27 +28,40 @@ import (
 // the claim can hold a task launch. The daemon leaves the terminal fact of a claim in task custody to the task
 // observation (claimDurableState through taskClaimObservation, and replayTerminal at the boot), but only that
 // claim's ClaimFailed ends the retro (workflow's endRetroOfFailedClaim). So the failure of such a claim still
-// reaches the workflow, live and at the boot replay, and the retro ends stopped by its agent's going. A claim that
-// holds no task launch ends its retro so already.
+// reaches the workflow, live and at the boot replay, and the retro ends stopped by its agent's going. The failure of
+// a claim in task custody that works no retro open at its failure stays with the task observation.
 func TestARetroAfterTheCloseEndsWhenItsAgentsTaskClaimFails(t *testing.T) {
 	t.Parallel()
+	failedBeforeTheRetro := func(failed *supervise.Claim, opened time.Time) { failed.FailedAt = opened.Add(-time.Minute) }
+	noFailureTime := func(failed *supervise.Claim, _ time.Time) { failed.FailedAt = time.Time{} }
 	for _, tc := range []struct {
 		name       string
 		taskLaunch bool
 		atBoot     bool
+		noClose    bool
+		stored     func(failed *supervise.Claim, opened time.Time)
+		wantEnded  bool
 	}{
-		{name: "live, the agent's claim holds a task launch", taskLaunch: true},
-		{name: "live, the agent's claim holds no task launch", taskLaunch: false},
-		{name: "at the boot replay, the agent's claim holds a task launch", taskLaunch: true, atBoot: true},
-		{name: "at the boot replay, the agent's claim holds no task launch", taskLaunch: false, atBoot: true},
+		{name: "live, the agent's claim holds a task launch", taskLaunch: true, wantEnded: true},
+		{name: "live, the agent's claim holds no task launch", taskLaunch: false, wantEnded: true},
+		{name: "at the boot replay, the agent's claim holds a task launch", taskLaunch: true, atBoot: true, wantEnded: true},
+		{name: "at the boot replay, the agent's claim holds no task launch", taskLaunch: false, atBoot: true, wantEnded: true},
+		{name: "live, a claim that holds a task launch works no open retro", taskLaunch: true, noClose: true},
+		{name: "at the boot replay, a claim that holds a task launch works no open retro", taskLaunch: true, atBoot: true, noClose: true},
+		{name: "at the boot replay, the claim failed before the retro opened", taskLaunch: true, atBoot: true, stored: failedBeforeTheRetro},
+		{name: "at the boot replay, the claim has no failure time", taskLaunch: true, atBoot: true, stored: noFailureTime},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newFailedRetroAgentRig(t, tc.taskLaunch)
+			r := newFailedRetroAgentRig(t, tc.taskLaunch, !tc.noClose)
 			failed := r.failTheAgent(!tc.atBoot)
 			if tc.atBoot {
-				if open := r.retro(); open.ended {
-					t.Fatalf("the retro is %+v before the boot replay, want it open: no live fact reached the workflow", open)
+				before := r.retro()
+				if before.ended {
+					t.Fatalf("the retro is %+v before the boot replay, want it open: no live fact reached the workflow", before)
+				}
+				if tc.stored != nil {
+					tc.stored(&failed, before.openedAt)
 				}
 				restarted := &workflowRuntime{pool: r.st.Pool(), records: r.records, bootStore: r.st, handlers: []intake.Handler{r.engine},
 					log: quietLogger(), limits: r.sup.deps.Limits}
@@ -56,9 +69,22 @@ func TestARetroAfterTheCloseEndsWhenItsAgentsTaskClaimFails(t *testing.T) {
 					t.Fatalf("replay the failed claim at the boot: %v", err)
 				}
 			}
-			if got := r.retro(); !got.ended || got.outcome != string(record.RetroOutcomeStopped) || got.endedBy != string(record.RetroEndAgentGone) {
-				t.Fatalf("after the failure of its agent %s (task launch %t) the retro after the close is %+v; want it ended stopped by its agent's going",
-					r.agent, tc.taskLaunch, got)
+			id := terminalEventID(failed, failed.State)
+			applied, err := intake.Applied(r.ctx, r.st.Pool(), terminalSource, []string{id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := r.retro()
+			if !tc.wantEnded {
+				if applied[id] || got.ended {
+					t.Fatalf("after the failure of %s the terminal fact %s is applied: %t and the retro is %+v; want the fact left to the task "+
+						"observation and any retro open", r.agent, id, applied[id], got)
+				}
+				return
+			}
+			if !applied[id] || !got.ended || got.outcome != string(record.RetroOutcomeStopped) || got.endedBy != string(record.RetroEndAgentGone) {
+				t.Fatalf("after the failure of its agent %s (task launch %t) the terminal fact %s is applied: %t and the retro after the close is %+v; "+
+					"want it applied and the retro ended stopped by its agent's going", r.agent, tc.taskLaunch, id, applied[id], got)
 			}
 		})
 	}
@@ -74,10 +100,9 @@ type failedRetroAgentRig struct {
 	agent   claim.Token
 }
 
-// newFailedRetroAgentRig closes a root whose run the phase walk started, through the engine's close of a done
-// issue, with its implementer's claim holding a task launch or not. The close opens the retro after the close on
-// that claim.
-func newFailedRetroAgentRig(t *testing.T, taskLaunch bool) *failedRetroAgentRig {
+// newFailedRetroAgentRig starts a root's run as the phase walk does, with its implementer's claim holding a task
+// launch or not. With closed set, the engine's close of the done issue opens the retro after the close on that claim.
+func newFailedRetroAgentRig(t *testing.T, taskLaunch, closed bool) *failedRetroAgentRig {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -115,11 +140,14 @@ func newFailedRetroAgentRig(t *testing.T, taskLaunch bool) *failedRetroAgentRig 
 
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
-	applyFact(t, pool, "dispatch", "ev-done", intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.closed",
-		Status: "done", Title: issue.Title, Rank: "A"}, engine)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Limits.LaunchFailures = 1
 	r := &failedRetroAgentRig{t: t, ctx: ctx, st: st, records: records, engine: engine, sup: sup, agent: agent}
+	if !closed {
+		return r
+	}
+	applyFact(t, pool, "dispatch", "ev-done", intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.closed",
+		Status: "done", Title: issue.Title, Rank: "A"}, engine)
 	if open := r.retro(); !open.opened || open.ended || open.agent != agent {
 		t.Fatalf("after the close the retro after the close is %+v, want it open on the implementer's claim %s", open, agent)
 	}
@@ -171,6 +199,7 @@ func (r *failedRetroAgentRig) failTheAgent(live bool) supervise.Claim {
 
 type failedRetroRow struct {
 	opened, ended    bool
+	openedAt         time.Time
 	agent            claim.Token
 	outcome, endedBy string
 }
@@ -179,15 +208,60 @@ func (r *failedRetroAgentRig) retro() failedRetroRow {
 	r.t.Helper()
 	var row failedRetroRow
 	var agent string
-	err := r.st.Pool().QueryRow(r.ctx, `select opened_at is not null, ended_at is not null, coalesce(agent, ''), coalesce(outcome, ''),
+	var openedAt *time.Time
+	err := r.st.Pool().QueryRow(r.ctx, `select opened_at, ended_at is not null, coalesce(agent, ''), coalesce(outcome, ''),
 		coalesce(ended_by, '') from run_retros where issue = $1 and generation = 1`, custodyTestIssue).
-		Scan(&row.opened, &row.ended, &agent, &row.outcome, &row.endedBy)
+		Scan(&openedAt, &row.ended, &agent, &row.outcome, &row.endedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return row
 	}
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	if openedAt != nil {
+		row.opened, row.openedAt = true, *openedAt
+	}
 	row.agent = claim.Token(agent)
 	return row
+}
+
+// TestAFailedClaimInTaskCustodyReachesOnlyTheRetroOfItsOwnIssueOpenAtItsFailure holds which failures of a claim in task
+// custody still reach the workflow: only a failure of a claim that is not an architect, with a failure time, of the
+// agent of a retro of the claim's own issue that opened at or before that time.
+func TestAFailedClaimInTaskCustodyReachesOnlyTheRetroOfItsOwnIssueOpenAtItsFailure(t *testing.T) {
+	t.Parallel()
+	failedAt := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)
+	agent := claim.Token("legion-legion-legion-209-implementer")
+	open := map[store.RetroAgent]time.Time{{Issue: custodyTestIssue, Agent: agent}: failedAt.Add(-time.Minute)}
+	base := supervise.Claim{Token: agent, Issue: custodyTestIssue, Role: claim.RoleImplementer, FailedAt: failedAt}
+	for _, tc := range []struct {
+		name string
+		edit func(c *supervise.Claim, open map[store.RetroAgent]time.Time)
+		want bool
+	}{
+		{name: "the retro of its issue opened before its failure", want: true},
+		{name: "the retro opened at its failure", edit: func(c *supervise.Claim, open map[store.RetroAgent]time.Time) {
+			open[store.RetroAgent{Issue: custodyTestIssue, Agent: agent}] = failedAt
+		}, want: true},
+		{name: "the retro opened after its failure", edit: func(c *supervise.Claim, open map[store.RetroAgent]time.Time) {
+			open[store.RetroAgent{Issue: custodyTestIssue, Agent: agent}] = failedAt.Add(time.Second)
+		}},
+		{name: "the retro is of another issue", edit: func(c *supervise.Claim, _ map[store.RetroAgent]time.Time) { c.Issue = "LEGION-210" }},
+		{name: "the claim has no failure time", edit: func(c *supervise.Claim, _ map[store.RetroAgent]time.Time) { c.FailedAt = time.Time{} }},
+		{name: "the claim is an architect's", edit: func(c *supervise.Claim, _ map[store.RetroAgent]time.Time) { c.Role = claim.RoleArchitect }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c, retros := base, map[store.RetroAgent]time.Time{}
+			for key, at := range open {
+				retros[key] = at
+			}
+			if tc.edit != nil {
+				tc.edit(&c, retros)
+			}
+			if got := retroOpenAtFailure(retros, c); got != tc.want {
+				t.Fatalf("the failure of %+v with open retros %v reaches the workflow: %t, want %t", c, retros, got, tc.want)
+			}
+		})
+	}
 }

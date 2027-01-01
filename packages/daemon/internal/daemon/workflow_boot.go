@@ -250,10 +250,10 @@ func (w *workflowRuntime) terminalCustody(ctx context.Context, terminal []superv
 
 // custodyRetroAgents reads which of the failed claims in task custody work an open retro, as failsAnOpenRetro reads
 // one live.
-func (w *workflowRuntime) custodyRetroAgents(ctx context.Context, terminal []supervise.Claim, custody map[claim.Token]bool, budget time.Duration) (map[claim.Token]time.Time, error) {
+func (w *workflowRuntime) custodyRetroAgents(ctx context.Context, terminal []supervise.Claim, custody map[claim.Token]bool, budget time.Duration) (map[store.RetroAgent]time.Time, error) {
 	var tokens []claim.Token
 	for _, c := range terminal {
-		if custody[c.Token] && supervise.IsGone(c.State) {
+		if custody[c.Token] && supervise.IsGone(c.State) && mayEndRetro(c) {
 			tokens = append(tokens, c.Token)
 		}
 	}
