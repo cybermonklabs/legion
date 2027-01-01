@@ -1421,15 +1421,16 @@ type Config struct {
 	// paths are set again after a restore of the login's database: no session is admitted, no token
 	// names a path, and the operator may set each session's path whatever is stored.
 	// BROKER_NATS_NATIVE_SESSIONS is session ids parted by spaces, at most 256, that the offer holds for
-	// alone; empty, it holds for every session. BROKER_NATS_NEW_SESSION_PATH, legacy by default or
+	// alone; empty, it holds for every session. Neither holds for an id that native cannot name
+	// (native.ValidNativeSessionID). BROKER_NATS_NEW_SESSION_PATH, legacy by default or
 	// native, is the path of a new session whose program can run it. BROKER_NATS_NATIVE_INSTALL is one
 	// line with the versions of the programs that can run native, which the listener tells the owner of
-	// an older one. The broker refuses to start where native is offered and it has no grant for a
-	// session on native or no install line, where new sessions get native and it is not offered to
-	// every session, and where session ids are named and native is not offered; with restore, only
-	// a value that is wrong on its own is refused. A broker without BROKER_NATS_URLS takes the four
-	// too, for the tokens that it gives out: each copy that gives out tokens needs the same four
-	// values, since a new session's token names a path before the hub has stored one.
+	// an older one. The broker refuses to start where native is offered and it has no install line,
+	// where new sessions get native and it is not offered to every session, and where session ids are
+	// named and native is not offered; with restore, only a value that is wrong on its own is refused.
+	// A broker without BROKER_NATS_URLS takes the four too, for the tokens that it gives out: each copy
+	// that gives out tokens needs the same four values, since a new session's token names a path before
+	// the hub has stored one.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the

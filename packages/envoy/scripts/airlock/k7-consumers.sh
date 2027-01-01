@@ -142,7 +142,7 @@ k7_consumer_google_steps() {
 	# shellcheck disable=SC2016 # the steps expand in bash -c, under the check's grant.
 	result="$(bash -c '
 		login=$1; shift
-		d=$(mktemp -d) || exit 1; umask 077
+		d=$(mktemp -d -p /dev/shm) || exit 1; umask 077
 		trap "rm -rf \"\$d\"" EXIT; trap "exit 129" HUP; trap "exit 130" INT; trap "exit 143" TERM
 		printf %s "${!login}" >"$d/token"; unset "$login" GCLOUD_ACCOUNT CLOUDSDK_ACTIVE_CONFIG_NAME \
 			CLOUDSDK_CORE_ACCOUNT CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT GOOGLE_APPLICATION_CREDENTIALS

@@ -3,13 +3,13 @@
 # must fail: TestACopyWithoutAHubRefusesToStart/with-paths-that-do-not-go-together
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -200,7 +200,9 @@
+@@ -203,7 +203,9 @@
  	active, candidate, unusable, err := readGenerations(os.Getenv)
  	fatal(err)
  	cfg := active.cfg
--	fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths, nativeGrant() != nil))
+-	fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths))
 +	if cfg.NATS.Enabled() {
-+		fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths, nativeGrant() != nil))
++		fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths))
 +	}
  	giveUp, apiClock := testGiveUp(cfg.TestGiveUp)
  	mounted := []policyBundle{active}

@@ -698,19 +698,55 @@ func TestMergeBotStartStopsWaitingForTheBrokerWithItsProcess(t *testing.T) {
 	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
 	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	rig.StopAnswering(brokerOutages["HTTP 503"])
-	var logged logtest.Buffer
 	boot, app := brokerBoot(rig, mergebot.ModeStage), brokerApp(t)
 	broker := brokerOf(t, boot)
-	ctx, stop := context.WithCancel(t.Context())
-	ended := make(chan error, 1)
-	go func() {
-		_, err := openMergeBotWriter(ctx, boot, app, []string{brokerBotRepo}, broker, slog.New(slog.NewJSONHandler(&logged, nil)))
-		ended <- err
-	}()
-	awaitBrokerWait(t, &logged, ended)
-	stop()
-	if err := <-ended; !errors.Is(err, context.Canceled) {
-		t.Fatalf("the stopped start = %v; want context.Canceled", err)
+	jittered := false
+	for range 2 {
+		var logged logtest.Buffer
+		ctx, stop := context.WithCancel(t.Context())
+		ended := make(chan error, 1)
+		go func() {
+			_, err := openMergeBotWriter(ctx, boot, app, []string{brokerBotRepo}, broker, slog.New(slog.NewJSONHandler(&logged, nil)))
+			ended <- err
+		}()
+		awaitBrokerWait(t, &logged, ended)
+		stop()
+		if err := <-ended; !errors.Is(err, context.Canceled) {
+			t.Fatalf("the stopped start = %v; want context.Canceled", err)
+		}
+		wait := firstBrokerWait(t, logged.String())
+		if wait <= 900*time.Millisecond || wait > time.Second {
+			t.Errorf("the first wait for the broker is %v, want 1s less a random part under a tenth", wait)
+		}
+		jittered = jittered || wait < time.Second
+	}
+	if !jittered {
+		t.Error("no start's first wait for the broker has a random part")
+	}
+}
+
+func firstBrokerWait(t *testing.T, logged string) time.Duration {
+	t.Helper()
+	line, found := logtest.LineWhere(logtest.JSONLines(t, logged), func(line map[string]any) bool { return line["msg"] == brokerWaitLine })
+	wait, isNumber := line["retry_in"].(float64)
+	if !found || !isNumber {
+		t.Fatalf("the log names no wait for the broker: %s", logged)
+	}
+	return time.Duration(wait)
+}
+
+func TestTheWaitsForTheSecretsBrokerKeepTheirSchedule(t *testing.T) {
+	t.Parallel()
+	want := []time.Duration{
+		time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute,
+	}
+	backoff := brokerBackoff()
+	var got []time.Duration
+	for range want {
+		got = append(got, backoff.Next())
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("a start waits %v for a broker that does not answer, want %v", got, want)
 	}
 }
 

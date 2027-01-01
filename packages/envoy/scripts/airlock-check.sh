@@ -1121,7 +1121,7 @@ EOF
 
 k6_azure_login_steps() {
 	cat <<'EOF'
-d=$(mktemp -d) || exit 1; umask 077
+d=$(mktemp -d -p /dev/shm) || exit 1; umask 077
 trap "rm -rf \"\$d\"" EXIT; trap "exit 129" HUP; trap "exit 130" INT; trap "exit 143" TERM
 printf %s "$AIRLOCK_AZURE_LOGIN" | jq -er .federated_token >"$d/token" &&
 tenant=$(printf %s "$AIRLOCK_AZURE_LOGIN" | jq -er .tenant_id) && client=$(printf %s "$AIRLOCK_AZURE_LOGIN" | jq -er .client_id) &&

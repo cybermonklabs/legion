@@ -40,11 +40,9 @@ The docs site's "Operating the broker" page
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
 
-The NATS auth service also admits a standalone webhook receiver through
-`BROKER_NATS_SERVICES=intake-receiver/-/*=<service account>`.
+The NATS auth service supports the hub intake login through `BROKER_NATS_SERVICES=intake-receiver/-/*=<service account>`.
 This kind takes no machine ID, requires the all-projects scope `*`, and receives exactly `natsgrant.IntakeReceiver()`.
 Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' inbox families.
-The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
 
 The `broker-wake/-/*=<account>` kind admits a broker account to publish only `notifications.envoy.brokerwake.*` and receive acknowledgements under `_INBOX_envoy._broker_wake`.
 It takes no machine ID and only the scope `*`, and multiple broker accounts can each have an entry.

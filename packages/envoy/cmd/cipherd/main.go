@@ -84,6 +84,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // buildCommit is the legion commit this binary was built from. The image build stamps it
@@ -202,7 +203,7 @@ func main() {
 	active, candidate, unusable, err := readGenerations(os.Getenv)
 	fatal(err)
 	cfg := active.cfg
-	fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths, nativeGrant() != nil))
+	fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths))
 	giveUp, apiClock := testGiveUp(cfg.TestGiveUp)
 	mounted := []policyBundle{active}
 	if candidate != nil {
@@ -723,7 +724,7 @@ func main() {
 			DaemonProjectsAtHead: gens.daemonProjects(current, identities.Registry),
 
 			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
-			Paths: paths.atTheHub, NativeGrant: nativeGrant(), Lists: paths.holdList, Label: login.connectionLabel,
+			Paths: paths.atTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.holdList, Label: login.connectionLabel,
 			Log: slog.Default(), Metrics: natsMetrics,
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,

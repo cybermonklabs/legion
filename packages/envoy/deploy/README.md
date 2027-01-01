@@ -224,6 +224,64 @@ For more than one OpenID Connect (OIDC) issuer, set `ENVOY_OIDC_ISSUER` to a com
 Use the same `ENVOY_OIDC_AUDIENCE` for both and bind each allowed subject to its issuer in `ENVOY_OIDC_ACCOUNTS`.
 The AWS issuer has its own audience and role list.
 
+### Cloud webhook intake
+
+Run `envoy-intake-receiver` at the public webhook address on Google Cloud or Amazon Web Services.
+The receiver checks each signature and waits for the cloud queue to confirm storage before it returns success.
+The listener takes events from separate queues for continuous integration (CI) events and all other events, then runs the same webhook handlers that answer direct HTTP requests.
+Keep the listener's webhook secrets set for the providers it handles so it can sign stored requests again after a secret change.
+
+| Program | Setting | Value |
+| --- | --- | --- |
+| Receiver and resend command | `ENVOY_INTAKE_QUEUE_CI`, `ENVOY_INTAKE_QUEUE_OTHER` | The two publish addresses. |
+| Listener | `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` | The two read addresses. |
+| Listener | `ENVOY_INTAKE_PUBSUB_REGION` | Google region for both work subscriptions, for example `us-west1`. |
+| Listener and resend command | `ENVOY_INTAKE_FAILED` | The failed queue's publish address for the listener and read address for the resend command. |
+| Listener | `ENVOY_INTAKE_IN_HAND_CI`, `ENVOY_INTAKE_IN_HAND_OTHER` | Positive limits on deliveries in hand. CI defaults to 8 and the other lane to 4. Pub/Sub CI decodes and handles at most 8 bodies at a time. |
+| Listener | `ENVOY_INTAKE_FAILURE_LIMIT` | Positive duration such as `90m`. Defaults to `12h` when unset. Empty, zero, negative and malformed values stop startup. |
+| Listener | `ENVOY_INTAKE_SET_ASIDE` | Delivery IDs separated by commas or whitespace. The listener moves those events into the failed queue without trying them. |
+
+On Google Cloud, use `pubsub://<project>/<topic>` for a publish address and `pubsub://<project>/<subscription>` for a read address.
+Create the continuous integration, other-event, and failed-event subscriptions before starting any writer to their topics.
+Set message retention to 31 days on all three subscriptions and set their expiration policy to never expire, including the failed-event subscription that operators read only when resending.
+A publish to a topic with no subscription can succeed without preserving the message.
+Enable exactly-once delivery on both Pub/Sub work subscriptions and set `ENVOY_INTAKE_PUBSUB_REGION` to their serving region. This selects the same locational endpoint for every listener's pulls, lease changes, and acknowledgments.
+Size any higher in-hand limit for the listener's memory and traffic. Each Pub/Sub slot can hold up to 9.5 MB of compressed body, in addition to the memory for decoding and handling.
+The listener counts only confirmed work acknowledgments. When Pub/Sub refuses a stale acknowledgment ID, the reader leaves the delivery with its current holder.
+On Amazon Web Services, use the HTTPS URL of each Simple Queue Service (SQS) queue.
+Set message retention to 14 days on all three queues before starting the receiver and listener.
+Give the receiver publish access to the two work queues, the listener read access to the two work queues and publish access to the failed queue, and the operator read access to the failed queue and publish access to the work queues.
+For SQS, publish access is `sqs:SendMessage`. Read access includes `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:ChangeMessageVisibility`.
+Protect work-queue publish access like the webhook signing secrets, because the listener signs and handles the events it reads from these queues.
+
+The listener warns after an hour of retryable failures, including when no other delivery passes.
+For a delivery queued more than three days ago, one hour of failures in the current listener is enough once another delivery in the same lane succeeds and the failing delivery has had another try.
+After seven days in a work queue, a delivery that still fails a retry moves to the failed queue even if no other delivery passes.
+Resending publishes a new work item with a new queue timestamp. The separate seven-day cutoff for continuous integration events uses their original receipt time and applies before the handler runs.
+
+To serve webhooks directly over HTTP, leave `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` and `ENVOY_INTAKE_FAILED` unset on the listener.
+Before enabling the reader, deploy the webhook-listener grant and provision `envoy_webhook_handled` with `envoy-infra topology apply --webhook-intake`.
+The listener requires 72-hour retention, room for 25 GiB per JetStream replica, and a bucket that refuses new writes at capacity while preserving the records it already holds.
+Use `fileStore` from `envoy-infra topology list --json --webhook-intake` to size each server before applying. The bucket adds 27.5 GiB per server including Raft headroom.
+On a Google clustered hub, set `maxFileStoreGb` explicitly for the intake capacity. Keep the existing claim template size and use the [disk-growth order above](#waiting-items-store) if the retained claims need more room. Check that the preview preserves the StatefulSet and volumes.
+Amazon's `aws:NatsService` uses elastic file storage. If your server configuration sets a separate `max_file_store` limit, give it the capacity from the topology list before applying.
+Use `envoy-infra topology check --webhook-intake` to check the bucket configuration after provisioning.
+
+If a prerelease created the bucket without a byte limit, pause the webhook writers and inspect `KV_envoy_webhook_handled` in the account that owns it.
+Once retained bytes are below 25 GiB and the servers have room, update the existing stream's byte limit to `26843545600` in place. Keep its retention, history, replica count, and discard policy.
+Read the stream back and check that it kept its stored records before resuming the writers. `topology apply` refuses to lower an unlimited stream's byte limit.
+
+For a delivery queued for up to three days, the configured failure limit counts retry time while other deliveries in the same lane succeed.
+At the limit, the listener moves the delivery to the failed queue with reason `retry_time_exceeded`.
+
+Run `envoy-infra intake resend --limit 10` with the operator's queue settings to send up to ten failed deliveries again.
+The command prints IDs and reasons, and warns before sending a delivery older than 72 hours because an agent may receive it again.
+The original arrival time still applies to the seven-day limit for CI events.
+
+On Pub/Sub, the resend command writes the same [backlog counts as the receiver](../cmd/intake-receiver/README.md#observations).
+The listener writes `acknowledged` at the time Pub/Sub confirms a work-queue acknowledgment, including after a delivery moves to the failed queue.
+Use the queue's native visible and in-flight message counts on Amazon.
+
 ### Rolling out the exact-copy absence proof
 
 Before a session-serving listener uses the exact-copy absence proof, install `$JS.API.STREAM.INFO.ENVOY_CI_COPIES` beside its existing copy GET.
@@ -542,6 +600,8 @@ The delete gives up each message that `listener-<machine id>` still owes from be
 
 A listener that goes back to an earlier build with `ENVOY_CONSUMER_NAMES=fresh` reads through its old consumer again, and delivers again what this build acknowledged meanwhile.
 Where that consumer is gone, it makes one at new messages, and skips what this build had not acknowledged.
+Before an edge listener goes back, bring back the hub and the broker to the release that they ran with that build:
+a later one can refuse the edge listener the record of its own consumer, and then it makes no consumer.
 
 ## Dispatch configuration
 

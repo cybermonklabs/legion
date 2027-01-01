@@ -143,8 +143,6 @@ go_binary(
     },
 )
 
-_NATIVE_GRANT_BUILD = "test.native.SESSION.>,_INBOX.>"
-
 # keep
 go_binary(
     name = "cipherd_test_native",
@@ -155,7 +153,6 @@ go_binary(
         "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "5s",
         "github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild": "2s",
         "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "7s",
-        "main.nativeGrantBuild": _NATIVE_GRANT_BUILD,
     },
 )
 
@@ -169,7 +166,6 @@ go_binary(
         "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "20s",
         "github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild": "5s",
         "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "25s",
-        "main.nativeGrantBuild": _NATIVE_GRANT_BUILD,
     },
 )
 
@@ -183,17 +179,7 @@ go_binary(
         "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "5s",
         "github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild": "2s",
         "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "5s",
-        "main.nativeGrantBuild": _NATIVE_GRANT_BUILD,
     },
-)
-
-# keep
-go_binary(
-    name = "cipherd_test_native_deployed_times",
-    testonly = True,
-    embed = [":cipherd_lib"],
-    gotags = ["cipher_test_time_unit"],
-    x_defs = {"main.nativeGrantBuild": _NATIVE_GRANT_BUILD},
 )
 
 # keep
@@ -297,22 +283,19 @@ _CIPHERD_NATIVE_BINARY = {
         "-tags",
         "cipher_test_time_unit",
         "-ldflags",
-        "-X main.nativeGrantBuild=" + _NATIVE_GRANT_BUILD +
-        " -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
+        "-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
         " -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
         " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=7s",
     ],
     "path": "$(rlocationpath :cipherd_test_native)",
 }
 
-_CIPHERD_NATIVE_DEPLOYED_TIMES_BINARY = {
+_CIPHERD_TIME_UNIT_BINARY = {
     "flags": [
         "-tags",
         "cipher_test_time_unit",
-        "-ldflags",
-        "-X main.nativeGrantBuild=" + _NATIVE_GRANT_BUILD,
     ],
-    "path": "$(rlocationpath :cipherd_test_native_deployed_times)",
+    "path": "$(rlocationpath :cipherd_test_time_unit)",
 }
 
 _CIPHERD_BINARIES = [
@@ -351,13 +334,7 @@ _CIPHERD_BINARIES = [
     },
     {
         "binaries": [
-            {
-                "flags": [
-                    "-tags",
-                    "cipher_test_time_unit",
-                ],
-                "path": "$(rlocationpath :cipherd_test_time_unit)",
-            },
+            _CIPHERD_TIME_UNIT_BINARY,
             {
                 "flags": [
                     "-tags",
@@ -378,8 +355,7 @@ _CIPHERD_BINARIES = [
                     "-tags",
                     "cipher_test_time_unit",
                     "-ldflags",
-                    "-X main.nativeGrantBuild=" + _NATIVE_GRANT_BUILD +
-                    " -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
+                    "-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
                     " -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
                     " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=5s",
                 ],
@@ -390,14 +366,12 @@ _CIPHERD_BINARIES = [
                     "-tags",
                     "cipher_test_time_unit",
                     "-ldflags",
-                    "-X main.nativeGrantBuild=" + _NATIVE_GRANT_BUILD +
-                    " -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=20s" +
+                    "-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=20s" +
                     " -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=5s" +
                     " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=25s",
                 ],
                 "path": "$(rlocationpath :cipherd_test_native_frozen)",
             },
-            _CIPHERD_NATIVE_DEPLOYED_TIMES_BINARY,
         ],
         "command": "cipherd-test-native",
     },
@@ -554,6 +528,7 @@ go_test(
         "session_paths_held_live_test.go",
         "session_paths_hub_live_test.go",
         "session_paths_live_test.go",
+        "session_paths_native_live_test.go",
         "session_paths_outage_live_test.go",
         "session_paths_successor_live_test.go",
         "session_paths_typescript_live_test.go",
@@ -588,7 +563,6 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":cipherd",  # keep
         ":cipherd_test_native",  # keep
-        ":cipherd_test_native_deployed_times",  # keep
         ":cipherd_test_native_frozen",  # keep
         ":cipherd_test_native_no_reserve",  # keep
         ":cipherd_test_time_unit",  # keep
@@ -1256,7 +1230,7 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",
     data = [
         ":cipherd_test_native",
-        ":cipherd_test_native_deployed_times",
+        ":cipherd_test_time_unit",
         ":session_path_host_bundle",
         "//packages/envoy/internal/cipher/store:files_migrations_any",
         "//packages/envoy/internal/testnats/cmd/hubprocess",
@@ -1266,11 +1240,12 @@ go_test_part(
         "CIPHERD_SESSION_PATH_HOST": "$(rlocationpath :session_path_host_bundle)",
         "ENVOY_TEST_BINARIES": json.encode([
             {
-                "binaries": [
-                    _CIPHERD_NATIVE_BINARY,
-                    _CIPHERD_NATIVE_DEPLOYED_TIMES_BINARY,
-                ],
+                "binaries": [_CIPHERD_NATIVE_BINARY],
                 "command": "cipherd-test-native",
+            },
+            {
+                "binaries": [_CIPHERD_TIME_UNIT_BINARY],
+                "command": "cipherd-test-time-unit",
             },
             _HUBPROCESS_BINARIES,
         ]),

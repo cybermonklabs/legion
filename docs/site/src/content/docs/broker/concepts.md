@@ -722,10 +722,9 @@ logins. Their revoke or dismissal of anything else, and their deny of a service'
 older broker opened, is refused `403 NOT_APPROVER`, saying why, and their revoke of a service's
 machine login `404 NOT_FOUND`. Their own machine logins and the grants of their own sessions stay
 theirs. The broker keeps the member kind Dispatch last answered for each person, so a person
-Dispatch last answered a full member is served as one while Dispatch does not answer, for at most
-an hour (`projectaccess.KeptAnswerTTL`), on every
-route of this section, and "cannot say" below means a person it last answered a restricted member,
-or of whom it keeps no kind ([Asking Dispatch](/legion/broker/operate/#what-it-depends-on)).
+Dispatch last answered a full member is served as one on every route of this section while Dispatch
+does not answer. Here, "cannot say" includes a person whose kept kind is restricted, missing or
+unreadable ([Asking Dispatch](/legion/broker/operate/#what-it-depends-on)).
 While Dispatch cannot say what kind of member a person is, those lists leave such rows
 out, the machine-login page and its revoke hold the person to their own logins, so a lost
 machine's login can still be ended there, while a service's login is out of reach there until
@@ -2923,8 +2922,9 @@ entry's own URL or `remote.<name>.proxyAuthMethod` sets a method, since git matc
 each of the three git still sends only the run's placeholder, never a value. An inherited `git -c`
 (`GIT_CONFIG_PARAMETERS`) still wins over the run's helper pairs, as git reads it after them.
 Before it writes git's pairs, the run asks git, in the environment and directory the command
-inherits, without anything the run adds, where `https://github.com/a` goes
-(`git ls-remote --get-url`, held to 10 seconds). Where the answer is an `https` URL on a host
+inherits, without anything the run adds, where `https://github.com/` itself goes
+(`git ls-remote --get-url`, held to 10 seconds). Only a rewrite of `https://github.com/`, or of a
+shorter prefix such as `https://`, moves that answer. Where the answer is an `https` URL on a host
 other than `github.com`, such as the catch-all of a pod's git cache, and the run binds
 `github.com` or writes the trust bundle below,
 it appends `url.https://github.com/C.insteadOf` `https://github.com/C` for each letter and digit
@@ -2933,10 +2933,18 @@ it appends `url.https://github.com/C.insteadOf` `https://github.com/C` for each 
 over that route. Without them, git under the run would go to the cache, which is outside the
 run's proxy, so nothing puts the value in place of a placeholder git sends there; and
 `GIT_SSL_CAINFO`, which names the run's trust bundle, takes the place of the CA file the cache's
-configuration names. The run appends none where git keeps the URL on `github.com`, rewrites it
-to ssh or to a URL that carries a token on `github.com`, is missing, or fails to answer; it then
-goes on as before. A rewrite of a longer prefix, such as `https://github.com/OWNER/`, still wins
-over the appended ones, and they do not cover a URL whose path starts with another character,
+configuration names. The run appends none where git keeps `https://github.com/` on `github.com`,
+rewrites it to ssh or to a URL that carries a token on `github.com`, is missing, or fails to
+answer; it then goes on as before. A rewrite of a longer prefix, such as
+`https://github.com/OWNER/`, still wins over the appended ones. Two rewrites of the same
+`https://github.com/C` tie, and git keeps the one whose target URL it read first, in the order it
+first read each target. So a person's rewrite of `https://github.com/C` to ssh wins only where
+git reads its target before it reads `https://github.com/C` as a target. Where the person's
+configuration already names `https://github.com/C` as a target, for example of an alias such as
+`url.https://github.com/a.insteadOf gh-a:`, the appended rewrite joins that earlier target and
+wins. A route of a longer prefix alone, such as `https://github.com/OWNER/`,
+leaves the answer on `github.com`, so the run appends nothing and URLs under that prefix still
+follow the route. The appended ones do not cover a URL whose path starts with another character,
 such as `%`. The
 client writes a trust bundle (every trust file the command's own environment named, and the system
 roots where it named none, plus every root the release carries) and a wgetrc naming
@@ -3669,12 +3677,13 @@ bound, and the ask read has a 5-second bound of its own, both inside the run's 3
 slow Dispatch leaves the model call and the row's write their time. On a
 broker with `BROKER_PROJECT_ACCESS_URL` set, the policy check asks what kind of member the
 session's person is and reads the state of a tagged secret's
-project, and the project check asks with the broker's account token whether a project the request
+project, and the project check asks with the broker's account token, read again from its file once
+the copy it holds is 30 seconds old or 10 seconds from its expiry, whether a project the request
 names is private: each key's `dispatch-project` tag, the projects of the credential that asked,
 and the project of each issue key in the signed reason. The reads of what the reason points at are
-the issue it names and the text of its spec document, and the ask it cites, with the broker's own
-projected ServiceAccount token, read again from its file once the copy it holds is 30 seconds old
-or 10 seconds from its expiry.
+the issue it names and the text of its spec document, and the ask it cites, with a token that the
+broker's own exchange issues for the pod token that `BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE`
+names.
 A read its bound cuts short fails its check, and the request goes to its person. Another read,
 with the same token, is one GET of the issue a Legion worker pod's claim names, for its assignee
 alone ([Approvals](#approvals)); the reads of a person's project access and member kind at
