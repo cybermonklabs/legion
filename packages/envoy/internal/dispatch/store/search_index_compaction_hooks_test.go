@@ -183,9 +183,7 @@ func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 			t.Errorf("beside the step, which began at %s, the reach is %s (%v, %v), want a time after that start", start, reach, ok, err)
 		}
 		for _, privilege := range []string{"INSERT", "UPDATE"} {
-			var oldest *time.Time
-			var hidden bool
-			if err := s.Pool.QueryRow(ctx, textVersionsOpenWritersQuery, privilege).Scan(&oldest, &hidden); err != nil || hidden || oldest != nil && !oldest.After(start) {
+			if oldest, hidden, err := oldestOpenWriter(ctx, s.Pool, privilege); err != nil || hidden || oldest != nil && !oldest.After(start) {
 				t.Errorf("with %s the oldest open writer began at %v (hidden %v, %v), want none as old as the step's %s", privilege, oldest, hidden, err, start)
 			}
 		}
