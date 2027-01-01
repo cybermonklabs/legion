@@ -3,8 +3,11 @@
 package issues_test
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -14,11 +17,15 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 type branchPageTestNode struct {
@@ -62,7 +69,7 @@ func TestTreeBranchPage(t *testing.T) {
 		wantChecks = append(wantChecks, id)
 	}
 	testserver.CreateIssueDocument(t, handler, issue, "verification.md", verification.String())
-	coverage, _ := readAsAlice[displaymodel.IssueCoverage](t, handler, "/api/v1/issues/"+issue+"/coverage")
+	coverage, _ := issuestest.ReadAsAlice[displaymodel.IssueCoverage](t, handler, "/api/v1/issues/"+issue+"/coverage")
 	if got := apitest.RequirementOf(t, coverage, "parent").Checks; got != len(wantChecks) {
 		t.Fatalf("fixture links %d checks to the requirement, want %d", got, len(wantChecks))
 	}
@@ -74,7 +81,7 @@ func TestTreeBranchPage(t *testing.T) {
 		wantComments = append(wantComments, comment.ID)
 	}
 	path := "/api/v2/issues/" + issue + "/tree"
-	first, _ := readAsAlice[branchPageTestAnswer](t, handler, path)
+	first, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, path)
 	if len(first.Nodes) == 0 || first.Nodes[0].Kind != "issue" || first.Nodes[0].ID != issue {
 		t.Fatalf("first page did not start at issue %s: %+v", issue, first.Nodes)
 	}
@@ -133,7 +140,7 @@ func TestTreeBranchPage(t *testing.T) {
 		if from == 0 && *root.ChildrenCursor != *page.Cursor {
 			t.Fatal("the root's child cursor differs from the page cursor")
 		}
-		page, _ = readAsAlice[branchPageTestAnswer](t, handler, branchURL(issue, page.Cursor))
+		page, _ = issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, branchURL(issue, page.Cursor))
 	}
 	if !slices.Equal(commentIDs, wantComments) {
 		t.Fatalf("root paging changed comment membership or order: got %d IDs, want %d", len(commentIDs), len(wantComments))
@@ -149,7 +156,7 @@ func TestTreeBranchPage(t *testing.T) {
 	if len(checkIDs) != 50 {
 		t.Fatalf("requirement's first page holds %d checks, want 50", len(checkIDs))
 	}
-	tail, _ := readAsAlice[branchPageTestAnswer](t, handler, branchURL(requirement.ID, requirement.ChildrenCursor))
+	tail, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, branchURL(requirement.ID, requirement.ChildrenCursor))
 	checkPageLimit(tail)
 	for _, node := range tail.Nodes {
 		if node.Parent != nil && node.Parent.ID == requirement.ID {
@@ -248,7 +255,7 @@ func TestTreeBranchPageUsesPrimarySpecAndOmitsRetiredDocuments(t *testing.T) {
 	issue := apitest.CreateAtCutIssue(t, handler, "TRDC", "Primary and retired documents",
 		map[string]any{"spec": ":::requirement{#keep}\nKeep the primary specification.\n:::\n"})
 	path := "/api/v2/issues/" + issue
-	details, _ := readAsAlice[struct {
+	details, _ := issuestest.ReadAsAlice[struct {
 		Artifacts []struct {
 			ID      string `json:"id"`
 			Primary bool   `json:"primary"`
@@ -272,12 +279,12 @@ func TestTreeBranchPageUsesPrimarySpecAndOmitsRetiredDocuments(t *testing.T) {
 		}
 		return false
 	}
-	before, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"/tree")
+	before, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, path+"/tree")
 	if before.Documents.Spec == nil || *before.Documents.Spec != primary || !holdsDocument(before) {
 		t.Fatalf("tree did not name the primary spec and other document: %+v", before)
 	}
 	apitest.RemovedDocument(t, handler, document.ID)
-	after, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"/tree")
+	after, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, path+"/tree")
 	if holdsDocument(after) || after.Documents.Spec == nil || *after.Documents.Spec != primary {
 		t.Fatalf("tree must keep the primary spec but omit the retired document: %+v", after)
 	}
@@ -304,7 +311,7 @@ func TestTreeChildIssueBranchPages(t *testing.T) {
 		if cursor != nil {
 			q.Set("cursor", *cursor)
 		}
-		answer, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"?"+q.Encode())
+		answer, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, path+"?"+q.Encode())
 		return answer
 	}
 	direct := func(answer branchPageTestAnswer, parent string) []string {
@@ -357,13 +364,13 @@ func TestTreePlacesARegisteredKindByPartOfWithoutAWalkEdit(t *testing.T) {
 		       ('risk',$3,'part_of','lens',$1,now(),'{"kind":"user","id":"alice"}',0,true)`,
 		lens, issue, risk)
 	base := "/api/v2/issues/" + issue + "/tree"
-	answer, _ := readAsAlice[branchPageTestAnswer](t, handler, base)
+	answer, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, base)
 	if !slices.ContainsFunc(answer.Nodes, func(node branchPageTestNode) bool {
 		return node.Kind == "lens" && node.ID == lens && node.ChildCount != nil && *node.ChildCount == 1
 	}) {
 		t.Fatalf("the tree did not place the lens and count its risk: %+v", answer.Nodes)
 	}
-	branch, _ := readAsAlice[branchPageTestAnswer](t, handler, base+"?branch="+url.QueryEscape(lens))
+	branch, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, base+"?branch="+url.QueryEscape(lens))
 	if len(branch.Nodes) != 1 || branch.Nodes[0].Kind != "risk" || branch.Nodes[0].ID != risk ||
 		branch.Nodes[0].Parent == nil || branch.Nodes[0].Parent.ID != lens {
 		t.Fatalf("the lens branch did not return only the risk placed beneath it: %+v", branch.Nodes)
@@ -392,7 +399,7 @@ func TestTreeEachSourceAnswersItsChildren(t *testing.T) {
 		{ask.ID, discussion.ID, "comment"},
 		{post.ID, reply.ID, "message"},
 	} {
-		got, _ := readAsAlice[branchPageTestAnswer](t, handler,
+		got, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler,
 			"/api/v2/issues/"+issue+"/tree?branch="+url.QueryEscape(example.parent))
 		if len(got.Nodes) != 1 || got.Nodes[0].ID != example.id || got.Nodes[0].Kind != example.kind ||
 			got.Nodes[0].Parent == nil || got.Nodes[0].Parent.ID != example.parent {
@@ -425,7 +432,7 @@ func TestTreeRootCommentWindows(t *testing.T) {
 		var got []string
 		var previous *string
 		for page := range 6 {
-			now, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"?"+params.Encode())
+			now, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, path+"?"+params.Encode())
 			if page == 0 {
 				previous = now.CommentsBefore
 				if before == nil {
@@ -463,7 +470,7 @@ func TestTreeRootCommentWindows(t *testing.T) {
 		update comments set deleted_at=statement_timestamp(), deleted_by='{"kind":"user","id":"alice"}'
 		where issue_key=$1 and id=any($2::uuid[])`, issue, want[:55])
 	query := url.Values{"comments_before": {*older}}
-	empty, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"?"+query.Encode())
+	empty, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, path+"?"+query.Encode())
 	if len(empty.Nodes) != 0 || empty.Cursor != nil || empty.Remaining != nil || empty.CommentsBefore != nil {
 		t.Fatalf("an issued cutoff with no remaining visible roots must return an empty page: %+v", empty)
 	}
@@ -496,7 +503,7 @@ func TestTreeReplyContinuationFromOlderCommentWindow(t *testing.T) {
 	}
 	path := "/api/v2/issues/" + issue + "/tree"
 	markerParam := url.Values{"comments_before": {marker.CreatedAt.UTC().Format(threadpage.ActivityTime) + "," + marker.ID}}
-	window, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"?"+markerParam.Encode())
+	window, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, path+"?"+markerParam.Encode())
 	var cursor *string
 	var shown []string
 	for _, node := range window.Nodes {
@@ -511,7 +518,7 @@ func TestTreeReplyContinuationFromOlderCommentWindow(t *testing.T) {
 		t.Fatalf("the older thread must show its first 50 replies and its own branch cursor; got %d replies", len(shown))
 	}
 	params := url.Values{"branch": {parent.ID}, "cursor": {*cursor}}
-	tail, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"?"+params.Encode())
+	tail, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, path+"?"+params.Encode())
 	var got []string
 	for _, node := range tail.Nodes {
 		if node.Parent == nil || node.Parent.ID != parent.ID {
@@ -524,6 +531,408 @@ func TestTreeReplyContinuationFromOlderCommentWindow(t *testing.T) {
 	}
 }
 
+func TestTreeDocumentGrandchildrenResumeThroughTheEmittedCursor(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateTestProject(t, handler, "TRGC")
+	issue := apitest.CreateAtCutIssue(t, handler, "TRGC", "Document grandchildren", nil)
+	document := testserver.CreateIssueDocument(t, handler, issue, "notes.md", "The ordinary document.\n")
+	documentRef := apitest.QmArtifactRefKey(t, database, document.ID)
+	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", map[string]any{
+		"on": "dispatch://" + issue + "/artifact/" + document.Slug, "kind": "pre-mortem",
+	}, "alice")
+	apitest.RequireTaken(t, "invoke the ordinary document's lens", invoked, http.StatusCreated)
+	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, invoked)
+	want := make(map[string]string)
+	for n := range 51 {
+		heading := fmt.Sprintf("Risk **%02d** prevents the release.", n)
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/risks", map[string]any{
+			"lens": lens.Address, "heading": heading,
+			"early_warning": "The *queue* grows.", "prevention": "Keep a **replica**.",
+		}, "alice")
+		apitest.RequireTaken(t, "write a document lens risk", created, http.StatusCreated)
+		want[apitest.DecodeBody[issues.RiskWrittenForTest](t, created).ID] = heading
+	}
+	path := "/api/v2/issues/" + issue + "/tree"
+	for _, trees := range []bool{false, true} {
+		t.Run(fmt.Sprintf("trees=%t", trees), func(t *testing.T) {
+			first := apitest.DecodeBody[struct {
+				Nodes []issueTreeAttributeTestNode `json:"nodes"`
+			}](t, apitest.TreesRequest(t, handler, path, trees))
+			seen := make(map[string]bool)
+			var continuation *string
+			inspect := func(node issueTreeAttributeTestNode) {
+				t.Helper()
+				if node.Kind != "risk" || node.Parent == nil || node.Parent.ID != lens.ID {
+					t.Fatalf("document lens returns a different child: %+v", node)
+				}
+				heading, held := want[node.ID]
+				if !held || seen[node.ID] {
+					t.Fatalf("document lens returns unknown or duplicate risk %s", node.ID)
+				}
+				seen[node.ID] = true
+				for field, text := range map[string]string{
+					"heading": heading, "early_warning": "The *queue* grows.", "prevention": "Keep a **replica**.",
+				} {
+					if node.Attributes[field] != text {
+						t.Errorf("risk %s %s=%q, want %q", node.ID, field, node.Attributes[field], text)
+					}
+					if trees {
+						apitest.RequireTreeOf(t, "risk "+field, node.AttributeTrees[field], text, pmdoc.DisplayLatest)
+					}
+				}
+				if trees && len(node.AttributeTrees) != 3 {
+					t.Errorf("risk %s has %d attribute trees, want 3", node.ID, len(node.AttributeTrees))
+				}
+				if !trees && (node.TextTree != nil || len(node.AttributeTrees) != 0) {
+					t.Errorf("risk %s returns trees without the header", node.ID)
+				}
+			}
+			for _, node := range first.Nodes {
+				switch node.ID {
+				case issue:
+					if node.ChildCount != 1 {
+						t.Errorf("root counts %d children, want its ordinary document", node.ChildCount)
+					}
+				case documentRef:
+					if node.ChildCount != 1 {
+						t.Errorf("document counts %d children, want its lens", node.ChildCount)
+					}
+				case lens.ID:
+					if node.ChildCount != 51 || node.ChildrenCursor == nil {
+						t.Fatalf("lens counts %d risks with cursor %v, want 51 and a continuation", node.ChildCount, node.ChildrenCursor)
+					}
+					continuation = node.ChildrenCursor
+				default:
+					inspect(node)
+				}
+			}
+			if len(seen) != 50 || continuation == nil {
+				t.Fatalf("first page has %d risks with cursor %v, want 50 and a continuation", len(seen), continuation)
+			}
+			params := url.Values{"branch": {lens.ID}, "cursor": {*continuation}}
+			tail := apitest.DecodeBody[struct {
+				Nodes     []issueTreeAttributeTestNode `json:"nodes"`
+				Cursor    *string                      `json:"cursor"`
+				Remaining *int                         `json:"remaining"`
+			}](t, apitest.TreesRequest(t, handler, path+"?"+params.Encode(), trees))
+			if len(tail.Nodes) != 1 || tail.Cursor != nil || tail.Remaining != nil {
+				t.Fatalf("lens continuation returns %d nodes, cursor=%v remaining=%v, want its final risk", len(tail.Nodes), tail.Cursor, tail.Remaining)
+			}
+			inspect(tail.Nodes[0])
+			if len(seen) != len(want) {
+				t.Fatalf("document lens returns %d distinct risks, want all %d", len(seen), len(want))
+			}
+		})
+	}
+}
+
+func TestTreeLongDocumentCheckpointResumesThroughRoute(t *testing.T) {
+	t.Parallel()
+	for _, fixture := range []struct {
+		name     string
+		legacy   bool
+		comments int
+	}{
+		{name: "new-key-at-bound-with-comment-windows", comments: 255},
+		{name: "legacy-5000-character-slug", legacy: true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			handler, database := testserver.NewTestHandlerWithStore(t)
+			apitest.CreateTestProject(t, handler, "TRLC")
+			issue := apitest.CreateAtCutIssue(t, handler, "TRLC", "Long document checkpoint", nil)
+			name := strings.Repeat("d", documentkit.MaxNewArtifactKeyBytesForTest-len(issue+"/-md")) + ".md"
+			if fixture.legacy {
+				slug := strings.Repeat("d", 5000) + "-md"
+				name = strings.Repeat("d", 5000) + ".md"
+				apitest.SeedExec(t, database, "store a legacy long document", `
+					insert into artifacts (issue_key,project_key,slug,name,kind,created_by)
+					values ($1,'TRLC',$2,$3,'doc','{"kind":"user","id":"alice"}')`, issue, slug, name)
+			}
+			document := testserver.CreateIssueDocument(t, handler, issue, name, "The long document.\n")
+			documentRef := apitest.QmArtifactRefKey(t, database, document.ID)
+			if !fixture.legacy && len(documentRef) != documentkit.MaxNewArtifactKeyBytesForTest {
+				t.Fatalf("new document key has %d bytes, want %d", len(documentRef), documentkit.MaxNewArtifactKeyBytesForTest)
+			}
+			tail := testserver.CreateIssueDocument(t, handler, issue, "tail.md", "The remaining document.\n")
+			tailRef := apitest.QmArtifactRefKey(t, database, tail.ID)
+			var wantLenses []string
+			for range 51 {
+				created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", map[string]any{
+					"on": "dispatch://" + issue + "/artifact/" + document.Slug, "kind": "trade-off",
+				}, "alice")
+				apitest.RequireTaken(t, "invoke a lens on the supported long document", created, http.StatusCreated)
+				wantLenses = append(wantLenses, apitest.DecodeBody[issues.LensInvokedForTest](t, created).ID)
+			}
+			apitest.SeedExec(t, database, "order the long checkpoint before the remaining document", `
+				update artifacts set created_at='2026-01-02'::timestamptz
+				where id=any(array[$1::uuid,$2::uuid])`, document.ID, tail.ID)
+			apitest.SeedExec(t, database, "place 49 documents before the checkpoint", `
+				insert into artifacts (issue_key,project_key,slug,name,kind,created_by,created_at)
+				select $1,'TRLC','before-'||n,'Before '||n,'doc','{"kind":"user","id":"alice"}',
+					'2026-01-01'::timestamptz+n*interval '1 second'
+				from generate_series(1,49) n`, issue)
+			apitest.SeedExec(t, database, "populate ordered root comment windows", `
+				insert into comments (id,issue_key,author,body,created_at)
+				select ('00000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,
+					$1,'{"kind":"user","id":"alice"}','Comment '||n,'2025-01-01'::timestamptz+n*interval '1 second'
+				from generate_series(1,$2::int) n`, issue, fixture.comments)
+			root := "/api/v2/issues/" + issue + "/tree"
+			for _, trees := range []bool{false, true} {
+				t.Run(fmt.Sprintf("trees=%t", trees), func(t *testing.T) {
+					params := make(url.Values)
+					seen := make(map[string]bool)
+					var older *string
+					var documentCursor *string
+					var rootLenses []string
+					checkpoint, ended := false, false
+					comments, documents := 0, 0
+					for page := range 7 {
+						answer := apitest.DecodeBody[displaymodel.IssueTreeRead](t, apitest.TreesRequest(t, handler, root+"?"+params.Encode(), trees))
+						if page == 0 {
+							older = answer.CommentsBefore
+						}
+						if checkpoint {
+							if len(answer.Nodes) != 1 || answer.Nodes[0].ID != tailRef || answer.Cursor != nil || answer.Remaining != nil {
+								t.Fatalf("emitted long-document cursor resumed as %+v, want only the remaining document", answer)
+							}
+						}
+						last := ""
+						for _, node := range answer.Nodes {
+							if node.Parent != nil && node.Parent.ID == documentRef {
+								if node.Kind != "lens" {
+									t.Fatalf("long document has a non-lens child: %+v", node)
+								}
+								rootLenses = append(rootLenses, node.ID)
+							}
+							if node.Parent == nil || node.Parent.ID != issue {
+								continue
+							}
+							if seen[node.ID] {
+								t.Fatalf("root continuation repeats %s", node.ID)
+							}
+							seen[node.ID], last = true, node.ID
+							switch node.Kind {
+							case "comment":
+								comments++
+							case "artifact":
+								documents++
+								if node.ID == documentRef {
+									if node.ChildCount != 51 || node.ChildrenCursor == nil {
+										t.Fatalf("long document child count=%d cursor=%v, want 51 lenses and their continuation", node.ChildCount, node.ChildrenCursor)
+									}
+									documentCursor = node.ChildrenCursor
+								}
+							default:
+								t.Fatalf("unexpected root child: %+v", node)
+							}
+						}
+						if last == documentRef {
+							checkpoint = true
+							if answer.Cursor == nil || answer.Remaining == nil || *answer.Remaining != 1 || seen[tailRef] {
+								t.Fatalf("long document is not a checkpoint before one remaining child: %+v", answer)
+							}
+							if len(*answer.Cursor) > 4096 {
+								t.Fatalf("emitted root checkpoint has %d bytes, want at most 4096", len(*answer.Cursor))
+							}
+						}
+						if answer.Cursor == nil {
+							ended = true
+							break
+						}
+						params.Set("cursor", *answer.Cursor)
+					}
+					if !ended || !checkpoint || !seen[documentRef] || !seen[tailRef] || documents != 51 || comments != min(fixture.comments, 200) {
+						t.Fatalf("root traversal ended=%t checkpoint=%t documents=%d comments=%d, want 51 documents and %d comments",
+							ended, checkpoint, documents, comments, min(fixture.comments, 200))
+					}
+					if documentCursor == nil || !slices.Equal(rootLenses, wantLenses[:50]) {
+						t.Fatalf("root document has cursor=%v and lens IDs=%v, want its first 50 supported lens writes", documentCursor, rootLenses)
+					}
+					if len(*documentCursor) > 4096 {
+						t.Fatalf("emitted document child cursor has %d bytes, want at most 4096", len(*documentCursor))
+					}
+					childParams := url.Values{"branch": {documentRef}, "cursor": {*documentCursor}}
+					continued := apitest.DecodeBody[displaymodel.IssueTreeRead](t, apitest.TreesRequest(t, handler, root+"?"+childParams.Encode(), trees))
+					if len(continued.Nodes) != 1 || continued.Nodes[0].ID != wantLenses[50] || continued.Nodes[0].Kind != "lens" ||
+						continued.Nodes[0].Parent == nil || continued.Nodes[0].Parent.ID != documentRef ||
+						continued.Cursor != nil || continued.Remaining != nil {
+						t.Fatalf("root-emitted document child cursor returns %+v, want only the last lens", continued)
+					}
+					childParams.Set("branch", tailRef)
+					request := httptest.NewRequest(http.MethodGet, root+"?"+childParams.Encode(), nil)
+					request.Header.Set("X-Dispatch-User", "alice")
+					if trees {
+						request.Header.Set("Dispatch-Trees", "1")
+					}
+					wrong := httptest.NewRecorder()
+					handler.ServeHTTP(wrong, request)
+					code, _ := testserver.RefusalOf(t, wrong)
+					if wrong.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+						t.Fatalf("another document accepted the lens cursor: %s", wrong.Body.String())
+					}
+					childParams = url.Values{"branch": {documentRef}}
+					var branchLenses []string
+					branchEnded := false
+					for page := range 2 {
+						answer := apitest.DecodeBody[displaymodel.IssueTreeRead](t, apitest.TreesRequest(t, handler, root+"?"+childParams.Encode(), trees))
+						if len(answer.Nodes) != 50-page*49 {
+							t.Fatalf("long document branch page %d returns %d nodes, want %d", page, len(answer.Nodes), 50-page*49)
+						}
+						for _, node := range answer.Nodes {
+							if node.Kind != "lens" || node.Parent == nil || node.Parent.ID != documentRef {
+								t.Fatalf("long document branch changes lens membership: %+v", node)
+							}
+							branchLenses = append(branchLenses, node.ID)
+						}
+						if answer.Cursor == nil {
+							branchEnded = true
+							if answer.Remaining != nil {
+								t.Fatalf("completed lens branch has remaining=%v", answer.Remaining)
+							}
+							break
+						}
+						childParams.Set("cursor", *answer.Cursor)
+					}
+					if !branchEnded || !slices.Equal(branchLenses, wantLenses) {
+						t.Fatalf("long document branch ended=%t lens IDs=%v, want each supported lens once: %v", branchEnded, branchLenses, wantLenses)
+					}
+					if fixture.comments == 0 {
+						if older != nil {
+							t.Fatalf("empty comment window names an older window: %s", *older)
+						}
+						return
+					}
+					if older == nil {
+						t.Fatal("populated window has no older comment cutoff")
+					}
+					params = url.Values{"comments_before": {*older}}
+					olderComments, ended := 0, false
+					for range 2 {
+						answer := apitest.DecodeBody[displaymodel.IssueTreeRead](t, apitest.TreesRequest(t, handler, root+"?"+params.Encode(), trees))
+						for _, node := range answer.Nodes {
+							if node.Kind != "comment" || node.Parent == nil || node.Parent.ID != issue || seen[node.ID] {
+								t.Fatalf("older comment continuation repeats or changes membership: %+v", node)
+							}
+							seen[node.ID] = true
+							olderComments++
+						}
+						if answer.CommentsBefore != nil {
+							t.Fatalf("oldest comment window names a further cutoff: %s", *answer.CommentsBefore)
+						}
+						if answer.Cursor == nil {
+							ended = true
+							break
+						}
+						params.Set("cursor", *answer.Cursor)
+					}
+					if !ended || olderComments != 55 {
+						t.Fatalf("older window ended=%t comments=%d, want 55 comments once", ended, olderComments)
+					}
+				})
+			}
+		})
+	}
+	t.Run("short-cursor-keeps-ref-key-order", func(t *testing.T) {
+		handler, database := testserver.NewTestHandlerWithStore(t)
+		apitest.CreateTestProject(t, handler, "TRSO")
+		issue := apitest.CreateAtCutIssue(t, handler, "TRSO", "Stable short checkpoints", nil)
+		apitest.SeedExec(t, database, "store same-time documents in reverse UUID order", `
+			insert into artifacts (id,issue_key,project_key,slug,name,kind,created_by,created_at)
+			select ('00000000-0000-4000-8000-'||lpad((51-n)::text,12,'0'))::uuid,
+				$1,'TRSO','equal-'||lpad(n::text,2,'0'),'Equal '||n,'doc',
+				'{"kind":"user","id":"alice"}','2026-01-01'::timestamptz
+			from generate_series(0,50) n`, issue)
+		var oldSource, checkpointID string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select '3'||created_at::text||'/'||ref_key, id::text from artifacts
+			where issue_key=$1 and slug='equal-49'`, issue).Scan(&oldSource, &checkpointID); err != nil {
+			t.Fatal(err)
+		}
+		type oldWireCursor struct {
+			Issue, Branch, Kind, Reader, Source, Before string
+			Window                                      json.RawMessage `json:",omitempty"`
+		}
+		var want []string
+		for n := range 51 {
+			want = append(want, issue+"/equal-"+fmt.Sprintf("%02d", n))
+		}
+		root := "/api/v2/issues/" + issue + "/tree"
+		for _, trees := range []bool{false, true} {
+			t.Run(fmt.Sprintf("trees=%t", trees), func(t *testing.T) {
+				first := apitest.DecodeBody[displaymodel.IssueTreeRead](t, apitest.TreesRequest(t, handler, root, trees))
+				var got []string
+				for _, node := range first.Nodes {
+					if node.Parent != nil && node.Parent.ID == issue {
+						got = append(got, node.ID)
+					}
+				}
+				if !slices.Equal(got, want[:50]) {
+					t.Errorf("same-time root order = %v, want reference-key order %v", got, want[:50])
+				}
+				if first.Cursor == nil || first.Remaining == nil || *first.Remaining != 1 {
+					t.Fatalf("same-time root cursor=%v remaining=%v, want one remaining document", first.Cursor, first.Remaining)
+				}
+				raw, err := base64.RawURLEncoding.DecodeString(*first.Cursor)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var old oldWireCursor
+				if err := json.Unmarshal(raw, &old); err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &fields); err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range []string{"BranchDigest", "SourceArtifact"} {
+					if _, present := fields[name]; present {
+						t.Errorf("short cursor carries %s, which the older build cannot use: %s", name, raw)
+					}
+				}
+				if old.Branch != issue || old.Source != oldSource {
+					t.Errorf("short cursor branch=%q source=%q, want old wire branch=%q source=%q", old.Branch, old.Source, issue, oldSource)
+				}
+				old.Issue, old.Branch, old.Source = issue, issue, oldSource
+				legacy, err := json.Marshal(old)
+				if err != nil {
+					t.Fatal(err)
+				}
+				continuations := []struct{ name, cursor string }{
+					{name: "old-wire", cursor: base64.RawURLEncoding.EncodeToString(legacy)},
+					{name: "emitted", cursor: *first.Cursor},
+				}
+				delete(fields, "Source")
+				for _, form := range []struct{ name, id string }{
+					{name: "compact-canonical", id: checkpointID},
+					{name: "compact-urn", id: "urn:uuid:" + checkpointID},
+				} {
+					fields["SourceArtifact"], err = json.Marshal(form.id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					compact, err := json.Marshal(fields)
+					if err != nil {
+						t.Fatal(err)
+					}
+					continuations = append(continuations, struct{ name, cursor string }{
+						name: form.name, cursor: base64.RawURLEncoding.EncodeToString(compact),
+					})
+				}
+				for _, continuation := range continuations {
+					t.Run(continuation.name, func(t *testing.T) {
+						params := url.Values{"cursor": {continuation.cursor}}
+						last := apitest.DecodeBody[displaymodel.IssueTreeRead](t, apitest.TreesRequest(t, handler, root+"?"+params.Encode(), trees))
+						if len(last.Nodes) != 1 || last.Nodes[0].ID != want[50] || last.Cursor != nil || last.Remaining != nil {
+							t.Errorf("same-time continuation = %+v, want only %s", last, want[50])
+						}
+					})
+				}
+			})
+		}
+	})
+}
+
 func TestATreeCursorADeployedBuildIssuedIsTaken(t *testing.T) {
 	t.Parallel()
 	for name, issued := range map[string]struct {
@@ -534,7 +943,8 @@ func TestATreeCursorADeployedBuildIssuedIsTaken(t *testing.T) {
 		"a credential of nobody": {model.Actor{}, "879752336dd135e976a27c70c84f68e1"},
 	} {
 		cursor := issues.TreeCursorForTest{Issue: "TRBR-1", Branch: "b-1", Reader: issued.reader}
-		if _, err := issues.ParseIssueTreeQueryForTest(issues.IssueTreeQueryForTest{Cursor: *issues.TreeCursorEncodeForTest(cursor)}, issued.who, "TRBR"); err != nil {
+		if _, err := issues.ParseIssueTreeQueryForTest(issues.IssueTreeQueryForTest{Cursor: *issues.TreeCursorEncodeForTest(
+			cursor, nil)}, issued.who, "TRBR"); err != nil {
 			t.Errorf("%s: a cursor a deployed build issued is refused: %v", name, err)
 		}
 	}

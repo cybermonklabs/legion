@@ -201,6 +201,17 @@ func TestStoredOrderChecker(t *testing.T) {
 		}
 	})
 
+	t.Run("a change that leaves the text as it was", func(t *testing.T) {
+		history := newCraftedHistory(t, seed)
+		marks := history.doc.GetMap(marksMapName)
+		history.store(history.change(func(txn *crdt.Transaction, _ *crdt.YXmlFragment) {
+			marks.Set(txn, "m1", map[string]any{"kind": "comment"})
+		}), true)
+		if report := history.check(time.Time{}); !report.Clean() || report.UpdatesChecked != 1 || report.UpdatesWithSameText != 1 {
+			t.Fatalf("report = %+v, want a clean check that counts the update", report)
+		}
+	})
+
 	t.Run("a version at the wrong update", func(t *testing.T) {
 		history := newCraftedHistory(t, seed)
 		history.store(history.edit(replaceRun("Second.", "Second, edited.")), true)

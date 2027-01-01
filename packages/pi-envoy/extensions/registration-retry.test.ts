@@ -188,10 +188,11 @@ async function withOutageHost<T>(
       sent,
       deleted,
       notes,
-      switchTo: (id, reason) => {
+      switchTo: async (id, reason) => {
+        await fixture.handlers.get("session_before_switch")?.({ reason }, context);
         hostID = id;
         failedAttempts.delete(id);
-        return Promise.resolve(fixture.handlers.get("session_switch")?.({ reason }, context));
+        await fixture.handlers.get("session_switch")?.({ reason }, context);
       },
       subscribe: (topics) =>
         Promise.resolve(
@@ -917,7 +918,7 @@ describe("envoy OMP extension", () => {
                   .map(({ atMs, accepted }) => ({ atMs, accepted }))
               ).toEqual([{ atMs: 2_000, accepted: false }]);
               expect(await subscribed).toMatchObject({
-                details: { added: [], registrationError: expect.any(String) },
+                details: { added: [], registration_error: expect.any(String) },
               });
               const next = received.filter(({ sessionID }) => sessionID === B);
               expect(next.length).toBeGreaterThan(0);
@@ -970,8 +971,8 @@ describe("envoy OMP extension", () => {
               expect(await subscribed).toMatchObject({
                 details:
                   reason === "stay"
-                    ? { added: [], refused: [topic] }
-                    : { added: [], registrationError: expect.any(String) },
+                    ? { added: [], refused: [{ topic, reason: "topic_not_in_project" }] }
+                    : { added: [], registration_error: expect.any(String) },
               });
               if (reason !== "stay") {
                 const next = received.filter(({ sessionID }) => sessionID === B);
@@ -1013,7 +1014,7 @@ describe("envoy OMP extension", () => {
                 details:
                   answer === "accept"
                     ? { added: [topic] }
-                    : { added: [topic], registrationError: expect.any(String) },
+                    : { added: [topic], registration_error: expect.any(String) },
               });
               const later = received.filter(({ atMs }) => atMs >= 2_000);
               expect(later.length).toBeGreaterThan(0);
@@ -1634,16 +1635,8 @@ describe("envoy OMP extension", () => {
             "the tool's registration at the listener",
             rowProbe(() => first.at() >= 0)
           );
-          let unsubscribeAnswered = false;
-          const unsubscribing = session
-            .tool("envoy_unsubscribe", { topics: [FIRST] })
-            .finally(() => {
-              unsubscribeAnswered = true;
-            });
-          await until(
-            "the unsubscribe to answer or reach the listener",
-            rowProbe(() => unsubscribeAnswered || session.unsubscribed.includes(FIRST))
-          );
+          const unsubscribing = session.tool("envoy_unsubscribe", { topics: [FIRST] });
+          await settle();
           first.release();
           await Promise.all([asking, unsubscribing]);
           expect({
@@ -1679,7 +1672,10 @@ describe("envoy OMP extension", () => {
           expect({
             refused: answered.details.refused,
             notices: session.notices(FIRST),
-          }).toEqual({ refused: [FIRST], notices: 1 });
+          }).toEqual({
+            refused: [{ topic: FIRST, reason: "topic_not_in_project" }],
+            notices: 1,
+          });
         })
       )
     );
@@ -1768,7 +1764,7 @@ describe("envoy OMP extension", () => {
           await session.tool("envoy_unsubscribe", { topics: [FIRST] });
           expect({
             added: answered.details.added,
-            failed: answered.details.registrationError,
+            failed: answered.details.registration_error,
             unsubscribed: session.unsubscribed.includes(FIRST),
           }).toEqual({ added: [FIRST], failed: undefined, unsubscribed: true });
         })
@@ -1785,7 +1781,7 @@ describe("envoy OMP extension", () => {
           await session.tool("envoy_unsubscribe", { topics: [FIRST] });
           expect({
             added: answered.details.added,
-            failed: typeof answered.details.registrationError,
+            failed: typeof answered.details.registration_error,
             unsubscribed: session.unsubscribed.includes(FIRST),
           }).toEqual({ added: [FIRST], failed: "string", unsubscribed: true });
         })
@@ -1911,7 +1907,7 @@ describe("envoy OMP extension", () => {
     );
 
     test(
-      "a topic whose tool's registration met a 503 stays out of the session file's record, so a return to the session after a switch away does not carry it",
+      "a topic whose tool's registration met a 503 is in the session file's record, and a return to the session after a switch away carries it",
       inRow(() =>
         withToolTopics(
           "tool-topic-failed-return",
@@ -1923,16 +1919,20 @@ describe("envoy OMP extension", () => {
             const onReturn = await awayAndBack(session, "ses_tool_topic_failed_return_b");
             expect({
               added: answered.details.added,
+              error: typeof answered.details.registration_error,
+              saved: answered.details.saved,
               remembered,
               followed: (await session.followed()).includes(FIRST),
               registeredOnReturn: onReturn.length > 0,
               carriedOnReturn: onReturn.some(({ topics }) => topics.includes(FIRST)),
             }).toEqual({
               added: [FIRST],
-              remembered: false,
-              followed: false,
+              error: "string",
+              saved: undefined,
+              remembered: true,
+              followed: true,
               registeredOnReturn: true,
-              carriedOnReturn: false,
+              carriedOnReturn: true,
             });
           },
           { transcripts: true }
@@ -1979,7 +1979,7 @@ describe("envoy OMP extension", () => {
     );
 
     test(
-      "of two topics asked for in one turn, the one whose registration still waits at a switch away stays out of the session file's record, so a return to the session does not carry it",
+      "of two topics asked for in one turn, the one whose registration still waits at a switch away leaves the session file's record, so a return to the session does not carry it",
       inRow(() =>
         withToolTopics(
           "tool-topic-pending-return",
@@ -2023,7 +2023,7 @@ describe("envoy OMP extension", () => {
               secondOnReturn: onReturn.some(({ topics }) => topics.includes(SECOND)),
             }).toEqual({
               secondAdded: [],
-              remembered: { first: true, second: false },
+              remembered: { first: true, second: true },
               registeredOnReturn: true,
               firstOnReturn: true,
               secondOnReturn: false,

@@ -68,7 +68,7 @@ func TestNoListenerMeansNoDirectory(t *testing.T) {
 func TestCreateProjectIssueAndReadPrimaryDocument(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	project := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	project := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice")
 	if project.Code != http.StatusCreated {
@@ -112,7 +112,7 @@ func TestCreateProjectIssueAndReadPrimaryDocument(t *testing.T) {
 func TestCreateIssueWithMissingOrBlankSpecGetsAnEmptyPrimaryDocument(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	project := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	project := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice")
 	if project.Code != http.StatusCreated {
@@ -160,7 +160,7 @@ func TestCreateIssueWithMissingOrBlankSpecGetsAnEmptyPrimaryDocument(t *testing.
 func TestCreateIssueRejectsSpecOutsideProofSchema(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	project := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	project := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice")
 	if project.Code != http.StatusCreated {
@@ -181,7 +181,7 @@ func TestCreateIssueRejectsSpecOutsideProofSchema(t *testing.T) {
 func TestCreateIssueRejectsASpecLineTheBrowserReadsAsBlockHTML(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	project := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	project := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice")
 	if project.Code != http.StatusCreated {
@@ -223,7 +223,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 	mux := http.NewServeMux()
 	testserver.RegisterJoined(t, mux, deps)
 
-	if response := apitest.DispatchRequest(t, mux, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, mux, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -252,7 +252,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 func TestDocumentEditRejectsInvalidOperationField(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -320,7 +320,7 @@ func TestEventNotifyRules(t *testing.T) {
 func TestExternalIssueResolutionAndAutoCreation(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -361,7 +361,7 @@ func TestExternalIssueResolutionAndAutoCreation(t *testing.T) {
 func TestExternalIssueReferenceResolvesBothGitHubURLShapes(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -433,7 +433,7 @@ func TestExternalIssueReferenceResolvesBothGitHubURLShapes(t *testing.T) {
 func TestExternalIssueCreationReusesPullRequestLink(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -476,7 +476,7 @@ func TestExternalIssueCreationReusesPullRequestLink(t *testing.T) {
 func TestExternalIssueRejectsAMissingProject(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -508,7 +508,7 @@ func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	for _, project := range []map[string]string{{"key": "CORE", "name": "Core"}, {"key": "OTHER", "name": "Other"}} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", project, "alice"); response.Code != http.StatusCreated {
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", project, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project["key"], response.Code, response.Body.String())
 		}
 	}
@@ -545,7 +545,7 @@ func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 func TestArtifactVersions(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -613,7 +613,7 @@ func TestArtifactVersions(t *testing.T) {
 func TestIssueRouteVersionEventsAndChildStatus(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -710,7 +710,7 @@ func TestIssueRouteVersionEventsAndChildStatus(t *testing.T) {
 func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -806,25 +806,25 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 func TestActorAuthenticationRules(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	unauthenticated := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	unauthenticated := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "")
 	if unauthenticated.Code != http.StatusUnauthorized {
 		t.Fatalf("header-less project creation: status=%d body=%s", unauthenticated.Code, unauthenticated.Body.String())
 	}
-	noActor := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	noActor := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "agent-token")
 	if noActor.Code != http.StatusBadRequest || !strings.Contains(noActor.Body.String(), `"code":"ACTOR_KIND"`) {
 		t.Fatalf("bearer without actor: status=%d body=%s", noActor.Code, noActor.Body.String())
 	}
-	userActor := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
+	userActor := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": "TEST", "name": "Test project", "actor": map[string]string{"kind": "user", "id": "alice"},
 	}, "agent-token")
 	if userActor.Code != http.StatusBadRequest || !strings.Contains(userActor.Body.String(), `"code":"ACTOR_KIND"`) {
 		t.Fatalf("bearer user actor: status=%d body=%s", userActor.Code, userActor.Body.String())
 	}
-	wrongToken := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
+	wrongToken := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": "TEST", "name": "Test project", "actor": map[string]string{"kind": "session", "id": "abcdef0123456789"},
 	}, "wrong-token")
 	if wrongToken.Code != http.StatusUnauthorized {
@@ -835,7 +835,7 @@ func TestActorAuthenticationRules(t *testing.T) {
 func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -875,7 +875,7 @@ func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
 		name   string
 		target string
 	}{
-		{name: "the project list", target: "/api/v1/projects"},
+		{name: "the project list", target: "/api/v2/projects"},
 		{name: "the issue list", target: "/api/v1/issues"},
 		{name: "the issue reference lookup", target: "/api/v1/issues/resolve?ref=" + issue.Key},
 		{name: "the issue", target: "/api/v1/issues/" + issue.Key},
@@ -908,7 +908,7 @@ func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
 func TestPerUserIssueStateIsIsolated(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -945,7 +945,7 @@ func TestPerUserIssueStateIsIsolated(t *testing.T) {
 func TestUserIssueStateSequenceRejectsStaleWrites(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -995,7 +995,7 @@ func TestUserIssueStateSequenceRejectsStaleWrites(t *testing.T) {
 func TestMessageMutationAppendsAndPublishesEvent(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1034,7 +1034,7 @@ func TestResolveIssueRejectsMalformedNativeKey(t *testing.T) {
 func TestArtifactUploadRecognizesParameterizedMarkdown(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1067,7 +1067,7 @@ func TestArtifactUploadRecognizesParameterizedMarkdown(t *testing.T) {
 func TestArtifactSlugsIncludeExtensions(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1111,7 +1111,7 @@ func TestArtifactSlugsIncludeExtensions(t *testing.T) {
 func TestArtifactSlugsDisambiguateNormalizedNameCollisions(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1167,7 +1167,7 @@ func TestArtifactSlugsDisambiguateNormalizedNameCollisions(t *testing.T) {
 func TestConcurrentStatusPatchesUseCommittedPreimage(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{DocumentClock: clocktest.New(time.Now())})
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1251,7 +1251,7 @@ func TestConcurrentStatusPatchesUseCommittedPreimage(t *testing.T) {
 func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1310,7 +1310,7 @@ func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
 func TestIssueExternalLinksRequireAbsoluteHTTPURLs(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1343,7 +1343,7 @@ func TestIssueExternalLinksRequireAbsoluteHTTPURLs(t *testing.T) {
 func TestDocumentUploadIndexesDispatchReferences(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1383,7 +1383,7 @@ func TestDocumentUploadIndexesDispatchReferences(t *testing.T) {
 func TestIssueDocumentCreationIndexesDispatchReferences(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1414,7 +1414,7 @@ func TestIssueDocumentCreationIndexesDispatchReferences(t *testing.T) {
 func TestADocumentsLinkToATabOfAnIssueIsAnEdgeToTheIssue(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1460,7 +1460,7 @@ func newCookieServer(t *testing.T) (http.Handler, *peoplestore.PgSessionStore, *
 func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 	t.Parallel()
 	handler, sessions, cookie, request := newCookieServer(t)
-	if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
+	if response := request(http.MethodPost, "/api/v2/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
 	created := request(http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Cookie issue"})
@@ -1500,7 +1500,7 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 func TestTheDocumentSocketRefusesTheSharedAgentToken(t *testing.T) {
 	t.Parallel()
 	handler, _, cookie, request := newCookieServer(t)
-	if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
+	if response := request(http.MethodPost, "/api/v2/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
 	created := request(http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Document door"})
@@ -1514,12 +1514,12 @@ func TestTheDocumentSocketRefusesTheSharedAgentToken(t *testing.T) {
 	testcleanup.Add(t, httpServer.Close)
 	wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/doc/" + issue.PrimaryArtifactID
 
-	whoami := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+	whoami := httptest.NewRequest(http.MethodGet, "/api/v2/me", nil)
 	whoami.Header.Set("Authorization", "Bearer agent-token")
 	whoamiResponse := httptest.NewRecorder()
 	handler.ServeHTTP(whoamiResponse, whoami)
 	if whoamiResponse.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/whoami with the shared agent token: status=%d body=%s, want 200", whoamiResponse.Code, whoamiResponse.Body.String())
+		t.Fatalf("GET /api/v2/me with the shared agent token: status=%d body=%s, want 200", whoamiResponse.Code, whoamiResponse.Body.String())
 	}
 	refused := func(name string, header http.Header) {
 		t.Helper()
@@ -1575,7 +1575,7 @@ func TestJSONMutationsRequireApplicationJSON(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	body := `{"key":"TEST","name":"Test project"}`
 
-	plain := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(body))
+	plain := httptest.NewRequest(http.MethodPost, "/api/v2/projects", strings.NewReader(body))
 	plain.Header.Set("X-Dispatch-User", "alice")
 	plain.Header.Set("Content-Type", "text/plain")
 	plainResponse := httptest.NewRecorder()
@@ -1584,7 +1584,7 @@ func TestJSONMutationsRequireApplicationJSON(t *testing.T) {
 		t.Fatalf("text/plain mutation status = %d body=%s, want %d", plainResponse.Code, plainResponse.Body.String(), http.StatusUnsupportedMediaType)
 	}
 
-	jsonRequest := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(body))
+	jsonRequest := httptest.NewRequest(http.MethodPost, "/api/v2/projects", strings.NewReader(body))
 	jsonRequest.Header.Set("X-Dispatch-User", "alice")
 	jsonRequest.Header.Set("Content-Type", "application/json")
 	jsonResponse := httptest.NewRecorder()
@@ -1606,4 +1606,8 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated large body status = %d body=%s, want %d", response.Code, response.Body.String(), http.StatusUnauthorized)
 	}
+}
+
+func watchQuietDocuments(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service) {
+	testserver.AddQuietServer(atEnd, database, &testserver.QuietServer{Served: served, Documents: documents})
 }

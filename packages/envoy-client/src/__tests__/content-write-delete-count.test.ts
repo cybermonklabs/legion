@@ -107,6 +107,15 @@ function dispatch(
       const body: unknown = JSON.parse(String(init.body));
       const named =
         typeof body === "object" && body !== null && "delete_count" in body ? body.delete_count : 0;
+      if (typeof named === "number" && count !== undefined && named > count) {
+        return json(
+          {
+            code: "DELETE_COUNT_NOT_READ",
+            error: `This change names delete_count ${named}, but the document's count of deletes is ${count}`,
+          },
+          400
+        );
+      }
       if (named !== count) {
         return json(
           {
@@ -493,6 +502,22 @@ describe("a command that names the count its content was made at", () => {
     expect(refused).toMatchObject(STALE);
     expect(sent.map((one) => one.request)).toEqual([...DOC_EDIT.before, DOC_EDIT.write]);
     expect(bodyOf(sent, DOC_EDIT.write)).toMatchObject({ precondition: EARLIER, delete_count: 0 });
+  });
+
+  test("doc-edit naming the deletes of its own change as its count reports DELETE_COUNT_NOT_READ, not a delete since the read", async () => {
+    const { sent, fetchImpl } = dispatch(0, undefined, { fenced: true });
+
+    const refused = await refusal(
+      run(
+        "dispatch_doc_edit",
+        { ...DOC_EDIT.args, precondition: EARLIER, delete_count: 1 },
+        fetchImpl
+      )
+    );
+
+    expect(refused).toMatchObject({ code: "DELETE_COUNT_NOT_READ", status: 400 });
+    expect(sent.map((one) => one.request)).toEqual([...DOC_EDIT.before, DOC_EDIT.write]);
+    expect(bodyOf(sent, DOC_EDIT.write)).toMatchObject({ precondition: EARLIER, delete_count: 1 });
   });
 
   test.each([

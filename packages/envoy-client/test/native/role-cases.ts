@@ -6,8 +6,12 @@ export const FOURTH_SESSION = `${SESSION.slice(0, -2)}97`;
 const benches: Bench[] = [];
 export const again = (list: readonly string[]) => list.map((name) => `${name}, maybe again`);
 export const epochOf = (bench: Bench, role = "reviewer") => bench.service.role(role).epoch;
-export const isFree = (bench: Bench) => bench.service.role("reviewer").hold === undefined;
-export const isKept = (bench: Bench) => bench.service.role("reviewer").hold?.handedBack === false;
+export const holdOf = (bench: Bench) => bench.service.role("reviewer").hold;
+export const told = (seconds: number) => ({
+  answer: { raw: `{"protocol":1,"result":"unavailable","retry_after_ms":${seconds * 1_000}}` },
+});
+export const isFree = (bench: Bench) => holdOf(bench) === undefined;
+export const isKept = (bench: Bench) => holdOf(bench)?.handedBack === false;
 export const waits = (times: readonly number[]) =>
   times.slice(1).map((at, i) => Math.round((at - (times[i] ?? 0)) * 100) / 100);
 
@@ -32,6 +36,13 @@ afterEach(() => {
   const made = benches.splice(0);
   for (const bench of made) bench.program?.crash();
 });
+
+export async function idle(): Promise<Bench> {
+  const bench = newBench();
+  bench.start({ roles: [] });
+  await bench.run(1);
+  return bench.forgetAsked();
+}
 
 export async function held(...stored: readonly string[]): Promise<Bench> {
   const bench = newBench();

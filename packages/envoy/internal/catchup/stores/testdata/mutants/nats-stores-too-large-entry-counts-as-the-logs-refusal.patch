@@ -1,0 +1,18 @@
+# nats-stores-too-large-entry-counts-as-the-logs-refusal: an entry that is too large for the log counts as if the log took nothing.
+# package: ./internal/catchup/stores/
+# must fail: TestOnlyTheLogsOwnRefusalOrSilenceSpeaksForTheNextEntry/an_entry_that_is_too_large
+# package: ./internal/catchup/lists/
+# must fail: TestARenewalTellsWhetherTheLogTakesNothing/an_entry_that_is_too_large_for_the_log
+# package: ./internal/catchup/duties/
+# must fail: TestAListThatFailsByItselfEndsNoPass
+--- a/packages/envoy/internal/catchup/stores/outcome.go
++++ b/packages/envoy/internal/catchup/stores/outcome.go
+@@ -89,7 +89,7 @@
+ 	}
+ 	var refused *jetstream.APIError
+ 	if errors.As(err, &refused) {
+-		return refused.ErrorCode != messageTooLarge
++		return true
+ 	}
+ 	return kvpublish.IsOutage(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrNoResponders) || errors.Is(err, bus.ErrNoLeaderAnswered)
+ }

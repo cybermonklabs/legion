@@ -122,8 +122,9 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 // TestAnErrorOfAProjectThatStartsWhileAPageIsOpenReachesNoOneOutsideIt: VAULT is private and all three
 // pages are open; the listed member's page, which sees every project, has the words of the last error.
 // A third member then starts NEST, private at once or public until each page is sent a P0 of HUB's, and
-// the last error names one of its issues. No frame of any page has the words of that error, and each
-// page is sent that there is an error.
+// the last error names one of its issues. No frame of any page has the words of that error. The listed
+// member's page is sent that there is one, and the two others, who are told that sentence already, are
+// sent no frame for the next error of VAULT's.
 func TestAnErrorOfAProjectThatStartsWhileAPageIsOpenReachesNoOneOutsideIt(t *testing.T) {
 	t.Parallel()
 	for name, start := range map[string]func(t *testing.T, world *outsiderViewWorld, pages []*outsiderPage){
@@ -154,11 +155,11 @@ func TestAnErrorOfAProjectThatStartsWhileAPageIsOpenReachesNoOneOutsideIt(t *tes
 			listed, outsiders := world.openAll(t)
 			world.fail(t, "record issue.deployed for acme/widgets#9071 on "+world.vault+": the ibis session ended")
 			listed.takeUntilError(t, "the ibis session ended")
+			listed.takeWhatWasSent(t)
 			for _, page := range outsiders {
-				page.takeUntil(t, "freshness with VAULT's error", func(page *outsiderPage) bool { return page.frames[""] > 0 })
-			}
-			for _, page := range append(outsiders, listed) {
-				page.takeWhatWasSent(t)
+				if came := page.takeWhatWasSent(t)[""]; came != 0 {
+					t.Errorf("%s was sent %d freshness frames for the next error of VAULT's, want none: their sentence stays", page.who, came)
+				}
 			}
 
 			start(t, world, append(outsiders, listed))
@@ -167,7 +168,7 @@ func TestAnErrorOfAProjectThatStartsWhileAPageIsOpenReachesNoOneOutsideIt(t *tes
 			world.hub.PassQuiet(t)
 			for _, page := range append(outsiders, listed) {
 				for _, frame := range page.takeWithout(t, []string{"NEST", "dugong"}, "views with HUB's next P0 and the freshness with NEST's error", func(page *outsiderPage) bool {
-					return showsP0("Quince outage")(page) && page.frames[""] > 0
+					return showsP0("Quince outage")(page) && (page != listed || page.frames[""] > 0)
 				}) {
 					if frame.view == "" {
 						requireTheFixedError(t, "a freshness frame to "+page.who+" since NEST's start", frame.sent)
@@ -193,6 +194,131 @@ func TestAReaderWhoSeesEveryProjectKeepsTheEventTimeWhileTheirAccessIsReadAgain(
 	listed.takeUntil(t, "freshness without the error", func(page *outsiderPage) bool { return page.frames[""] > 0 })
 	requireAllOf(t, "the listed member's freshness without the error", listed.taken[len(listed.taken)-1].sent, []string{`"last_event_at":"`, `"last_error":null`})
 	check.proceed()
+}
+
+// TestAReaderWhoSeesEveryProjectKeepsTheCountWhileTheirAccessIsReadAgain holds the check that VAULT's change owes, with no last
+// error and no last event stored. The sources turn stale meanwhile. The listed member hears so while that check is still held, with
+// the count of the one pull request that can no longer be fetched, and with no other count before that.
+func TestAReaderWhoSeesEveryProjectKeepsTheCountWhileTheirAccessIsReadAgain(t *testing.T) {
+	t.Parallel()
+	world := newOutsiderViewWorld(t)
+	checks := pauseNotes(world.hub.Hub)
+	apitest.SeedExec(t, world.rig.Database, "no error and no event", `update delivery_settings set last_error = null, last_event_at = null`)
+	listed, _ := world.openAll(t)
+	world.loseFetch(t, 9072)
+	listed.takeUntilUnfetchable(t, 1)
+	world.hub.SettlePastQuiet(t)
+	listed.takeWhatWasSent(t)
+
+	check := checks.At(testserver.NoteIs("access check begin"))
+	world.makeVault(t, model.ProjectPrivate)
+	check.Wait(t, "of the check that VAULT's change owes")
+	longAgo := world.hub.Clock.Now().Add(-2 * core.DeliveryStaleAfterForTest)
+	apitest.SeedExec(t, world.rig.Database, "a reconcile of long ago", `update delivery_settings set last_reconcile_at = $1`, longAgo)
+	world.hub.WaitFreshnessHeard(t, "the hub to hear the reconcile of long ago", func(heard core.DeliveryFreshnessHeardForTest) bool {
+		at := core.DeliveryFreshnessHeardLastReconcileAtForTest(&heard)
+		return at != nil && at.Equal(longAgo.Truncate(time.Microsecond))
+	})
+	for stale := false; !stale; {
+		frame := listed.take(t, "the listed member's freshness with the stale sources")
+		if frame.view != "" {
+			continue
+		}
+		stale = strings.Contains(string(frame.sent), `"stale":["prs","runs","ci"]`)
+		if got := unfetchableIn(t, frame.sent); got != 1 {
+			t.Errorf("a freshness frame to the listed member counts %d unfetchable pull requests, want 1: %s", got, frame.sent)
+		}
+	}
+	check.proceed()
+}
+
+// TestAPageHearsACountOnceForAllItsViews: VAULT is private, and the outsider's page has the timeline of 28 days and the
+// pipeline of seven open. A pull request of HUB's that merged eight days ago can no longer be fetched, which the timeline alone
+// reads, and the page hears so. The page then gives up the timeline, and one of VAULT's that merged today cannot be fetched
+// either. The pipeline is read again and counts HUB's for the first time, and the page hears nothing.
+func TestAPageHearsACountOnceForAllItsViews(t *testing.T) {
+	t.Parallel()
+	world := newOutsiderViewWorld(t)
+	world.merge(t, outsiderMerge{number: 9090, ago: 8 * 24 * time.Hour, title: "feat: greengage jam", delivered: world.plum, head: world.plum})
+	world.makeVault(t, model.ProjectPrivate)
+	world.hearNotices(t)
+	page := world.openViews(t, "the outsider", apitest.AsUser(outsideMember), map[string]core.DeliveryLiveView{
+		"timeline": testserver.PresetView(core.DeliveryLiveTimelineForTest, 28, ""), "pipeline": testserver.LivePipelineView(nil),
+	})
+	world.hub.SettlePastQuiet(t)
+	page.takeWhatWasSent(t)
+
+	world.loseFetch(t, 9090)
+	page.takeUntilUnfetchable(t, 1)
+	world.hub.SettlePastQuiet(t)
+	page.takeWhatWasSent(t)
+
+	mark := world.hub.Mark()
+	page.leave(t, "timeline")
+	world.loseFetch(t, 9071)
+	world.hub.WaitFor(t, mark, "the pipeline's read of VAULT's pull request", func(note core.DeliveryHubNoteForTest) bool {
+		return testserver.NoteIs("recompute end")(note) && strings.HasPrefix(core.DeliveryHubNoteViewForTest(&note), core.DeliveryLivePipelineForTest+"|")
+	})
+	world.hub.SettlePastQuiet(t)
+	if came := page.takeWhatWasSent(t); came[""] != 0 {
+		t.Errorf("the outsider's page was sent %d freshness frames for a pull request of VAULT's, want none: %v", came[""], came)
+	}
+}
+
+// TestADeliveryPageCountsTheUnfetchablePullRequestsThatItsReaderSees: VAULT is private. A pull request of VAULT's can no
+// longer be fetched, and then one of HUB's. The listed member's open page is told both. The outsider's and the agent's are
+// sent nothing for the first and count the second alone, and so does a page that a second outsider opens after that. The
+// listed member's views say where the log of the deliveries stood and when it last changed, and the others' do not.
+func TestADeliveryPageCountsTheUnfetchablePullRequestsThatItsReaderSees(t *testing.T) {
+	t.Parallel()
+	world := newOutsiderViewWorld(t)
+	world.makeVault(t, model.ProjectPrivate)
+	listed, outsiders := world.openAll(t)
+	world.hub.SettlePastQuiet(t)
+	for _, page := range append(outsiders, listed) {
+		page.takeWhatWasSent(t)
+	}
+
+	world.loseFetch(t, 9071)
+	listed.takeUntilUnfetchable(t, 1)
+	world.hub.Settle(t)
+	for _, page := range outsiders {
+		if came := page.takeWhatWasSent(t); len(came) != 0 {
+			t.Errorf("%s was sent %v for a pull request of VAULT's that can no longer be fetched, want nothing", page.who, came)
+		}
+	}
+
+	world.loseFetch(t, 9072)
+	listed.takeUntilUnfetchable(t, 2)
+	for _, page := range outsiders {
+		page.takeUntilUnfetchable(t, 1)
+	}
+	later := world.open(t, "the second outsider", apitest.AsUser(secondOutside))
+	later.takeFirstVerdicts(t)
+	for page, want := range map[*outsiderPage]int{world.openListed(t): 2, later: 1} {
+		if got := unfetchableIn(t, page.bodies["timeline"]); got != want {
+			t.Errorf("%s's timeline counts %d unfetchable pull requests, want %d", page.who, got, want)
+		}
+	}
+	for _, page := range append(outsiders, later) {
+		for _, frame := range page.taken {
+			if frame.view == "" {
+				if count := unfetchableIn(t, frame.sent); count > 1 {
+					t.Errorf("a freshness frame to %s counts %d unfetchable pull requests, want 1 at most: %s", page.who, count, frame.sent)
+				}
+			} else if seq, changedAt := positionIn(t, frame.sent); seq != "0" || changedAt != nil {
+				t.Errorf("a frame of the %s to %s gives the log's position %s and its last change at %v, want neither", frame.view, page.who, seq, changedAt)
+			}
+		}
+	}
+	for _, frame := range listed.taken {
+		if frame.view == "" {
+			continue
+		}
+		if seq, changedAt := positionIn(t, frame.sent); seq == "0" || changedAt == nil {
+			t.Errorf("a frame of the %s to %s gives the log's position %s and its last change at %v, want both", frame.view, listed.who, seq, changedAt)
+		}
+	}
 }
 
 // TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen: the members and the listed member's
@@ -515,9 +641,7 @@ func TestAPullRequestThatMovesBeforeItIsJudgedStaysOut(t *testing.T) {
 	world.makeVault(t, model.ProjectPrivate)
 	world.hearNotices(t)
 	moved := make(chan error, 1)
-	gate.Arm(func(query pgx.TraceQueryStartData) bool {
-		return strings.Contains(query.SQL, "split_part(substring(lower(link.url)")
-	},
+	gate.Arm(func(query pgx.TraceQueryStartData) bool { return query.SQL == core.PullRequestIssuesSQLForTest },
 		func(ctx context.Context, _ *pgx.Conn) {
 			var deliveries, heads int
 			err := world.rig.Database.Pool.QueryRow(ctx, `

@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -23,4 +24,13 @@ func CarriedBeyondGone(t *testing.T, member displaymodel.ReferenceTarget) string
 		return ""
 	}
 	return string(got)
+}
+
+func ReferenceTargetMembers(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.ReferenceTarget {
+	t.Helper()
+	answer := DecodeBody[struct {
+		Targets []displaymodel.ReferenceTarget `json:"targets"`
+		Items   []displaymodel.ReferenceTarget `json:"items"`
+	}](t, response)
+	return append(answer.Targets, answer.Items...)
 }

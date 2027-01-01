@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const relayRefusedReplyLine = "session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged"
@@ -51,6 +52,8 @@ func (s *sessionUser) entry() string {
 	}
 	return fmt.Sprintf("{ nkey: %q, permissions: %s }", s.public, grantPermissions(grant))
 }
+
+var storeWords = natslayout.StoreAccountWords()
 
 func grantPermissions(grant natsgrant.Permissions) string {
 	quote := func(subjects []string) string {
@@ -95,12 +98,8 @@ func (s *sessionUser) refusals() []string {
 	return slices.Clone(s.refused)
 }
 
-func startSessionGrantHub(t *testing.T, binary, machineID string, sessions ...*sessionUser) (string, string, *listenerProcess) {
+func startGrantServer(t *testing.T, entries ...string) (string, string) {
 	t.Helper()
-	entries := make([]string, len(sessions))
-	for i, user := range sessions {
-		entries[i] = user.entry()
-	}
 	config := fmt.Sprintf(`jetstream {}
 authorization {
   users = [
@@ -110,7 +109,16 @@ authorization {
 }
 `, strings.Join(entries, "\n    "))
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
-	listenerURI := asListenerUser(t, uri)
+	return uri, asListenerUser(t, uri)
+}
+
+func startSessionGrantHub(t *testing.T, binary, machineID string, sessions ...*sessionUser) (string, string, *listenerProcess) {
+	t.Helper()
+	entries := make([]string, len(sessions))
+	for i, user := range sessions {
+		entries[i] = user.entry()
+	}
+	uri, listenerURI := startGrantServer(t, entries...)
 	listener := startListenerProcess(t, binary, listenerURI, machineID)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -297,11 +305,11 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		if err := publisher.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, s2.id), natsgo.Context(ctx)); err != nil {
 			t.Fatalf("delete the consumer of %s: %v", s2.id, err)
 		}
-		pausedLine := []string{`"msg":"session relay paused: the session has no consumer; its next registration creates one"`, `"session_id":"` + s2.id + `"`}
-		testwait.Until(t, "the relay to pause "+s2.id+" for its deleted consumer", func() (string, bool) {
+		missingLine := []string{`"msg":"` + relayFoundNoConsumer + `"`, `"session_id":"` + s2.id + `"`}
+		testwait.Until(t, "the relay to find the consumer of "+s2.id+" deleted", func() (string, bool) {
 			output := listener.Output.String()[before:]
 			for line := range strings.SplitSeq(output, "\n") {
-				if !slices.ContainsFunc(pausedLine, func(field string) bool { return !strings.Contains(line, field) }) {
+				if !slices.ContainsFunc(missingLine, func(field string) bool { return !strings.Contains(line, field) }) {
 					return line, true
 				}
 			}
@@ -451,7 +459,7 @@ func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 	run := &relayRun{sessionID: "ses_two", outstanding: map[string]*relayFrame{}}
 	acker := &countingAcker{}
 	const token = "TOKENOFTHEFRAMEOFSESTWO234"
-	frame := &relayFrame{run: run, acker: acker, sentAt: fake.Now(), delivered: 1}
+	frame := &relayFrame{run: run, acker: acker, sentAt: fake.Now(), delivered: 1, whole: &relayToken{}}
 	relays.frames[token] = frame
 	run.outstanding[token] = frame
 	forge := func(word string) {
@@ -517,7 +525,7 @@ func TestAReplyWithATokenPastItsSessionIDMovesNoFrameAndLogsNothing(t *testing.T
 	run := &relayRun{sessionID: "ses_two", outstanding: map[string]*relayFrame{}}
 	acker := &countingAcker{}
 	const token = "TOKENOFTHEFRAMEOFSESTWO234"
-	frame := &relayFrame{run: run, acker: acker, sentAt: time.Now(), delivered: 1}
+	frame := &relayFrame{run: run, acker: acker, sentAt: time.Now(), delivered: 1, whole: &relayToken{}}
 	relays.frames[token] = frame
 	run.outstanding[token] = frame
 
@@ -560,7 +568,7 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 	frameFor := func(relays *sessionRelays, sessionID, token, gapMark string) *countingAcker {
 		run := &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}}
 		acker := &countingAcker{}
-		frame := &relayFrame{run: run, acker: acker, sentAt: time.Now(), delivered: 1, gapMark: gapMark}
+		frame := &relayFrame{run: run, acker: acker, sentAt: time.Now(), delivered: 1, gapMark: gapMark, whole: &relayToken{}}
 		relays.framesMu.Lock()
 		relays.frames[token] = frame
 		run.outstanding[token] = frame
@@ -695,7 +703,7 @@ func TestTwoReMarksOfOneSessionDoNotRunAtOnce(t *testing.T) {
 	const sessionID = "ses_remark_serial"
 	frameFor := func(token string) {
 		run := &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}}
-		frame := &relayFrame{run: run, acker: &countingAcker{}, sentAt: time.Now(), delivered: 1, gapMark: "a-gap-mark"}
+		frame := &relayFrame{run: run, acker: &countingAcker{}, sentAt: time.Now(), delivered: 1, gapMark: "a-gap-mark", whole: &relayToken{}}
 		relays.framesMu.Lock()
 		relays.frames[token] = frame
 		run.outstanding[token] = frame

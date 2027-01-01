@@ -20,14 +20,14 @@ func TestAConditionalPublishKeepsTheWritersHeaders(t *testing.T) {
 	_, err = js.AddStream(&nats.StreamConfig{Name: "HEADERS", Subjects: []string{"list.>"}, Replicas: 3})
 	require.NoError(t, err)
 	header := map[string][]string{"Envoy-List-Write": {"0123456789abcdef0123456789abcdef"}, "Envoy-List-Before": {"0"}}
-	seq, err := kvpublish.UpdateHeaders(testnats.Context(t), conn, "list.ses_a", []byte(" {\"topics\":[]}\n"), header, 0)
+	seq, err := kvpublish.UpdateHeaders(testnats.Context(t), conn, "HEADERS", "list.ses_a", []byte(" {\"topics\":[]}\n"), header, 0)
 	require.NoError(t, err)
 	header["Envoy-List-Write"][0] = "changed"
 	got, err := js.GetMsg("HEADERS", seq)
 	require.NoError(t, err)
 	require.Equal(t, "0123456789abcdef0123456789abcdef", got.Header.Get("Envoy-List-Write"))
 	require.Equal(t, []byte(" {\"topics\":[]}\n"), got.Data)
-	_, err = kvpublish.UpdateHeaders(testnats.Context(t), conn, "list.ses_a", []byte("wrong"), nil, 0)
+	_, err = kvpublish.UpdateHeaders(testnats.Context(t), conn, "HEADERS", "list.ses_a", []byte("wrong"), nil, 0)
 	require.ErrorIs(t, err, jetstream.ErrKeyRevisionMismatch)
 	last, err := js.GetLastMsg("HEADERS", "list.ses_a")
 	require.NoError(t, err)
@@ -37,7 +37,7 @@ func TestAConditionalPublishKeepsTheWritersHeaders(t *testing.T) {
 func TestCallerHeadersCannotChangeTheWriteCondition(t *testing.T) {
 	for _, name := range []string{"Nats-Expected-Last-Subject-Sequence", "nats-expected-last-subject-sequence", "Nats-Rollup", "KV-Operation", "kv-operation"} {
 		t.Run(name, func(t *testing.T) {
-			_, err := kvpublish.UpdateHeaders(t.Context(), nil, "list.ses_a", nil, map[string][]string{name: {"0"}}, 1)
+			_, err := kvpublish.UpdateHeaders(t.Context(), nil, "HEADERS", "list.ses_a", nil, map[string][]string{name: {"0"}}, 1)
 			require.Error(t, err)
 		})
 	}

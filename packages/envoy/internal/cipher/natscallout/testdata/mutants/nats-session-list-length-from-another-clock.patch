@@ -11,4 +11,4 @@
 +	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(time.Now().Truncate(time.Second)))
  	switch {
  	case err != nil:
- 		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
+ 		return "", noRightsNow(answer.Session, err)
