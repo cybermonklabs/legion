@@ -1933,10 +1933,11 @@ If a lock holder outlasts the attempts of any other migration, the run fails and
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
 **To upgrade an existing database** that a release before `legion-envoy-v79.6.0` created, take these steps in order.
-A database that `legion-envoy-v79.6.0` or a later release created needs none of them.
+A database that `legion-envoy-v79.6.0` or a later release created needs steps 1, 2, 5 and 6 alone.
+One that `legion-envoy-v91.0.0` or a later release already serves, with search upkeep active, needs none of them.
 This version does none of the work that they finish, and reads what that work wrote as complete.
 
-1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 5.
+1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 6.
    Its next pass replaces an older release with the newest image, even while the work is unfinished.
 
 2. Take a backup of the database.
@@ -2027,7 +2028,13 @@ This version does none of the work that they finish, and reads what that work wr
    Without this work, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
    A read of a plan's task identities can also answer `409` with the code `DOC_SCHEMA`, and then Legion cannot register that plan.
 
-5. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
+5. Run `legion-envoy-v91.0.0` on every server until search upkeep is active.
+
+   This version stores rows that a server of an earlier release cannot read, so no such server may run beside this version or after it.
+   Go on once `/healthz` of every server names a commit that begins with `9e0815693078`, and `select activated_at from search_upkeep_state` answers a time.
+   Where a later release already runs on every server, keep it: this step is done once that query answers a time.
+
+6. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 Before you restore a dump of a Dispatch database, look for the four roles that its migrations make on the target server:
@@ -2178,7 +2185,7 @@ On such a backup, take step 4 first, run `envoy-dispatch migrate` from the relea
    Do not wait for a warning in Dispatch's log instead: it does not name each project that these steps missed.
 
 7. Start Dispatch from the release that you start next.
-   Where that is a release before this version, go on with [the upgrade steps](#migrations) from there: the auto-deployer's service starts only in their last step, once the query on the work of `legion-envoy-v79.6.0` answers `0`.
+   Where that is a release before this version, go on with [the upgrade steps](#migrations) from there: the auto-deployer's service starts only in their last step, once search upkeep is active.
    Otherwise start that service now.
 
 After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
