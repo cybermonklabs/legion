@@ -73,12 +73,18 @@ export interface SelectedWords {
   column: { left: number; right: number };
 }
 
-export function selectedWordsIn(root: HTMLElement | null): SelectedWords | null {
+/** The words selected in `root`, or in its question's words where the page draws them outside it
+ *  (`question`), or from those words on into `root`; the popover keeps to `root`'s column. */
+export function selectedWordsIn(
+  root: HTMLElement | null,
+  question: HTMLElement | null = null
+): SelectedWords | null {
   const selection = window.getSelection();
   if (root === null || selection === null || selection.rangeCount === 0 || selection.isCollapsed)
     return null;
   const range = selection.getRangeAt(0);
-  if (!root.contains(range.commonAncestorContainer)) return null;
+  const inside = (node: Node) => root.contains(node) || question?.contains(node) === true;
+  if (!inside(range.startContainer) || !inside(range.endContainer)) return null;
   const words = selection.toString().replace(/\s+/g, " ").trim();
   if (words === "") return null;
   const box = root.getBoundingClientRect();
