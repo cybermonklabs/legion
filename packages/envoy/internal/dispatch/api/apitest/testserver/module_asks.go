@@ -14,7 +14,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v1/me/asks/by-session":    {Target: "/api/v1/me/asks/by-session", Statement: apitest.InboxCountsStatement},
 	"GET /api/v1/projects/{key}/asks/waiting-count": {Target: "/api/v1/projects/$project/asks/waiting-count",
 		Statement: apitest.InboxCountsStatement},
-	"GET /api/v1/asks/{id}/rewrites/stream": {Target: "/api/v1/asks/$ask/rewrites/stream", Statement: apitest.AskRewriteDraftRead},
 	"GET /api/v2/asks/{id}/rewrite":         {Target: "/api/v2/asks/$ask/rewrite", Statement: apitest.StatementOf(`\bjoin\s+ask_rewrites\b`)},
 	"GET /api/v2/asks/{id}/rewrites/stream": {Target: "/api/v2/asks/$ask/rewrites/stream", Statement: apitest.AskRewriteDraftRead},
 	"GET /api/v2/asks": {
