@@ -400,6 +400,48 @@ func TestARetryingRoomDoublesItsLockWaitUpToTheLongest(t *testing.T) {
 	}
 }
 
+func TestHeldRoomWorkWaitsOnATableLockPastTheRoomLockSlice(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service, _ := newTestServiceInstance(t, database)
+	ctx := testwait.Context(t)
+	room := createDocument(t, database, "# Held past the slice\n")
+	holder := holdBackgroundPGLock(t, database, "lock table doc_updates in access exclusive mode")
+	holderPID := store.BackendPID(holder)
+	answered := make(chan error, 1)
+	go func() {
+		answered <- service.roomReread.locks.underLock(poolguard.WithTransactionTracking(ctx), "the test's held read", func(tx pgx.Tx) error {
+			return lockDocumentRoom(ctx, tx, room)
+		}, func(ctx context.Context, tx pgx.Tx) error {
+			var updates int
+			return tx.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1`, room).Scan(&updates)
+		})
+	}()
+	observing := poolguard.ForConcurrentWorker(ctx)
+	testwait.Until(t, "the held read to wait behind the table lock", func() (bool, bool) {
+		select {
+		case err := <-answered:
+			t.Fatalf("the held read ended while another transaction held doc_updates: %v", err)
+		default:
+		}
+		var waiting bool
+		if err := database.Pool.QueryRow(observing, `
+			select exists (select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))
+		`, holderPID).Scan(&waiting); err != nil {
+			t.Fatalf("read the backends that wait on the table lock: %v", err)
+		}
+		return waiting, waiting
+	})
+	const held = 20 * lockWaitSlice
+	if err, ended := testwait.Within(answered, held); ended {
+		t.Fatalf("the held read ended within %s while another transaction held doc_updates: %v", held, err)
+	}
+	releaseBackgroundPGLock(t, holder)
+	if err := testwait.Receive(t, "the held read to end once the table lock is free", answered); err != nil {
+		t.Fatalf("the held read answered %v once the table lock was free, want nil", err)
+	}
+}
+
 func lockTimeout(ctx context.Context, tx pgx.Tx) (time.Duration, error) {
 	var milliseconds int64
 	err := tx.QueryRow(ctx, `select setting::bigint from pg_settings where name = 'lock_timeout'`).Scan(&milliseconds)
