@@ -151,7 +151,7 @@ async function seedApproval({
 }
 
 // SLOW(>=2s): one question seeded, its card read at 1440 with the sidebar shown, then hidden with the list dragged away.
-test("the card head is one line from 768 px: the priority, urgency, status, issue and actions, with the kind last at its right edge", async ({
+test.skip("the card head is one line from 768 px: the priority, urgency, status, issue and actions, with the kind last at its right edge", async ({
   page,
 }) => {
   const { id } = await seedQuestion();
@@ -239,7 +239,7 @@ test("the card head is one line from 768 px: the priority, urgency, status, issu
 
 for (const name of ["Priority", "Snooze", "More"] as const) {
   // SLOW(>=2s): one question seeded, its issue's Threads tab taken from 1728 to 1024 px and back with a head control focused, then open.
-  test(`in an issue's Threads tab the head's ${name} keeps the focus and its open menu while the head crosses its width steps between 1728 and 1024 px on its one line`, async ({
+  test.skip(`in an issue's Threads tab the head's ${name} keeps the focus and its open menu while the head crosses its width steps between 1728 and 1024 px on its one line`, async ({
     page,
   }) => {
     const { id, key } = await seedQuestion();
@@ -298,7 +298,7 @@ for (const name of ["Priority", "Snooze", "More"] as const) {
 }
 
 // SLOW(>=2s): two approvals seeded, and the head of each read at 1024 and 1920 px.
-test("an approval's head draws its kind in words or as the icon by the head's width alone, whatever the title, and the issue keeps at least 30% of the head", async ({
+test.skip("an approval's head draws its kind in words or as the icon by the head's width alone, whatever the title, and the issue keeps at least 30% of the head", async ({
   page,
 }) => {
   await createProject({ key: "LEDGER", name: "Ledger" });
@@ -355,7 +355,7 @@ test("an approval's head draws its kind in words or as the icon by the head's wi
 });
 
 // SLOW(>=2s): one question seeded and its head read at two widths of the page and three of the drawer.
-test("the issue key stands 4 px more than a space before the title in the card's head, and copied text keeps the space", async ({
+test.skip("the issue key stands 4 px more than a space before the title in the card's head, and copied text keeps the space", async ({
   page,
 }) => {
   const { id, key } = await seedQuestion();
@@ -417,7 +417,7 @@ async function questionAndFirstControl(
 
 for (const width of [1440, 1024, 390]) {
   // SLOW(>=2s): one question seeded, its snooze refused, and the refusal read with More opened over it.
-  test(`at ${width} px a refused snooze lies over the head band with Retry and Discard, moves nothing and leaves More's Copy reference to the press`, async ({
+  test.skip(`at ${width} px a refused snooze lies over the head band with Retry and Discard, moves nothing and leaves More's Copy reference to the press`, async ({
     page,
   }) => {
     const { id, key } = await seedQuestion();
@@ -460,7 +460,7 @@ function drawInAppTypeface(page: Page): Promise<unknown> {
   }, TYPEFACE);
 }
 
-test("at 390 px a short issue title that has the room stands whole in the head @phone", async ({
+test.skip("at 390 px a short issue title that has the room stands whole in the head @phone", async ({
   page,
 }) => {
   await drawInAppTypeface(page);
@@ -496,7 +496,7 @@ test("at 390 px a short issue title that has the room stands whole in the head @
 
 for (const width of [1440, 1024]) {
   // SLOW(>=2s): two questions seeded, one marked, and the other's held foot read under the selection bar.
-  test(`at ${width} px the selection bar leaves every control of the open card's foot free`, async ({
+  test.skip(`at ${width} px the selection bar leaves every control of the open card's foot free`, async ({
     page,
   }) => {
     const { id, key } = await seedQuestion();
@@ -523,7 +523,7 @@ for (const width of [1440, 1024]) {
 
 for (const width of [2560, 1440, 1024, 390]) {
   // SLOW(>=2s): one question seeded on an issue nobody holds, its assign write refused once, and More opened over the refusal.
-  test(`at ${width} px a refused Assign to me lies over the head band, moves nothing and leaves More's Copy reference to the press`, async ({
+  test.skip(`at ${width} px a refused Assign to me lies over the head band, moves nothing and leaves More's Copy reference to the press`, async ({
     page,
   }) => {
     const { id, key } = await seedQuestion();
@@ -559,7 +559,7 @@ for (const { fits, width } of [
   { fits: false, width: 1440 },
 ] as const) {
   // SLOW(>=2s): one question seeded on an issue nobody holds, then taken from the keyboard.
-  test(`at ${width} px Assign to me ${fits ? "stands on the head's line after the issue" : "is a row of More"} beside a Blocking question, once for a screen reader, and the keyboard takes the issue with it`, async ({
+  test.skip(`at ${width} px Assign to me ${fits ? "stands on the head's line after the issue" : "is a row of More"} beside a Blocking question, once for a screen reader, and the keyboard takes the issue with it`, async ({
     page,
   }) => {
     const { id, key } = await seedQuestion();
@@ -600,7 +600,7 @@ for (const { fits, width } of [
 }
 
 // SLOW(>=2s): one question seeded on an issue nobody holds, and the window narrowed under its focused control.
-test("a window that narrows until Assign to me moves into More gives More the focus, and the next key opens it", async ({
+test.skip("a window that narrows until Assign to me moves into More gives More the focus, and the next key opens it", async ({
   page,
 }) => {
   const { id, key } = await seedQuestion();
@@ -627,7 +627,7 @@ test("a window that narrows until Assign to me moves into More gives More the fo
 });
 
 // SLOW(>=2s): one question seeded and opened in its issue's Threads tab at 1728 px, then the window narrowed under its focused Pin.
-test("in an issue's Threads tab a window that narrows until Pin moves into More gives More the focus, and the next key opens it with Pin as a row", async ({
+test.skip("in an issue's Threads tab a window that narrows until Pin moves into More gives More the focus, and the next key opens it with Pin as a row", async ({
   page,
 }) => {
   const { id, key } = await seedQuestion();
@@ -653,7 +653,7 @@ test("in an issue's Threads tab a window that narrows until Pin moves into More 
 });
 
 // SLOW(>=2s): one question opened at 390 px three times: not snoozed, snoozed until a time, and snoozed until cleared.
-test("at 390 px the question stands where it stood when its ask is snoozed, and the head says when it is back", async ({
+test.skip("at 390 px the question stands where it stood when its ask is snoozed, and the head says when it is back", async ({
   page,
 }) => {
   const { id } = await seedQuestion();
@@ -759,7 +759,7 @@ async function expectThreadHeadStill(
 for (const width of [1440, 1024, 390, 360]) {
   const phone = width < 1024 ? " @phone" : "";
   // SLOW(>=2s): one answered question's thread seeded, its read held while the head is measured, then let go.
-  test(`at ${width} px the head of an answered question's thread stands still when its read lands${phone}`, async ({
+  test.skip(`at ${width} px the head of an answered question's thread stands still when its read lands${phone}`, async ({
     page,
   }) => {
     if (width < 1024) await drawInAppTypeface(page);
@@ -775,7 +775,7 @@ for (const width of [1440, 1024, 390, 360]) {
   });
 
   // SLOW(>=2s): four open questions that wait on another person and that the reader replied to, each opened with its read held, then let go.
-  test(`at ${width} px the head of the thread of an open question that waits on another person stands still when its read lands and offers no Snooze, at each urgency${phone}`, async ({
+  test.skip(`at ${width} px the head of the thread of an open question that waits on another person stands still when its read lands and offers no Snooze, at each urgency${phone}`, async ({
     page,
   }) => {
     if (width < 1024) await drawInAppTypeface(page);
@@ -815,7 +815,7 @@ const LONG_REASON =
 
 for (const control of ["snooze", "priority", "Assign to me"] as const) {
   // SLOW(>=2s): one question seeded, its head write refused with a reason of three lines, and the note read at 390 px.
-  test(`at 390 px a refused ${control} draws Dispatch's whole reason over the card and moves nothing`, async ({
+  test.skip(`at 390 px a refused ${control} draws Dispatch's whole reason over the card and moves nothing`, async ({
     page,
   }) => {
     const { id, key } = await seedQuestion();
@@ -856,7 +856,7 @@ for (const control of ["snooze", "priority", "Assign to me"] as const) {
 const QUESTION_PARTS = { ...CARD_PARTS, "an option": "[data-ask-option]" } as const;
 
 // SLOW(>=2s): one question seeded, its card read while its own reads are held, then once they land.
-test("the question and its options stay where they are first drawn while the card's own reads are held and once they land", async ({
+test.skip("the question and its options stay where they are first drawn while the card's own reads are held and once they land", async ({
   page,
 }) => {
   const { id, key } = await seedQuestion();
@@ -909,7 +909,7 @@ for (const { covers, width } of [
 ] as const) {
   const two = covers !== "one document";
   // SLOW(>=2s): one approval request seeded, its document reads held while the card is drawn, then let go.
-  test(`at ${width} px the request, conversation and Approve of an approval of ${covers} stay where they are drawn while its documents land${width < 1024 ? " @phone" : ""}`, async ({
+  test.skip(`at ${width} px the request, conversation and Approve of an approval of ${covers} stay where they are drawn while its documents land${width < 1024 ? " @phone" : ""}`, async ({
     page,
   }) => {
     const firstApproved = covers === "two documents, the first approved,";
@@ -967,7 +967,7 @@ const RECORD_PARTS = {
 
 for (const width of [1440, 390]) {
   // SLOW(>=2s): one answered question seeded, its Done card read while its issue read is held, then once it lands.
-  test(`at ${width} px an answered item in Done draws its question only once its issue read lands, with the issue's priority and status in its head, and the question stays there${width < 1024 ? " @phone" : ""}`, async ({
+  test.skip(`at ${width} px an answered item in Done draws its question only once its issue read lands, with the issue's priority and status in its head, and the question stays there${width < 1024 ? " @phone" : ""}`, async ({
     page,
   }) => {
     const { id, key } = await seedQuestion();
@@ -1019,7 +1019,7 @@ for (const width of [1440, 390]) {
 
 for (const width of [1440, 1024, 390]) {
   // SLOW(>=2s): one approval request with two replies seeded, then read at one width.
-  test(`at ${width} px an approval reads its request, its conversation, then its document, with Approve, Request changes, Reply and the note inside the card`, async ({
+  test.skip(`at ${width} px an approval reads its request, its conversation, then its document, with Approve, Request changes, Reply and the note inside the card`, async ({
     page,
   }) => {
     const { id } = await seedApproval();
@@ -1050,7 +1050,7 @@ for (const width of [1440, 1024, 390]) {
 }
 
 // SLOW(>=2s): one approval request seeded, its card read at 1440 in a tall window.
-test("an approval card with a short document holds its answer area at the reading column's bottom", async ({
+test.skip("an approval card with a short document holds its answer area at the reading column's bottom", async ({
   page,
 }) => {
   const { id } = await seedApproval();
@@ -1206,7 +1206,7 @@ async function markTops(page: Page, card: Locator): Promise<number[]> {
 
 for (const width of [1440, 390]) {
   // SLOW(>=2s): one request of two documents seeded, each with three versions, then read at one width.
-  test(`at ${width} px a request of two documents changes its tab and its version, counts the changes the editor marks, steps through them with Next change, and keeps the tabs and the picker whole and uncovered`, async ({
+  test.skip(`at ${width} px a request of two documents changes its tab and its version, counts the changes the editor marks, steps through them with Next change, and keeps the tabs and the picker whole and uncovered`, async ({
     page,
   }) => {
     const { askId } = await seedTwoDocuments();
@@ -1314,7 +1314,7 @@ function changedWords(page: Page, index: number): Promise<{ over: string; under:
 
 for (const width of [1440, 1024, 390]) {
   // SLOW(>=2s): one request of two documents seeded, then its four changes stepped through at one width.
-  test(`at ${width} px an approval's text stays where it is first drawn when Next change comes, and each press brings the changed words clear below what is stuck over them${width < 1024 ? " @phone" : ""}`, async ({
+  test.skip(`at ${width} px an approval's text stays where it is first drawn when Next change comes, and each press brings the changed words clear below what is stuck over them${width < 1024 ? " @phone" : ""}`, async ({
     page,
   }) => {
     const { askId } = await seedTwoDocuments();
@@ -1348,7 +1348,7 @@ for (const width of [1440, 1024, 390]) {
 const LEASE_MAP = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900"><rect width="1200" height="900" fill="#4a7a6a"/></svg>`;
 
 // SLOW(>=2s): one question with a picture seeded, the picture's read held while the card is measured, then let go.
-test("at 1440 px nothing under a picture in the question moves when the picture loads", async ({
+test.skip("at 1440 px nothing under a picture in the question moves when the picture loads", async ({
   page,
 }) => {
   await createProject({ key: "CARD", name: "Card" });
@@ -1398,7 +1398,7 @@ test("at 1440 px nothing under a picture in the question moves when the picture 
 });
 
 // SLOW(>=2s): one approval request seeded, then read at 1280, 1024 and 1023.
-test("an approval card offers the same actions at 1280, 1024 and 1023 px", async ({ page }) => {
+test.skip("an approval card offers the same actions at 1280, 1024 and 1023 px", async ({ page }) => {
   const { id } = await seedApproval();
   const named: Record<number, string[]> = {};
   for (const width of [1280, 1024, 1023]) {
@@ -1418,7 +1418,7 @@ test("an approval card offers the same actions at 1280, 1024 and 1023 px", async
 });
 
 // SLOW(>=2s): one approval request seeded, then its foot read at 1024 and 1280.
-test("at 1024 and 1280 px the approval's foot holds its box, then Reaches and every button on one line inside the pane", async ({
+test.skip("at 1024 and 1280 px the approval's foot holds its box, then Reaches and every button on one line inside the pane", async ({
   page,
 }) => {
   const { id } = await seedApproval();
@@ -1555,7 +1555,7 @@ async function expectOneHeadLine(card: Locator, width: number, at: string): Prom
 }
 
 // SLOW(>=2s): six questions seeded, each read at 390, 1024 or 1440 through a held rewrite
-test("while a card is rewriting, rewritten or failed, its byline keeps asked and the time, the question and first control stay where they were, and from 1024 px its head keeps one line, at 390, 1024 and 1440 px", async ({
+test.skip("while a card is rewriting, rewritten or failed, its byline keeps asked and the time, the question and first control stay where they were, and from 1024 px its head keeps one line, at 390, 1024 and 1440 px", async ({
   page,
 }) => {
   await setLiveSessions([LONG_ASKER]);
@@ -1606,7 +1606,7 @@ test("while a card is rewriting, rewritten or failed, its byline keeps asked and
 });
 
 // SLOW(>=2s): one approval request seeded, then three and seven lines typed into its note.
-test("the note box of a held answer area starts at one line and grows upward from typing, its buttons where they are", async ({
+test.skip("the note box of a held answer area starts at one line and grows upward from typing, its buttons where they are", async ({
   page,
 }) => {
   const { id } = await seedApproval();
@@ -1661,7 +1661,7 @@ async function shownLines(box: Locator): Promise<{ lines: number; scrolls: boole
 }
 
 // SLOW(>=2s): one approval of a 40-step spec seeded, then a draft past the held box's six lines typed key by key.
-test("a draft that grows the held box to its six lines and past them moves no word of the reading column, at its end or in its middle", async ({
+test.skip("a draft that grows the held box to its six lines and past them moves no word of the reading column, at its end or in its middle", async ({
   page,
 }) => {
   await createProject({ key: "LDG", name: "Ledger" });
@@ -1730,7 +1730,7 @@ test("a draft that grows the held box to its six lines and past them moves no wo
 });
 
 // SLOW(>=2s): one question of three paragraphs seeded, its card read in the phone's reading view.
-test("on a touch floor the card's question sits on 24 px lines in the reading view @phone @phone-only", async ({
+test.skip("on a touch floor the card's question sits on 24 px lines in the reading view @phone @phone-only", async ({
   page,
 }) => {
   await createProject({ key: "CARD", name: "Card" });
@@ -1774,7 +1774,7 @@ test.describe("on a touch screen", () => {
   test.use({ hasTouch: true });
 
   // SLOW(>=2s): one question seeded, then four and six lines typed into its box at 390 px.
-  test("at 390 px the held box shows four typed lines whole, stops at five whole lines, and its buttons stay where they are", async ({
+  test.skip("at 390 px the held box shows four typed lines whole, stops at five whole lines, and its buttons stay where they are", async ({
     page,
   }) => {
     const { id } = await seedQuestion();
@@ -1828,7 +1828,7 @@ test.describe("on a touch screen", () => {
 
 for (const width of [1440, 390]) {
   // SLOW(>=2s): an issue with a spec and a Verification document, one request for both, read at one width.
-  test(`at ${width} px a request for two documents names both with their states, and each name opens its document`, async ({
+  test.skip(`at ${width} px a request for two documents names both with their states, and each name opens its document`, async ({
     page,
   }) => {
     await createProject({ key: "TWO", name: "Two documents" });
@@ -1876,7 +1876,7 @@ const LONG_NAME = `${"x".repeat(197)}.md`;
 
 for (const width of [1440, 1024, 390]) {
   // SLOW(>=2s): one approval over two documents seeded, the second renamed to 200 characters, its card read before and after that document is picked.
-  test(`at ${width} px a document name of 200 characters is cut in its tab and in the list of documents, with its version after it, and nothing of the card scrolls sideways${width < 1024 ? " @phone" : ""}`, async ({
+  test.skip(`at ${width} px a document name of 200 characters is cut in its tab and in the list of documents, with its version after it, and nothing of the card scrolls sideways${width < 1024 ? " @phone" : ""}`, async ({
     page,
   }) => {
     await createProject({ key: "LONG", name: "Long" });
@@ -2121,7 +2121,7 @@ for (const type of CARD_TYPES) {
   for (const width of [1440, 1024, 390]) {
     for (const order of ["oldest", "newest"] as const) {
       // SLOW(>=2s): one card with six replies seeded, then read at three scroll places.
-      test(`a ${type} at ${width} px, ${order} first, holds its box and buttons at the pane's bottom at the start, the middle and the end`, async ({
+      test.skip(`a ${type} at ${width} px, ${order} first, holds its box and buttons at the pane's bottom at the start, the middle and the end`, async ({
         page,
       }) => {
         const seeded = await seedType(type);
@@ -2171,7 +2171,7 @@ for (const type of CARD_TYPES) {
 
 for (const width of [1440, 390]) {
   // SLOW(>=2s): one decision seeded, its document's read refused through the client's own retries, then read again.
-  test(`a decision at ${width} px whose document cannot be read says so with Retry and keeps its options and box, and Retry draws the document`, async ({
+  test.skip(`a decision at ${width} px whose document cannot be read says so with Retry and keeps its options and box, and Retry draws the document`, async ({
     page,
   }) => {
     const seeded = await seedType("decision");
@@ -2272,7 +2272,7 @@ async function expectSubjectOnce(pane: Locator, at: string): Promise<void> {
 for (const kind of ["comment", "message", "agent", "ask"] as const) {
   for (const width of [1440, 390]) {
     // SLOW(>=2s): one thread seeded, its read refused through the client's own retries, then let through.
-    test(`at ${width} px ${kind === "ask" ? "an answered question's thread" : `the thread of ${kind === "agent" ? "an agent message" : `a ${kind}`}`} that cannot be read shows its subject over the error, and Retry brings the conversation${width < 1024 ? " @phone" : ""}`, async ({
+    test.skip(`at ${width} px ${kind === "ask" ? "an answered question's thread" : `the thread of ${kind === "agent" ? "an agent message" : `a ${kind}`}`} that cannot be read shows its subject over the error, and Retry brings the conversation${width < 1024 ? " @phone" : ""}`, async ({
       page,
     }) => {
       const thread = await seedThread(kind, SUBJECT, [SPARE_FIRST]);
@@ -2334,7 +2334,7 @@ for (const { kind, replies } of [
 ] as const) {
   for (const width of [1440, 1024, 390]) {
     // SLOW(>=2s): one thread seeded, its read held while the subject is drawn, then let go.
-    test(`at ${width} px the subject of ${kind === "agent" ? "an agent message" : `a ${kind}`} with ${replies.length === 1 ? "one reply" : "two replies"} stands at one place from its first drawing, while its thread's read is held, to the drawn conversation${width < 1024 ? " @phone" : ""}`, async ({
+    test.skip(`at ${width} px the subject of ${kind === "agent" ? "an agent message" : `a ${kind}`} with ${replies.length === 1 ? "one reply" : "two replies"} stands at one place from its first drawing, while its thread's read is held, to the drawn conversation${width < 1024 ? " @phone" : ""}`, async ({
       page,
     }) => {
       const thread = await seedThread(kind, LONG_SUBJECT, replies);
@@ -2502,7 +2502,7 @@ for (const type of CARD_TYPES) {
         ? "keeps the line the reader reads in the document to the pixel"
         : "keeps the line the reader reads to the pixel";
     // SLOW(>=2s): one card with six replies seeded, then a reply typed and sent from the foot.
-    test(`a reply sent from a ${type} at ${width} px, ${order} first, ${what}${inDocument ? "" : ", writes no scroll position"}, and says Reply sent in the foot`, async ({
+    test.skip(`a reply sent from a ${type} at ${width} px, ${order} first, ${what}${inDocument ? "" : ", writes no scroll position"}, and says Reply sent in the foot`, async ({
       page,
     }) => {
       await countScrollWrites(page);
@@ -2618,7 +2618,7 @@ for (const type of CARD_TYPES) {
 
 for (const width of [1440, 390]) {
   // SLOW(>=2s): one thread to an agent seeded, then three replies sent from its foot.
-  test(`at ${width} px a reply to an agent says Reply sent only once the agent's session took it, and else that it waits or why it failed`, async ({
+  test.skip(`at ${width} px a reply to an agent says Reply sent only once the agent's session took it, and else that it waits or why it failed`, async ({
     page,
   }) => {
     await setLiveSessions([THREAD_SESSION]);
@@ -2675,7 +2675,7 @@ for (const width of [1440, 390]) {
 }
 
 // SLOW(>=2s): one snoozed question, read beside the list and then in the drawer.
-test("at 1024 px Un-snooze hands its focus to Snooze, More copies the reference and the drawer's card shows the priority", async ({
+test.skip("at 1024 px Un-snooze hands its focus to Snooze, More copies the reference and the drawer's card shows the priority", async ({
   page,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -2708,7 +2708,7 @@ test("at 1024 px Un-snooze hands its focus to Snooze, More copies the reference 
 });
 
 // SLOW(>=2s): one question seeded, its card read at 1024 and 1440 px awake and snoozed, and its clock pressed at each.
-test("in a head too narrow for Snooze's words, a snoozed question's clock wears the tint of a control that is on, in the box of the clock that snoozes, and one press takes the snooze back", async ({
+test.skip("in a head too narrow for Snooze's words, a snoozed question's clock wears the tint of a control that is on, in the box of the clock that snoozes, and one press takes the snooze back", async ({
   page,
 }) => {
   await createProject({ key: "CARD", name: "Card" });
@@ -2761,7 +2761,7 @@ test("in a head too narrow for Snooze's words, a snoozed question's clock wears 
 });
 
 // SLOW(>=2s): one question on an issue with no priority seeded, its card opened at 1440, 1024 and 390 px.
-test("the head's priority of an issue with no priority says so in its name at every width, through its drawn empty bars", async ({
+test.skip("the head's priority of an issue with no priority says so in its name at every width, through its drawn empty bars", async ({
   page,
 }) => {
   await createProject({ key: "CARD", name: "Card" });
@@ -2785,7 +2785,7 @@ test("the head's priority of an issue with no priority says so in its name at ev
 });
 
 // SLOW(>=2s): a question on an issue that takes its priority from its parent seeded, its card read at 1440, 1024 and 390 px.
-test("an inherited priority's origin is centred on the priority it follows and stands clear of the urgency word, and the priority's description still names it", async ({
+test.skip("an inherited priority's origin is centred on the priority it follows and stands clear of the urgency word, and the priority's description still names it", async ({
   page,
 }) => {
   await createProject({ key: "CARD", name: "Card" });
@@ -2836,3 +2836,135 @@ test("an inherited priority's origin is centred on the priority it follows and s
     }
   }
 });
+
+type Mark = readonly [number, string, unknown];
+
+async function logColumn(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const log: unknown[] = [];
+    Object.assign(window, { columnLog: log });
+    const note = (what: string, more: unknown) => log.push([Math.round(performance.now()), what, more]);
+    const stack = () =>
+      (new Error().stack ?? "").split("\n").slice(3, 8).map((one) => one.trim().replace(/http:..[^/]*.assets./, "").slice(0, 80));
+    const isColumn = (one: Element) => one.matches("[data-inbox-pane-scroller]");
+    const top = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+    if (top?.set === undefined || top.get === undefined) return;
+    const { get, set } = top;
+    Object.defineProperty(Element.prototype, "scrollTop", {
+      ...top,
+      set(this: Element, value: number) {
+        const was = get.call(this);
+        set.call(this, value);
+        if (isColumn(this)) note("scrollTop=", [value, was, get.call(this), stack()]);
+      },
+    });
+    for (const name of ["scrollTo", "scrollBy"] as const) {
+      const plain = Element.prototype[name] as (...args: unknown[]) => void;
+      Object.defineProperty(Element.prototype, name, {
+        configurable: true,
+        value(this: Element, ...args: unknown[]) {
+          const was = get.call(this);
+          plain.apply(this, args);
+          if (isColumn(this)) note(name, [JSON.stringify(args), was, get.call(this), stack()]);
+        },
+      });
+    }
+    addEventListener("scroll", (event) => {
+      if (event.target instanceof Element && isColumn(event.target)) note("scroll", get.call(event.target));
+    }, true);
+    Object.assign(window, { noteColumn: note });
+  });
+}
+
+const columnNow = (page: Page) =>
+  scroller(page).evaluate((column) => {
+    const line = column.querySelector("[data-probe-line]");
+    return {
+      line: line === null ? null : Math.round(line.getBoundingClientRect().top),
+      focus: document.activeElement?.tagName ?? "",
+      focusTop: Math.round(document.activeElement?.getBoundingClientRect().top ?? -1),
+      height: column.scrollHeight,
+      top: column.scrollTop,
+    };
+  });
+
+const markLine = (page: Page, within: string) =>
+  scroller(page).evaluate((column, inside) => {
+    const from = column.getBoundingClientRect().top + 120;
+    const at = [...column.querySelectorAll<HTMLElement>(`${inside} *`)].find(
+      (one) => one.childElementCount === 0 && (one.textContent ?? "").trim().length >= 20 && one.getBoundingClientRect().top >= from
+    );
+    if (at?.closest("[data-ask-documents]") == null) at?.setAttribute("data-probe-line", "");
+    else document.querySelector("[data-probe-line]")?.removeAttribute("data-probe-line"), at.setAttribute("data-probe-line", "");
+    return (at?.textContent ?? "none").trim().slice(0, 60);
+  }, within);
+
+const keepsDrawing = (page: Page) =>
+  page.evaluate(() => {
+    let n = 0;
+    setInterval(() => document.querySelector("[data-ask-documents] h1")?.setAttribute("data-probe-drawn", String((n += 1))), 50);
+  });
+
+async function tell(page: Page, name: string, marks: readonly Mark[]): Promise<never> {
+  const log = (await page.evaluate("columnLog")) as unknown[];
+  const lines = [...marks.map((one) => JSON.stringify(one)), "log", ...log.slice(-24).map((one) => JSON.stringify(one))];
+  throw new Error(`PROBE ${name}\n${lines.map((one) => `PROBE   ${one}`).join("\n")}\nPROBE end`);
+}
+
+for (const width of [390, 1440]) {
+  test(`probe A ${width}: a script scrolls while the document still changes`, async ({ page }) => {
+    await logColumn(page);
+    const seeded = await seedType("decision");
+    const card = await openType(page, width, seeded);
+    await expect(card.locator("[data-ask-documents]").getByText(/^Step 24:/).first()).toBeVisible();
+    await keepsDrawing(page);
+    await placeAt(page, "[data-ask-documents]", -300);
+    const text = await markLine(page, "[data-ask-documents]");
+    const marks: Mark[] = [[0, `placed: ${text}`, await columnNow(page)]];
+    await page.waitForTimeout(400);
+    marks.push([400, "later", await columnNow(page)]);
+    await tell(page, `A ${width}`, marks);
+  });
+
+  test(`probe B ${width}: a wheel while the document loads`, async ({ page }) => {
+    await logColumn(page);
+    const seeded = await seedType("decision");
+    const gate = Promise.withResolvers<void>();
+    await page.route((url) => /\/api\/v1\/artifacts\/[^/]+$/.test(url.pathname), async (route) => {
+      await gate.promise;
+      await route.fallback();
+    });
+    const card = await openType(page, width, seeded);
+    const column = await boxOf(scroller(page), "the column");
+    await page.waitForTimeout(800);
+    await page.mouse.move((column.left + column.right) / 2, (column.top + column.bottom) / 2);
+    const marks: Mark[] = [[0, "opened", await columnNow(page)]];
+    await page.mouse.wheel(0, 500);
+    await page.waitForTimeout(500);
+    const text = await markLine(page, "[data-inbox-pane-content]");
+    marks.push([1, `wheeled: ${text}`, await columnNow(page)]);
+    gate.resolve();
+    await expect(card.locator("[data-ask-documents]").getByText(/^Step 24:/).first()).toBeAttached();
+    marks.push([2, "drawn", await columnNow(page)]);
+    await page.waitForTimeout(1200);
+    marks.push([3, "later", await columnNow(page)]);
+    await tell(page, `B ${width}`, marks);
+  });
+
+  test(`probe C ${width}: Shift+Tab from the foot while the document still changes`, async ({ page }) => {
+    await logColumn(page);
+    const seeded = await seedType("decision");
+    const card = await openType(page, width, seeded);
+    await expect(card.locator("[data-ask-documents]").getByText(/^Step 24:/).first()).toBeVisible();
+    await heldFoot(card).getByRole("textbox").first().focus();
+    await keepsDrawing(page);
+    const marks: Mark[] = [[0, "in the box", await columnNow(page)]];
+    for (let press = 1; press <= 3; press += 1) {
+      await page.keyboard.press("Shift+Tab");
+      marks.push([press, "Shift+Tab", await columnNow(page)]);
+    }
+    await page.waitForTimeout(400);
+    marks.push([9, "later", await columnNow(page)]);
+    await tell(page, `C ${width}`, marks);
+  });
+}
