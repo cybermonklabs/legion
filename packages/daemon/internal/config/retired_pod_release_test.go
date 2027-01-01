@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -13,5 +14,35 @@ func TestARetiredPodReleaseBlockLoadsWithAWarning(t *testing.T) {
 	const head = "setting runtime.kubernetes.idle_release changes nothing: "
 	if len(cfg.Warnings) != 1 || !strings.HasPrefix(cfg.Warnings[0], head) {
 		t.Fatalf("Warnings = %q, want one that begins %q", cfg.Warnings, head)
+	}
+}
+
+// theorem-labs/agent-infra renders a project's idleRelease into runtime.kubernetes as this block
+// (legion/daemon_yaml_pod.go), and its LINUX and OSSV projects set it: 30 and 60, 120 and 120.
+func TestAnAgentInfraIdleReleaseBlockLoadsUnreadWithAWarning(t *testing.T) {
+	const warning = "setting runtime.kubernetes.idle_release changes nothing: no pod is released for idle time, so an admitted issue keeps its pod until a person or the controller changes the issue's status; remove idle_release from runtime.kubernetes"
+	without, err := LoadForValidation(writeConfigFile(t, kubernetesFile), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation without the block: %v", err)
+	}
+	if len(without.Warnings) != 0 {
+		t.Fatalf("Warnings without the block = %q, want none", without.Warnings)
+	}
+	for project, block := range map[string]string{
+		"LINUX": "    idle_release:\n      idle_minutes: 30\n      backstop_minutes: 60\n",
+		"OSSV":  "    idle_release:\n      idle_minutes: 120\n      backstop_minutes: 120\n",
+	} {
+		t.Run(project, func(t *testing.T) {
+			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+block), noEnv)
+			if err != nil {
+				t.Fatalf("LoadForValidation: %v", err)
+			}
+			if !reflect.DeepEqual(cfg.Warnings, []string{warning}) {
+				t.Fatalf("Warnings = %q, want exactly %q", cfg.Warnings, warning)
+			}
+			if !reflect.DeepEqual(cfg.Runtime, without.Runtime) {
+				t.Fatalf("the block changed the runtime the daemon reads:\n got %+v\nwant %+v", *cfg.Runtime.Kubernetes, *without.Runtime.Kubernetes)
+			}
+		})
 	}
 }
