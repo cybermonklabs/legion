@@ -15,12 +15,29 @@ import (
 )
 
 type directory struct {
-	f   *os.File
-	id  inode
-	ref string
+	f  *os.File
+	id inode
 }
 
 type inode struct{ dev, ino uint64 }
+
+func (d *directory) fd() int { return int(d.f.Fd()) }
+
+func (d *directory) lstat(name string, st *unix.Stat_t) error {
+	return unix.Fstatat(d.fd(), name, st, unix.AT_SYMLINK_NOFOLLOW)
+}
+
+func (d *directory) unlink(name string) error { return unix.Unlinkat(d.fd(), name, 0) }
+
+func (d *directory) rename(from, to string) error { return unix.Renameat(d.fd(), from, d.fd(), to) }
+
+func (d *directory) createExclusive(name string, mode os.FileMode) (*os.File, error) {
+	fd, err := unix.Openat(d.fd(), name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(mode.Perm()))
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}
 
 type target struct {
 	name     string
@@ -29,8 +46,6 @@ type target struct {
 	base     string
 	dir      *directory
 }
-
-func (t target) path() string { return filepath.Join(t.dir.ref, t.base) }
 
 type madeDirectory struct {
 	name string
@@ -129,7 +144,7 @@ func lockTargets(paths map[string]bool) (map[string]target, func(), error) {
 			id := inode{uint64(st.Dev), uint64(st.Ino)}
 			dir = dirs[id]
 			if dir == nil {
-				dir = &directory{f: f, id: id, ref: fmt.Sprintf("/proc/self/fd/%d", f.Fd())}
+				dir = &directory{f: f, id: id}
 				dirs[id] = dir
 			} else {
 				_ = f.Close()
@@ -188,33 +203,6 @@ type fileState struct {
 	info os.FileInfo
 	stat unix.Stat_t
 	sum  [sha256.Size]byte
-}
-
-func openRegular(t target, flags int, singleLink bool) (*os.File, fileState, error) {
-	var state fileState
-	handle, err := os.OpenFile(t.path(), inspectFlags|unix.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, state, fmt.Errorf("inspect %q without following its final entry: %w", t.name, pathCause(err))
-	}
-	defer handle.Close()
-	state.info, err = handle.Stat()
-	if err != nil {
-		return nil, fileState{}, err
-	}
-	if !state.info.Mode().IsRegular() {
-		return nil, fileState{}, fmt.Errorf("%q is not a regular file (symbolic links and special files are refused)", t.name)
-	}
-	if err := unix.Fstat(int(handle.Fd()), &state.stat); err != nil {
-		return nil, fileState{}, err
-	}
-	if singleLink && state.stat.Nlink != 1 {
-		return nil, fileState{}, fmt.Errorf("%q has multiple hard links; atomic replacement would break them", t.name)
-	}
-	f, err := os.OpenFile(fmt.Sprintf("/proc/self/fd/%d", handle.Fd()), flags, 0)
-	if err != nil {
-		return nil, fileState{}, fmt.Errorf("open %q: %w", t.name, err)
-	}
-	return f, state, nil
 }
 
 func snapshot(t target, wantText bool) (fileState, string, error) {

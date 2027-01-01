@@ -413,6 +413,8 @@ case $program in
     echo "cli $1" > "assets/envoy-infra-${1/\//-}.tar.gz" ;;
   release-smoke-envoy-infra.sh) event consume envoy-infra-smoke "$(<out/target)" "$VERSION" ;;
   worker-image-check.sh)
+    test -f packages/daemon/docker/tool-namespace-check.py
+    test "$(<.fixture-revision)" = "$GITHUB_SHA"
     [[ $# == 1 && $1 == "$RUNNER_TEMP/worker.oci.tar" && -s $1 ]] ;;
   check-loadtest-image.sh)
     grep -Fxq -- "$1" "$RUNNER_TEMP/loaded-images"
@@ -725,6 +727,9 @@ class ReleaseFixtures:
                 action = repo / ".github/actions" / name
                 action.mkdir(parents=True, exist_ok=True)
                 (action / "action.yml").write_text("{}\n")
+        probe = repo / "packages/daemon/docker/tool-namespace-check.py"
+        probe.parent.mkdir(parents=True, exist_ok=True)
+        probe.touch()
         self.files = tuple(sorted(str(path.relative_to(repo)) for path in repo.rglob("*") if path.is_file()))
         self.jobs = {}
         self.guards = {}
@@ -1111,6 +1116,10 @@ class WorkflowRun:
         patterns = str(options.get("sparse-checkout", "")).split()
         cone = options.get("sparse-checkout-cone-mode", True)
         for path in self.world.fixtures.files:
+            if revision != ctx["github"]["workflow_sha"] and path in (
+                ".github/scripts/worker-image-check.sh", "packages/daemon/docker/tool-namespace-check.py"
+            ):
+                continue
             if path not in self.world.missing.get(revision, ()) and sparse_match(path, patterns, cone):
                 destination = target / path
                 destination.parent.mkdir(parents=True, exist_ok=True)

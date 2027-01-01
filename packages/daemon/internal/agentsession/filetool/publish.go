@@ -41,8 +41,8 @@ func (c *fileChange) stage(root *os.Root) error {
 	if c.mode.info != nil {
 		mode = 0o600
 	}
-	c.temp = filepath.Join(c.dir.ref, ".legion-file-"+stageToken())
-	f, err := os.OpenFile(c.temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	c.temp = ".legion-file-" + stageToken()
+	f, err := c.dir.createExclusive(c.temp, mode)
 	if err != nil {
 		c.temp = ""
 		return fmt.Errorf("cannot create a file in %q (%v); safely replacing %q needs a staging file there", filepath.Dir(c.name), pathCause(err), c.name)
@@ -76,7 +76,7 @@ func (c *fileChange) stage(root *os.Root) error {
 
 func (c *fileChange) cleanup(root *os.Root) {
 	if c.temp != "" {
-		_ = os.Remove(c.temp)
+		_ = c.dir.unlink(c.temp)
 	}
 	if c.marker != "" {
 		_ = root.Remove(c.marker)
@@ -103,15 +103,19 @@ func (c *fileChange) publish() (bool, error) {
 	}
 	switch {
 	case c.remove:
-		err = os.Remove(c.path())
+		if err = c.dir.unlink(c.base); err != nil {
+			err = &os.PathError{Op: "remove", Path: c.name, Err: err}
+		}
 	case c.before.info == nil:
 		var linked bool
-		linked, err = createNew(c.temp, int(c.dir.f.Fd()), c.base)
-		if linked && unix.Unlink(c.temp) != nil {
+		linked, err = createNew(c.dir.fd(), c.temp, c.base)
+		if linked && c.dir.unlink(c.temp) != nil {
 			c.marker = ""
 		}
 	default:
-		err = os.Rename(c.temp, c.path())
+		if err = c.dir.rename(c.temp, c.base); err != nil {
+			err = &os.PathError{Op: "replace", Path: c.name, Err: err}
+		}
 	}
 	if err != nil {
 		return false, err
@@ -120,16 +124,16 @@ func (c *fileChange) publish() (bool, error) {
 	return true, c.dir.f.Sync()
 }
 
-func createNew(temp string, dir int, base string) (linked bool, err error) {
-	err = renameNew(temp, dir, base)
-	if !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EOPNOTSUPP) {
+func createNew(dir int, temp, base string) (linked bool, err error) {
+	err = renameNoReplace(dir, temp, base)
+	if !noReplaceUnsupported(err) {
 		return false, err
 	}
-	if linkErr := unix.Linkat(unix.AT_FDCWD, temp, dir, base, 0); linkErr != nil {
+	if linkErr := unix.Linkat(dir, temp, dir, base, 0); linkErr != nil {
 		if errors.Is(linkErr, unix.EEXIST) {
 			return false, linkErr
 		}
-		return false, fmt.Errorf("cannot create it without the risk of replacing another file: neither renameat2(RENAME_NOREPLACE) (%v) nor link (%v) works here; create the file with a shell command instead", err, linkErr)
+		return false, fmt.Errorf("cannot create it without the risk of replacing another file: neither %s (%v) nor link (%v) works here; create the file with a shell command instead", renameNoReplaceCall, err, linkErr)
 	}
 	return true, nil
 }

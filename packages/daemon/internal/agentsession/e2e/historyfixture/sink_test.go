@@ -158,3 +158,43 @@ func describe(row int, column string, written, copied any) string {
 	}
 	return "row " + strconv.Itoa(row) + ", column " + column + ": written " + short(written) + ", copied " + short(copied)
 }
+
+func TestCopyRejectsExpiredLease(t *testing.T) {
+	ctx := testwait.Context(t)
+	dsn := testdb.PlainDatabase(t, "expiredcopy")
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	sid := uuid.New()
+	if _, err := conn.Exec(ctx, `create table sessions(id uuid primary key, lease_epoch bigint, lease_expires_at timestamptz, head_seq bigint, checkpoint_seq bigint); create table copied(seq bigint)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `insert into sessions values($1, 7, clock_timestamp()+interval '1 hour', 3, 2)`, sid); err != nil {
+		t.Fatal(err)
+	}
+	var w writer
+	s, err := newCopySink(ctx, dsn, sid, w.owner, 7, 3, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	if _, err := s.tx.Exec(ctx, `insert into copied values(4); update sessions set lease_expires_at=clock_timestamp()-interval '1 second'`); err != nil {
+		t.Fatal(err)
+	}
+	s.head, s.checkpoint = 4, 4
+	if err := s.commit(); err == nil || !strings.Contains(err.Error(), "lost lease") {
+		t.Fatalf("commit = %v", err)
+	}
+	if err := s.tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var head, checkpoint, rows int
+	if err := conn.QueryRow(ctx, `select head_seq, checkpoint_seq, (select count(*) from copied) from sessions where id=$1`, sid).Scan(&head, &checkpoint, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if head != 3 || checkpoint != 2 || rows != 0 {
+		t.Fatalf("head=%d checkpoint=%d copied=%d", head, checkpoint, rows)
+	}
+}

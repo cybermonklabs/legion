@@ -44,22 +44,23 @@ func (s logSink) appendResult(evs ...event.Event) ([]int64, error) {
 const copyBatch = 16 << 20
 
 type copySink struct {
-	ctx        context.Context
-	conn       *pgx.Conn
-	tx         pgx.Tx
-	sid        uuid.UUID
-	owner      event.Actor
-	head       int64
-	checkpoint int64
-	events     [][]any
-	chunks     [][]any
-	held       int
-	openTurn   bool
-	openCalls  []string
-	pending    []int64
+	ctx          context.Context
+	conn         *pgx.Conn
+	tx           pgx.Tx
+	sid          uuid.UUID
+	owner        event.Actor
+	epoch, start int64
+	head         int64
+	checkpoint   int64
+	events       [][]any
+	chunks       [][]any
+	held         int
+	openTurn     bool
+	openCalls    []string
+	pending      []int64
 }
 
-func newCopySink(ctx context.Context, dsn string, sid uuid.UUID, owner event.Actor, head, checkpoint int64) (*copySink, error) {
+func newCopySink(ctx context.Context, dsn string, sid uuid.UUID, owner event.Actor, epoch, head, checkpoint int64) (*copySink, error) {
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return nil, err
@@ -69,7 +70,18 @@ func newCopySink(ctx context.Context, dsn string, sid uuid.UUID, owner event.Act
 		_ = conn.Close(ctx)
 		return nil, err
 	}
-	return &copySink{ctx: ctx, conn: conn, tx: tx, sid: sid, owner: owner, head: head, checkpoint: checkpoint}, nil
+	var current int64
+	err = tx.QueryRow(ctx, `select head_seq from sessions where id=$1 and lease_epoch=$2
+ and lease_expires_at > clock_timestamp() for no key update`, sid, epoch).Scan(&current)
+	if err != nil || current != head {
+		_ = tx.Rollback(ctx)
+		_ = conn.Close(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("lock copy history: %w", err)
+		}
+		return nil, fmt.Errorf("copy history: head moved from %d to %d", head, current)
+	}
+	return &copySink{epoch: epoch, start: head, ctx: ctx, conn: conn, tx: tx, sid: sid, owner: owner, head: head, checkpoint: checkpoint}, nil
 }
 
 func (s *copySink) add(ev event.Event, gateway bool) (int64, error) {
@@ -182,12 +194,13 @@ func (s *copySink) commit() error {
 	if err := s.send(); err != nil {
 		return err
 	}
-	tag, err := s.tx.Exec(s.ctx, `update sessions set head_seq = $2, checkpoint_seq = $3 where id = $1`, s.sid, s.head, s.checkpoint)
+	tag, err := s.tx.Exec(s.ctx, `update sessions set head_seq = $2, checkpoint_seq = $3 where id = $1
+ and lease_epoch=$4 and head_seq=$5 and lease_expires_at > clock_timestamp()`, s.sid, s.head, s.checkpoint, s.epoch, s.start)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("copy history: session %s not found", s.sid)
+		return fmt.Errorf("copy history: lost lease or changed head for session %s", s.sid)
 	}
 	return s.tx.Commit(s.ctx)
 }

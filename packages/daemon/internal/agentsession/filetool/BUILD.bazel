@@ -6,11 +6,12 @@ go_library(
         "filetool.go",
         "matcher.go",
         "mutate.go",
+        "open.go",
+        "open_darwin.go",
+        "open_linux.go",
         "patch.go",
         "publish.go",
         "read.go",
-        "rename_linux.go",
-        "rename_other.go",
         "revision.go",
         "staging.go",
         "workspace.go",
@@ -48,10 +49,12 @@ go_test(
     size = "small",  # keep
     srcs = [
         "create_linux_test.go",
+        "open_test.go",
         "patch_fuzz_test.go",
         "patch_memory_fuzz_test.go",
         "workspace_test.go",
     ],
+    data = glob(["testdata/fuzz/**"]),  # keep
     deadline = 60,
     embed = [":filetool"],
     # The fault children install seccomp filters on the runner kernel.

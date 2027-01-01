@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -22,7 +24,8 @@ func (rev revisions) read(a readArgs, out io.Writer) error {
 			if targets, unlock, lockErr := lockTargets(map[string]bool{a.Path: false}); lockErr == nil {
 				defer unlock()
 				t := targets[a.Path]
-				if _, statErr := os.Lstat(t.path()); errors.Is(statErr, os.ErrNotExist) {
+				var st unix.Stat_t
+				if statErr := t.dir.lstat(t.base, &st); errors.Is(statErr, os.ErrNotExist) {
 					if err := rev.observe(t.name, [sha256.Size]byte{}, observedMissing); err != nil {
 						return err
 					}
