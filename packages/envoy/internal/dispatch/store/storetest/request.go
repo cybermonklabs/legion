@@ -27,12 +27,12 @@ func RequestAsReleased(t testing.TB, database *store.Store) *store.Store {
 func RequestClosedBy(t testing.TB, database *store.Store, atEnd func(func())) *store.Store {
 	t.Helper()
 	AskAsStepTwo(t, database)
-	return beside(t, database, store.OpenRequestPoolForTest, atEnd)
+	return beside(t, database, store.OpenRequestPool, atEnd)
 }
 
 // AskAsStepTwo has the requests of a build of step 1 ask database for their role as a build of step 2, which works as
-// store.OpenRole while nothing can be hidden and not as the tables' owner. The function that the migrations made goes on
-// under the name dispatch_role_for_step. Where applications are named, only their connections ask so.
+// store.OpenRole while row security is off and nobody is limited, and not as the tables' owner. The function that the
+// migrations made goes on under the name dispatch_role_for_step. Where applications are named, only their connections ask so.
 func AskAsStepTwo(t testing.TB, database *store.Store, applications ...string) {
 	t.Helper()
 	asks := "build_step = 1"
@@ -56,15 +56,10 @@ func AskAsStepTwo(t testing.TB, database *store.Store, applications ...string) {
 	end $ask$`)
 }
 
-// RequestAsOwner carries request viewer settings on owner-authorized connections for differential tests.
-func RequestAsOwner(t testing.TB, database *store.Store) *store.Store {
+func beside(t testing.TB, database *store.Store, open func(context.Context, *store.Pool, int) (*store.Pool, error), atEnd func(func())) *store.Store {
 	t.Helper()
-	return beside(t, database, store.OpenRequestPoolAsOwnerForTest, func(step func()) { testcleanup.Add(t, step) })
-}
-
-func beside(t testing.TB, database *store.Store, open func(context.Context, *store.Pool) (*store.Pool, error), atEnd func(func())) *store.Store {
-	t.Helper()
-	pool, err := open(context.Background(), database.Pool)
+	request, _ := database.Pool.SharedParts()
+	pool, err := open(context.Background(), database.Pool, min(request, int(database.Pool.Config().MaxConns)))
 	if err != nil {
 		t.Fatalf("storetest: open request pool: %v", err)
 	}

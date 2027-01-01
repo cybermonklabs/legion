@@ -1,25 +1,16 @@
+import type { Agent, Artifact, ArtifactApproval, Ask, AskRead } from "@legion/contracts";
+import type { ArchitectureTree, Definition, PriorityRow } from "@legion/contracts/dispatch-api-v2";
 import { COLOR_FAMILIES, isRawColorUtility } from "@legion/design/checks";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { act, type RenderResult } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onRealTurns } from "../../__tests__/fake-clock";
+import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import type {
-  Agent,
-  ArchitectureTree,
-  Artifact,
-  ArtifactApproval,
-  Ask,
-  AskRead,
-  Definition,
-  Priorities,
-  PriorityRow,
-} from "../../api/types";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import {
   focusBorder,
@@ -289,14 +280,10 @@ function priority(id: string, title: string): PriorityRow {
   };
 }
 
-export const priorities: Priorities = {
-  priorities: [
-    priority("evals-now", "Evals collecting data now"),
-    priority("rocq-lean", "Rocq and Lean speed work restarted"),
-  ],
-  priority_work_parked: { by_priority: {}, count: 0, issues: [] },
-  work_under_no_priority: { by_project: {}, count: 0, issues: [] },
-};
+export const priorities = prioritiesAnswer([
+  priority("evals-now", "Evals collecting data now"),
+  priority("rocq-lean", "Rocq and Lean speed work restarted"),
+]);
 
 export const architecture: ArchitectureTree = {
   components: [
@@ -434,11 +421,12 @@ export function proofDocument(): ReactNode {
 }
 
 export const idlePriorityWrite: IssuePriorityWrite = {
+  discard: undefined,
+  error: undefined,
   failed: false,
   pending: false,
   retry: () => undefined,
   shown: issuePriority({ priority: null }),
-  stopped: undefined,
   submit: () => undefined,
 };
 

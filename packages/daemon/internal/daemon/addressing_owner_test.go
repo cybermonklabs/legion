@@ -8,10 +8,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -119,6 +122,66 @@ func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 	r.told(child, claim.RolePlanner, root)
 	r.told(grandchild, claim.RoleTester, root)
 	r.told(child, claim.RoleArchitect, root)
+}
+
+func TestNativeTaskBriefsAddressTheRightArchitect(t *testing.T) {
+	t.Parallel()
+	r := newAddressingRig(t)
+	r.architect(addressingRoot, supervise.StateWorking, "")
+	r.architect(addressingChild, supervise.StateWorking, "")
+	commandComposer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, commands := range []bool{false, true} {
+		s := r.s
+		s.backendFor = func(claim.Role) runtime.Backend { return runtime.BackendClaude }
+		s.commandPrompts = commandComposer
+		if commands {
+			s.agentRole = claim.ByCommand
+		}
+		for _, tc := range []struct {
+			role      claim.Role
+			task      string
+			architect string
+		}{
+			{role: claim.RoleRetro, task: "generated/retro/1/b-change", architect: addressingRoot},
+			{role: claim.RoleMerger, task: "generated/merger/1/b-change", architect: addressingChild},
+			{role: claim.RoleTester, task: "check", architect: addressingChild},
+			{role: claim.RoleReviewer, task: "review", architect: addressingChild},
+		} {
+			worker := supervise.Claim{Token: mustClaimToken(t, addressingChild, tc.role),
+				Project: "legion", Tree: addressingRoot, Issue: addressingChild, Role: tc.role}
+			ctx := withTaskLaunch(r.ctx, taskLaunchSpec{
+				Definition: dispatch.WorkflowTask{ID: tc.task, BlockID: tc.task, Role: string(tc.role)},
+			})
+			spec, err := s.SpawnSpec(ctx, worker)
+			if err != nil {
+				t.Fatalf("%s with task commands enabled=%t: %v", tc.role, commands, err)
+			}
+			wantProgram := ""
+			if commands && tc.role != claim.RoleRetro {
+				wantProgram = shimwire.AgentProgramClaudeCode
+			}
+			if spec.AgentProgram != wantProgram {
+				t.Errorf("%s with task commands enabled=%t uses program %q, want %q", tc.role, commands, spec.AgentProgram, wantProgram)
+			}
+			brief, err := runtime.ComposePrompt(spec.Prompt)
+			if err != nil {
+				t.Fatalf("compose the %s brief: %v", tc.role, err)
+			}
+			want := []string{notify.RoleTopicPrefix + string(worker.Token),
+				architectTopic(t, tc.architect), notify.RoleTopicPrefix + string(claim.ControllerToken("legion"))}
+			_, addressing, _ := strings.Cut(brief, "Legion addressing:")
+			if got := roleAddressingTopics(addressing); !slices.Equal(got, want) {
+				t.Errorf("%s with task commands enabled=%t was given topics %q, want %q", tc.role, commands, got, want)
+			}
+			if tc.role == claim.RoleRetro &&
+				(!strings.Contains(brief, "skill://legion-retro") || !strings.Contains(brief, "the root architect of your tree is")) {
+				t.Errorf("retro with task commands enabled=%t was given the wrong role or recipient description: %q", commands, spec.Prompt.Addressing)
+			}
+		}
+	}
 }
 
 func TestTheAddressingPassesOverAChildArchitectWhoseSessionEnded(t *testing.T) {

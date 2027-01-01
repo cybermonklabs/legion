@@ -8,9 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -141,12 +141,12 @@ func TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGi
 func TestARaisePastAnUnfinalCreditGoesWithThatCredit(t *testing.T) {
 	t.Parallel()
 	r := newCreditRig(t)
-	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
+	r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
 		if pair.From == 4 && pair.To == 5 {
-			return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
+			return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
 		}
-		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
-			Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}}, nil
+		return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
+			Sections: []documents.ArtifactSectionChange{{Heading: "Design", Change: documents.ChangeChanged}}}, nil
 	}
 	first := r.confirmedTask("outbox:1", 3, 4)
 	if err := r.reconcile(0); err != nil {
@@ -189,6 +189,11 @@ func TestATestersTurnThatRanMakesItsCreditFinalAndItIsNotToldAgain(t *testing.T)
 	r.wantTold("after the tester's task was sent, before its turn took it", pathRoot, record.AudienceHolder, 4, false)
 	r.startTurn(tester)
 	r.wantTold("after the tester's turn confirmed its task", pathRoot, record.AudienceHolder, 5, false)
+	// The write that confirmed the task also queued a look at the news, which finds that the task told all of it.
+	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
+		t.Fatalf("design_changes rows after the tester took its task = %d, want the one look that the take queued", len(got))
+	}
+	r.wantTold("after the look that the take queued", pathRoot, record.AudienceHolder, 5, false)
 
 	endTurn(r.ctx, t, tester, token)
 	if pending := tester.Claim().Pending; pending != nil {
@@ -207,5 +212,8 @@ func TestATestersTurnThatRanMakesItsCreditFinalAndItIsNotToldAgain(t *testing.T)
 	r.sweepNews()
 	if got := r.held(ofKind(record.OutboxKindDesignChanges)); len(got) != 0 {
 		t.Fatalf("the sweep queued %d design_changes rows after the tester's turn ran, want none: nothing is news again", len(got))
+	}
+	if starts := r.held(startOf(pathRoot, claim.RoleTester, true)); len(starts) != 0 || len(conn.Prompts()) != 1 {
+		t.Fatalf("after its turn the tester has %d starts of news and %d prompts, want no start and the one prompt of its task", len(starts), len(conn.Prompts()))
 	}
 }

@@ -1,3 +1,4 @@
+import { Sign } from "@legion/design/forms";
 import type { MouseEvent, ReactNode } from "react";
 
 import type { HandoffSummary } from "../../api/types";
@@ -53,7 +54,9 @@ export function HandoffShortRow({
                 data-inbox-kind="handoff"
                 role="img"
               >
-                <span aria-hidden="true">⇥</span>
+                <span aria-hidden="true">
+                  <Sign sign="handoff" />
+                </span>
               </span>
             );
           case "title":

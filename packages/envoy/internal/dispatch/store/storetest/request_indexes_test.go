@@ -18,8 +18,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -34,6 +34,18 @@ const (
 	closedControl    = "15 a direct read of a table of the server: must be CLOSED"
 	functionControl  = "16 the same table through a function of the owner: must pass"
 )
+
+func checkStatements(ctx context.Context, conn *pgx.Conn, statements []requestStatement, rows []string) (indexReport, error) {
+	return checkStatementsWithProofs(ctx, conn, statements, rows, nil)
+}
+
+func checkStatementsWithProofs(ctx context.Context, conn *pgx.Conn, statements []requestStatement, rows []string, proofs map[string]OwnerFunctionProof) (indexReport, error) {
+	asked, err := askDatabase(ctx, conn, statements, rows)
+	if err != nil {
+		return indexReport{}, err
+	}
+	return asked.judge(statements, proofs), nil
+}
 
 func controlStatements(t *testing.T) map[string]string {
 	t.Helper()
@@ -365,7 +377,7 @@ func TestTheIndexCheckJudgesNoStatementOfTheOwner(t *testing.T) {
 	request := Request(t, Open(t))
 	controls := controlStatements(t)
 	ctx, sent := WithOwnRequestStatements(requestContext(t.Context()))
-	const rule store.OwnerRule = "a rule of this test"
+	const rule ownerrule.Rule = "a rule of this test"
 	tx, err := request.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -411,9 +423,8 @@ func TestTheIndexCheckNamesAStatementThatPostgresCannotPlan(t *testing.T) {
 	if len(faults) != 1 {
 		t.Fatalf("the check answered %v, want one fault", faults)
 	}
-	var refused *pgconn.PgError
-	if !errors.As(faults[0].Refused, &refused) || refused.Code != "22012" {
-		t.Errorf("the check answered %s, want Postgres's division by zero (22012)", faults[0])
+	if !store.ReadSQLState(faults[0].Refused).Is(pgerrcode.DivisionByZero) {
+		t.Errorf("the check answered %s, want Postgres's division by zero (%s)", faults[0], pgerrcode.DivisionByZero)
 	}
 	if !strings.Contains(faults[0].Place, "TestTheIndexCheckNamesAStatementThatPostgresCannotPlan (request_indexes_test.go:") {
 		t.Errorf("the place is %q, want this test", faults[0].Place)
@@ -521,8 +532,7 @@ func TestTheIndexCheckJudgesWholeReadsAndNeverPassesAnEmptyTable(t *testing.T) {
 		t.Errorf("the check answered %v, want whole_probe searched without word", report.faults)
 	}
 	if !named(func(f IndexFault) bool {
-		var refused *pgconn.PgError
-		return f.Table == "empty_probe" && f.Place == "the empty read" && errors.As(f.Refused, &refused) && refused.Code == "22P02"
+		return f.Table == "empty_probe" && f.Place == "the empty read" && store.ReadSQLState(f.Refused).Is(pgerrcode.InvalidTextRepresentation)
 	}) {
 		t.Errorf("the check answered %v, want empty_probe not proved, with why it holds no row", report.faults)
 	}
@@ -1412,6 +1422,32 @@ func TestAProcessSkipsStatementsSentByTestsAloneChild(t *testing.T) {
 		}
 	default:
 		t.Fatalf("unknown child mode %q", mode)
+	}
+}
+
+func TestAStatementOfATransactionNamesWhoSentIt(t *testing.T) {
+	t.Parallel()
+	request := requestStoreWithOwnerRunControls(t)
+	ctx, sent := WithOwnRequestStatements(requestContext(t.Context()))
+	if err := pgx.BeginFunc(ctx, request.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "select 1"); err != nil {
+			return err
+		}
+		return store.SendRequestStatementForTest(ctx, tx, "select 2")
+	}); err != nil {
+		t.Fatalf("send in a transaction: %v", err)
+	}
+	first := &pgx.Batch{}
+	first.Queue("select 3")
+	snapshot, err := request.Pool.ReadSnapshot(ctx, first)
+	if err != nil {
+		t.Fatalf("send with the begin of a snapshot: %v", err)
+	}
+	snapshot.Release(ctx)
+
+	server, testsOnly := sent.serverStatements()
+	if testsOnly != 2 || len(server) != 1 || !strings.HasPrefix(server[0].place, "internal/dispatch/store.SendRequestStatementForTest (testhooks.go:") {
+		t.Errorf("the server sent %+v and the test %d statements, want one of SendRequestStatementForTest and two of the test", server, testsOnly)
 	}
 }
 

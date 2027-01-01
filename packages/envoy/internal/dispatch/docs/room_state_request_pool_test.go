@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,19 +24,12 @@ func openRoomStatePolicy(t *testing.T) (database *store.Store, request *store.Po
 			('OLD', 'Old', 'alice', 'private'), ('NEW', 'New', 'alice', 'private'), ('PUB', 'Public', 'alice', 'public')`,
 		`insert into artifacts (id, project_key, slug, name, kind, created_by)
 			values ('` + roomStateDocument + `', 'OLD', 'plan', 'plan.md', 'doc', '{"kind":"user","id":"alice"}')`,
-		`update row_security_switch set turned_on_at = clock_timestamp(), seen_at = null`,
-		`update row_security_switch set seen_at = clock_timestamp()`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	request, err := store.OpenRequestPoolForTest(ctx, database.Pool)
-	if err != nil {
-		t.Fatalf("open the request pool: %v", err)
-	}
-	t.Cleanup(request.Close)
-	return database, request
+	return database, storetest.Request(t, database).Pool
 }
 
 func roomStateReader(t *testing.T, person string, open bool, sees ...string) context.Context {
@@ -100,7 +94,7 @@ func TestAMembersWritesReachTheRoomStateOfAPrivateDocument(t *testing.T) {
 			member, outsider := roomStateReader(t, "olga", open, "OLD", "PUB"), roomStateReader(t, "eve", true, "PUB")
 			replace := func(head int64) func(context.Context, pgx.Tx) error {
 				return func(ctx context.Context, tx pgx.Tx) error {
-					_, err := announceDocumentReplacement(ctx, tx, roomStateDocument, head, "a process")
+					_, err := announceDocumentReplacement(ctx, tx, roomStateDocument, head)
 					return err
 				}
 			}
@@ -110,8 +104,8 @@ func TestAMembersWritesReachTheRoomStateOfAPrivateDocument(t *testing.T) {
 				want  seenRoomState
 			}{
 				{"a save", func(ctx context.Context, tx pgx.Tx) error {
-					_, err := tx.Exec(ctx, appendUpdatesStatement, roomStateDocument, roomStateDocument, int64(1),
-						[]int64{1}, [][]byte{{0, 0}}, []bool{true}, false, "a process")
+					_, err := tx.Exec(ctx, appendUpdatesStatement, roomStateDocument, int64(1),
+						[]int64{1}, [][]byte{{0, 0}}, []bool{true}, false)
 					return err
 				}, seenRoomState{stands: true, head: 1}},
 				{"a replaced history", replace(2), seenRoomState{stands: true, generation: 1, head: 2}},
@@ -126,7 +120,7 @@ func TestAMembersWritesReachTheRoomStateOfAPrivateDocument(t *testing.T) {
 				}
 				requireSeenRoomState(t, request, member, step.what, step.want)
 				requireSeenRoomState(t, request, outsider, step.what+", read from outside", seenRoomState{})
-				if err := pgx.BeginFunc(outsider, request, func(tx pgx.Tx) error { return replace(9)(outsider, tx) }); !store.ReadSQLState(err).Is("42501") {
+				if err := pgx.BeginFunc(outsider, request, func(tx pgx.Tx) error { return replace(9)(outsider, tx) }); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 					t.Errorf("%s: a replaced history from outside the project ended with %v, want SQLSTATE 42501", step.what, err)
 				}
 				requireSeenRoomState(t, request, member, step.what+", after the refused write", step.want)

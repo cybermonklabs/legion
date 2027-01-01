@@ -48,7 +48,7 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 			}
 			initial := contentReaderGrantColumns(t, tx)
 			for _, producer := range producers {
-				if _, err := tx.Exec(t.Context(), producer.SQL); err != nil {
+				if _, err := pgxConnOf(tx).Exec(t.Context(), producer.SQL); err != nil {
 					t.Fatalf("run %s: %v", producer.Name, err)
 				}
 				var gotPresent bool
@@ -152,7 +152,7 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 
 func contentReaderGrantSQL(t *testing.T, tx pgx.Tx, sql string) {
 	t.Helper()
-	if _, err := tx.Exec(t.Context(), sql); err != nil {
+	if _, err := pgxConnOf(tx).Exec(t.Context(), sql); err != nil {
 		t.Fatalf("apply reader-grant fixture SQL: %v", err)
 	}
 }

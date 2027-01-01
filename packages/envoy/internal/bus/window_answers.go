@@ -3,16 +3,18 @@ package bus
 import (
 	"context"
 	"sync"
+	"time"
 )
 
 type answerBook struct {
-	mu      sync.Mutex
-	stopped bool
-	empty   map[*answerSlot]struct{}
-	halt    context.Context
-	halted  context.CancelCauseFunc
-	batches sync.WaitGroup
-	writes  sync.WaitGroup
+	mu           sync.Mutex
+	stopped      bool
+	empty        map[*answerSlot]struct{}
+	acknowledged map[<-chan error]time.Time
+	halt         context.Context
+	halted       context.CancelCauseFunc
+	batches      sync.WaitGroup
+	writes       sync.WaitGroup
 }
 
 type answerSlot struct {
@@ -51,38 +53,36 @@ func (b *answerBook) addLocked(s *answerSlot) {
 	b.empty[s] = struct{}{}
 }
 
-func (s *answerSlot) give(err error) {
+func (s *answerSlot) give(read time.Time, err error) {
 	b := s.book
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.stopped {
 		err = ErrWindowStopped
 	}
-	b.giveLocked(s, err)
+	b.giveLocked(s, read, err)
 }
 
-func (b *answerBook) refuse(refusal error, beforeEnqueue *func()) <-chan error {
+func (b *answerBook) refuse(refusal error, hooks *windowTestHooks) <-chan error {
 	answer := make(chan error, 1)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.stopped {
 		refusal = unsentBy(ErrWindowStopped)
 	}
-	if beforeEnqueue != nil {
-		(*beforeEnqueue)()
-	}
+	hooks.beforeRefusalEnqueueForTest()
 	answer <- refusal
 	return answer
 }
 
-func (b *answerBook) cover(slots []*answerSlot) {
+func (b *answerBook) cover(slots []*answerSlot, read time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.stopped {
 		return
 	}
 	for _, s := range slots {
-		b.giveLocked(s, nil)
+		b.giveLocked(s, read, nil)
 	}
 }
 
@@ -93,15 +93,27 @@ func (b *answerBook) endBatch(slots []*answerSlot, outcome BatchOutcome) {
 		outcome = BatchOutcome{Sent: outcome.Sent, Err: ErrWindowStopped}
 	}
 	for i, s := range slots {
-		b.giveLocked(s, BatchItemAnswer(i, outcome))
+		b.giveLocked(s, time.Time{}, BatchItemAnswer(i, outcome))
 	}
 }
 
-func (b *answerBook) giveLocked(s *answerSlot, err error) {
+func (b *answerBook) giveLocked(s *answerSlot, read time.Time, err error) {
 	if _, empty := b.empty[s]; empty {
 		delete(b.empty, s)
+		if err == nil {
+			if b.acknowledged == nil {
+				b.acknowledged = make(map[<-chan error]time.Time)
+			}
+			b.acknowledged[s.answer] = read
+		}
 		s.answer <- err
 	}
+}
+
+func (b *answerBook) acknowledgedAt(answer <-chan error) time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.acknowledged[answer]
 }
 
 func (b *answerBook) write() (written func(), open bool) {
@@ -126,17 +138,28 @@ func (b *answerBook) batch(parent context.Context) (ctx context.Context, end fun
 	if b.stopped {
 		return nil, nil, false
 	}
-	if b.halt == nil {
-		b.halt, b.halted = context.WithCancelCause(context.Background())
-	}
+	halt := b.haltingLocked()
 	b.batches.Add(1)
 	ctx, cancel := context.WithCancelCause(parent)
-	unhalt := context.AfterFunc(b.halt, func() { cancel(ErrWindowStopped) })
+	unhalt := context.AfterFunc(halt, func() { cancel(ErrWindowStopped) })
 	return ctx, func() {
 		unhalt()
 		cancel(nil)
 		b.batches.Done()
 	}, true
+}
+
+func (b *answerBook) halting() context.Context {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.haltingLocked()
+}
+
+func (b *answerBook) haltingLocked() context.Context {
+	if b.halt == nil {
+		b.halt, b.halted = context.WithCancelCause(context.Background())
+	}
+	return b.halt
 }
 
 func (b *answerBook) stop() {
@@ -154,7 +177,7 @@ func (b *answerBook) stop() {
 	defer b.mu.Unlock()
 	for s := range b.empty {
 		if !s.batched {
-			b.giveLocked(s, ErrWindowStopped)
+			b.giveLocked(s, time.Time{}, ErrWindowStopped)
 		}
 	}
 }

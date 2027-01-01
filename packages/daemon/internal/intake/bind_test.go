@@ -53,11 +53,10 @@ func (s *unavailableStream) Consumer(ctx context.Context, name string) (jetstrea
 
 func TestABindWaitsOutJetStreamsTemporaryUnavailability(t *testing.T) {
 	t.Parallel()
-	js, stream, _ := freshJetStream(t)
+	_, stream := testJetStream(t)
 	if _, err := stream.CreateConsumer(context.Background(), jetstream.ConsumerConfig{Durable: "bound-after-two-refusals", AckPolicy: jetstream.AckExplicitPolicy}); err != nil {
 		t.Fatalf("create the consumer to bind: %v", err)
 	}
-	_ = js
 
 	twice := &unavailableStream{Stream: stream, fails: 2}
 	if _, err := bindConsumer(context.Background(), twice, "bound-after-two-refusals", 30*time.Second); err != nil {

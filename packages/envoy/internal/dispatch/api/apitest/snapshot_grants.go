@@ -5,6 +5,7 @@ package apitest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,11 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,6 +50,37 @@ func (h *AfterTheViewerRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ p
 	}
 }
 
+type AfterTheBatchOf struct {
+	SQL   string
+	Armed atomic.Bool
+	Ran   atomic.Bool
+	Act   func()
+}
+
+type batchOfKey struct{}
+
+func (*AfterTheBatchOf) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*AfterTheBatchOf) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (h *AfterTheBatchOf) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if slices.ContainsFunc(data.Batch.QueuedQueries, func(queued *pgx.QueuedQuery) bool { return queued.SQL == h.SQL }) {
+		return context.WithValue(ctx, batchOfKey{}, true)
+	}
+	return ctx
+}
+
+func (*AfterTheBatchOf) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (h *AfterTheBatchOf) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	if of, _ := ctx.Value(batchOfKey{}).(bool); of && h.Armed.CompareAndSwap(true, false) {
+		h.Act()
+		h.Ran.Store(true)
+	}
+}
+
 func TakeProjectFromTheReader(t *testing.T, database *store.Store, broker *events.Broker, project string) {
 	t.Helper()
 	if err := TakeProject(database, broker, project); err != nil {
@@ -63,9 +95,6 @@ func TakeProject(database *store.Store, broker *events.Broker, project string) e
 		return fmt.Errorf("begin the visibility write: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockRestriction(ctx, tx); err != nil {
-		return err
-	}
 	by := model.Actor{Kind: "user", ID: BrokerTestPerson}
 	if _, _, err := access.SetOwner(ctx, tx, broker, project, BrokerTestPerson, by); err != nil {
 		return fmt.Errorf("give %s to %s: %w", project, BrokerTestPerson, err)
@@ -81,7 +110,6 @@ func TakeProject(database *store.Store, broker *events.Broker, project string) e
 
 func SeedSnapshotReader(t *testing.T, database *store.Store) {
 	t.Helper()
-	storetest.TurnRowSecurityOn(t, database)
 	SeedExec(t, database, "the snapshot reader, a full member", `
 		insert into people (email, member_kind) values ($1, 'full')
 		on conflict (email) do update set member_kind = excluded.member_kind
@@ -107,12 +135,12 @@ func (h *BetweenTheStagesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 		return context.WithValue(ctx, relatedMatchKey{}, data.SQL == h.After)
 	}
 	switch data.SQL {
-	case core.RelatedKeywordMatchesQueryForTest:
+	case searchkit.RelatedKeywordMatchesQueryForTest:
 		if !h.Leg {
 			return context.WithValue(ctx, relatedMatchKey{}, true)
 		}
 		_, _ = testwait.ReceiveInHelper("betweenTheStagesReads", "the cross-project leg to read its grants", h.Acted)
-	case core.RelatedOtherProjectsSQLForTest:
+	case searchkit.RelatedOtherProjectsSQLForTest:
 		if h.Leg {
 			h.run()
 		}

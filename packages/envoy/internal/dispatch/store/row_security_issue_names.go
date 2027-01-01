@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -7,10 +9,6 @@ import (
 )
 
 var issueNameTables = []string{"issue_facts", "issue_filings"}
-
-func namesNoIssue(column string) string {
-	return "nullif(t." + column + ", '') is not null and " + noneOf(from{rowOf("issues", "p.key = t."+column)})
-}
 
 // beforeIssueNames gives the classes of a stage that runs before a stamp marks a row for the name of an issue that
 // nobody stores.
@@ -52,9 +50,9 @@ func RowSecurityIssueNamesSQL(classes RowSecurityList) (string, error) {
 		fmt.Fprintf(&again, "update public.%s t set root_key = t.root_key\nwhere t.target_project_keys is not null and (%s);\n", name, classes[name].NobodyWhen)
 	}
 	return `-- The daemon names the tree of an issue, and a session's title names the issue that it works on. Nothing checks either
--- name, so a row can hold the name of an issue that nobody stores. Such a row takes the marker '!': once something is
--- private, nobody reads it, and it is missing from the numbers of its project for everybody until it is written again
--- with the issue there. While everything is public nothing changes. The key is finished all the same, because one write
+-- name, so a row can hold the name of an issue that nobody stores. Such a row takes the marker '!': under the row
+-- policies nobody reads it once something is private, and it is missing from the numbers of its project for everybody
+-- until it is written again with the issue there. Where no policy judges a request, nothing changes. The key is finished all the same, because one write
 -- stores the figures of every project, and a refused row would hold back all of them.
 --
 -- The key fill passes over a row whose key is finished, so the updates have the new stamps judge the finished rows that

@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
@@ -19,7 +18,7 @@ var (
 // RequestRole, just before it is sent: each member of a batch and each statement of a transaction, with its text as it
 // goes to the database and its arguments. It leaves out what runs as the owner and the SQL that the store adds itself.
 // The arguments are the caller's data; an observer decides whether and where to retain them.
-// A test process calls it once, before it opens a pool. With no observer a pool sends its statements unwrapped.
+// A test process calls it once, before it opens a pool.
 func ObserveRequestStatementsForTest(observe func(ctx context.Context, sql string, args []any)) {
 	observeRequestStatement = observe
 }
@@ -41,11 +40,6 @@ type txObserver struct {
 	switchedToOwner bool
 }
 
-type observedTx struct {
-	pgx.Tx
-	observer txObserver
-}
-
 type requestObservation struct {
 	observe func(ctx context.Context, sql string, args []any)
 }
@@ -59,13 +53,6 @@ func (r requestObservation) observer(settings *viewerSettings, role *txRole) txO
 		return txObserver{}
 	}
 	return txObserver{observe: r.observe, role: role}
-}
-
-func (r requestObservation) observed(tx pgx.Tx, settings *viewerSettings) pgx.Tx {
-	if r.observe == nil {
-		return tx
-	}
-	return &observedTx{Tx: tx, observer: r.observer(settings, nil)}
 }
 
 func (r requestObservation) observeBatch(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) {
@@ -94,24 +81,4 @@ func (o *txObserver) seeBatch(ctx context.Context, batch *pgx.Batch) {
 	for _, query := range batch.QueuedQueries {
 		o.see(ctx, query.SQL, query.Arguments)
 	}
-}
-
-func (t *observedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	t.observer.see(ctx, sql, args)
-	return t.Tx.Query(ctx, sql, args...)
-}
-
-func (t *observedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	t.observer.see(ctx, sql, args)
-	return t.Tx.QueryRow(ctx, sql, args...)
-}
-
-func (t *observedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	t.observer.see(ctx, sql, args)
-	return t.Tx.Exec(ctx, sql, args...)
-}
-
-func (t *observedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	t.observer.seeBatch(ctx, batch)
-	return t.Tx.SendBatch(ctx, batch)
 }

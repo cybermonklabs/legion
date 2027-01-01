@@ -399,6 +399,19 @@ test("an approval request draws its mark, its document, Approve and Request chan
   }
 });
 
+test.each([
+  ["main", null],
+  ["page", "page"],
+] as const)("Show diff in the %s palette is marked with %p", (palette, mark) => {
+  const view = draw(<DashboardAskBody ask={approvalAsk() as AskWithTrees} palette={palette} />);
+  try {
+    const show = within(view.container).getByRole("button", { name: "Show diff" });
+    expect(show.getAttribute("data-palette")).toBe(mark);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an anchored ask draws its quote and its document, and a block ask its Open in document link", async () => {
   const anchored = draw(
     <Body
@@ -612,14 +625,14 @@ test("the first line draws the kind, the author and the time on a line of its ow
   }
 });
 
-test("the outline frame draws the question as plain rows: no header, quiet options, a one-line answer and small controls", async () => {
+test("the outline frame draws the question as plain rows: no header, quiet options, an answer box with no frame of its own and small controls", async () => {
   const outline = draw(<Body ask={openAsk()} frame="outline" />);
   try {
     const body = bodyOf(outline.container);
     const ship = await within(body).findByRole("radio", { name: "Ship" });
     expect(body.querySelector("[data-ask-header]")).toBe(null);
     expect(ship.className).toContain("size-3");
-    expect(body.querySelector("[data-ask-answer]")?.getAttribute("rows")).toBe("1");
+    expect(body.querySelector("[data-ask-answer]")?.hasAttribute("data-design-focus")).toBe(false);
     expect(body.querySelector("[data-ask-action]")?.className).toContain("min-h-[26px]");
   } finally {
     outline.unmount();
@@ -630,6 +643,7 @@ test("the outline frame draws the question as plain rows: no header, quiet optio
     const ship = await within(body).findByRole("radio", { name: "Ship" });
     expect(body.querySelector("[data-ask-header]")).not.toBe(null);
     expect(ship.className).toContain("size-4");
+    expect(body.querySelector("[data-ask-answer]")?.hasAttribute("data-design-focus")).toBe(true);
     expect(body.querySelector("[data-ask-action]")?.className).toContain("min-h-[42px]");
   } finally {
     block.unmount();
@@ -906,6 +920,25 @@ test("after a failed rewrite press, an ask read with a later rewrite shows that 
     rerender(<Body ask={updated} rewrite={rewrite} />);
     expect(await within(body).findByRole("button", { name: "Rewritten" })).toBeTruthy();
     expect(within(body).queryByRole("button", { name: "Rewrite failed" })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a Rewrite on a Dispatch with no model for it ends after one request, and its badge says why", async () => {
+  const user = userEvent.setup();
+  const reason = "this deployment sets no model group for Rewrite and Define";
+  const rewrite = mock(() =>
+    Promise.reject(new ApiError(503, { code: "REWRITE_NO_MODEL", error: reason }))
+  );
+  const view = draw(<Body ask={openAsk()} rewrite={rewrite} />);
+  try {
+    const body = bodyOf(view.container);
+    await user.click(within(body).getByRole("button", { name: "More actions" }));
+    await user.click(within(document.body).getByRole("menuitem", { name: "Rewrite" }));
+    const failed = await within(body).findByRole("button", { name: "Rewrite failed" });
+    expect(failed.getAttribute("title")).toContain(reason);
+    expect(rewrite).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
   }

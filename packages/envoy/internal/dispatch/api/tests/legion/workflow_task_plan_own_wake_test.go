@@ -15,7 +15,8 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -35,7 +36,7 @@ func TestArchitectSelectedTaskPlanWakesItsOwnIssueOnce(t *testing.T) {
 	testserver.SetDefaultRepository(t, source.Handler, project, "acme/source")
 	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 	holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
-	workflow := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source's plan task",
+	workflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source's plan task",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if workflow.PlanCustody == nil {
 		t.Fatalf("missing the source's plan task: %+v", workflow)
@@ -50,7 +51,7 @@ func TestArchitectSelectedTaskPlanWakesItsOwnIssueOnce(t *testing.T) {
 	architect := holder.Worker(t, "session-architect")
 	planID := uuid.NewString()
 	selection := map[string]any{"source": "default", "generation": 2, "tasks": []map[string]any{
-		{"id": "work", "role": "implementer"}, {"id": "check", "role": "tester"},
+		{"id": "work", "role": "implementer"}, apitest.GraphTester("check", "work"),
 	}}
 
 	before := apitest.EventHead(t, source.Database)
@@ -94,7 +95,7 @@ func ownIssueWakesAfter(t *testing.T, tour *testserver.RouteTour, client *envoyb
 	testwait.Until(t, fmt.Sprintf("publication of the %d events after %d", len(committed), after), func() (int, bool) {
 		var unpublished int
 		if err := tour.Database.Pool.QueryRow(t.Context(), `
-			select count(*) from events where id = any($1::bigint[]) and published_at is null
+			select count(*) from event_delivery where id = any($1::bigint[]) and published_at is null
 		`, committed).Scan(&unpublished); err != nil {
 			t.Fatalf("read publication of the events after %d: %v", after, err)
 		}

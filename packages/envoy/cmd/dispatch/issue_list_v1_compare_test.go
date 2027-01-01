@@ -18,8 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -27,8 +25,6 @@ import (
 )
 
 const v1CompareBaseServerEnv = "DISPATCH_BASE_SERVER"
-
-var v1RosterClaimant = issuelistseed.ID("roster", 1)
 
 const v1CompareSigningKey = "issue-list-v1-compare-signing-key"
 
@@ -144,7 +140,7 @@ func startV1Roster(t *testing.T, sessionRoutes []string) *v1Roster {
 	}
 	sessions := []session{
 		{SessionID: issuelistseed.ID("roster", 0), Title: "The implementer", Roles: []string{"implementer"}, Capabilities: []string{}, State: "live"},
-		{SessionID: v1RosterClaimant, Title: "The claimant", Roles: []string{}, Capabilities: []string{}, State: "unresponsive", LastSeen: issuelistseed.Epoch.Add(200 * 24 * time.Hour).UnixMilli()},
+		{SessionID: issuelistseed.ID("roster", 1), Title: "The claimant", Roles: []string{}, Capabilities: []string{}, State: "unresponsive", LastSeen: issuelistseed.Epoch.Add(200 * 24 * time.Hour).UnixMilli()},
 	}
 	third := len(sessionRoutes) / 3
 	for index, id := range sessionRoutes[:2*third] {
@@ -244,7 +240,7 @@ func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1
 }
 
 var v1AnswerHeaders = []string{
-	"Content-Type", "Content-Encoding", "ETag", "Cache-Control", "Vary", "Link", "Deprecation", "Sunset",
+	"Content-Type", "Content-Encoding", "ETag", "Cache-Control", "Vary", "Link", "Deprecation",
 	"Dispatch-As-Of", "Dispatch-As-Of-Absent", "Retry-After",
 }
 
@@ -286,7 +282,6 @@ func (c v1Comparison) difference() string {
 
 type v1Tally struct {
 	expected, read, identical int
-	identicalBodies           int
 	gzippedHead, gzippedBase  int
 	differences               []string
 }
@@ -294,9 +289,6 @@ type v1Tally struct {
 func (tally *v1Tally) add(c v1Comparison) {
 	if c.completed() {
 		tally.read++
-	}
-	if c.completed() && bytes.Equal(c.head.body, c.base.body) {
-		tally.identicalBodies++
 	}
 	if c.head.gzipped {
 		tally.gzippedHead++
@@ -313,8 +305,8 @@ func (tally *v1Tally) add(c v1Comparison) {
 
 func (tally *v1Tally) report(t *testing.T, what string) {
 	t.Helper()
-	t.Logf("%s: %d comparisons expected, %d read whole from both builds, %d raw-identical decoded bodies, %d matching status/header/body comparisons (%d of the head's answers and %d of the base's came in gzip)",
-		what, tally.expected, tally.read, tally.identicalBodies, tally.identical, tally.gzippedHead, tally.gzippedBase)
+	t.Logf("%s: %d comparisons expected, %d read whole from both builds, %d matching status/header/body comparisons (%d of the head's answers and %d of the base's came in gzip)",
+		what, tally.expected, tally.read, tally.identical, tally.gzippedHead, tally.gzippedBase)
 	if len(tally.differences) == 0 {
 		return
 	}
@@ -339,7 +331,7 @@ func startV1Pair(t *testing.T, databaseURL, baseServer string, roster *v1Roster,
 		}
 	})
 	pair.head.waitHealthy(t)
-	options.Binary = baseServer
+	options.Binary, options.EarlierBuild = baseServer, true
 	pair.base = startDispatchProcessWith(t, databaseURL, options)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -353,43 +345,6 @@ func startV1Pair(t *testing.T, databaseURL, baseServer string, roster *v1Roster,
 func (pair *v1Pair) compare(t *testing.T, read v1CompareRead) v1Comparison {
 	t.Helper()
 	return v1Comparison{read: read, head: pair.reader.read(t, pair.head, read), base: pair.reader.read(t, pair.base, read)}
-}
-
-func seedV1(t *testing.T, database *store.Store, what string, write func(ctx context.Context, tx pgx.Tx) error) {
-	t.Helper()
-	ctx := context.Background()
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
-			return err
-		}
-		return write(ctx, tx)
-	}); err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-}
-
-func execV1(t *testing.T, database *store.Store, what, statement string, arguments ...any) {
-	t.Helper()
-	seedV1(t, database, what, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, statement, arguments...)
-		return err
-	})
-}
-
-func writeV1Priority(t *testing.T, database *store.Store, id string, advancedBy ...string) {
-	t.Helper()
-	execV1(t, database, "write the priority "+id, `
-		insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		values ('priority', $1, 'priority', 'project', 'live', jsonb_build_object('title', $1::text, 'owner', 'person-0', 'rank', $1::text, 'description', ''),
-		        $2, '{"kind":"user","id":"person-0"}'::jsonb, 0)`, id, issuelistseed.Epoch)
-	execV1(t, database, "write the state of "+id+" and the issues that advance it", `
-		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select from_kind, from_id, kind, to_kind, to_id, $2::timestamptz, '{"kind":"user","id":"person-0"}'::jsonb, 0
-		from (
-			select 'priority' as from_kind, $1::text as from_id, 'state' as kind, 'value' as to_kind, 'live' as to_id
-			union all
-			select 'issue', key, 'advances', 'priority', $1 from unnest($3::text[]) key
-		) stated`, id, issuelistseed.Epoch, advancedBy)
 }
 
 func v1PriorityCursor(t *testing.T, reader *v1Reader, process *dispatchProcess, priority string) string {

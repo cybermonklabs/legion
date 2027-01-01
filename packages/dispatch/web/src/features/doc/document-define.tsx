@@ -1,8 +1,8 @@
-import { type ReactNode, type RefObject, useCallback, useRef, useState } from "react";
+import { type ComponentProps, type RefObject, useCallback, useRef, useState } from "react";
 
 import type { Artifact, Ask } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
-import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
+import { type DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
 import type { KeyBinding } from "../shell/keymap";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import type { EditorHandle } from "./editor";
@@ -37,7 +37,7 @@ export function useDocumentDefine(
   place: DefinitionPlace | undefined,
   asks: readonly Pick<Ask, "block_id" | "id">[],
   retryKey: string
-): { define: () => void; popover: ReactNode } {
+): { define: () => void; definition: ComponentProps<typeof DefinePopover> | undefined } {
   const [shown, setShown] = useState<
     { readonly place: DefinitionPlace; readonly words: SelectedWords } | undefined
   >(undefined);
@@ -62,18 +62,15 @@ export function useDocumentDefine(
   }, [root]);
   return {
     define,
-    popover:
-      shown === undefined ? null : (
-        <DefinePopover
-          column={shown.words.column}
-          onClose={() => setShown(undefined)}
-          place={shown.place}
-          range={shown.words.range}
-          rect={shown.words.rect}
-          retryKey={retryKey}
-          words={shown.words.words}
-        />
-      ),
+    definition:
+      shown === undefined
+        ? undefined
+        : {
+            ...shown.words,
+            onClose: () => setShown(undefined),
+            place: shown.place,
+            retryKey,
+          },
   };
 }
 

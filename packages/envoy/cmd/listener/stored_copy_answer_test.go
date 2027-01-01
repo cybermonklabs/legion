@@ -161,8 +161,14 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 		if status != http.StatusServiceUnavailable || retryAfter != "1" {
 			t.Fatalf("%s answered %d with Retry-After %q, want 503 with 1; body %s", what, status, retryAfter, raw)
 		}
-		if !strings.Contains(raw, `"error":"`+storedCopyUnreadablePrefix+": ") || strings.Contains(raw, `"event_id"`) {
-			t.Fatalf("%s answered %s, want the stored-copy error and no envelope", what, raw)
+		var refusal listenerwire.APIError
+		if err := json.Unmarshal([]byte(raw), &refusal); err != nil || refusal.Error == "" || strings.Contains(raw, `"event_id"`) {
+			t.Fatalf("%s answered %s (%v), want an error and no envelope", what, raw, err)
+		}
+		for _, private := range []string{"read sequence", "named no sequence", "duplicate verdict", "notifications.agent.", "holds nothing at sequence"} {
+			if strings.Contains(refusal.Error, private) {
+				t.Errorf("%s exposes a stored-copy diagnostic %q: %s", what, private, raw)
+			}
 		}
 		if outcome != string(outcomeStoredCopyUnreadable) {
 			t.Fatalf("%s was recorded %v, want %s", what, outcome, outcomeStoredCopyUnreadable)
@@ -212,16 +218,16 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 			t.Fatalf("the role send made %d forwards, want 1: answered at once, with no retry of the forward", forwards)
 		}
 		answer.requireNamed(t, "a role forward acknowledged with no sequence", "ses_no_copy_sender")
-		requireCode(t, "a first role forward acknowledged with no sequence", answer, "")
+		requireCode(t, "a first role forward acknowledged with no sequence", answer, listenerwire.CodeStoredCopyUnread)
 	})
 
-	t.Run("control: a first role forward acknowledged as a duplicate whose copy cannot be read carries no code", func(t *testing.T) {
+	t.Run("control: a first role forward acknowledged as a duplicate whose copy cannot be read says stored_copy_unread, not maybe_stored", func(t *testing.T) {
 		answer, forwards := roleSend(t, func(int) (bus.StoredAck, error) { return unreadable, nil })
 		requireUnread(t, "a first role forward whose duplicate cannot be read", answer.status, answer.retryAfter, answer.raw, answer.line["outcome"])
 		if forwards != 1 {
 			t.Fatalf("the role send made %d forwards, want 1", forwards)
 		}
-		requireCode(t, "a first role forward whose duplicate cannot be read", answer, "")
+		requireCode(t, "a first role forward whose duplicate cannot be read", answer, listenerwire.CodeStoredCopyUnread)
 	})
 
 	for _, row := range []struct {

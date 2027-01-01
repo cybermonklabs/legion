@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -23,7 +25,7 @@ func TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation(t *
 				values ('broker-alpha', 'ALPHA', true, '{}')`)
 
 			turnRowSecurityOnForTest(t, database)
-			request, err := OpenRequestPool(ctx, database.Pool)
+			request, err := openRequestPoolAtItsShare(ctx, database.Pool)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -81,7 +83,7 @@ func TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation(t *
 				}
 			}
 
-			if err := database.FillKeys(ctx, discardLog); err != nil {
+			if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 				t.Fatalf("FillKeys after BRK creation: %v", err)
 			}
 			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, unplacedID),

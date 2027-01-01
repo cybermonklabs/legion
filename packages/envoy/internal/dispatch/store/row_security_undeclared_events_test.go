@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -84,7 +86,7 @@ func TestAnEventWithoutAnOwnerIsReadWithItsItem(t *testing.T) {
 		switch {
 		case strings.HasPrefix(eventType, "message."):
 			about = fmt.Sprintf(`, "message_id": "7a000000-0000-4000-8000-00000000000%d"`, side)
-		case eventType == "step.recorded" || eventType == "plan.recorded":
+		case eventType == "step.recorded" || eventType == "plan.recorded" || eventType == "check_in.reminded":
 			about = fmt.Sprintf(`, "issue": "KEYCASE-%d"`, side)
 		case eventType == "references.published":
 			about = fmt.Sprintf(`, "artifact_id": "7b000000-0000-4000-8000-00000000000%d", "version": 1`, side)
@@ -167,7 +169,7 @@ func TestAnEventOfAnUndeclaredTypeIsReadByWhoeverSeesEveryProject(t *testing.T) 
 	changeRow(t, database, `delete from key_fills`)
 	changeRow(t, database, `set session_replication_role = replica; `+write+`; reset session_replication_role`)
 	contentWant(t, database, `select count(*)::text from events where target_project_keys is null`, "3")
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	if done, err := database.KeyFillsDone(t.Context()); err != nil || !done {
@@ -225,7 +227,7 @@ func TestANoticeIsReadByWhoeverSeesEveryProject(t *testing.T) {
 	changeRow(t, database, `delete from events`)
 	changeRow(t, database, `delete from key_fills`)
 	changeRow(t, database, `set session_replication_role = replica; `+notices(4000000)+`; `+named(4000000)+`; reset session_replication_role`)
-	if err := database.FillKeys(context.Background(), discardLog); err != nil {
+	if err := database.fillKeys(context.Background(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	requireRowSecurityExpectedKeys(t, database, []string{"events"})

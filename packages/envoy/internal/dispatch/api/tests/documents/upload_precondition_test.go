@@ -3,22 +3,20 @@
 package documents_test
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -26,6 +24,18 @@ func uploadBaseHandler(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	return handler, database
+}
+
+type uploadRoute struct{ name, version, target string }
+
+func uploadRoutes(issueKey string) []uploadRoute {
+	var routes []uploadRoute
+	for _, version := range []string{"v1", "v2"} {
+		routes = append(routes,
+			uploadRoute{version + " to an issue", version, "/api/" + version + "/issues/" + issueKey + "/artifacts"},
+			uploadRoute{version + " to a project", version, "/api/" + version + "/projects/TEST/artifacts"})
+	}
+	return routes
 }
 
 func TestUploadReplacingADocumentTakesTheBaseItNames(t *testing.T) {
@@ -61,7 +71,7 @@ func TestMultipartUploadNamesItsBaseInItsForm(t *testing.T) {
 	handler, database := uploadBaseHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
 	artifactID := testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
-	target := "/api/v1/issues/" + issue.Key + "/artifacts"
+	target := "/api/v2/issues/" + issue.Key + "/artifacts"
 	versionsBefore := apitest.UploadedVersionCount(t, database, artifactID)
 
 	malformed := apitest.MultipartRequest(t, handler, target, map[string]string{"name": "notes.md", "precondition": "not json"},
@@ -89,7 +99,7 @@ func TestAMemberNeitherUploadShapeDeclaresIsIgnoredAndAMisspelledTokenIsRefused(
 	handler, database := uploadBaseHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
 	artifactID := testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
-	target := "/api/v1/issues/" + issue.Key + "/artifacts"
+	target := "/api/v2/issues/" + issue.Key + "/artifacts"
 
 	base := apitest.UploadBase(t, handler, artifactID)
 	versionsBefore := apitest.UploadedVersionCount(t, database, artifactID)
@@ -183,70 +193,105 @@ func TestUploadNamingABaseBehindTheDocumentIsRefusedAndWritesNothing(t *testing.
 	}
 }
 
-func uploadFromClient(t *testing.T, handler http.Handler, issueKey string, body map[string]any, form map[string]string, content string) *httptest.ResponseRecorder {
-	t.Helper()
-	var request *http.Request
-	if form == nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			t.Fatalf("encode the upload: %v", err)
-		}
-		request = httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", bytes.NewReader(encoded))
-		request.Header.Set("Content-Type", "application/json")
-	} else {
-		encoded, bodyType, err := apitest.MultipartUpload(form, form["name"], "text/markdown", []byte(content))
-		if err != nil {
-			t.Fatalf("encode the upload: %v", err)
-		}
-		request = httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", encoded)
-		request.Header.Set("Content-Type", bodyType)
-	}
-	request.Header.Set("X-Dispatch-User", "alice")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response
-}
-
-func TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
+func TestUploadReplacingADocumentWithNoTokenIsRefusedAndLogged(t *testing.T) {
 	t.Parallel()
-	registry := metrics.New()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Metrics: registry})
+	const refusalLine = "dispatch: refused an upload that names no version of the document it replaces"
+	logs, logger := apitest.ServerLog()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Logger: logger})
 	issue := apitest.CreateArtifactIssue(t, handler)
-	artifactID := testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
-	if sample, want := apitest.CounterSampleLine(t, registry, api.UnguardedReplacementsMetricForTest), api.UnguardedReplacementsMetricForTest+" 0"; sample != want {
-		t.Fatalf("after a first upload the counter reads %q, want %q: no replacement counted", sample, want)
+	ofProject := testserver.CreateProjectDocument(t, handler, "TEST", "notes.md", "# Notes\n\nbefore\n")
+	owners := []struct{ name, path, document string }{
+		{"an issue", "/issues/" + issue.Key, testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")},
+		{"a project", "/projects/TEST", ofProject.ID},
 	}
-
-	for _, upload := range []struct {
-		shape, markdown string
-		form            map[string]string
+	sendJSON := func(login, target, content string, base map[string]string, members map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		body := map[string]any{"name": "notes.md", "content": content}
+		maps.Copy(body, members)
+		if base != nil {
+			body["precondition"] = base
+		}
+		return apitest.DispatchRequest(t, handler, http.MethodPost, target, body, login)
+	}
+	sendForm := func(login, target, content string, base map[string]string, members map[string]string) *httptest.ResponseRecorder {
+		t.Helper()
+		fields := map[string]string{"name": "notes.md"}
+		maps.Copy(fields, members)
+		if base != nil {
+			fields["precondition"] = apitest.EncodeUploadBase(t, base)
+		}
+		return apitest.MultipartRequest(t, handler, target, fields, "notes.md", "text/markdown", []byte(content), login)
+	}
+	shapes := []struct {
+		name string
+		send func(login, target, content string, base map[string]string) *httptest.ResponseRecorder
 	}{
-		{shape: "inline", markdown: "# Notes\n\ninline\n"},
-		{shape: "multipart", markdown: "# Notes\n\nform\n", form: map[string]string{"name": "notes.md"}},
-	} {
-		versionsBefore := apitest.UploadedVersionCount(t, database, artifactID)
-		answer := uploadFromClient(t, handler, issue.Key,
-			map[string]any{"name": "notes.md", "content": upload.markdown}, upload.form, upload.markdown)
-		if answer.Code != http.StatusCreated {
-			t.Fatalf("the %s replacement naming no token = %d (want 201), body=%s", upload.shape, answer.Code, answer.Body.String())
-		}
-		if after := apitest.UploadedVersionCount(t, database, artifactID); after != versionsBefore+1 {
-			t.Fatalf("the %s replacement naming no token left %d versions, want %d", upload.shape, after, versionsBefore+1)
-		}
-		if read := apitest.ReadDocumentPrecondition(t, handler, artifactID); read.Markdown != upload.markdown {
-			t.Fatalf("the document after the %s replacement naming no token = %q, want %q", upload.shape, read.Markdown, upload.markdown)
-		}
+		{"JSON", func(login, target, content string, base map[string]string) *httptest.ResponseRecorder {
+			return sendJSON(login, target, content, base, nil)
+		}},
+		{"JSON with a delete count", func(login, target, content string, base map[string]string) *httptest.ResponseRecorder {
+			return sendJSON(login, target, content, base, map[string]any{"delete_count": 0})
+		}},
+		{"multipart", func(login, target, content string, base map[string]string) *httptest.ResponseRecorder {
+			return sendForm(login, target, content, base, nil)
+		}},
+		{"multipart with a delete count", func(login, target, content string, base map[string]string) *httptest.ResponseRecorder {
+			return sendForm(login, target, content, base, map[string]string{"delete_count": "0"})
+		}},
 	}
+	uploads := 0
+	for _, version := range []string{"v1", "v2"} {
+		for _, owner := range owners {
+			for _, shape := range shapes {
+				uploads++
+				content := fmt.Sprintf("# Notes\n\nupload %d\n", uploads)
+				t.Run(version+" "+shape.name+" to "+owner.name, func(t *testing.T) {
+					target := "/api/" + version + owner.path + "/artifacts"
+					before := apitest.ReadDocumentPrecondition(t, handler, owner.document)
+					versionsBefore := apitest.UploadedVersionCount(t, database, owner.document)
+					loggedBefore := logs.Lines(refusalLine)
 
-	guarded := apitest.PostUpload(t, handler, issue.Key, map[string]any{
-		"name": "notes.md", "content": "# Notes\n\nguarded\n", "precondition": apitest.UploadBase(t, handler, artifactID),
-	})
-	if guarded.Code != http.StatusCreated {
-		t.Fatalf("the replacement naming the live token = %d (want 201), body=%s", guarded.Code, guarded.Body.String())
-	}
+					refused := shape.send("bob", target, content, nil)
+					code, message := testserver.RefusalOf(t, refused)
+					if want := apitest.PreconditionRequiredStatus(version); refused.Code != want || code != "PRECONDITION_REQUIRED" {
+						t.Fatalf("a replacement naming no token = %d %s, want %d PRECONDITION_REQUIRED: %s", refused.Code, code, want, refused.Body.String())
+					}
+					for _, want := range []string{`"notes.md"`, "`dispatch doc-read`", "`Document token: sha256:…`", `--precondition-json '{"document":"sha256:…"}'`, "`precondition`"} {
+						if !strings.Contains(message, want) {
+							t.Errorf("the refusal = %q, want it to name %s", message, want)
+						}
+					}
+					if after := apitest.UploadedVersionCount(t, database, owner.document); after != versionsBefore {
+						t.Errorf("the refused upload wrote: %d versions, want the %d standing before it", after, versionsBefore)
+					}
+					if after := apitest.ReadDocumentPrecondition(t, handler, owner.document); after.Markdown != before.Markdown || after.Token != before.Token {
+						t.Errorf("the document after the refused upload = %q (%s), want it as it was, %q (%s)", after.Markdown, after.Token, before.Markdown, before.Token)
+					}
+					logged := strings.TrimPrefix(logs.Lines(refusalLine), loggedBefore)
+					if strings.Count(logged, "\n") != 1 {
+						t.Fatalf("the refusal logged %q, want one line", logged)
+					}
+					want := fmt.Sprintf("level=INFO msg=%q artifact=%s caller_kind=user caller=bob\n", refusalLine, owner.document)
+					if _, line, _ := strings.Cut(logged, " "); line != want {
+						t.Errorf("the refusal logged %q, want after its time %q alone: the document by its id, and who sent it", logged, want)
+					}
 
-	if sample, want := apitest.CounterSampleLine(t, registry, api.UnguardedReplacementsMetricForTest), api.UnguardedReplacementsMetricForTest+" 2"; sample != want {
-		t.Fatalf("the counter reads %q, want %q: the two replacements naming no token, and not the one naming a token", sample, want)
+					taken := shape.send("alice", target, content, apitest.UploadBase(t, handler, owner.document))
+					if taken.Code != http.StatusCreated {
+						t.Fatalf("the upload sent again naming the token the document has = %d, want 201: %s", taken.Code, taken.Body.String())
+					}
+					if after := apitest.ReadDocumentPrecondition(t, handler, owner.document); after.Markdown != content {
+						t.Errorf("the document after the upload that names its version = %q, want %q", after.Markdown, content)
+					}
+					if after := apitest.UploadedVersionCount(t, database, owner.document); after != versionsBefore+1 {
+						t.Errorf("the upload that names its version left %d versions, want %d", after, versionsBefore+1)
+					}
+					if logged := strings.TrimPrefix(logs.Lines(refusalLine), loggedBefore); strings.Count(logged, "\n") != 1 {
+						t.Errorf("the upload that names its version logged a refusal: %q", logged)
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -254,20 +299,20 @@ func TestFirstUploadOfANameNoArtifactHoldsNeedsNoToken(t *testing.T) {
 	t.Parallel()
 	handler, _ := uploadBaseHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-
-	created := apitest.PostUpload(t, handler, issue.Key, map[string]any{"name": "fresh.md", "content": "# Fresh\n"})
-	if created.Code != http.StatusCreated {
-		t.Fatalf("first upload of a name no artifact holds = %d (want 201), body=%s", created.Code, created.Body.String())
-	}
-	upload := apitest.DecodeBody[struct {
-		Artifact model.Artifact `json:"artifact"`
-		Version  model.Version  `json:"version"`
-	}](t, created)
-	if upload.Version.Number != 1 {
-		t.Fatalf("first upload wrote version %d, want 1", upload.Version.Number)
-	}
-	if read := apitest.ReadDocumentPrecondition(t, handler, upload.Artifact.ID); read.Markdown != "# Fresh\n" {
-		t.Fatalf("the created document = %q, want the uploaded text", read.Markdown)
+	for _, route := range uploadRoutes(issue.Key) {
+		t.Run(route.name, func(t *testing.T) {
+			created := apitest.DispatchRequest(t, handler, http.MethodPost, route.target, map[string]any{"name": route.version + "-fresh.md", "content": "# Fresh\n"}, "alice")
+			if created.Code != http.StatusCreated {
+				t.Fatalf("first upload of a name no artifact holds = %d (want 201), body=%s", created.Code, created.Body.String())
+			}
+			upload := apitest.DecodeBody[apitest.UploadedArtifact](t, created)
+			if upload.Version.Number != 1 {
+				t.Fatalf("first upload wrote version %d, want 1", upload.Version.Number)
+			}
+			if read := apitest.ReadDocumentPrecondition(t, handler, upload.Artifact.ID); read.Markdown != "# Fresh\n" {
+				t.Fatalf("the created document = %q, want the uploaded text", read.Markdown)
+			}
+		})
 	}
 }
 
@@ -310,21 +355,25 @@ func TestFileUploadNeedsNoBase(t *testing.T) {
 	t.Parallel()
 	handler, _ := uploadBaseHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	path := "/api/v1/issues/" + issue.Key + "/artifacts"
-	fields := map[string]string{"name": "diagram.png"}
-
-	created := apitest.MultipartRequest(t, handler, path, fields, "diagram.png", "image/png", []byte("\x89PNG\r\n\x1a\nfirst"), "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("first upload of the file = %d (want 201), body=%s", created.Code, created.Body.String())
-	}
-	replaced := apitest.MultipartRequest(t, handler, path, fields, "diagram.png", "image/png", []byte("\x89PNG\r\n\x1a\nsecond"), "alice")
-	if replaced.Code != http.StatusCreated {
-		t.Fatalf("a file replaced naming no base = %d (want 201), body=%s", replaced.Code, replaced.Body.String())
-	}
-	if version := apitest.DecodeBody[struct {
-		Version model.Version `json:"version"`
-	}](t, replaced).Version; version.Number != 2 {
-		t.Fatalf("the replacing file upload wrote version %d, want 2", version.Number)
+	for _, route := range uploadRoutes(issue.Key) {
+		for _, file := range apitest.UploadedFiles {
+			t.Run(route.name+", a "+file.Word, func(t *testing.T) {
+				upload := func(content []byte, number int) {
+					t.Helper()
+					name := route.version + "-" + file.Name
+					stored := apitest.MultipartRequest(t, handler, route.target,
+						map[string]string{"name": name}, name, file.ContentType, content, "alice")
+					if stored.Code != http.StatusCreated {
+						t.Fatalf("the upload of %s's version %d naming no base = %d (want 201), body=%s", name, number, stored.Code, stored.Body.String())
+					}
+					if wrote := apitest.DecodeBody[apitest.UploadedArtifact](t, stored).Version.Number; wrote != number {
+						t.Fatalf("the upload of %s wrote version %d, want %d", name, wrote, number)
+					}
+				}
+				upload(file.First, 1)
+				upload(file.Second, 2)
+			})
+		}
 	}
 }
 
@@ -356,28 +405,54 @@ func TestRepeatedUploadUnderOneKeyIsAnsweredByItsFirstCall(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	artifactID := testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
+	for _, route := range uploadRoutes(issue.Key) {
+		notes, fresh := route.version+"-notes.md", route.version+"-fresh.md"
+		seeded := apitest.DispatchRequest(t, handler, http.MethodPost, route.target, map[string]any{"name": notes, "content": "# Notes\n\nbefore\n"}, "alice")
+		if seeded.Code != http.StatusCreated {
+			t.Fatalf("seed %s: status=%d want 201, body=%s", notes, seeded.Code, seeded.Body.String())
+		}
+		base := apitest.UploadBase(t, handler, apitest.DecodeBody[apitest.UploadedArtifact](t, seeded).Artifact.ID)
+		for _, upload := range []struct {
+			name     string
+			body     map[string]any
+			anew     int
+			anewCode string
+		}{
+			{"a replacement that names its version", map[string]any{"name": notes, "content": "# Notes\n\nafter\n", "precondition": base},
+				http.StatusConflict, "PRECONDITION_FAILED"},
+			{"a creation that names no version", map[string]any{"name": fresh, "content": "# Fresh\n"},
+				apitest.PreconditionRequiredStatus(route.version), "PRECONDITION_REQUIRED"},
+		} {
+			t.Run(route.name+", "+upload.name, func(t *testing.T) {
+				key := strings.ReplaceAll(route.name+" "+upload.name, " ", "-")
+				first := apitest.KeyedRequest(t, handler, http.MethodPost, route.target, upload.body, "alice", key)
+				if first.Code != http.StatusCreated {
+					t.Fatalf("the keyed upload = %d (want 201), body=%s", first.Code, first.Body.String())
+				}
+				artifactID := apitest.DecodeBody[apitest.UploadedArtifact](t, first).Artifact.ID
+				versionsAfterFirst := apitest.UploadedVersionCount(t, database, artifactID)
 
-	body := map[string]any{
-		"name": "notes.md", "content": "# Notes\n\nafter\n", "precondition": apitest.UploadBase(t, handler, artifactID),
-	}
-	target := "/api/v1/issues/" + issue.Key + "/artifacts"
-	first := apitest.KeyedRequest(t, handler, http.MethodPost, target, body, "alice", "upload-notes-2")
-	if first.Code != http.StatusCreated {
-		t.Fatalf("the keyed upload = %d (want 201), body=%s", first.Code, first.Body.String())
-	}
-	versionsAfterFirst := apitest.UploadedVersionCount(t, database, artifactID)
+				repeat := apitest.KeyedRequest(t, handler, http.MethodPost, route.target, upload.body, "alice", key)
+				if repeat.Code != http.StatusCreated || !apitest.Replayed(repeat) {
+					t.Fatalf("the repeat under the same key = %d (replayed %t), want the first call's stored 201, body=%s",
+						repeat.Code, apitest.Replayed(repeat), repeat.Body.String())
+				}
+				if repeat.Body.String() != first.Body.String() {
+					t.Fatalf("the repeat answered %s, want the first call's own answer %s", repeat.Body.String(), first.Body.String())
+				}
+				if after := apitest.UploadedVersionCount(t, database, artifactID); after != versionsAfterFirst {
+					t.Fatalf("the repeat wrote: %d versions, want the %d its first call left", after, versionsAfterFirst)
+				}
 
-	repeat := apitest.KeyedRequest(t, handler, http.MethodPost, target, body, "alice", "upload-notes-2")
-	if repeat.Code != http.StatusCreated || !apitest.Replayed(repeat) {
-		t.Fatalf("the repeat under the same key = %d (replayed %t), want the first call's stored 201, body=%s",
-			repeat.Code, apitest.Replayed(repeat), repeat.Body.String())
-	}
-	if repeat.Body.String() != first.Body.String() {
-		t.Fatalf("the repeat answered %s, want the first call's own answer %s", repeat.Body.String(), first.Body.String())
-	}
-	if after := apitest.UploadedVersionCount(t, database, artifactID); after != versionsAfterFirst {
-		t.Fatalf("the repeat wrote: %d versions, want the %d its first call left", after, versionsAfterFirst)
+				anew := apitest.KeyedRequest(t, handler, http.MethodPost, route.target, upload.body, "alice", key+"-anew")
+				if code, _ := testserver.RefusalOf(t, anew); anew.Code != upload.anew || code != upload.anewCode {
+					t.Fatalf("the same upload under a new key = %d %s, want %d %s: %s", anew.Code, code, upload.anew, upload.anewCode, anew.Body.String())
+				}
+				if after := apitest.UploadedVersionCount(t, database, artifactID); after != versionsAfterFirst {
+					t.Fatalf("the upload under a new key wrote: %d versions, want %d", after, versionsAfterFirst)
+				}
+			})
+		}
 	}
 }
 
@@ -394,39 +469,33 @@ func projectUploadBaseHandler(t *testing.T) (http.Handler, *store.Store) {
 
 func TestUploadReplacingAProjectDocumentHoldsTheBaseItNames(t *testing.T) {
 	t.Parallel()
-	const target = "/api/v1/projects/TEST/artifacts"
+	sendJSON := func(t *testing.T, handler http.Handler, target string, base map[string]string, content string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.DispatchRequest(t, handler, http.MethodPost, target, map[string]any{
+			"name": "notes.md", "content": content, "precondition": base,
+		}, "alice")
+	}
+	sendForm := func(t *testing.T, handler http.Handler, target string, base map[string]string, content string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.MultipartRequest(t, handler, target,
+			map[string]string{"name": "notes.md", "precondition": apitest.EncodeUploadBase(t, base)},
+			"notes.md", "text/markdown", []byte(content), "alice")
+	}
 	for _, test := range []struct {
-		name   string
-		upload func(t *testing.T, handler http.Handler, base map[string]string, content string) *httptest.ResponseRecorder
+		name, target string
+		upload       func(t *testing.T, handler http.Handler, target string, base map[string]string, content string) *httptest.ResponseRecorder
 	}{
-		{
-			name: "the JSON body",
-			upload: func(t *testing.T, handler http.Handler, base map[string]string, content string) *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, handler, http.MethodPost, target, map[string]any{
-					"name": "notes.md", "content": content, "precondition": base,
-				}, "alice")
-			},
-		},
-		{
-			name: "the multipart form",
-			upload: func(t *testing.T, handler http.Handler, base map[string]string, content string) *httptest.ResponseRecorder {
-				t.Helper()
-				encoded, err := json.Marshal(base)
-				if err != nil {
-					t.Fatalf("encode the upload's base: %v", err)
-				}
-				return apitest.MultipartRequest(t, handler, target,
-					map[string]string{"name": "notes.md", "precondition": string(encoded)},
-					"notes.md", "text/markdown", []byte(content), "alice")
-			},
-		},
+		{"v1, the JSON body", "/api/v1/projects/TEST/artifacts", sendJSON},
+		{"v1, the multipart form", "/api/v1/projects/TEST/artifacts", sendForm},
+		{"v2, the JSON body", "/api/v2/projects/TEST/artifacts", sendJSON},
+		{"v2, the multipart form", "/api/v2/projects/TEST/artifacts", sendForm},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			handler, database := projectUploadBaseHandler(t)
 			artifactID := testserver.CreateProjectDocument(t, handler, "TEST", "notes.md", "# Notes\n\nbefore\n").ID
 
 			base := apitest.UploadBase(t, handler, artifactID)
-			replaced := test.upload(t, handler, base, "# Notes\n\nfirst\n")
+			replaced := test.upload(t, handler, test.target, base, "# Notes\n\nfirst\n")
 			if replaced.Code != http.StatusCreated {
 				t.Fatalf("project upload naming the live base = %d (want 201) sending %q, body=%s", replaced.Code, base["document"], replaced.Body.String())
 			}
@@ -436,7 +505,7 @@ func TestUploadReplacingAProjectDocumentHoldsTheBaseItNames(t *testing.T) {
 			}
 			versionsBefore := apitest.UploadedVersionCount(t, database, artifactID)
 
-			refused := test.upload(t, handler, base, "# Notes\n\nsecond\n")
+			refused := test.upload(t, handler, test.target, base, "# Notes\n\nsecond\n")
 			if refused.Code != http.StatusConflict {
 				t.Fatalf("project upload naming a base behind the document = %d (want 409) sending %q, body=%s", refused.Code, base["document"], refused.Body.String())
 			}
@@ -476,18 +545,20 @@ func TestConcurrentUploadsOfOneBaseLandTheFirstAndRefuseTheSecond(t *testing.T) 
 	f.Persistence.HoldNextAppend()
 	firsts := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		firsts <- f.Request(ctx, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]any{
+		firsts <- f.Request(ctx, http.MethodPost, "/api/v2/projects/TEST/artifacts", map[string]any{
 			"name": f.Document.Name, "content": "before\n\nfirst", "precondition": base,
 		})
 	}()
 	f.Persistence.WaitHeld(t)
 	seconds := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		seconds <- f.Request(ctx, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]any{
+		seconds <- f.Request(ctx, http.MethodPost, "/api/v2/projects/TEST/artifacts", map[string]any{
 			"name": f.Document.Name, "content": "before\n\nsecond", "precondition": base,
 		})
 	}()
-	f.WaitForWriteToEngage(t)
+	if response, early := storetest.AwaitWriterInMemory(t, f.Database, "the second upload of the base", seconds); early {
+		t.Fatalf("the second upload answered while the first was held: status=%d body=%s", response.Code, response.Body.String())
+	}
 	f.Persistence.Release()
 
 	first := apitest.AwaitWithin(t, firsts, cancel, "the first upload of the base")

@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -49,7 +49,7 @@ func TestThePullRequestsThatAMergeBotTextNamesChangeNoAnswerAndNoNotice(t *testi
 	}
 	read := func() (texts []string) {
 		t.Helper()
-		for _, route := range []string{"groups", "staging", "journal", "tree-checks"} {
+		for _, route := range []string{"groups", "staging", "journal"} {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/"+route+"?repo="+repo+"&day=2026-12-07", nil, "alice")
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s = %d %s, want 200", route, response.Code, response.Body.String())
@@ -60,7 +60,7 @@ func TestThePullRequestsThatAMergeBotTextNamesChangeNoAnswerAndNoNotice(t *testi
 		if err != nil || len(untold) != 1 {
 			t.Fatalf("the departures to tell are %+v, %v; want one", untold, err)
 		}
-		notice, err := api.MergeBotTellBodyForTest(untold[0], mergebot.ModeLand)
+		notice, err := delivery.MergeBotTellBodyForTest(untold[0], mergebot.ModeLand)
 		if err != nil {
 			t.Fatal(err)
 		}

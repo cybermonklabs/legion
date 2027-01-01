@@ -53,8 +53,8 @@ type AttributeAttributes struct {
 
 func (AttributeAttributes) HasSupertag(name string) bool { return name == KindAttribute }
 
-func Read(ctx context.Context, db Beginner) (pmdoc.BlockSchema, error) {
-	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+func Read(ctx context.Context, db store.Snapshots) (pmdoc.BlockSchema, error) {
+	tx, err := db.Snapshot(ctx)
 	if err != nil {
 		return pmdoc.BlockSchema{}, fmt.Errorf("begin the block schema read: %w", err)
 	}
@@ -92,16 +92,12 @@ func schemaReadOptions(version int) []graphstore.AttributeReadOption {
 	return nil
 }
 
-type Beginner interface {
-	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
-}
-
 func read(ctx context.Context, q store.Queryer, version int, options []graphstore.AttributeReadOption) (pmdoc.BlockSchema, error) {
 	attributes, err := readAttributeNodes(ctx, q, options)
 	if err != nil {
 		return pmdoc.BlockSchema{}, err
 	}
-	attributeNodesRead()
+	afterAttributeNodesReadForTest()
 	supertags, err := graphstore.NodesOfKind[SupertagAttributes](ctx, q, KindSupertag, options...)
 	if err != nil {
 		return pmdoc.BlockSchema{}, err
@@ -171,14 +167,14 @@ func heldAttributes(nodes []graphstore.Node) map[string]AttributeAttributes {
 }
 
 func typeAttributes(ctx context.Context, q store.Queryer, name string, held map[string]AttributeAttributes) (pmdoc.BlockAttributes, error) {
-	tuples, err := graphstore.CurrentIn(ctx, q, KindSupertag, name, []string{TupleAttributeOf})
+	links, err := graphstore.LinksIn(ctx, q, KindSupertag, name, []string{TupleAttributeOf})
 	if err != nil {
 		return nil, err
 	}
 	var tied []string
-	for _, tuple := range tuples {
-		if tuple.FromKind == KindAttribute {
-			tied = append(tied, tuple.FromID)
+	for _, link := range links {
+		if link.FromKind == KindAttribute {
+			tied = append(tied, link.FromID)
 		}
 	}
 	ordered := orderedAttributes(tied, held)

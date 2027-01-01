@@ -15,21 +15,13 @@ const GithubCheckRun = "check_run"
 
 const GithubCheckSuite = "check_suite"
 
-const githubCIToken = "ci"
-
-const GithubCIRepair = "repair"
-
-func GithubCIRepairSubject(owner, repo string) string {
-	return GithubSubject(owner, repo, githubCIToken) + "." + GithubCIRepair
-}
-
 var dispatchCIEvents = []string{GithubWorkflowJob, GithubWorkflowRun, GithubCheckRun, GithubCheckSuite, GithubStatusKind}
 
 // DispatchCIFilterSubjects are the filter subjects of Dispatch's durable dispatch-ci on the
 // notification stream (bus.DispatchCIDurableConfig): its CI deliveries, receipts, and repair answers.
 // Each call returns a fresh slice.
 func DispatchCIFilterSubjects() []string {
-	prefix := GithubTopicPrefix + "*.*." + githubCIToken + "."
+	prefix := GithubTopicPrefix + "*.*." + GithubCIKind + "."
 	filters := make([]string, 0, len(dispatchCIEvents)+2)
 	for _, event := range dispatchCIEvents {
 		filters = append(filters, prefix+event+".>")
@@ -44,6 +36,27 @@ func CILaneKind(kind string) bool {
 }
 
 const CIRepairSource = "dispatch-repair"
+
+const BuildTargetReportsKind = "build_target_reports"
+
+const (
+	BuildTargetReportChunkBytes = 32 << 10
+	MaxBuildTargetReportChunks  = (1 << 30) / BuildTargetReportChunkBytes
+)
+
+// BuildTargetReportChunk is a byte range of the JSON batch from one accepted staging run.
+type BuildTargetReportChunk struct {
+	Run    string `json:"run"`
+	Digest string `json:"digest"`
+	Index  int    `json:"index"`
+	Count  int    `json:"count"`
+	Data   []byte `json:"data"`
+}
+
+// MessageID identifies a segment even when it is published again after a restart.
+func (c BuildTargetReportChunk) MessageID(repo string) string {
+	return fmt.Sprintf("build-target-reports:%s:%s:%s:%d", repo, c.Run, c.Digest, c.Index)
+}
 
 const (
 	RepairOverdue     = "overdue"
@@ -230,8 +243,9 @@ func rawObject(body json.RawMessage) json.RawMessage {
 // Republishing an answer keeps its ID; distinct objects in the same pass have distinct IDs.
 // The backfill's ID is
 // backfill:<kind>:<owner/repo>:<object>:<first 16 hex digits of the SHA-256 of the answer>:<the run's
-// start in nanoseconds>, its object the id, for a status <sha>:<context digest>, and for a
-// lane_start_cover the head's sha. A replay's is
+// start in nanoseconds>, its object the id, <id>/<attempt> where the answer was read at one, since a
+// suite's newest runs come again under it with the same body, for a status <sha>:<context digest>,
+// and for a lane_start_cover the head's sha. A replay's is
 // replay:<kind>:<stream_epoch>:<stream_seq>, the parked message's own pair.
 func RepairMessageID(in RepairInput) string {
 	object := fmt.Sprint(in.ObjectID)
@@ -248,6 +262,9 @@ func RepairMessageID(in RepairInput) string {
 		}
 		return fmt.Sprintf("replay:%s:%d:%d", in.Kind, in.ReplayOf.StreamEpoch, in.ReplayOf.StreamSeq)
 	case RepairColdStart:
+		if in.Attempt > 0 {
+			object = fmt.Sprintf("%d/%d", in.ObjectID, in.Attempt)
+		}
 		return fmt.Sprintf("backfill:%s:%s:%s:%s:%d", in.Kind, in.Repo, object, digest16(in.Body), in.BackfillStartedAt.UnixNano())
 	default:
 		if in.Kind == GithubWorkflowRun && in.Attempt > 0 {

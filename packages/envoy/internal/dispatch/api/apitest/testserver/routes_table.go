@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -36,14 +36,10 @@ func RouteProbeBodyAs(route core.ApiRouteForTest, session string) string {
 		return `{"state":"approved"}`
 	case "POST /api/v2/issues/{key}/parent-approvals":
 		return `{"spec_version":1}`
+	case "PATCH /api/v2/agents/{session_id}":
+		return `{"actor":` + actor + `,"held_messages":{"count":0}}`
 	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
 		return `{"actor":` + actor + `,"attempt":1,"body":"probe"}`
-	case "POST /api/v2/me/capability-checks":
-		return `{"command":"dispatch_issue_update","targets":{"issue":"NONE-1"},"policy":{"title":"probe"}}`
-	case "POST /api/v1/asks/{id}/rewrites":
-		return ""
-	case "POST /api/v1/asks/{id}/instructed-rewrites":
-		return `{"instructions":"probe"}`
 	}
 	if probe, _, _, union := UnionProbe(route, map[string]any{"actor": map[string]any{"kind": "session", "id": session}}); union {
 		return probe
@@ -83,14 +79,14 @@ func PersonalTokenHolding(t *testing.T, database *store.Store, scopes ...string)
 
 func PersonalTokenOwnedBy(t *testing.T, database *store.Store, owner string, scopes ...string) string {
 	t.Helper()
-	plaintext, hash := api.NewAgentTokenForTest()
+	plaintext, hash := access.NewAgentTokenForTest()
 	if scopes == nil {
 		scopes = []string{}
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into agent_tokens (owner, name, token_hash, prefix, scopes)
 		values ($1, $2, $3, $4, $5)
-	`, owner, "probe", hash[:], plaintext[len("dsp_"):len("dsp_")+api.AgentTokenPrefixLengthForTest], scopes); err != nil {
+	`, owner, "probe", hash[:], plaintext[len("dsp_"):len("dsp_")+access.AgentTokenPrefixLengthForTest], scopes); err != nil {
 		t.Fatalf("insert a personal token: %v", err)
 	}
 	return plaintext

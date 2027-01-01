@@ -1,5 +1,13 @@
 drop function public.dispatch_may_hide();
 
+do $$
+begin
+  if to_regrole('dispatch_dump_reader') is not null then
+    revoke execute on function public.dispatch_privacy_active() from dispatch_dump_reader;
+  end if;
+end
+$$;
+
 create or replace function public.dispatch_role_for_build(build_step integer) returns text
 language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp

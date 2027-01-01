@@ -18,6 +18,24 @@ func SetSweepMaxBatches(t *testing.T, n int) {
 	t.Cleanup(func() { sweepMaxBatches = old })
 }
 
+const (
+	HideLostProjects   = hideLostProjects
+	LossPlans          = lossPlans
+	SweepPlans         = sweepPlans
+	SweepRefreshDelete = sweepRefreshDelete
+	UnwrittenEndsQuery = unwrittenEnds
+)
+
+func EndLostStatements() []string { return endLost }
+
+func SweepStatements() map[string]string {
+	statements := map[string]string{}
+	for _, q := range sweepStatements {
+		statements[q.what] = q.sql
+	}
+	return statements
+}
+
 func SetPodSessionWriteHook(s *Store, hook func(ctx context.Context)) {
 	s.testWriteHook = hook
 }

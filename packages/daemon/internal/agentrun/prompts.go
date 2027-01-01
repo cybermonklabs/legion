@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 type call struct {
@@ -79,7 +80,7 @@ func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
 
 func goOn(taskAgain bool) string {
 	if taskAgain {
-		return "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
+		return "\n\nYou were started anew. So first run `dispatch task start` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
 	}
 	return "\n\nGo on with your work where it stopped."
 }
@@ -137,4 +138,42 @@ func missingBlock(block acp.ContentBlock) acp.ContentBlock {
 		kind, detail = "a file", block.Resource.Resource.TextResourceContents.Uri
 	}
 	return acp.TextBlock(fmt.Sprintf("[The message had %s here (%s), which this program does not take. Ask the sender for it in another form if you need it.]", kind, detail))
+}
+
+func refusedPrompt(request savedRequest) []acp.ContentBlock {
+	if shimwire.LostToACorrection(request.answer.Status, request.answer.Body) {
+		return []acp.ContentBlock{acp.TextBlock(fmt.Sprintf("Dispatch refused a report that you saved, because it already holds another report of the same launch with other facts. The answer has the status %d: %s\n\n"+
+			"The refused report is in the file `%s`. Do not do the work again, and do not send this report again: Dispatch keeps the report that it holds. "+
+			"If that report has the facts that you meant, for example because it is your correction, run `dispatch task start` and go on. "+
+			"If it does not, tell your architect which facts are right and end your turn.", request.answer.Status, request.answer.Body, request.path))}
+	}
+	if request.wait() {
+		return []acp.ContentBlock{acp.TextBlock(fmt.Sprintf("Dispatch refused a wait that you declared, so it does not hold. The answer has the status %d: %s\n\n"+
+			"The wait is still in the file `%s`. If you still have to wait, correct what the answer names and declare the wait again with `dispatch declare-wait`. "+
+			"If you do not, run `dispatch task start` and go on.", request.answer.Status, request.answer.Body, request.path))}
+	}
+	return []acp.ContentBlock{acp.TextBlock(fmt.Sprintf("A report that you saved was refused. The answer has the status %d: %s\n\n"+
+		"The report is still in the file `%s`. Do not do the work again. "+
+		"Run `dispatch task start`. When you may start, correct what the answer names, or write the report anew, and report again. "+
+		"If you cannot, tell your architect why and end your turn.", request.answer.Status, request.answer.Body, request.path))}
+}
+
+const startPrompt = "A task of yours waits, and you have not started it. Run `dispatch task start` now, and do the task that it prints. " +
+	"If it says that no task is ready, or that the task was taken from you, end your turn."
+
+const openPrompt = "Your last turn ended and left a task of yours open. Then the program that runs you was started again."
+
+func silentPrompt(task journal.Launch, jobs []journal.Held) string {
+	text := fmt.Sprintf("Your turn ended, and your task `%s` of %s is still open: there is no report of it, and no wait that you declared is open.\n\n"+
+		"If work is left, go on with it. If it is done, or if you cannot do it, send your report with `dispatch report`. "+
+		"If you wait for something, say for what and until when with `dispatch declare-wait`. "+
+		"A wait ends when your next turn starts, so declare it again if you still wait.", task.Task, task.Issue)
+	if len(jobs) > 0 {
+		text += "\n\nThese background jobs of yours still run:\n"
+		for _, job := range jobs {
+			text += "\n- " + job.Name
+		}
+		text += "\n\nIf you wait for one of them, declare that too, as a wait for a job of your own, with a time at which you look at it again."
+	}
+	return text + "\n\nWhen you end this turn without a report or a wait, your architect hears of it."
 }

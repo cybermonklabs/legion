@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -98,7 +100,7 @@ func TestACopyWhoseItemNobodyFindsIsReadByNobody(t *testing.T) {
 			t.Fatalf("%d copies in %s have keys before the fill (%v), want none", keyed, table, err)
 		}
 	}
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatalf("fill the keys: %v", err)
 	}
 	storeLost(2, true)

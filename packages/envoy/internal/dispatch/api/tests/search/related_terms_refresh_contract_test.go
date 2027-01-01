@@ -9,9 +9,9 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -52,7 +52,7 @@ func TestTheTermStatisticsRefreshReadsAndWritesNothingOnceAnInputIsGone(t *testi
 
 	t.Run("every input there", func(t *testing.T) {
 		database := open(t)
-		outcome, err := api.RefreshEverySearchTermStats(ctx, database.Pool)
+		outcome, err := search.RefreshEverySearchTermStats(ctx, database.Pool, &search.SearchTermStatsSkip{})
 		if err != nil || outcome.MissingInputs != "" {
 			t.Fatalf("the pass with every input there returned %+v, %v", outcome, err)
 		}
@@ -77,16 +77,16 @@ func TestTheTermStatisticsRefreshReadsAndWritesNothingOnceAnInputIsGone(t *testi
 				t.Fatalf("drop %s: %v", input.name, err)
 			}
 			before := storedRows(t, database, input.table)
-			skip := &api.SearchTermStatsSkipForTest{}
-			passes := []func() (api.SearchTermStatsRefreshOutcome, error){
-				func() (api.SearchTermStatsRefreshOutcome, error) {
-					return api.RefreshEverySearchTermStats(ctx, database.Pool)
+			skip := &search.SearchTermStatsSkip{}
+			passes := []func() (search.SearchTermStatsRefreshOutcome, error){
+				func() (search.SearchTermStatsRefreshOutcome, error) {
+					return search.RefreshEverySearchTermStats(ctx, database.Pool, &search.SearchTermStatsSkip{})
 				},
-				func() (api.SearchTermStatsRefreshOutcome, error) {
-					return api.RefreshEverySearchTermStatsForTest(ctx, database.Pool, skip)
+				func() (search.SearchTermStatsRefreshOutcome, error) {
+					return search.RefreshEverySearchTermStats(ctx, database.Pool, skip)
 				},
-				func() (api.SearchTermStatsRefreshOutcome, error) {
-					return api.RefreshEverySearchTermStatsForTest(ctx, database.Pool, skip)
+				func() (search.SearchTermStatsRefreshOutcome, error) {
+					return search.RefreshEverySearchTermStats(ctx, database.Pool, skip)
 				},
 			}
 			for pass, run := range passes {
@@ -111,7 +111,7 @@ func TestTheTermStatisticsRefreshReadsAndWritesNothingOnceAnInputIsGone(t *testi
 			alter table search_term_totals add constraint refresh_test_refuses_gone check (project_key <> 'GONE')`); err != nil {
 			t.Fatalf("refuse the first project's refresh: %v", err)
 		}
-		outcome, err := api.RefreshEverySearchTermStats(ctx, database.Pool)
+		outcome, err := search.RefreshEverySearchTermStats(ctx, database.Pool, &search.SearchTermStatsSkip{})
 		if outcome.MissingInputs != "" || !store.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 			t.Fatalf("the refused project returned %+v, %v; want its constraint error, not a missing input", outcome, err)
 		}
@@ -124,7 +124,7 @@ func TestTheTermStatisticsRefreshReadsAndWritesNothingOnceAnInputIsGone(t *testi
 		database := open(t)
 		cancelled, cancel := context.WithCancel(ctx)
 		cancel()
-		outcome, err := api.RefreshEverySearchTermStats(cancelled, database.Pool)
+		outcome, err := search.RefreshEverySearchTermStats(cancelled, database.Pool, &search.SearchTermStatsSkip{})
 		if outcome.MissingInputs != "" || !errors.Is(err, context.Canceled) {
 			t.Fatalf("the cancelled catalogue read returned %+v, %v; want cancellation, not a missing input", outcome, err)
 		}
@@ -144,7 +144,7 @@ func TestTheTermStatisticsRefreshReadsAndWritesNothingOnceAnInputIsGone(t *testi
 				for each statement execute function refresh_test_refuse_sweep()`); err != nil {
 			t.Fatalf("refuse the queue sweep: %v", err)
 		}
-		outcome, err := api.RefreshEverySearchTermStats(ctx, database.Pool)
+		outcome, err := search.RefreshEverySearchTermStats(ctx, database.Pool, &search.SearchTermStatsSkip{})
 		if outcome.MissingInputs != "" || !store.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
 			t.Fatalf("the refused sweep returned %+v, %v; want its constraint error, not a missing input", outcome, err)
 		}
@@ -175,7 +175,7 @@ func TestADocumentsRemovalLeavesItsQueuedTermChangeToTheRefreshsSweep(t *testing
 	if !queued(notes.ID) {
 		t.Fatalf("the removal of %s deleted its queued row, want it left to the refresh's sweep", notes.ID)
 	}
-	if outcome, err := api.RefreshEverySearchTermStats(ctx, database.Pool); err != nil || outcome.MissingInputs != "" {
+	if outcome, err := search.RefreshEverySearchTermStats(ctx, database.Pool, &search.SearchTermStatsSkip{}); err != nil || outcome.MissingInputs != "" {
 		t.Fatalf("refresh the term statistics after removal: %+v, %v", outcome, err)
 	}
 	if queued(notes.ID) {
@@ -186,7 +186,7 @@ func TestADocumentsRemovalLeavesItsQueuedTermChangeToTheRefreshsSweep(t *testing
 	if _, err := database.Pool.Exec(ctx, `drop table search_term_queue cascade`); err != nil {
 		t.Fatalf("drop search_term_queue as the contract step does: %v", err)
 	}
-	if outcome, err := api.RefreshEverySearchTermStats(ctx, database.Pool); err != nil || outcome.MissingInputs != "search_term_queue.old_search" {
+	if outcome, err := search.RefreshEverySearchTermStats(ctx, database.Pool, &search.SearchTermStatsSkip{}); err != nil || outcome.MissingInputs != "search_term_queue.old_search" {
 		t.Fatalf("refresh after the contract step dropped the queue: %+v, %v", outcome, err)
 	}
 	apitest.RemovedDocument(t, handler, later.ID)

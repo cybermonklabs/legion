@@ -199,9 +199,7 @@ var indexExceptions = append([]indexException{
 	{table: "projects", function: "dispatch_agent_standings", reason: "finds the projects hidden from the reader among every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_hidden_projects", reason: "asks dispatch_viewer_projects, which reads every project for an open viewer while nothing is private", sizeBound: "one row per project, created by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_privacy_active", reason: "the newest preparation of each project decides whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
-	{table: "project_privacy_preparations", function: "dispatch_role_for_build", reason: "the newest preparation of each project decides whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "row_security_switch", function: "dispatch_role_for_build", reason: "counts the rows of the switch, since only exactly one says that it is off", sizeBound: "one row"},
-	{table: "project_privacy_preparations", function: "dispatch_may_hide", reason: "the newest preparation of each project decides whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "row_security_switch", function: "dispatch_may_hide", reason: "counts the rows of the switch, since only exactly one says that it is off", sizeBound: "one row"},
 	{table: "project_privacy_preparations", function: "dispatch_viewer_projects", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_search_coverage", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
@@ -232,13 +230,16 @@ func eventKeyExceptions() []indexException {
 // policies, with the tables that it loses it in. Only a test sends one as store.RequestRole: no server works under the
 // policies before these statements read as the owner. The change that moves one there takes it out of this list.
 var statementsBeforeTheOwnerReads = map[string][]string{
-	"internal/dispatch/api.(*server).readIssueParts":        {"artifacts", "projects", "workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/api/core.scanIssuePageV2":            {"workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/asks.(*Reads).SaidByUnchecked":       {"artifacts", "asks", "issues", "projects"},
-	"internal/dispatch/asks.FactsUnchecked":                 {"artifacts", "events"},
-	"internal/dispatch/deliveryrank.(*Loaded).readInputs":   {"workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/deliveryrank.readClosure":            {"workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/workflowstore.readTaskWorkflowFacts": {"artifact_reviews"},
+	"internal/dispatch/api/issues.(*Server).ReadIssueParts":        {"artifacts", "events", "projects", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/api/issues.scanIssuePageV2":                 {"events", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/asks.(*Reads).SaidBy":                       {"artifacts", "asks", "issues", "projects"},
+	"internal/dispatch/asks.FactsUnchecked":                        {"artifacts", "events"},
+	"internal/dispatch/deliveryrank.(*Loaded).readInputs":          {"events", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/deliveryrank.readClosure":                   {"events", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/goingrun.Create":                            {"issues", "projects"},
+	"internal/dispatch/issuetree.(*StoreSource).conversationNodes": {"artifacts", "asks", "comments", "messages"},
+	"internal/dispatch/refs.writeWindows":                          {"embeddings"},
+	"internal/dispatch/workflowstore.readTaskWorkflowFacts":        {"artifact_reviews"},
 }
 
 func beforeTheOwnerReads(fault IndexFault, listed map[string][]string) bool {
@@ -412,7 +413,9 @@ func askClone(ctx context.Context, template string, statements []requestStatemen
 		return askedStatements{}, fmt.Errorf("clone Open's template: %w", err)
 	}
 	defer dropDatabase(name)
-	if err := productionSettings(end, bounded, name, "the request index check's database"); err != nil {
+	if err := productionSettings(name, "the request index check's database", func(statement string) error {
+		return adminExecUntil(end, bounded, statement)
+	}); err != nil {
 		return askedStatements{}, err
 	}
 	connect, err := testdb.WithConnectEnd(databaseURL(shared.server, name), end, bounded)
@@ -429,18 +432,6 @@ func askClone(ctx context.Context, template string, statements []requestStatemen
 	}
 	defer closeWithin(conn)
 	return askDatabase(ctx, conn, statements, rows)
-}
-
-func checkStatements(ctx context.Context, conn *pgx.Conn, statements []requestStatement, rows []string) (indexReport, error) {
-	return checkStatementsWithProofs(ctx, conn, statements, rows, nil)
-}
-
-func checkStatementsWithProofs(ctx context.Context, conn *pgx.Conn, statements []requestStatement, rows []string, proofs map[string]OwnerFunctionProof) (indexReport, error) {
-	asked, err := askDatabase(ctx, conn, statements, rows)
-	if err != nil {
-		return indexReport{}, err
-	}
-	return asked.judge(statements, proofs), nil
 }
 
 // askedStatements is what one database of the check answered, with an answer for each statement it was asked about.

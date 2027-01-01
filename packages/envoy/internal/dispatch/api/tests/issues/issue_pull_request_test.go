@@ -15,7 +15,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -32,22 +33,39 @@ func readIssueAnswer(t *testing.T, handler http.Handler, key string) map[string]
 	return apitest.DecodeBody[map[string]any](t, response)
 }
 
+func pullRequestReads(t *testing.T, handler http.Handler, key string) map[string]map[string]any {
+	t.Helper()
+	const included = "?exclude=artifacts&include=pull_request"
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+included, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %s%s: status=%d body=%s", key, included, response.Code, response.Body.String())
+	}
+	return map[string]map[string]any{
+		"/api/v1": readIssueAnswer(t, handler, key),
+		"/api/v2": apitest.DecodeBody[map[string]any](t, response),
+	}
+}
+
 func wantPullRequest(t *testing.T, handler http.Handler, key, repo string, number int, state, url string) {
 	t.Helper()
 	want := map[string]any{"repo": repo, "number": float64(number), "state": state, "url": url}
-	got, held := readIssueAnswer(t, handler, key)["pull_request"]
-	if !held {
-		t.Fatalf("the read of %s carries no pull_request, want %v", key, want)
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("the read of %s names the pull request %v, want %v", key, got, want)
+	for version, read := range pullRequestReads(t, handler, key) {
+		got, held := read["pull_request"]
+		if !held {
+			t.Fatalf("the %s read of %s carries no pull_request, want %v", version, key, want)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("the %s read of %s names the pull request %v, want %v", version, key, got, want)
+		}
 	}
 }
 
 func wantNoPullRequest(t *testing.T, handler http.Handler, key string) {
 	t.Helper()
-	if got, held := readIssueAnswer(t, handler, key)["pull_request"]; held {
-		t.Fatalf("the read of %s carries pull_request %v, want no field", key, got)
+	for version, read := range pullRequestReads(t, handler, key) {
+		if got, held := read["pull_request"]; held {
+			t.Fatalf("the %s read of %s carries pull_request %v, want no field", version, key, got)
+		}
 	}
 }
 
@@ -118,9 +136,9 @@ func TestIssuePullRequestsV2RevisionChangesWithSameCount(t *testing.T) {
 			t.Fatalf("read offset %d: %d %s", offset, response.Code, response.Body.String())
 		}
 		page := apitest.DecodeBody[struct {
-			Items    []api.IssuePullRequestV2ForTest `json:"items"`
-			Total    int                             `json:"total"`
-			Revision string                          `json:"revision"`
+			Items    []issues.IssuePullRequestV2ForTest `json:"items"`
+			Total    int                                `json:"total"`
+			Revision string                             `json:"revision"`
 		}](t, response)
 		if page.Total != 2 || len(page.Items) != 1 || page.Items[0].Number != wantNumber {
 			t.Fatalf("offset %d: got %+v, want total 2 and pull #%d", offset, page, wantNumber)

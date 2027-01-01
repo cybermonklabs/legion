@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -132,7 +134,7 @@ func TestTheStepsThatBeginAgainFindTheProjectOfASessionThatOnlyAMigrationNamed(t
 	fillClock(t, database)
 	fill := func() {
 		t.Helper()
-		if err := database.FillKeys(t.Context(), discardLog); err != nil {
+		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -176,7 +178,7 @@ func TestTheStepsThatBeginAgainCorrectWhatAnOlderServerLeft(t *testing.T) {
 	fillClock(t, database)
 	fill := func() {
 		t.Helper()
-		if err := database.FillKeys(t.Context(), discardLog); err != nil {
+		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -254,7 +256,7 @@ func TestKeysOwedCountsWhatTheFillWouldChange(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	const id = "9f000000-0000-4000-8000-000000000004"
@@ -320,7 +322,7 @@ func TestAnUnrecordedAgentsWordsTakeTheProjectOfItsCredential(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	fillClock(t, database)
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	for index, writer := range []struct {

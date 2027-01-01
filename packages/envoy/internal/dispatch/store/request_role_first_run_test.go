@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-var openRoleRelease = []int{openRoleMigration, 20261229080401, 20261229080402, 20261229080403, 20261229080404}
+const lastOfOpenRole = 20261229080524
 
 const catalogSQL = `select md5(string_agg(held, ' ' order by held)) from (
 	select format('policy %s %s', oid, xmin) from pg_catalog.pg_policy
@@ -53,8 +53,9 @@ func (c *roleCalls) watch(config *pgxpool.Config) { config.ConnConfig.Tracer = c
 
 // TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce: a call in the transaction of each file would read the whole
 // catalog more than a hundred times. The one call at the end must not hold a table against its readers, so each table has
-// its open policy by then. The release before stands on every file but those of openRoleRelease, so a later migration that
-// needs the role goes on that list.
+// its open policy by then. The release before stands on no file from openRoleMigration
+// to lastOfOpenRole, and on no later one that names the role, or a function or a policy that one of them makes, or that drops a
+// table, because one of them can name it, or that changes what they made, as those of the direct posts do.
 func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 	t.Parallel()
 	emptyDatabase := func(t *testing.T, calls *roleCalls) *Store {
@@ -68,7 +69,10 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		database := storeWithPool(t, copyOfTemplate(t, admin, template), calls.watch)
 		var others []int
 		for _, migration := range shippedMigrations(t) {
-			if migration.Version > openRoleMigration && !slices.Contains(openRoleRelease, migration.Version) {
+			rests := slices.ContainsFunc([]string{OpenRole, "public.dispatch_session_recorded(", "alter policy dispatch_search_", "\ndrop table "}, func(made string) bool {
+				return strings.Contains(migration.SQL, made)
+			})
+			if migration.Version > lastOfOpenRole && !rests && !strings.Contains(migration.Name, "_direct_post_") && !strings.Contains(migration.Name, "_direct_posts_fill") {
 				others = append(others, migration.Version)
 			}
 		}

@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -28,9 +31,92 @@ func (c censusPacingClock) Sleep(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
-// TestGitHubReadinessCensusesFitSeparateBudgets paces both censuses, confirms
+func seedCensusHeads(t *testing.T, r *WindowReconcile, repo string, bases []string) {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
+		select $1, n, 'head-' || n, 'branch-' || n, base_ref, 'open'
+		from unnest($2::text[]) with ordinality as p(base_ref, n)
+		on conflict (repo, number) do update set base_ref=excluded.base_ref`, repo, bases); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTheOrdinaryCensusFitsItsBudget paces a census of eleven pages, confirms that it asks GitHub
+// once for the queue, once for each page and once for the default branch's rules, with no request
+// for a single pull request, and that it records no readiness coverage. A fault that needs more than
+// 110 open pull requests is not caught here.
+func TestTheOrdinaryCensusFitsItsBudget(t *testing.T) {
+	t.Parallel()
+	const pages, perPage = 11, 10
+	const repo = "acme/widgets"
+	ctx := t.Context()
+	clock := censusPacingClock{clocktest.New(windowTestStart)}
+	r, fake := newReadinessTestReconcileWithClock(t, clock)
+	r.WithEveryPullRequest([]string{repo})
+	fake.pullsPerPage = perPage
+	fake.pulls = make([]map[string]any, 0, pages*perPage)
+	bases := make([]string, 0, pages*perPage)
+	for n := 1; n <= pages*perPage; n++ {
+		branch := "main"
+		if n%7 == 0 {
+			branch = fmt.Sprintf("trunk-%d", n)
+		}
+		p := windowTestPull(n, branch)
+		p["reviewDecision"], p["mergeable"] = "APPROVED", "MERGEABLE"
+		if n%3 == 0 {
+			p["reviewDecision"] = "REVIEW_REQUIRED"
+		}
+		bases = append(bases, branch)
+		fake.pulls = append(fake.pulls, p)
+	}
+	seedCensusHeads(t, r, repo, bases)
+	var queries, lists, ruleReads atomic.Int32
+	fake.readinessQueryTime = func(_, query string) {
+		queries.Add(1)
+		if strings.Contains(query, "pullRequests(states:OPEN") {
+			lists.Add(1)
+			clock.Advance(5700 * time.Millisecond)
+			return
+		}
+		clock.Advance(200 * time.Millisecond)
+	}
+	fake.readinessRuleTime = func(string) {
+		ruleReads.Add(1)
+		clock.Advance(500 * time.Millisecond)
+	}
+	start := clock.Now()
+	err := r.Pass(ctx)
+	elapsed := clock.Now().Sub(start)
+	if err != nil || elapsed >= windowPassTimeout {
+		t.Fatalf("ordinary census took %v (limit %v): %v", elapsed, windowPassTimeout, err)
+	}
+	if lists.Load() != pages || queries.Load() != pages+1 {
+		t.Errorf("the census of %d pull requests on %d pages sent %d queries, %d of them lists; want one of the queue and one of each page",
+			pages*perPage, pages, queries.Load(), lists.Load())
+	}
+	if ruleReads.Load() != 1 {
+		t.Errorf("the census of %d pull requests read branch rules %d times, want once", pages*perPage, ruleReads.Load())
+	}
+	fake.mu.Lock()
+	restReads := fake.restReadCount()
+	fake.mu.Unlock()
+	if restReads != 0 {
+		t.Errorf("the census of %d pull requests read %d of them one by one over REST, want none", pages*perPage, restReads)
+	}
+	var facts int
+	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_window_facts where repo = $1 and mergeable_read_at is not null`,
+		repo).Scan(&facts); err != nil || facts != pages*perPage {
+		t.Errorf("the census recorded %d/%d pull requests: %v", facts, pages*perPage, err)
+	}
+	read, err := ReadWindow(ctx, r.pool, repo)
+	if err != nil || read.Repository == nil || read.Repository.GitHubReadinessCompleteAt != nil {
+		t.Fatalf("ordinary census stamped readiness coverage: %+v, %v", read.Repository, err)
+	}
+}
+
+// TestGitHubReadinessCensusFitsItsBudget paces the readiness census, confirms
 // all subjects are covered and checks which candidates require full rollups.
-func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
+func TestGitHubReadinessCensusFitsItsBudget(t *testing.T) {
 	t.Parallel()
 	const pulls, candidates = 1100, 578
 	const candidateRefs, rejectedRefs = 80, 70
@@ -38,7 +124,6 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	ctx := t.Context()
 	clock := censusPacingClock{clocktest.New(windowTestStart)}
 	r, fake := newReadinessTestReconcileWithClock(t, clock)
-	r.WithEveryPullRequest([]string{repo})
 	fake.pulls = make([]map[string]any, 0, pulls)
 	fake.readinessPages = map[string]map[string]any{}
 	bases := make([]string, 0, pulls)
@@ -102,10 +187,14 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	if longRollups != 100 {
 		t.Fatalf("fixture has %d long rollups, want 100 of %d", longRollups, pulls)
 	}
-	if _, err := r.pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
-		select $1, n, 'head-' || n, 'branch-' || n, base_ref, 'open'
-		from unnest($2::text[]) with ordinality as p(base_ref, n)
-		on conflict (repo, number) do update set base_ref=excluded.base_ref`, repo, bases); err != nil {
+	seedCensusHeads(t, r, repo, bases)
+	seedWindowRepository(t, ctx, r.pool)
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha)
+		select repo, number, head_sha from pull_request_heads where repo = $1`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
+		select repo, number, 'alice', number, 'APPROVED', head_sha, $2, true from pull_request_heads where repo = $1`, repo, windowTestStart); err != nil {
 		t.Fatal(err)
 	}
 	var rollupReads atomic.Int32
@@ -139,18 +228,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		ruleMu.Unlock()
 	}
 	start := clock.Now()
-	if err := r.Pass(ctx); err != nil || clock.Now().Sub(start) >= windowPassTimeout {
-		t.Fatalf("ordinary census took %v (limit %v): %v", clock.Now().Sub(start), windowPassTimeout, err)
-	}
-	read, err := ReadWindow(ctx, r.pool, repo)
-	if err != nil || read.Repository == nil || read.Repository.GitHubReadinessCompleteAt != nil {
-		t.Fatalf("ordinary census stamped readiness coverage: %+v, %v", read.Repository, err)
-	}
-	ruleMu.Lock()
-	clear(ruleReads)
-	ruleMu.Unlock()
-	start = clock.Now()
-	err = r.sweepGitHubReadiness(ctx)
+	err := r.sweepGitHubReadiness(ctx)
 	elapsed := clock.Now().Sub(start)
 	if err != nil || elapsed >= windowReadinessSweepTimeout ||
 		max(windowReadinessSweepInterval, elapsed)+elapsed >= 15*time.Minute {
@@ -193,7 +271,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		repo).Scan(&nativeRules, &otherHasRules); err != nil || nativeRules == nil || *nativeRules != "main" || otherHasRules {
 		t.Fatalf("want main's rules for native layer #4 and no rules for non-default #3: %v, %t, %v", nativeRules, otherHasRules, err)
 	}
-	read, err = ReadWindow(ctx, r.pool, repo)
+	read, err := ReadWindow(ctx, r.pool, repo)
 	if err != nil || read.Repository == nil || read.Repository.GitHubReadinessCompleteAt == nil {
 		t.Fatalf("complete sweep did not stamp readiness coverage: %+v, %v", read.Repository, err)
 	}
@@ -251,22 +329,27 @@ func TestGitHubReadinessCensusReadsNonTrunkRulesOnlyForExactTaskHead(t *testing.
 	}
 }
 
-// TestGitHubReadinessLeavesLegacyRepositoryQueriesUnchanged checks that only
-// the configured repository gets the independent observation.
-func TestGitHubReadinessLeavesLegacyRepositoryQueriesUnchanged(t *testing.T) {
+func TestGitHubReadinessDoesNotExpandTheOtherRepositoryCensus(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t, "acme/widgets", "acme/legacy")
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
 	seedWindowHead(t, ctx, r.pool, "acme/legacy", 7, "main")
+	var ordinaryLists atomic.Int64
 	fake.readinessQueryTime = func(repo, query string) {
-		if repo == "acme/legacy" && strings.Contains(query, "pullRequests(states:OPEN") &&
-			(!strings.Contains(query, "first:100") || !strings.Contains(query, "latestOpinionatedReviews") ||
-				strings.Contains(query, "statusCheckRollup") || strings.Contains(query, "potentialMergeCommit")) {
-			t.Errorf("legacy repository received an expanded census: %s", query)
+		if repo != "acme/legacy" || !strings.Contains(query, "pullRequests(states:OPEN") {
+			return
+		}
+		ordinaryLists.Add(1)
+		if !strings.Contains(query, "first:100") || strings.Contains(query, "latestOpinionatedReviews") ||
+			strings.Contains(query, "statusCheckRollup") || strings.Contains(query, "potentialMergeCommit") {
+			t.Errorf("the repository outside readiness scope received an expanded census: %s", query)
 		}
 	}
 	primeReadiness(t, r)
+	if ordinaryLists.Load() == 0 {
+		t.Fatal("the ordinary census never read the repository outside readiness scope")
+	}
 	var ready, legacy int
 	if err := r.pool.QueryRow(ctx, `select count(*) filter (where repo='acme/widgets'),
 		count(*) filter (where repo='acme/legacy') from pull_request_window_facts
@@ -286,9 +369,11 @@ func TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
+	clearReadinessCoverage(t, r)
 	r.WithEventFeed(CaughtUpWindowEventFeed())
 	run := startWindowRun(t, r, nil)
 	first := windowTestStart.Add(windowReadinessSweepInterval)
+	boot := awaitReadinessCoverage(t, r)
 	run.clock.AwaitArmedAt(t, "first independent sweep", first)
 	waitForSweep := func(at time.Time) *time.Time {
 		t.Helper()
@@ -307,16 +392,16 @@ func TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage(t *testing.T) {
 	fake.mu.Lock()
 	fake.omitDirect = map[int]bool{7: true}
 	fake.mu.Unlock()
-	if got := waitForSweep(first); got != nil {
-		t.Fatalf("a sweep with a missing alias stamped coverage at %v", got)
+	if got := waitForSweep(first); got == nil || !got.Equal(boot) {
+		t.Fatalf("a sweep with a missing alias replaced coverage %v with %v", boot, got)
 	}
 	fake.mu.Lock()
 	delete(fake.omitDirect, 7)
 	fake.mu.Unlock()
 	second := first.Add(windowReadinessSweepInterval)
 	covered := waitForSweep(second)
-	if covered == nil {
-		t.Fatal("the complete scheduled sweep recorded no coverage")
+	if covered == nil || !covered.After(boot) {
+		t.Fatalf("the complete scheduled sweep recorded coverage %v, want one after %v", covered, boot)
 	}
 	fake.mu.Lock()
 	fake.omitDirect[7] = true
@@ -326,6 +411,100 @@ func TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage(t *testing.T) {
 	}
 }
 
+func readinessCoverage(t *testing.T, r *WindowReconcile) *time.Time {
+	t.Helper()
+	var coverage *time.Time
+	if err := r.pool.QueryRow(t.Context(), `select github_readiness_complete_at from merge_window_repositories
+		where repo = 'acme/widgets'`).Scan(&coverage); err != nil {
+		t.Fatal(err)
+	}
+	return coverage
+}
+
+func clearReadinessCoverage(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set github_readiness_complete_at = null
+		where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func awaitReadinessCoverage(t *testing.T, r *WindowReconcile) time.Time {
+	t.Helper()
+	var coverage time.Time
+	testwait.Until(t, "readiness coverage from a complete read", func() (any, bool) {
+		got := readinessCoverage(t, r)
+		if got != nil {
+			coverage = *got
+		}
+		return got, got != nil
+	})
+	return coverage
+}
+
+func seedReadinessCoverage(t *testing.T, r *WindowReconcile) time.Time {
+	t.Helper()
+	var seeded time.Time
+	if err := r.pool.QueryRow(t.Context(), `update merge_window_repositories
+		set github_readiness_complete_at = clock_timestamp() - interval '1 hour'
+		where repo = 'acme/widgets' returning github_readiness_complete_at`).Scan(&seeded); err != nil {
+		t.Fatal(err)
+	}
+	return seeded
+}
+
+func readinessCoverageRenewed(t *testing.T, r *WindowReconcile, seeded time.Time) bool {
+	t.Helper()
+	got := readinessCoverage(t, r)
+	return got != nil && got.After(seeded)
+}
+
+func TestTheFirstReadinessReadRunsAtStart(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clearReadinessCoverage(t, r)
+	run := startWindowRun(t, r, nil)
+	awaitReadinessCoverage(t, r)
+	run.clock.AwaitArmedAt(t, "the sweep one interval after the read at start", windowTestStart.Add(windowReadinessSweepInterval))
+}
+
+func TestAFailedReadinessReadAtStartIsTriedAgainWithDoublingWaits(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clearReadinessCoverage(t, r)
+	fake.mu.Lock()
+	fake.failListOf = "acme/widgets"
+	fake.mu.Unlock()
+	run := startWindowRun(t, r, nil)
+	run.next(t, "the loop's wait after its failed boot pass, whose one-second limits are due with the first retry")
+	at := windowTestStart
+	for _, wait := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second,
+		32 * time.Second, 64 * time.Second, 128 * time.Second, 256 * time.Second, 5 * time.Minute, 5 * time.Minute} {
+		at = at.Add(wait)
+		run.clock.AwaitArmedAt(t, fmt.Sprintf("the retry %s after a failed read", wait), at)
+		if got := readinessCoverage(t, r); got != nil {
+			t.Fatalf("a failed read recorded coverage %v", got)
+		}
+		run.clock.Set(at)
+	}
+	fake.mu.Lock()
+	fake.failListOf = ""
+	fake.mu.Unlock()
+	at = at.Add(5 * time.Minute)
+	run.clock.AwaitArmedAt(t, "the retry after the last failed read", at)
+	run.clock.Set(at)
+	awaitReadinessCoverage(t, r)
+	run.clock.AwaitArmedAt(t, "the sweep one interval after the read that completed", at.Add(windowReadinessSweepInterval))
+}
+
 func holdWindowLeaseElsewhere(t *testing.T, r *WindowReconcile, lease string) (release func()) {
 	t.Helper()
 	sibling, err := pgx.ConnectConfig(t.Context(), r.pool.Config().ConnConfig)
@@ -333,12 +512,12 @@ func holdWindowLeaseElsewhere(t *testing.T, r *WindowReconcile, lease string) (r
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sibling.Close(context.Background()) })
-	if _, err := sibling.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, lease); err != nil {
+	if _, err := sibling.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, lease); err != nil {
 		t.Fatal(err)
 	}
 	return func() {
 		t.Helper()
-		if _, err := sibling.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, lease); err != nil {
+		if _, err := sibling.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, lease); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -446,4 +625,160 @@ func TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree(t *testing.T) {
 	if owed() {
 		t.Fatal("the repair that took the free lease left the observation unread")
 	}
+}
+
+// TestTheFirstReadinessReadCoversARepositoryBesideAnUnansweredPullRequest: the first read of a
+// repository's GitHub readiness that lists every open pull request records the repository's
+// coverage though GitHub's answer leaves out #7, and still returns incomplete. The window is then
+// read, and #7, with no observation, is unread on its own: one pull request's missing fact does
+// not keep every pull request of the repository "GitHub not read yet".
+//
+// Fails where only a read of every pull request records the first coverage.
+func TestTheFirstReadinessReadCoversARepositoryBesideAnUnansweredPullRequest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	clearReadinessCoverage(t, r)
+	fake.mu.Lock()
+	fake.omitDirect = map[int]bool{7: true}
+	fake.mu.Unlock()
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("the read without #7 ended with %v, want it incomplete", err)
+	}
+	if got := readinessCoverage(t, r); got == nil {
+		t.Fatal("the first read that listed every open pull request recorded no coverage")
+	}
+	s, err := NewAttributor().LoadEveryWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 7 })
+	if s.Unread == "GitHub not read yet" || i < 0 || s.PullRequests[i].GitHubReadiness != nil {
+		t.Fatalf("the window after the first read is unread %q with pull requests %+v; want it read, and #7 with no observation", s.Unread, s.PullRequests)
+	}
+}
+
+// TestTheFirstReadinessReadLeavesAnUnansweredPullRequestsOlderObservationUnread: an earlier read
+// left #7 with an observation that reads it ready, at the head and the base it still has. The first
+// read that lists every open pull request leaves #7 out of GitHub's answer and records the
+// repository's coverage. #7 is then unread on its own, as no read of this coverage answered it, and
+// #8, which the read answered, is judged ready.
+//
+// Fails where the first coverage keeps the observation of a pull request the read did not answer:
+// the window reads #7 ready from the earlier read.
+func TestTheFirstReadinessReadLeavesAnUnansweredPullRequestsOlderObservationUnread(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	sibling := readinessTestPull("MERGEABLE", "base")
+	sibling["number"], sibling["headRefOid"], sibling["headRefName"] = 8, "head-8", "branch-8"
+	sibling["potentialMergeCommit"] = map[string]any{"oid": "merge-8", "statusCheckRollup": nil,
+		"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": "head-8"}}}}
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base"), sibling}
+	fake.readinessBranchRules = []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}}
+	seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
+	primeReadiness(t, r)
+	verdicts := func() (string, map[int]mergewindow.Readiness) {
+		t.Helper()
+		s, err := NewAttributor().LoadEveryWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[int]mergewindow.Readiness{}
+		for _, p := range s.PullRequests {
+			got[p.Number] = mergewindow.GitHubAdmission(p, s.BaseSHA, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
+		}
+		return s.Unread, got
+	}
+	if unread, got := verdicts(); unread != "" || !got[7].Ready || !got[8].Ready {
+		t.Fatalf("control: after a complete read the window is unread %q with verdicts %+v; want #7 and #8 ready", unread, got)
+	}
+	clearReadinessCoverage(t, r)
+	fake.mu.Lock()
+	fake.omitDirect = map[int]bool{7: true}
+	fake.mu.Unlock()
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("the read without #7 ended with %v, want it incomplete", err)
+	}
+	if got := readinessCoverage(t, r); got == nil {
+		t.Fatal("the first read that listed every open pull request recorded no coverage")
+	}
+	unread, got := verdicts()
+	if unread != "" || !got[8].Ready {
+		t.Errorf("after the first read the window is unread %q and #8 is %+v; want the window read and #8 ready", unread, got[8])
+	}
+	if seven, ok := got[7]; !ok || seven.Ready || seven.Unread == "" {
+		t.Errorf("after the first read left #7 out, #7 is %+v (in the window: %t); want it unread on its own, not ready from the earlier read", seven, ok)
+	}
+}
+
+// TestTheReadinessReadAtStartEndsOnceEveryRepositoryIsCovered: an incomplete read at start, where
+// each readiness repository already holds coverage, hands over to the sweep's schedule and its
+// lease instead of reading every repository again: a pull request GitHub leaves out of each answer
+// would otherwise keep each replica reading them all, for as long as it stays out.
+//
+// Fails where the read at start ends only after a complete read.
+func TestTheReadinessReadAtStartEndsOnceEveryRepositoryIsCovered(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.sweepGitHubReadiness(t.Context()); err != nil {
+		t.Fatalf("control: the complete read: %v", err)
+	}
+	fake.mu.Lock()
+	fake.omitDirect = map[int]bool{7: true}
+	fake.mu.Unlock()
+	ended := make(chan struct{})
+	startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+		go func() {
+			defer close(ended)
+			r.readGitHubReadinessAtStart(ctx, leases)
+		}()
+	})
+	testwait.Eventually(t, "the end of the read at start", func() bool {
+		select {
+		case <-ended:
+			return true
+		default:
+			return false
+		}
+	})
+}
+
+func TestTheReadinessReadAtStartIsTriedAgainAfterGrowingWaits(t *testing.T) {
+	t.Parallel()
+	r, _ := newReadinessTestReconcile(t)
+	holdWindowLeaseElsewhere(t, r, windowReadinessSweepLease)
+	ended := make(chan struct{})
+	var stop context.CancelFunc
+	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+		ctx, stop = context.WithCancel(ctx)
+		go func() {
+			defer close(ended)
+			r.readGitHubReadinessAtStart(ctx, leases)
+		}()
+	})
+	want := []time.Duration{
+		time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 64 * time.Second,
+		128 * time.Second, 256 * time.Second, 5 * time.Minute, 5 * time.Minute,
+	}
+	var got []time.Duration
+	for range want {
+		next := clock.AwaitArmed(t, "the wait before the next read at start", 1)[0]
+		got = append(got, next.Sub(clock.Now()))
+		clock.Set(next)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the waits after failed reads in a row = %v, want %v", got, want)
+	}
+	clock.AwaitArmed(t, "the wait that the end of the context cuts short", 1)
+	stop()
+	testwait.Receive(t, "the end of the read at start", ended)
 }

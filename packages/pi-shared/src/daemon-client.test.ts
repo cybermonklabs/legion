@@ -606,11 +606,9 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly projectResume: (body: object) => Promise<unknown>;
     readonly intakeReplay: (body: object) => Promise<unknown>;
     readonly intakeDiscard: (body: object) => Promise<unknown>;
-    readonly gateRegister: (body: object) => Promise<unknown>;
     readonly phaseBackward: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
     readonly planRegister: (body: object) => Promise<unknown>;
-    readonly taskStop: (body: object) => Promise<unknown>;
   };
   const calls: ReadonlyArray<readonly [keyof WorkflowClient, string, object, string]> = [
     [
@@ -699,32 +697,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "intake-discard.json",
     ],
     [
-      "gateRegister",
-      "/legion/v1/gates/register",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 7,
-      },
-      "gate-register.json",
-    ],
-    [
-      "gateRegister",
-      "/legion/v1/gates/register",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 4,
-        step: "spec",
-        basisArtifactId: "6f4a2c8e-1b3d-4f5a-8c7e-9d0b1a2c3e4f",
-        basisVersion: 3,
-        reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
-      },
-      "gate-register.json",
-    ],
-    [
       "phaseBackward",
       "/legion/v1/phase/backward",
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
@@ -746,12 +718,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
         version: 4,
       },
       "plan-register.json",
-    ],
-    [
-      "taskStop",
-      "/legion/v1/tasks/stop",
-      { grantId: "grant-208", issue: "LEGION-209", task: "a" },
-      "task-stop.json",
     ],
   ];
   const { fetch, requests } = daemon((url) => {
@@ -806,33 +772,21 @@ test("register_plan's answer keeps each task's needs and the tasks its version a
 });
 
 test("a workflow refusal surfaces its stable code and message", async () => {
+  const detail = "LEGION-208 is in phase reviewing, not accepting; this sign-off changed nothing";
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
     fetch: daemon(() =>
-      Response.json(
-        { code: "GATE_UNAPPROVED", error: "the current spec version needs approval" },
-        { status: 409 }
-      )
+      Response.json({ code: "SIGNOFF_OUTSIDE_ACCEPTING", error: detail }, { status: 409 })
     ).fetch,
-  }) as unknown as {
-    readonly gateRegister?: (body: object) => Promise<unknown>;
-  };
+  });
 
-  expect(client.gateRegister, "gateRegister is available").toBeDefined();
-  if (client.gateRegister === undefined) return;
   const refused = await client
-    .gateRegister({
-      grantId: "grant-208",
-      issue: "LEGION-208",
-      artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-      version: 7,
-    })
+    .signOff({ grantId: "grant-208", issue: "LEGION-208" })
     .catch((error: unknown) => error);
   expect(refused).toMatchObject({
-    code: "GATE_UNAPPROVED",
-    detail: "the current spec version needs approval",
-    message:
-      "POST /legion/v1/gates/register failed with 409 GATE_UNAPPROVED: the current spec version needs approval",
+    code: "SIGNOFF_OUTSIDE_ACCEPTING",
+    detail,
+    message: `POST /legion/v1/signoff failed with 409 SIGNOFF_OUTSIDE_ACCEPTING: ${detail}`,
   });
 });
 
@@ -1130,7 +1084,7 @@ test("a 409 refusal keeps its stable code through a key no schema names", async 
 
 test("a refusal of a stale request is shown with its code and sentence after one request, and is never retried", async () => {
   type Refusable = Record<
-    "signOff" | "gateRegister" | "phaseBackward" | "rootClose",
+    "signOff" | "phaseBackward" | "rootClose",
     (body: object) => Promise<unknown>
   >;
   const rows: ReadonlyArray<{
@@ -1192,20 +1146,6 @@ test("a refusal of a stale request is shown with its code and sentence after one
       body: { grantId: "grant-208", issue: "LEGION-208", reason: "the work is done elsewhere" },
       sentence:
         "the close was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the root again before you close it. This close changed nothing.",
-    },
-    {
-      code: "GATE_STALE_GENERATION",
-      operation: "gateRegister",
-      retriedAs: "register_gate",
-      route: "/legion/v1/gates/register",
-      body: {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 7,
-      },
-      sentence:
-        "the registration was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Register the document again for the run that stands. This registration changed nothing.",
     },
   ];
 

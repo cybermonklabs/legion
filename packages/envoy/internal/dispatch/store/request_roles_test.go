@@ -2,13 +2,12 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -46,6 +45,14 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		{"public.dispatch_issue_search_keys(tsquery,text,bigint)", true},
 		{"public.dispatch_privacy_active()", true},
 		{"public.dispatch_viewer_projects()", true},
+		{"public.dispatch_event_actor(bigint)", true},
+		{"public.embedding_windows_enqueue(text,text,jsonb)", true},
+		{"public.embedding_windows_dequeue(text,text,text[])", true},
+		{"public.search_upkeep_touch_slots(integer[])", true},
+		{"public.search_upkeep_slot(text,text)", true},
+		{"public.search_upkeep_issue_classes(text[])", true},
+		{"public.search_upkeep_kept_triggers_stand()", true},
+		{"public.document_version_words_may_wait()", true},
 		{"public.events_session_title()", false},
 	} {
 		var public, reader, request bool
@@ -94,7 +101,7 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 func TestEveryViewReadsAsItsCaller(t *testing.T) {
 	t.Parallel()
 	system := openTestStore(t)
-	rows, err := system.Pool.Query(context.Background(), `select c.relname::text, coalesce(c.reloptions && array['security_invoker=on', 'security_invoker=true'], false) from pg_catalog.pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'v' and not exists (select from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') order by 1`)
+	rows, err := system.Pool.Query(context.Background(), `select c.oid::regclass::text, coalesce(c.reloptions && array['security_invoker=on', 'security_invoker=true'], false) from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and c.relkind = 'v' and not exists (select from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') order by 1`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,13 +201,14 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 		t.Errorf("%s privileges differ from the producers' contract: %q", RequestRole, got)
 	}
 	if _, err := system.Pool.Exec(ctx, `revoke insert on later_probe from dispatch_app;
+		grant select on document_scope_questions to dispatch_app;
 		grant select on key_fill_control to dispatch_app;
 		grant insert on question_document_removals to dispatch_app;
 		grant select on session_history_complete to dispatch_app;
 		grant select on session_tuple_marks to dispatch_app`); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := mismatches(), []string{"key_fill_control/SELECT", "later_probe/INSERT", "question_document_removals/INSERT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
+	if got, want := mismatches(), []string{"document_scope_questions/SELECT", "key_fill_control/SELECT", "later_probe/INSERT", "question_document_removals/INSERT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
 		t.Errorf("missing and excessive privilege controls = %q, want %q", got, want)
 	}
 	var creates bool
@@ -230,7 +238,7 @@ func TestTheRequestRolesApplyAsALoginThatMakesNoRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execFixture(t, ctx, system, "bootstrap roles", string(text))
+	execScript(t, ctx, system, "bootstrap roles", string(text))
 	conn, err := pgx.ConnectConfig(ctx, system.Pool.Config().ConnConfig.Copy())
 	if err != nil {
 		t.Fatal(err)
@@ -244,8 +252,7 @@ func TestTheRequestRolesApplyAsALoginThatMakesNoRole(t *testing.T) {
 	login := "rls_no_createrole_" + randomDatabaseSuffix(t)
 	for _, statement := range []string{`create role ` + login + ` nologin nocreaterole`, `grant dispatch_app to ` + login + ` with set true, inherit false`, `grant ` + login + ` to current_user with set true, inherit true`, `alter database ` + pgx.Identifier{conn.Config().Database}.Sanitize() + ` owner to ` + login, `set local role ` + login} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
-			var refused *pgconn.PgError
-			if errors.As(err, &refused) && refused.Code == "42501" {
+			if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				testdb.SkipOutsideCI(t, "cannot create test login: %v", err)
 			}
 			t.Fatal(err)
@@ -284,7 +291,7 @@ func TestTheViewerFunctionsReadTheViewerAndFailClosed(t *testing.T) {
 		}
 		if i == 0 {
 			viewed := WithViewer(ctx, Viewer{Sees: []string{"A", "B"}, Person: "person@example.com", Session: "s", HeldTo: "B", Open: true})
-			const want = `{"open": true, "person": "person@example.com", "parties": ["person:person@example.com"], "project": "B", "request": true, "session": "s", "projects": ["A", "B"]}`
+			const want = `{"open": true, "person": "person@example.com", "parties": ["person:person@example.com", "conversation:session:s", "conversation:project:A", "conversation:project:B"], "project": "B", "request": true, "session": "s", "projects": ["A", "B"]}`
 			if err := request.QueryRow(viewed, read).Scan(&got); err != nil || got != want {
 				t.Fatalf("viewer settings=%s: %v", got, err)
 			}

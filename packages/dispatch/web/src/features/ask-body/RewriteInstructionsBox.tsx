@@ -1,4 +1,4 @@
-import { GrowingTextarea, PaletteScope } from "@legion/design/ui";
+import { CLEARANCE_FOR_32, GrowingTextarea } from "@legion/design/ui";
 import {
   createContext,
   type KeyboardEvent,
@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import { Chip } from "../../components/Chip";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageFailedText, pageHairBorder } from "../../theme/classes";
 import {
@@ -20,6 +20,8 @@ import {
   surfaceMutedBg,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
+import { held } from "../shell/typing-hold";
+import { ReadWaitLine, useCardReadHold, useReadWaitShown } from "../writes/read-hold";
 import { ASK_MENU_WORDS, REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 
 export const INSTRUCTIONS_MAX = 2_000;
@@ -55,10 +57,12 @@ export function RewriteInstructionsBox({
   const box = useRef<HTMLDivElement>(null);
   const id = useId();
   const [refusal, setRefusal] = useState<string | null>(null);
+  const readHeld = useCardReadHold();
+  const waitShown = useReadWaitShown();
   const openedSelected = useRef(selectAll);
   useEffect(() => {
     const node = field.current;
-    if (node === null) return;
+    if (node === null || held()) return;
     node.focus();
     if (openedSelected.current) node.select();
     else node.setSelectionRange(node.value.length, node.value.length);
@@ -69,7 +73,7 @@ export function RewriteInstructionsBox({
     const words = instructions.trim();
     if (words === "") setRefusal(REWRITE_INSTRUCTIONS_WORDS.empty);
     else if ([...words].length > INSTRUCTIONS_MAX) setRefusal(REWRITE_INSTRUCTIONS_WORDS.too_long);
-    else {
+    else if (!readHeld()) {
       returnFocus();
       onSend(words);
     }
@@ -92,7 +96,7 @@ export function RewriteInstructionsBox({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the focus leaving the box closes it, and a press inside it keeps the focus in its field; its controls are its field and its choices
     <div
-      className={`mb-2 min-w-0 basis-full space-y-2 rounded-lg border p-2.5 ${tooltips ? `${borderDefault} ${surfaceMutedBg}` : ON_PAGE.frame}`}
+      className={`mb-2 min-w-0 basis-full space-y-2 rounded-lg border p-2 ${tooltips ? `${borderDefault} ${surfaceMutedBg}` : ON_PAGE.frame}`}
       data-rewrite-instructions=""
       onBlur={(event) => {
         if (!box.current?.contains(event.relatedTarget as Node | null)) onClose();
@@ -106,9 +110,13 @@ export function RewriteInstructionsBox({
         {REWRITE_INSTRUCTIONS_WORDS.label}
       </label>
       {}
-      <PaletteScope name={tooltips ? null : "page"}>
+      <PagePalette>
         <GrowingTextarea
-          aria-describedby={notice === null ? undefined : `${id}-refusal`}
+          aria-describedby={
+            [notice === null ? "" : `${id}-refusal`, waitShown ? `${id}-wait` : ""]
+              .join(" ")
+              .trim() || undefined
+          }
           aria-invalid={(!running && refusal !== null) || undefined}
           data-rewrite-instructions-field=""
           id={`${id}-field`}
@@ -121,8 +129,8 @@ export function RewriteInstructionsBox({
           ref={field}
           value={text}
         />
-      </PaletteScope>
-      <div className="flex flex-wrap items-center gap-2">
+      </PagePalette>
+      <div className={`flex flex-wrap items-center gap-2 ${CLEARANCE_FOR_32}`}>
         {REWRITE_INSTRUCTIONS_WORDS.choices.map((choice) => (
           <Chip
             hooks={{ "data-rewrite-instructions-choice": choice.id }}
@@ -139,6 +147,7 @@ export function RewriteInstructionsBox({
           </span>
         ) : null}
       </div>
+      <ReadWaitLine id={`${id}-wait`} />
       {notice === null ? null : (
         <p
           className={`text-xs ${running ? muted : tooltips ? dangerText : ON_PAGE.failed}`}

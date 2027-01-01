@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -447,7 +448,7 @@ func TestTheKeyFillCommandBeginsAgainOnlyBesideItsOwnBuild(t *testing.T) {
 	lease := func(statement string) {
 		t.Helper()
 		var done bool
-		if err := pass.QueryRow(t.Context(), statement, duty.LeaseNamespace, api.KeyFillLease).Scan(&done); err != nil || !done {
+		if err := pass.QueryRow(t.Context(), statement, advisorystore.LeaseNamespace, store.KeyFillLease).Scan(&done); err != nil || !done {
 			t.Fatalf("%s: %t, %v", statement, done, err)
 		}
 	}

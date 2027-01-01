@@ -8,7 +8,7 @@
  		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
  	}
 -	if system && !census {
--		return refuse(labelSystemSubject, "the system account holds the hold census's grant alone")
+-		return refuse(labelSystemSubject, "the system account holds the grants of the hold's census and of the connection cut alone")
 -	}
  	if direction, open := natsgrant.OpenDirection(d.Grant); open {
  		return refuse(labelOpenDirection, openDirectionReason(direction))

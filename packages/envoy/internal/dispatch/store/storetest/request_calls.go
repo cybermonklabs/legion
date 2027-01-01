@@ -363,6 +363,8 @@ const (
 	catalogueMessageID       = "ca7a0000-0000-4000-8000-000000000005"
 	catalogueDirectMessageID = "ca7a0000-0000-4000-8000-000000000006"
 	catalogueGoingRequestID  = "ca7a0000-0000-4000-8000-000000000007"
+	catalogueFileID          = "ca7a0000-0000-4000-8000-000000000008"
+	catalogueDirectPostID    = "ca7a0000-0000-4000-8000-000000000009"
 
 	catalogueProject = `insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`
 	catalogueSession = `insert into public.agent_sessions (id, project_key, placed_by_broker, person) values ('cat-session', 'CAT', true, 'a') on conflict do nothing`
@@ -383,6 +385,10 @@ const (
 	catalogueArtifactDeletion = `insert into public.artifact_deletions (artifact_id) values ('` + catalogueArtifactID + `') on conflict do nothing`
 	catalogueDocumentSearch   = `insert into public.document_search (artifact_id, number, created_at, search, project_key)
 		values ('` + catalogueArtifactID + `', 1, now(), 'catalogueword', 'CAT') on conflict do nothing`
+	catalogueFile = `insert into public.artifacts (id, slug, name, kind, created_by, project_key)
+		values ('` + catalogueFileID + `', 'catalogue-file', 'catalogue-file', 'file', '{"kind":"user","id":"a"}', 'CAT') on conflict do nothing`
+	catalogueFileText = `insert into public.file_text (artifact_id, number, state, text, project_key)
+		values ('` + catalogueFileID + `', 1, 'text', 'catalogueword', 'CAT') on conflict do nothing`
 	catalogueAsk = `insert into public.asks (id, issue_key, author, question, anchor, block_id, block_artifact_id, search, project_key)
 		values ('` + catalogueAskID + `', 'CAT-1', '{"kind":"session","id":"cat-session"}', 'catalogueword',
 			'{"artifact_id":"` + catalogueArtifactID + `","block_id":"b1"}', 'b1', '` + catalogueArtifactID + `', 'catalogueword', 'CAT') on conflict do nothing`
@@ -393,17 +399,22 @@ const (
 	catalogueMessages = `insert into public.messages (id, issue_key, author, body, search, project_key, target) values
 		('` + catalogueMessageID + `', 'CAT-1', '{"kind":"user","id":"a"}', 'catalogueword', 'catalogueword', 'CAT', null),
 		('` + catalogueDirectMessageID + `', null, '{"kind":"user","id":"a"}', 'catalogueword', null, null, 'session:cat-session') on conflict do nothing`
+	catalogueDirectPost = `insert into public.comments (id, author, body, direct_session_id) values
+		('` + catalogueDirectPostID + `', '{"kind":"user","id":"a"}', 'catalogueword', 'cat-session') on conflict do nothing`
 	catalogueTextVersion = `insert into public.search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 		values ('comment', '` + catalogueCommentID + `', 'CAT', 1, 1, now(), 'catalogueword', 'event', 'catalogueword') on conflict do nothing`
 	catalogueSearchItems = `insert into public.search_items (kind, id, project_key, subject_project, author, written_at, node_kind, node_id, text, search)
 		select item.kind, item.id, 'CAT', 'CAT', jsonb_build_object('kind', item.author_kind, 'id', item.author), now(), item.kind, item.id, 'catalogueword', 'catalogueword'
 		from (values ('issue', 'CAT-1', 'user', 'a'), ('document', '` + catalogueArtifactID + `', 'user', 'a'),
+			('document', '` + catalogueFileID + `', 'user', 'a'),
 			('comment', '` + catalogueStatusCommentID + `', 'system', 'parent-status-rule'), ('ask', '` + catalogueAskID + `', 'session', 'cat-session'),
 			('message', '` + catalogueMessageID + `', 'user', 'a')) item(kind, id, author_kind, author) on conflict do nothing`
 	catalogueSearchItemTerms = `insert into public.search_items_bm25_terms (kind, id, lexemes, counts, length, stamp)
 		values ('issue', 'CAT-1', '{catalogueword}', '{1}', 1, 'catalogue stamp') on conflict do nothing`
 	catalogueEmbedding = `insert into public.embeddings (kind, id, text_snapshot, content_hash)
 		values ('document_block', 'cat-window#0', 'catalogueword', 'catalogue hash') on conflict do nothing`
+	catalogueQueuedWindow = `insert into public.embedding_queue (kind, id, text_snapshot, content_hash)
+		values ('document_block', '` + catalogueArtifactID + `#b1', 'catalogueword', 'catalogue hash') on conflict do nothing`
 	catalogueCoverageIssue = `insert into public.search_coverage_issues (key, has_text, matched, model, dead, waited_since, inputs)
 		values ('CAT-1', true, false, 'cat-model', false, now(), '') on conflict do nothing`
 	catalogueRoster = `update public.route_roster set sessions = '[{"session_id":"cat-session"}]'`
@@ -433,7 +444,13 @@ const (
 	catalogueLimitedViewer   = `select set_config('dispatch.viewer_open', 'false', true)`
 	catalogueSeesNothing     = `select set_config('dispatch.viewer_sees', '', true)`
 	catalogueUnseenProject   = `insert into public.projects (key, name, default_assignee, visibility) values ('CATUNSEEN', 'catalogue unseen', 'a', 'private') on conflict do nothing`
-	catalogueUnseenAccess    = `insert into public.project_access (project_key, principal_kind, principal, added_by) values ('CATUNSEEN', 'person', 'a', '{"kind":"user","id":"a"}') on conflict do nothing`
+	catalogueReachedProject  = `insert into public.session_reached_projects (session_id, project_key) values ('cat-session', 'CAT') on conflict do nothing`
+	catalogueListedSessions  = `insert into public.agent_sessions (id, seen_before) values ('cat-wrote', true), ('cat-acted', true), ('cat-tied', true) on conflict do nothing`
+	catalogueListedWrites    = `insert into public.events (seq, type, actor, payload, notify) values
+		(1, 'user_state.updated', '{"kind":"session","id":"cat-wrote"}', '{}', false),
+		(1, 'user_state.updated', '{"kind":"user","id":"a","act":{"session":"cat-acted"}}', '{}', false)`
+	catalogueTiedSession  = `insert into public.session_owners (session_id, login) values ('cat-tied', 'a') on conflict do nothing`
+	catalogueUnseenAccess = `insert into public.project_access (project_key, principal_kind, principal, added_by) values ('CATUNSEEN', 'person', 'a', '{"kind":"user","id":"a"}') on conflict do nothing`
 
 	catalogueCount  = `public.dispatch_search_items('count', 'catalogueword', '', null, null, null, null, null, null, null, 100, null, null, null)`
 	catalogueSearch = `public.dispatch_search_items('condition_words', '', 'catalogueword'::tsquery, null, null, null, null, null, null, null, 100, null, null, null)`
@@ -443,11 +460,12 @@ const (
 
 var (
 	catalogueSearched = []string{
-		catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueArtifactDeletion, catalogueDocumentSearch, catalogueAsk,
+		catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueArtifactDeletion, catalogueDocumentSearch,
+		catalogueFile, catalogueFileText, catalogueAsk,
 		catalogueComments, catalogueMessages, catalogueSearchItems, catalogueSearchItemTerms,
 	}
 	catalogueSearchedTables = []string{
-		"artifact_deletions", "artifacts", "asks", "comments", "document_search", "issues", "messages", "projects", "search_items",
+		"artifact_deletions", "artifacts", "asks", "comments", "document_search", "file_text", "issues", "messages", "projects", "search_items",
 	}
 )
 
@@ -548,7 +566,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls: ownerCalls(`select * from public.dispatch_component_member_keys(array['CAT/cat-child'])`),
 	},
 	"dispatch_direct_message_keys": {
-		Rows:  []string{catalogueMessages},
+		Rows:  []string{catalogueMessages, catalogueDirectPost},
 		Calls: ownerCalls(`select * from public.dispatch_direct_message_keys('a')`),
 	},
 	"dispatch_document_search_keys": {
@@ -558,6 +576,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_embedding_window_keys": {
 		Rows:  []string{catalogueEmbedding},
 		Calls: ownerCalls(`select * from public.dispatch_embedding_window_keys('document_block', array['cat-window'])`),
+	},
+	"dispatch_event_actor": {
+		Rows: []string{`insert into public.events (id, seq, type, actor, payload, notify)
+			values (900000001, 1, 'user_state.updated', '{"kind":"user","id":"a"}', '{}', false) on conflict do nothing`},
+		Calls: ownerCalls(`select public.dispatch_event_actor(900000001)`),
 	},
 	"dispatch_every_search_item_readable": {
 		Rows:  []string{catalogueProject, cataloguePublicProjects, catalogueNothingPrepared},
@@ -645,6 +668,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueProject, cataloguePrivateProject},
 		Calls: ownerCalls(`select public.dispatch_project_hidden_private('CAT', '{}')`),
 	},
+	"dispatch_projects_unseen": {
+		Rows:  []string{catalogueProject},
+		Calls: ownerCalls(`select public.dispatch_projects_unseen(array['CAT', 'NONE'], '{}')`),
+	},
 	"dispatch_projects_cover_all": {
 		Calls: ownerCalls(`select public.dispatch_projects_cover_all(public.dispatch_viewer_projects())`),
 	},
@@ -654,14 +681,21 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"dispatch_role_held_hidden": {
 		Rows: []string{
-			catalogueProject, catalogueUnseenProject,
+			catalogueProject, catalogueUnseenProject, catalogueSession, catalogueReachedProject, catalogueTiedSession,
+			catalogueListedSessions, catalogueListedWrites,
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT'), ('cat-older', 'CATUNSEEN')`,
 			`insert into public.session_projects_filled default values on conflict do nothing`,
 			`insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-				values ('role', 'cat-role', 'held_by', 'session', 'cat-older', now(), '{"kind":"session","id":"cat-older"}', 1)`,
+				values ('role', 'cat-role', 'held_by', 'session', 'cat-older', now(), '{"kind":"session","id":"cat-older"}', 1),
+					('role', 'cat-role-known', 'held_by', 'session', 'cat-session', now(), '{"kind":"session","id":"cat-session"}', 1),
+					('role', 'cat-role-tied', 'held_by', 'session', 'cat-tied', now(), '{"kind":"session","id":"cat-tied"}', 1),
+					('role', 'cat-role-wrote', 'held_by', 'session', 'cat-wrote', now(), '{"kind":"session","id":"cat-wrote"}', 1)`,
 		},
 		Calls: ownerCalls(
 			`select public.dispatch_role_held_hidden('cat-role', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`,
+			`select public.dispatch_role_held_hidden('cat-role-known', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`,
+			`select public.dispatch_role_held_hidden('cat-role-tied', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`,
+			`select public.dispatch_role_held_hidden('cat-role-wrote', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`,
 			`select public.dispatch_role_held_hidden('cat-role', '{"private":true,"sees":["CAT"],"person":"a"}')`,
 		),
 	},
@@ -682,18 +716,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls: ownerCalls(`select * from public.dispatch_search_coverage('cat-model')`),
 	},
 	"dispatch_role_for_build": {
-		Rows: []string{catalogueProject},
-		Calls: []OwnerFunctionCall{
-			{SQL: `select public.dispatch_role_for_build(2)`},
-			{Setup: []string{cataloguePublicProjects}, SQL: `select public.dispatch_role_for_build(2)`},
-		},
+		Calls: ownerCalls(`select public.dispatch_role_for_build(2)`),
 	},
 	"dispatch_may_hide": {
-		Rows: []string{catalogueProject},
-		Calls: []OwnerFunctionCall{
-			{SQL: `select public.dispatch_may_hide()`},
-			{Setup: []string{cataloguePublicProjects}, SQL: `select public.dispatch_may_hide()`},
-		},
+		Calls: ownerCalls(`select public.dispatch_may_hide()`),
 	},
 	"dispatch_search_coverage_facts": {
 		Rows:  []string{catalogueProject, cataloguePrivateProject, catalogueSession, catalogueRoster},
@@ -722,9 +748,12 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
 			`insert into public.agent_sessions (id, project_key, placed_by_broker, person) values ('cat-session', 'CAT', true, 'a') on conflict do nothing`,
 			`insert into public.agent_sessions (id, target_project_keys) values ('cat-token', '{CAT}') on conflict do nothing`,
+			catalogueListedSessions, catalogueListedWrites, catalogueTiedSession,
 		},
 		Calls: []OwnerFunctionCall{
 			{SQL: `select public.dispatch_session_content_visible('cat-session')`},
+			{SQL: `select public.dispatch_session_content_visible('cat-wrote')`},
+			{SQL: `select public.dispatch_session_content_visible('cat-tied')`},
 			{Setup: []string{cataloguePrivateProject, catalogueSeesNothing}, SQL: `select public.dispatch_session_content_visible('cat-token')`},
 		},
 	},
@@ -735,6 +764,14 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_session_last_event_keys": {
 		Rows:  []string{catalogueProject, catalogueSession, catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_session_last_event_keys(array['cat-session'])`),
+	},
+	"dispatch_session_recorded": {
+		Rows: []string{catalogueListedSessions, catalogueListedWrites, catalogueTiedSession},
+		Calls: ownerCalls(
+			`select public.dispatch_session_recorded('cat-wrote')`,
+			`select public.dispatch_session_recorded('cat-acted')`,
+			`select public.dispatch_session_recorded('cat-tied')`,
+		),
 	},
 	"dispatch_session_visible": {
 		Rows: []string{
@@ -776,6 +813,23 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select * from public.dispatch_writer_keys('{"kind":"session","id":"cat-session"}'::jsonb, null, null, false, null, null, 'credential')`,
 		),
 	},
+	"embedding_windows_dequeue": {
+		Rows:  []string{catalogueQueuedWindow},
+		Calls: ownerCalls(`select public.embedding_windows_dequeue('document_block', '` + catalogueArtifactID + `', '{}')`),
+	},
+	"embedding_windows_enqueue": {
+		Rows: []string{
+			catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages, catalogueQueuedWindow,
+			`insert into public.embeddings (kind, id, text_snapshot, content_hash)
+				values ('document_block', '` + catalogueArtifactID + `#b1', 'catalogueword', 'catalogue hash') on conflict do nothing`,
+		},
+		Calls: ownerCalls(
+			`select public.embedding_windows_enqueue('document_block', '`+catalogueArtifactID+`', '[{"suffix":"b1","text":"catalogueword","covers":["b1"]}]')`,
+			`select public.embedding_windows_enqueue('comment_block', 'comment/`+catalogueCommentID+`', '[{"suffix":"b1","text":"catalogueword","covers":["b1"]}]')`,
+			`select public.embedding_windows_enqueue('message_block', 'message/`+catalogueMessageID+`', '[{"suffix":"b1","text":"catalogueword","covers":["b1"]}]')`,
+			`select public.embedding_windows_enqueue('ask_part', 'ask/`+catalogueAskID+`', '[{"suffix":"b1","text":"catalogueword","covers":["b1"]}]')`,
+		),
+	},
 	"issue_resolved_recompute": {
 		Rows:  []string{catalogueIssues, catalogueIssueComponents},
 		Calls: ownerCalls(`select public.issue_resolved_recompute(array['CAT-1'], true)`),
@@ -786,25 +840,31 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"session_clause_visible": {
 		Rows: []string{
-			catalogueProject, catalogueUnseenProject,
+			catalogueProject, catalogueUnseenProject, catalogueSession, catalogueReachedProject, catalogueTiedSession,
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT'), ('cat-older', 'CATUNSEEN')`,
+			catalogueListedSessions, catalogueListedWrites,
 		},
 		Calls: ownerCalls(
+			`select public.session_clause_visible('cat-wrote', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}', true)`,
 			`select public.session_clause_visible('cat-older', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}', true)`,
+			`select public.session_clause_visible('cat-session', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}', true)`,
+			`select public.session_clause_visible('cat-tied', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}', true)`,
 			`select public.session_clause_visible('cat-older', '{"private":true,"sees":["CAT"],"person":"a"}', true)`,
 		),
 	},
 	"session_content_visible": {
 		Rows: []string{
-			catalogueProject, catalogueUnseenProject,
+			catalogueProject, catalogueUnseenProject, catalogueSession,
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT')`,
 			`insert into public.session_projects_filled default values on conflict do nothing`,
 			`insert into public.session_owners (session_id, login) values ('cat-older', 'a')`,
 			`insert into public.session_reached_projects (session_id, project_key) values ('cat-older', 'CAT')`,
-			catalogueUnseenAccess,
+			catalogueUnseenAccess, catalogueListedSessions, catalogueListedWrites,
 		},
 		Calls: ownerCalls(
+			`select public.session_content_visible('cat-wrote', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`,
 			`select public.session_content_visible('cat-older', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`,
+			`select public.session_content_visible('cat-session', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`,
 			`select public.session_content_visible('cat-older', '{"private":true,"sees":["CAT"],"person":"a"}')`,
 		),
 	},

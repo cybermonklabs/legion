@@ -61,29 +61,39 @@ func turnRowSecurityOn(ctx context.Context, database *store.Store, stdout, stder
 }
 
 func turnRowSecurityOff(ctx context.Context, database *store.Store, stdout, stderr io.Writer) (refused bool, err error) {
-	hidden, err := database.TurnRowSecurityOff(ctx)
+	limited, err := database.TurnRowSecurityOff(ctx)
 	if err != nil {
 		return false, err
 	}
-	if len(hidden) > 0 {
-		printReasons(stderr, "row-security: row security stays as it is, because", hidden)
+	if len(limited) > 0 {
+		printReasons(stderr, "row-security: row security stays as it is, because", limited)
 		return true, nil
 	}
 	fmt.Fprintln(stdout, "row-security: row security is off")
 	return false, nil
 }
 
-var rowSecurityByHand = []string{
-	"each release that protects rows is in production, and the test that reads every route as a person outside a project has passed",
-	"every route has met its time limits for 24 hours with row security on",
-	"no pull request has text that was unread when the preparation began, and the counts of older sessions are 0",
-	"the alerts on items that search cannot find are live, and search by meaning reads a private project of any size",
-	"no name in the database holds the project's key",
-	"the secrets broker's workflow entry of the project names a person who sees it",
-	"copies of the event log outside Dispatch show no text and no writer while a project is private",
-	"every message server runs a release that asks Dispatch whether anything is hidden",
-	"what \"Row security switch\" in packages/envoy/internal/dispatch/store/README.md asks of the releases that are live",
-}
+var (
+	byHandBeforeRowSecurity = []string{
+		"each release that protects rows is in production",
+		"what \"Row security switch\" in packages/envoy/internal/dispatch/store/README.md asks of the releases that are live",
+	}
+	byHandBeforeALimitedPerson = []string{
+		"with row security on, one complete pass of the check that reads every table with rules as a request reported in production the row that was planted for it, and no other, and the times of one busy hour stood beside those of the same hour before",
+		"every pod of Dispatch that ran when row security went on has ended, in each of its deployments",
+	}
+	byHandBeforeAPrivateProject = []string{
+		"the test that reads every route as a person outside a project has passed",
+		"no pull request has text that was unread when the preparation began, and the counts of older sessions are 0",
+		"the alerts on items that search cannot find are live, and search by meaning reads a private project of any size",
+		"no name in the database holds the project's key",
+		"the secrets broker's workflow entry of the project names a person who sees it",
+		"copies of the event log outside Dispatch show no text and no writer while a project is private",
+		"every server runs a release that takes no row which a migration made for a proof that an agent used Dispatch, and no image rollback goes back past it",
+		"every message server runs a release that asks Dispatch whether anything is hidden",
+		"every server runs a release that notes which projects a run of the command bar read, and keeps back a run without that note",
+	}
+)
 
 func rowSecurityStatus(ctx context.Context, database *store.Store, stdout io.Writer) error {
 	since, gaps, err := database.RowSecurityGaps(ctx)
@@ -96,11 +106,13 @@ func rowSecurityStatus(ctx context.Context, database *store.Store, stdout io.Wri
 		fmt.Fprintf(stdout, "row-security: row security is on since %s\n", since.UTC().Format(time.RFC3339))
 	}
 	if len(gaps) == 0 {
-		fmt.Fprintln(stdout, "row-security: Dispatch finds nothing in the way of the first private project or limited person")
+		fmt.Fprintln(stdout, "row-security: Dispatch finds nothing in the way of the first limited person")
 	} else {
-		printReasons(stdout, "row-security: before the first private project or limited person, Dispatch finds open:", gaps)
+		printReasons(stdout, "row-security: before the first limited person, Dispatch finds open:", gaps)
 	}
-	printReasons(stdout, "row-security: Dispatch cannot check the rest, so a person has to:", rowSecurityByHand)
+	printReasons(stdout, "row-security: Dispatch cannot check this, so a person has to before row security is turned on:", byHandBeforeRowSecurity)
+	printReasons(stdout, "row-security: and this before the first limited person:", byHandBeforeALimitedPerson)
+	printReasons(stdout, "row-security: and this before the first private project and the first limited person, whether or not row security is on:", byHandBeforeAPrivateProject)
 	return nil
 }
 

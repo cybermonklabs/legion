@@ -472,7 +472,7 @@ test("a session that leaves between a refused send and its restore is still in t
     ).toBeVisible();
     await expect(
       composer.getByRole("button", {
-        name: `${shortSessionId(observer.session_id)} ✕`,
+        name: `${shortSessionId(observer.session_id)}`,
         exact: true,
       })
     ).toBeVisible();
@@ -536,14 +536,15 @@ test("opening a broadcast reads the answers it shows, on the badge, every agent'
     }
 
     const page = await alice.newPage();
-    await page.goto(`/agents/broadcasts/${id}`);
+    await page.goto("/agents");
+    await expectSidebarInboxCount(page, 3);
+    await navigateInApp(page, `/agents/broadcasts/${id}`);
     const view = page.getByRole("region", { name: "Broadcast" });
     await expect(view.getByText("3 of 3 answered")).toBeVisible();
     for (const session of [tester.session_id, observer.session_id, planner.session_id]) {
       await expect(view.getByText(`${session} reporting.`)).toBeVisible();
     }
     await expectSidebarInboxCount(page, 0);
-    await expect(page.getByText(/^New repl/)).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("broadcast-read.png"), fullPage: true });
 
     await expectSidebarInboxCount(agents, 0);

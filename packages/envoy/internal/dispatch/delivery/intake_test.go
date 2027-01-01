@@ -19,7 +19,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -47,7 +46,6 @@ func tuningFor(t testing.TB) *intakeTuning {
 	}
 	tuning := newIntakeTuning()
 	tuning.callWait.Store(math.MaxInt64)
-	tuning.mergedHeadClock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
 	for ancestor := name; strings.Contains(ancestor, "/"); {
 		ancestor = ancestor[:strings.LastIndex(ancestor, "/")]
 		if parent, ok := tunings.byTest[ancestor]; ok {
@@ -70,25 +68,18 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 		maxAckPending:           from.maxAckPending,
 		ackLanding:              from.ackLanding,
 		stopBudget:              from.stopBudget,
-		takeDeadline:            from.takeDeadline,
 		clock:                   from.clock,
 		callClock:               from.callClock,
-		mergedHeadClock:         from.mergedHeadClock,
 		headWriteMaxDeliveries:  from.headWriteMaxDeliveries,
 		headWriteRedeliverAfter: from.headWriteRedeliverAfter,
 		createDurable:           from.createDurable,
 		fallbackRetry:           from.fallbackRetry,
+		metrics:                 from.metrics,
 		log:                     from.log,
 	}
 	to.callWait.Store(from.callWait.Load())
 	to.drainWait.Store(from.drainWait.Load())
-	to.stopArmed.Store(from.stopArmed.Load())
-	to.beforeRelease.Store(from.beforeRelease.Load())
-	to.attempted.Store(from.attempted.Load())
-	to.retrying.Store(from.retrying.Load())
-	to.checked.Store(from.checked.Load())
-	to.awaitingSettings.Store(from.awaitingSettings.Load())
-	to.settingsWaiting.Store(from.settingsWaiting.Load())
+	copyHooks(to, from)
 	return to
 }
 
@@ -314,15 +305,16 @@ func publishPullRequestEnvelope(t *testing.T, natsClient *envoybustest.Client, o
 	return stored.Sequence
 }
 
-func publishGitHubEnvelope(t *testing.T, natsClient *envoybustest.Client, topic, payload string) {
+func publishGitHubEnvelope(t *testing.T, natsClient *envoybustest.Client, topic, payload string) (id string) {
 	t.Helper()
-	id := testID(t)
+	id = testID(t)
 	if err := natsClient.Publish(contracts.Envelope{
 		EventID: id, Source: "github", SourceEventID: id, Topic: topic, Payload: payload,
 		TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
 	}); err != nil {
 		t.Fatalf("publish %s: %v", topic, err)
 	}
+	return id
 }
 
 var testSerials atomic.Uint64

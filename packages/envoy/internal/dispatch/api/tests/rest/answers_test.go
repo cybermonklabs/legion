@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,9 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
@@ -130,10 +134,8 @@ func TestListMyAnswersListsAnAnswerStoredInAnotherCase(t *testing.T) {
 	if moved.RowsAffected() != 1 {
 		t.Fatalf("restated %d ask.answered event(s) of ask %s, want the one the answer appended", moved.RowsAffected(), answeredAsk.ID)
 	}
-	if moved, err := database.Pool.Exec(context.Background(),
-		`update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, reply.ID); err != nil {
-		t.Fatalf("store the reply under \"Alice\": %v", err)
-	} else if moved.RowsAffected() != 1 {
+	if moved := facts.ExecItems(t, database.Pool,
+		`update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, reply.ID); moved.RowsAffected() != 1 {
 		t.Fatalf("restated %d comment(s) with id %s, want the reply", moved.RowsAffected(), reply.ID)
 	}
 
@@ -211,15 +213,12 @@ func TestListMyAnswersCollapsesRestoredAnswerEvents(t *testing.T) {
 	}
 	apitest.SettleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-delete")
 	if _, err := database.Pool.Exec(context.Background(), `
-		update asks
-		set state = 'resolved', answer = null,
-		    resolution = jsonb_build_object(
+		select by_hand.settle($1, 'resolved', null, jsonb_build_object(
 		      'kind', 'retracted',
 		      'reason', 'removed from the document in version 3',
 		      'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'),
 		      'at', now()
-		    )
-		where id = $1
+		    ))
 	`, askID); err != nil {
 		t.Fatalf("seed legacy settlement retraction: %v", err)
 	}
@@ -391,8 +390,15 @@ func TestMyAnswersFiltersByRoot(t *testing.T) {
 	f.require(t, "?root="+f.child+"&through_token=no", 2)
 }
 
-func TestARootPageOfALongListOfMyAnswersComparesNoItemWithEachIssueOfTheTree(t *testing.T) {
-	t.Parallel()
+type answersOverATree struct {
+	handler  http.Handler
+	database *store.Store
+	recorder *storetest.StatementArgsRecorder
+	root     string
+}
+
+func seedAnswersOverATree(t *testing.T) answersOverATree {
+	t.Helper()
 	recorder := &storetest.StatementArgsRecorder{}
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder})
 	root := apitest.CreateInteractionIssue(t, handler, "TEST", "The root of a large tree", "A spec").Key
@@ -414,22 +420,98 @@ func TestARootPageOfALongListOfMyAnswersComparesNoItemWithEachIssueOfTheTree(t *
 		where i.number >= 10400 or g = 1`)
 	apitest.SeedExec(t, database, "statistics", `analyze issues, asks, comments, person_answers`)
 
-	const answers, issues = 60 + 1800, 1000
+	return answersOverATree{handler: handler, database: database, recorder: recorder, root: root}
+}
+
+const answersOfTheTree, issuesOfTheTree = 60 + 1800, 1000
+
+// requireBoundedRootPages returns how many rows of issues each page reads.
+func (f answersOverATree) requireBoundedRootPages(t *testing.T, route, statementHolds string) []float64 {
+	t.Helper()
+	var reads []float64
 	for _, offset := range []int{0, 50} {
-		target := fmt.Sprintf("/api/v1/me/answers?root=%s&limit=10&offset=%d", root, offset)
-		listed := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if page := apitest.DecodeBody[testserver.MyAnswersRead](t, listed); listed.Code != http.StatusOK || page.Total != 60 || len(page.Rows) != 10 {
-			t.Fatalf("GET %s: status=%d total=%d rows=%d, want 10 rows of 60", target, listed.Code, page.Total, len(page.Rows))
+		target := fmt.Sprintf("%s?root=%s&limit=10&offset=%d", route, f.root, offset)
+		listed := apitest.DispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice")
+		page := apitest.DecodeBody[struct {
+			Total       int
+			Rows, Items []json.RawMessage
+		}](t, listed)
+		if held := len(page.Rows) + len(page.Items); listed.Code != http.StatusOK || page.Total != 60 || held != 10 {
+			t.Fatalf("GET %s: status=%d total=%d rows=%d, want 10 rows of 60", target, listed.Code, page.Total, held)
 		}
-		sent := recorder.Matching("from person_answers mine")
+		sent := f.recorder.Matching("from person_answers mine")
 		statement := sent[len(sent)-1]
-		plan, explained := apitest.AnalyzePlan(t, database, statement.SQL, statement.Args...)
-		var discarded float64
+		if !strings.Contains(statement.SQL, statementHolds) {
+			t.Fatalf("GET %s: its statement does not hold %s: %s", target, statementHolds, statement.SQL)
+		}
+		plan, explained := apitest.AnalyzePlan(t, f.database, statement.SQL, statement.Args...)
+		var discarded, read float64
 		for _, node := range plan.EveryNode() {
 			discarded += node.Loops * node.RemovedByJoin
+			if node.RelationName == "issues" {
+				read += node.Loops * (node.Rows + node.RemovedByFilter)
+			}
 		}
-		if discarded > answers+issues {
-			t.Errorf("GET %s: its plan discards %.0f compared pairs of rows, want at most %d, the %d answers and the %d issues:\n%s", target, discarded, answers+issues, answers, issues, explained)
+		t.Logf("GET %s: its plan discards %.0f compared pairs of rows and reads %.0f rows of issues in %.1f ms", target, discarded, read, plan.TotalTime)
+		if discarded > answersOfTheTree+issuesOfTheTree {
+			t.Errorf("GET %s: its plan discards %.0f compared pairs of rows, want at most the %d answers and the %d issues:\n%s",
+				target, discarded, answersOfTheTree, issuesOfTheTree, explained)
+		}
+		reads = append(reads, read)
+	}
+	return reads
+}
+
+func TestARootPageOfALongListOfMyAnswersComparesNoItemWithEachIssueOfTheTree(t *testing.T) {
+	t.Parallel()
+	seedAnswersOverATree(t).requireBoundedRootPages(t, "/api/v1/me/answers", "")
+}
+
+func TestARootPageForAReaderWhoMayNotReadEveryProjectComparesNoItemWithEachIssueOfTheTree(t *testing.T) {
+	t.Parallel()
+	f := seedAnswersOverATree(t)
+	apitest.CreateInteractionIssue(t, f.handler, "HIDE", "A hidden issue", "A spec")
+	everyProject := f.requireBoundedRootPages(t, "/api/v2/me/answers", "")
+	apitest.SeedExec(t, f.database, "a private project", `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`)
+	for index, read := range f.requireBoundedRootPages(t, "/api/v2/me/answers", "'sees'") {
+		if read > everyProject[index]+issuesOfTheTree {
+			t.Errorf("page %d reads %.0f rows of issues, and %.0f for a reader of every project: want at most the %d issues more, so none for each answer",
+				index+1, read, everyProject[index], issuesOfTheTree)
+		}
+	}
+}
+
+func TestThePageAndCountOfMyAnswersReadTheIndexAloneForAReaderWhoMayNotReadEveryProject(t *testing.T) {
+	t.Parallel()
+	f := seedAnswersOverATree(t)
+	hidden := apitest.CreateInteractionIssue(t, f.handler, "HIDE", "A hidden issue", "A spec").Key
+	apitest.CreateThreadComment(t, f.handler, hidden, map[string]any{
+		"body": "Hidden reply", "ask_id": apitest.CreateAnswerListAsk(t, f.handler, hidden, "Hidden question").ID,
+	}, "alice")
+	apitest.SeedExec(t, f.database, "a private project", `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`)
+	apitest.VacuumUntilAllVisible(t, f.database, "person_answers")
+	for _, route := range []string{"/api/v1/me/answers", "/api/v2/me/answers"} {
+		listed := apitest.DispatchRequest(t, f.handler, http.MethodGet, route+"?limit=10", nil, "alice")
+		apitest.RequireTaken(t, "GET "+route, listed, http.StatusOK)
+		if total := apitest.DecodeBody[struct{ Total int }](t, listed).Total; total != answersOfTheTree {
+			t.Errorf("GET %s: total %d, want the %d answers outside HIDE", route, total, answersOfTheTree)
+		}
+		sent := f.recorder.Matching("from person_answers mine")
+		statement := sent[len(sent)-1]
+		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), f.database.Pool, statement.SQL,
+			[]string{"set local enable_seqscan = off", "set local enable_bitmapscan = off"}, statement.Args...)
+		scans := 0
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Relation != "person_answers" {
+				continue
+			}
+			scans++
+			if node.Type != "Index Only Scan" || node.Index != "person_answers_page" {
+				t.Errorf("GET %s reads person_answers by %s %s, want person_answers_page alone", route, node.Type, node.Index)
+			}
+		}
+		if scans != 2 {
+			t.Errorf("GET %s: %d scans of person_answers, want the count's and the page's: %s", route, scans, plan)
 		}
 	}
 }
@@ -463,58 +545,101 @@ func TestMyAnswersFiltersByTime(t *testing.T) {
 	}
 }
 
-func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
+type myAnswersV2Read struct {
+	Items []displaymodel.MyAnswerItem
+	Total int
+}
+
+func (f answerFilterFixture) requireV2(t *testing.T, query string, indices ...int) {
+	t.Helper()
+	response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers"+query, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: %d %s", query, response.Code, response.Body)
+	}
+	page := apitest.DecodeBody[myAnswersV2Read](t, response)
+	got, want := []string{}, []string{}
+	for _, item := range page.Items {
+		got = append(got, item.AskID)
+	}
+	for _, index := range indices {
+		want = append(want, f.asks[index].ID)
+	}
+	if !slices.Equal(got, want) || page.Total != len(want) {
+		t.Fatalf("%s: asks %v of %d, want %v and that total", query, got, page.Total, want)
+	}
+}
+
+func TestMyAnswersV2TakesTheHistoryFilters(t *testing.T) {
 	t.Parallel()
 	f := newAnswerFilterFixture(t)
-	f.require(t, "", 4, 3, 2, 1, 0)
-	v1 := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers", nil, "alice")
-	v2 := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers", nil, "alice")
-	if v1.Code != http.StatusOK || v2.Code != http.StatusOK {
-		t.Fatalf("unfiltered answers: v1=%d %s v2=%d %s", v1.Code, v1.Body, v2.Code, v2.Body)
+	for _, narrowed := range []struct {
+		query   string
+		indices []int
+	}{
+		{"", []int{4, 3, 2, 1, 0}},
+		{"?project=TEST", []int{2, 1, 0}},
+		{"?project=OTHER", []int{4, 3}},
+		{"?project=TEST&project=OTHER", []int{4, 3, 2, 1, 0}},
+		{"?project=NONE", nil},
+		{"?root=" + f.root, []int{2, 1, 0}},
+		{"?root=" + f.child, []int{2, 1}},
+		{"?root=TEST-999999", nil},
+		{"?through_token=true", []int{3, 1}},
+		{"?through_token=false", []int{4, 2, 0}},
+		{"?token_name=decision-reader", []int{3, 1}},
+		{"?token_name=decision", nil},
+		{"?token_name=decision-reader&through_token=false", nil},
+		{"?from=2026-01-03T12:00:00Z", []int{4, 3, 2}},
+		{"?from=2026-01-03T12:00:00.000000001Z", []int{4, 3}},
+		{"?to=2026-01-03T12:00:00Z", []int{1, 0}},
+		{"?to=2026-01-03T12:00:00.000000001Z", []int{2, 1, 0}},
+		{"?from=2026-01-02T12:00:00Z&to=2026-01-03T12:00:00Z", []int{1}},
+		{"?from=2026-01-03T12:00:00Z&to=2026-01-03T12:00:00Z", nil},
+		{"?project=TEST&root=" + f.child + "&through_token=true&token_name=decision-reader&from=2026-01-01T00:00:00Z&to=2026-02-01T00:00:00Z", []int{1}},
+	} {
+		f.requireV2(t, narrowed.query, narrowed.indices...)
 	}
-	var old struct {
-		Items []map[string]any `json:"items"`
-		Total int              `json:"total"`
-	}
-	var current struct {
-		Rows  []map[string]any `json:"rows"`
-		Total int              `json:"total"`
-	}
-	if err := json.Unmarshal(v1.Body.Bytes(), &current); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(v2.Body.Bytes(), &old); err != nil {
-		t.Fatal(err)
-	}
-	v1Only := []string{"project", "root", "event_id", "through_token", "waiting_on_person"}
-	for _, row := range old.Items {
-		for _, property := range v1Only {
-			if _, exists := row[property]; exists {
-				t.Fatalf("frozen v2 answer carries v1-only %s: %s", property, v2.Body)
-			}
+
+	for query, held := range map[string]int{"?project=TEST&limit=1&offset=1": 1, "?project=TEST&offset=50": 0} {
+		response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers"+query, nil, "alice")
+		page := apitest.DecodeBody[myAnswersV2Read](t, response)
+		if page.Total != 3 || len(page.Items) != held || held == 1 && page.Items[0].AskID != f.asks[1].ID {
+			t.Errorf("%s: %s, want %d of the 3 answers in TEST", query, response.Body, held)
 		}
 	}
-	for _, row := range current.Rows {
-		for _, property := range v1Only {
-			delete(row, property)
+	for _, query := range []string{
+		"?from=yesterday", "?to=tomorrow", "?from=2026-01-03T12:00:00Z&to=2026-01-02T12:00:00Z",
+		"?from=2026-01-03T12:00:00Z&from=2026-01-03T12:00:00Z", "?to=2026-01-03T12:00:00Z&to=2026-01-03T12:00:00Z",
+		"?through_token=yes", "?project=", "?project=TEST&project=%20", "?root=", "?root=%20", "?token_name=", "?token_name=%20",
+	} {
+		response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers"+query, nil, "alice")
+		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+			t.Errorf("%s: %d %s, want 400 INVALID_QUERY", query, response.Code, response.Body)
 		}
 	}
-	if !reflect.DeepEqual(current.Rows, old.Items) || current.Total != old.Total {
-		t.Fatalf("v1's existing properties differ from the frozen v2 row: v1=%s v2=%s", v1.Body, v2.Body)
+}
+
+func TestMyAnswersV2FindsTheTokenOfExactlyThatName(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Tokens named as a filter's words", "A spec")
+	f := answerFilterFixture{handler: handler}
+	names := []string{"yes", "no", "true", "false"}
+	for _, name := range names {
+		token := apitest.MintPersonalToken(t, handler, "alice", name, []string{model.ScopePerson})
+		ask := apitest.CreateAnswerListAsk(t, handler, issue.Key, "Answered through "+name)
+		if answered := apitest.AnswerAsToken(t, handler, ask.ID, token.Token, "", map[string]any{"text": "An answer"}); answered.Code != http.StatusOK {
+			t.Fatalf("answer through the token %s: %d %s", name, answered.Code, answered.Body)
+		}
+		f.asks = append(f.asks, ask)
 	}
-	response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers?project=TEST", nil, "alice")
-	var read struct {
-		Rows []struct {
-			Project string `json:"project"`
-			Root    string `json:"root"`
-		} `json:"rows"`
+	for index, name := range names {
+		f.requireV2(t, "?token_name="+name, index)
+		f.requireV2(t, "?through_token=true&token_name="+name, index)
 	}
-	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
-		t.Fatal(err)
-	}
-	if len(read.Rows) != 3 || read.Rows[0].Project != "TEST" || read.Rows[0].Root != f.root {
-		t.Fatalf("filtered issue metadata: %s", response.Body)
-	}
+	f.requireV2(t, "?token_name=Yes")
+	f.require(t, "?through_token=yes", 3, 2, 1, 0)
+	f.require(t, "?through_token=no")
 }
 
 func TestMyAnswersFiltersIncludeReplies(t *testing.T) {

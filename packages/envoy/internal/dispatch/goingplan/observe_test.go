@@ -1,6 +1,7 @@
 package goingplan
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"testing"
@@ -196,12 +197,12 @@ func TestE3ObserveRejectsUnsuccessfulCreate(t *testing.T) {
 
 func TestObserveKeepsMissingAndNullResponseFields(t *testing.T) {
 	t.Parallel()
-	row := e3Row("dispatch_issue_update", `{"issue":"DSP-17","priority":1,"labels":[],"parent":null,"components":{"mode":"inherit"},"external_links":[],"advances":[],"title":"New title"}`)
+	row := e3Row("dispatch_issue_update", `{"issue":"DSP-17","priority":1,"labels":[],"parent":null,"components":{"mode":"inherit"},"external_links":[],"advances":[],"after":"DSP-7","title":"New title"}`)
 	row.Observation = Observation{Item: "DSP-17", Issue: "DSP-17"}
-	const want = `{"advances":{"ids":[],"revision":0},"components":null,"external_links":null,"labels":null,"parent":null,"priority":null,"priority_from":null,"resolved_priority":null,"title":""}`
+	const want = `{"advances":{"ids":[],"revision":0},"components":null,"external_links":null,"labels":null,"parent":null,"priority":null,"priority_from":null,"rank":"","resolved_priority":null,"title":""}`
 	for _, body := range []string{
 		`{"key":"DSP-17"}`,
-		`{"key":"DSP-17","advances":null,"components":null,"external_links":null,"labels":null,"parent":null,"priority":null,"priority_from":null,"resolved_priority":null,"title":null,"ignored":{"new":true}}`,
+		`{"key":"DSP-17","advances":null,"components":null,"external_links":null,"labels":null,"parent":null,"priority":null,"priority_from":null,"rank":null,"resolved_priority":null,"title":null,"ignored":{"new":true}}`,
 	} {
 		shown, err := Observe(t.Context(), Lookups{}, row, &Response{Status: http.StatusOK, Body: []byte(body)})
 		if err != nil {
@@ -229,13 +230,50 @@ func TestObserveRefusesWrongResponseFieldTypes(t *testing.T) {
 	}
 }
 
-func TestIssueValuesKeepSelectedEmptyFields(t *testing.T) {
+func TestAShownRankNamesNoHiddenNeighbour(t *testing.T) {
 	t.Parallel()
-	shown := issueValues(&issueSnapshot{}, []string{"title", "labels", "priority", "advances", "rank"})
-	if shown.Title == nil || shown.Parent != nil {
-		t.Fatalf("selected title or omitted parent lost its presence: %+v", shown)
+	shown := Observation{Fields: []string{"rank"}, Before: []byte(`{"rank":"h"}`), After: []byte(`{"rank":{"after":"DSP-7","before":"VAULT-1"}}`)}
+	for range 2 {
+		if err := shown.FilterRelationships(t.Context(), func(context.Context, []string) (map[string]bool, error) {
+			return map[string]bool{"DSP-7": true}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if string(shown.Before) != `{"rank":"h"}` || string(shown.After) != `{"rank":{"after":"DSP-7","before":null}}` {
+			t.Fatalf("a move between a seen issue and a hidden one shows %s, then %s", shown.Before, shown.After)
+		}
 	}
-	if got := string(e3JSON(t, shown)); got != `{"advances":{"ids":[],"revision":0},"labels":null,"priority":null,"priority_from":null,"rank":"","resolved_priority":null,"title":""}` {
-		t.Fatalf("selected empty fields = %s", got)
+}
+
+func TestWithholdAdvancesEmptiesEachPriorityOfAShownChange(t *testing.T) {
+	t.Parallel()
+	const withheld = `{"advances":{"ids":[],"revision":0},"title":"Old"}`
+	for _, test := range []struct {
+		name                                 string
+		fields                               []string
+		before, after, wantBefore, wantAfter string
+	}{
+		{"a change that waits", []string{"advances", "title"},
+			`{"advances":{"ids":["held"],"revision":7},"title":"Old"}`, `{"advances":{"ids":["asked"]},"title":"New"}`,
+			withheld, `{"advances":{"ids":[],"revision":0},"title":"New"}`},
+		{"a revision beside no priority", []string{"advances", "title"},
+			`{"advances":{"ids":[],"revision":3},"title":"Old"}`, `{"advances":{"ids":[],"revision":4},"title":"Old"}`,
+			withheld, withheld},
+		{"a new issue", []string{"issue"}, `null`, `{"advances":["asked"],"title":"New"}`, `null`, `{"advances":[],"title":"New"}`},
+		{"an empty value stays as it is stored", []string{"advances", "title"},
+			`{"title": "Old", "advances": {"ids": [], "revision": 0}}`, `{"title": "New", "advances": {"revision": 0, "ids": []}}`,
+			`{"title": "Old", "advances": {"ids": [], "revision": 0}}`, `{"title": "New", "advances": {"revision": 0, "ids": []}}`},
+		{"a change of other fields", []string{"title"}, `{"title": "Old"}`, `{"title": "New"}`, `{"title": "Old"}`, `{"title": "New"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			shown := Observation{Fields: test.fields, Before: []byte(test.before), After: []byte(test.after)}
+			if err := shown.WithholdAdvances(); err != nil {
+				t.Fatal(err)
+			}
+			if string(shown.Before) != test.wantBefore || string(shown.After) != test.wantAfter {
+				t.Errorf("the values are %s and %s, want %s and %s", shown.Before, shown.After, test.wantBefore, test.wantAfter)
+			}
+		})
 	}
 }

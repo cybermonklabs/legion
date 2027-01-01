@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
@@ -33,7 +35,7 @@ func ownerQueryProcessesHearing(t *testing.T, receiverOf func(owner *Service) ro
 	roomsA, roomsB := newBusRooms(t, url, "owner"), newBusRooms(t, url, "asker")
 	a := newBusServiceOnClock(t, database, roomsA, nil)
 	b := newBusServiceOnClock(t, storetest.SecondProcess(t, database), roomsB, nil)
-	a.roomQueries.wait, b.roomQueries.wait = roomWait(t), roomWait(t)
+	waitForAnswers(t, a, b)
 	seedServiceText(t, a, room, "First.\n")
 	settleCurrentGeneration(t, a, room)
 	if err := a.Evict(testwait.Context(t), room); err != nil {
@@ -184,13 +186,40 @@ func TestAHoldsQuestionCannotReleaseANewerClaim(t *testing.T) {
 				t.Fatalf("the old question changed ownership from %+v to %+v", current, after)
 			}
 			answers, err := pair.taskB.askRoomOwner(testwait.Context(t), current, roombus.QueryHolds)
-			if err != nil || len(answers) != 1 || answers[0].holds {
+			if err != nil || len(answers) != 1 || answers[0].Holds {
 				t.Fatalf("the current fence's holds answers = %+v, %v", answers, err)
 			}
 			if after := queryStanding(t, pair); after.Owner != "" || after.Fence != current.Fence || pair.taskA.roomOwners.Owns(pair.artifactID) {
 				t.Fatalf("the current question left ownership %+v, want fence %d released", after, current.Fence)
 			}
 		})
+	}
+}
+
+func TestAHoldsQuestionReleasesAnUnrecordedClaim(t *testing.T) {
+	t.Parallel()
+	service, room, _ := newFakeSettleService(t)
+	takeQueryOwner(t, service, room)
+	pair := processPair{database: service.store, artifactID: room, taskA: service}
+	before := queryStanding(t, pair)
+	ctx := testwait.Context(t)
+	if err := service.roomOwners.Release(ctx, service.store.Pool, room); err != nil {
+		t.Fatalf("give up the document before its late take: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(ctx, `update doc_room_state set owner = $2, owner_fence = owner_fence + 1 where artifact_id = $1`, room, service.processID); err != nil {
+		t.Fatalf("commit the take after its give-up: %v", err)
+	}
+	late := queryStanding(t, pair)
+	if service.roomOwners.Owns(room) || late.Owner != service.processID || late.Fence != before.Fence+1 {
+		t.Fatalf("the late take left %+v, want an unrecorded ownership at fence %d", late, before.Fence+1)
+	}
+	question := roombus.Query{ID: "after-the-late-take", Sender: "asker", Room: room, Kind: roombus.QueryHolds, Owner: service.processID, Fence: late.Fence}
+	answer, answered := service.Queried(ctx, question)
+	if !answered || answer.Holds || answer.HearsRemote {
+		t.Fatalf("the unrecorded owner's holds answer = %+v, answered %t, want the empty room", answer, answered)
+	}
+	if after := queryStanding(t, pair); after.Owner != "" || after.Fence != late.Fence {
+		t.Fatalf("the question left ownership %+v, want fence %d released", after, late.Fence)
 	}
 }
 
@@ -224,7 +253,7 @@ func TestAHoldsQuestionKeepsALoadingOwnersClaim(t *testing.T) {
 		t.Fatal("the owner is not holding a loading room")
 	}
 	answers, err := pair.taskB.askRoomOwner(testwait.Context(t), before, roombus.QueryHolds)
-	if err != nil || len(answers) != 1 || !answers[0].holds {
+	if err != nil || len(answers) != 1 || !answers[0].Holds {
 		t.Fatalf("the loading owner's holds answers = %+v, %v", answers, err)
 	}
 	if after := queryStanding(t, pair); after != before || !pair.taskA.roomOwners.Owns(pair.artifactID) {
@@ -303,7 +332,7 @@ func TestARepeatedHoldsQuestionReleasesNothing(t *testing.T) {
 				t.Fatalf("the repeated question changed ownership from %+v to %+v", before, after)
 			}
 			answers, err := pair.taskB.askRoomOwner(testwait.Context(t), before, roombus.QueryHolds)
-			if err != nil || len(answers) != 1 || answers[0].holds || answers[0].hearsRemote {
+			if err != nil || len(answers) != 1 || answers[0].Holds || answers[0].HearsRemote {
 				t.Fatalf("a new question's answers = %+v, %v, want the empty room", answers, err)
 			}
 			if after := queryStanding(t, pair); after.Owner != "" || after.Fence != before.Fence || pair.taskA.roomOwners.Owns(pair.artifactID) {
@@ -415,5 +444,147 @@ func TestAJudgedRoomQuestionIsRememberedForTwoMinutes(t *testing.T) {
 		if err != nil || first != step.first {
 			t.Fatalf("question %q after %v: first %t, %v; want first %t", step.id, step.after, first, err, step.first)
 		}
+	}
+}
+
+type queuedOwnerQuestions struct {
+	roombus.Transport
+	rooms     *envoybus.Rooms
+	id        string
+	queue     chan *envoybus.RoomSubscription
+	processed chan struct{}
+	answers   chan ownerAnswer
+}
+
+func (q *queuedOwnerQuestions) Subscribe(pattern string, bound envoybus.QueueBound, handler, dropped func(envoybus.RoomMessage)) (roombus.Subscription, error) {
+	if !strings.HasSuffix(pattern, ".owner") {
+		return q.Transport.Subscribe(pattern, bound, handler, dropped)
+	}
+	sub, err := q.rooms.Subscribe(pattern, bound, func(message envoybus.RoomMessage) {
+		handler(message)
+		var query roombus.Query
+		if json.Unmarshal(message.Data, &query) == nil && query.ID == q.id {
+			q.processed <- struct{}{}
+		}
+	}, dropped)
+	if err == nil {
+		q.queue <- sub
+	}
+	return sub, err
+}
+
+func (q *queuedOwnerQuestions) Reply(message envoybus.RoomMessage, body []byte) error {
+	var answer ownerAnswer
+	if json.Unmarshal(body, &answer) == nil && answer.ID == q.id {
+		q.answers <- answer
+	}
+	return q.Transport.Reply(message, body)
+}
+
+func TestAQueuedRebuildQuestionCannotReleaseOwnershipAfterItsIDIsForgotten(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	room := createDocument(t, database, "# First")
+	_, url := testnats.Start(t)
+	rooms, asker := newBusRooms(t, url, "owner"), newBusRooms(t, url, "asker")
+	fake := clocktest.New(time.Now())
+	wire := &queuedOwnerQuestions{
+		Transport: roombus.Over(rooms), rooms: rooms, id: "queued-rebuild",
+		queue: make(chan *envoybus.RoomSubscription, 1), processed: make(chan struct{}, 2),
+		answers: make(chan ownerAnswer, 2),
+	}
+	deps := testServiceDeps(database)
+	deps.Rooms, deps.TestHooks, deps.Clock, deps.Settle = wire, true, fake, time.Hour
+	service := newSeamService(t, deps)
+	pair := processPair{database: database, artifactID: room, taskA: service, roomsA: rooms, roomsB: asker}
+	seedServiceText(t, service, room, "First.\n")
+	settleCurrentGeneration(t, service, room)
+	if err := service.Evict(testwait.Context(t), room); err != nil {
+		t.Fatal(err)
+	}
+	takeQueryOwner(t, service, room)
+	before := queryStanding(t, pair)
+	owner := &stalledOwner{Service: service, entered: make(chan struct{}, 1), released: make(chan struct{})}
+	ctx, stop := context.WithCancel(testwait.Context(t))
+	ended := make(chan error, 1)
+	go func() { ended <- service.roomBus.Run(ctx, owner) }()
+	testcleanup.Add(t, func() {
+		stop()
+		if err := testwait.Receive(t, "the owner's room bus to stop", ended); err != nil {
+			t.Errorf("stop the owner's room bus: %v", err)
+		}
+	})
+	release := sync.OnceFunc(func() { close(owner.released) })
+	defer release()
+	queue := testwait.Receive(t, "the owner's question subscription", wire.queue)
+	body, err := json.Marshal(roombus.Query{
+		ID: wire.id, Sender: "another-process", Room: room, Kind: roombus.QueryHolds,
+		Owner: before.Owner, Fence: before.Fence,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	let, loaded := holdRoomLoad(t, service, room)
+	defer let()
+	if answer := sendOwnerQuestion(t, pair, body); !answer.Holds {
+		t.Fatalf("the first answer = %+v, want the room held while loading", answer)
+	}
+	testwait.Receive(t, "the first question to finish", wire.processed)
+	testwait.Receive(t, "the first answer", wire.answers)
+	service.roomQuestionHistory.mu.Lock()
+	_, remembered := service.roomQuestionHistory.judged[wire.id]
+	service.roomQuestionHistory.mu.Unlock()
+	if !remembered {
+		t.Fatal("the owner's first answer did not remember the rebuild question")
+	}
+	let()
+	if err := testwait.Receive(t, "the owner's room to load", loaded); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Evict(testwait.Context(t), room); err != nil {
+		t.Fatal(err)
+	}
+	blocker, err := json.Marshal(roombus.Query{ID: stallingQuestion, Sender: "another-process"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := asker.Publish(ownerSubject(t, pair), blocker); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the owner worker to stop before the replay", owner.entered)
+	request, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	requested := make(chan error, 1)
+	go func() {
+		_, err := asker.Request(request, ownerSubject(t, pair), body, envoybus.QueueBound{Messages: 1, Bytes: 64 << 10}, func(envoybus.RoomMessage) bool { return true })
+		requested <- err
+	}()
+	testwait.Eventually(t, "the replay to enter the owner's queue", func() bool {
+		return queue.Retained().QueueMessages == 1
+	})
+	fake.Set(time.Now().Add(2*time.Minute + time.Second))
+	service.QueryRefused(roombus.Query{ID: "sweep-the-question-history", Kind: roombus.QueryHolds, Fence: before.Fence})
+	service.roomQuestionHistory.mu.Lock()
+	_, remembered = service.roomQuestionHistory.judged[wire.id]
+	service.roomQuestionHistory.mu.Unlock()
+	if remembered || service.roomHeld(room) || service.awarenessRelay.hearsRemote(room) {
+		t.Fatal("the old question is still remembered or the room is still held, so its replay could release nothing anyway")
+	}
+	if standing := queryStanding(t, pair); standing != before {
+		t.Fatalf("ownership before the queued replay changed from %+v to %+v", before, standing)
+	}
+	release()
+	testwait.Receive(t, "the owner worker to finish the queued replay", wire.processed)
+	if after := queryStanding(t, pair); after != before || !service.roomOwners.Owns(room) {
+		t.Fatalf("the queued replay of a forgotten question changed ownership from %+v to %+v", before, after)
+	}
+	select {
+	case answer := <-wire.answers:
+		t.Fatalf("the queued replay of a forgotten question was answered: %+v", answer)
+	default:
+	}
+	cancel()
+	if err := testwait.Receive(t, "the unanswered request to stop", requested); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the stale request ended with %v, want cancellation without an answer", err)
 	}
 }

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -282,7 +284,7 @@ func TestTheKeyCountNamesAnAnswerThatWaitsForGood(t *testing.T) {
 	plant(t, database, "going_requests", map[string]any{"id": request, "author": map[string]any{"kind": "user", "id": "carol"}, "project": "HOME", "words": "who holds it?"})
 	plant(t, database, "going_request_sources", map[string]any{"request_id": request, "kind": "issue", "item_id": "HOME-1"})
 	plant(t, database, "going_events", map[string]any{"request_id": request, "sequence": 1, "name": "text", "data": map[string]any{"text": "the holder"}})
-	if err := database.FillKeys(testwait.Context(t), discardLog); err != nil {
+	if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	conn := keyCountConn(t, database)
@@ -438,7 +440,7 @@ func TestTheKeyCountFindsWhatAnOlderServerLeftAndAReceiptOnceItsDeliveryIsRight(
 	fillClock(t, database)
 	fill := func() {
 		t.Helper()
-		if err := database.FillKeys(t.Context(), discardLog); err != nil {
+		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -514,7 +516,7 @@ func TestTheKeyCountFindsALaterProjectOfASession(t *testing.T) {
 	fillClock(t, database)
 	fill := func() {
 		t.Helper()
-		if err := database.FillKeys(t.Context(), discardLog); err != nil {
+		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -643,6 +645,123 @@ func TestTheKeyCountComparesARowWithWhatPlacedIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestARowThatBelongsToItsWriterAloneChangesItsOriginWithItsProject(t *testing.T) {
+	t.Parallel()
+	const (
+		file    = "20000000-0000-4000-8000-0000000000b1"
+		late    = `{"kind":"session","id":"late"}`
+		version = `insert into artifact_versions (artifact_id, number, content, mime, size, authors) values ($1, $2, '\x61', 'text/plain', 1, jsonb_build_array($3::jsonb))`
+	)
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	if err := database.NameKeyFillSteps(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, `update key_fills set started_at = now()`)
+	contentExec(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values ('host', 'SEEDA', true, '{SEEDA}')`)
+	contentExec(t, database, `insert into agent_sessions (id, target_project_keys) values ('late', '{}')`)
+	contentExec(t, database, `insert into messages (author, body, target) select '`+late+`', body, 'person:alice' from unnest(array['kept', 'edited', 'on an issue']) body`)
+	contentExec(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by) values ($1, 'late', 'file', 'file', 'file', '`+late+`')`, file)
+	contentExec(t, database, version, file, 1, late)
+	contentExec(t, database, `insert into session_titles (session_id, title, titled_at) values ('late', 'a title', now())`)
+	contentExec(t, database, `insert into events (type, actor, payload, notify, seq) values ('agent.note', '`+late+`', '{}', false, 1), ('user_agent_state.updated', '{"kind":"user","id":"carol"}', '{"session_id":"late"}', false, 2)`)
+	contentWant(t, database, `select string_agg(distinct coalesce(writer_origin, 'null') || ' ' || coalesce(project_key, 'none'), ', ') from messages`, "owner none")
+	if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: "late", Person: "carol", Project: "GAMMA", Projects: []string{"GAMMA"}, Broker: true}); err != nil {
+		t.Fatal(err)
+	}
+	contentExec(t, database, `update messages set body = 'edited later' where body = 'edited'`)
+	contentExec(t, database, `update messages set issue_key = 'KEYCASE-1' where body = 'on an issue'`)
+	contentExec(t, database, `update artifacts set name = 'renamed' where id = $1`, file)
+	contentExec(t, database, version, file, 2, `{"kind":"session","id":"host"}`)
+	contentExec(t, database, `update session_titles set writer_actor = '`+late+`' where session_id = 'late'`)
+	contentExec(t, database, `update events set payload = '{"edited":true}' where type = 'agent.note'`)
+	contentExec(t, database, `update issues set claimed_by = '`+late+`', claimed_at = now() where key = 'KEYCASE-1'`)
+	beginStepsAgain(t, database)
+	if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
+		t.Fatal(err)
+	}
+	contentWant(t, database, `select string_agg(body || ': ' || writer_origin || ' ' || coalesce(project_key, 'none'), ', ' order by body collate "C") from messages`,
+		"edited later: broker-session GAMMA, kept: owner none, on an issue: parent SEEDA")
+	contentWant(t, database, `select a.writer_origin || ' ' || coalesce(a.subject_project, 'none') || ', ' || t.writer_origin || ' ' || coalesce(t.project_key, 'none') from artifacts a, session_titles t`, "parent SEEDA, broker-session GAMMA")
+	contentWant(t, database, `select string_agg(type || ': ' || writer_origin || ' ' || coalesce(subject_project, 'none'), ', ' order by seq) from events where seq in (1, 2) and issue_key is null`,
+		"agent.note: broker-session GAMMA, user_agent_state.updated: owner none")
+	conn := keyCountConn(t, database)
+	for _, table := range KeyCountTables() {
+		if !RowSecurityClasses[table].Writer {
+			continue
+		}
+		if count, err := testKeyCounter().Count(t.Context(), conn, table); err != nil || count.Elsewhere != 0 {
+			t.Errorf("after each way into a project the count is %+v (%v), want no row in another project than the one of whoever placed it", count, err)
+		}
+	}
+}
+
+func TestTheKeyCountJudgesARowWhoseWriterNamedNoProjectThatExists(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	changeRow(t, database, `insert into key_fills (table_name, started_at) values ('messages', now()), ('artifacts', now()) on conflict (table_name) do update set started_at = excluded.started_at`)
+	contentExec(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values ('host', 'SEEDA', true, '{SEEDA}'), ('other', 'SEEDB', true, '{SEEDB}')`)
+	contentExec(t, database, `insert into agent_sessions (id, target_project_keys) values ('late', '{}')`)
+	contentExec(t, database, `insert into messages (author, body, target) values
+		('{"kind":"session","id":"host","project":"NOWHERE"}', 'agent', 'session:other'),
+		('{"kind":"session","id":"late","project":"NOWHERE"}', 'recipient', 'session:other'),
+		('{"kind":"session","id":"late","project":"NOWHERE"}', 'none', 'person:alice')`)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDA'`)
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if err := SetViewer(t.Context(), tx, Viewer{Person: "dave", Open: true, Sees: []string{"SEEDB"}}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `insert into artifacts (session_id, slug, name, kind, created_by) values
+			('host', 'unseen', 'unseen', 'file', '{"kind":"user","id":"dave"}'),
+			('host', 'unseen through an agent', 'unseen through an agent', 'file', '{"kind":"user","id":"dave","act":{"session":"other"}}'),
+			('gone', 'absent', 'absent', 'file', '{"kind":"user","id":"dave"}')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: "late", Person: "carol", Project: "GAMMA", Projects: []string{"GAMMA"}, Broker: true}); err != nil {
+		t.Fatal(err)
+	}
+	contentWant(t, database, `select string_agg(body || ': ' || writer_origin || ' ' || coalesce(project_key, 'none'), ', ' order by body collate "C") from messages`,
+		"agent: missing-project SEEDA, none: missing-project none, recipient: missing-project SEEDB")
+	contentWant(t, database, `select string_agg(slug || ': ' || writer_origin || ' ' || coalesce(subject_project, 'none'), ', ' order by slug collate "C") from artifacts`,
+		"absent: absent-session none, unseen: unseen-session none, unseen through an agent: unseen-session SEEDB")
+	changeRow(t, database, `alter table messages drop constraint if exists messages_row_security_key_check`)
+	changeRow(t, database, `alter table artifacts drop constraint if exists artifacts_row_security_key_check`)
+	conn := keyCountConn(t, database)
+	counts := func(name, table, prepare, move string, elsewhere int64) {
+		t.Helper()
+		tx, err := conn.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.WithoutCancel(t.Context()))
+		for _, statement := range []string{`set local session_replication_role = replica`, prepare, move} {
+			if tag, err := tx.Exec(t.Context(), statement); err != nil || statement == move && move != "" && tag.RowsAffected() != 1 {
+				t.Fatalf("%s: %s changes %d rows (%v)", name, statement, tag.RowsAffected(), err)
+			}
+		}
+		if count, err := testKeyCounter().Count(t.Context(), conn, table); err != nil || count.Rows != 3 || count.Elsewhere != elsewhere || count.Wrong() != (elsewhere != 0) {
+			t.Errorf("%s: the count is %+v (%v), want 3 rows, %d of them in another project", name, count, err, elsewhere)
+		}
+	}
+	const named = `; insert into projects (key, name, default_assignee) values ('NOWHERE', 'nowhere', 'carol')`
+	for _, origin := range []string{"missing-project", UnseenSessionOrigin, AbsentSessionOrigin} {
+		prepare := `update messages set writer_origin = '` + origin + `'`
+		counts(origin+", each row where it belongs", "messages", prepare, "", 0)
+		counts(origin+", after a project of that name exists", "messages", prepare+named, "", 0)
+		for _, row := range []string{"agent", "recipient", "none"} {
+			counts(origin+", the row "+row+" elsewhere", "messages", prepare, `update messages set project_key = 'ALPHA', owner = null, parties = null where body = '`+row+`'`, 1)
+		}
+	}
+	const move = `update artifacts set subject_project = 'SEEDA', owner = null, parties = null where slug = `
+	counts("files, each where it belongs", "artifacts", "", "", 0)
+	counts("a file in the project of a conversation that its writer may not see", "artifacts", "", move+`'unseen'`, 1)
+	counts("such a file through an agent", "artifacts", "", move+`'unseen through an agent'`, 1)
+	counts("a file in a project although Dispatch knew no session of its conversation", "artifacts", "", move+`'absent'`, 1)
 }
 
 // TestTheKeyCountNamesATableThatItDoesNotKnow: a table that gets a column for a key is named until the list has it, or until

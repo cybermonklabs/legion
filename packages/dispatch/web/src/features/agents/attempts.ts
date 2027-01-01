@@ -1,17 +1,15 @@
 import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 
-import type { MessageDelivery, MessageDeliveryMode } from "../../api/types";
+import type { Message, MessageDelivery, MessageDeliveryMode } from "../../api/types";
 import {
   deliveryMode,
   deliveryOutcomeState,
   keptForRole,
   rowAnsweredWithError,
 } from "../conversation/delivery";
+import { failedText, type TargetedMessageAttempt } from "../conversation/delivery-headline";
 import type { ReplyDelivery } from "../conversation/ReplyTurn";
-import type {
-  RetryCapabilities,
-  TargetedMessageAttempt,
-} from "../conversation/TargetedMessageCard";
+import type { RetryCapabilities } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
 export function withdrawnFromSession(
@@ -24,6 +22,20 @@ export function withdrawnFromSession(
     if (attempt?.session_id === sessionId) return attempt.withdrawn_at != null;
   }
   return false;
+}
+
+export function latestAttempt(source: Message, sessionId: string): MessageDelivery | undefined {
+  return source.deliveries
+    ?.filter((tried) => tried.session_id === sessionId || tried.session_id === "")
+    .at(-1);
+}
+
+export function failedSend(source: Message, latest: MessageDelivery): string | undefined {
+  if (latest.state !== "failed" || latest.withdrawn_at != null) return undefined;
+  const accepted = latest.accepted_as === "user_turn";
+  if (!accepted && (source.author.kind !== "user" || latest.reply_id != null)) return undefined;
+  const [attempt] = deliveryAttempts([latest], "", source.target);
+  return attempt === undefined ? undefined : failedText(attempt);
 }
 
 export function deliveryAttempts(

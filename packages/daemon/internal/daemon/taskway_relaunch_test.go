@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +28,8 @@ type taskwayRelaunchBoard struct {
 	dispatch.RunReports
 	store *store.Store
 	texts map[claim.TaskLaunch]*report.SavedTaskText
+
+	retired []uint64
 }
 
 func (b *taskwayRelaunchBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, input report.Binding) (report.Confirmation, error) {
@@ -48,10 +51,14 @@ func (b *taskwayRelaunchBoard) ConfirmTaskLaunch(ctx context.Context, issue, att
 }
 
 func (b *taskwayRelaunchBoard) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	if slices.Contains(b.retired, number) {
+		return report.Retirement{}, nil
+	}
 	row, found, err := b.store.LatestTaskLaunch(ctx, issue, "build", attempt)
 	if err != nil || !found || row.Launch != number || row.EndedAt == nil {
 		return report.Retirement{}, fmt.Errorf("retirement has no ended launch: %+v, %v", row, err)
 	}
+	b.retired = append(b.retired, number)
 	return report.Retirement{}, nil
 }
 
@@ -119,7 +126,9 @@ func TestAnAgentRunBindsItsNextLaunchAfterDyingInsideATurn(t *testing.T) {
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: r.project,
 				outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramRole: func(claim.Role) bool { return true }}
 			attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
-				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: "acme/widgets"}}
+				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: "acme/widgets"},
+				Launches: []dispatch.WorkflowLaunch{{Number: first.Launch, Session: c.Session,
+					Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: "acme/widgets"}}}}
 			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt}}
 			slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 			if err := w.runSelectedTask(ctx, board, snapshot, slot, attempt); err != nil {
@@ -158,7 +167,7 @@ func TestAnAgentRunBindsItsNextLaunchAfterDyingInsideATurn(t *testing.T) {
 				t.Fatalf("old recovery remains: pending=%+v ended=%+v", got.Pending, got.EndedWork)
 			}
 			var sent []notify.Message
-			notices := newTaskwayNotices(registry, st, board, givesWork, func(_ context.Context, message notify.Message) error { sent = append(sent, message); return nil }, "LEGION", time.Now, quietLogger())
+			notices := newTaskwayNotices(registry, taskway.NewAgents(), st, board, givesWork, nobodyWaits, func(_ context.Context, message notify.Message) error { sent = append(sent, message); return nil }, "LEGION", time.Now, quietLogger())
 			notices.pass(ctx)
 			if len(sent) != 1 || sent[0].Target != second.Session {
 				t.Fatalf("launch 2 has no due notice: %+v", sent)

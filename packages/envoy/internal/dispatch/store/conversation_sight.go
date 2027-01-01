@@ -13,3 +13,8 @@ const (
 	RecipientUnseen = "unseen"
 	RecipientAbsent = "absent"
 )
+
+// UnseenSessionOrigin is the writer_origin of a row that its writer addressed to the conversation of a session that the
+// writer may not see, on a credential that gave the row no project. The row stays the writer's own, and the readers of
+// that session do not get it as part of the conversation.
+const UnseenSessionOrigin = "unseen-session"

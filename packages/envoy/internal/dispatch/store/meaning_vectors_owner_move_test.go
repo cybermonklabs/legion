@@ -93,3 +93,9 @@ func TestMeaningVectorSourceBeforeOwnerIsRepaired(t *testing.T) {
 		})
 	}
 }
+
+const itemProjects = `select concat_ws(' | ',
+	coalesce((select concat(subject_project, ' labelled ', coalesce(project_key, 'none')) from search_items where kind = $3 and id = $4), 'no row'),
+	(select coalesce(subject_project, 'none') from embeddings where kind = $1 and id = $2),
+	coalesce((select string_agg(concat(project_key, ' in ', tableoid::regclass, case when ` + ownerInPartition + ` then '' else ', hidden' end), '; ')
+		from meaning_vectors where kind = $1 and id = $2), 'no copy'))`

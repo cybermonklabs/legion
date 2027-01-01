@@ -381,12 +381,10 @@ func TestAPauseProbeOfAFrameOnTheSessionsOwnSubjectResendsIt(t *testing.T) {
 			standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 			stored, _ := rig.storeEvent(t, tc.subject(t, sessionID))
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			frame := standIn.receive(t, 1)[0]
 			requireFrames(t, []relayedFrame{frame}, stored)
-			expireReceiptWait(t, fake)
-			backoff := fake.Now().Add(relayPauseFirst)
-			fake.AwaitArmedAt(t, "the pause on the unanswered frame", backoff)
+			backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 			awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 			fake.Set(backoff)
 			resend := standIn.receive(t, 1)[0]

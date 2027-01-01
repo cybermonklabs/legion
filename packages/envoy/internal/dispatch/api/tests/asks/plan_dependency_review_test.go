@@ -17,8 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -82,14 +85,19 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 			writePull(observePull(wasReported, ""), nil)
 			team := uuid.NewString()
 			key := testserver.SelectedDependencyTaskPath(t, source, "deliver")
-			grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take original deliverable", source.Call(t, http.MethodPost,
-				"/tasks/"+key+"/take", source.Daemon, apitest.TakeTaskBody(team, uuid.NewString(), source.Revision(t, "deliver"))), http.StatusOK))
+			contract := testserver.NewTourContract(t)
+			taken := apitest.WantStatus(t, "take original deliverable", source.Call(t, http.MethodPost,
+				"/tasks/"+key+"/take", source.Daemon, apitest.TakeTaskBody(team, uuid.NewString(), source.Revision(t, "deliver"))), http.StatusOK)
+			contract.Hold(t, tour.RequireMounted(t, http.MethodPost, "/issues/{key}/tasks/{task}/take"), taken)
+			grant := apitest.DecodeBody[apitest.TaskTakeResult](t, taken)
 			worker := source.Worker(t, "session-delivery-subject")
 			binding := source.Confirm(t, grant.Attempt, team, worker)
-			receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the original reported commit", source.Submit(t, grant.Attempt, binding, worker, report.Facts{
+			accepted := apitest.WantStatus(t, "accept the original reported commit", source.Submit(t, grant.Attempt, binding, worker, report.Facts{
 				Summary: "Produced the deliverable", Commit: wasReported, Body: "{}",
 				PullRequest: &report.ResultPullRequest{Repository: repo, Number: 42},
-			}), http.StatusOK))
+			}), http.StatusOK)
+			contract.Hold(t, tour.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/reports"), accepted)
+			receipt := apitest.DecodeBody[report.Receipt](t, accepted)
 			if example.carried {
 				writePull(observePull(actual, ""), nil)
 				gate := api.NewGateReaderForTest(api.GateReaderFieldsForTest{S: tour.Served})
@@ -98,9 +106,9 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 					t.Fatal(err)
 				}
 				w := snapshot.TaskWorkflow
-				evidence := *api.NewTaskGateResultForTest(api.TaskGateResultFieldsForTest{Snapshot: w, SourceTask: "deliver", Carried: []string{receipt.ID},
+				evidence := *apidelivery.NewTaskGateResultForTest(apidelivery.TaskGateResultFieldsForTest{Snapshot: w, SourceTask: "deliver", Carried: []string{receipt.ID},
 					Basis: w.EvidenceBasis(repo, 42, []string{receipt.ID})})
-				if err := api.GateReaderRecordTaskCarryForTest(gate, ctx, source.Issue.Key, repo, 42, base, actual, evidence, true); err != nil {
+				if err := apidelivery.GateReaderRecordTaskCarryForTest(gate, ctx, source.Issue.Key, repo, 42, base, actual, evidence, true); err != nil {
 					t.Fatalf("record the original report's checked head at the protected base: %v", err)
 				}
 			}
@@ -108,7 +116,7 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 			writePull(landed, nil)
 			waiting := func() workflowstore.TaskSlot {
 				t.Helper()
-				for _, slot := range testserver.ReadDependencyWorkflow(t, waiter.TaskWorkflowRig).Tasks {
+				for _, slot := range waiter.HeldWorkflow(t, contract).Tasks {
 					if slot.ID == "wait" && !slot.Cancelled {
 						return slot
 					}
@@ -121,9 +129,9 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 			}
 			writePull(landed, api.ServerDepsForTest(tour.Served).Events)
 			finalized := testserver.DependencyEventAfter(t, tour, source.Issue.Key, delivery.FinalizedEventType, 0)
-			var payload delivery.PullRequestFinalizedEventPayload
+			var payload model.PullRequestFinalizedEventPayload
 			if err := tour.Database.Pool.QueryRow(ctx, `select payload from events where id = $1`, finalized).Scan(&payload); err != nil ||
-				payload != (delivery.PullRequestFinalizedEventPayload{
+				payload != (model.PullRequestFinalizedEventPayload{
 					Repository: repo, Number: 42, Head: actual, Merge: merge, Base: "main", State: "merged", Protected: true,
 				}) {
 				t.Fatalf("finalization %d = %+v, want the exact protected merge: %v", finalized, payload, err)
@@ -257,7 +265,7 @@ func TestPlanDependencyNotifiesOnlyRetainedLocalWaiter(t *testing.T) {
 		select coalesce(array_agg(e.payload->>'body'), '{}'::text[])
 		from events e join delivery_intents d on d.event_id = e.id
 		where e.issue_key = $1 and e.type = 'comment.created' and d.target = $2
-	`, issue.Issue.Key, "role:"+api.LegionRoleTokenOfForTest(issue.Issue.Key, "architect")).Scan(&notices); err != nil ||
+	`, issue.Issue.Key, "role:"+legionkit.LegionRoleTokenOfForTest(issue.Issue.Key, "architect")).Scan(&notices); err != nil ||
 		len(notices) != 1 || !strings.Contains(notices[0], issue.Need("target")) || strings.Contains(notices[0], issue.Need("unused")) {
 		t.Fatalf("durable notices = %v, err=%v, want one for the retained dependency on %s", notices, err, issue.Need("target"))
 	}

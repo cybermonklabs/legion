@@ -62,13 +62,15 @@ func TestOnlyARegistrationChangesTheAdmissionToken(t *testing.T) {
 			return err
 		}},
 		{"claim credential", false, func() error {
-			return reg.ClaimCredentialWithin(t.Context(), key, ClaimRegistration{UpdatedAt: 9}, []string{"PRIV"}, true)
+			_, err := reg.ClaimCredentialWithin(t.Context(), key, ClaimRegistration{UpdatedAt: 9}, TokenProjects{Named: []string{"PRIV"}}, true)
+			return err
 		}},
 		{"edge renewal", true, func() error {
 			_, err := reg.RenewWithin(t.Context(), key, func(SessionEntry) bool { return true }, nil)
 			return err
 		}},
 		{"gap set", false, func() error { return reg.SetRepositoryGap(t.Context(), key, "owed", nil) }},
+		{"served elsewhere", false, func() error { return reg.MarkServedElsewhere(t.Context(), key, admitted, nil) }},
 		{"gap clear", false, func() error {
 			if err := reg.SetRepositoryGap(t.Context(), key, "owed", nil); err != nil {
 				return err
@@ -137,4 +139,35 @@ func TestARecordFromBeforeTheTokenDecodesWithNone(t *testing.T) {
 	if entry.AdmissionToken != "" {
 		t.Fatalf("a record from an earlier build decoded as %+v", entry)
 	}
+}
+
+func TestTheWordOnAnotherPathEndsWithTheNextRegistration(t *testing.T) {
+	t.Parallel()
+	reg := openBindingRegistry(t, setupNATS(t))
+	const id = "ses_elsewhere"
+	registers := func(admission, copied string) {
+		t.Helper()
+		if err := reg.Put(id, SessionEntry{MachineID: "listener", AdmissionToken: admission, ElsewhereAdmission: copied}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := func(what, admission string, want bool) {
+		t.Helper()
+		if err := reg.MarkServedElsewhere(t.Context(), id, admission, nil); err != nil {
+			t.Fatal(err)
+		}
+		if entry, err := reg.Refresh(t.Context(), id); err != nil || entry.ServedElsewhere() != want {
+			t.Errorf("%s: the entry %+v, %v says %t, want %t", what, entry, err, entry.ServedElsewhere(), want)
+		}
+	}
+	if err := reg.MarkServedElsewhere(t.Context(), id, "first", nil); err != nil {
+		t.Errorf("without an entry: %v", err)
+	}
+	registers("first", "")
+	after("the word since the registration", "first", true)
+	registers("second", "first")
+	after("the same word again, after a registration of a build that copies the field", "first", false)
+	after("a word since that registration", "second", true)
+	registers("", "")
+	after("a registration that names no admission", "", false)
 }

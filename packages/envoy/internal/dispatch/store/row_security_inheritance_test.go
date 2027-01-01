@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -6,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestLiveTargetsRemainPendingUntilTheirSourceKeysAreFilled(t *testing.T) {
@@ -64,7 +68,7 @@ func TestSearchRecordPredicateUsesTheSuppliedViewer(t *testing.T) {
 		{nil, false, "carol", false, false},
 	} {
 		var visible bool
-		err := database.Pool.QueryRow(ctx, "select coalesce(("+predicate+"), false) from (select '{ALPHA}'::text[] filter_project_keys, $4::boolean filter_projects_truncated, 'person:carol'::text maker_key, null::text maker_project_key, true names_project) t", row.projects, row.open, row.person, row.truncated).Scan(&visible)
+		err := database.Pool.QueryRow(ctx, "select coalesce(("+predicate+"), false) from (select '{ALPHA}'::text[] filter_project_keys, $4::boolean filter_projects_truncated, 'person:carol'::text maker_key, null::text maker_project_key, true names_project, null::text acting_session) t", row.projects, row.open, row.person, row.truncated).Scan(&visible)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -186,6 +190,7 @@ func TestAnonymousSearchPredicatesNeedNoOwnerFunctionPrivileges(t *testing.T) {
 func TestProtectionMaintenancePreservesCommentSequenceGuards(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
@@ -312,6 +317,7 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_projects_cover_all(text[])", "s"},
 		{"public.dispatch_search_sees_every_project()", "s"},
 		{"public.dispatch_project_hidden_private(text,text[])", "s"},
+		{"public.dispatch_projects_unseen(text[],text[])", "s"},
 		{"public.session_title_readable(text)", "s"},
 		{"public.dispatch_search_items_policy()", "s"},
 		{"public.dispatch_search_items_statement(text,text,boolean,boolean)", "s"},
@@ -328,6 +334,7 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_title_writer_keys(jsonb,text,text,boolean,text,text,text)", "s"},
 		{"public.dispatch_session_reader_person(text,timestamptz,boolean)", "s"},
 		{"public.user_threads_login(text)", "u"},
+		{"public.dispatch_session_recorded(text)", "s"},
 		{"public.dispatch_session_visible(text)", "u"},
 		{"public.dispatch_session_content_visible(text)", "u"},
 		{"public.session_clause_visible(text,jsonb,boolean)", "u"},

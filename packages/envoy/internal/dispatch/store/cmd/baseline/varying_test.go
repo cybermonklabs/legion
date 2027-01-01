@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,33 +22,43 @@ func TestColumnSourcesReadTheShippedSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[pgmigrate.TableColumn]*kind{
-		{Table: "graph_nodes", Column: "made_at"}:                        &transactionTime,
-		{Table: "graph_tuples", Column: "at"}:                            &transactionTime,
-		{Table: "embeddings_rate_limit", Column: "last_refill_at"}:       &transactionTime,
-		{Table: "search_items_fill", Column: "completed_at"}:             &transactionTime,
-		{Table: "priority_members_fill", Column: "migration_xid"}:        &transactionID,
-		{Table: "issue_resolved_fill", Column: "migration_xid"}:          &transactionID,
-		{Table: "priority_members_fields_fill", Column: "migration_xid"}: &transactionID,
-		{Table: "priority_members_order_fill", Column: "migration_xid"}:  &transactionID,
-		{Table: "meaning_vectors_fill", Column: "progress_at"}:           &clockTime,
+		{Table: "embeddings_rate_limit", Column: "last_refill_at"}:      &transactionTime,
+		{Table: "file_text_backlog_turn", Column: "next_at"}:            &transactionTime,
+		{Table: "graph_nodes", Column: "made_at"}:                       &transactionTime,
+		{Table: "graph_tuples", Column: "at"}:                           &transactionTime,
+		{Table: "search_items_bm25_terms_fill", Column: "completed_at"}: &transactionTime,
+		{Table: "meaning_vectors_fill", Column: "progress_at"}:          &clockTime,
 	}
-	var columns []pgmigrate.TableColumn
-	for c := range want {
-		columns = append(columns, c)
-	}
-	sources, err := pgmigrate.ColumnSources(set, columns)
-	if err != nil {
-		t.Fatalf("ColumnSources refuses the shipped set: %v", err)
-	}
-	for c, wantKind := range want {
-		got, err := kindOf(column{Schema: "public", Table: c.Table, Column: c.Column}, sources[c])
+	columns := slices.Collect(maps.Keys(want))
+	for name, migrations := range map[string][]pgmigrate.Migration{"the shipped set": set, "the shipped set without its covered files": withoutCoveredFiles(set)} {
+		sources, err := pgmigrate.ColumnSources(migrations, columns)
 		if err != nil {
-			t.Errorf("%s.%s: %v", c.Table, c.Column, err)
-			continue
+			t.Fatalf("ColumnSources refuses %s: %v", name, err)
 		}
-		if got != wantKind {
-			t.Errorf("%s.%s is of the kind %s; want %s", c.Table, c.Column, got.name, wantKind.name)
+		for c, wantKind := range want {
+			got, err := kindOf(column{Schema: "public", Table: c.Table, Column: c.Column}, sources[c])
+			if err != nil {
+				t.Errorf("%s: %s.%s: %v", name, c.Table, c.Column, err)
+				continue
+			}
+			if got != wantKind {
+				t.Errorf("%s: %s.%s is of the kind %s; want %s", name, c.Table, c.Column, got.name, wantKind.name)
+			}
 		}
+	}
+}
+
+func TestAColumnOfABaselineTakesTheVersionsItCovers(t *testing.T) {
+	t.Parallel()
+	files := crafted{"0001_a.up.sql": "select 1;\n", "0002_b.up.sql": "select 2;\n"}
+	set := crafted{"0003_baseline.up.sql": baselineOver(t, files, "0001_a.up.sql", "0002_b.up.sql") + "UPDATE public.t SET at = clock_timestamp() WHERE id IN ('1'::integer);\n"}.load(t)
+	at := column{Schema: "public", Table: "t", Column: "at"}
+	found, _, problems := kindsOf(set, map[column][]key{at: {keyOf("1")}})
+	if len(problems) > 0 {
+		t.Fatalf("no kind holds the column: %v", problems)
+	}
+	if got := found[at]; got.kind != &clockTime || !slices.Equal(got.versions, []int{1, 2}) {
+		t.Errorf("the column is of the kind %s, written by the versions %v; want %s and the versions that the baseline covers, [1 2]", got.name, got.versions, clockTime.name)
 	}
 }
 
@@ -66,8 +80,8 @@ func TestAColumnTakesTheKindThatCoversEveryOtherKindItsSourcesCall(t *testing.T)
 			t.Parallel()
 			got, err := kindOf(column{Schema: "public", Table: "t", Column: "at"}, tc.sources)
 			switch {
-			case tc.want == nil && err == nil:
-				t.Errorf("the column takes the kind %s; want a refusal, since neither kind covers the other", got.name)
+			case tc.want == nil && !errors.As(err, new(undecided)):
+				t.Errorf("the column takes the kind %v, %v; want a refusal that a new kind solves, since neither kind covers the other", got, err)
 			case tc.want != nil && err != nil:
 				t.Errorf("kindOf refuses the column: %v; want the kind %s", err, tc.want.name)
 			case tc.want != nil && got != tc.want:
@@ -93,7 +107,7 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 	commit := repo.commit(set)
 	repo.setMain(commit)
 	ctx := context.Background()
-	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion, guards: guards})
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion, lists: shipped})
 	if err != nil {
 		t.Fatalf("cut: %v", err)
 	}
@@ -160,10 +174,6 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 	}
 }
 
-// guardedFile is a crafted file in the form of 20261130131125_pull_request_texts.up.sql's guard: a
-// function that answers why the database is refused, one that raises that answer, its select and
-// its drop. It refuses a database that sets bytea_output to anything but hex. It reads the database's
-// own setting, since the store sets bytea_output on each of its connections (sessionSettings).
 const guardedFile = `create function bytea_refusal() returns text language sql stable as $$
   select 'dispatch-test: bytea_output is ' || split_part(setting, '=', 2) || ', not hex'
   from pg_db_role_setting s cross join unnest(s.setconfig) setting
@@ -192,7 +202,7 @@ func TestTheBaselineRepeatsADatabaseGuard(t *testing.T) {
 	repo.setMain(commit)
 	ctx := context.Background()
 	declared := []guard{{file: "0001_guarded.up.sql", statements: []string{"create function bytea_refuse()", "select bytea_refuse()", "drop function bytea_refuse()"}}}
-	inputs := cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion, guards: declared}
+	inputs := cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion, lists: declarations{guards: declared}}
 	text, err := cutBaseline(ctx, &testLog{t: t}, inputs)
 	if err != nil {
 		t.Fatalf("cut: %v", err)
@@ -248,8 +258,24 @@ func TestTheBaselineRepeatsADatabaseGuard(t *testing.T) {
 	}
 
 	missing := []guard{{file: "0001_guarded.up.sql", statements: []string{"select bytea_refuse()", "select bytea_absent()"}}}
-	inputs.guards = missing
+	inputs.lists.guards = missing
 	if _, err := cutBaseline(ctx, &testLog{t: t}, inputs); err == nil || !strings.Contains(err.Error(), "select bytea_absent()") {
 		t.Errorf("a cut whose guard declares a statement its file lacks: %v; want a refusal naming it", err)
+	}
+}
+
+func TestTheRecordOfAColumnNamesItsFirstSourcesAndCountsTheRest(t *testing.T) {
+	t.Parallel()
+	sources := make([]pgmigrate.ColumnSource, shownPerTable+3)
+	for i := range sources {
+		sources[i] = pgmigrate.ColumnSource{File: fmt.Sprintf("%04d_a.up.sql", i+1), Line: 1, Text: "select now()", Calls: []string{"now"}}
+	}
+	described := describeSources(sources)
+	last, first := sources[shownPerTable-1].File, sources[shownPerTable].File
+	if !strings.Contains(described, last) || strings.Contains(described, first) || !strings.HasSuffix(described, "; and 3 more") {
+		t.Errorf("the sources read %q; want them through %s, and then a count of 3 more", described, last)
+	}
+	if whole := describeSources(sources[:shownPerTable]); strings.Contains(whole, "more") {
+		t.Errorf("%d sources read %q; want each named and no count", shownPerTable, whole)
 	}
 }

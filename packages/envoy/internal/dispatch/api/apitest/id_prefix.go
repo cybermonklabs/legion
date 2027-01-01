@@ -5,6 +5,7 @@ package apitest
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -17,11 +18,6 @@ func ChosenID(prefix string, nth int) string {
 	return fmt.Sprintf("%s-0000-4000-8000-%012d", prefix, nth)
 }
 
-type RefusedAnswer struct {
-	Error string `json:"error"`
-	Code  string `json:"code"`
-}
-
 func SeedExec(t testing.TB, database *store.Store, what, query string, args ...any) {
 	t.Helper()
 	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
@@ -30,6 +26,20 @@ func SeedExec(t testing.TB, database *store.Store, what, query string, args ...a
 	}); err != nil {
 		t.Fatalf("seed %s: %v", what, err)
 	}
+}
+
+func SeedSession(t testing.TB, database *store.Store, session, project string) {
+	t.Helper()
+	SeedExec(t, database, "session "+session+" in project "+strconv.Quote(project), `
+		with filled as (
+			insert into session_projects_filled default values on conflict do nothing
+		), acted as (
+			insert into session_projects (session_id, project_key) select $1::text, $2::text where $2::text <> ''
+		)
+		insert into agent_sessions (id, project_key, target_project_keys)
+		values ($1::text, nullif($2::text, ''), array_remove(array[$2::text], ''))
+		on conflict (id) do update set target_project_keys = agent_sessions.target_project_keys || excluded.target_project_keys
+	`, session, project)
 }
 
 func StoreRankOrder(t *testing.T, database *store.Store, project, setting string) {

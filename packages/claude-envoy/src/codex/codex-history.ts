@@ -7,7 +7,7 @@ import {
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream"
 import type { CodexAgentStream } from "./codex-agent-stream"
-import { type CodexDeliveries, inboxDeliveries } from "./codex-inbox"
+import { type CodexDeliveries, recordFollowing, viewDeliveries } from "./codex-inbox"
 import {
   type CodexItemRowEvent,
   type CodexRow,
@@ -322,15 +322,35 @@ export interface RolloutFollowing {
   readonly path: string
   readonly codexHome?: string
   readonly inboxDirectory: string
+  readonly isReminder?: (clientId: string) => boolean
   readonly stream: CodexAgentStream | undefined
   readonly onEvent?: (event: CodexTranscriptEvent) => void
   readonly warn: (text: string) => void
   readonly pollMs?: number
 }
 
+function recordedFollowing(directory: string, warn: (text: string) => void): () => void {
+  const notRecorded = (error: unknown): void =>
+    warn(`the times of following a Codex session are not recorded: ${messageFor(error)}`)
+  try {
+    const end = recordFollowing(directory)
+    return () => {
+      try {
+        end()
+      } catch (error) {
+        notRecorded(error)
+      }
+    }
+  } catch (error) {
+    notRecorded(error)
+    return () => undefined
+  }
+}
+
 export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
-  const deliveries = inboxDeliveries(options.inboxDirectory)
+  const endFollowing = recordedFollowing(options.inboxDirectory, warn)
+  const deliveries = viewDeliveries(options.inboxDirectory, options.isReminder)
   const read = transcriptReader(deliveries)
   let rollout: CodexRollout | undefined
   let caughtUp: (() => void) | undefined
@@ -354,5 +374,11 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
       ...(caughtUp === undefined ? {} : { caughtUp }),
     },
   )
-  return follower
+  return {
+    ...follower,
+    stop() {
+      follower.stop()
+      endFollowing()
+    },
+  }
 }

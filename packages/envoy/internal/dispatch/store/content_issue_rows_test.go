@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -5,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -180,7 +181,7 @@ func TestOrphanTaskRulesStayUnplacedAndCannotVouchForAnIssue(t *testing.T) {
 	}{{"migrated", "-", 1}, {"filled", NobodyTarget, 0}} {
 		t.Run(phase.name, func(t *testing.T) {
 			if phase.name == "filled" {
-				if err := database.FillKeys(ctx, discardLog); err != nil {
+				if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 					t.Fatalf("fill stored keys without resolving the orphan: %v", err)
 				}
 			}
@@ -254,18 +255,6 @@ func TestExternalLinkRequestsKeepTheirServerCheckReadObligations(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireOwedOnce()
-}
-
-func contentIssueRequest(ctx context.Context, database *Store, projects string, read func(pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
-			return err
-		}
-		if err := SetViewer(ctx, tx, Viewer{Person: "carol", Sees: strings.Split(projects, ",")}); err != nil {
-			return err
-		}
-		return read(tx)
-	})
 }
 
 func asCredential(ctx context.Context, tx pgx.Tx, person, project string) error {

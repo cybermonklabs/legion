@@ -8,18 +8,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func TestV2UploadReplacingADocumentChecksTheBaseItNames(t *testing.T) {
 	t.Parallel()
-	registry := metrics.New()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Metrics: registry})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	artifactID := testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
 	target := "/api/v2/issues/" + issue.Key + "/artifacts"
@@ -34,21 +31,10 @@ func TestV2UploadReplacingADocumentChecksTheBaseItNames(t *testing.T) {
 	}
 	versionsBefore := apitest.UploadedVersionCount(t, database, artifactID)
 
-	unchecked := "# Notes\n\nunchecked\n"
-	if status, code, body := upload(map[string]any{"name": "notes.md", "content": unchecked}); status != http.StatusCreated {
-		t.Fatalf("a v2 replacement naming no token = %d %s, want 201: %s", status, code, body)
-	}
-	if after := apitest.UploadedVersionCount(t, database, artifactID); after != versionsBefore+1 {
-		t.Fatalf("the v2 replacement naming no token left %d versions, want %d", after, versionsBefore+1)
-	}
-	if read := apitest.ReadDocumentPrecondition(t, handler, artifactID); read.Markdown != unchecked {
-		t.Fatalf("the document after the v2 replacement naming no token = %q, want %q", read.Markdown, unchecked)
-	}
-	if sample, want := apitest.CounterSampleLine(t, registry, api.UnguardedReplacementsMetricForTest), api.UnguardedReplacementsMetricForTest+" 1"; sample != want {
-		t.Fatalf("after the v2 replacement naming no token the counter reads %q, want %q", sample, want)
-	}
-	versionsBefore++
 	base := apitest.UploadBase(t, handler, artifactID)
+	if status, code, body := upload(map[string]any{"name": "notes.md", "content": "# Notes\n\nunchecked\n"}); status != http.StatusPreconditionRequired || code != "PRECONDITION_REQUIRED" {
+		t.Fatalf("a v2 replacement naming no token = %d %s, want 428 PRECONDITION_REQUIRED: %s", status, code, body)
+	}
 
 	blocks := apitest.ReadDocumentPreconditionBlocks(t, handler, artifactID)
 	if status, code, body := upload(map[string]any{
@@ -58,7 +44,7 @@ func TestV2UploadReplacingADocumentChecksTheBaseItNames(t *testing.T) {
 		t.Fatalf("a v2 replacement naming blocks as its base = %d %s, want 400 INVALID_PRECONDITION: %s", status, code, body)
 	}
 	if after := apitest.UploadedVersionCount(t, database, artifactID); after != versionsBefore {
-		t.Fatalf("the refused v2 upload wrote: %d versions, want the %d standing before it", after, versionsBefore)
+		t.Fatalf("the refused v2 uploads wrote: %d versions, want the %d standing before them", after, versionsBefore)
 	}
 
 	taken := apitest.DispatchRequest(t, handler, http.MethodPost, target, map[string]any{
@@ -87,15 +73,11 @@ func TestV2UploadReplacingADocumentChecksTheBaseItNames(t *testing.T) {
 	if after := apitest.UploadedVersionCount(t, database, artifactID); after != versionsBefore+1 {
 		t.Fatalf("the refused v2 upload wrote: %d versions, want %d", after, versionsBefore+1)
 	}
-	if sample, want := apitest.CounterSampleLine(t, registry, api.UnguardedReplacementsMetricForTest), api.UnguardedReplacementsMetricForTest+" 1"; sample != want {
-		t.Fatalf("the counter reads %q, want %q: the one replacement naming no token, and none of the uploads naming a token", sample, want)
-	}
 }
 
 func TestV2MultipartUploadNamesItsBaseInItsForm(t *testing.T) {
 	t.Parallel()
-	registry := metrics.New()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Metrics: registry})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	artifactID := testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
 	target := "/api/v2/issues/" + issue.Key + "/artifacts"
@@ -122,11 +104,11 @@ func TestV2MultipartUploadNamesItsBaseInItsForm(t *testing.T) {
 
 	unchecked := apitest.MultipartRequest(t, handler, target, map[string]string{"name": "notes.md"},
 		"notes.md", "text/markdown", []byte("# Notes\n\nunchecked\n"), "alice")
-	if unchecked.Code != http.StatusCreated {
-		t.Fatalf("a v2 multipart upload naming no token = %d, want 201: %s", unchecked.Code, unchecked.Body.String())
+	if code, _ := testserver.RefusalOf(t, unchecked); unchecked.Code != http.StatusPreconditionRequired || code != "PRECONDITION_REQUIRED" {
+		t.Fatalf("a v2 multipart upload naming no token = %d %s, want 428 PRECONDITION_REQUIRED: %s", unchecked.Code, code, unchecked.Body.String())
 	}
-	if after := apitest.UploadedVersionCount(t, database, artifactID); after != versionsBefore+2 {
-		t.Fatalf("the v2 multipart upload naming no token left %d versions, want %d", after, versionsBefore+2)
+	if after := apitest.UploadedVersionCount(t, database, artifactID); after != versionsBefore+1 {
+		t.Fatalf("the v2 multipart upload naming no token wrote: %d versions, want %d", after, versionsBefore+1)
 	}
 
 	first := apitest.MultipartRequest(t, handler, target,
@@ -134,9 +116,6 @@ func TestV2MultipartUploadNamesItsBaseInItsForm(t *testing.T) {
 		"fresh.md", "text/markdown", []byte("# Fresh\n"), "alice")
 	if code, _ := testserver.RefusalOf(t, first); first.Code != http.StatusConflict || code != "PRECONDITION_FAILED" {
 		t.Fatalf("a v2 first upload naming a token = %d %s, want 409 PRECONDITION_FAILED: %s", first.Code, code, first.Body.String())
-	}
-	if sample, want := apitest.CounterSampleLine(t, registry, api.UnguardedReplacementsMetricForTest), api.UnguardedReplacementsMetricForTest+" 1"; sample != want {
-		t.Fatalf("the counter reads %q, want %q: the one multipart replacement naming no token", sample, want)
 	}
 }
 

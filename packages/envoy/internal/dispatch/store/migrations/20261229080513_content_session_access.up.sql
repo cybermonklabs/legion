@@ -18,6 +18,25 @@ as $$
     or project is not null and public.dispatch_viewer_open() and not public.dispatch_privacy_active()
 $$;
 
+-- A row alone is no record that a session used Dispatch: 20261229080511 and 20261229080512 give one to each session in the
+-- listener's list. Such a row holds no person, no project and no list, and is marked seen_before, and a use leaves one of
+-- these in it or makes a row without the mark. Only a credential that lost its whole list leaves none, where it is of no person or of another than the row names. The key fill makes rows that look like the migrations' for the sessions
+-- that stored entries name. So where the row says nothing, an entry of the session or a person tied to it decides.
+create function public.dispatch_session_recorded(session_id text) returns boolean
+language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp
+begin atomic
+select exists (
+        select from public.agent_sessions held
+        where held.id = $1 and (
+            held.person is not null or held.project_key is not null or held.target_project_keys <> '{}'
+            or held.used_without_list_by is not null or not held.seen_before
+            or exists (select from public.events e where e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = $1)
+            or exists (select from public.events e where e.actor -> 'act' ->> 'session' = $1))
+    ) or exists (select from public.session_owners tied where tied.session_id = $1);
+end;
+revoke all on function public.dispatch_session_recorded(text) from public;
+grant execute on function public.dispatch_session_recorded(text) to dispatch_app;
+
 create function public.dispatch_session_visible(session_id text) returns boolean
 language sql stable security definer cost 0.0001 set search_path = pg_catalog, public, pg_temp
 begin atomic
@@ -36,7 +55,7 @@ create function public.dispatch_session_content_visible(session_id text) returns
 language sql stable security definer cost 0.0001 set search_path = pg_catalog, public, pg_temp
 begin atomic
 select coalesce((
-        select (public.dispatch_viewer_open()
+        select (public.dispatch_viewer_open() and (public.dispatch_session_recorded(held.id) or not public.dispatch_privacy_active())
                 or held.person = public.dispatch_viewer_person() and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)
             and (held.project_key is null or public.dispatch_viewer_sees(held.project_key))
             and not exists (
@@ -52,7 +71,8 @@ grant execute on function public.dispatch_session_content_visible(text) to dispa
 -- The servers of earlier builds record a session's projects in session_projects and session_reached_projects, and ask
 -- these two functions, so both keep the bodies that read those tables: agent_sessions holds no project for such a
 -- session, and the functions above would show it to everybody. They run as the tables' owner, since dispatch_app may
--- not read those tables, and a request of the release before runs as dispatch_app once something is hidden.
+-- not read those tables, and a request of the release before runs as dispatch_app once row security is on or somebody is
+-- limited.
 alter function public.session_clause_visible(text, jsonb, boolean) security definer set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.session_clause_visible(text, jsonb, boolean) from public;
 grant execute on function public.session_clause_visible(text, jsonb, boolean) to dispatch_app;

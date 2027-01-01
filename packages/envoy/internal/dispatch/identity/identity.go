@@ -2,14 +2,15 @@ package identity
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 var ErrNoIdentity = errors.New("no identity")
@@ -149,8 +150,8 @@ func Refusal(err error) (apicode.Code, string) {
 	return apicode.IdentityError, "identity resolution failed"
 }
 
-func WriteError(w http.ResponseWriter, err error) {
-	WriteErrorWithFields(w, err, nil)
+func WriteError(w http.ResponseWriter, r *http.Request, form refusalform.Form, err error) {
+	WriteErrorWithFields(w, r, form, err, nil)
 }
 
 // ErrorFields includes the former host information in an identity error response.
@@ -160,14 +161,17 @@ type ErrorFields struct {
 }
 
 // WriteErrorWithFields includes route-specific fields in the identity error response.
-func WriteErrorWithFields(w http.ResponseWriter, err error, fields *ErrorFields) {
+func WriteErrorWithFields(w http.ResponseWriter, r *http.Request, form refusalform.Form, err error, fields *ErrorFields) {
 	code, message := Refusal(err)
-	answer := struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
-		*ErrorFields
-	}{Code: code.V1Name(), Error: message, ErrorFields: fields}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code.V1Status())
-	_ = json.NewEncoder(w).Encode(answer)
+	apirefusal.WriteBody(w, r, form, code, 0, func(name string) any {
+		return struct {
+			Code  string `json:"code"`
+			Error string `json:"error"`
+			*ErrorFields
+		}{Code: name, Error: message, ErrorFields: fields}
+	})
+}
+
+func init() {
+	apirefusal.Forwards(WriteError, WriteErrorWithFields)
 }

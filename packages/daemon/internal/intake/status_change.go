@@ -10,14 +10,16 @@ import (
 )
 
 type StatusChange struct {
-	Seq               int64
-	Changed           bool
-	Actor             dispatch.Actor
-	DaemonActor       bool
-	Requester         claim.Role
-	CancelledCloseSeq int64
-	FoldedCloseSeq    int64
-	StatusRole        claim.Role
+	Seq                int64
+	Changed            bool
+	Actor              dispatch.Actor
+	DaemonActor        bool
+	Requester          claim.Role
+	CancelledCloseSeq  int64
+	FoldedCloseSeq     int64
+	StatusRole         claim.Role
+	ManagingParentPark bool
+	Parks              bool
 }
 
 func (c StatusChange) Person() string {
@@ -36,7 +38,7 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return StatusChange{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}
-	change := StatusChange{Seq: event.Seq, Actor: dispatch.Actor(event.Actor), DaemonActor: event.daemonActor()}
+	change := StatusChange{Seq: event.Seq, Actor: event.Actor.Actor, DaemonActor: event.daemonActor()}
 	if event.Type != "issue.updated" && event.Type != "issue.closed" {
 		return change, nil
 	}
@@ -56,6 +58,7 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	change.FoldedCloseSeq = event.foldedCloseSeq(issue.Status, issue.Close)
 	if change.Actor.Kind == "session" && !change.DaemonActor {
 		change.StatusRole = sessionStatusRole(change.Actor.ID, change.Changed, issue.StatusRole)
+		change.ManagingParentPark = change.Actor.ID != "" && change.Changed && issue.StatusRole == managingParentStatusRole
 	}
 	change.Requester = statusRequester(event, change.Changed, issue.StatusRole)
 	return change, nil
@@ -87,9 +90,7 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 	for i, raw := range events {
 		change, err := StatusChangeOf(raw)
 		if err != nil {
-			var event struct {
-				Seq int64 `json:"seq"`
-			}
+			var event dispatch.Event
 			_ = json.Unmarshal(raw, &event)
 			if event.Seq > upTo {
 				break
@@ -104,6 +105,68 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 		}
 	}
 	return newest, nil
+}
+
+// NewestParkUpTo is the newest status change up to upTo that moved the issue into a parked status
+// (TaskIssueParked) from a status outside them, with prior as the status the issue stood at before
+// the first of events, and the stored event of that change. The issue's creation among events sets
+// the status it stood at to the status it was created at, as existingHoldOf reads it. It is nil
+// where the issue stands outside the parked statuses by upTo, or where each change into one up to
+// upTo came from another parked status: Dispatch's stop rule stops work only at a move into a parked
+// status from outside them (api/core issue_stop_fanout.go stopCauseOf), so a later move between two
+// of them names neither the park nor its mover. An issue created at triage and moved to backlog is
+// such a move. The change it answers is marked Parks.
+func NewestParkUpTo(events []json.RawMessage, prior string, upTo int64) (*StatusChange, json.RawMessage, error) {
+	var park *StatusChange
+	var stored json.RawMessage
+	parked := TaskIssueParked(prior)
+	for i, raw := range events {
+		change, err := StatusChangeOf(raw)
+		var moved struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Status string `json:"status"`
+			} `json:"payload"`
+		}
+		if err == nil {
+			var head struct {
+				Type string `json:"type"`
+			}
+			if err = json.Unmarshal(raw, &head); err == nil && (change.Changed || head.Type == "issue.created") {
+				err = json.Unmarshal(raw, &moved)
+			}
+		}
+		if err != nil {
+			var event struct {
+				Seq int64 `json:"seq"`
+			}
+			_ = json.Unmarshal(raw, &event)
+			if event.Seq > upTo {
+				break
+			}
+			return nil, nil, &dispatch.EventLogError{Event: i + 1, Seq: event.Seq, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
+		}
+		if change.Seq > upTo {
+			break
+		}
+		if moved.Type == "issue.created" {
+			parked = TaskIssueParked(moved.Payload.Status)
+			continue
+		}
+		if !change.Changed {
+			continue
+		}
+		now := TaskIssueParked(moved.Payload.Status)
+		switch {
+		case !now:
+			park, stored = nil, nil
+		case !parked:
+			change.Parks = true
+			park, stored = &change, raw
+		}
+		parked = now
+	}
+	return park, stored, nil
 }
 
 type StatusChangeTo struct {
@@ -156,10 +219,7 @@ func TodoPeriodOpenedUpTo(events []json.RawMessage, upTo int64) (int64, error) {
 // up to upTo.
 func StopNoticeBetween(events []json.RawMessage, after, upTo int64) (bool, error) {
 	for i, raw := range events {
-		var head struct {
-			Seq  int64  `json:"seq"`
-			Type string `json:"type"`
-		}
+		var head dispatch.Event
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return false, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
 		}
@@ -168,6 +228,22 @@ func StopNoticeBetween(events []json.RawMessage, after, upTo int64) (bool, error
 		}
 	}
 	return false, nil
+}
+
+// StatusReachedBetween is the sequence of the first issue event after after and up to upTo that shows
+// the issue at status, or 0 where none does. It reads each event's sequence before it decodes the
+// event: it decodes no event at or before after, and it ends at the first event past upTo, so a
+// malformed event past upTo fails no scan.
+func StatusReachedBetween(events []json.RawMessage, after, upTo int64, status string) (int64, error) {
+	for event, err := range walkIssueEventsWhere(events, &eventBounds{after: after, upTo: upTo}) {
+		if err != nil {
+			return 0, err
+		}
+		if event.Status == status {
+			return event.Seq, nil
+		}
+	}
+	return 0, nil
 }
 
 func (a DispatchArtifact) NeedsEventLog() bool {

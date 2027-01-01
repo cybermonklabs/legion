@@ -22,6 +22,20 @@ const OWNED_VARIABLE = "DISPATCH_E2E_CHROMIUM_NETLINK_OWNED";
 function runLibrary(): string {
   const named = process.env[LIBRARY_VARIABLE];
   if (named !== undefined && named !== "") return named;
+  const runfile = process.env.BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK;
+  if (runfile !== undefined && runfile !== "") {
+    const runfiles = process.env.TEST_SRCDIR || process.env.RUNFILES_DIR;
+    if (!runfiles) {
+      throw new Error(
+        "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK names a runfile, but neither TEST_SRCDIR nor " +
+          "RUNFILES_DIR names the runfiles"
+      );
+    }
+    const path = join(runfiles, runfile);
+    process.env[LIBRARY_VARIABLE] = path;
+    delete process.env[OWNED_VARIABLE];
+    return path;
+  }
   const path = join(
     tmpdir(),
     `dispatch-e2e-chromium-netlink-${randomUUID()}`,

@@ -33,7 +33,7 @@ func checkConnection(t *testing.T, statements ...string) (context.Context, *pgx.
 	ctx := testwait.Context(t)
 	database := Open(t)
 	for _, statement := range statements {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+		if err := RunScript(ctx, database.Pool, statement); err != nil {
 			t.Fatalf("%s: %v", excerpt(statement), err)
 		}
 	}

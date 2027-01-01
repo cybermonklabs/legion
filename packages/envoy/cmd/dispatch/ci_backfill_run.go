@@ -6,9 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -32,6 +36,7 @@ type backfillLane struct {
 	copyBoundary   func(ctx context.Context) (seq uint64, epoch int64, err error)
 	answerBoundary func(ctx context.Context) (seq uint64, epoch int64, err error)
 	publish        func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error)
+	fill           func(ctx context.Context) (lanerepair.StreamFill, error)
 	durable        string
 }
 
@@ -58,206 +63,285 @@ type ciBackfillRun struct {
 	wire         *backfillWire
 	pace         *backfillPace
 	lane         backfillLane
-	readings     steadyHours
 	statusesOnly bool
+	onlyHead     *backfillHead
 	calls        func() int64
 	out, err     io.Writer
 
 	started       time.Time
+	activation    int64
 	installations map[string]*backfillInstallation
 	listed        int
-	covered       int
 	stillHeld     int
-	wholeBefore   int
-	published     int
-	unreached     int
-	capped        int
-	lastSeq       uint64
-	lastEpoch     int64
-	failed        bool
+	read          int
+	notWhole      int
+	running       int
+	noCI          int
+	open, merged  neededCount
+	unnamed       []string
+
+	covered, wholeBefore, unreached, capped atomic.Int64
+	failed                                  atomic.Bool
+
+	mu        sync.Mutex
+	published int
+	unsettled []backfillRead
+	lastSeq   uint64
+	lastEpoch int64
+}
+
+type backfillOutput struct {
+	mu *sync.Mutex
+	to io.Writer
+}
+
+func (o backfillOutput) Write(line []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.to.Write(line)
 }
 
 type backfillRead struct {
-	head     backfillHead
-	answered int
-	failed   bool
-	covered  bool
+	head             backfillHead
+	answered         int
+	failed, notFound bool
+}
+
+type neededCount struct{ listed, unread, notWhole, running int }
+
+func (r *ciBackfillRun) countNeeded(h backfillHead, count func(*neededCount)) {
+	if h.open {
+		count(&r.open)
+	}
+	if len(h.issues) > 0 {
+		count(&r.merged)
+	}
 }
 
 func (r *ciBackfillRun) run(ctx context.Context) int {
-	ctx = githubrate.WithCaller(ctx, ciBackfillCaller)
+	var readers sync.WaitGroup
+	defer readers.Wait()
+	ctx, stop := context.WithCancel(githubrate.WithCaller(ctx, ciBackfillCaller))
+	defer stop()
+	var lines sync.Mutex
+	r.out, r.err = backfillOutput{&lines, r.out}, backfillOutput{&lines, r.err}
 	generation, err := laneAdmits(ctx, r.pool)
 	if err != nil {
 		fmt.Fprintf(r.err, "ci-backfill: %v\n", err)
 		return 2
 	}
-	r.started = r.pace.clock.Now().UTC()
-	heads, listed, err := listBackfillHeads(ctx, r.pool, r.statusesOnly, r.started)
-	r.listed = listed
-	if err != nil {
+	r.activation, r.started = generation, r.pace.clock.Now().UTC()
+	var heads, listed []backfillHead
+	if r.onlyHead != nil {
+		heads, listed = []backfillHead{*r.onlyHead}, []backfillHead{*r.onlyHead}
+	} else if heads, listed, err = listBackfillHeads(ctx, r.pool, r.statusesOnly, r.started); err != nil {
 		fmt.Fprintf(r.err, "ci-backfill: %v\n", err)
 		return 1
 	}
+	r.listed = len(listed)
+	for _, h := range listed {
+		r.countNeeded(h, func(n *neededCount) { n.listed++ })
+	}
 	r.installations = map[string]*backfillInstallation{}
-	var missing []string
-	for _, h := range heads {
-		owner := h.owner()
-		inst := r.installations[owner]
-		if inst == nil {
-			reading, given := r.readings[owner]
-			if !given {
-				if !slices.Contains(missing, owner) {
-					missing = append(missing, owner)
-				}
-				continue
-			}
-			inst = &backfillInstallation{owner: owner, reading: reading}
-			r.installations[owner] = inst
-		}
-		inst.heads++
-	}
-	if len(missing) > 0 {
-		fmt.Fprintf(r.err, "ci-backfill: no --steady-hour reading for %s, whose heads the run reads; give one for each installation\n", strings.Join(missing, ", "))
-		return 2
-	}
-	for _, owner := range r.owners() {
-		first := heads[slices.IndexFunc(heads, func(h backfillHead) bool { return h.owner() == owner })]
-		if err := r.allow(ctx, r.installations[owner], first); err != nil {
-			fmt.Fprintf(r.err, "ci-backfill: %v\n", err)
-			return 1
-		}
-	}
-	var reads []backfillRead
 	for _, h := range heads {
 		inst := r.installations[h.owner()]
-		if inst.refused || inst.stopped() != nil {
-			inst.unread++
-			continue
+		if inst == nil {
+			inst = &backfillInstallation{owner: h.owner()}
+			r.installations[inst.owner] = inst
 		}
-		owed, err := backfillOwed(ctx, r.pool, h, r.statusesOnly)
-		if err != nil {
-			fmt.Fprintf(r.err, "ci-backfill: judge %s %s: %v\n", h.repo, h.sha, err)
-			r.failed = true
-			continue
-		}
-		if !owed {
-			r.wholeBefore++
-			fmt.Fprintf(r.out, "ci-backfill: head whole before read: %s %s\n", h.repo, h.sha)
-			continue
-		}
-		read := r.readHead(ctx, inst, h)
-		reads = append(reads, read)
-		if cause := inst.stopped(); cause != nil {
-			fmt.Fprintf(r.err, "%v; the run reads none of %s's other heads\n", cause, inst.owner)
+		if h.needed() {
+			inst.needed = append(inst.needed, h)
+		} else {
+			inst.later = append(inst.later, h)
 		}
 	}
-	if r.published > 0 {
-		if err := r.awaitApplied(ctx); err != nil {
-			fmt.Fprintf(r.err, "ci-backfill: wait for the CI intake to apply the run's answers: %v\n", err)
+	var neededHeads sync.WaitGroup
+	for _, inst := range r.installations {
+		neededHeads.Add(1)
+		readers.Go(func() {
+			r.readHeads(ctx, inst, inst.needed)
+			neededHeads.Done()
+			r.readHeads(ctx, inst, inst.later)
+		})
+	}
+	neededHeads.Wait()
+	if err := r.settle(ctx); err != nil {
+		fmt.Fprintf(r.err, "ci-backfill: %v\n", err)
+		return 1
+	}
+	switch {
+	case r.statusesOnly || r.onlyHead != nil || r.listed == 0:
+	case r.open.unread+r.merged.unread > 0:
+		fmt.Fprintf(r.err, "ci-backfill: not complete: %d heads of open pull requests were not read, %d merged commits that open issues need were not read, so this run records no full backfill\n",
+			r.open.unread, r.merged.unread)
+	default:
+		if err := cievents.RecordFullBackfill(ctx, r.pool, generation, r.lane.durable); err != nil {
+			fmt.Fprintf(r.err, "ci-backfill: record full backfill completion: %v\n", err)
 			return 1
 		}
+		fmt.Fprintf(r.out, "ci-backfill: complete: every head of an open pull request is read, and the newest merged commit of each open issue in each repository, so `ci-lane serve --generation %d` is permitted; the run goes on with the other heads\n", generation)
+		fmt.Fprintf(r.out, "ci-backfill: open heads: %d read, %d not whole, %d with a suite running now\n", r.open.listed, r.open.notWhole, r.open.running)
+		fmt.Fprintf(r.out, "ci-backfill: needed by open issues: %d merged commits, %d not whole, %d with a suite running now\n", r.merged.listed, r.merged.notWhole, r.merged.running)
 	}
-	var notWhole, running, noCI int
-	for _, read := range reads {
-		outcome, err := judgeBackfilled(ctx, r.pool, read.head, read.answered, read.failed)
-		if err != nil {
-			fmt.Fprintf(r.err, "ci-backfill: read %s %s again: %v\n", read.head.repo, read.head.sha, err)
-			r.failed = true
-			outcome = backfillNotWhole
-		}
-		switch outcome {
-		case backfillNotWhole:
-			notWhole++
-		case backfillRunning:
-			running++
-		case backfillNoCI:
-			noCI++
-		}
+	r.nameNotWhole()
+	readers.Wait()
+	if err := r.settle(ctx); err != nil {
+		fmt.Fprintf(r.err, "ci-backfill: %v\n", err)
+		return 1
 	}
+	r.nameNotWhole()
 	held, err := stillHeld(ctx, r.pool)
 	if err != nil {
 		fmt.Fprintf(r.err, "ci-backfill: count the open heads still held: %v\n", err)
 		return 1
 	}
 	r.stillHeld = held
-	r.writeLastLine(len(reads), notWhole, running, noCI)
-	for _, inst := range r.installations {
-		if inst.refused || inst.stopped() != nil {
-			r.failed = true
-		}
-	}
-	if r.failed {
+	r.writeLastLine()
+	if r.failed.Load() {
 		return 1
-	}
-	if !r.statusesOnly && r.listed > 0 && notWhole == 0 && held == 0 && r.unreached == 0 && r.capped == 0 {
-		if err := cievents.RecordFullBackfill(ctx, r.pool, generation, r.lane.durable); err != nil {
-			fmt.Fprintf(r.err, "ci-backfill: record full backfill completion: %v\n", err)
-			return 1
-		}
 	}
 	return 0
 }
 
-func (r *ciBackfillRun) owners() []string {
-	owners := make([]string, 0, len(r.installations))
-	for owner := range r.installations {
-		owners = append(owners, owner)
+func (r *ciBackfillRun) readHeads(ctx context.Context, inst *backfillInstallation, heads []backfillHead) {
+	missed := func(h backfillHead) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.countNeeded(h, func(n *neededCount) { n.unread++ })
 	}
-	slices.Sort(owners)
-	return owners
-}
-
-func (r *ciBackfillRun) allow(ctx context.Context, inst *backfillInstallation, h backfillHead) error {
-	if err := r.pace.open(ctx); err != nil {
-		return err
-	}
-	owner, name, _ := strings.Cut(h.repo, "/")
-	token, err := r.github.RepositoryToken(ctx, owner, name)
-	if err != nil {
-		inst.halt(fmt.Errorf("ci-backfill: %s: mint the installation's token: %w", inst.owner, err))
-		fmt.Fprintf(r.err, "%v\n", inst.stopped())
-		return ctx.Err()
-	}
-	r.wire.register(token, inst)
-	_, status, header, err := r.github.Read(ctx, token, "/rate_limit")
-	switch {
-	case inst.stopped() != nil:
-	case err != nil:
-		inst.halt(fmt.Errorf("ci-backfill: %s: read GET /rate_limit: %w", inst.owner, err))
-	case status != 200:
-		inst.halt(fmt.Errorf("ci-backfill: %s: GET /rate_limit answered %d", inst.owner, status))
-	default:
-		_, err := fmt.Sscan(header.Get("X-RateLimit-Limit"), &inst.limit)
-		if err != nil || inst.limit <= 0 {
-			inst.halt(fmt.Errorf("ci-backfill: %s: GET /rate_limit answered the limit %q", inst.owner, header.Get("X-RateLimit-Limit")))
+	for _, h := range heads {
+		if inst.stopped() == nil && r.streamRoom(ctx, inst) != nil {
+			fmt.Fprintf(r.err, "%v; the run reads none of %s's other heads\n", inst.stopped(), inst.owner)
+		}
+		if inst.stopped() != nil {
+			r.failed.Store(true)
+			inst.unread++
+			missed(h)
+			continue
+		}
+		owed, known, err := backfillOwed(ctx, r.pool, h, r.statusesOnly)
+		if err != nil {
+			fmt.Fprintf(r.err, "ci-backfill: judge %s %s: %v\n", h.repo, h.sha, err)
+			r.failed.Store(true)
+			missed(h)
+			continue
+		}
+		if !owed {
+			r.wholeBefore.Add(1)
+			fmt.Fprintf(r.out, "ci-backfill: head whole before read: %s %s\n", h.repo, h.sha)
+			continue
+		}
+		read := r.readHead(ctx, inst, h, known)
+		r.mu.Lock()
+		r.unsettled = append(r.unsettled, read)
+		r.mu.Unlock()
+		if read.failed {
+			missed(h)
+		}
+		if cause := inst.stopped(); cause != nil {
+			r.failed.Store(true)
+			fmt.Fprintf(r.err, "%v; the run reads none of %s's other heads\n", cause, inst.owner)
 		}
 	}
-	if cause := inst.stopped(); cause != nil {
-		fmt.Fprintf(r.err, "%v\n", cause)
-		return ctx.Err()
+}
+
+func (r *ciBackfillRun) settle(ctx context.Context) error {
+	r.mu.Lock()
+	reads, published, seq, epoch := r.unsettled, r.published, r.lastSeq, r.lastEpoch
+	r.unsettled = nil
+	r.mu.Unlock()
+	if published > 0 {
+		if err := r.awaitApplied(ctx, seq, epoch); err != nil {
+			return fmt.Errorf("wait for the CI intake to apply the run's answers: %w", err)
+		}
 	}
-	inst.allowance = inst.limit*backfillShare/100 - inst.reading
-	if inst.allowance <= 0 {
-		inst.refused = true
-		fmt.Fprintf(r.out, "ci-backfill: %s: refused: %d %% of the limit %d less the reading %d leaves an allowance of %d, so the run reads none of its %d heads\n",
-			inst.owner, backfillShare, inst.limit, inst.reading, inst.allowance, inst.heads)
+	for _, read := range reads {
+		h := read.head
+		outcome, reason, err := judgeBackfilled(ctx, r.pool, read)
+		if err != nil {
+			fmt.Fprintf(r.err, "ci-backfill: read %s %s again: %v\n", h.repo, h.sha, err)
+			r.failed.Store(true)
+			outcome, reason = backfillNotWhole, "the record was not read"
+		}
+		switch outcome {
+		case backfillNotWhole:
+			r.notWhole++
+			r.countNeeded(h, func(n *neededCount) { n.notWhole++ })
+			line := fmt.Sprintf("ci-backfill: head still not whole: %s %s: %s", h.repo, h.sha, reason)
+			if len(h.issues) > 0 {
+				line += " (needed by " + strings.Join(h.issues, ", ") + ")"
+			}
+			r.unnamed = append(r.unnamed, line)
+		case backfillRunning:
+			r.running++
+			r.countNeeded(h, func(n *neededCount) { n.running++ })
+		case backfillNoCI:
+			r.noCI++
+		}
+	}
+	r.read += len(reads)
+	return nil
+}
+
+func (r *ciBackfillRun) nameNotWhole() {
+	for _, line := range r.unnamed {
+		fmt.Fprintln(r.out, line)
+	}
+	r.unnamed = nil
+}
+
+var errBackfillStreamChanged = errors.New("the stream changed while the backfill published answers")
+
+func (r *ciBackfillRun) onEpoch(epoch int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.lastEpoch != 0 && epoch != r.lastEpoch {
+		return errBackfillStreamChanged
 	}
 	return nil
 }
 
-func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation, h backfillHead) backfillRead {
-	read := backfillRead{head: h}
-	activation, err := laneStartOwed(ctx, r.pool, h)
-	if err != nil {
-		read.failed, r.failed = true, true
-		fmt.Fprintf(r.err, "ci-backfill: %s %s: read the lane's mark: %v\n", h.repo, h.sha, err)
-		return read
+func (r *ciBackfillRun) sent(messages int, seq uint64, epoch int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.lastEpoch != 0 && epoch != r.lastEpoch {
+		return errBackfillStreamChanged
 	}
-	cold := activation > 0 && !r.statusesOnly
+	r.published += messages
+	r.lastSeq, r.lastEpoch = max(r.lastSeq, seq), epoch
+	return nil
+}
+
+func answeredNotFound(err error) bool {
+	status, answered := errors.AsType[*githubapp.StatusError](err)
+	return errors.Is(err, githubapp.ErrNoInstallation) || answered && (status.Status == http.StatusNotFound ||
+		status.Status == http.StatusUnprocessableEntity && strings.HasPrefix(status.Message(), "No commit found for SHA"))
+}
+
+func (r *ciBackfillRun) streamRoom(ctx context.Context, inst *backfillInstallation) error {
+	fill, err := r.lane.fill(ctx)
+	switch {
+	case err != nil:
+		inst.halt(fmt.Errorf("ci-backfill: %s: %w", inst.owner, err))
+	case fill.Reached(backfillStreamCeiling):
+		inst.halt(fmt.Errorf("ci-backfill: %s: the stream of the answers holds %d of its %d bytes, and a backfill stops at %d %%",
+			inst.owner, fill.Bytes, fill.Limit, backfillStreamCeiling))
+	}
+	return inst.stopped()
+}
+
+func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation, h backfillHead, known bool) backfillRead {
+	read := backfillRead{head: h}
 	var components []string
 	fail := func(what string, err error) backfillRead {
+		if answeredNotFound(err) {
+			fmt.Fprintf(r.out, "ci-backfill: GitHub answers not found: %s %s: %s: %v\n", h.repo, h.sha, what, err)
+			read.notFound = true
+			return read
+		}
 		fmt.Fprintf(r.err, "ci-backfill: %s %s: %s: %v\n", h.repo, h.sha, what, err)
-		read.failed, r.failed = true, true
+		read.failed = true
+		r.failed.Store(true)
 		return read
 	}
 	owner, name, _ := strings.Cut(h.repo, "/")
@@ -271,8 +355,8 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	if err != nil {
 		return fail("read the notification boundary", err)
 	}
-	if r.lastEpoch != 0 && answerEpoch != r.lastEpoch {
-		return fail("read the notification boundary", errors.New("the stream changed while the backfill published answers"))
+	if err := r.onEpoch(answerEpoch); err != nil {
+		return fail("read the notification boundary", err)
 	}
 	if err := r.pace.open(ctx); err != nil {
 		return fail("wait for the window", err)
@@ -283,21 +367,27 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	}
 	r.wire.register(token, inst)
 	subject := contracts.GithubCIRepairSubject(owner, name)
-	publish := func(object lanerepair.Object, body json.RawMessage) error {
-		answer := lanerepair.Answer{Kind: object.Kind, ID: object.ID, Status: 200, Phase: contracts.RepairPhaseObject, Body: body}
-		answered := lanerepair.Read{Object: object, Boundary: seq, BoundaryEpoch: epoch, ReadAt: r.started, Answers: []lanerepair.Answer{answer}}
+	publishAnswers := func(object lanerepair.Object, answers []lanerepair.Answer) error {
+		answered := lanerepair.Read{Object: object, Boundary: seq, BoundaryEpoch: epoch, ReadAt: r.started, Answers: answers}
 		last, ids, err := r.lane.publish(ctx, subject, answered, lanerepair.Fields{Reason: contracts.RepairColdStart})
 		components = append(components, ids...)
 		if err != nil {
 			return err
 		}
-		r.published++
 		read.answered++
-		r.lastSeq, r.lastEpoch = max(r.lastSeq, last), answerEpoch
-		return nil
+		return r.sent(len(ids), last, answerEpoch)
 	}
-	ready := func() error { return r.pace.ready(ctx, inst) }
+	publish := func(object lanerepair.Object, body json.RawMessage) error {
+		return publishAnswers(object, []lanerepair.Answer{{Kind: object.Kind, ID: object.ID, Status: http.StatusOK, Body: body}})
+	}
+	ready := func() error {
+		if err := r.pace.ready(ctx, inst, h); err != nil {
+			return err
+		}
+		return r.streamRoom(ctx, inst)
+	}
 	if !r.statusesOnly {
+		var startedAgain []lanerepair.Object
 		for _, list := range backfillLists {
 			err := r.github.ReadListPages(ctx, token, list.path(owner, name, h.sha), backfillPerPage, 0, githubapp.PollResponseLimit, ready,
 				func(page []byte) (bool, error) {
@@ -309,6 +399,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 						if err := publish(lanerepair.Object{Kind: list.kind, Repo: h.repo, HeadSHA: h.sha, ID: object.id}, object.body); err != nil {
 							return false, fmt.Errorf("publish %s %d: %w", list.kind, object.id, err)
 						}
+						startedAgain = append(startedAgain, earlierAttempts(list.kind, h, object)...)
 					}
 					return false, nil
 				})
@@ -316,13 +407,27 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 				return fail("read the "+list.member, err)
 			}
 		}
+		for _, object := range startedAgain {
+			if err := ready(); err != nil {
+				return fail("wait to read an earlier attempt", err)
+			}
+			answers, err := cievents.Readers()[object.Kind](ctx, r.github, token, object)
+			if err == nil {
+				err = refusedAnswer(answers)
+			}
+			if err != nil {
+				return fail("read an earlier attempt", err)
+			}
+			if err := publishAnswers(object, answers); err != nil {
+				return fail(fmt.Sprintf("publish attempt %d of %s %d", object.Attempt, object.Kind, object.ID), err)
+			}
+		}
 	}
-	want, err := heldContexts(ctx, r.pool, h)
-	if err != nil {
-		return fail("read the contexts the record holds", err)
-	}
-	if cold {
-		want = nil
+	var want map[string]bool
+	if r.statusesOnly {
+		if want, err = heldContexts(ctx, r.pool, h); err != nil {
+			return fail("read the contexts the record holds", err)
+		}
 	}
 	statuses, end, listErr := r.github.CommitStatusList(ctx, token, owner, name, h.sha, want, backfillStatusPages, func() { _ = ready() })
 	seen := map[string]bool{}
@@ -347,22 +452,22 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	if !end && !everySeen {
 		for held := range want {
 			if !seen[held] {
-				r.unreached++
+				r.unreached.Add(1)
 			}
 		}
 		if listErr == nil {
-			r.capped++
+			r.capped.Add(1)
+			fmt.Fprintf(r.out, "ci-backfill: head's status list stopped at %d pages: %s %s\n", backfillStatusPages, h.repo, h.sha)
 		}
 	}
 	if listErr != nil {
 		return fail("read the status list", listErr)
 	}
-	if cold && end {
-		if err := r.publishCover(ctx, subject, h, answerSeq, answerEpoch, activation, components); err != nil {
+	if !r.statusesOnly && end && (known || read.answered > 0) {
+		if err := r.publishCover(ctx, subject, h, answerSeq, answerEpoch, components); err != nil {
 			return fail("publish the lane_start_cover answer", err)
 		}
-		read.covered = true
-		r.covered++
+		r.covered.Add(1)
 	}
 	return read
 }
@@ -419,45 +524,55 @@ func stillHeld(ctx context.Context, pool *store.Pool) (int, error) {
 	return held, nil
 }
 
-func laneStartOwed(ctx context.Context, pool *store.Pool, h backfillHead) (int64, error) {
-	var activation int64
-	if err := pool.QueryRow(ctx, `select coalesce(max(generation), 0) from ci_lane_controls where op = 'activate'`).Scan(&activation); err != nil {
-		return 0, err
+// GitHub's list of a commit's workflow runs leaves out each attempt before a run's newest, and its list
+// of check runs does not tell the newest attempt's from the earlier ones.
+func earlierAttempts(kind string, h backfillHead, object listedObject) []lanerepair.Object {
+	if kind != contracts.GithubWorkflowRun || object.attempt < 2 {
+		return nil
 	}
-	head, err := cievents.Read(ctx, pool, h.repo, h.sha)
-	if err != nil {
-		return 0, err
+	var reads []lanerepair.Object
+	for attempt := 1; attempt < object.attempt; attempt++ {
+		reads = append(reads, lanerepair.Object{Kind: kind, Repo: h.repo, HeadSHA: h.sha, ID: object.id, Attempt: attempt})
 	}
-	if !slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
-		return gap.Reason == cievents.GapBeforeActivation || gap.Reason == cievents.GapHeadBeforeActivation
-	}) {
-		return 0, nil
-	}
-	return activation, nil
+	return append(reads, lanerepair.Object{Kind: lanerepair.SuiteRuns, Repo: h.repo, HeadSHA: h.sha, ID: object.suite, Attempt: object.attempt})
 }
 
-func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h backfillHead, seq uint64, epoch, activation int64, components []string) error {
-	body, err := json.Marshal(contracts.LaneStartCover{Activation: activation, Complete: true, Components: slices.Clip(components)})
+// A reader of cievents gives GitHub's refusal as an answer, not as an error. A 404 says that the attempt
+// is gone, so no later run could read it either.
+func refusedAnswer(answers []lanerepair.Answer) error {
+	for _, answer := range answers {
+		switch {
+		case answer.TooLarge:
+			return fmt.Errorf("GitHub's answer for %s %d is larger than a read takes", answer.Kind, answer.ID)
+		case answer.Status != http.StatusOK && answer.Status != http.StatusNotFound:
+			return fmt.Errorf("GitHub answered %d for %s %d", answer.Status, answer.Kind, answer.ID)
+		}
+	}
+	return nil
+}
+
+func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h backfillHead, seq uint64, epoch int64, components []string) error {
+	body, err := json.Marshal(contracts.LaneStartCover{Activation: r.activation, Complete: true, Components: slices.Clip(components)})
 	if err != nil {
 		return err
 	}
 	cover := lanerepair.Read{
 		Object:   lanerepair.Object{Kind: contracts.GithubLaneStartCoverKind, Repo: h.repo, HeadSHA: h.sha, Name: h.sha},
 		Boundary: seq, BoundaryEpoch: epoch, ReadAt: r.started,
-		Answers: []lanerepair.Answer{{Kind: contracts.GithubLaneStartCoverKind, Status: 200, Phase: contracts.RepairPhaseObject, Body: body}},
+		Answers: []lanerepair.Answer{{Kind: contracts.GithubLaneStartCoverKind, Status: 200, Body: body}},
 	}
-	last, _, err := r.lane.publish(ctx, subject, cover, lanerepair.Fields{Reason: contracts.RepairColdStart})
+	last, ids, err := r.lane.publish(ctx, subject, cover, lanerepair.Fields{Reason: contracts.RepairColdStart})
 	if err != nil {
 		return err
 	}
-	r.published++
-	r.lastSeq, r.lastEpoch = max(r.lastSeq, last), epoch
-	return nil
+	return r.sent(len(ids), last, epoch)
 }
 
 type listedObject struct {
-	id   int64
-	body json.RawMessage
+	id      int64
+	attempt int
+	suite   int64
+	body    json.RawMessage
 }
 
 func listedObjects(page []byte, member string) ([]listedObject, error) {
@@ -476,23 +591,25 @@ func listedObjects(page []byte, member string) ([]listedObject, error) {
 	objects := make([]listedObject, 0, len(bodies))
 	for i, body := range bodies {
 		var named struct {
-			ID int64 `json:"id"`
+			ID      int64 `json:"id"`
+			Attempt int   `json:"run_attempt"`
+			Suite   int64 `json:"check_suite_id"`
 		}
 		if err := json.Unmarshal(body, &named); err != nil || named.ID <= 0 {
 			return nil, fmt.Errorf("the page's %s holds an object %d with no id", member, i+1)
 		}
-		objects = append(objects, listedObject{id: named.ID, body: body})
+		objects = append(objects, listedObject{id: named.ID, attempt: named.Attempt, suite: named.Suite, body: body})
 	}
 	return objects, nil
 }
 
-func (r *ciBackfillRun) awaitApplied(ctx context.Context) error {
+func (r *ciBackfillRun) awaitApplied(ctx context.Context, lastSeq uint64, lastEpoch int64) error {
 	_, epoch, err := r.lane.answerBoundary(ctx)
 	if err != nil {
 		return err
 	}
-	if epoch != r.lastEpoch {
-		return fmt.Errorf("the notification stream is on epoch %d, not the epoch %d the run published on", epoch, r.lastEpoch)
+	if epoch != lastEpoch {
+		return fmt.Errorf("the notification stream is on epoch %d, not the epoch %d the run published on", epoch, lastEpoch)
 	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -506,13 +623,13 @@ func (r *ciBackfillRun) awaitApplied(ctx context.Context) error {
 		case errors.Is(err, pgx.ErrNoRows):
 		case err != nil:
 			return err
-		case epoch != nil && *epoch > r.lastEpoch:
-			return fmt.Errorf("the intake's position is on stream epoch %d, after the epoch %d the run published on", *epoch, r.lastEpoch)
-		case epoch != nil && *epoch == r.lastEpoch && uint64(seq) >= r.lastSeq:
+		case epoch != nil && *epoch > lastEpoch:
+			return fmt.Errorf("the intake's position is on stream epoch %d, after the epoch %d the run published on", *epoch, lastEpoch)
+		case epoch != nil && *epoch == lastEpoch && uint64(seq) >= lastSeq:
 			return nil
 		}
 		if time.Since(said) >= time.Minute {
-			fmt.Fprintf(r.out, "ci-backfill: waiting for the CI intake to apply stream sequence %d (applied %d)\n", r.lastSeq, seq)
+			fmt.Fprintf(r.out, "ci-backfill: waiting for the CI intake to apply stream sequence %d (applied %d)\n", lastSeq, seq)
 			said = time.Now()
 		}
 		select {
@@ -523,7 +640,7 @@ func (r *ciBackfillRun) awaitApplied(ctx context.Context) error {
 	}
 }
 
-func (r *ciBackfillRun) writeLastLine(read, notWhole, running, noCI int) {
+func (r *ciBackfillRun) writeLastLine() {
 	last := "none"
 	if at, sent := r.wire.lastCall(); sent {
 		last = at.UTC().Format(time.RFC3339)
@@ -532,15 +649,12 @@ func (r *ciBackfillRun) writeLastLine(read, notWhole, running, noCI int) {
 		"%d heads covered after the activation, %d open heads still held, %d objects published, %d GitHub calls, "+
 		"%d heads still not whole, %d heads whose only gaps are suites running now, %d heads GitHub holds no CI for, "+
 		"%d status contexts the list did not reach, %d heads whose status list stopped at %d pages; window %s",
-		r.started.Format(time.RFC3339), last, r.listed, read, r.wholeBefore, r.covered, r.stillHeld, r.published, r.calls(),
-		notWhole, running, noCI, r.unreached, r.capped, backfillStatusPages, r.pace.window)
-	for _, owner := range r.owners() {
+		r.started.Format(time.RFC3339), last, r.listed, r.read, r.wholeBefore.Load(), r.covered.Load(), r.stillHeld, r.published, r.calls(),
+		r.notWhole, r.running, r.noCI, r.unreached.Load(), r.capped.Load(), backfillStatusPages, r.pace.window)
+	for _, owner := range slices.Sorted(maps.Keys(r.installations)) {
 		inst := r.installations[owner]
-		fmt.Fprintf(r.out, "; %s: reading %d, limit %d, allowance %d", owner, inst.reading, inst.limit, inst.allowance)
-		switch {
-		case inst.refused:
-			fmt.Fprint(r.out, ", refused")
-		case inst.stopped() != nil:
+		fmt.Fprintf(r.out, "; %s: limit %d", owner, inst.limit)
+		if inst.stopped() != nil {
 			fmt.Fprint(r.out, ", stopped")
 		}
 		if inst.unread > 0 {

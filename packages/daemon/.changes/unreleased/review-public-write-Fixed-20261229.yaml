@@ -1,7 +1,6 @@
 kind: Fixed
 body: |-
   Check daemon-submitted review bodies and every inline comment with the same leak guard as legion gh before writing to GitHub, including an elapsed retry that creates a review. Refusals identify the input field and make no GitHub write. Keep completed-review replay and recovery unchanged.
-  Reviews of covered Legion repositories return 503 REVIEW_TEXT_CHECK_FAILED until the daemon itself can read and compile its private-name rules file.
   On Kubernetes, a deployment that sets leak_check gets 503 REVIEW_TEXT_CHECK_FAILED for every review until the shared check is installed in the daemon's pod.
 time: 2026-12-29T00:00:00Z
 custom:

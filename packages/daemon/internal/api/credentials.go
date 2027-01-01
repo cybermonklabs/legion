@@ -19,6 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// GrantRequest asks for a grant of a claim (all four fields), of the controller's registered session
+// (SessionID and Secret), of the controller by the secret that it was started with (Secret alone), or of
+// the operator, whose bearer is in the header (none).
 type GrantRequest struct {
 	SessionID string `json:"sessionId"`
 	Secret    string `json:"secret"`
@@ -69,6 +72,8 @@ func (s *server) grant(w http.ResponseWriter, r *http.Request) {
 		if s.requireFailureFields(w, r, field{"sessionId", req.SessionID}, field{"secret", req.Secret}, field{"tree", req.Tree}, field{"issue", req.Issue}) {
 			s.claimGrant(w, r, req)
 		}
+	case req.SessionID == "" && req.Secret != "":
+		s.controllerStartGrant(w, r, req.Secret)
 	case req.SessionID != "" || req.Secret != "":
 		if s.requireFailureFields(w, r, field{"sessionId", req.SessionID}, field{"secret", req.Secret}) {
 			s.controllerSessionGrant(w, r, req)
@@ -164,26 +169,21 @@ func claimWorkEnded(ctx context.Context, records record.Store, tx pgx.Tx, c supe
 			return "", err
 		}
 	}
+	end, err := record.WorkEnded(ctx, records, tx, *issue, root)
+	if err != nil {
+		return "", err
+	}
 	var ended string
-	switch {
-	case !record.InWorkflow(*issue):
+	switch end {
+	case record.WorkEndLeft:
 		ended = fmt.Sprintf("%s has left the workflow (phase %s, status %s), so the work of %s ended and no grant is minted for it",
 			c.Issue, issue.Phase, issue.Status, c.Token)
-	case root != nil && root.Lingers() && (root.Status == record.DoneStatus || root.DispatchStatus == record.DoneStatus):
+	case record.WorkEndRootDone:
 		ended = fmt.Sprintf("the root %s of %s closed done, so the work of %s ended and no grant is minted for it", c.Tree, c.Issue, c.Token)
-	case !rooted && root != nil && record.LingerHolds(*root):
-		spared, err := records.SparedThroughLinger(ctx, tx, *root)
-		if err != nil || spared[issue.Key] && issue.StoppedBy == "" {
-			return "", err
-		}
+	case record.WorkEndRootStopped:
 		ended = fmt.Sprintf("the stop of the root %s left the tree of %s, so the work of %s ended and no grant is minted for it", c.Tree, c.Issue, c.Token)
 	default:
 		return "", nil
-	}
-	if rooted {
-		if held, err := record.OperatorHoldsTree(ctx, records, tx, *issue); err != nil || held {
-			return "", err
-		}
 	}
 	spared, err := lingerKeeps(ctx, records, tx, *issue, !rooted && root != nil && record.LingerHolds(*root), c.Token)
 	if err != nil || spared {
@@ -253,12 +253,12 @@ func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (cred
 	if grant.Controller {
 		return grant, true
 	}
-	machine, holds := s.claimHolds(grant)
+	held, holds := s.claimHolds(grant)
 	if !holds {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 		return credential.Grant{}, false
 	}
-	if s.refuseIfStaleClaimFailure(w, r, machine.Claim()) {
+	if s.refuseIfStaleClaimFailure(w, r, held) {
 		return credential.Grant{}, false
 	}
 	noteRequester(r.Context(), grant.Claim)
@@ -267,12 +267,13 @@ func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (cred
 
 const grantRevoked = "grant no longer belongs to an authenticated claim"
 
-func (s *server) claimHolds(grant credential.Grant) (*supervise.Machine, bool) {
+func (s *server) claimHolds(grant credential.Grant) (supervise.Claim, bool) {
 	machine, supervised := s.supervisor.Machine(grant.Claim)
-	if !supervised || !s.grants.StillMatches(grant, machine.Claim()) {
-		return nil, false
+	if !supervised {
+		return supervise.Claim{}, false
 	}
-	return machine, true
+	held := machine.Claim()
+	return held, s.grants.StillMatches(grant, held)
 }
 
 func (s *server) redeemIdentityCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
@@ -289,11 +290,11 @@ func (s *server) redeemIdentityCheck(w http.ResponseWriter, r *http.Request, bod
 	if grant.Controller {
 		return false
 	}
-	machine, holds := s.claimHolds(grant)
+	held, holds := s.claimHolds(grant)
 	if !holds {
 		return false
 	}
-	return s.refuseIfStaleClaimFailure(w, r, machine.Claim())
+	return s.refuseIfStaleClaimFailure(w, r, held)
 }
 
 func (s *server) operatorAuthorized(r *http.Request) bool {

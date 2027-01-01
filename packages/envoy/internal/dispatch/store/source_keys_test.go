@@ -68,7 +68,7 @@ func TestASourceGetsTheKeysThatTheKeyFillGivesIt(t *testing.T) {
 	t.Parallel()
 	filled := openOldSources(t)
 	fillClock(t, filled)
-	if err := filled.FillKeys(t.Context(), discardLog); err != nil {
+	if err := filled.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatalf("fill the reference store: %v", err)
 	}
 	for _, source := range []struct {
@@ -167,7 +167,7 @@ func TestASourceAtTheEndOfAChainIsFilledFromTheFirstOn(t *testing.T) {
 			if _, err := holder.Exec(t.Context(), `select from `+table+` where id = `+chainRow(held)+` for update`); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := database.FillSources(t.Context(), named); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			if _, _, err := fillSourcesThroughPauses(t, database, named...); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 				t.Fatalf("fill past a held row = %v, want the end of its wait", err)
 			}
 			if filled, _ := chainKeys(t, database, table); filled != held-1 {
@@ -184,7 +184,7 @@ func TestASourceAtTheEndOfAChainIsFilledFromTheFirstOn(t *testing.T) {
 				return rows
 			}
 			before := versions()
-			got, err := database.FillSources(t.Context(), named)
+			got, _, err := fillSourcesThroughPauses(t, database, named...)
 			if err != nil || got[0].Unfilled || !slices.Contains(got[0].TargetProjectKeys, "SEEDB") {
 				t.Fatalf("the second try = %+v, %v; want the project of the first row among its targets", got, err)
 			}

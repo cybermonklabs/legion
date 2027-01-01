@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -8,16 +10,24 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const serverWorkTriggerOwners = 20261229080516
-
-var serverWorkTriggerFunctions = []string{
-	"record_project_made_private()",
-	"projects_session_projects_swept()",
-	"check_states_owe_head()",
-	"check_states_owe_pull_request(text,integer)",
-	"meaning_vectors_embedding_delete_stmt()",
-	"check_states_owe_former_head()",
-	"ci_check_map_heads_owe()",
+var serverWorkTriggerOwners = []struct {
+	version   int
+	name      string
+	functions []string
+}{
+	{20261229080516, "20261229080516_server_work_trigger_owners", []string{
+		"record_project_made_private()",
+		"projects_session_projects_swept()",
+		"check_states_owe_head()",
+		"check_states_owe_pull_request(text,integer)",
+		"meaning_vectors_embedding_delete_stmt()",
+		"check_states_owe_former_head()",
+		"ci_check_map_heads_owe()",
+	}},
+	{20261231191501, "20261231191501_ci_mark_trigger_owners", []string{
+		"check_states_owe_pull_request(text,integer)",
+		"ci_check_map_heads_owe()",
+	}},
 }
 
 func TestARequestsWriteKeepsTheServerWorkItsTriggersDo(t *testing.T) {
@@ -133,28 +143,33 @@ func TestARequestsWriteKeepsTheServerWorkItsTriggersDo(t *testing.T) {
 
 func TestServerWorkTriggerFunctionsRunAsTheirOwnerAndTheRollbackUndoesIt(t *testing.T) {
 	t.Parallel()
-	database := openMigratedTestStore(t, migrationBefore(t, serverWorkTriggerOwners))
-	before := readFunctionAccess(t, database.Pool, serverWorkTriggerFunctions)
+	for _, migration := range serverWorkTriggerOwners {
+		t.Run(migration.name, func(t *testing.T) {
+			t.Parallel()
+			database := openMigratedTestStore(t, migrationBefore(t, migration.version))
+			before := readFunctionAccess(t, database.Pool, migration.functions)
 
-	if err := database.migrate(t.Context(), migrationsThrough(t, serverWorkTriggerOwners)); err != nil {
-		t.Fatal(err)
-	}
-	for function, access := range readFunctionAccess(t, database.Pool, serverWorkTriggerFunctions) {
-		if !access.Definer || !strings.Contains(access.Config, `"search_path=pg_catalog, public, pg_temp"`) || access.PublicExecute || access.RequestExecute {
-			t.Errorf("%s after the migration = %+v, want owner rights, the fixed search_path and no caller but the owner", function, access)
-		}
-		if held := before[function].Config; held != "null" && !strings.Contains(access.Config, strings.Trim(held, "{}")) {
-			t.Errorf("%s has the settings %s after the migration, and lost %s", function, access.Config, held)
-		}
-	}
+			if err := database.migrate(t.Context(), migrationsThrough(t, migration.version)); err != nil {
+				t.Fatal(err)
+			}
+			for function, access := range readFunctionAccess(t, database.Pool, migration.functions) {
+				if !access.Definer || !strings.Contains(access.Config, `"search_path=pg_catalog, public, pg_temp"`) || access.PublicExecute || access.RequestExecute {
+					t.Errorf("%s after the migration = %+v, want owner rights, the fixed search_path and no caller but the owner", function, access)
+				}
+				if held := before[function].Config; held != "null" && !strings.Contains(access.Config, strings.Trim(held, "{}")) {
+					t.Errorf("%s has the settings %s after the migration, and lost %s", function, access.Config, held)
+				}
+			}
 
-	if err := runDownScript(t, database, "20261229080516_server_work_trigger_owners", psqlStops); err != nil {
-		t.Fatal(err)
-	}
-	after := readFunctionAccess(t, database.Pool, serverWorkTriggerFunctions)
-	for function, want := range before {
-		if got := after[function]; !got.restores(want) {
-			t.Errorf("%s after the rollback = %+v, want %+v", function, got, want)
-		}
+			if err := runDownScript(t, database, migration.name, psqlStops); err != nil {
+				t.Fatal(err)
+			}
+			after := readFunctionAccess(t, database.Pool, migration.functions)
+			for function, want := range before {
+				if got := after[function]; !got.restores(want) {
+					t.Errorf("%s after the rollback = %+v, want %+v", function, got, want)
+				}
+			}
+		})
 	}
 }

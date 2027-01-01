@@ -30,7 +30,6 @@ import {
   requestApproval,
   reviewArtifact,
   uploadIssueFile,
-  userHeaders,
   withOpenedAsk,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -38,6 +37,9 @@ import { awaitBlockAsk, pause } from "./issue-layout-seed-support";
 import { LEGION_PROJECT } from "./legion-seed";
 import { seedLegionState as writeLegionState } from "./legion-state-seed";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
+import { expect, type Page } from "./test";
 
 export const READER = "alice";
 
@@ -68,24 +70,6 @@ const PULL_NUMBER = 7;
 
 const EARLIER_SHA = "e".repeat(40);
 const EARLIER_PULL_NUMBER = 8;
-
-export interface MainHolds {
-  readonly decisionsAreNodes: boolean;
-  readonly treeRead: boolean;
-}
-
-export async function mainHolds(): Promise<MainHolds> {
-  const project = `P${randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase()}`;
-  await createProject({ key: project, name: "Which main this is" });
-  const probe = await createIssue({ project, title: "A probe of the tree route" });
-  const tree = await fetch(new URL(`/api/v1/issues/${probe.key}/tree`, baseUrl), {
-    headers: await userHeaders(READER),
-  });
-  if (tree.status !== 200 && tree.status !== 404) {
-    throw new Error(`GET /api/v1/issues/${probe.key}/tree answered ${tree.status}`);
-  }
-  return { decisionsAreNodes: true, treeRead: tree.status === 200 };
-}
 
 export const UNLISTED = "unknown_state";
 
@@ -206,7 +190,6 @@ export interface TileCount {
 }
 
 export interface DashboardSeed {
-  readonly holds: MainHolds;
   readonly key: string;
   readonly decisionsDocumentId: string;
   readonly specArtifactId: string;
@@ -385,7 +368,6 @@ function quotedWords(words: string): string {
 
 interface DecisionRead {
   readonly id: string;
-  readonly heading: string;
   readonly kept: boolean;
   readonly textSha256: string;
   readonly waiting: boolean;
@@ -398,7 +380,6 @@ async function readDecisions(key: string): Promise<readonly DecisionRead[]> {
     if (blockId === undefined) return [];
     return [
       {
-        heading: "",
         id: blockId,
         kept: entry.kept !== null,
         textSha256: entry.text_sha256,
@@ -410,7 +391,6 @@ async function readDecisions(key: string): Promise<readonly DecisionRead[]> {
 
 export async function awaitDecisions(
   key: string,
-  _holds: MainHolds,
   what: string,
   ready: (decisions: readonly DecisionRead[]) => boolean
 ): Promise<readonly DecisionRead[]> {
@@ -449,6 +429,28 @@ async function awaitCheckStates(key: string): Promise<void> {
   }
 }
 
+export async function awaitDashboardCheckEvents(page: Page, key: string): Promise<void> {
+  const issue = sqlLiteral(key);
+  await expect
+    .poll(
+      async () => {
+        const latest = await sql(`select max(id)::text from events where issue_key = ${issue}
+          and exists (select 1 from check_state_sets where issue_key = ${issue})
+          and not exists (select 1 from check_states_owed where issue_key = ${issue})`);
+        if (latest === "") return "check states are still settling";
+        const response = await page.context().request.get("/auth/whoami");
+        if (!response.ok()) return `sign-in answered HTTP ${response.status()}`;
+        const { event_head: head } = (await response.json()) as { event_head: string };
+        return BigInt(head) >= BigInt(latest) ? "ready" : `event head ${head} is before ${latest}`;
+      },
+      {
+        message: `${key}'s seeded events should be covered by the browser's event head`,
+        timeout: 20_000,
+      }
+    )
+    .toBe("ready");
+}
+
 async function awaitApproval(
   key: string,
   artifactId: string,
@@ -468,8 +470,39 @@ async function awaitApproval(
   }
 }
 
+async function writeDashboardThreads(key: string) {
+  const comment = await createComment(key, { body: "Does the count drop as soon as I act?" });
+  await createComment(
+    key,
+    { body: "It drops when the write lands, with no reload.", reply_to: comment.id },
+    asPlanner
+  );
+  const message = await createMessage(
+    key,
+    { body: "The tiles read the results and the coverage." },
+    asPlanner
+  );
+  await createMessage(key, { body: "And the children?", in_reply_to: message.id });
+  await createMessage(
+    key,
+    { body: "The children from the issue read.", in_reply_to: message.id },
+    asPlanner
+  );
+  return { comment: comment.id, message: message.id };
+}
+
+export async function seedDashboardThreadIssue() {
+  await createProject({ key: DASHBOARD_PROJECT, name: "Acme" });
+  const { key } = await createIssue({
+    project: DASHBOARD_PROJECT,
+    title: "Dashboard links to unread threads",
+  });
+  const threads = await writeDashboardThreads(key);
+  await awaitUnread(key, [threads.comment, threads.message]);
+  return { key, threads };
+}
+
 export async function seedDashboard(
-  holds: MainHolds,
   legion: LegionStateSeed = SEEDED_LEGION
 ): Promise<DashboardSeed> {
   await createProject({ key: DASHBOARD_PROJECT, name: "Acme" });
@@ -498,17 +531,6 @@ export async function seedDashboard(
       },
     },
   });
-  if (holds.treeRead) {
-    const tree = await fetch(new URL(`/api/v1/issues/${key}/tree`, baseUrl), {
-      headers: await userHeaders(READER),
-    });
-    const body: unknown = await tree.json();
-    if (typeof body !== "object" || body === null || !("converted" in body)) {
-      throw new Error(`${key}'s tree read answers no conversion`);
-    }
-    if (body.converted !== true) throw new Error(`${key} is not born converted`);
-  }
-
   const children: string[] = [];
   for (const index of CHILD_STATUSES.keys()) {
     const child = await createIssue({
@@ -575,14 +597,14 @@ export async function seedDashboard(
     selected: [],
     text: "Where the question is drawn.",
   });
-  const written = await writeDecisions(key, specArtifactId, holds, words);
+  const written = await writeDecisions(key, specArtifactId, words);
   const keptId = written.ids.kept;
   const kept = written.read.find((decision) => decision.id === keptId);
-  await keepDecision(written.documentId, keptId, kept?.textSha256 ?? "");
-  await awaitDecisions(key, holds, "the first waiting and one kept", (decisions) =>
+  await keepDecision(specArtifactId, keptId, kept?.textSha256 ?? "");
+  await awaitDecisions(key, "the first waiting and one kept", (decisions) =>
     decisions.some((one) => one.id === keptId && one.kept && !one.waiting)
   );
-  const second = await writeSecondDecision(key, specArtifactId, written.documentId, holds, words);
+  const second = await writeSecondDecision(key, specArtifactId, words);
 
   await reviewArtifact(specArtifactId, { state: "approved" }, { login: READER });
   await editArtifact(
@@ -615,7 +637,6 @@ export async function seedDashboard(
         failed: check.verdict === "fail" ? 1 : 0,
         negative_control: "Drew no Dashboard and the row failed.",
         observed: check.verdict === "fail" ? "1 failed" : "1 passed",
-        role: "tester",
         run: RUN,
         surface: "browser",
         verdict: check.verdict,
@@ -631,23 +652,7 @@ export async function seedDashboard(
   );
   await awaitApproval(key, verificationArtifactId, "stale", READER);
 
-  const comment = await createComment(key, { body: "Does the count drop as soon as I act?" });
-  await createComment(
-    key,
-    { body: "It drops when the write lands, with no reload.", reply_to: comment.id },
-    asPlanner
-  );
-  const message = await createMessage(
-    key,
-    { body: "The tiles read the results and the coverage." },
-    asPlanner
-  );
-  await createMessage(key, { body: "And the children?", in_reply_to: message.id });
-  await createMessage(
-    key,
-    { body: "The children from the issue read.", in_reply_to: message.id },
-    asPlanner
-  );
+  const threads = await writeDashboardThreads(key);
   const daemon = await createMessage(
     key,
     { body: "Planning started." },
@@ -655,7 +660,7 @@ export async function seedDashboard(
   );
   await createMessage(key, { body: "Thank you.", in_reply_to: daemon.id });
   await createMessage(key, { body: "The plan is on its way.", in_reply_to: daemon.id }, asPlanner);
-  await awaitUnread(key, [comment.id, message.id, daemon.id]);
+  await awaitUnread(key, [threads.comment, threads.message, daemon.id]);
 
   return {
     asks: {
@@ -668,9 +673,9 @@ export async function seedDashboard(
       replied: replied.id,
       urgent: byOption.id,
     },
-    decisionsDocumentId: written.documentId,
+    decisionsDocumentId: specArtifactId,
     decisions: {
-      author: holds.decisionsAreNodes ? (PLANNER.origin?.session_title ?? "") : "Author unknown",
+      author: PLANNER.origin?.session_title ?? "",
       first: {
         heading: words.first.heading,
         id: written.ids.first,
@@ -685,10 +690,9 @@ export async function seedDashboard(
         words: quotedWords(words.second.words),
       },
     },
-    holds,
     items: [
-      { id: message.id, kind: "thread" },
-      { id: comment.id, kind: "thread" },
+      { id: threads.message, kind: "thread" },
+      { id: threads.comment, kind: "thread" },
       { id: verificationArtifactId, kind: "stale" },
       { id: approval.id, kind: "approval" },
       { id: second, kind: "decision" },
@@ -712,7 +716,7 @@ export async function seedDashboard(
       ...legion.roles.map(({ role }) => role),
     ],
     specArtifactId,
-    threads: { comment: comment.id, daemon: daemon.id, message: message.id },
+    threads: { ...threads, daemon: daemon.id },
     tiles: {
       children: { ids: done, whole: children.length },
       met: { ids: MET, whole: Object.keys(REQUIREMENTS).length },
@@ -741,10 +745,8 @@ function decisionBlock(
 async function writeDecisions(
   key: string,
   specArtifactId: string,
-  holds: MainHolds,
   words: SeededDecisions
 ): Promise<{
-  readonly documentId: string;
   readonly ids: {
     readonly first: string;
     readonly kept: string;
@@ -767,11 +769,10 @@ async function writeDecisions(
   );
   const person = await awaitBlockAsk(key, "a-person");
   await answerAsk(person, { expected_edited_at: null, selected: [], text: words.person.words });
-  const read = await awaitDecisions(key, holds, "each decision block", (decisions) =>
+  const read = await awaitDecisions(key, "each decision block", (decisions) =>
     ["d-kept", "d-first", "d-replaced"].every((id) => decisions.some((one) => one.id === id))
   );
   return {
-    documentId: specArtifactId,
     ids: { first: "d-first", kept: "d-kept", person, replaced: "d-replaced" },
     read,
   };
@@ -782,20 +783,14 @@ interface DecisionWrite extends SeededDecision {
   readonly shaped: string;
 }
 
-interface DecisionDocuments {
-  readonly spec: string;
-}
-
 export async function writeDecision(
-  _key: string,
-  documents: DecisionDocuments,
-  _holds: MainHolds,
+  documentId: string,
   decision: DecisionWrite,
   writer: { readonly actor: Actor; readonly as: "agent" }
 ): Promise<void> {
   const block = decisionBlock(decision.id, decision.shaped, decision);
   await editArtifact(
-    documents.spec,
+    documentId,
     { ops: [{ after: "end", markdown: block, op: "insert" }] },
     writer
   );
@@ -804,18 +799,14 @@ export async function writeDecision(
 async function writeSecondDecision(
   key: string,
   specArtifactId: string,
-  _documentId: string,
-  holds: MainHolds,
   words: SeededDecisions
 ): Promise<string> {
   await writeDecision(
-    key,
-    { spec: specArtifactId },
-    holds,
+    specArtifactId,
     { ...words.second, id: "d-second", shaped: statement(key, "r4") },
     asPlanner
   );
-  await awaitDecisions(key, holds, "the second decision block", (decisions) =>
+  await awaitDecisions(key, "the second decision block", (decisions) =>
     decisions.some((one) => one.id === "d-second")
   );
   return "d-second";
@@ -875,8 +866,8 @@ export interface AskTodaySeed extends DashboardSeed {
   readonly decisionCases: readonly AskTodayDecision[];
 }
 
-export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
-  const seed = await seedDashboard(holds);
+export async function seedAskToday(): Promise<AskTodaySeed> {
+  const seed = await seedDashboard();
   const { key } = seed;
   const picture = await uploadIssueFile(key, {
     bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),

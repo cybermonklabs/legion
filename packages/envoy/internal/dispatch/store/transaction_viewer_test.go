@@ -12,9 +12,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/poolguard"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
 type transactionViewerTestKey struct{}
+
+type wrappingTx struct{ pgx.Tx }
+
+func (w wrappingTx) Unwrapped() pgx.Tx { return w.Tx }
 
 func TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext(t *testing.T) {
 	t.Parallel()
@@ -26,7 +32,7 @@ func TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext(t *testing.T) 
 		ordinary.Add(1)
 		return Prepare(Viewer{Sees: []string{"PUB", "PRIV"}, Open: true})
 	})
-	ctx = WithOwnerRules(ctx, "GET /boundary", []OwnerRule{OwnerReadsAccess})
+	ctx = WithOwnerRules(ctx, "GET /boundary", []ownerrule.Rule{OwnerReadsAccess})
 	ctx = WithTransactionViewerSource(ctx, func(ctx context.Context, tx pgx.Tx, options pgx.TxOptions) (context.Context, *PreparedViewer, error) {
 		if options.IsoLevel != pgx.RepeatableRead || options.AccessMode != pgx.ReadOnly {
 			return nil, nil, fmt.Errorf("wrong options: %+v", options)
@@ -69,8 +75,10 @@ func TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := TransactionContext(savepoint); got == nil || got.Value(transactionViewerTestKey{}) != int64(1) {
-		t.Fatalf("savepoint context=%v", got)
+	for name, carrier := range map[string]pgx.Tx{"savepoint": savepoint, "wrapped twice": wrappingTx{wrappingTx{tx}}} {
+		if got := TransactionContext(carrier); got == nil || got.Value(transactionViewerTestKey{}) != int64(1) {
+			t.Fatalf("%s: context=%v", name, got)
+		}
 	}
 	if err := savepoint.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -239,7 +247,7 @@ func TestIndependentTransactionViewersAndImportedSnapshots(t *testing.T) {
 		prepared, err := Prepare(Viewer{Sees: []string{project}})
 		return context.WithValue(ctx, transactionViewerTestKey{}, call), prepared, err
 	})
-	first, err := request.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly, BeginQuery: `begin isolation level repeatable read read only; set transaction snapshot ` + QuoteLiteral(snapshot)})
+	first, err := request.ImportSnapshot(ctx, snapshot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,24 +310,24 @@ func TestAnImporterTakesTheViewerOfItsExporter(t *testing.T) {
 	}
 	exec(`delete from probe_grants`)
 
-	read := func(ctx context.Context, options pgx.TxOptions) []int {
+	importing := func(ctx context.Context) (pgx.Tx, error) { return request.ImportSnapshot(ctx, snapshot) }
+	beginning := func(ctx context.Context) (pgx.Tx, error) { return request.BeginTx(ctx, options) }
+	read := func(ctx context.Context, begin func(context.Context) (pgx.Tx, error)) []int {
 		t.Helper()
-		tx, err := request.BeginTx(ctx, options)
+		tx, err := begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(background) }()
 		return readProbe(t, ctx, tx)
 	}
-	importing := options
-	importing.BeginQuery = `begin isolation level repeatable read read only; set transaction snapshot ` + QuoteLiteral(snapshot)
 	if got := read(WithViewerOf(ctx, exporter), importing); !slices.Equal(got, []int{2}) || resolves.Load() != 1 {
 		t.Fatalf("the importer read %v after %d resolves, want the exporter's row 2 and its one resolve", got, resolves.Load())
 	}
 	if got := read(ctx, importing); !slices.Equal(got, []int{2}) || resolves.Load() != 2 {
 		t.Fatalf("an importer that resolves for itself read %v after %d resolves, want row 2 after 2", got, resolves.Load())
 	}
-	if got := read(ctx, options); len(got) != 0 || resolves.Load() != 3 {
+	if got := read(ctx, beginning); len(got) != 0 || resolves.Load() != 3 {
 		t.Fatalf("the transaction after the access ended read %v after %d resolves, want no row after 3", got, resolves.Load())
 	}
 }
@@ -423,7 +431,7 @@ func TestTransactionViewerRefusesToRestartAnImportedSnapshot(t *testing.T) {
 		func(ctx context.Context, _ pgx.Tx, _ pgx.TxOptions) (context.Context, *PreparedViewer, error) {
 			return ctx, nil, restart
 		})
-	tx, err := request.BeginTx(ctx, pgx.TxOptions{BeginQuery: `begin isolation level repeatable read read only; set transaction snapshot ` + QuoteLiteral(snapshot)})
+	tx, err := request.ImportSnapshot(ctx, snapshot)
 	if tx != nil || !errors.Is(err, restart) {
 		if tx != nil {
 			_ = tx.Rollback(background)

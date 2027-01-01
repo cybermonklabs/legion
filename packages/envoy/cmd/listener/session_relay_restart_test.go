@@ -21,33 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var errCreateFault = errors.New("create fault injected by the test")
-
-func failCreates(t *testing.T, rig *relayRig, sessionID string, n int) <-chan struct{} {
-	t.Helper()
-	name, _ := bus.SessionConsumerName(sessionID)
-	failed := make(chan struct{}, n)
-	var mu sync.Mutex
-	left := n
-	consumers := rig.deps.consumers.consumers
-	consumers.SetCreateFault(func(consumer string) error {
-		mu.Lock()
-		defer mu.Unlock()
-		if consumer != name || left == 0 {
-			return nil
-		}
-		left--
-		failed <- struct{}{}
-		return errCreateFault
-	})
-	t.Cleanup(func() { consumers.SetCreateFault(nil) })
-	leavePullRequest(t, rig, sessionID)
-	return failed
-}
 
 func leavePullRequest(t *testing.T, rig *relayRig, sessionID string) {
 	t.Helper()
@@ -110,7 +89,8 @@ const relayFoundNoConsumer = "session relay found no consumer for the session; i
 
 const relayPausedWithNoConsumer = "session relay paused: the session has no consumer; its next registration creates one"
 
-var missingConsumerLooks = []time.Duration{time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second, relayMissingBound}
+var missingConsumerLooks = []time.Duration{time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second,
+	31 * time.Second, 61 * time.Second, 91 * time.Second, 2 * time.Minute}
 
 func outlastMissingConsumer(t *testing.T, fake *clocktest.Fake, missed time.Time) {
 	t.Helper()
@@ -282,7 +262,7 @@ func TestALateAnswerToAFrameOfAMissingConsumerSettlesNothingOnTheConsumerMadeAga
 	next := m.comeBackBeforeLook(t, 0)
 
 	ctx := testwait.Context(t)
-	pull, err := m.consumers.Pull(ctx, m.sessionID, fixedConsumerName(t, m.sessionID))
+	pull, err := m.consumers.Pull(ctx, m.sessionID, fixedConsumerName(t, m.sessionID), nil)
 	if err != nil {
 		t.Fatalf("pull the consumer made again for %s as another listener does: %v", m.sessionID, err)
 	}
@@ -370,7 +350,7 @@ func TestAConsumerMadeAndLostAgainBeforeTheNextLookIsANewLoss(t *testing.T) {
 func TestARelayThatLooksForItsConsumerEndsAtOnce(t *testing.T) {
 	for name, end := range map[string]func(*testing.T, *missingConsumer){
 		"when its session deregisters": func(t *testing.T, m *missingConsumer) { m.deregister(t, m.sessionID, "") },
-		"when its receive term ends":   func(_ *testing.T, m *missingConsumer) { m.relays.setOwned(false) },
+		"when its receive term ends":   func(_ *testing.T, m *missingConsumer) { m.relays.clearOwned(nil) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -432,105 +412,6 @@ func sessionWithAHeldFrameOn(t *testing.T, rig *relayRig, prefix string) (string
 	awaitAckState(t, rig.consumers, sessionID, 1, floor)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	return sessionID, standIn, held, floor
-}
-
-func TestAListenersStopDuringARelaysRestartSkipsNoMessage(t *testing.T) {
-	t.Parallel()
-	ending := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-	sessionID := "ses_relay_stopped_" + id.New()
-	topic := "notifications.github.o." + id.New() + ".push"
-	standIn := startSessionStandIn(t, ending.url, sessionID, answerDone)
-	ending.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
-	unseen, unseenSeq := ending.storeEvent(t, topic)
-	pullAsAnEndedListener(t, ending, sessionID, unseenSeq)
-	awaitSessionConsumerStored(t, ending.harness.client.Conn, sessionID)
-	leavePullRequest(t, ending, sessionID)
-
-	stopped, ctx := make(chan struct{}), testwait.Context(t)
-	stop := sync.OnceFunc(func() {
-		go func() {
-			defer close(stopped)
-			ending.relays.stop(ctx)
-		}()
-		<-ending.relays.ctx.Done()
-	})
-	ending.deps.consumers.consumers.SetDeleteAnswerFault(func(string) error {
-		stop()
-		return nil
-	})
-	ending.relays.setOwned(true)
-	testwait.Receive(t, "the listener's stop to end its relays", stopped)
-	requireNoConsumer(t, ending.consumers, sessionID)
-
-	next := newRelayRigUnownedOn(t, relayRigClient(t, ending.url), ending.url, relayPauseFirst, relayPauseMax)
-	next.relays.setOwned(true)
-	next.subscribe(t, consumerRegistration(sessionID, "epoch-2", topic))
-	later, _ := next.storeEvent(t, topic)
-	requireFrames(t, standIn.receive(t, 1), unseen)
-	requireFrames(t, standIn.receive(t, 1), later)
-}
-
-func TestSessionConsumerRestartWhoseCreateFailsRecreatesTheConsumerAtTheFloor(t *testing.T) {
-	t.Parallel()
-	rig, fake, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_create_failed_")
-	agent := contracts.LegacyAgentSubject(sessionID)
-
-	failed := failCreates(t, rig, sessionID, 2)
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
-	awaitCreateFailure(t, failed)
-	requireNoConsumer(t, rig.consumers, sessionID)
-	missed := []contracts.Envelope{held}
-	for range 3 {
-		item, _ := rig.storeEvent(t, agent)
-		missed = append(missed, item)
-	}
-	first := fake.Now().Add(relayRetryFirst)
-	fake.AwaitArmedAt(t, "the relay's first retry after the failed create", first)
-	fake.Set(first)
-	awaitCreateFailure(t, failed)
-	requireNoConsumer(t, rig.consumers, sessionID)
-	second := first.Add(2 * relayRetryFirst)
-	fake.AwaitArmedAt(t, "the relay's second retry after the failed create", second)
-	fake.Set(second)
-
-	requireFrames(t, standIn.receive(t, len(missed)), missed...)
-	rig.noneThroughMarker(t, standIn, sessionID)
-	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
-	if err != nil {
-		t.Fatalf("read the consumer the relay created again: %v", err)
-	}
-	if info.Config.OptStartSeq != floor+1 {
-		t.Fatalf("the relay created the consumer again at %d, want the floor's next sequence %d", info.Config.OptStartSeq, floor+1)
-	}
-}
-
-func TestSessionConsumerRegistrationWhileARestartLeftNoConsumerCreatesItAtTheFloor(t *testing.T) {
-	t.Parallel()
-	rig, fake, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_registered_in_gap_")
-	agent := contracts.LegacyAgentSubject(sessionID)
-
-	failed := failCreates(t, rig, sessionID, 1)
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
-	awaitCreateFailure(t, failed)
-	requireNoConsumer(t, rig.consumers, sessionID)
-	backlog := []contracts.Envelope{held}
-	for range 3 {
-		item, _ := rig.storeEvent(t, agent)
-		backlog = append(backlog, item)
-	}
-	retry := fake.Now().Add(relayRetryFirst)
-	fake.AwaitArmedAt(t, "the relay's first retry before the next heartbeat", retry)
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
-	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
-	if err != nil {
-		t.Fatalf("read the consumer the registration created: %v", err)
-	}
-	if info.Config.OptStartSeq != floor+1 {
-		t.Fatalf("the registration created the consumer at %d, want the floor's next sequence %d, not the stream's end", info.Config.OptStartSeq, floor+1)
-	}
-
-	requireFrames(t, standIn.receive(t, len(backlog)), backlog...)
-	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
 const burstSessions = 200
@@ -655,14 +536,14 @@ func registerConsumerSession(port int, sessionID string) (refused bool, err erro
 }
 
 func retriedRefusal(body []byte) bool {
-	var refusal struct {
+	var answer struct {
 		Error  string `json:"error"`
 		Reason string `json:"reason"`
 	}
-	if json.Unmarshal(body, &refusal) != nil {
+	if json.Unmarshal(body, &answer) != nil {
 		return false
 	}
-	return strings.HasPrefix(refusal.Error, busUnansweredPrefix) || refusal.Reason == string(refusedConsumerError)
+	return strings.HasPrefix(answer.Error, busUnansweredPrefix) || answer.Reason == refusal.ConsumerError.String()
 }
 
 func TestRetriedRefusalTakesTheBusAndConsumerRefusalsAlone(t *testing.T) {
@@ -672,8 +553,8 @@ func TestRetriedRefusalTakesTheBusAndConsumerRefusalsAlone(t *testing.T) {
 		retry bool
 	}{
 		{`{"error":"` + busUnansweredPrefix + `read ses_x's interest record: context deadline exceeded"}`, true},
-		{`{"error":"the session consumer could not be created","reason":"` + string(refusedConsumerError) + `"}`, true},
-		{`{"error":"the stream holds as many consumers as it allows","reason":"` + string(refusedConsumerLimit) + `"}`, false},
+		{`{"error":"the session consumer could not be created","reason":"` + refusal.ConsumerError.String() + `"}`, true},
+		{`{"error":"the stream holds as many consumers as it allows","reason":"` + refusal.ConsumerLimit.String() + `"}`, false},
 		{`not json`, false},
 	} {
 		if got := retriedRefusal([]byte(tc.body)); got != tc.retry {

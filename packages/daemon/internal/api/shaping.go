@@ -189,6 +189,7 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if restore < entryNumber(claimWordsContract) && action.stored != "" {
 			action.State = string(action.stored)
 		}
+		action.State = claimStateAt(action.State, restore)
 		return action, took
 	case answerUnparsed:
 		return body, took

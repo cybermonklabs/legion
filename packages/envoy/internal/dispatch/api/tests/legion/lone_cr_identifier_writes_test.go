@@ -14,10 +14,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -121,7 +121,7 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					response := apitest.DispatchRequest(t, handler, http.MethodPatch, prefix+"/issues/"+key, map[string]any{"external_links": []map[string]string{{"url": sent}}}, "alice")
 					want := sent
 					if _, err := url.ParseRequestURI(strings.TrimSpace(sent)); err != nil {
-						apitest.ExpectRefusal(t, "the existing URL parser", response, http.StatusBadRequest, "INVALID_URL")
+						apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_URL")
 						want = before
 						if apitest.EventCount(t, database, key) != events {
 							t.Fatal("an invalid URL appended an event")
@@ -210,7 +210,7 @@ func TestIssueCreateWarnsOfLabelsOnlyWhenTheirValidationIsReached(t *testing.T) 
 					request.Header.Set("User-Agent", t.Name())
 					response := httptest.NewRecorder()
 					handler.ServeHTTP(response, request)
-					apitest.ExpectRefusal(t, row.name, response, http.StatusBadRequest, row.code)
+					apitest.RequireRefused(t, response, http.StatusBadRequest, row.code)
 					requireIdentifierWarning(t, logged, http.MethodPost+" "+prefix+"/issues", "labels", row.warn)
 				})
 			}
@@ -229,22 +229,22 @@ func TestDesignGateWarningsFollowEachValidatedEntry(t *testing.T) {
 		t.Run(route.name, func(t *testing.T) {
 			for _, row := range []struct {
 				name  string
-				gates []api.IssueDesignGateInputForTest
+				gates []issues.IssueDesignGateInputForTest
 				warn  bool
 			}{
-				{"later invalid step", []api.IssueDesignGateInputForTest{
+				{"later invalid step", []issues.IssueDesignGateInputForTest{
 					{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "not-a-step", ArtifactID: "plain"},
 				}, true},
-				{"later duplicate step", []api.IssueDesignGateInputForTest{
+				{"later duplicate step", []issues.IssueDesignGateInputForTest{
 					{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "criteria", ArtifactID: "plain"},
 				}, true},
-				{"later missing document", []api.IssueDesignGateInputForTest{
+				{"later missing document", []issues.IssueDesignGateInputForTest{
 					{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "spec"},
 				}, true},
-				{"invalid step before warning", []api.IssueDesignGateInputForTest{
+				{"invalid step before warning", []issues.IssueDesignGateInputForTest{
 					{Step: "not-a-step", ArtifactID: "criterion\rdoc"}, {Step: "spec", ArtifactID: "spec\rdoc"},
 				}, false},
-				{"duplicate step before warning", []api.IssueDesignGateInputForTest{
+				{"duplicate step before warning", []issues.IssueDesignGateInputForTest{
 					{Step: "criteria", ArtifactID: "plain"}, {Step: "criteria", ArtifactID: "criterion\rdoc"},
 				}, false},
 			} {
@@ -255,7 +255,7 @@ func TestDesignGateWarningsFollowEachValidatedEntry(t *testing.T) {
 					request.Header.Set("User-Agent", t.Name())
 					response := httptest.NewRecorder()
 					handler.ServeHTTP(response, request)
-					apitest.ExpectRefusal(t, row.name, response, http.StatusBadRequest, "INVALID_ISSUE")
+					apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_ISSUE")
 					requireIdentifierWarning(t, logged, route.method+" "+route.pattern, "artifact_id", row.warn)
 					if got := apitest.CountRows(t, database, `select count(*) from design_gates where issue = $1`, issue); got != 0 {
 						t.Errorf("refused publication stored %d gates, want none", got)
@@ -323,7 +323,7 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 								response = apitest.MultipartRequest(t, handler, path, map[string]string{"name": sent}, file, media, content, "alice")
 							}
 							if target == "agents" && !multipart {
-								apitest.ExpectRefusal(t, "an agent's JSON document", response, http.StatusBadRequest, "ARTIFACT_INPUT")
+								apitest.RequireRefused(t, response, http.StatusBadRequest, "ARTIFACT_INPUT")
 								if apitest.CountRows(t, database, `select count(*) from artifacts where session_id = $1`, owner) != 0 {
 									t.Fatal("a JSON document reached the agent conversation")
 								}
@@ -350,62 +350,13 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					}
 				}
 			})
-			for _, field := range []string{"url", "config_fingerprint"} {
-				t.Run("deploy "+field, func(t *testing.T) {
-					for _, sent := range identifierForms("external-resource") {
-						program := "lone-cr-" + uuid.NewString()
-						body := map[string]any{"repo": "acme/lone-cr", "program": program, "commit": apitest.AfterMergeC1, "url": "https://deploys.example/run", "config_fingerprint": "configuration"}
-						body[field] = sent
-						response := apitest.DispatchRequest(t, handler, http.MethodPost, prefix+"/deploys", body, "alice")
-						apitest.WantStatus(t, "record deploy", response, http.StatusCreated)
-						if got := stored(t, field, `select `+field+` from deploys where repo = 'acme/lone-cr' and program = $1`, program); got != sent {
-							t.Errorf("%s = %q, want %q", field, got, sent)
-						}
-					}
-				})
-			}
-			texts := map[string]string{"deploy_workflow_path": ".github/workflows/deploy.yml", "pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "production_apply_step_name": "apply step", "staging_e2e_job_name": "e2e job", "staging_apply_job_name": "staging apply", "pr_checks_rollup_job_name": "rollup job"}
-			lists := map[string]string{"production_job_names": "release job", "population_authors": "author", "excluded_repos": "acme/old"}
-			for _, values := range []map[string]string{texts, lists} {
-				for field, value := range values {
-					t.Run("settings "+field, func(t *testing.T) {
-						for _, sent := range identifierForms(value) {
-							body := map[string]any{"deploy_repo": "acme/widgets"}
-							for key, text := range texts {
-								body[key] = text
-							}
-							for key, text := range lists {
-								body[key] = []string{text}
-							}
-							if _, list := lists[field]; list {
-								body[field] = []string{sent}
-							} else {
-								body[field] = sent
-							}
-							response := apitest.DispatchRequest(t, handler, http.MethodPut, prefix+"/settings/delivery", body, "alice")
-							if strings.HasSuffix(field, "_workflow_path") && sent != value {
-								apitest.WantStatus(t, "delivery settings with an unknown workflow", response, http.StatusBadRequest)
-								continue
-							}
-							apitest.WantStatus(t, "delivery settings", response, http.StatusOK)
-							want := sent
-							if field == "production_job_names" || strings.HasSuffix(field, "_name") {
-								want = strings.TrimSpace(sent)
-							}
-							if got := stored(t, field, `select array_to_string(array[`+field+`]::text[], '|') from delivery_settings`); got != want {
-								t.Errorf("%s = %q, want %q", field, got, want)
-							}
-						}
-					})
-				}
-			}
 			t.Run("broadcast session_ids", func(t *testing.T) {
 				for index, sent := range identifierForms("gone-session") {
 					key := uuid.NewString()
 					before := apitest.CountRows(t, database, `select count(*) from broadcasts`)
 					response := apitest.KeyedRequest(t, handler, http.MethodPost, prefix+"/broadcasts", map[string]any{"body": fmt.Sprintf("Ship it, %d.", index), "delivery": "btw", "session_ids": []string{"s1", sent}}, "alice", key)
 					if _, err := model.ParseRoute("session:" + strings.TrimSpace(sent)); err != nil {
-						apitest.ExpectRefusal(t, "the session route grammar", response, http.StatusBadRequest, "BROADCAST_INPUT")
+						apitest.RequireRefused(t, response, http.StatusBadRequest, "BROADCAST_INPUT")
 						if apitest.CountRows(t, database, `select count(*) from broadcasts`) != before {
 							t.Fatal("a refused broadcast was stored")
 						}
@@ -422,6 +373,55 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 				}
 			})
 		})
+	}
+	for _, field := range []string{"url", "config_fingerprint"} {
+		t.Run("deploy "+field, func(t *testing.T) {
+			for _, sent := range identifierForms("external-resource") {
+				program := "lone-cr-" + uuid.NewString()
+				body := map[string]any{"repo": "acme/lone-cr", "program": program, "commit": apitest.AfterMergeC1, "url": "https://deploys.example/run", "config_fingerprint": "configuration"}
+				body[field] = sent
+				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/deploys", body, "alice")
+				apitest.WantStatus(t, "record deploy", response, http.StatusCreated)
+				if got := stored(t, field, `select `+field+` from deploys where repo = 'acme/lone-cr' and program = $1`, program); got != sent {
+					t.Errorf("%s = %q, want %q", field, got, sent)
+				}
+			}
+		})
+	}
+	texts := map[string]string{"deploy_workflow_path": ".github/workflows/deploy.yml", "pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "production_apply_step_name": "apply step", "staging_e2e_job_name": "e2e job", "staging_apply_job_name": "staging apply", "pr_checks_rollup_job_name": "rollup job"}
+	lists := map[string]string{"production_job_names": "release job", "population_authors": "author", "excluded_repos": "acme/old"}
+	for _, values := range []map[string]string{texts, lists} {
+		for field, value := range values {
+			t.Run("settings "+field, func(t *testing.T) {
+				for _, sent := range identifierForms(value) {
+					body := map[string]any{"deploy_repo": "acme/widgets"}
+					for key, text := range texts {
+						body[key] = text
+					}
+					for key, text := range lists {
+						body[key] = []string{text}
+					}
+					if _, list := lists[field]; list {
+						body[field] = []string{sent}
+					} else {
+						body[field] = sent
+					}
+					response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/settings/delivery", body, "alice")
+					if strings.HasSuffix(field, "_workflow_path") && sent != value {
+						apitest.WantStatus(t, "delivery settings with an unknown workflow", response, http.StatusBadRequest)
+						continue
+					}
+					apitest.WantStatus(t, "delivery settings", response, http.StatusOK)
+					want := sent
+					if field == "production_job_names" || strings.HasSuffix(field, "_name") {
+						want = strings.TrimSpace(sent)
+					}
+					if got := stored(t, field, `select array_to_string(array[`+field+`]::text[], '|') from delivery_settings`); got != want {
+						t.Errorf("%s = %q, want %q", field, got, want)
+					}
+				}
+			})
+		}
 	}
 	for _, field := range []string{"dismissed", "pinned_items"} {
 		t.Run(field, func(t *testing.T) {

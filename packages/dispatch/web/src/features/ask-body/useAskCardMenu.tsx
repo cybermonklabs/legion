@@ -1,4 +1,11 @@
-import { type ReactNode, type RefObject, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useRef,
+  useState,
+} from "react";
 
 import { armAcceptedPress, pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
@@ -11,6 +18,8 @@ import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import { type AskHandOnWrite, useCardAskHandOn } from "../inbox/useAskHandOn";
 import { stepAsideFromSelection } from "../threads/SelectedWordsBar";
+import { useCardReadHold, useReadWait } from "../writes/read-hold";
+import { QuestionWordsPlace } from "./answer-actions-slot";
 import { ASK_FORM_WORDS, ASK_MENU_WORDS } from "./ask-body-words";
 import type { AskPalette, TextMarks } from "./ask-text";
 import { DeclineControl } from "./DeclineControl";
@@ -25,19 +34,68 @@ export interface AskCardMenu {
   readonly asksBack: boolean;
   readonly define: () => (() => void) | undefined;
   readonly handOn: AskHandOnWrite;
-  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
-  readonly overlays: ReactNode;
-  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
-  readonly splitButton: (state: {
-    onRefusedPress?: () => void;
-    reasonId?: string;
-    size?: "regular" | "small";
-  }) => ReactNode;
+  readonly openDecline: (() => void) | undefined;
+  readonly overlays: {
+    readonly decline: ComponentProps<typeof DeclineControl> | undefined;
+    readonly definition: ComponentProps<typeof DefinePopover> | undefined;
+    readonly handOn: ComponentProps<typeof PeoplePicker> | undefined;
+  };
+  readonly split: Omit<
+    SplitButtonProps,
+    "actionForm" | "actionRefusalShownBy" | "look" | "onActionRefusedPress" | "size"
+  >;
+}
+
+type SplitButtonProps = ComponentProps<typeof SplitButton>;
+
+export function AskMenuButton({
+  form,
+  look,
+  menu,
+  menuOnly = false,
+  onRefusedPress,
+  reasonId,
+  size,
+}: Pick<SplitButtonProps, "look" | "size"> & {
+  form?: string;
+  menu: Pick<AskCardMenu, "actionsRef" | "split">;
+  menuOnly?: boolean;
+  onRefusedPress?: () => void;
+  reasonId?: string;
+}): ReactNode {
+  return (
+    <div className="inline-flex" ref={menu.actionsRef}>
+      <SplitButton
+        {...menu.split}
+        action={menuOnly ? undefined : menu.split.action}
+        actionForm={form}
+        actionRefusalShownBy={reasonId}
+        look={look}
+        onActionRefusedPress={onRefusedPress}
+        size={size}
+      />
+    </div>
+  );
+}
+
+export function AskMenuOverlays({
+  decline,
+  definition,
+  handOn,
+}: AskCardMenu["overlays"]): ReactNode {
+  return (
+    <>
+      {decline === undefined ? null : <DeclineControl {...decline} />}
+      {handOn === undefined ? null : <PeoplePicker {...handOn} />}
+      {definition === undefined ? null : <DefinePopover {...definition} />}
+    </>
+  );
 }
 
 export function useAskCardMenu({
   askBackRefused,
   assignee,
+  footPick,
   form,
   formRef,
   marks,
@@ -49,6 +107,7 @@ export function useAskCardMenu({
 }: {
   askBackRefused?: () => void;
   assignee: string | null;
+  footPick: boolean | undefined;
   form: AskAnswerForm;
   formRef: RefObject<HTMLFormElement | null>;
   marks?: TextMarks;
@@ -74,6 +133,9 @@ export function useAskCardMenu({
     sendClarification,
   } = form;
   const actionsRef = useRef<HTMLDivElement>(null);
+  const readHeld = useCardReadHold();
+  const readWait = useReadWait() ?? undefined;
+  const questionWords = useContext(QuestionWordsPlace);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuSelection, setMenuSelection] = useState<SelectedWords | null>(null);
   const [handOnOpen, setHandOnOpen] = useState(false);
@@ -84,14 +146,8 @@ export function useAskCardMenu({
   const isOpen = displayedAsk.state === "open";
   const declinable = isOpen && displayedAsk.kind === "question";
   const offersOptions = isApproval || (displayedAsk.options ?? []).length > 0;
-  const asksBack =
-    isOpen &&
-    !changing &&
-    offersOptions &&
-    selected.length === 0 &&
-    !otherSelected &&
-    !answerOut &&
-    !pickHeld;
+  const picked = footPick ?? (selected.length > 0 || otherSelected);
+  const asksBack = isOpen && !changing && offersOptions && !picked && !answerOut && !pickHeld;
   const [keyPress, setKeyPress] = useState<WritePress>(null);
   useHeldThroughAnswer(refusing && keyPress !== null, keyPress);
   const askBackNow = (keyTarget: Element | null = null) => {
@@ -100,7 +156,10 @@ export function useAskCardMenu({
       askBackRefused?.();
       return;
     }
-    if (keyTarget !== null && root?.contains(keyTarget) === true) {
+    if (
+      keyTarget !== null &&
+      (root?.closest("[data-ask-card]") ?? root)?.contains(keyTarget) === true
+    ) {
       armAcceptedPress(keyTarget);
       setKeyPress(pressOfWrite());
     } else {
@@ -121,7 +180,7 @@ export function useAskCardMenu({
     ) {
       return null;
     }
-    return selectedWordsIn(root);
+    return selectedWordsIn(root, questionWords);
   };
   const selectionInCard = () => {
     const selected = wordsInCard();
@@ -143,6 +202,7 @@ export function useAskCardMenu({
   const canDefine = () => selectionInCard() !== null;
   const openDefine = (picked: SelectedWords | null) => {
     if (picked === null) return false;
+    if (readHeld()) return true;
     setDefinition(picked);
     stepAsideFromSelection();
     return true;
@@ -185,14 +245,14 @@ export function useAskCardMenu({
                   hotkey: "r",
                   id: "rewrite",
                   label: ASK_MENU_WORDS.rewrite,
-                  refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : undefined,
+                  refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : readWait,
                   run: rewriting.start,
                 },
                 {
                   hotkey: "R",
                   id: "rewrite-with-instructions",
                   label: ASK_MENU_WORDS.rewrite_with_instructions,
-                  refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : undefined,
+                  refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : readWait,
                   run: rewriting.startWithInstructions,
                 },
               ]),
@@ -215,7 +275,7 @@ export function useAskCardMenu({
             hotkey: "a",
             id: "hand-on",
             label: ASK_MENU_WORDS.hand_on,
-            refused: handOnHeld ? ASK_MENU_WORDS.hand_on_refused : undefined,
+            refused: handOnHeld ? ASK_MENU_WORDS.hand_on_refused : readWait,
             run: () => setHandOnOpen(true),
           },
         ],
@@ -234,7 +294,7 @@ export function useAskCardMenu({
             hotkey: "d",
             id: "define",
             label: ASK_MENU_WORDS.define,
-            refused: menuSelection === null ? ASK_MENU_WORDS.define_refused : undefined,
+            refused: menuSelection === null ? ASK_MENU_WORDS.define_refused : readWait,
             run: () => openDefine(menuSelection),
           },
         ],
@@ -255,76 +315,58 @@ export function useAskCardMenu({
   const actionMark = asksBack
     ? undefined
     : { "data-dd-action-name": TIMING_ACTION.askAnswer, "data-timing-submit": "" };
-  const splitButton = ({
-    onRefusedPress,
-    reasonId,
-    size,
-  }: {
-    onRefusedPress?: () => void;
-    reasonId?: string;
-    size?: "regular" | "small";
-  }) => (
-    <div className="inline-flex" ref={actionsRef}>
-      <SplitButton
-        action={actionLabel}
-        actionBusy={actionBusy}
-        actionHeld={refusing}
-        actionMark={actionMark}
-        actionRefusal={actionRefusal}
-        actionRefusalShownBy={reasonId}
-        groups={menuGroups}
-        menuOpen={menuOpen}
-        onActionRefusedPress={onRefusedPress}
-        onMenuOpenChange={changeMenuOpen}
-        size={size}
-        wordsMark={marks?.pageChrome}
-      />
-    </div>
-  );
-  const overlays = (
-    <>
-      {}
-      {declinable ? (
-        <DeclineControl
-          ask={displayedAsk}
-          marks={marks}
-          onDeclined={onDeclined}
-          onOpenChange={setDeclineOpen}
-          open={declineOpen}
-          palette={palette}
-        />
-      ) : null}
-      {handOnOpen ? (
-        <PeoplePicker
-          {...handOnPeople(displayedAsk, assignee)}
-          anchorRef={actionsRef}
-          onOpenChange={setHandOnOpen}
-          onPick={(login: string) => {
-            if (!handOnHeld && login !== askWaitingOnPerson(displayedAsk)) handOn.submit(login);
-          }}
-          open
-        />
-      ) : null}
-      {definition === null ? null : (
-        <DefinePopover
-          column={definition.column}
-          onClose={() => setDefinition(null)}
-          place={{ ask_id: displayedAsk.id }}
-          range={definition.range}
-          rect={definition.rect}
-          retryKey="d"
-          words={definition.words}
-        />
-      )}
-    </>
-  );
   return {
     actions,
     actionsRef,
     asksBack,
     define: () => (canDefine() ? define : undefined),
     handOn,
-    overlays,
-    splitButton,
+    openDecline: declinable ? () => setDeclineOpen(true) : undefined,
+    overlays: {
+      decline: declinable
+        ? {
+            ask: displayedAsk,
+            marks,
+            onDeclined,
+            onOpenChange: setDeclineOpen,
+            open: declineOpen,
+            palette,
+          }
+        : undefined,
+      definition:
+        definition === null
+          ? undefined
+          : {
+              column: definition.column,
+              onClose: () => setDefinition(null),
+              place: { ask_id: displayedAsk.id },
+              range: definition.range,
+              rect: definition.rect,
+              retryKey: "d",
+              words: definition.words,
+            },
+      handOn: handOnOpen
+        ? {
+            ...handOnPeople(displayedAsk, assignee),
+            anchorRef: actionsRef,
+            onOpenChange: setHandOnOpen,
+            onPick: (login: string) => {
+              if (!handOnHeld && login !== askWaitingOnPerson(displayedAsk)) handOn.submit(login);
+            },
+            open: true,
+          }
+        : undefined,
+    },
+    split: {
+      action: actionLabel,
+      actionBusy,
+      actionHeld: refusing,
+      actionMark,
+      actionRefusal,
+      groups: menuGroups,
+      menuOpen,
+      onMenuOpenChange: changeMenuOpen,
+      wordsMark: marks?.pageChrome,
+    },
   };
 }

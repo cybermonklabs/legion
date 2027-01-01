@@ -10,7 +10,7 @@ begin
 end
 $$;
 create or replace function public.check_result_supersessions_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
 declare
   t public.check_result_supersessions%rowtype;
   k record;

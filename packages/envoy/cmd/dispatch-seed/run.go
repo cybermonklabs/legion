@@ -34,7 +34,7 @@ type seedRun struct {
 
 	tableRow string
 
-	searchItems, excerptFreshness, excerptOwed, taskProgressRules, taskProgressOwed bool
+	searchItems, fileText, excerptFreshness, excerptOwed, taskProgressRules, taskProgressOwed, deliveryState bool
 
 	upkeepTriggers upkeepTriggerSwitch
 
@@ -70,6 +70,9 @@ func (r *seedRun) startDraw() error {
 		r.sizes.TotalEvents = max(r.sizes.TotalEvents, required)
 		r.sizes.Events = r.sizes.TotalEvents - required
 	}
+	if r.sizes.answered.Total > 0 {
+		return r.planAnsweredQuestions(r.sizes.answered)
+	}
 	return nil
 }
 
@@ -82,6 +85,9 @@ func (r *seedRun) do(ctx context.Context) error {
 	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
 		return err
 	}
+	if r.fileText, err = schemaCarriesTable(ctx, r.database, "file_text"); err != nil {
+		return err
+	}
 	if r.excerptFreshness, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_freshness"); err != nil {
 		return err
 	}
@@ -92,6 +98,9 @@ func (r *seedRun) do(ctx context.Context) error {
 		return err
 	}
 	if r.taskProgressOwed, err = schemaCarriesTable(ctx, r.database, "task_progress_owed"); err != nil {
+		return err
+	}
+	if r.deliveryState, err = schemaCarriesTable(ctx, r.database, "event_delivery_state"); err != nil {
 		return err
 	}
 	if r.upkeepTriggers, err = readUpkeepTriggers(ctx, r.database); err != nil {

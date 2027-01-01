@@ -41,6 +41,7 @@ func TestARefusalBeforeAnythingWasSentSaysTheMessageWasNotSent(t *testing.T) {
 				name:        "a message whose topic the deployed stream does not capture",
 				err:         notDeployed,
 				wantBody:    contracts.MessageNotSentPrefix + ": " + notDeployed.Error(),
+				wantCode:    listenerwire.CodeNotSent,
 				wantOutcome: "subject_not_deployed",
 			},
 			{
@@ -71,7 +72,7 @@ func TestARefusalBeforeAnythingWasSentSaysTheMessageWasNotSent(t *testing.T) {
 				if refusal.Error != tc.wantBody {
 					t.Fatalf("the refusal reads %q, want %q", refusal.Error, tc.wantBody)
 				}
-				if tc.wantCode == "" && strings.HasPrefix(refusal.Error, busUnansweredPrefix) {
+				if tc.wantCode == listenerwire.CodeNotSent && strings.HasPrefix(refusal.Error, busUnansweredPrefix) {
 					t.Fatalf("the refusal reads %q: it says the bus did not answer, but the bus was never asked", refusal.Error)
 				}
 				if refusal.Code != tc.wantCode {

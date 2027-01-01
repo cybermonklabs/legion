@@ -95,7 +95,6 @@ export function tableLayout<Row>(
 ): LayoutColumns {
   const pinned = columns.filter((column) => column.pinned).map(({ id }) => id);
   const minimums = Object.fromEntries(columns.map((column) => [column.id, column.min]));
-  const wrapped = columns.filter((column) => column.wrap === true).map(({ id }) => id);
   return {
     ids: columns.map((column) => column.id),
     rowAttribute,
@@ -109,7 +108,6 @@ export function tableLayout<Row>(
       phone: { columns: pinned, share: 1, widths: {}, flexibleMin: minimums[flexible] ?? 0 },
       flexible,
     },
-    ...(wrapped.length === 0 ? {} : { wrappedHeaders: wrapped }),
   };
 }
 
@@ -129,7 +127,6 @@ export function columnDefs<Row>(
     id: column.id,
     header: column.header,
     size: column.size,
-    minSize: column.min,
     enableResizing: true,
     enableSorting: column.sortable !== false,
     enableColumnFilter: hasFilter(column),

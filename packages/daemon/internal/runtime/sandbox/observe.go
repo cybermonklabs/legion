@@ -52,6 +52,9 @@ func (r *Runtime) viewOf(name string, s *sandbox) view {
 	return v
 }
 
+// FindTaskProcess looks for the process of a launch that the claim does not name. A launcher that does not
+// answer proves nothing, except in a pod that the daemon ends: no process of that pod goes on, and the next
+// start waits until the pod is gone. So a pod that does not answer is ended here too: nothing else looks at it.
 func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
 	name := r.sandboxOf(token)
 	s, err := r.readSandbox(ctx, name)
@@ -68,19 +71,26 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	if !ownedBy(pod, s.UID) || terminal(pod) {
 		return runtime.Locator{}, false, nil
 	}
-	state, connected := r.launchers.state(token, string(pod.UID))
-	if !connected {
+	slot, _ := token.Slot()
+	loc := r.locatorFor(token, claim.Role(slot), pod.UID, generation)
+	state, connected := r.launchers.State(token, string(pod.UID))
+	switch {
+	case !connected && endAskedFor(s, loc):
+		return runtime.Locator{}, false, nil
+	case r.lost(pod):
+		r.endIf(ctx, r.lost, loc)
+		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s does not answer in pod %s, and the daemon is ending the pod", token, pod.UID)
+	case !connected:
 		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s has not reported its process in pod %s", token, pod.UID)
 	}
 	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {
-		slot, _ := token.Slot()
-		return r.locatorFor(token, claim.Role(slot), pod.UID, generation), true, nil
+		return loc, true, nil
 	}
 	return runtime.Locator{}, false, nil
 }
 
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
-	if err := r.checkLocator(loc); err != nil {
+	if err := r.checkOwnLocator(loc); err != nil {
 		return runtime.Observation{}, err
 	}
 	return r.evaluate(ctx, loc), nil
@@ -125,6 +135,9 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 	}
 	if endsProcess(obs.Kind) {
 		if end, ok := r.endReadingOf(loc.Sandbox.PodUID); ok {
+			if end.words == deletedByAnother && strings.HasSuffix(endedPod(v.sandbox, loc), endedForSilence) {
+				end.reading, end.words = runtime.PodEndOurs, "the daemon ended the pod before its last restart"
+			}
 			if end.reading != "" {
 				obs.EndReading = end.reading
 				obs.Detail += "; " + end.detail()
@@ -220,6 +233,13 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		ended.PodEnd = runtime.PodEnd(pod.Status.Reason, pod.Status.Message)
 		return ended
 	}
+	if endAskedFor(v.sandbox, loc) {
+		return withEndedPod(observe(runtime.Gone, "the daemon asked for the end of pod %s (uid %s)", name, pod.UID), v.sandbox, loc)
+	}
+	if frozen(pod) {
+		r.endIf(ctx, frozen, loc)
+		return observe(runtime.Uncertain, "the launcher of pod %s (uid %s) no longer answers, and the daemon is ending the pod", name, pod.UID)
+	}
 	if blocked := r.keptPodBlocked(pod); blocked != "" {
 		return observe(runtime.Uncertain, "%s", blocked)
 	}
@@ -253,7 +273,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	if status == nil {
 		return observe(runtime.Uncertain, "pod %s (uid %s) Running has no status for container %s", name, pod.UID, container)
 	}
-	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
+	state, connected := r.launchers.State(loc.Claim, loc.Sandbox.PodUID)
 	exited := exitedGeneration(state, loc.Sandbox.Generation)
 	if connected && !exited && state.Child != nil && state.Child.Generation == loc.Sandbox.Generation {
 		moved, carried, err := r.movedEnvironment(v.sandbox, pod, role, loc.Sandbox.Generation)
@@ -291,7 +311,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		ended.Cause.Kind = runtime.DeathMissingCheckout
 		return ended
 	case exited && state.LastExit.Code == shimwire.LauncherExitSetupFailed:
-		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed setting up its namespaces before its shim started; last lines of %s:\n%s",
+		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed to prepare the role before its agent started; last lines of %s:\n%s",
 			name, pod.UID, role, state.LastExit.Generation, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
 	case exited:
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s)",

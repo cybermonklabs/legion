@@ -149,7 +149,7 @@ test("a broadcast keeps a session that stopped after it was ticked, and queues f
     await expect(
       composer.getByRole("button", {
         exact: true,
-        name: `${shortSessionId(observer.session_id)} ✕`,
+        name: `${shortSessionId(observer.session_id)}`,
       })
     ).toBeVisible();
     await expect(composer.getByText(/^Excluded:/)).toHaveCount(0);
@@ -188,7 +188,8 @@ test("what was only sent reads as sent, never as delivered, in the broadcast str
     const page = await alice.newPage();
     await page.goto(`/issues/${issue}/activity`);
     const activity = page.getByRole("list", { name: "Issue activity" });
-    await expect(activity).toContainText(`sent a message to ${target}`);
+    await expect(activity).toContainText(`sent a message to ${planner.title}`);
+    await expect(activity).not.toContainText(`sent a message to ${target}`);
     await expect(activity).not.toContainText("delivered");
 
     await page.goto("/agents");
@@ -255,7 +256,7 @@ test("the broadcast strip counts a queued copy rather than calling the broadcast
     await expect(
       composer.getByRole("button", {
         exact: true,
-        name: `${shortSessionId(observer.session_id)} ✕`,
+        name: `${shortSessionId(observer.session_id)}`,
       })
     ).toBeVisible();
     await composer.getByRole("button", { name: "Send to 2" }).click();

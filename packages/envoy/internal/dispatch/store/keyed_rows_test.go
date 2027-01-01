@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -64,5 +66,10 @@ func (s *Store) MisKeyedRowsForTest(ctx context.Context, tables ...string) ([]st
 // WithoutInsertStepForTest is the statement that makes the inserts of a table pass no keys on, as a control.
 func WithoutInsertStepForTest(table string) string {
 	return `create or replace trigger zz_row_security_propagate after update on public.` + table + ` for each row
-		execute function public.` + table + `_row_security_propagate()`
+		execute function public.` + table + `_row_security_propagate();
+		drop trigger if exists ` + insertPassTrigger + ` on public.` + table
+}
+
+func rowSecurityExpectedKeyDifferenceSQL(metadata RowSecurityMetadata) string {
+	return metadata.differenceSQL()
 }

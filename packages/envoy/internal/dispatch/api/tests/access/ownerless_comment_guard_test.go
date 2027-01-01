@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -98,7 +99,7 @@ func newOwnerlessThread(t *testing.T) ownerlessThread {
 		})
 	}
 
-	apitest.SeedExec(t, tour.Database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	apitest.SeedExec(t, tour.Database, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	apitest.SeedExec(t, tour.Database, "the post and its reply with no owner",
 		`update comments set issue_key = null, artifact_id = null where id = any($1::uuid[])`, []string{thread.post, thread.reply})
 	testserver.AwaitBackgroundWrites(t, tour.Served)
@@ -237,10 +238,12 @@ func (thread ownerlessThread) ref(id string) string { return commentRef(thread.i
 
 func commentRef(key, id string) string { return "dispatch://" + key + "/comment/" + id }
 
-var ownerlessReaders = []struct {
+type ownerlessReader struct {
 	name    string
 	request func(*http.Request)
-}{
+}
+
+var ownerlessReaders = []ownerlessReader{
 	{"a person", func(request *http.Request) { request.Header.Set("X-Dispatch-User", "alice") }},
 	{"an agent", func(request *http.Request) { request.Header.Set("Authorization", "Bearer agent-token") }},
 }
@@ -296,9 +299,10 @@ func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
 // {id} a comment (an idRoute of kind comment) and each whose pattern starts /comments/{id}, and
 // fails where the two sets differ, where a route of either has no request, and where a request of
 // its own tables, ownerlessV1Requests' and the route tour's steps of /comments/{id}, goes unsent.
-// Each request first answers 2xx as it is made, for a comment on an issue, and each read answers
-// each control as before, with its own word, under the route's own credential and under each
-// credential below that is no refusal's. Then the post's id and the reply's are each sent under:
+// Dispatch keeps a record of a session's use and of the projects that its tokens name, also where it
+// refuses the request. So each of the mentioned session's two tokens first reads a comment. Then the
+// post's id and the reply's are each sent, in the requests that
+// TestEveryCommentRouteAnswersACommentThatHasAnOwner finds answered, under:
 //   - the route's own credential, a person's (a personal token holding the person scope, as a
 //     bearer, where the route refuses a cookie) and a broker-issued token of the session the post
 //     mentions that names no project, each refused 403 THREAD_FORBIDDEN, each write under an
@@ -313,6 +317,9 @@ func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
 //     browser's person as production takes a sign-in cookie) on a route only a bearer may call,
 //     with no Idempotency-Key and no Dispatch-Going-Run, answered the route's refusal of a
 //     browser, 403 REPLY_FORBIDDEN, exactly as an id no row has;
+//   - on a route only a person may call, the session's two tokens above, each answered the route's
+//     refusal of a session, 403 OAUTH_SCOPE_REQUIRED, exactly as an id no row has, in place of the
+//     refusals above;
 //   - on a write, the route's own credential naming in Dispatch-Going-Run a run no one recorded,
 //     refused 403 THREAD_FORBIDDEN before the run check's 404.
 //
@@ -327,10 +334,31 @@ func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
 // {id} a comment, sent either ownerless id, answers no text of the thread. The refusals hold again
 // once a project is private. After every send of the walk, each row of the post's tables that
 // names the post or the reply reads as before, and no event the walk appended names either, but
-// for the read marks the thread routes write, as they write them for the control. Before the
-// walk's refusals, while no project is private, a key sent twice with the post is refused twice
-// rather than replayed, and a write of a comment on an issue under that key is answered as a new
-// one and claims the key.
+// for the read marks the thread routes write, as they write them for the control.
+func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
+	t.Parallel()
+	thread := newOwnerlessThread(t)
+	walk := newOwnerlessWalk(t, thread)
+	walk.useBothTokens(t)
+	ownerlessBefore, walkFrom := thread.walkStart(t)
+	walk.refuseEach(t, false)
+	walk.requireDocumented(t)
+	marksFrom := apitest.LastEventID(t, walk.tour.Database)
+	walk.markThreads(t)
+	marksTo := apitest.LastEventID(t, walk.tour.Database)
+	walk.listAnswers(t)
+	walk.sendOtherRoutes(t)
+	testserver.MadePrivateUntilHeld(t, walk.tour, walk.tour.Project(t))
+	walk.refuseEach(t, true)
+	thread.requireUnchangedSince(t, ownerlessBefore, walkFrom, marksFrom, marksTo)
+}
+
+// On the fixture and the walk of TestEveryCommentRouteRefusesAnOwnerlessComment, each request
+// answers 2xx as it is made, for a comment on an issue, and each read answers each control with its
+// own word, under the route's own credential and under each credential of that test that is no
+// refusal's. While no project is private, a key sent twice with the post is refused twice rather
+// than replayed, and a write of a comment on an issue under that key is answered as a new one and
+// claims the key.
 //
 // The writes of /api/v1 that take a body answer a comment on an issue and, on the follower writes
 // and PATCH /api/v1/comments/{id}, one on a project document as follows: a body one byte past the
@@ -344,25 +372,14 @@ func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
 // side, is answered 200, saves the edit and leaves one row under its key, and a repeat of a key in
 // flight sent so with another body is answered 422 KEY_REUSED and changes neither the held key's
 // row nor the comment.
-func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
+func TestEveryCommentRouteAnswersACommentThatHasAnOwner(t *testing.T) {
 	t.Parallel()
 	thread := newOwnerlessThread(t)
+	thread.tour.ShareCommentIssue(t)
 	walk := newOwnerlessWalk(t, thread)
 	walk.readEach(t)
 	requireBodyPolicy(t, thread, walk)
 	walk.refuseRepeat(t)
-
-	ownerlessBefore, walkFrom := thread.walkStart(t)
-	walk.refuseEach(t, false)
-	walk.requireDocumented(t)
-	marksFrom := apitest.LastEventID(t, walk.tour.Database)
-	walk.markThreads(t)
-	marksTo := apitest.LastEventID(t, walk.tour.Database)
-	walk.listAnswers(t)
-	walk.sendOtherRoutes(t)
-	testserver.MadePrivateUntilHeld(t, walk.tour, walk.tour.Project(t))
-	walk.refuseEach(t, true)
-	thread.requireUnchangedSince(t, ownerlessBefore, walkFrom, marksFrom, marksTo)
 }
 
 // On the fixture and the walk of TestEveryCommentRouteRefusesAnOwnerlessComment, every route of a
@@ -509,7 +526,7 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 	rig := testserver.NewDelegationAPIRig(t)
 	own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Ownerless delegation")
 	ownerless := testserver.SeededID(t, rig.BrokerTokenRig, "comment", "/api/v1/issues/"+own.Issue+"/comments", map[string]any{"body": "A post to one session."})
-	apitest.SeedExec(t, rig.Database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	apitest.SeedExec(t, rig.Database, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	apitest.SeedExec(t, rig.Database, "the comment with no owner", `update comments set issue_key = null, artifact_id = null where id = $1`, ownerless)
 	send := func(route core.ApiRouteForTest, id string) *httptest.ResponseRecorder {
 		request := rig.Caller.Presenting(t, route.Method, strings.Replace(route.Pattern, "{id}", id, 1), rig.Token, nil)
@@ -547,14 +564,18 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 // records, on /api/v1 and /api/v2, that names it gives its single read's refusal. No answer holds
 // any text of the thread, and a comment on an issue and one on a project document, written as the
 // post is, read as they did under their own references and under the key no issue holds, each read
-// answering its own word. That holds in each state the node store can hold the post's node and its
-// reply's in, and where they are visible to their author alone.
+// answering its own word. That holds where the post's node and its reply's are live and where they
+// are gone, the two states a comment's node is written in, and where they are visible to their author
+// alone, whom the read there is then by.
 func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
 	thread := newOwnerlessThread(t)
-	for _, stored := range []struct{ state, visibility string }{
-		{"live", "project"}, {"proposed", "project"}, {"settled", "project"}, {"overtaken", "project"}, {"gone", "project"},
-		{"live", "author"},
+	author := ownerlessReaders[:1]
+	for _, stored := range []struct {
+		state, visibility string
+		readers           []ownerlessReader
+	}{
+		{"live", "project", ownerlessReaders}, {"gone", "project", author}, {"live", "author", author},
 	} {
 		t.Run(stored.state+" for the "+stored.visibility, func(t *testing.T) {
 			nodes, err := thread.database.Pool.Exec(context.Background(), `
@@ -563,17 +584,17 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 			if err != nil || nodes.RowsAffected() != 2 {
 				t.Fatalf("store the nodes of the post and its reply: %d rows, %v, want 2", nodes.RowsAffected(), err)
 			}
-			thread.requireReferenceReadsSkipIt(t)
+			thread.requireReferenceReadsSkipIt(t, stored.readers)
 		})
 	}
 }
 
-func (thread ownerlessThread) requireReferenceReadsSkipIt(t *testing.T) {
+func (thread ownerlessThread) requireReferenceReadsSkipIt(t *testing.T, readers []ownerlessReader) {
 	t.Helper()
 	post, tail := thread.ref(thread.post), refs.BlockRef(thread.ref(thread.post), thread.tailBlock)
 	kept, keptBlock := thread.ref(thread.kept), refs.BlockRef(thread.ref(thread.kept), thread.keptBlock)
 	unheld := thread.project + "-9999"
-	for _, reader := range ownerlessReaders {
+	for _, reader := range readers {
 		for _, version := range []string{"v1", "v2"} {
 			references := func(query url.Values) (string, *httptest.ResponseRecorder) {
 				path := "/api/" + version + "/references?" + query.Encode()
@@ -687,7 +708,7 @@ func (thread ownerlessThread) requireReferenceReadsSkipIt(t *testing.T) {
 			step := "the read of several records on /api/" + version + " as " + reader.name
 			several := readTreesAs(thread.handler, apitest.ReferenceReadsOf(version, reads...), reader.request)
 			requireNoOwnerlessText(t, step, several)
-			members := apitest.DecodeBody[core.PageForTest[api.ReferenceReadForTest]](t, several).Items
+			members := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, several).Items
 			statuses := make([]int, len(members))
 			for index, member := range members {
 				statuses[index] = member.Status

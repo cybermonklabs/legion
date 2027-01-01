@@ -1,0 +1,11 @@
+# nats-mailrules-whole-wanted-hides-old-list: a heartbeat hides the list that still counts.
+# package: ./internal/catchup/mailrules/
+# must fail: TestWholeWantedNamesTheHeartbeatListAndRenewsTheOlderOne
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -282,4 +282,4 @@
+ func HeartbeatListSequence(list *List) *uint64 {
+-	if !countingList(list) {
++	if true {
+ 		return nil
+ 	}

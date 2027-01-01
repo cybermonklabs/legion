@@ -79,7 +79,19 @@ func KeyTablesNotCounted(ctx context.Context, q Queryer) (names []string, err er
 	return names, nil
 }
 
-// KeyCounter counts the wrong keys of a table.
+// KeyCounter counts the wrong keys of a table, in pages of its key: 20,000 rows at first, twice as many after a quick page, and
+// half as many, from the same row on, after one that was cancelled or ran out of time. No update changes such a key, so a row
+// that moves while the count runs is still found. TestNoSentStatementChangesTheKeyThatTheCountWalksBy holds that for the
+// statements recorded in testdata/classof_sent.tsv.zst; one that the server sends since then passes it, and so does a trigger.
+// A table without a key, or one of keyCountKeysThatChange, is read in one statement, so it has to stay small.
+//
+// A row is judged by what placed it, which its writer_origin keeps. An agent's project never changes once agent_sessions has
+// it, so a row that an agent placed is compared with that. A message of an agent that had none when it wrote is right where
+// it stands, also once the agent has one.
+//
+// The comparison of keys does not see that a copied text lacks its agent's project. So the count also asks the steps of
+// KeyFillStepsToBeginAgain for the rows that they would change. They go by blocks, and an update can move a row behind them,
+// so each is asked twice. A receipt in events is compared with its delivery, so it counts only once the delivery is right.
 type KeyCounter struct {
 	Clock clock.Clock
 	Log   *slog.Logger
@@ -126,18 +138,18 @@ const (
 
 // keyCountSQL judges every row of relation, a part of the table name. also adds columns to its answer.
 func keyCountSQL(name, relation, also string) (string, error) {
-	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, name)
+	keys, err := RowSecurityStoredKeysOf(RowSecurityClasses, name)
 	if err != nil {
 		return "", err
 	}
-	owed, err := keyCountOwed(name, metadata)
+	owed, err := keyCountOwed(name, keys)
 	if err != nil {
 		return "", err
 	}
-	placement := metadata.Placement
-	for _, part := range []string{metadata.Complete, metadata.ExpectedKeys, placement.WriterDecides, placement.WriterProject, placement.WriterProjectKnown, placement.RowProject, placement.WriterOrigin, placement.RecipientProject} {
+	placement := keys.Placement
+	for _, part := range []string{keys.Complete, keys.ExpectedKeys, placement.WriterDecides, placement.WriterProject, placement.RowProject, placement.WriterOrigin, placement.RecipientProject} {
 		if strings.TrimSpace(part) == "" {
-			return "", fmt.Errorf("the keys of %s cannot be counted, because its metadata names no key or no rule for one", name)
+			return "", fmt.Errorf("the keys of %s cannot be counted, because the registry names no key or no rule for one", name)
 		}
 	}
 	return fmt.Sprintf(`select count(*),
@@ -147,28 +159,27 @@ func keyCountSQL(name, relation, also string) (string, error) {
 	count(*) filter (where source.writer_decides is null or source.writer_decides and source.writer_known is not true),
 	count(*) filter (where source.writer_decides and `+keyCountUnproven+`)%s
 from %s t
-cross join lateral (select (%s) is true as complete, (%s) is true as owed, (%s)::boolean as writer_decides, (%s)::text as writer_project, (%s)::boolean as writer_known, (%s)::text as row_project,
-	(%s)::text as writer_origin, (%s)::text as recipient_project offset 0) source`,
-		also, relation, metadata.Complete, owed, placement.WriterDecides, placement.WriterProject, placement.WriterProjectKnown, placement.RowProject, placement.WriterOrigin, placement.RecipientProject), nil
+cross join lateral (select (%s) is true as complete, (%s) is true as owed, (%s)::boolean as writer_decides, (%s)::text as writer_project, (%s)::text as row_project,
+	(%s)::text as writer_origin, (%s)::text as recipient_project, (%s)::text as agent_project offset 0) source`,
+		also, relation, keys.Complete, owed, placement.WriterDecides, placement.WriterProject, placement.RowProject, placement.WriterOrigin, placement.RecipientProject, keyCountAgentProject(name)), nil
 }
 
-// keyCountOwed is the condition under which the fill would write other keys into row t. The tables whose keys their own
-// columns state are compared with those.
-func keyCountOwed(name string, metadata RowSecurityMetadata) (string, error) {
+func keyCountAgentProject(name string) string {
+	table := RowSecurityClasses[name]
+	if !table.Writer {
+		return "null"
+	}
+	actor := "(" + table.writerActor() + ")"
+	return `case when t.writer_origin in ('broker-session', 'conversation', ` + keyCountUnnamed + `) then (select held.project_key from public.agent_sessions held
+		where held.id = case when t.writer_origin = 'conversation' then substring((` + cmp.Or(table.Owner, "null") + `)::text from 'session:(.*)')
+			when ` + actor + ` ->> 'kind' = 'session' then ` + actor + ` ->> 'id' else ` + actor + ` -> 'act' ->> 'session' end) end`
+}
+
+func keyCountOwed(name string, keys RowSecurityStoredKeys) (string, error) {
 	if len(RowSecurityClasses[name].CustomKeyColumns) == 0 {
 		return RowSecurityClasses.KeysOwedSQL(name)
 	}
-	return rowSecurityExpectedKeyDifferenceSQL(metadata), nil
-}
-
-func rowSecurityExpectedKeyDifferenceSQL(metadata RowSecurityMetadata) string {
-	stored := make([]string, len(metadata.Columns))
-	expected := make([]string, len(metadata.Columns))
-	for index, column := range metadata.Columns {
-		stored[index] = "t." + pgx.Identifier{column.Name}.Sanitize()
-		expected[index] = "k." + pgx.Identifier{"key_" + column.Name}.Sanitize()
-	}
-	return "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(expected, ", ") + ") from (" + metadata.ExpectedKeys + ") k)"
+	return keys.differenceSQL(), nil
 }
 
 // keyCountKeysThatChange are the tables whose key an update can change: a pull request takes the new name of its repository,

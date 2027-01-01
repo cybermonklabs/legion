@@ -194,6 +194,7 @@ func TestTheEdgeDrainsBesideTheAPI(t *testing.T) {
 			ran.record(theEdgeShutdownReturned)
 			return nil
 		},
+		WaitKept:   noLateWrites,
 		EndServing: func() { ran.record(theServingEnded) },
 		CloseStore: func() {},
 		Log:        orderingLog(),

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -17,8 +18,8 @@ import (
 // stillOpenToRequests names the relations whose class declares no request and on which requests hold rights until a
 // later migration takes them away.
 var stillOpenToRequests = []string{
-	"check_run_post_attempts", "check_run_verdicts", "ci_event_parked", "ci_receipt_uncovered",
-	"delivery_owed_envelopes", "merge_bot_judgements", "merge_bot_outcome_claims", "merge_bot_runner_events",
+	"check_run_post_attempts", "check_run_verdicts", "ci_event_parked", "ci_receipt_uncovered", "ci_repair_looks", "ci_repair_outbox",
+	"delivery_owed_envelopes", "merge_bot_judgements", "merge_bot_marks", "merge_bot_outcome_claims", "merge_bot_runner_events",
 	"merge_bot_runner_events_parked", "merge_bot_staging_claims", "merge_bot_tree_claims", "merge_group_cancel_calls",
 	"merge_group_cancel_events", "merge_group_cancel_runs", "merge_window_base_moves_owed",
 	"merge_window_decision_inputs", "merge_window_decisions", "merge_window_event_gaps", "merge_window_event_positions",
@@ -43,7 +44,7 @@ const openRoleRules = withClosedRelations + `, reached as (
 const openRoleFaultsSQL = openRoleRules + `
 	select c.relname::text || ' lacks the policy that opens it' from pg_catalog.pg_class c
 	where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and c.relrowsecurity
-		and ` + servesRequests + `
+		and ` + policyServesRequests + `
 		and has_any_column_privilege('dispatch_app', c.oid, 'SELECT, INSERT, UPDATE') and not exists (select from reached where reached.oid = c.oid and opens)
 	union all
 	select name || ' is closed, and ' || rule || ' names dispatch_open' from reached join closed using (oid) where by_name
@@ -125,7 +126,7 @@ func TestTheOpenRoleReachesWhatARequestMayAndNoMore(t *testing.T) {
 		}
 		defer tx.Rollback(context.Background())
 		if change != "" {
-			if _, err := tx.Exec(t.Context(), change); err != nil {
+			if _, err := pgxConnOf(tx).Exec(t.Context(), change); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -297,7 +298,7 @@ func TestTheReleaseStopsWhereItsLoginMayNotReadyTheOpenRole(t *testing.T) {
 				{"none", `grant dispatch_app to LOGIN with set true, inherit false`},
 				{"none", `grant LOGIN to current_user with set true, inherit false`},
 			}, login.stands) {
-				if err := run(made.as, made.sql); ReadSQLState(err).Is("42501") {
+				if err := run(made.as, made.sql); ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 					testdb.SkipOutsideCI(t, "the test's login may not make a login: %v", err)
 				} else if err != nil {
 					t.Fatalf("%s: %v", made.sql, err)
@@ -308,7 +309,7 @@ func TestTheReleaseStopsWhereItsLoginMayNotReadyTheOpenRole(t *testing.T) {
 
 			err = run(service, release)
 			if login.steps != 0 {
-				if !ReadSQLState(err).Is("42501") || !strings.Contains(err.Error(), "stopped before it changed anything") {
+				if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) || !strings.Contains(err.Error(), "stopped before it changed anything") {
 					t.Fatalf("the release returned %v, want it to stop with SQLSTATE 42501", err)
 				}
 				if after := readNames(t, tx, roles); !slices.Equal(after, before) {

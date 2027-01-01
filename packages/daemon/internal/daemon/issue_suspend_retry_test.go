@@ -540,7 +540,7 @@ func seedSuspensionProbeTask(t *testing.T, st *store.Store, pod string, role cla
 	loc := runtime.Locator{Claim: worker, Runtime: runtime.RuntimeSandbox, Incarnation: runtime.SandboxIncarnation(pod, generation),
 		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: suspensionProbeName, PodUID: pod, Container: runtime.IssuePodContainer, Generation: generation}}
 	if _, err := st.PutClaim(ctx, supervise.Claim{Token: worker, Project: "legion", Issue: custodyTestIssue, Tree: custodyTestIssue,
-		TreeEpoch: 1, Role: role, State: supervise.StateQueued, Generation: generation}); err != nil {
+		Role: role, State: supervise.StateQueued, Generation: generation}); err != nil {
 		t.Fatal(err)
 	}
 	launch, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: task, Attempt: attempt, Launch: 1}, take.TeamRun, worker)

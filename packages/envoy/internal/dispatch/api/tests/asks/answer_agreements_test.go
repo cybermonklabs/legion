@@ -101,11 +101,11 @@ func requireThroughToken(t *testing.T, what string, row doneRow, session, name s
 
 func browserAnswer(t *testing.T, handler http.Handler, askID, login, selected string, replaces *time.Time) {
 	t.Helper()
-	body := map[string]any{"selected": []string{selected}}
+	body := map[string]any{"state": "answered", "expected_edited_at": nil, "selected": []string{selected}}
 	if replaces != nil {
 		body["expected_answer_at"] = replaces.UTC().Format(time.RFC3339Nano)
 	}
-	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", body, login); answered.Code != http.StatusOK {
+	if answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", body, login); answered.Code != http.StatusOK {
 		t.Fatalf("%s answers ask %s in the browser: status=%d body=%s", login, askID, answered.Code, answered.Body.String())
 	}
 }
@@ -215,26 +215,21 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 			filteredRow.Project, filteredRow.Root, issue.Key)
 	}
 
-	v2 := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers?limit=200", nil, "alice")
+	v2 := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers?token_name=legacy", nil, "alice")
 	if v2.Code != http.StatusOK {
 		t.Fatalf("read alice's answers on /api/v2: status=%d body=%s", v2.Code, v2.Body.String())
 	}
-	var v2Page struct {
-		Items []map[string]json.RawMessage `json:"items"`
+	v2Page := apitest.DecodeBody[struct {
+		Items []struct {
+			doneRow
+			AnswerEventID *int64 `json:"answer_event_id"`
+		} `json:"items"`
+	}](t, v2)
+	if len(v2Page.Items) != 1 || v2Page.Items[0].AskID != legacyAsk || v2Page.Items[0].AnswerEventID == nil || *v2Page.Items[0].AnswerEventID != *legacyRow.EventID {
+		t.Fatalf("/api/v2 lists %s, want the answer of event %d alone", v2.Body.String(), *legacyRow.EventID)
 	}
-	if err := json.Unmarshal(v2.Body.Bytes(), &v2Page); err != nil {
-		t.Fatalf("decode alice's answers on /api/v2: %v", err)
-	}
-	if len(v2Page.Items) != len(page.Rows) {
-		t.Fatalf("/api/v2 lists %d of alice's answers and replies, want the %d /api/v1 lists", len(v2Page.Items), len(page.Rows))
-	}
-	for _, item := range v2Page.Items {
-		for _, property := range []string{"event_id", "through_token", "waiting_on_person", "project", "root"} {
-			if _, carried := item[property]; carried {
-				t.Fatalf("an item of /api/v2's answers read carries %s, which only /api/v1 carries: %s", property, v2.Body.String())
-			}
-		}
-	}
+	requireThroughToken(t, "the answer whose act recorded no scopes, on /api/v2", v2Page.Items[0].doneRow, "session-legacy", "legacy",
+		[]string{model.ScopePerson, model.ScopeApprove})
 }
 
 type markToken struct {
@@ -299,13 +294,6 @@ func agreementsOf(t *testing.T, handler http.Handler, login, query string) agree
 	return apitest.DecodeBody[agreementsPage](t, response)
 }
 
-func requireAgreementRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	if response.Code != status || apitest.DecodeBody[apitest.RefusedAnswer](t, response).Code != code {
-		t.Fatalf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
-	}
-}
-
 func TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -362,8 +350,7 @@ func TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer(t *testing.T) {
 	if narrowed := agreementsOf(t, handler, "alice", "?ask="+otherAsk); narrowed.Total != 0 || len(narrowed.Rows) != 0 {
 		t.Fatalf("alice's agreements on the other ask = %+v, want none", narrowed)
 	}
-	requireAgreementRefusal(t, "an ask list holding no ask id", apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agreements?ask=not-an-ask", nil, "alice"),
-		http.StatusBadRequest, "INVALID_QUERY")
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agreements?ask=not-an-ask", nil, "alice"), http.StatusBadRequest, "INVALID_QUERY")
 
 	agreeWith(t, handler, "alice", askID, event, false)
 	if cleared := agreementsOf(t, handler, "alice", ""); cleared.Total != 0 || len(cleared.Rows) != 0 {
@@ -371,14 +358,11 @@ func TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer(t *testing.T) {
 	}
 
 	missing := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/agreement", map[string]any{"agreed": true}, "alice")
-	requireAgreementRefusal(t, "a mark naming no answer", missing, http.StatusBadRequest, "INVALID_BODY")
-	requireAgreementRefusal(t, "a mark on another ask's answer", putAgreement(t, handler, "alice", askID, apitest.AnswerEventIDsOf(t, database, otherAsk)[0], true),
-		http.StatusConflict, "ANSWER_NOT_FOUND")
-	requireAgreementRefusal(t, "a mark on an event nothing records", putAgreement(t, handler, "alice", askID, event+1_000_000, true),
-		http.StatusConflict, "ANSWER_NOT_FOUND")
+	apitest.RequireRefused(t, missing, http.StatusBadRequest, "INVALID_BODY")
+	apitest.RequireRefused(t, putAgreement(t, handler, "alice", askID, apitest.AnswerEventIDsOf(t, database, otherAsk)[0], true), http.StatusConflict, "ANSWER_NOT_FOUND")
+	apitest.RequireRefused(t, putAgreement(t, handler, "alice", askID, event+1_000_000, true), http.StatusConflict, "ANSWER_NOT_FOUND")
 	browserAnswer(t, handler, askID, "alice", "No", &row.Answer.At)
-	requireAgreementRefusal(t, "a mark on the replaced answer", putAgreement(t, handler, "alice", askID, event, true),
-		http.StatusConflict, "ANSWER_NOT_CURRENT")
+	apitest.RequireRefused(t, putAgreement(t, handler, "alice", askID, event, true), http.StatusConflict, "ANSWER_NOT_CURRENT")
 	if refused := agreementsOf(t, handler, "alice", ""); len(refused.Rows) != 0 {
 		t.Fatalf("after the refused marks alice's agreements = %+v, want none", refused)
 	}
@@ -649,7 +633,7 @@ var myAnswersHeadFixture = filepath.Join("../../..", "..", "..", "..", "contract
 
 var myAnswersVarying = regexp.MustCompile(`([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})` +
 	`|(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))` +
-	`|"event_id": (\d+)`)
+	`|"(?:answer_)?event_id": (\d+)`)
 
 func normalizeMyAnswers(t *testing.T, encoded []byte) []byte {
 	t.Helper()
@@ -766,11 +750,6 @@ func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
 		t.Fatalf("read alice's answers on /api/v2: status=%d body=%s", v2Response.Code, v2Response.Body.String())
 	}
 	v2 := recordedAnswersRead(t, v2Response)
-	for _, property := range []string{"event_id", "through_token", "waiting_on_person"} {
-		if strings.Contains(string(v2), `"`+property+`"`) {
-			t.Fatalf("the recorded /api/v2 answers read carries %s, which only /api/v1 carries:\n%s", property, v2)
-		}
-	}
 	if strings.Count(string(v2), `"ask_id"`) != 3 {
 		t.Fatalf("the recorded /api/v2 answers read holds %d items, want the three /api/v1 lists:\n%s",
 			strings.Count(string(v2), `"ask_id"`), v2)
