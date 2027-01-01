@@ -538,6 +538,7 @@ go_test(
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
@@ -1117,6 +1118,7 @@ go_test(
         "key_cases_test.go",
     ],
     data = [
+        "common.sh",
         "job/issue-list-run.sh",
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",

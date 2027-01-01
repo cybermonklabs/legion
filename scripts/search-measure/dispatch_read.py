@@ -289,6 +289,7 @@ _CLI_STATUSES = {
     "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE": 500,
     "AGENT_SECRETS_REFUSAL_UNDECLARED": 502,
     "AGENT_SECRETS_UNAVAILABLE": 503,
+    "API_ROUTE_ENDED": 410,
     "ARTIFACT_DELETED": 410,
     "ARTIFACT_NOT_FOUND": 404,
     "ASK_NOT_FOUND": 404,
@@ -526,7 +527,7 @@ def program_wrong(error):
     That is so for every item, so it is never one item that cannot be read.
     """
     return isinstance(error, AnswerMalformed) or (
-        isinstance(error, DispatchRefused) and error.code in ("NO_ROUTE", "QUERY_KEY_UNKNOWN"))
+        isinstance(error, DispatchRefused) and error.code in ("API_ROUTE_ENDED", "NO_ROUTE", "QUERY_KEY_UNKNOWN"))
 
 
 def page_of(answer, route):
