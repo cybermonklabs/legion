@@ -409,11 +409,13 @@ export async function bootRecordedHost(
         ...row,
         topics,
         delivery: consumerDelivery(id, { streamID: RECORDED_STREAM }),
-        ...options.listener?.warnings(id),
         ...(options.subagentDirect && { subagent_direct: true }),
-        warnings: topics
-          .filter((topic) => options.uncaptured?.includes(topic))
-          .map((topic) => uncapturedTopicWarning(topic, id)),
+        warnings: [
+          ...(options.listener?.warnings(id).warnings ?? []),
+          ...topics
+            .filter((topic) => options.uncaptured?.includes(topic))
+            .map((topic) => uncapturedTopicWarning(topic, id)),
+        ],
       });
     }
     if (url.pathname === "/v1/interests/unsubscribe") {
