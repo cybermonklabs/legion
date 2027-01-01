@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -21,21 +22,32 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-func answerTypes(route core.ApiRoute) map[reflect.Type]bool {
-	shape := route.ShapeForAPI()
-	reached := map[reflect.Type]bool{}
-	for _, answer := range append([]core.RouteAnswer{{Body: shape.Response}}, shape.Also...) {
-		if answer.Body != nil {
-			openAPIReach(reflect.TypeOf(answer.Body), reached, nil)
-		}
+var bodyTypes sync.Map
+
+func typesInBody(body reflect.Type) map[reflect.Type]bool {
+	if known, ok := bodyTypes.Load(body); ok {
+		return known.(map[reflect.Type]bool)
 	}
+	reached := map[reflect.Type]bool{}
+	openAPIReach(body, reached, nil)
+	bodyTypes.Store(body, reached)
 	return reached
 }
 
+func answersAny(route core.ApiRoute, types ...reflect.Type) bool {
+	shape := route.ShapeForAPI()
+	return slices.ContainsFunc(append([]core.RouteAnswer{{Body: shape.Response}}, shape.Also...), func(answer core.RouteAnswer) bool {
+		if answer.Body == nil {
+			return false
+		}
+		reached := typesInBody(reflect.TypeOf(answer.Body))
+		return slices.ContainsFunc(types, func(t reflect.Type) bool { return reached[t] })
+	})
+}
+
 func answersDeliveries(route core.ApiRoute) bool {
-	types := answerTypes(route)
-	return types[reflect.TypeFor[model.CommentDelivery]()] || types[reflect.TypeFor[model.MessageDelivery]()] ||
-		types[reflect.TypeFor[conversations.AcceptedDelivery]()]
+	return answersAny(route, reflect.TypeFor[model.CommentDelivery](), reflect.TypeFor[model.MessageDelivery](),
+		reflect.TypeFor[conversations.AcceptedDelivery]())
 }
 
 func (s *server) hidesRows(ctx context.Context) bool {

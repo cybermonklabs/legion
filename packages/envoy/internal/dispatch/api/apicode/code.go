@@ -21,6 +21,7 @@ type Code struct {
 	otherName   string
 	otherStatus int
 	meaning     string
+	place       int
 }
 
 type codeKind uint8
@@ -179,7 +180,10 @@ func (c Code) String() string {
 	return fmt.Sprintf("v2 %s, v1 %s", pair(c.name, c.status), pair(c.v1Name, c.v1Status))
 }
 
-var all []Code
+var (
+	all    []Code
+	places int
+)
 
 var sortedCodes = sync.OnceValue(func() []Code {
 	return slices.SortedFunc(slices.Values(all), func(a, b Code) int { return strings.Compare(a.String(), b.String()) })
@@ -189,7 +193,14 @@ var sortedCodes = sync.OnceValue(func() []Code {
 func All() []Code { return slices.Clone(sortedCodes()) }
 
 func declare(c Code) Code {
+	c = placed(c)
 	all = append(all, c)
+	return c
+}
+
+func placed(c Code) Code {
+	places++
+	c.place = places
 	return c
 }
 
