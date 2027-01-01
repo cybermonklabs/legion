@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -45,10 +44,6 @@ func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.Ha
 		}
 		next(w, r)
 	}
-}
-
-func ProvesResultsToken(credential *model.Credential) bool {
-	return credential != nil && credential.ResultsOnly && credential.CI != nil
 }
 
 func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -167,20 +162,6 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 		}
 		next(w, r)
 	}
-}
-
-func requestNativeSessionID(r *http.Request) (string, error) {
-	session := r.PathValue("session_id")
-	if !native.ValidNativeSessionID(session) {
-		return "", Errorf(apicode.InvalidSessionID,
-			"session_id %q is not a session id Envoy routes: 1 to %d bytes of letters, digits, -, /, _ and =",
-			session, native.NativeSessionIDMaxBytes)
-	}
-	return session, nil
-}
-
-func ActsForAnySession(caller model.Actor, human bool) bool {
-	return human || caller.Credential.Holds(model.ScopePerson)
 }
 
 func WritesAnotherSession(rule routing.Caller, caller model.Actor, path PathValues, named func() (model.Actor, error)) bool {

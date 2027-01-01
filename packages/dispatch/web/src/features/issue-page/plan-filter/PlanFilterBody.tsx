@@ -279,7 +279,7 @@ export function PlanFilterBody({
     >
       {}
       {failedLines.map((line) => (
-        <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
+        <div className="mb-3" data-plan-unreadable={line.key} key={line.key}>
           <FailedReadLine
             failure={line.failure}
             message={line.message}

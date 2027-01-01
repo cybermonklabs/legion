@@ -78,6 +78,8 @@ This package has no `AGENTS.md`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
   A part of the page that can leave while its popup is open gives `PopupContainer` an element of its own, and its popups outside a modal are drawn there and leave with it.
   A notice takes `NOTICE_LAYER`: it goes below a list that is open on the page, but above an open `Dialog` of this package and every part in it, a list in it included.
+  An app whose notice stands over the foot of an open dialog writes the height that the dialog must leave free there as `--dialog-foot` on the root element, as Dispatch does in `packages/dispatch/web/src/hooks/useFootInset.ts`.
+  The frames of the placements `center`, `top` and `top-card` end above that height, and those of `left`, `right`, `bottom` and `full` do not read it.
 
 - A popover draws nothing until the button that its `anchor` names is drawn, so it takes no focus from a page that lacks the button.
   It looks again for two frames and then says that it closes, with `anchorGone` in the details of that change.
@@ -105,7 +107,6 @@ This package has no `AGENTS.md`.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
   A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
   A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
-  `PaletteEnd` ends the scope for the controls and draws no element, for a popup whose stuck head and foot must stay its own children: the controls in it have the theme's colours, and text in it that sets no colour of its own has the palette's text colour, which the popup sets.
   Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, `ChoiceMark`, `DisclosureButton`, switches, chips, segmented controls, tabs, menus, popovers and dialogs carry the name; another control draws in the theme's colours until it carries it too.
 
 - `useListbox` (`src/ui/use-listbox.ts`) holds the typed words, the marked row and the keys of a list that a person searches and walks by key.

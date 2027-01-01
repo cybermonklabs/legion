@@ -496,6 +496,9 @@ func sqlParamsAndLiterals(t *testing.T, arguments []any) (params []string, liter
 				}
 				literals = append(literals, "array["+strings.Join(elems, ", ")+"]::smallint[]")
 			}
+		case time.Time:
+			params = append(params, "timestamptz")
+			literals = append(literals, quote(v.UTC().Format(time.RFC3339Nano))+"::timestamptz")
 		case *time.Time:
 			params = append(params, "timestamptz")
 			if v == nil {

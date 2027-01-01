@@ -5,9 +5,13 @@
   what an agent sees and does when a real agent program runs behind its real ACP adapter with a real model, through the launcher's runner (`packages/daemon/internal/agentrun`), without a daemon and without Dispatch (INFRA-8609).
   With no `--case`, or a case it does not know, it exits 2 and names the cases; a case with no test for the program exits 2 too.
   `--case own-turns --program codex` runs `TestOwnTurnsOnCodex`: a background command and a background subagent each end while the agent is idle and in a later turn, and a command ends after a person stopped the turn that started it.
+  A stop that finds no turn changes nothing.
   The agent gets each result once, which it shows by writing the command's output into a file.
   A subagent that such a stop ended starts no turn, and the agent knows at its next message that it does not run.
   One case runs with a model that has the first version of Codex's subagents by itself, and shows that its subagent runs the second.
+  `--case own-turns --program claude` runs `TestOwnTurnsOnClaudeCode`: the same for Claude Code, which starts the turn with the result itself.
+  A stop ends neither its background commands nor its background subagents.
+  The daemon sees each such turn.
   `--case message-ids` runs `TestMessageIDsOnCodex` or `TestMessageIDsOnClaudeCode`: the program's saved conversation has each message in one row, under the ID that the launcher gave it.
   Messages come as prompts, with the same words, with a large picture, while a tool runs, while the model writes, and just before a death.
   The IDs are still there after a compaction and after a death, and a message that comes again starts no turn.
