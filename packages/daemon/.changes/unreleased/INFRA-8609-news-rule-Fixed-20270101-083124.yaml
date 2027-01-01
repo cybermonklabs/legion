@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    An architect no longer misses an approved version of its design. That happened when the version
+    was approved while the architect had failed, when a person stopped the architect before the
+    daemon had told it, and when the approval came just as the daemon finished an earlier message
+    about the design. In each case nobody told the architect until the daemon started again or a
+    newer version was approved. Now the daemon looks again when a person starts the architect, and
+    a message that is already on its way no longer hides a newer approval.
+time: 2027-01-01T08:31:24Z
+custom:
+    Issue: INFRA-8609
