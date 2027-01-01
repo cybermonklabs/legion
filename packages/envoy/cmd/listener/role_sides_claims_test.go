@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -509,13 +510,25 @@ func TestARegistrationThatStopsAtAnotherRoleNamesItOnlyToACallerWhoMayKnowOfIt(t
 	}, controller, moves)
 }
 
-func TestAnUnsubscribeWhoseFilterUpdateLosesTheHubNamesAnotherRoleOnlyToACallerWhoMayKnowOfIt(t *testing.T) {
+// The write of the row drops the notice lane unless the session holds the controller's role, so only the holder's filter
+// update reads who holds it.
+func TestAnUnsubscribeWhoseFilterUpdateLosesTheHubNamesNoPrivateRole(t *testing.T) {
 	t.Parallel()
-	rig, controller, _ := newLaneRig(t)
+	lane := contracts.LegionNoticeTopicPrefix + "priv" + contracts.ControllerNoticeSuffix
+	controller, _ := bus.ControllerNoticeRole(lane)
+	rig := newSidesRig(t, onListener(sidesSmall, controller), onService())
+	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	rig.takes(t, token, sidesHolder, controller)
+	rig.registersFor(t, token, sidesHolder, lane)
+	rig.makePrivate(t, "PRIV")
 	rig.deps.consumers.afterStoredRowRead = rig.refusesFrom(controller, 2, bus.ErrReconnecting)
-	rig.namesOnlyToWhoMayKnow(t, "the unsubscribe", "/v1/interests/unsubscribe", map[string]any{
+	answer := rig.claimRole(t, token, "/v1/interests/unsubscribe", map[string]any{
 		"session_id": sidesHolder, "client_instance_id": "epoch-1", "topics": []string{"notifications.team.left"},
-	}, controller, func() {})
+	})
+	requireStatus(t, answer, http.StatusServiceUnavailable, "the unsubscribe")
+	if said := answer.Body.String(); strings.Contains(said, controller) || !strings.Contains(said, store.ErrUnnamedRole.Error()) {
+		t.Errorf("the unsubscribe answered %s, want %q and not the role %s", said, store.ErrUnnamedRole, controller)
+	}
 }
 
 func TestAClaimThatLandedAtTheServiceIsAnsweredAsItStandsWhereTheSessionsRowIsNotWritten(t *testing.T) {

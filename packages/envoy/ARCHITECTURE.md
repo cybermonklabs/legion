@@ -3129,7 +3129,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
   - A claim of the role and its release both fell inside one look: the worker's soft claim states no epoch, so it does not see them.
 
-  After such a claim the session holds a later epoch than its client knows.
+  Once the worker has claimed a role back, the session holds a later epoch than its client knows.
   A client that then gives the role back with the epoch that it knows hears `superseded` in a `200`, and the session keeps the role until another session claims it outright or the session ends.
 
   It takes the roles from the joined list below, at most once in ten seconds for all sessions together, and only to know which leases to read.
