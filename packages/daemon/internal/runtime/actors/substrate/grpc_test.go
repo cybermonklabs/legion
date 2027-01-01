@@ -811,6 +811,11 @@ func TestAStateShowsItsNameOrItsNumber(t *testing.T) {
 	if got := StateRunning.String(); got != "RUNNING" {
 		t.Errorf("StateRunning is %q, want \"RUNNING\"", got)
 	}
+	for number, name := range ateapi.ActorState_name {
+		if got, want := State(number).String(), strings.TrimPrefix(name, "ACTOR_STATE_"); got != want {
+			t.Errorf("State(%d) is %q, want %q", number, got, want)
+		}
+	}
 	wide := int64(1)<<32 | int64(StateRunning)
 	if got, want := State(wide).String(), fmt.Sprintf("State(%d)", wide); got != want {
 		t.Errorf("State(%d), whose low 32 bits are RUNNING's, is %q, want %q", wide, got, want)
