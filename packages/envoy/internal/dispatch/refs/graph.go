@@ -178,7 +178,7 @@ func heldByABlock(alias string) string {
 // item's blocks holds a link of any kind to its target in table, whose column keys the item.
 func blockHolds(alias, fromKind, table, column string) string {
 	return `(` + alias + `.from_kind = '` + fromKind + `' and exists (
-		select 1 from ` + table + ` b where b.to_kind = ` + alias + `.to_kind and b.to_id = ` + alias + `.to_id
+		select 1 from ` + table + ` b where b.to_kind = ` + alias + `.to_kind and ` + linkTargetID(table, "b") + ` = ` + alias + `.to_id
 		and b.` + column + `::text = ` + alias + `.from_id))`
 }
 
@@ -274,7 +274,7 @@ const itemBlockCurrent = `b.position is not null`
 func keyedBlockArm(blockKind, ids, source string) string {
 	arms := []string{
 		`select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
-				from refs r where r.to_kind = '` + blockKind + `' and r.to_id = k.node_id`,
+				from refs r where r.to_kind = '` + blockKind + `' and ` + linkTargetID("refs", "r") + ` = k.node_id`,
 		`select 'block', b.from_node, b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq
 				from block_refs b where b.to_kind = '` + blockKind + `' and b.to_id = k.node_id
 				and (b.to_types is null or block_ref_listed(b.to_types, b.to_id)) and ` + rowNamesNoNode(`b.node_kind`),
@@ -283,7 +283,7 @@ func keyedBlockArm(blockKind, ids, source string) string {
 		tables, _ := item.tables()
 		arms = append(arms, `select '`+item.BlockKind()+`', r.from_node, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
 				from `+tables.refs+` r
-				where r.to_kind = '`+blockKind+`' and r.to_id = k.node_id`)
+				where r.to_kind = '`+blockKind+`' and `+linkTargetID(tables.refs, "r")+` = k.node_id`)
 	}
 	// A reply names a block of an item, never a document's block.
 	for _, item := range itemKinds {
@@ -718,7 +718,7 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			own += ` and (g.from_kind = 'artifact' or g.from_id = any($` + strconv.Itoa(len(args)) + `))`
 		}
 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind
-			from graph_edges g where g.to_kind = ` + kind + ` and g.to_id = (select ` + id + `::text) and ` + own
+			from graph_edges g where g.to_kind = ` + kind + ` and ` + edgesInto(`(select `+id+`::text)`) + ` and ` + own
 		switch {
 		case document:
 			arms += `

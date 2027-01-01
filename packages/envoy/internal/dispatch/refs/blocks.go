@@ -1534,7 +1534,7 @@ func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []
 			from unnest($2::text[]) as t (id)
 			cross join (select ref_key from artifacts where id = $1::uuid) a
 		) b
-		where exists (select 1 from refs r where r.to_kind = 'block' and r.to_id = b.node_id)
+		where exists (select 1 from refs r where r.to_kind = 'block' and `+linkTargetID("refs", "r")+` = b.node_id)
 		   or exists (select 1 from block_refs r where r.to_kind = 'block' and r.to_id = b.node_id)
 	`, artifactID, ids))
 	if err != nil {

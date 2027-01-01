@@ -381,7 +381,7 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 	}
 	add(referencedByArm{kind: `r.kind`, fromKind: `r.from_kind`, fromID: `r.from_id`},
 		`r.created_at`, `coalesce(case when r.from_kind = 'artifact' then `+artifactStoreAddress(`r.from_id`)+` end, '')`,
-		`refs r`, `r.to_kind = 'issue' and r.to_id = `+nodeIDParam)
+		`refs r`, `r.to_kind = 'issue' and `+linkTargetID("refs", "r")+` = `+nodeIDParam)
 	add(referencedByArm{kind: `r.kind`, fromKind: `'` + BlockNodeKind + `'`, fromID: `r.from_node`, literalKind: BlockNodeKind},
 		`r.created_at`, `''`, `block_refs r`, `r.to_kind = 'issue' and r.to_id = `+nodeIDParam+` and `+rowNamesNoNode(`r.node_kind`)+`
 			and `+blockRefListed("r", "r.to_id"))
@@ -391,7 +391,7 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		add(referencedByArm{kind: `r.kind`, fromKind: `'` + item.BlockKind() + `'`, fromID: `r.from_node`, literalKind: item.BlockKind()},
-			`r.created_at`, `''`, tables.refs+` r`, `r.to_kind = 'issue' and r.to_id = `+nodeIDParam)
+			`r.created_at`, `''`, tables.refs+` r`, `r.to_kind = 'issue' and `+linkTargetID(tables.refs, "r")+` = `+nodeIDParam)
 	}
 	return arms
 }
