@@ -1725,7 +1725,7 @@ func (r *stepModelsLive) checkTaskCopy(issue *stepModelsIssue, step int) {
 	}
 	pushed := read(dir, "jj", "log", "-r", stepModelsPushed(branch), "--no-graph", "-T", "commit_id", "--ignore-working-copy")
 	stands := read(dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
-	issueStands := read(issue.workspace, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	issueStands := read(issue.workspace, "sh", "-c", `sleep 120; exec "$0" "$@"`, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
 	if stands != pushed || pushed != issue.head || issueStands != issue.base {
 		r.fails("the brief's working copy", "%s's working copy %s stands on %s, and its %s@origin is %s; want both at %s, the commit the implementer's report names. The issue's working copy %s stands on %s; want %s. Before its report the implementer runs the working-copy command of its brief, which fetches %s and makes its own copy on it",
 			issue.key, dir, stands, branch, pushed, issue.head, issue.workspace, issueStands, issue.base, branch)
