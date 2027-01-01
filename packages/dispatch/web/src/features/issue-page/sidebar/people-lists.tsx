@@ -11,7 +11,6 @@ import { IssueCollaboratorList } from "../IssueCollaboratorList";
 import { authorText, pageChrome } from "../page-structure";
 import { PROPERTY_LABELS } from "../property-labels";
 import { useFollowing } from "../slots/following";
-import { useTabsHoldHistory } from "../tabs-hold-history";
 import { rowMarks } from "./group-parts";
 
 export const COUNT_THEM = "Count them";
@@ -19,8 +18,7 @@ export const COUNT_THEM = "Count them";
 export function PeopleLists({ issue }: { readonly issue: IssueDetails }): ReactNode {
   const { pathname } = useLocation();
   const following = useFollowing();
-  const opensCollaborators =
-    !useTabsHoldHistory() && parseIssuePath(pathname)?.kind === "collaborators";
+  const opensCollaborators = parseIssuePath(pathname)?.kind === "collaborators";
   return (
     <PeopleRows collaboratorsFollowing={opensCollaborators ? following : undefined} issue={issue} />
   );

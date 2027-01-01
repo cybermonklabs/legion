@@ -15,7 +15,8 @@ import {
 import { pressFaults } from "./design-audits";
 import { nextFrames } from "./frames";
 import { asSession } from "./inbox-threads";
-import { detailsControl, issuePage, viewportAt } from "./issue-page";
+import { detailsControl, issuePage, marginShell, viewportAt } from "./issue-page";
+import { historyPanel } from "./issue-page-m";
 import { expectOpenTab, settledPlace } from "./issue-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { comment } from "./tree-arrivals";
@@ -35,7 +36,7 @@ const TABS = [
   "Collaborators",
 ];
 
-const ON_THE_NEW_PAGE = TABS.filter((tab) => tab !== "Children");
+const ON_THE_NEW_PAGE = TABS.slice(0, 8);
 
 const LINES = 40;
 
@@ -84,6 +85,7 @@ async function rowAndMenu(
         : 2,
     };
   });
+  if (!(await tabsMenu(page).isVisible())) return { beyond, lines, menu: [], row };
   await tabsMenu(page).click();
   await expect(page.getByRole("menuitemradio").first()).toBeVisible();
   const menu = await page.getByRole("menuitemradio").allInnerTexts();
@@ -182,7 +184,7 @@ for (const width of [1440, 800, 390]) {
 
 for (const width of [1023, 1024, 1025]) {
   const one = width <= 1024;
-  test(`at ${width} px ${one ? "one control holds the eight tabs" : "the eight tabs stand in one line"} with their counts, and a tab kept for the menu opens by its key`, async ({
+  test(`at ${width} px ${one ? "one control holds the eight tabs" : "the eight tabs stand in one line, with no menu"} with their counts, and t v and t o open Details over the open tab with the row in its place`, async ({
     page,
   }) => {
     const key = await seedTree("The row of tabs");
@@ -198,17 +200,36 @@ for (const width of [1023, 1024, 1025]) {
     expect(
       [...tabs.row, ...tabs.menu].filter((name) => /^Artifacts\s*\d+$/.test(name))
     ).toHaveLength(1);
-    expect(words(tabs.row)).toEqual(one ? [] : TABS.slice(0, 8));
-    await expect(tabsMenu(page)).toHaveText(one ? "Conversation" : "More");
+    expect(words(tabs.row)).toEqual(one ? [] : ON_THE_NEW_PAGE);
+    if (one) await expect(tabsMenu(page)).toHaveText("Conversation");
+    else await expect(tabsMenu(page), "a menu with nothing in it is drawn").toBeHidden();
+    const tabRow = page.getByTestId("issue-tabs");
+    const place = await tabRow.boundingBox();
+    const openTab = one ? tabsMenu(page) : tabRow.getByRole("tab", { selected: true });
 
     await page.keyboard.press("t");
     await page.keyboard.press("v");
-    await expect(page.getByRole("tabpanel", { name: "Activity" })).toBeVisible();
-    await expect(tabsMenu(page)).toHaveText("Activity");
-    await tabsMenu(page).click();
-    await page.getByRole("menuitemradio", { name: "Collaborators" }).click();
-    await expect(page.getByRole("tabpanel", { name: "Collaborators" })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/issues/${key}/activity\\?`));
+    await expect(marginShell(page), "t v opened no Details").toBeVisible();
+    await expect(historyPanel(page), "t v did not focus the history").toBeFocused();
+    await expect(openTab).toHaveText(/^Conversation/);
+    expect(await tabRow.boundingBox(), "t v moved the row of tabs").toEqual(place);
+
+    await page.keyboard.press("t");
+    await page.keyboard.press("o");
     await expect(page).toHaveURL(new RegExp(`/issues/${key}/collaborators\\?`));
+    await expect(
+      marginShell(page).locator('[data-details-row="collaborators"] button'),
+      "t o did not focus the Collaborators control"
+    ).toBeFocused();
+    await expect(openTab).toHaveText(/^Conversation/);
+
+    await page.goBack();
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation\\?`));
+    await expect(marginShell(page), "Back left Details open").toBeHidden();
+    await expect(openTab).toHaveText(/^Conversation/);
+    expect(await tabRow.boundingBox(), "Details moved the row of tabs").toEqual(place);
   });
 }
 
@@ -443,7 +464,7 @@ for (const { at, use } of [
               await route.continue();
             }
           );
-          await page.goto(`/issues/${key}/activity?issue_page=new`);
+          await page.goto(`/issues/${key}/artifacts?issue_page=new`);
           await expect.poll(() => held.size, "the reads of the count are held").toBe(4);
           await expect(page.getByTestId("issue-tabs")).toBeVisible();
           await expect(turn).toHaveCount(0);
@@ -826,9 +847,12 @@ for (const font of [20, 32]) {
         document.documentElement.style.fontSize = `${size}px`;
       });
     }, font);
-    await page.goto(`/issues/${key}/collaborators?issue_page=new`);
+    await page.goto(`/issues/${key}/artifacts?issue_page=new`);
     await expect(issuePage(page).locator("[data-identity-block]")).toBeVisible();
-    await expect(tabsMenu(page)).toHaveText("Collaborators");
+    const selected = page.getByTestId("issue-tabs").getByRole("tab", { selected: true });
+    const named = (await selected.isVisible()) ? selected : tabsMenu(page);
+    await expect(named).toHaveText(/^Artifacts/);
+    await expect(named).toBeInViewport({ ratio: 1 });
     await expect(tabsMenu(page)).toBeInViewport({ ratio: 1 });
     expect(await rowAndMenu(page)).toMatchObject({ beyond: 0, lines: 1 });
     expect(

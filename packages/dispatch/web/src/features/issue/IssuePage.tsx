@@ -302,16 +302,36 @@ function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
   );
 }
 
+const DETAILS_ADDRESSES: ReadonlySet<IssueRoute["kind"]> = new Set([
+  "activity",
+  "collaborators",
+  "handoff",
+]);
+
+function useBodyUnderDetails(address: IssueRoute, detailsHoldHistory: boolean): IssueRoute {
+  const opensDetails = detailsHoldHistory && DETAILS_ADDRESSES.has(address.kind);
+  const [body, setBody] = useState<IssueRoute>(() => ({ key: address.key, kind: "dashboard" }));
+  const under: IssueRoute = !opensDetails
+    ? address
+    : body.key === address.key
+      ? body
+      : { key: address.key, kind: "dashboard" };
+  if (JSON.stringify(body) !== JSON.stringify(under)) setBody(under);
+  return under;
+}
+
 function IssueDetail({
   Frame,
   OverPanels,
   TabRow,
   contentsInSheet,
   dashboard,
+  detailsHoldHistory = false,
   inset,
   root,
-  route,
+  route: address,
 }: Omit<IssuePageFrame, "opened"> & { readonly route: IssueRoute }): ReactNode {
+  const route = useBodyUnderDetails(address, detailsHoldHistory);
   const {
     artifactFailure,
     artifactMissing,
