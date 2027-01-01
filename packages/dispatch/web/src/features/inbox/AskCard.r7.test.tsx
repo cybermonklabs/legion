@@ -600,7 +600,8 @@ test.each(lateEndings)(
       jest.useFakeTimers();
       await userOnFakeClock().keyboard("r");
       await end(queryClient, rewriteAsk);
-      expect(card().getByRole("button", { name: "Rewrite failed" }).title).toStartWith(
+      const badge = card().getByRole("button", { name: "Rewrite failed" });
+      expect(within(badge).getByTitle(/./).title).toStartWith(
         notConfirmedText("the rewrite", "made")
       );
     } finally {

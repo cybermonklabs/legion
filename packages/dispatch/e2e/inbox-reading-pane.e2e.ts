@@ -1655,8 +1655,7 @@ test("on a phone the item names a two-digit version whole and the strip keeps a 
             let edge = 0;
             let overlap = false;
             for (const part of bar.children) {
-              // The reason of a held arrow is a part only a screen reader meets.
-              if (part.id !== "" && bar.querySelector(`[aria-describedby~="${part.id}"]`)) continue;
+              if (getComputedStyle(part).clipPath === "inset(50%)") continue;
               const rect = part.getBoundingClientRect();
               if (rect.width === 0 || rect.height === 0) continue;
               if (rect.left < edge - 0.5) overlap = true;

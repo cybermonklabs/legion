@@ -875,6 +875,7 @@ test("a Rewrite failed badge on an answered ask offers no retry and no Try again
     const badge = await within(view.container).findByRole("button", { name: "Rewrite failed" });
     expect(within(badge).getByTitle("Model timed out.")).toBeTruthy();
     expect(badge).toHaveAccessibleDescription("Model timed out.");
+    expect(badge, "a badge with nothing to press").toHaveAttribute("aria-disabled", "true");
     await user.click(badge);
     expect(rewriteAsk).not.toHaveBeenCalled();
   } finally {

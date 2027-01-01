@@ -2,9 +2,7 @@ import { Button } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext } from "react";
 
 import type { MyReplyRow } from "../../api/types";
-import { dsHeight } from "../../components/design-controls";
 import { heldPress } from "../../components/held-press";
-import { linkHoverText, linkText } from "../../theme/shell-classes";
 import type { InboxShow } from "../refs/routes";
 import { RowsLeftContext } from "./rows-left";
 import { ThreadLine } from "./ThreadTitle";
@@ -18,6 +16,7 @@ export interface RowDismiss {
 
 export const RowDismissContext = createContext<RowDismiss | undefined>(undefined);
 
+const HEAD_LINE = "inline-flex shrink-0 items-center [&_button]:h-7 pointer-coarse:[&_button]:h-9";
 const ROW_LINE = "inline-flex min-h-11 items-center md:min-h-8";
 const ROW_LINE_AT_HAND = `${ROW_LINE} opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 any-pointer-coarse:opacity-100`;
 
@@ -45,34 +44,22 @@ export function DismissControl({
   };
   return (
     <ThreadLine thread={thread}>
-      {(title) => {
-        const name = `${label}: ${title ?? ""}`;
-        return inHead ? (
-          // biome-ignore lint/plugin/native-control: every control of a card's head is as high as the others, 28 px with a mouse and 36 px by touch; the design's link button is one line of text
-          <button
-            aria-disabled={press["aria-disabled"]}
-            aria-label={name}
-            className={`ds-control ${dsHeight} shrink-0 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText}`}
+      {(title) => (
+        <span
+          className={inHead ? HEAD_LINE : shown ? ROW_LINE : ROW_LINE_AT_HAND}
+          data-head-dismiss={inHead ? "" : undefined}
+        >
+          <Button
+            aria-label={`${label}: ${title ?? ""}`}
             data-inbox-dismiss={named.id}
             onClick={onClick}
-            type="button"
+            pending={live}
+            variant="link"
           >
             {label}
-          </button>
-        ) : (
-          <span className={shown ? ROW_LINE : ROW_LINE_AT_HAND}>
-            <Button
-              aria-label={name}
-              data-inbox-dismiss={named.id}
-              onClick={onClick}
-              pending={live}
-              variant="link"
-            >
-              {label}
-            </Button>
-          </span>
-        );
-      }}
+          </Button>
+        </span>
+      )}
     </ThreadLine>
   );
 }

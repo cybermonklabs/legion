@@ -1,18 +1,11 @@
-import { Button, Chip, ChipSize, ChipText, type ChipTone, PaletteScope } from "@legion/design/ui";
-import {
-  type ComponentPropsWithRef,
-  type ReactNode,
-  type Ref,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { Button, Chip, ChipSize, ChipText, type ChipTone } from "@legion/design/ui";
+import { type ComponentPropsWithRef, type ReactNode, type Ref, useRef, useState } from "react";
 
 import type { TextRewrite } from "../../api/types";
 import { armAcceptedPress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PanelPopover } from "../../components/PanelPopover";
-import { useTooltips, withoutEllipsis } from "../../components/tooltips";
+import { PagePalette, useTooltips, withoutEllipsis } from "../../components/tooltips";
 import { pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
 
 const REWRITING = "Rewriting…";
@@ -22,10 +15,6 @@ const ORIGINAL = "Original";
 const TRY_AGAIN = "Try again (r)";
 const CHANGE_INSTRUCTIONS = "Change the instructions (Shift+R)";
 const REASON_PANEL = "w-72 p-3";
-
-function BadgeScope({ children }: { children: ReactNode }): ReactNode {
-  return <PaletteScope name={useTooltips() ? null : "page"}>{children}</PaletteScope>;
-}
 
 interface BadgeFacts {
   label: string;
@@ -39,22 +28,13 @@ function BadgeChip({
   tip,
   ...chip
 }: BadgeFacts &
-  Pick<
-    ComponentPropsWithRef<"button">,
-    "aria-expanded" | "aria-haspopup" | "onClick" | "ref"
-  >): ReactNode {
-  const tooltips = useTooltips();
-  const tipId = useId();
-  const told = tooltips ? { "aria-description": tip, title: tip } : { "aria-describedby": tipId };
+  Pick<ComponentPropsWithRef<"button">, "aria-expanded" | "aria-haspopup" | "onClick" | "ref"> & {
+    "aria-disabled"?: true | undefined;
+  }): ReactNode {
   return (
-    <BadgeScope>
-      <Chip {...chip} {...told} data-ask-rewrite={mark} size="page" />
-      {tooltips ? null : (
-        <span className="sr-only" id={tipId}>
-          {tip}
-        </span>
-      )}
-    </BadgeScope>
+    <PagePalette>
+      <Chip {...chip} aria-description={tip} data-ask-rewrite={mark} size="page" title={tip} />
+    </PagePalette>
   );
 }
 
@@ -135,9 +115,9 @@ export function RewriteBadge({
         data-ask-rewrite="rewriting"
         role="status"
       >
-        <BadgeScope>
+        <PagePalette>
           <ChipText label={REWRITING} tone="muted" />
-        </BadgeScope>
+        </PagePalette>
       </span>
     );
   }
@@ -169,12 +149,7 @@ export function RewriteBadge({
         />
       );
     }
-    return (
-      <BadgeChip
-        {...badge}
-        onClick={onRetry === undefined ? undefined : heldPress(false, onRetry).onClick}
-      />
-    );
+    return <BadgeChip {...badge} {...heldPress(onRetry === undefined, () => onRetry?.())} />;
   }
   if (rewrite?.state !== "rewritten") return null;
   const hint = toggleKey === undefined ? "" : ` (${toggleKey})`;

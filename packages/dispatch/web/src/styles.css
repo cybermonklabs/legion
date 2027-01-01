@@ -349,7 +349,7 @@ html[data-issue-page-drawn] {
 
 @media (width < 80rem) and (any-pointer: coarse) {
   .ds-control:is(button, select, textarea, label, [role]),
-  [data-head-assign] button,
+  :is([data-head-assign], [data-head-dismiss]) button,
   a.ds-control:not(.prose a):not(.dispatch-inline-link),
   input.ds-control:not([type="checkbox"]):not([type="radio"]),
   [data-design-dense] {
@@ -381,7 +381,10 @@ html[data-issue-page-drawn] {
     transform: translate(-50%, -50%);
   }
 
-  .ds-press-below :is(.ds-control, [data-head-assign] button):not([role="menu"] *)::before {
+  .ds-press-below
+    :is(.ds-control, [data-head-assign] button, [data-head-dismiss] button):not(
+      [role="menu"] *
+    )::before {
     top: calc(50% + 4px);
     z-index: var(--layer-rail-overlap);
   }
@@ -393,7 +396,6 @@ html[data-issue-page-drawn] {
   .ds-press-down [data-byline-badge] > button::after {
     content: "";
     position: absolute;
-    /* The badge has a border of 1 px, and an inset counts from inside it. */
     inset: calc(100% + 1px) -1px auto;
     height: 8px;
   }
@@ -966,7 +968,7 @@ html[data-issue-page-drawn]
     cursor: auto;
   }
 
-  .ds-press-down + * a {
+  [data-ask-byline] + * a {
     position: relative;
   }
 }
