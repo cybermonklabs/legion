@@ -41,7 +41,7 @@ func TestStoreContract(t *testing.T) {
 	t.Run("a spoiled value", func(t *testing.T) { spoiledValues(t, r, client) })
 	t.Run("groups", func(t *testing.T) {
 		storetest.TestGroups(t, func(t *testing.T) (roleservice.GroupRecords, func(roleservice.Groups)) {
-			return open(t, groupsStream).Groups, func(g roleservice.Groups) { r.serve(t, g) }
+			return open(t, groupsStream, copyStream).Groups, func(g roleservice.Groups) { r.serve(t, g) }
 		})
 	})
 	t.Run("presence", func(t *testing.T) {
@@ -49,6 +49,7 @@ func TestStoreContract(t *testing.T) {
 			return storetest.PresenceRig{
 				Store: open(t, presenceStream).Presence,
 				Seen:  func(session, process string) { r.seen(t, session, process) },
+				Takes: func(session, process string, modes ...string) { r.takes(t, session, process, modes...) },
 				Gone:  func(session, process string) { r.drop(t, native.PresenceBucket, presenceKey(t, session, process)) },
 				Lose:  func() { r.lose(t, presenceStream) },
 			}
@@ -123,15 +124,13 @@ func (r *rig) serve(t *testing.T, groups roleservice.Groups) {
 	if groups.Small.Side == roleservice.SideMissing {
 		return
 	}
+	sides := map[roleservice.Side]roles.GroupSide{
+		roleservice.SideListener: roles.GroupListener, roleservice.SideService: roles.GroupService, roleservice.SideMoving: roles.GroupMoving,
+	}
 	record := func(group roleservice.Group) roles.Group {
-		said := roles.Group{LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt}
-		switch group.Side {
-		case roleservice.SideListener:
-			said.Side = roles.GroupListener
-		case roleservice.SideService:
-			said.Side = roles.GroupService
-		default:
-			said.Side, said.From, said.StartedAt = roles.GroupMoving, roles.GroupListener, moved
+		said := roles.Group{Side: sides[group.Side], From: sides[group.From], LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt}
+		if group.Side == roleservice.SideMoving {
+			said.StartedAt = moved
 		}
 		return said
 	}

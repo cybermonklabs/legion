@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -61,11 +62,7 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 
 	for _, issue := range issues {
 		for _, move := range []struct{ status, askState string }{{"done", "resolved"}, {"todo", "open"}} {
-			response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.key, map[string]any{"status": move.status}, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("PATCH /api/v1/issues/%s (%s) to %s, the decisions step having retired its decisions document %s: status=%d body=%s, want 200",
-					issue.key, issue.what, move.status, issue.decisions, response.Code, response.Body.String())
-			}
+			apitest.ChangeIssue(t, handler, issue.key, map[string]any{"status": move.status}, "alice")
 			if issue.ask == "" {
 				continue
 			}
@@ -170,7 +167,7 @@ func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer retirement.Rollback(ctx)
-	if _, err := docs.RetireDocument(ctx, retirement, notes.ID, alice, "The test retires it."); err != nil {
+	if _, err := docs.RetireDocument(ctx, retirement, events.NewBroker(), notes.ID, alice, "The test retires it."); err != nil {
 		t.Fatalf("retire %s: %v", notes.ID, err)
 	}
 	written := make(chan error, 1)

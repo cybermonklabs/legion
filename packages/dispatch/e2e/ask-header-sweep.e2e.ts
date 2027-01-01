@@ -53,9 +53,10 @@ import {
 } from "./ask-header-rows";
 import { expectRootFont } from "./default-font";
 import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor";
+import { changeItems } from "./hand-written-rows";
 import { askCard, DONE, pressChangeAnswer } from "./inbox-pane";
 import { marginResizeHandle } from "./issue-page";
-import { sql } from "./psql";
+import { openView } from "./issue-views";
 import { isPhone } from "./reading-pane";
 import { asUser } from "./users";
 
@@ -412,7 +413,7 @@ test("the margin card's narrow header holds its layout, whoever's turn it is and
   const { alice, page } = await alicePage(browser);
   try {
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await setSheet(page, testInfo.project.name, true);
     const changingHeader = await changing(marginCard(page, answered.id));
     await holdsNarrow([
@@ -451,19 +452,23 @@ test("narrowing the review margin to its minimum and widening it keeps the heade
     { anchor: { artifact: "spec", quote: "replays the ledger" }, question: "Who replays it?" },
     asker
   );
-  await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
+  await changeItems(
+    `update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`
+  );
   const person = await createAsk(issue.key, {
     anchor: { artifact: "spec", quote: "the budget holds" },
     question: "Which budget?",
   });
-  await sql(`update asks set created_at = now() - interval '45 minutes' where id = '${person.id}'`);
+  await changeItems(
+    `update asks set created_at = now() - interval '45 minutes' where id = '${person.id}'`
+  );
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.clock.setFixedTime(Date.now());
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await expectRootFont(page, DEFAULT_FONT);
     const handle = marginResizeHandle(page);
     await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));
@@ -838,7 +843,7 @@ test("a failed copy's words stand on a line of their own under the header's firs
     await holdsFailedCopyInMore(card, issue.key, "the Inbox card");
 
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await setSheet(page, testInfo.project.name, true);
     await holdsFailedCopy(
       marginCard(page, yours.id).locator("[data-ask-header]").first(),
@@ -966,7 +971,7 @@ test("a press of the copy control changes no line of the header and moves no par
     }
 
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await setSheet(page, testInfo.project.name, true);
     for (const [who, ask, drawn] of [
       ["an agent", yours, CARD_HEADER],
@@ -1026,14 +1031,16 @@ test("the narrowest review margin fits the German time label and keeps the copy 
     { anchor: { artifact: "spec", quote: "replays the ledger" }, question: "Who replays it?" },
     asker
   );
-  await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
+  await changeItems(
+    `update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`
+  );
   const alice = await asUser(browser, "alice", { locale: "de-DE" });
   try {
     const page = await alice.newPage();
     await page.clock.setFixedTime(Date.now());
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await expectRootFont(page, DEFAULT_FONT);
     const handle = marginResizeHandle(page);
     await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));

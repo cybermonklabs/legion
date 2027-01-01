@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -70,14 +71,14 @@ func TestUnregisteredTaskProcessEndsUnderExactCustodyBeforeConfirmingItsReplacem
 		t.Fatalf("initial exact launch = %+v, found %t, %v", first, found, err)
 	}
 	c, found, err := st.ReadClaim(ctx, first.Claim)
-	if err != nil || !found || c.TreeEpoch != 0 || c.State != supervise.StateLaunching || c.Session != "" {
+	if err != nil || !found || c.State != supervise.StateLaunching || c.Session != "" {
 		t.Fatalf("initial claim has to be a task-only process that never registered: %+v, found %t, %v", c, found, err)
 	}
 	if c.EndedWork.Generation != 1 || c.EndedWork.Death != runtime.DeathMissingCheckout || c.Generation == c.EndedWork.Generation {
 		t.Fatalf("the earlier checkout marker was not preserved on the new process: %+v, generation %d", c.EndedWork, c.Generation)
 	}
-	if err := st.CheckLaunch(ctx, c); err == nil || !strings.Contains(err.Error(), "unbound lifecycle epoch") {
-		t.Fatalf("legacy launch check for this same process = %v, want the unbound epoch refusal", err)
+	if err := st.CheckLaunch(ctx, c); !errors.Is(err, treelifecycle.ErrLifecycleAbsent) {
+		t.Fatalf("legacy launch check for this same process = %v, want the refusal of a tree with no lifecycle", err)
 	}
 
 	const other = "LEGION-210"
@@ -172,7 +173,7 @@ func TestUnregisteredTaskProcessEndsUnderExactCustodyBeforeConfirmingItsReplacem
 		t.Fatalf("fired %d replacement deadlines, want one", n)
 	}
 	c, found, err = st.ReadClaim(ctx, replacement.Claim)
-	if err != nil || !found || c.State != supervise.StateFailed || c.ProcessEndedAt().IsZero() ||
+	if err != nil || !found || c.State != supervise.StateExhausted || c.ProcessEndedAt().IsZero() ||
 		c.ProcessEnded.Generation != replacement.ProcessGeneration || c.FailureCause != supervise.CauseNeverRegistered ||
 		c.Budgets.LaunchFailures != r.sup.deps.Limits.LaunchFailures || len(r.rt.CallsOf("Spawn")) != 2 {
 		t.Fatalf("the exhausted claim has no durable matching terminal proof: %+v, found %t, %v", c, found, err)
@@ -224,10 +225,10 @@ func TestFailedTaskLaunchNotifiesItsArchitect(t *testing.T) {
 		t.Fatalf("fired %d registration deadlines, want one", n)
 	}
 	failed, found, err := st.ReadClaim(ctx, launch.Claim)
-	if err != nil || !found || failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseNeverRegistered ||
+	if err != nil || !found || failed.State != supervise.StateExhausted || failed.FailureCause != supervise.CauseNeverRegistered ||
 		failed.ProcessEndedAt().IsZero() || failed.ProcessEnded.Generation != launch.ProcessGeneration ||
 		failed.ProcessEnded.Incarnation != launch.ProcessLocator.Incarnation || failed.Session != "" {
-		t.Fatalf("the unregistered task did not durably fail at its deadline: %+v, found %t, %v", failed, found, err)
+		t.Fatalf("the unregistered task is not durably exhausted at its deadline: %+v, found %t, %v", failed, found, err)
 	}
 	for range 2 {
 		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
@@ -339,9 +340,9 @@ func TestASelectedTaskWhoseRoleCannotResolveFailsItsLaunchAndTellsTheArchitectWh
 				t.Fatalf("the selected task has no launch (launch error %v): found %t, %v", launched, found, err)
 			}
 			failed, found, err := st.ReadClaim(ctx, launch.Claim)
-			if err != nil || !found || failed.State != supervise.StateFailed || !strings.Contains(failed.LastStartFailure, tc.reason) ||
+			if err != nil || !found || failed.State != supervise.StateExhausted || !strings.Contains(failed.LastStartFailure, tc.reason) ||
 				len(rig.rt.CallsOf("Spawn")) != 0 {
-				t.Fatalf("the launch of the %s task = %+v with %d spawns (launch error %v, found %t, %v); want it failed before any process with %q",
+				t.Fatalf("the launch of the %s task = %+v with %d spawns (launch error %v, found %t, %v); want it exhausted before any process with %q",
 					tc.role, failed, len(rig.rt.CallsOf("Spawn")), launched, found, err, tc.reason)
 			}
 			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {

@@ -167,6 +167,7 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
     "//packages/envoy-client:srcs",
     "//packages/envoy-client:test_support",
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql",
     "//packages/envoy/internal/testnats:go_files",
     "//packages/envoy/scripts:reads_pi_legion",
     "//packages/pi-envoy:tree",
@@ -251,6 +252,7 @@ _SCENARIO_CONTRACTS = [
     "scripts/skill-scenarios/plan-refusal.ts",
     "scripts/skill-scenarios/plan-tasks.ts",
     "scripts/skill-scenarios/record-values.ts",
+    "scripts/skill-scenarios/run-name-parts.ts",
     "scripts/skill-scenarios/scored-runs-contracts.ts",
     "scripts/skill-scenarios/scored-scenarios.ts",
 ]
@@ -511,10 +513,28 @@ bun_test(
   { echo "bun_test_visible_world: the first bwrap on PATH is not the pinned $LEGION_TEST_BWRAP" >&2; exit 1; }
 """,
     bun_args = _VISIBLE_WORLD_TESTS,
-    data = _RIG_DATA + ["@bubblewrap//:bwrap"],
+    data = [
+        ".env.test",
+        "bunfig.toml",
+        "scripts/skill-scenarios/rig-world.json",
+        "scripts/skill-scenarios/rig-world.ts",
+        "scripts/skill-scenarios/run-name-parts.ts",
+        "scripts/skill-scenarios/scored-scenarios.ts",
+        "scripts/skill-scenarios/test-limit.ts",
+        "scripts/skill-scenarios/testdata/owner-cases.json",
+        "scripts/skill-scenarios/visible-world.ts",
+        "scripts/skill-scenarios/worlds/owner-cases/cases.json",
+        "test-timeout-preload.ts",
+        "test/omp-logs.ts",
+        "//packages/cipher-client:srcs",
+        "//packages/contracts:srcs",
+        "//packages/dispatch:pg_url",
+        "//packages/pi-legion/scripts/skill-scenarios/run-names:run-fields.ts",
+        "//packages/test-fixtures:srcs",
+        "@bubblewrap//:bwrap",
+    ],
     deadline = 60,
     env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
-    overlay = API_GENERATED,
     script = None,
     tags = [
         "block-network",
@@ -664,6 +684,18 @@ exports_files(
 )
 
 filegroup(
+    name = "owner_client",
+    srcs = [
+        "package.json",
+        "src/tools.ts",
+    ],
+    visibility = [
+        "//scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
+filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
         [".changes/unreleased/**"],
@@ -681,12 +713,6 @@ exports_files(
 exports_files(
     ["scripts/skill-scenarios/rig.sh"],
     visibility = ["//visibility:private"],
-)
-
-# keep
-exports_files(
-    ["scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt"],
-    visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
 )
 
 # keep

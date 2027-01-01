@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
@@ -34,7 +35,7 @@ func (r failingCIReader) ReadHeads(context.Context, []cievents.HeadRef) ([]cieve
 
 func newCheckStatesRigWith(t *testing.T, verification string, options apitest.CheckStatesRigOptions) *testserver.CheckStatesRig {
 	t.Helper()
-	listener := apitest.NewListenerCIRigOf(t, options.CiVerify)
+	listener := apitest.NewListenerCIRig(t, cirecordtest.WithVerify(options.CiVerify))
 	listener.Reader = listener.Open(listener.Conn)
 	return testserver.NewCheckStatesRigOf(t, verification, options, apitest.SettlerServerOptions{CiRecords: listener.Reader, CurrentHeadExpiry: options.CurrentHeadExpiry}, listener)
 }
@@ -195,7 +196,7 @@ func newHoldOnce(t *testing.T) *holdOnce {
 	return hold
 }
 
-func (h *holdOnce) hook(string) {
+func (h *holdOnce) Hook(string) {
 	first := false
 	h.first.Do(func() { first = true })
 	if !first {

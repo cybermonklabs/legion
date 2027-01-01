@@ -1,0 +1,59 @@
+[
+  {
+    "request": "GET /v1/interests/?subject=notifications.team.contract",
+    "status": 200,
+    "answer": [
+      {
+        "dir": "",
+        "last_seen": 1,
+        "machine_id": "test-machine",
+        "session_id": "ses_follower",
+        "topics": ["notifications.team.contract"],
+        "updated_at": 1
+      }
+    ]
+  },
+  {
+    "request": "POST /v1/interests/unsubscribe",
+    "sent": {
+      "session_id": "ses_follower",
+      "topics": ["notifications.team.contract"]
+    },
+    "status": 200,
+    "answer": {
+      "removed": ["notifications.team.contract"]
+    }
+  },
+  {
+    "request": "GET /v1/interests/?subject=notifications.team.contract",
+    "status": 200,
+    "answer": []
+  },
+  {
+    "request": "POST /v1/interests/unsubscribe",
+    "sent": {
+      "session_id": "ses_follower",
+      "topics": ["notifications.team.contract"]
+    },
+    "status": 200,
+    "answer": {
+      "removed": ["notifications.team.contract"]
+    }
+  },
+  {
+    "request": "GET /v1/interests/?subject=notifications.team.contract",
+    "status": 200,
+    "answer": []
+  },
+  {
+    "request": "POST /v1/interests/unsubscribe",
+    "sent": {
+      "session_id": "ses_unknown",
+      "topics": ["notifications.team.contract"]
+    },
+    "status": 200,
+    "answer": {
+      "removed": []
+    }
+  }
+]

@@ -16,10 +16,11 @@ func TestEachPlacementOfASessionInBothRules(t *testing.T) {
 		t.Fatalf("fill session_projects: %v", err)
 	}
 	type answers struct{ alice, carol bool }
+	const gone = `insert into agent_sessions (id, person, target_project_keys) values `
 	for _, test := range []struct {
-		session, person string
-		placed          []string
-		hidden, content answers
+		session, person          string
+		placed                   []string
+		hidden, content, unfound answers
 	}{
 		{
 			session: "acted", person: alice,
@@ -61,7 +62,17 @@ func TestEachPlacementOfASessionInBothRules(t *testing.T) {
 			content: answers{alice: true, carol: true},
 		},
 		{session: "placed-nowhere", person: alice, content: answers{alice: true, carol: true}},
-		{session: "nothing-recorded"},
+		{
+			session: "own-by-its-tie", person: alice,
+			placed:  []string{gone + `('own-by-its-tie', null, '{GONE}')`},
+			unfound: answers{carol: true},
+		},
+		{
+			session: "own-by-its-use",
+			placed:  []string{gone + `('own-by-its-use', '` + alice + `', '{GONE}')`},
+			unfound: answers{carol: true},
+		},
+		{session: "nothing-recorded", unfound: answers{alice: true, carol: true}},
 	} {
 		t.Run(test.session, func(t *testing.T) {
 			if test.person != "" {
@@ -74,20 +85,21 @@ func TestEachPlacementOfASessionInBothRules(t *testing.T) {
 					t.Fatalf("place the session: %s: %v", statement, err)
 				}
 			}
-			for person, want := range map[string][2]bool{
-				alice: {test.hidden.alice, test.content.alice}, carol: {test.hidden.carol, test.content.carol},
+			for person, want := range map[string][3]bool{
+				alice: {test.hidden.alice, test.content.alice, test.hidden.alice || test.unfound.alice},
+				carol: {test.hidden.carol, test.content.carol, test.hidden.carol || test.unfound.carol},
 			} {
 				viewer, err := Resolve(ctx, database.Pool, cookie(person))
 				if err != nil {
 					t.Fatalf("%s: Resolve: %v", person, err)
 				}
-				var got [2]bool
-				if err := database.Pool.QueryRow(ctx, `select `+HiddenSessionClause("$2::text", "$1")+`, `+SessionContentClause("$2::text", "$1"),
-					viewerArg(t, viewer), test.session).Scan(&got[0], &got[1]); err != nil {
-					t.Fatalf("%s: read both rules: %v", person, err)
+				var got [3]bool
+				if err := database.Pool.QueryRow(ctx, `select `+HiddenSessionClause("$2::text", "$1")+`, `+SessionContentClause("$2::text", "$1")+`, `+
+					UnfoundSessionClause("$2::text", "$1"), viewerArg(t, viewer), test.session).Scan(&got[0], &got[1], &got[2]); err != nil {
+					t.Fatalf("%s: read the three rules: %v", person, err)
 				}
 				if got != want {
-					t.Errorf("%s: HiddenSessionClause = %t and SessionContentClause = %t, want %t and %t", person, got[0], got[1], want[0], want[1])
+					t.Errorf("%s: the session is hidden, readable, unfound = %t, want %t", person, got, want)
 				}
 			}
 		})
@@ -96,7 +108,7 @@ func TestEachPlacementOfASessionInBothRules(t *testing.T) {
 
 func TestNoticesDoNotWaitForAQuestionThatHangs(t *testing.T) {
 	database := seedAccess(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*noticeOriginsWait)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*outboxQuestionWait)
 	defer cancel()
 	stall, err := database.Pool.Begin(ctx)
 	if err != nil {

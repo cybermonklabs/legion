@@ -54,14 +54,14 @@ test("the tree holds a requirement only when one of its nodes is a requirement",
   ]).toEqual([false, false, true]);
 });
 
-test("with the switch on, the views draw the tree's view where the tree holds a requirement or the issue has no spec document, and today's panel otherwise", () => {
+test("with the switch on, the views draw the tree's view where the issue has no spec document, the document below it where the tree holds a requirement too, and today's panel otherwise", () => {
   expect([
     treeViewsDrawn(true, true, false, false),
     treeViewsDrawn(true, true, true, false),
     treeViewsDrawn(true, false, false, false),
     treeViewsDrawn(true, false, undefined, false),
     treeViewsDrawn(true, false, undefined, true),
-  ]).toEqual(["today", "tree", "tree", "tree", "tree"]);
+  ]).toEqual(["today", "both", "tree", "tree", "tree"]);
 });
 
 test("on an issue with a spec document, the views draw nothing while the read is out, and today's panel when it fails", () => {
@@ -152,21 +152,34 @@ test("asked for the tree, a child that holds no work waits on its tree read, and
 
 test("asked for neither, the views draw today's panel at once where the issue does not work in its tree, also with no spec document", () => {
   expect([
-    conversationViewsDrawn(undefined, false, false, undefined, false),
-    conversationViewsDrawn(undefined, false, true, undefined, false),
-    conversationViewsDrawn(undefined, true, false, undefined, false),
-    conversationViewsDrawn(undefined, true, true, undefined, false),
-    conversationViewsDrawn(undefined, true, true, true, false),
-    conversationViewsDrawn(undefined, true, true, false, false),
-  ]).toEqual(["today", "today", "tree", "wait", "tree", "today"]);
+    conversationViewsDrawn(undefined, false, false, false, undefined, false),
+    conversationViewsDrawn(undefined, false, false, true, undefined, false),
+    conversationViewsDrawn(undefined, true, false, true, undefined, false),
+    conversationViewsDrawn(undefined, true, true, false, undefined, false),
+    conversationViewsDrawn(undefined, true, true, true, undefined, false),
+    conversationViewsDrawn(undefined, true, true, true, false, false),
+  ]).toEqual(["today", "today", "today", "tree", "wait", "today"]);
+});
+
+test("the views of an issue with no written document read the tree wherever Conversation draws it, also before the first requirement", () => {
+  expect(conversationViewsDrawn(undefined, true, false, false, undefined, false)).toBe("tree");
+});
+
+test("a requirement in the tree and a written document are both drawn, and a tree that could not be read leaves the document", () => {
+  expect([
+    conversationViewsDrawn(undefined, true, true, true, true, false),
+    conversationViewsDrawn("tree", true, true, true, true, false),
+    conversationViewsDrawn(undefined, true, true, true, undefined, true),
+  ]).toEqual(["both", "both", "today"]);
 });
 
 test("?conversation=today draws today's views, and ?conversation=tree decides them as the switch did", () => {
   expect([
-    conversationViewsDrawn("today", true, false, true, false),
-    conversationViewsDrawn("tree", false, false, undefined, false),
-    conversationViewsDrawn("tree", false, true, undefined, false),
-  ]).toEqual(["today", "tree", "wait"]);
+    conversationViewsDrawn("today", false, true, false, true, false),
+    conversationViewsDrawn("tree", undefined, false, false, undefined, false),
+    conversationViewsDrawn("tree", true, false, false, undefined, false),
+    conversationViewsDrawn("tree", true, false, true, undefined, false),
+  ]).toEqual(["today", "wait", "tree", "wait"]);
 });
 
 test("the Threads tab shows where the tree is drawn, and with ?threads=1 alone", () => {

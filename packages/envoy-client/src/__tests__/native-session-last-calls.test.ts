@@ -221,7 +221,8 @@ test.each([1, 3])(
     rig.event({ kind: "end", withinMs: 15_000 }).run();
     expect(isOver(rig)).toBe(false);
     const fence = heartbeatFence(rig.state, rig.now);
-    rig.event({ kind: "heartbeat", regular: true, fence, mail: known() }).run();
+    rig.event({ kind: "beat" }).run();
+    rig.event({ kind: "heartbeat", fence, mail: known() }).run();
     rig.answer("mail", page([], 1n));
     expect(rig.last("receipt").request.request).toMatchObject({ mailbox_id: "m1" });
   }

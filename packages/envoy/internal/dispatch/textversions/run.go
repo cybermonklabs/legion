@@ -76,11 +76,10 @@ type Config struct {
 	// processes admitted it (cmd/dispatch). Run takes nothing and writes nothing before, and
 	// nothing at all in a process the registry refuses.
 	Serving <-chan struct{}
-	// Events is signalled after each commit that wrote an event, every 250 ms while an open write
-	// holds the horizon below the newest id, and every 500 ms while the search queue holds a row (the
-	// listener hub's wake on the events channel, events.EventsChannel): the holder's passes run on it,
-	// but while the horizon holds events back only on a signal that finds it moved
-	// (runner.horizonMoved). Nil wakes no pass but the first of each hold and the horizon's own
+	// Events is signalled after each commit that wrote an event, and every 250 ms while an open write
+	// holds the horizon below the newest id (the listener hub's wake on the events channel,
+	// events.EventsChannel): the holder's passes run on it, but while the horizon holds events back
+	// only on a signal that finds it moved (runner.horizonMoved). Nil wakes no pass but the first of each hold and the horizon's own
 	// re-reads.
 	Events <-chan struct{}
 	// Released is signalled after a hold is released (the listener hub's wake on
@@ -265,7 +264,7 @@ func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 	bounded, cancel := r.fill.clock.WithTimeout(ctx, opts.Renew)
 	defer cancel()
 	opts.Clock = r.fill.clock
-	return duty.TryHold(bounded, r.cfg.Leases, fillHoldName, r.fill.holder, opts)
+	return duty.TryHold(bounded, r.cfg.Leases, HoldName, r.fill.holder, opts)
 }
 
 // fillUnder runs the fill's passes under hold until ctx ends or the hold is lost: a pass at once,

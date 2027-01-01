@@ -8,9 +8,10 @@ import type { MentionFieldHandle } from "./MentionField";
 interface ReplyPrefillInput {
   readonly composerName: string | undefined;
   readonly field: RefObject<MentionFieldHandle | null>;
+  readonly focusOnReply: boolean;
   readonly holdsSend: boolean;
   readonly mountedHeldRef: RefObject<boolean>;
-  readonly outlined: boolean;
+  readonly keepsReplySeeds: boolean;
   readonly prefilledRef: RefObject<string | undefined>;
   readonly previousBody: RefObject<string>;
   readonly previousReplyRef: RefObject<string | undefined>;
@@ -24,9 +25,10 @@ interface ReplyPrefillInput {
 export function useReplyPrefill({
   composerName,
   field,
+  focusOnReply,
   holdsSend,
   mountedHeldRef,
-  outlined,
+  keepsReplySeeds,
   prefilledRef,
   previousBody,
   previousReplyRef,
@@ -47,7 +49,7 @@ export function useReplyPrefill({
     const movedFrom = previousReplyRef.current;
     previousReplyRef.current = replyTo.id;
     const takeFocus = () => {
-      if (!standing && !replyKept) field.current?.textarea()?.focus();
+      if (focusOnReply && !standing && !replyKept) field.current?.textarea()?.focus();
     };
     if (
       tookHeldDraft ||
@@ -67,16 +69,17 @@ export function useReplyPrefill({
       return;
     }
     const prefill = replyPrefill(replyTo);
-    if (outlined) replySeedsRef.current = prefillMentions(replyTo);
+    if (keepsReplySeeds) replySeedsRef.current = prefillMentions(replyTo);
     prefilledRef.current = prefill.body;
     replaceDraft(prefill);
     takeFocus();
   }, [
     composerName,
     field,
+    focusOnReply,
     holdsSend,
     mountedHeldRef,
-    outlined,
+    keepsReplySeeds,
     prefilledRef,
     previousBody,
     previousReplyRef,

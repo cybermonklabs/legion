@@ -10,11 +10,7 @@ export const TOLD_CONTROLS: readonly Control[] = [
   {
     name: "142 the host does not hear that its mail moves again",
     edits: [
-      [
-        "session-watch.ts",
-        '    else if (kind === "moves") notices.push({ kind: "mail-answers" });\n',
-        "",
-      ],
+      ["session-watch.ts", '    else if (kind === "moves") notices.push({ kind: answers });\n', ""],
     ],
     expects: /^silence: the host never hears that its mail moves again/,
     isAlone: true,
@@ -29,8 +25,8 @@ export const TOLD_CONTROLS: readonly Control[] = [
       ],
       [
         "session-watch.ts",
-        '    if (kind === "stands") notices.push({ kind: "mail-silent", since: of.since });\n',
-        '    if (kind !== "moves") notices.push({ kind: "mail-silent", since: of.since });\n',
+        '    if (kind === "stands") notices.push({ kind: silent, since: of.since });\n',
+        '    if (kind !== "moves") notices.push({ kind: silent, since: of.since });\n',
       ],
     ],
     expects: /^silence: the host hears twice that its mail stands still/,

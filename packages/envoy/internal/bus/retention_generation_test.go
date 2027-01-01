@@ -214,7 +214,7 @@ func TestReadinessRetentionKeepsReadinessAfterDispatchAcknowledges(t *testing.T)
 func TestAStartCreatesItsRetentionDurableBeforeItWritesTheStream(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
-	const added = "notifications.whatsapp.>"
+	added := PrivateLegionWakeSubjects()
 	older := interestStream{
 		generation: streamConfigGeneration - 1,
 		replicas:   1,
@@ -251,7 +251,7 @@ func TestAStartCreatesItsRetentionDurableBeforeItWritesTheStream(t *testing.T) {
 	if created > updated {
 		t.Fatalf("requests %v: the stream was written before %s was created", order, RetentionDurable)
 	}
-	ack, err := js.Publish("notifications.whatsapp.chat.message", []byte("added"))
+	ack, err := js.Publish("private.PUB.notifications.legion.wake", []byte("added"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,6 +402,16 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestADifferingRetentionDurableIsNotUpdatedAndBlocksTheSwitch(t *testing.T) {
 	t.Parallel()
+	for _, row := range clocksOfAStart {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireDifferingRetentionDurableKept(t, row.stands, row.options(t)...)
+		})
+	}
+}
+
+func requireDifferingRetentionDurableKept(t *testing.T, clockStands bool, options ...ConnectOption) {
+	t.Helper()
 	cluster, js := startClusterJetStream(t)
 	cfg := *streamCfg
 	cfg.Replicas = 1
@@ -415,8 +425,19 @@ func TestADifferingRetentionDurableIsNotUpdatedAndBlocksTheSwitch(t *testing.T) 
 	if _, err := js.AddConsumer(Stream, &durable); err != nil {
 		t.Fatal(err)
 	}
+	creates := testnats.StartUnansweredRelayOn(t, cluster.URLs()[0], jsAPI("CONSUMER.CREATE", Stream, RetentionDurable))
 	logs := captureLogs()
-	startHoldingRetention(t, cluster, answered(t, WithInterestRetention(true), WithLogger(logs.logger))...)
+	options = append(options, WithInterestRetention(true), WithLogger(logs.logger))
+	started := runCall(func() (*Client, error) { return ConnectOwningStream([]string{creates.URL()}, options...) })
+	client, err := started.await(t, "the start beside the differing durable to end")
+	if err != nil {
+		t.Fatalf("start beside the differing durable: %v", err)
+	}
+	t.Cleanup(client.Close)
+	testwait.Returns(t, "holding retention beside the differing durable", client.HoldRetention)
+	if sent := creates.Sent(); sent < 2 || clockStands && sent != 2 {
+		t.Fatalf("creates sent = %d, want 2: one in each of the start's two steps, and none after a refusal", sent)
+	}
 	info, err := js.ConsumerInfo(Stream, durable.Durable)
 	if err != nil {
 		t.Fatal(err)

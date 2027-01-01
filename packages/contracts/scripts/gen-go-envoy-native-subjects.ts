@@ -41,7 +41,6 @@ import {
   ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_NOTICE_PREFIX,
-  ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   ENVOY_RETIRE_PREFIX,
   ENVOY_ROLE_CALL_VERBS,
@@ -50,6 +49,7 @@ import {
   ENVOY_ROLE_CHAIN_VERB,
   ENVOY_ROLE_DEAD_LETTER_PREFIX,
   ENVOY_ROLE_HOLDERS_PREFIX,
+  ENVOY_ROLE_HOLDERS_VERB,
   ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_ROLE_MAX_BYTES,
   ENVOY_ROLE_SERVICE_PREFIX,
@@ -62,8 +62,6 @@ import {
   ENVOY_SESSION_MAILBOX_PREFIX,
   ENVOY_TRANSFERS_BUCKET,
   GITHUB_MERGE_STATE_PREFIX,
-  JETSTREAM_DIRECT_GET_PREFIX,
-  KV_STREAM_PREFIX,
 } from "../src/envoy-native-subjects";
 import {
   AGENT_TOPIC_PREFIX,
@@ -74,6 +72,7 @@ import {
   SUBJECT_SEGMENT_REPLACED,
 } from "../src/subject";
 import {
+  goASCIIString,
   goConcat,
   goNamedValues,
   goRegexp,
@@ -87,9 +86,6 @@ const projectSentinel = "ZZPROJZZ";
 const sessionSentinel = "zzsessionzz";
 
 export function renderEnvoyNativeSubjectsGo(): string {
-  const replaced = SUBJECT_SEGMENT_REPLACED.map((character) => JSON.stringify(character)).join(
-    " + "
-  );
   const dispatchAgentSubjectText = goConcat(
     splitAtSentinels(
       dispatchAgentSubject(projectSentinel, sessionSentinel),
@@ -141,17 +137,8 @@ const (
 	DispatchAgentPrefix = ${JSON.stringify(DISPATCH_AGENT_PREFIX)}
 	GithubMergeStatePrefix = ${JSON.stringify(GITHUB_MERGE_STATE_PREFIX)}
 	PresenceBucket = ${JSON.stringify(ENVOY_PRESENCE_BUCKET)}
-	PositionsBucket = ${JSON.stringify(ENVOY_POSITIONS_BUCKET)}
 	TransfersBucket = ${JSON.stringify(ENVOY_TRANSFERS_BUCKET)}
 	ContextRecordsBucket = ${JSON.stringify(ENVOY_CONTEXT_RECORDS_BUCKET)}
-)
-
-// kvStreamPrefix and the bucket's name name the stream behind a KV bucket, and a JetStream direct
-// get's subject is jetStreamDirectGetPrefix, that stream's name, a dot and the subject it reads.
-// Generated from KV_STREAM_PREFIX and JETSTREAM_DIRECT_GET_PREFIX.
-const (
-	kvStreamPrefix = ${JSON.stringify(KV_STREAM_PREFIX)}
-	jetStreamDirectGetPrefix = ${JSON.stringify(JETSTREAM_DIRECT_GET_PREFIX)}
 )
 
 // NativeSessionIDMaxBytes is the most bytes a session id of the native path holds: the largest
@@ -167,8 +154,8 @@ const (
 // native library sends holds after its session context's reply prefix: a dot and a 32-character
 // hexadecimal inbox id, then a dot and a 32-character hexadecimal request id, which covers the 32
 // bytes nats.go and nats.js v3 append for a mux request's reply. LegacySessionIDMaxBytes is the
-// most a session id of the legacy path holds, which <sid>.legacy and the legacy consumer's name
-// hold. Generated from ENVOY_NATIVE_SESSION_ID_MAX_BYTES, ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES and
+// most a session id of the legacy path holds, which the legacy consumer's name holds. Generated
+// from ENVOY_NATIVE_SESSION_ID_MAX_BYTES, ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES and
 // ENVOY_SESSION_ID_MAX_BYTES, whose comments give their derivations.
 const (
 	NativeSessionIDMaxBytes = ${ENVOY_NATIVE_SESSION_ID_MAX_BYTES}
@@ -207,6 +194,10 @@ ${goWordList("RoleCallVerb", "roleCallVerbs", "verb", "ENVOY_ROLE_CALL_VERBS", E
 // RoleChainVerb is the role service's verb of the chain endpoint, whose request subject is
 // envoy.roles.v1.successors.<caller>.<identity>. Generated from ENVOY_ROLE_CHAIN_VERB.
 const RoleChainVerb = ${JSON.stringify(ENVOY_ROLE_CHAIN_VERB)}
+
+// RoleHoldersVerb is the role service's verb of the read of the holders, which a Dispatch asks for on
+// RoleHoldersSubject and a listener on RoleServiceSubject. Generated from ENVOY_ROLE_HOLDERS_VERB.
+const RoleHoldersVerb = ${JSON.stringify(ENVOY_ROLE_HOLDERS_VERB)}
 
 // The callers of the chain endpoint, each a token of its request subject and reply prefix.
 // Generated from ENVOY_ROLE_CHAIN_CALLERS.
@@ -297,7 +288,7 @@ const (
 	githubTopicPrefix = ${JSON.stringify(GITHUB_TOPIC_PREFIX)}
 	legionTopicPrefix = ${JSON.stringify(LEGION_NOTICE_TOPIC_PREFIX)}
 	noProject = ${JSON.stringify(NO_PROJECT)}
-	subjectSegmentReplaced = ${replaced}
+	subjectSegmentReplaced = ${goASCIIString(SUBJECT_SEGMENT_REPLACED.join(""))}
 )
 
 var projectKeyPattern = ${goRegexp(PROJECT_KEY_PATTERN)}

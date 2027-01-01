@@ -1,5 +1,5 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { Button } from "@legion/design/ui";
+import { Button, CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 
@@ -8,6 +8,7 @@ import {
   api,
   apiErrorCodeIn,
   apiErrorMessage,
+  claimReleaseRequest,
   issuePatchRequest,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
@@ -28,7 +29,12 @@ import { armHeldClick } from "../../components/held-press";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
 import { StatusSelectPill } from "../../components/list/status";
-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
+import {
+  type ListMarks,
+  type MenuControl,
+  MultiSelect,
+  useMenuOpen,
+} from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -42,6 +48,7 @@ import {
   card,
   dangerText,
   focusVisibleRing,
+  pressClearanceMore,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
@@ -55,8 +62,8 @@ import { useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
 import { DueDateControl } from "./DueDateControl";
@@ -111,16 +118,22 @@ const headerGroup = "flex min-w-0 max-w-full flex-wrap items-center gap-2";
 
 export function IssueHeader({
   documentArtifact,
+  documentPageVersion,
   isClosed,
   issue,
+  priorityMenu,
   priorityWrite,
   state,
+  statusMenu = {},
 }: {
   documentArtifact: Artifact | undefined;
+  documentPageVersion: number | undefined;
   isClosed: boolean;
   issue: IssueDetails;
+  priorityMenu?: MenuControl;
   priorityWrite: IssuePriorityWrite;
   state: UserIssueState;
+  statusMenu?: MenuControl;
 }): ReactNode {
   const queryClient = useQueryClient();
   const [editingTitle, setEditingTitle] = useState(false);
@@ -140,7 +153,8 @@ export function IssueHeader({
   const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
   const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
   const releaseClaim = useKeyedWrite({
-    method: "DELETE",
+    request: () => claimReleaseRequest(issue.key),
+    target: () => undefined,
     write: (_variables, bounds) => api.releaseIssueClaim(issue.key, bounds),
     inline: true,
     label: () => `Claim on ${issue.key} released`,
@@ -247,8 +261,8 @@ export function IssueHeader({
   const statusSavingId = useId();
   const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
   const shownStatus = pendingStatus ?? issue.status;
-  const [statusOpen, setStatusOpen] = useState(false);
   const statusHeld = isClosed || statusBusy;
+  const [statusOpen, setStatusOpen] = useMenuOpen(statusMenu, statusHeld);
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
   const waitingForHuman = waitingOnHuman(openAsks);
@@ -313,6 +327,18 @@ export function IssueHeader({
     drafts.discardParent();
     setParentEditing(false);
   };
+  const pinFailure = writeFailure(
+    updateState,
+    "the pin status",
+    "saved",
+    "Could not save pin status."
+  );
+  const releaseFailure = writeFailure(
+    releaseClaim,
+    "the release of this claim",
+    "made",
+    "Could not release this claim."
+  );
   const parentSaveFailed = updateIssue.isError && updateIssue.variables?.parent !== undefined;
   const parentError =
     updateIssue.error instanceof SendStoppedError
@@ -452,7 +478,7 @@ export function IssueHeader({
           className="flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 md:w-auto"
           data-testid="issue-state-actions"
         >
-          <div className={headerGroup} data-testid="issue-state">
+          <div className={`${headerGroup} ${CLEARANCE_FOR_28}`} data-testid="issue-state">
             {}
             <StatusSelectPill status={shownStatus}>
               {(label) => (
@@ -460,16 +486,18 @@ export function IssueHeader({
                   ariaDisabled={statusHeld}
                   chevron={false}
                   emptyMessage="No status matches that."
+                  menuKeys
                   label="Status"
                   marks={statusMarks(shownStatus)}
                   mode="single"
-                  onOpenChange={(next) => setStatusOpen(next && !statusHeld)}
+                  onOpenChange={setStatusOpen}
                   onPick={(picked) => {
                     if (!statusHeld && picked !== shownStatus) requestStatus(picked);
                   }}
                   open={statusOpen}
                   optionLabel={statusText}
                   options={selectableStatuses}
+                  restoreFocusTo={statusMenu.restoreFocusTo}
                   searchLabel="Search statuses"
                   triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
                   triggerDescribedBy={statusSaving ? statusSavingId : undefined}
@@ -483,6 +511,7 @@ export function IssueHeader({
               disabled={isClosed || updateIssue.isPending}
               issueKey={issue.key}
               write={priorityWrite}
+              {...priorityMenu}
             />
             <AssigneeControl
               assignee={issue.assignee}
@@ -495,12 +524,17 @@ export function IssueHeader({
               <ApprovalChip
                 artifact={documentArtifact}
                 layout="contents"
+                pageVersion={documentPageVersion}
                 showActions={showApprovalActions}
                 variant="header"
               />
             )}
             {entries.length === 0 ? null : (
-              <ApprovalSteps entries={entries} primaryArtifactId={issue.primary_artifact_id} />
+              <ApprovalSteps
+                entries={entries}
+                primaryArtifactId={issue.primary_artifact_id}
+                primaryPageVersion={documentPageVersion}
+              />
             )}
           </div>
           {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the group took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the group (`armOnPress`), so the group needs no role of its own. */}
@@ -670,7 +704,7 @@ export function IssueHeader({
               .map((row) => (
                 <HeaderDetailsRow id={row.id} key={row.id} label={row.label}>
                   <CappedGroup
-                    className="flex min-w-0 flex-col items-start gap-1"
+                    className={`flex min-w-0 flex-col items-start gap-1 ${pressClearanceMore}`}
                     label={row.label.toLowerCase()}
                     name={row.id}
                   >
@@ -728,10 +762,8 @@ export function IssueHeader({
       ) : null}
       {updateState.isError ? (
         <QueryError
-          message={
-            stoppedNote(updateState, "the pin status", "saved") ?? "Could not save pin status."
-          }
-          onRetry={() => pinGuard.retryLast(updateState)}
+          message={pinFailure.message}
+          onRetry={pinFailure.retryable ? () => pinGuard.retryLast(updateState) : undefined}
           retrying={updateState.isPending}
         />
       ) : null}
@@ -744,11 +776,8 @@ export function IssueHeader({
       ) : null}
       {releaseClaim.isError ? (
         <QueryError
-          message={
-            stoppedNote(releaseClaim, "the release of this claim", "made") ??
-            "Could not release this claim."
-          }
-          onRetry={releaseClaim.retry}
+          message={releaseFailure.message}
+          onRetry={releaseFailure.retryable ? releaseClaim.retry : undefined}
           retrying={releaseClaim.isPending}
         />
       ) : null}

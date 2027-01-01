@@ -337,28 +337,16 @@ func docUpdatesTuplesRead(t *testing.T, database *store.Store) int64 {
 	if _, err := database.Pool.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
 		t.Fatalf("flush the test connection's statistics: %v", err)
 	}
-	read := func() int64 {
-		var n int64
-		if err := database.Pool.QueryRow(ctx, `
-			select coalesce(t.seq_tup_read, 0) + coalesce((
-				select sum(i.idx_tup_read) from pg_stat_user_indexes i where i.relid = t.relid
-			), 0)::bigint
-			from pg_stat_user_tables t where t.relname = 'doc_updates'
-		`).Scan(&n); err != nil {
-			t.Fatalf("read doc_updates statistics: %v", err)
-		}
-		return n
+	var n int64
+	if err := database.Pool.QueryRow(ctx, `
+		select coalesce(t.seq_tup_read, 0) + coalesce((
+			select sum(i.idx_tup_read) from pg_stat_user_indexes i where i.relid = t.relid
+		), 0)::bigint
+		from pg_stat_user_tables t where t.relname = 'doc_updates'
+	`).Scan(&n); err != nil {
+		t.Fatalf("read doc_updates statistics: %v", err)
 	}
-	last := read()
-	for range 20 {
-		time.Sleep(100 * time.Millisecond)
-		now := read()
-		if now == last {
-			return now
-		}
-		last = now
-	}
-	return last
+	return n
 }
 
 func (s *Service) compactionSweepTick(ctx context.Context, leases duty.Leases) {

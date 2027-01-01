@@ -2332,9 +2332,10 @@ async function clientWrites(): Promise<ClientWrite[]> {
   return [...writes.values()];
 }
 
-const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
+const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   issue: "issue",
   updateIssue: "issue-update",
+  closeIssue: "issue-update",
   changeIssueStatus: "issue-update",
   dryRunStatusChange: "issue-update",
   claimIssue: "claim",
@@ -2342,8 +2343,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   ask: "ask",
   artifactAsk: "ask",
   editAsk: "edit-ask",
-  resolveAsk: "resolve-ask",
-  answerAsk: "answer",
+  resolveAsk: ["answer", "resolve-ask"],
+  answerAsk: ["answer", "resolve-ask"],
   followAsk: "follow",
   unfollowAsk: "unfollow",
   followCommentThread: "follow",
@@ -2388,7 +2389,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   addLensFinding: "finding",
   writeRisk: "risk",
   writeConstraint: "constraint",
-  applyConversationNodes: "requirement",
+  applyConversationNodes: ["requirement", "check"],
   writePointer: "pointer",
   writeNodeState: "state",
   settleNode: "settle",
@@ -2398,12 +2399,10 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   deliveryRankAcross: "delivery-rank",
   deliveryRank: "delivery-rank",
   syncArchitectureSources: "architecture-sync",
-  syncArchitectureSource: "architecture-sync",
   deliveryReply: "message",
   sendRoute: "comment",
   acceptMessageDelivery: "api",
   acceptCommentDelivery: "api",
-  nameArtifactVersion: "api",
   reportWorkflowRun: "api",
   reportUnsubscribeRequest: "api",
   writePersonWait: "api",
@@ -2419,7 +2418,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
   const calls = [...new Set<string>(writes.map(({ call }) => call))].sort();
   expect(calls).toEqual(Object.keys(COMMAND_OF).sort());
   const shapes = writes.map(({ method, target }) => `${method} ${target}`);
-  expect(shapes).toContain("POST /api/v1/projects/DSP/architecture-source/sync");
+  expect(shapes).toContain("POST /api/v2/projects/DSP/architecture-syncs");
 
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
@@ -2439,7 +2438,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: call === "applyConversationNodes" ? ["requirement", "check"] : [command],
+      commands: [command].flat(),
       methodNamed: true,
     });
   }
