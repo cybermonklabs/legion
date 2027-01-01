@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/natsproof"
 )
 
 func goldensWithAccounts(t *testing.T) map[string]string {
@@ -34,7 +33,7 @@ const newServers = "authorization-native.golden"
 func requireCompared(t *testing.T, text string) {
 	t.Helper()
 	hub, _ := answeringHub(t, named(t, configMap, text), nil)
-	_, err := natsproof.Compare(testwait.Context(t), hub)
+	_, err := compare(testwait.Context(t), hub)
 	require.NoError(t, err)
 }
 

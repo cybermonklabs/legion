@@ -154,6 +154,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 			a.MergeBotRunnerGoogleServiceAccount = "runner@example.iam.gserviceaccount.com"
 		}},
 		{"natsUrl", func(a *gcp.DispatchArgs) { a.NatsUrl = pulumi.String("nats://example-hub.example-tailnet.ts.net:4222") }},
+		{"nativeNatsUrls", func(a *gcp.DispatchArgs) { a.NativeNatsUrls = []string{"nats://one.example:4222"} }},
 		{"ownReplyInbox", func(a *gcp.DispatchArgs) { a.OwnReplyInbox = true }},
 		{"roleDelivery", func(a *gcp.DispatchArgs) { a.RoleDelivery = "listener" }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {

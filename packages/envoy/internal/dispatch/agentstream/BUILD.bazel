@@ -8,10 +8,12 @@ go_library(
         "agentstream.go",
         "history.go",
         "memory.go",
+        "pair.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/agentstream",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -20,7 +22,10 @@ go_library(
 
 go_test(
     name = "agentstream_test",
-    srcs = ["agentstream_test.go"],
+    srcs = [
+        "agentstream_test.go",
+        "pair_test.go",
+    ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/agentstream/agentstream_test.tsv",
     data = [
         "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
