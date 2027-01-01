@@ -1,0 +1,14 @@
+kind: Fixed
+body: >-
+  `merge-bot-check build-time` records when its read began and answers UNKNOWN for a window that
+  had not ended then, and it counts the build service's runs of main (`main_runs`) as launches of
+  the journal, not as group runs. `staging` with a window accepts a lost run, or a last run that no
+  verdict rests on, whose job was cancelled or lost its runner before "Build and test" started.
+  `build-run` and `group-targets` read the base from `--build_metadata=BASE_SHA` as well as from
+  `LEGION_BASE_SHA`, refuse a BEP that names two bases, and accept no staged base file when the base
+  came as metadata. They ask for what the planner builds: no `test_suite` rule, the tests a suite
+  names (manual ones included, with the suite's tag filter), and, in `build-run`, no target that is
+  not a test and that the run's plan dropped as incompatible.
+time: 2027-01-01T15:36:41Z
+custom:
+  Issue: INFRA-7964
