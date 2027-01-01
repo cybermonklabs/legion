@@ -1,0 +1,28 @@
+diff --git a/packages/claude-envoy/src/host-records-proof.ts b/packages/claude-envoy/src/host-records-proof.ts
+index aabf6e6cb16..70f472d9969 100644
+--- a/packages/claude-envoy/src/host-records-proof.ts
++++ b/packages/claude-envoy/src/host-records-proof.ts
+@@ -25,6 +25,7 @@ export type HostRecordsProofOperation =
+   | "mod-before-next"
+   | "mod-after-next"
+   | "unknown-line"
++  | "unknown-write"
+   | "mod-moves"
+ export interface HostRecordsProofPoint {
+   readonly binding?: Binding
+diff --git a/packages/claude-envoy/src/mod-session.ts b/packages/claude-envoy/src/mod-session.ts
+index c76eb2c012c..10a27c4f78c 100644
+--- a/packages/claude-envoy/src/mod-session.ts
++++ b/packages/claude-envoy/src/mod-session.ts
+@@ -696,7 +696,10 @@ export function modSession(options: ModSessionOptions): ModSession {
+     async attributeRow(arrived) {
+       const row = attributions.get(arrived.token)
+       if (row === undefined) {
+-        await hostRecordsProof("unknown-line", arrived.phase === "after-write" ? { uuid: arrived.uuid } : {})
++        await hostRecordsProof(
++          arrived.phase === "before-write" ? "unknown-write" : "unknown-line",
++          arrived.phase === "after-write" ? { uuid: arrived.uuid } : {},
++        )
+         return { saved: false }
+       }
+       if (arrived.phase === "before-write")

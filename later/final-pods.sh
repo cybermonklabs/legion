@@ -823,9 +823,9 @@ if 'taskScope: true' not in read[host_spec]:
 if host == 'pi':
     if 'OMP_SESSION_EXCLUSIVE: "1"' not in read[agent_spec]:
         problems.append('the driver starts Oh My Pi without OMP_SESSION_EXCLUSIVE=1')
-    # `omp --version` prints omp/18.18.6 for the release 18.18.6-sami.<date>, so a runner that compares the whole pin refuses the image it just built.
+    # Release 18 prints omp/18.18.6 for 18.18.6-sami.<date>, so a runner that compares the whole pin refuses that image. Release 19.9.0 prints the whole version.
     omp_version = read[omp_spec].strip().rpartition('@')[2]
-    if '-' in omp_version and re.search(r'omp_version=\$\{omp_version##\*@\}\n\s*tr [^\n]* -e "\$omp_version" ', read[runner_spec]):
+    if omp_version.startswith('18.') and '-' in omp_version and re.search(r'omp_version=\$\{omp_version##\*@\}\n\s*tr [^\n]* -e "\$omp_version" ', read[runner_spec]):
         problems.append(f"host-records-pod-kind.sh compares what `omp --version` prints ({omp_version.split('-')[0]}) with the whole pin "
                         f'({omp_version}), so every Pi row ends with exit 2 after the image build')
 if host == 'claude':
