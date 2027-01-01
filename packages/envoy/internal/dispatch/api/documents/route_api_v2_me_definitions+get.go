@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -14,13 +15,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightOwn,
 		Read:  core.ReadNoHistory,
 		Description: "GET /definitions takes the place of this route. The caller's own definitions (POST /definitions), one page of them, the newest first: {items, total, " +
-			"limit, offset}, items limit definitions (1 to 200, default 50) from offset, and total how many the caller has; " +
-			"no other person's. It needs the person scope.",
+			"limit, offset, next}, items at most limit definitions (0 to 200, default 50), and total how many the caller has, which " +
+			"limit=0 answers alone; no other person's. " + core.NextPageOrOffsetText + " It needs the person scope.",
 		Handler:  (&Server{Server: s}).listMyDefinitions,
 		Resource: "definitions", Kind: routing.KindCollection,
 		Query:       myDefinitionsQuery{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[graphkit.DefinitionRead]{}},
-		Refusals:    core.ListRefusals(core.ActingSessionMismatchRefusal),
+		List:        routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true},
+		Orders:      []keyset.Order{graphkit.DefinitionsNewestFirst},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.NextPage[graphkit.DefinitionRead]{}},
+		Refusals:    core.NextPageOrOffsetRefusals(core.ActingSessionMismatchRefusal),
 		RefusalForm: routing.RefusalProblem,
 	}
 })

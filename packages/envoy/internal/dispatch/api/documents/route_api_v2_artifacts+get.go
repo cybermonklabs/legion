@@ -13,11 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type artifactsV2Query struct {
 	core.AsOfQuery      `dispatch:"private"`
+	routing.ListQuery   `dispatch:"private"`
 	artifactListInclude `dispatch:"private"`
 	Issue               string   `query:"issue"`
 	Project             string   `query:"project"`
@@ -27,7 +29,6 @@ type artifactsV2Query struct {
 	Slug                string   `query:"slug"`
 	Reference           *string  `query:"reference"`
 	IncludeDeleted      bool     `query:"include_deleted"`
-	Limit               int      `query:"limit"`
 }
 
 var artifactListBounds = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
@@ -73,9 +74,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"reference=<text>, with project= alone, keeps standing artifacts of any kind whose id, slug or file name equals the text. " +
 			ArtifactIncludeText + " A document whose text cannot be read fails the whole read, and is never listed without its markdown. A deleted document is left out; include_deleted=true lists it too, with its deleted_at and " +
 			"deleted_by and neither text nor blocks, whatever include= asks. agent= takes neither include= nor include_deleted=. " +
-			fmt.Sprintf("Answers {items, total}: items holds the first limit artifacts, %d to %d (default %d), or %s, and total counts all of them; limit=0 answers that count alone. "+
-				"The list has no second page, and ids= that names more artifacts than limit is 400 CAP_EXCEEDED. ",
+			fmt.Sprintf("Answers {items, total, next}: items holds at most limit artifacts, %d to %d (default %d), or %s, and total counts all of them; limit=0 answers that count alone. ",
 				least, most, fallback, routing.IncludedPageText(artifactListBounds, []string{"text", "blocks"})) +
+			core.NextPageText + " ids= that names more artifacts than limit has a next page too, and is not refused. " +
 			"404 ISSUE_NOT_FOUND for an issue and 404 PROJECT_NOT_FOUND for a project that does not exist or that the caller may not see. A session that Dispatch holds no file of, or whose conversation the " +
 			"caller may not read, answers the empty list, and the list of a conversation without slug= needs the person scope.",
 		Resource: "artifacts", Kind: routing.KindCollection, Key: "{id}",
@@ -96,13 +97,14 @@ func artifactListRow(pattern string) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: pattern, Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Resource: "artifacts", Kind: routing.KindCollection, Key: "{id}",
-		List:  artifactListBounds,
-		Shape: artifactListShape,
+		List:   artifactListBounds,
+		Orders: []keyset.Order{core.ByCreation},
+		Shape:  artifactListShape,
 	}
 }
 
 func artifactListRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	refusals := documentAtACutRefusals(append(more, core.UndeclaredKeyRefusal, core.LimitRefusal, core.FormNotServedAtACutRefusal)...)
+	refusals := documentAtACutRefusals(core.NextPageRefusals(append(more, core.FormNotServedAtACutRefusal)...)...)
 	return slices.DeleteFunc(refusals, func(refusal apicode.Refusal) bool { return refusal == core.DocumentPointerBrokenRefusal })
 }
 
@@ -145,11 +147,9 @@ func (s *Server) agentListRow() core.RouteRow {
 		"nor is one removed since, whose removal deleted its row. At a cut a list with no slug is 400 "+contracts.DispatchAsOfNotServed+".")
 	row.AbsentFields, row.Shape.Refusals = []asof.AbsentField{}, nil
 	row.Authorities = []routing.AuthorityRule{agentArtifactListAuthority}
-	row.Refusals = []apicode.Refusal{
-		core.UndeclaredKeyRefusal, core.LimitRefusal, valueInvalidRefusal, core.ActingSessionMismatchRefusal,
+	row.Refusals = core.NextPageRefusals(valueInvalidRefusal, core.ActingSessionMismatchRefusal,
 		core.FormNotServedAtACutRefusal,
-		{Condition: apicode.AgentArtifactListWithoutPersonScope, Code: apicode.OAuthScopeRequired},
-	}
+		apicode.Refusal{Condition: apicode.AgentArtifactListWithoutPersonScope, Code: apicode.OAuthScopeRequired})
 	return row
 }
 

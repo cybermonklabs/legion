@@ -16,8 +16,19 @@ type LogPage[T any] struct {
 	Offset int  `json:"offset"`
 }
 
+// NextPage is one page of a list, and the address of the page behind it.
+type NextPage[T any] struct {
+	Page[T] `dispatch:"private"`
+	Next    *string `json:"next" description:"The address of the next page, to be sent as it stands, or null on the last page and with limit=0."`
+}
+
 func NewPage[T any](items []T, total int, query PageQuery) Page[T] {
 	return routing.NewPage(items, total, query)
+}
+
+// NewNextPage is the page that NewPage answers, with the address of the page behind it or nil on the last one.
+func NewNextPage[T any](items []T, total int, query PageQuery, next *string) NextPage[T] {
+	return NextPage[T]{Page: NewPage(items, total, query), Next: next}
 }
 
 func PageOf[T any](items []T, query PageQuery) Page[T] {

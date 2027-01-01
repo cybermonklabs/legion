@@ -387,13 +387,14 @@ func (s *Server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person stri
 }
 
 type definitionsQuery struct {
-	Limit int `query:"limit"`
+	routing.ListQuery `dispatch:"private"`
 }
 
-// DefinitionList is the newest of a person's definitions, and how many the person has.
+// DefinitionList is one page of a person's definitions, how many the person has, and the address of the next page.
 type DefinitionList struct {
 	Items []graphkit.DefinitionRead `json:"items"`
 	Total int                       `json:"total"`
+	Next  *string                   `json:"next" description:"The address of the next page, to be sent as it stands, or null on the last page and with limit=0."`
 }
 
 func (s *Server) listDefinitions(w http.ResponseWriter, r *http.Request) {
@@ -401,12 +402,12 @@ func (s *Server) listDefinitions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items, total, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, core.PageQuery{Limit: core.V2Query[definitionsQuery](r).Limit})
+	items, total, next, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, *core.V2Page(r), 0)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, DefinitionList{Items: items, Total: total})
+	routing.WriteJSON(w, http.StatusOK, DefinitionList{Items: items, Total: total, Next: next})
 }
 
 func (s *Server) getDefinition(w http.ResponseWriter, r *http.Request) {

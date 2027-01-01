@@ -17,10 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// ArtifactsV2 is the start of a list of artifacts, and how many the whole list holds.
+// ArtifactsV2 is one page of a list of artifacts, how many the whole list holds, and the address of the next page.
 type ArtifactsV2 struct {
 	Items []documentkit.ArtifactV2 `json:"items"`
 	Total int                      `json:"total"`
+	Next  *string                  `json:"next" description:"The address of the next page, to be sent as it stands, or null on the last page and with limit=0."`
 }
 
 type artifactListInclude struct {
@@ -29,35 +30,35 @@ type artifactListInclude struct {
 
 type issueListedArtifactsQuery struct {
 	core.AsOfQuery      `dispatch:"private"`
+	routing.ListQuery   `dispatch:"private"`
 	artifactListInclude `dispatch:"private"`
 	Slug                string `query:"slug"`
 	IncludeDeleted      bool   `query:"include_deleted"`
-	Limit               int    `query:"limit"`
 }
 
 type projectListedArtifactsQuery struct {
 	core.AsOfQuery      `dispatch:"private"`
+	routing.ListQuery   `dispatch:"private"`
 	artifactListInclude `dispatch:"private"`
 	Issue               QueryFilter[string] `query:"issue" enum:"none"`
 	IssueSpecs          bool                `query:"issue_specs" default:"true"`
 	Slug                string              `query:"slug"`
 	Reference           *string             `query:"reference"`
 	IncludeDeleted      bool                `query:"include_deleted"`
-	Limit               int                 `query:"limit"`
 }
 
 type agentListedArtifactsQuery struct {
-	core.AsOfQuery `dispatch:"private"`
-	Slug           string `query:"slug"`
-	Limit          int    `query:"limit"`
+	core.AsOfQuery    `dispatch:"private"`
+	routing.ListQuery `dispatch:"private"`
+	Slug              string `query:"slug"`
 }
 
 type namedArtifactsQuery struct {
 	core.AsOfQuery      `dispatch:"private"`
+	routing.ListQuery   `dispatch:"private"`
 	artifactListInclude `dispatch:"private"`
 	IDs                 []string `query:"ids,comma"`
 	IncludeDeleted      bool     `query:"include_deleted"`
-	Limit               int      `query:"limit"`
 }
 
 func (s *Server) listArtifactsOfIssue(w http.ResponseWriter, r *http.Request) {
@@ -105,7 +106,7 @@ func (s *Server) listArtifactsNamed(w http.ResponseWriter, r *http.Request) {
 	if core.RefuseAtCut(w, r, refuseListTextAtCut(r.Context(), filters.include)) {
 		return
 	}
-	ids, err := namedArtifactIDs(query.IDs, query.Limit)
+	ids, err := namedArtifactIDs(query.IDs)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -118,7 +119,7 @@ func (s *Server) listArtifactsNamed(w http.ResponseWriter, r *http.Request) {
 	s.answerArtifacts(w, r, list, filters)
 }
 
-func namedArtifactIDs(named []string, limit int) ([]string, error) {
+func namedArtifactIDs(named []string) ([]string, error) {
 	if slices.Contains(named, "") {
 		return nil, core.InputErrorf("ids", apicode.InvalidInput, "ids holds an empty id: it takes the ids of artifacts, with a comma between two")
 	}
@@ -135,15 +136,12 @@ func namedArtifactIDs(named []string, limit int) ([]string, error) {
 			ids = append(ids, id)
 		}
 	}
-	if limit > 0 && len(ids) > limit {
-		return nil, apiform.CountExceeded(apicode.CapExceeded, "ids", len(ids), limit)
-	}
 	return ids, nil
 }
 
 func (s *Server) answerArtifacts(w http.ResponseWriter, r *http.Request, list ArtifactList, filters artifactFilters) {
-	if items, total, ok := s.listedArtifacts(w, r, list, filters.page, filters.include); ok {
-		routing.WriteJSON(w, http.StatusOK, ArtifactsV2{Items: items, Total: total})
+	if listed, ok := s.listedArtifacts(w, r, list, filters.page.Offset, filters.include); ok {
+		routing.WriteJSON(w, http.StatusOK, listed)
 	}
 }
 

@@ -62,6 +62,7 @@ type (
 	MessageRecovery         = wirekit.MessageRecovery
 	MountKey                = wirekit.MountKey
 	NameSteps               = wirekit.NameSteps
+	NextPage[T any]         = wirekit.NextPage[T]
 	NodeOperationWritten    = wirekit.NodeOperationWritten
 	NodeOperationsRecovery  = wirekit.NodeOperationsRecovery
 	NodeOperationsWritten   = wirekit.NodeOperationsWritten
@@ -419,6 +420,10 @@ func MembersDeclaredBy(t reflect.Type) map[string]struct{} {
 
 func MissingRowV1(arg0 string) error {
 	return wirekit.MissingRowV1(arg0)
+}
+
+func NewNextPage[T any](items []T, total int, query wirekit.PageQuery, next *string) wirekit.NextPage[T] {
+	return wirekit.NewNextPage[T](items, total, query, next)
 }
 
 func NewPage[T any](items []T, total int, query wirekit.PageQuery) wirekit.Page[T] {

@@ -146,15 +146,16 @@ var (
 	PositionMalformed = shared("position malformed", PositionInvalid)
 )
 
-// The conditions of the lists of issues' continuations (GET /api/v2/issues and GET
-// /api/v2/projects/{key}/issues).
+// The conditions of a list's page_token, which holds a place of the list or, on the lists of issues (GET
+// /api/v2/issues and GET /api/v2/projects/{key}/issues), names a continuation.
 var (
 	// OffsetBesideContinuation is a query that holds the key offset, whatever its value, beside
 	// page_token or beside continuation=true.
 	OffsetBesideContinuation = Condition{"offset beside a continuation"}
 	// PageTokenUnreadable is a page_token that does not decode or whose version is not this
-	// server's, that names no continuation, or whose continuation is of another expiry, another
-	// route or another project path, or a place that is not above 0 and below the list's total.
+	// server's, that another path made, that names no continuation, or whose continuation is of
+	// another expiry, another route or another project path, or a place that is not above 0 and
+	// below the list's total.
 	PageTokenUnreadable = shared("page token unreadable", PageTokenInvalid)
 	// ContinuationExpired is a page_token whose expiry, or whose continuation's expires_at, is at
 	// or before the database's now(), whose continuation names a project the caller does not see
@@ -163,9 +164,9 @@ var (
 	// ContinuationOfAnotherCaller is a page_token whose continuation another key owner made
 	// (requestKeyLogin).
 	ContinuationOfAnotherCaller = Condition{"continuation of another caller"}
-	// ContinuationOfOtherFilters is a page_token whose continuation's filter digest is not the
-	// request's: another filter value, another option moved or include, or one key's values in
-	// another order.
+	// ContinuationOfOtherFilters is a page_token whose filter digest, or whose continuation's, is
+	// not the request's: another filter value, another sort, another option moved or include, or
+	// one key's values in another order.
 	ContinuationOfOtherFilters = shared("continuation of other filters", PageTokenFilters)
 )
 

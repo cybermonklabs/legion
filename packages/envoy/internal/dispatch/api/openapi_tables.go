@@ -113,6 +113,10 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(documents.MyReviewsRead{}):           "MyReviewsResponse",
 	reflect.TypeOf(core.Page[documents.MyReviewRead]{}): "PageOfMyReviewRow",
 
+	reflect.TypeOf(core.NextPage[documentkit.ArtifactV2]{}):  "PageOfArtifactV2",
+	reflect.TypeOf(core.NextPage[graphkit.DefinitionRead]{}): "PageOfDefinitionRead",
+	reflect.TypeOf(core.NextPage[model.Version]{}):           "PageOfVersion",
+
 	reflect.TypeOf(displaymodel.ReferencedByWithTree{}):     "ReferencedBy",
 	reflect.TypeOf(displaymodel.SessionAnswerWithTrees{}):   "SessionAnswer",
 	reflect.TypeOf(displaymodel.SessionAnswerAskWithTree{}): "SessionAnswerAsk",

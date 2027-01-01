@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -29,19 +30,21 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"reference= result. " + ArtifactIncludeText + " A deleted document is left out; " +
 			"include_deleted=true lists it too, with its deleted_at and deleted_by and neither text nor blocks, whatever " +
 			"include= asks, beside issue= or without it, and a value other than true or false is 400 INVALID_QUERY. " +
-			core.IncludedPageLimitText(V2ArtifactList, projectArtifactsV2Query{}) + " 404 " +
+			core.IncludedPageLimitText(artifactListBounds, projectArtifactsV2Query{}) +
+			" limit=0 answers the count alone. {items, total, limit, offset, next}. " + core.NextPageOrOffsetText + " 404 " +
 			"PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  (&Server{Server: s}).listProjectArtifactsV2,
 		Resource: "artifacts", Kind: routing.KindCollection, Key: "{id}",
-		Query: projectArtifactsV2Query{},
-		List:  V2ArtifactList,
+		Query:  projectArtifactsV2Query{},
+		List:   artifactListBounds,
+		Orders: []keyset.Order{core.ByCreation},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.Page[documentkit.ArtifactV2]{},
+			Status: http.StatusOK, Response: core.NextPage[documentkit.ArtifactV2]{},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: OutsideSchemaText{}}},
 		},
 		DocumentOwner: routing.DocumentOwnerProject,
 		AbsentFields:  slices.Concat(asof.DocumentFields("/items/*"), asof.BlockFields("/items/*/blocks/*")),
-		Refusals:      documentAtACutRefusals(core.ListRefusals(core.ProjectMissingRefusal, core.FormNotServedAtACutRefusal)...),
+		Refusals:      documentAtACutRefusals(core.NextPageOrOffsetRefusals(core.ProjectMissingRefusal, core.FormNotServedAtACutRefusal)...),
 		RefusalForm:   routing.RefusalProblem,
 	}
 })

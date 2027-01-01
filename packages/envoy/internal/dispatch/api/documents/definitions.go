@@ -10,6 +10,7 @@ import (
 
 type myDefinitionsQuery struct {
 	core.PageQuery `dispatch:"private"`
+	PageToken      *string `query:"page_token"`
 }
 
 func (s *Server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
@@ -18,10 +19,10 @@ func (s *Server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[myDefinitionsQuery](r).PageQuery
-	items, total, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, query)
+	items, total, next, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, *core.V2Page(r), query.Offset)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
+	routing.WriteJSON(w, http.StatusOK, core.NewNextPage(items, total, query, next))
 }

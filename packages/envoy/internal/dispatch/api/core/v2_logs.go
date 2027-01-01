@@ -33,6 +33,22 @@ func ListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{UndeclaredKeyRefusal, LimitRefusal, OffsetRefusal}, more...)
 }
 
+// NextPageRefusals are the refusals of a list that names its next page and takes no offset.
+func NextPageRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append([]apicode.Refusal{
+		UndeclaredKeyRefusal, LimitRefusal,
+		{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
+		{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
+	}, more...)
+}
+
+// NextPageOrOffsetRefusals are the refusals of a list that names its next page and still takes an offset.
+func NextPageOrOffsetRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return NextPageRefusals(append([]apicode.Refusal{
+		OffsetRefusal, {Condition: apicode.OffsetBesideContinuation, Code: apicode.PageTokenOffset},
+	}, more...)...)
+}
+
 var (
 	SeqPosition = routing.PositionField{Field: "seq", Type: routing.PositionInteger}
 )

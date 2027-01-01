@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -130,37 +131,40 @@ func ReadingAs(credential string) string {
 	return `with reading as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as viewer) `
 }
 
+// DefinitionsNewestFirst is the order of a person's definitions. No change moves a definition in it.
+var DefinitionsNewestFirst = core.ByCreation.Reversed()
+
 // DefinitionsOf reads one page of the definitions that a person keeps and the request's caller may
-// see, the newest first, and how many there are. Each statement decides the access in its own snapshot.
-func (s *Server) DefinitionsOf(ctx context.Context, person string, page core.PageQuery) (items []DefinitionRead, total int, err error) {
+// see, the newest first, how many there are, and the address of the next page.
+func (s *Server) DefinitionsOf(ctx context.Context, person string, page keyset.Page, offset int) (items []DefinitionRead, total int, next *string, err error) {
 	credential, err := core.CredentialArgumentIn(ctx)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	kept := ` from definitions where person = $1 and ` + core.DefinitionVisible("definitions", ReadingViewer)
-	rows, err := s.Deps.Store.Pool.Query(ctx, ReadingAs("$3")+`select `+DefinitionColumns+`, (select count(*)`+kept+`)`+kept+`
-		order by created_at desc, id desc limit $4 offset $5`,
-		person, conversationkit.IntervalOf(core.SideQuestionWait), credential, page.Limit, page.Offset)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
 	items = []DefinitionRead{}
-	for rows.Next() {
-		read, err := ScanDefinition(rows, &total)
-		if err != nil {
-			return nil, 0, err
+	err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, ReadingAs("$2")+`select count(*)`+kept, person, credential).Scan(&total); err != nil || page.Limit == 0 {
+			return err
 		}
-		items = append(items, read)
+		arguments := []any{person, conversationkit.IntervalOf(core.SideQuestionWait), credential, page.Fetch(), offset}
+		if page.After != nil {
+			kept += ` and ` + DefinitionsNewestFirst.After(len(arguments)+1)
+			arguments = append(arguments, DefinitionsNewestFirst.Arguments(page.After)...)
+		}
+		rows, err := tx.Query(ctx, ReadingAs("$3")+`select `+DefinitionColumns+kept+`
+			order by `+DefinitionsNewestFirst.Terms()+` limit $4 offset $5`, arguments...)
+		if err != nil {
+			return err
+		}
+		items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (DefinitionRead, error) { return ScanDefinition(row) })
+		return err
+	})
+	if err != nil {
+		return nil, 0, nil, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
-	if len(items) == 0 && (page.Limit == 0 || page.Offset > 0) {
-		err = s.Deps.Store.Pool.QueryRow(ctx, ReadingAs("$2")+`select count(*) from definitions where person = $1 and `+
-			core.DefinitionVisible("definitions", ReadingViewer), person, credential).Scan(&total)
-	}
-	return items, total, err
+	items, next = keyset.Cut(page, items, func(read DefinitionRead) keyset.Place { return core.CreationPlace(read.CreatedAt, read.ID) })
+	return items, total, next, nil
 }
 
 // DefinitionOf reads the definition id that a person keeps and the request's caller may see. The

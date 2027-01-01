@@ -226,8 +226,7 @@ func TestTheListOfArtifactsRefusesAQueryInDoubt(t *testing.T) {
 		{"project=TEST&limit=-1", http.StatusBadRequest, "INVALID_LIMIT", nil},
 		{"issue=TEST-9999", http.StatusNotFound, "ISSUE_NOT_FOUND", nil},
 		{"project=NOSUCH", http.StatusNotFound, "PROJECT_NOT_FOUND", nil},
-		{ids(51), http.StatusBadRequest, "CAP_EXCEEDED", []string{"ids", "51", "50"}},
-		{ids(21) + "&include=text", http.StatusBadRequest, "CAP_EXCEEDED", []string{"ids", "21", "20"}},
+		{ids(257), http.StatusBadRequest, "CAP_EXCEEDED", []string{"ids", "257", "256"}},
 		{ids(257) + "&limit=0", http.StatusBadRequest, "CAP_EXCEEDED", []string{"ids", "256"}},
 	} {
 		answer := apitest.DispatchRequest(t, world.handler, http.MethodGet, "/api/v2/artifacts?"+refused.query, nil, "alice")

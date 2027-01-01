@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 
 	"github.com/jackc/pgx/v5"
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
@@ -107,6 +108,7 @@ const artifactChangesText = "both versions read " +
 type artifactListV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
+	PageToken      *string  `query:"page_token"`
 	Slug           string   `query:"slug"`
 	IncludeDeleted bool     `query:"include_deleted"`
 	Include        []string `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
@@ -115,6 +117,7 @@ type artifactListV2Query struct {
 type projectArtifactsV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
+	PageToken      *string                     `query:"page_token"`
 	Issue          routing.QueryFilter[string] `query:"issue"`
 	Slug           string                      `query:"slug"`
 	Reference      *string                     `query:"reference"`
@@ -124,6 +127,7 @@ type projectArtifactsV2Query struct {
 
 type agentArtifactsV2Query struct {
 	core.PageQuery `dispatch:"private"`
+	PageToken      *string           `query:"page_token"`
 	Slug           string            `query:"slug"`
 	Sort           routing.QuerySort `query:"sort" enum:"created_at" default:"created_at"`
 }
@@ -560,11 +564,14 @@ func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 type artifactVersionsV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
+	PageToken      *string           `query:"page_token"`
 	Sort           routing.QuerySort `query:"sort" enum:"number" default:"number"`
 }
 
+var versionsByNumber = keyset.Order{Name: "number", Fixed: true, Columns: []keyset.Column{{SQL: "v.number", Type: keyset.Integer}}}
+
 func (s *Server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[artifactVersionsV2Query](r)
+	query, page := core.V2Query[artifactVersionsV2Query](r), *core.V2Page(r)
 	var ctx context.Context
 	var artifact model.Artifact
 	var total int
@@ -572,21 +579,31 @@ func (s *Server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 	if err := s.readSeenArtifact(r, &ctx, func(b *pgx.Batch, id string) {
 		queueArtifactRow(b, artifactVersionsStatement, id, &artifact, &total)
 	}, func(_ core.Queryer, last *pgx.Batch) error {
-		queueArtifactVersionPage(ctx, last, artifact, query, &versions)
+		if page.Limit > 0 {
+			queueArtifactVersionPage(ctx, last, artifact, query, page, &versions)
+		}
 		return nil
 	}); err != nil {
 		s.writeArtifactReadError(w, r, err)
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, core.NewPage(versions, total, query.PageQuery))
+	versions, next := keyset.Cut(page, versions, func(version model.Version) keyset.Place {
+		return keyset.Place{keyset.IntegerValue(int64(version.Number))}
+	})
+	routing.WriteJSON(w, http.StatusOK, core.NewNextPage(versions, total, query.PageQuery, next))
 }
 
-func queueArtifactVersionPage(ctx context.Context, b *pgx.Batch, artifact model.Artifact, query artifactVersionsV2Query, versions *[]model.Version) {
+func queueArtifactVersionPage(ctx context.Context, b *pgx.Batch, artifact model.Artifact, query artifactVersionsV2Query, page keyset.Page, versions *[]model.Version) {
+	order, _ := routing.OrderNamed([]keyset.Order{versionsByNumber}, query.Sort)
+	behind, arguments := "", []any{artifact.ID, page.Fetch(), query.Offset}
+	if page.After != nil {
+		behind = ` and ` + order.After(len(arguments)+1)
+		arguments = append(arguments, order.Arguments(page.After)...)
+	}
 	b.Queue(`
 		select `+core.VersionColumns+`
-		from artifact_versions v where v.artifact_id = $1
-		order by v.number `+core.SqlDirection(query.Sort)+` limit $2 offset $3`,
-		artifact.ID, query.Limit, query.Offset).Query(func(rows pgx.Rows) error {
+		from artifact_versions v where v.artifact_id = $1`+behind+`
+		order by `+order.Terms()+` limit $2 offset $3`, arguments...).Query(func(rows pgx.Rows) error {
 		authors := core.VersionAuthors{}
 		for rows.Next() {
 			version, err := core.ScanVersion(rows, authors)
@@ -766,8 +783,6 @@ func DocumentUploadRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		apicode.Refusal{Condition: apicode.UploadTextHoldsNUL, Code: apicode.NULCharacter})...)...)
 }
 
-var V2ArtifactList = routing.ListBounds{}
-
 func ArtifactIncludeOf(include []string) documentkit.ArtifactV2Include {
 	return documentkit.ArtifactV2Include{Text: slices.Contains(include, "text"), Blocks: slices.Contains(include, "blocks")}
 }
@@ -849,13 +864,13 @@ func (list *ArtifactList) keepSeen(ctx context.Context, q core.Queryer, path cor
 }
 
 func (s *Server) AnswerArtifactList(w http.ResponseWriter, r *http.Request, list ArtifactList, query core.PageQuery, include []string) {
-	if items, total, ok := s.listedArtifacts(w, r, list, query, include); ok {
-		routing.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
+	if listed, ok := s.listedArtifacts(w, r, list, query.Offset, include); ok {
+		routing.WriteJSON(w, http.StatusOK, core.NewNextPage(listed.Items, listed.Total, query, listed.Next))
 	}
 }
 
-func (s *Server) listedArtifacts(w http.ResponseWriter, r *http.Request, list ArtifactList, query core.PageQuery, include []string) (items []documentkit.ArtifactV2, total int, ok bool) {
-	ctx := r.Context()
+func (s *Server) listedArtifacts(w http.ResponseWriter, r *http.Request, list ArtifactList, offset int, include []string) (ArtifactsV2, bool) {
+	ctx, page := r.Context(), *core.V2Page(r)
 	var read artifactListRead
 	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) (err error) {
 		var viewer model.Viewer
@@ -865,9 +880,10 @@ func (s *Server) listedArtifacts(w http.ResponseWriter, r *http.Request, list Ar
 		if err = list.keepSeen(ctx, tx, r, viewer); err != nil {
 			return err
 		}
-		read, err = list.read(ctx, tx, query)
+		read, err = list.read(ctx, tx, page, offset)
 		return err
 	})
+	var items []documentkit.ArtifactV2
 	if err == nil {
 		items, err = documentkit.Of(s.Server).ArtifactRowsV2(ctx, r, read.artifacts, read.heads, ArtifactIncludeOf(include), asof.ElementsOf("/items"))
 	}
@@ -876,38 +892,52 @@ func (s *Server) listedArtifacts(w http.ResponseWriter, r *http.Request, list Ar
 	}
 	if err != nil {
 		s.WriteArtifactRowsError(w, r, err)
-		return nil, 0, false
+		return ArtifactsV2{}, false
 	}
-	return items, read.total - len(read.artifacts) + len(items), true
+	return ArtifactsV2{Items: items, Total: read.total - len(read.artifacts) + len(items), Next: read.next}, true
 }
 
 type artifactListRead struct {
 	artifacts []model.Artifact
 	heads     map[string]documentkit.ArtifactHead
 	total     int
+	next      *string
 }
 
-func (list ArtifactList) read(ctx context.Context, q core.Queryer, query core.PageQuery) (artifactListRead, error) {
+func placeOfArtifact(artifact model.Artifact) keyset.Place {
+	return core.CreationPlace(artifact.CreatedAt, artifact.ID)
+}
+
+func (list ArtifactList) read(ctx context.Context, q core.Queryer, page keyset.Page, offset int) (artifactListRead, error) {
 	clause := strings.Join(list.conditions, " and ")
 	var read artifactListRead
 	if err := q.QueryRow(ctx, `select count(*) from artifacts where `+clause, list.arguments...).Scan(&read.total); err != nil {
 		return artifactListRead{}, fmt.Errorf("count the artifacts: %w", err)
 	}
-	if query.Limit == 0 {
+	if page.Limit == 0 {
 		return read, nil
 	}
-	direction := core.SqlDirection(list.sort)
-	limit, offset := list.Argument(query.Limit), list.Argument(query.Offset)
+	order := core.ByCreation
+	if list.sort.Descending {
+		order = order.Reversed()
+	}
+	if page.After != nil {
+		clause += " and " + order.After(len(list.arguments)+1)
+		list.arguments = append(list.arguments, order.Arguments(page.After)...)
+	}
+	limit, skipped := list.Argument(page.Fetch()), list.Argument(offset)
 	rows, err := q.Query(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where `+clause+`
-		order by created_at `+direction+`, id `+direction+` limit `+limit+` offset `+offset, list.arguments...)
+		order by `+order.Terms()+` limit `+limit+` offset `+skipped, list.arguments...)
 	if err != nil {
 		return artifactListRead{}, fmt.Errorf("read the artifacts: %w", err)
 	}
-	if read.artifacts, err = documentkit.CollectArtifacts(rows); err != nil {
+	artifacts, err := documentkit.CollectArtifacts(rows)
+	if err != nil {
 		return artifactListRead{}, err
 	}
+	read.artifacts, read.next = keyset.Cut(page, artifacts, placeOfArtifact)
 	read.heads, err = LoadArtifactHeads(ctx, q, documentkit.ArtifactPointers(read.artifacts))
 	return read, err
 }

@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,6 +52,16 @@ var pagedLists = map[string]func(t *testing.T) pagedList{
 		list.noHidden = "a reader sees every issue of one project or none"
 		return list
 	},
+	"/api/v2/agents/{session_id}/artifacts": pagedArtifacts("/api/v2/agents/"+pagedSession+"/artifacts", ofOneConversation, "", pagedSession),
+	"/api/v2/artifacts agent":               pagedArtifacts("/api/v2/artifacts?agent="+pagedSession, ofOneConversation, "", pagedSession),
+	"/api/v2/artifacts ids":                 pagedArtifacts("/api/v2/artifacts?ids="+pagedArtifactIDs(), "", "", ""),
+	"/api/v2/artifacts issue":               pagedArtifacts("/api/v2/artifacts?issue="+pagedIssueKey, ofOneIssue, pagedIssueKey, ""),
+	"/api/v2/artifacts project":             pagedArtifacts("/api/v2/artifacts?project=PAGE", ofOneProject, "", ""),
+	"/api/v2/artifacts/{id}/versions":       pagedVersions,
+	"/api/v2/definitions":                   pagedDefinitions("/api/v2/definitions"),
+	"/api/v2/issues/{key}/artifacts":        pagedArtifacts("/api/v2/issues/"+pagedIssueKey+"/artifacts", ofOneIssue, pagedIssueKey, ""),
+	"/api/v2/me/definitions":                pagedDefinitions("/api/v2/me/definitions"),
+	"/api/v2/projects/{key}/artifacts":      pagedArtifacts("/api/v2/projects/PAGE/artifacts", ofOneProject, "", ""),
 }
 
 var listsWithoutAFixedOrder = map[string]string{
@@ -68,20 +79,14 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/agents/pods",
 	"/api/v2/agents/states",
 	"/api/v2/agents/{session_id}/answers",
-	"/api/v2/agents/{session_id}/artifacts",
 	"/api/v2/agents/{session_id}/messages",
 	"/api/v2/agents/{session_id}/unsubscribe-requests",
-	"/api/v2/artifacts agent",
-	"/api/v2/artifacts ids",
-	"/api/v2/artifacts issue",
-	"/api/v2/artifacts project",
 	"/api/v2/artifacts/{id}/asks",
 	"/api/v2/artifacts/{id}/comments",
 	"/api/v2/artifacts/{id}/events",
 	"/api/v2/artifacts/{id}/references",
 	"/api/v2/artifacts/{id}/reviews",
 	"/api/v2/artifacts/{id}/subscribers",
-	"/api/v2/artifacts/{id}/versions",
 	"/api/v2/asks",
 	"/api/v2/block-links",
 	"/api/v2/broadcasts",
@@ -91,11 +96,9 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/credential-grants",
 	"/api/v2/credential-requests",
 	"/api/v2/dashboard-builds",
-	"/api/v2/definitions",
 	"/api/v2/deploys",
 	"/api/v2/events",
 	"/api/v2/going-actions",
-	"/api/v2/issues/{key}/artifacts",
 	"/api/v2/issues/{key}/ask-threads",
 	"/api/v2/issues/{key}/asks",
 	"/api/v2/issues/{key}/checks",
@@ -119,7 +122,6 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/machine-logins",
 	"/api/v2/me/agent-tokens",
 	"/api/v2/me/answers",
-	"/api/v2/me/definitions",
 	"/api/v2/me/marks",
 	"/api/v2/me/reviews",
 	"/api/v2/me/signins",
@@ -131,7 +133,6 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/priorities/{id}/acts",
 	"/api/v2/projects",
 	"/api/v2/projects/{key}/architecture-sources",
-	"/api/v2/projects/{key}/artifacts",
 	"/api/v2/projects/{key}/near-copy-checks",
 	"/api/v2/projects/{key}/plans",
 	"/api/v2/projects/{key}/spec-check-results",
@@ -248,6 +249,13 @@ func TestEachCaseOfAnAddressIsAListOfItsOwn(t *testing.T) {
 	if !defaultOrderIsFixed(t, lists[project].route) {
 		t.Errorf("the order of %s without a sort is not the one that its entry names", project)
 	}
+	byMade := lists[project].route.Orders[1]
+	if got, want := sortsOf(t, lists[project].route, byMade), []string{"made", "-made"}; !slices.Equal(got, want) {
+		t.Errorf("a list whose query has a sort is read in its order made by the sorts %q, want %q", got, want)
+	}
+	if got := sortsOf(t, lists[all].route, byMade); !slices.Equal(got, []string{""}) {
+		t.Errorf("a list whose query has no sort is read by the sorts %q, want none alone", got)
+	}
 	fixtures := map[string]func(t *testing.T) pagedList{project: nil}
 	for _, control := range []struct {
 		name        string
@@ -305,7 +313,8 @@ func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 // decoded query declares limit, and each case of an address with cases, named by the address and the
 // case, since each case has orders of its own. A list that declares its orders is read in each of them, forwards and
 // backwards, one row to a page, by each page's next as it stands, while its rows join, leave and
-// change between two pages (pageFaults). It offers an order that no change moves, and is read in such
+// change between two pages (pageFaults). A list whose query has no sort is read in its one order,
+// forwards alone (sortsOf). It offers an order that no change moves, and is read in such
 // an order where the query names none.
 //
 // A list that is paged by offset alone stands in listsPagedByOffsetAlone, which only gets shorter: a
@@ -355,7 +364,7 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 			t.Parallel()
 			list := open(t)
 			for _, order := range route.Orders {
-				for _, sort := range []string{order.Name, "-" + order.Name} {
+				for _, sort := range sortsOf(t, route, order) {
 					for _, fault := range pageFaults(list, sort, order.Fixed) {
 						t.Errorf("GET %s, sort=%s: %s", name, sort, fault)
 					}
@@ -382,12 +391,32 @@ func TestThePageCheckFindsAListThatRepeatsOrLosesARow(t *testing.T) {
 	}
 }
 
+func sortsOf(t *testing.T, route core.ApiRouteForTest, order keyset.Order) []string {
+	t.Helper()
+	query, err := core.CompileV2Query(route.Query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, sorts := query.Field("sort"); !sorts {
+		return []string{""}
+	}
+	return []string{order.Name, "-" + order.Name}
+}
+
+func pageTarget(list, sort string, limit int) string {
+	query := url.Values{"limit": {strconv.Itoa(limit)}}
+	if sort != "" {
+		query.Set("sort", sort)
+	}
+	return apitest.WithQuery(list, query.Encode())
+}
+
 const readBeforeTheChange = 3
 
 func pageFaults(list pagedList, sort string, fixed bool) []string {
 	var faults []string
 	fault := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
-	descending := sort[0] == '-'
+	descending := strings.HasPrefix(sort, "-")
 
 	list.seed()
 	whole, total, err := list.page(list.send, sort, 100)
@@ -479,7 +508,7 @@ func (list pagedList) read(send func(string) *httptest.ResponseRecorder, target 
 }
 
 func (list pagedList) page(send func(string) *httptest.ResponseRecorder, sort string, limit int) ([]string, *int, error) {
-	ids, answer, err := list.read(send, apitest.WithQuery(list.target, url.Values{"sort": {sort}, "limit": {strconv.Itoa(limit)}}.Encode()))
+	ids, answer, err := list.read(send, pageTarget(list.target, sort, limit))
 	if err == nil && answer.Next != nil {
 		err = fmt.Errorf("the fixture's list is longer than %d rows", limit)
 	}
@@ -488,7 +517,7 @@ func (list pagedList) page(send func(string) *httptest.ResponseRecorder, sort st
 
 func (list pagedList) follow(sort string, disturb func()) ([]string, error) {
 	var read []string
-	target := apitest.WithQuery(list.target, url.Values{"sort": {sort}, "limit": {"1"}}.Encode())
+	target := pageTarget(list.target, sort, 1)
 	for pages := 1; pages <= 50; pages++ {
 		ids, answer, err := list.read(list.send, target)
 		if err != nil {
