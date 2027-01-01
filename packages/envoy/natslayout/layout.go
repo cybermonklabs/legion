@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/topology"
 )
 
 // The accounts the steps declare. JETSTREAM holds the notification stream at every step, and every
@@ -73,20 +72,9 @@ type Placement struct {
 }
 
 // ServiceImport is a service import of the account that lists it, of Subject from From's export
-// of it. Alias, "" for a same-name import, is the importing account's own subject for it: a literal
-// alias under $JS.<alias>.API. for a JetStream API request a JetStream-enabled account imports from
-// another account, whose own JetStream would otherwise answer the same $JS.API. request.
+// of it, under its own name: the account's clients send its requests on Subject.
 type ServiceImport struct {
-	Subject, From, Alias string
-}
-
-// LocalSubject is the subject a client of the importing account sends the import's requests on:
-// Alias, or Subject for a same-name import.
-func (i ServiceImport) LocalSubject() string {
-	if i.Alias != "" {
-		return i.Alias
-	}
-	return i.Subject
+	Subject, From string
 }
 
 // Local is where a stream import puts the subjects it imports in the importing account: under
@@ -130,10 +118,22 @@ func (i StreamImport) LocalSubject() string {
 	return i.Subject
 }
 
+// ResponseType is how many answers a request across an account takes: one (ResponseSingleton) or a
+// stream of them (ResponseStream), as nats-server's response_type of a service export names them.
+// Its zero value is no type, and Declared refuses a storage call that carries none rather than
+// reading it as the server's default.
+type ResponseType int
+
+// The response types a storage call carries.
+const (
+	ResponseSingleton ResponseType = iota + 1
+	ResponseStream
+)
+
 // Response is a service export's response type and threshold, the zero value for neither, which
 // nats-server reads as one response kept for its default time.
 type Response struct {
-	Type      topology.ResponseType
+	Type      ResponseType
 	Threshold time.Duration
 }
 
@@ -185,27 +185,8 @@ func (a Account) clone() Account {
 // Move is a store a step moves From one account To another.
 type Move struct{ Store, From, To string }
 
-// DisjointPair is two service imports of Account whose subject patterns overlap, which pass only as
-// this listed pair: the server writes on First only subjects of the form FirstForm and on Second
-// only subjects of the form SecondForm, and ClientDeny refuses every client each subject both
-// patterns match, so no message reaches both imports.
-type DisjointPair struct {
-	Account, First, Second, FirstForm, SecondForm string
-	ClientDeny                                    []string
-}
-
 // Reader is one of fan-out's provisioned readers: its stream and its durable.
 type Reader struct{ Stream, Durable string }
-
-// ContextStream is one subject of the context source that crosses as a stream.
-type ContextStream struct{ Subject string }
-
-// ContextService is one service crossing of the context source: Subject in the account that holds
-// the context records, Local in Notifications, and its response.
-type ContextService struct {
-	Subject, Local string
-	Response       Response
-}
 
 // CatchupStorageCall names the store for one request or stored publish. Target is its stream name,
 // including KV_<bucket> for a bucket; Response specifies how its answer crosses accounts. On the
@@ -213,16 +194,14 @@ type ContextService struct {
 // alone writes them.
 type CatchupStorageCall struct {
 	Call, Target string
-	Response     topology.ResponseType
+	Response     ResponseType
 }
 
-// Inputs supplies edge-machine inboxes, context-source crossings, fan-out readers, and catch-up
-// storage calls. TopologyInputs derives production values from topology and the storage grant.
-// CatchupStreamSubjects supplies additional capture-validation facts, not stream provisioning.
+// Inputs supplies edge-machine inboxes, fan-out readers, and catch-up storage calls. TopologyInputs
+// derives production values from topology and the storage grant. CatchupStreamSubjects supplies
+// additional capture-validation facts, not stream provisioning.
 type Inputs struct {
 	EdgeMachines          []string
-	ContextSourceServices []ContextService
-	ContextSourceStreams  []ContextStream
 	FanoutReaders         []Reader
 	CatchupStorageCalls   []CatchupStorageCall
 	CatchupStreamSubjects map[string][]string
@@ -230,17 +209,18 @@ type Inputs struct {
 
 // Layout is one step's declaration: its accounts in render order, the account the callout places
 // an occupant it has no placement for in, each occupant's placement, the stores the step moves,
-// the listed disjoint pairs, and the context source and readers it was built from.
+// and the readers it was built from. From the containment cut on, an account imports a stream's
+// flow control only beside the create of each of that stream's consumers (verify's rule
+// flow-control-export). A consumer that is acknowledged by its flow control counts such an answer
+// as an acknowledgement, so whoever can send one can move the consumer past messages that nobody
+// handled.
 type Layout struct {
-	Step                  Step
-	CalloutAccount        string
-	Accounts              []Account
-	Placements            []Placement
-	Moves                 []Move
-	Disjoint              []DisjointPair
-	ContextSourceServices []ContextService
-	ContextSourceStreams  []ContextStream
-	FanoutReaders         []Reader
+	Step           Step
+	CalloutAccount string
+	Accounts       []Account
+	Placements     []Placement
+	Moves          []Move
+	FanoutReaders  []Reader
 }
 
 // Place is the account the layout places o in: its placement's, else CalloutAccount, which is ""

@@ -34,6 +34,13 @@ var searchKeywordListProductionDepths = core.SearchKeywordListDepths{
 	KindScan: contracts.SearchKindDepth,
 }
 
+func (p SearchParameters) keywordListDepths() core.SearchKeywordListDepths {
+	if p.listDepths != nil {
+		return *p.listDepths
+	}
+	return searchKeywordListProductionDepths
+}
+
 func searchKeywordListKindIndex(kind string, path searchBM25Path, missing store.SearchIndexSet) (index string, own bool) {
 	own = path != searchBM25Wide && !missing.Has(searchBM25KindIndex(kind))
 	if own {
@@ -47,7 +54,7 @@ func searchKeywordListScoreOf(probe, held, byText string) string {
    (select -coalesce(sum(probe_stat.idf * %[2]s * probe_stat.qf), 0)
       from (%[3]s) held
      cross join %[1]s probe_stat
-     cross join lateral (select held.counts[array_position(held.lexemes, probe_stat.lexeme)] as n) held_count
+     cross join lateral (select held.counts[array_position(held.lexemes, probe_stat.lexeme)] as n offset 0) held_count
      where held_count.n is not null) end, %[4]s)`,
 		probe, searchBM25TermWeight("held_count.n", "held.length", "probe_stat.avgdl"), held, byText)
 }
@@ -57,7 +64,7 @@ func searchKeywordListScore() string {
 }
 
 func searchKeywordListScoreBy(probe, byText string) string {
-	return searchKeywordListScoreOf(probe, `select stored_terms.lexemes, stored_terms.counts, stored_terms.length
+	return searchKeywordListScoreOf(probe, `select stored_terms.lexemes || '{}'::text[] as lexemes, stored_terms.counts || '{}'::int[] as counts, stored_terms.length
       from search_items_bm25_terms stored_terms
      where stored_terms.kind = c.kind and stored_terms.id = c.id and stored_terms.stamp = (select probe_stamp.stamp from `+probe+` probe_stamp limit 1)
     union all
@@ -512,7 +519,7 @@ func (p SearchParameters) keywordListFirstBatch() string {
 
 func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, path searchBM25Path, statement string, names bool, until time.Time) (searchBM25Read, error) {
 	arguments := searchBM25ReadArguments(parameters, read.engine, names)
-	depths := searchKeywordListProductionDepths
+	depths := parameters.keywordListDepths()
 	counts := searchKeywordListCounts(parameters.Kinds.candidateKinds(), parameters.missingIndexes, path)
 	for {
 		rows, err := tx.Query(ctx, statement, arguments...)

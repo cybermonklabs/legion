@@ -75,6 +75,9 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 			texttrees.RegisterSelectedLabels(reader, node.Answer.Selected, &node.Answer.SelectedTrees)
 			reader.TextOf(&node.Answer.TextTree, node.Answer.Text)
 		}
+		if node.Resolution != nil {
+			reader.Text(&node.Resolution.ReasonTree, node.Resolution.Reason)
+		}
 		for index := range node.SupersededAnswers {
 			answer := &node.SupersededAnswers[index]
 			texttrees.RegisterSelectedLabels(reader, answer.Selected, &answer.SelectedTrees)
