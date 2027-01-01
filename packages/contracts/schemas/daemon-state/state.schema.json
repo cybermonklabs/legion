@@ -4081,6 +4081,26 @@
       },
       "type": "object"
     },
+    "RuntimeLauncherConnection": {
+      "required": [
+        "launcherId",
+        "connectionId"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "connectionId": {
+          "type": "string"
+        },
+        "launcherId": {
+          "type": "string"
+        },
+        "preparedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
     "RuntimeLocator": {
       "required": [
         "runtime",
@@ -4097,6 +4117,9 @@
         },
         "outsideTask": {
           "type": "boolean"
+        },
+        "preparedOn": {
+          "$ref": "#/definitions/RuntimeLauncherConnection"
         },
         "runtime": {
           "type": "string"

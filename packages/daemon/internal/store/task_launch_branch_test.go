@@ -97,4 +97,12 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 	if got := read(ran); got.Branch != nil || !got.RanBefore {
 		t.Errorf("the launch that ran before the upgrade reads %+v after a record, want no branch and the mark kept", got)
 	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := st.ReadTaskLaunch(ctx, ran.TaskLaunch, ran.TeamRun)
+	if err != nil || upgraded.BindingID != ran.BindingID || upgraded.PreparedPod != nil {
+		t.Fatalf("read the pre-upgrade launch after migration: got %+v, error %v, want binding %s without a prepared pod",
+			upgraded, err, ran.BindingID)
+	}
 }

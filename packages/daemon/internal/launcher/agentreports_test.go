@@ -618,8 +618,8 @@ func TestAStopEndsTheWaitOfAStartForAReport(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if result.OK || !strings.Contains(result.WaitsFor, "r1") {
-			t.Fatalf("the start was answered with %+v, want the report that it waits for", result)
+		if result.OK || !strings.Contains(result.WaitsFor, "r1") || result.Disposition != shimwire.StartNotStarted {
+			t.Fatalf("the start was answered with %+v, want the report that it waits for and no process started", result)
 		}
 		if waited := time.Since(stopped); waited > startWaitsForReports/2 {
 			t.Errorf("the start waited %s after the stop, want its answer at once", waited)

@@ -66,7 +66,8 @@ func (r *Runtime) endFrozenPod(ctx context.Context, s *sandbox, pod *corev1.Pod)
 	if err := r.recordPodFailure(ctx, s, pod, runtime.PodFailure{Frozen: true}, silent); err != nil {
 		return nil, fmt.Errorf("record that it did not answer: %w", err)
 	}
-	ended, err := r.suspendOver(ctx, s, pod, frozenEnd{ownEnd: ownEnd{uid: pod.UID, end: silent.Error() + endedForSilence}, counted: r.countsPod(s)})
+	ended, err := r.suspendOver(ctx, s, pod,
+		frozenEnd{ownEnd: ownEnd{uid: pod.UID, end: silent.Error() + endedForSilence}, counted: r.countsPod(s)}, false)
 	if err != nil {
 		return nil, err
 	}

@@ -624,6 +624,109 @@ func TestAStartWaitsForAFrozenPodToGoAndTellsOfItsFailure(t *testing.T) {
 	}
 }
 
+func TestANativeTaskStartsAfterItsFrozenPodAndAnUnansweredReplacementAreGone(t *testing.T) {
+	t.Parallel()
+	told := make(chan runtime.PodFailure, 8)
+	g := newRig(t, nil, withMeasuredBootTimeout(frozenTestBoot), withPodFailures(told))
+	g.suspendDelay.Store(int64(time.Hour))
+	original := g.spawn(workerSpec(t))
+	name, old := original.Sandbox.Name, original.Sandbox.PodUID
+	spec := rootSpec(t)
+	g.launcher(spec.Claim)
+	var receipts []runtime.Locator
+	saveOnly := errors.New("leave the task prepared in the original pod")
+	spec.PrepareTaskPodStart = func(_ context.Context, loc runtime.Locator) error {
+		receipts = append(receipts, loc)
+		if len(receipts) == 1 {
+			return saveOnly
+		}
+		return nil
+	}
+	if _, err := g.r.Spawn(g.ctx, spec); !errors.Is(err, saveOnly) || !errors.Is(err, runtime.ErrNoProcessStarted) {
+		t.Fatalf("save the original prepared binding without starting it: %v", err)
+	}
+	if len(receipts) != 1 || receipts[0].Sandbox.PodUID != old || receipts[0].PreparedOn == nil {
+		t.Fatalf("prepared %+v, want one receipt for pod %s", receipts, old)
+	}
+
+	g.freeze(name, old)
+	spec.Generation++
+	if _, err := g.r.Spawn(g.ctx, spec); !errors.Is(err, runtime.ErrNoProcessStarted) {
+		t.Fatalf("start in the frozen pod: %v, want proof that it did not start", err)
+	}
+	g.eventually("the frozen pod to start terminating", func() bool {
+		p := g.pod(name)
+		return p != nil && string(p.UID) == old && p.DeletionTimestamp != nil
+	})
+	if _, err := g.r.Spawn(g.ctx, spec); !errors.Is(err, runtime.ErrTaskPodHeld) || !errors.Is(err, runtime.ErrNoProcessStarted) {
+		t.Fatalf("retry while the frozen pod terminates: %v, want the start held", err)
+	}
+	failure := testwait.Receive(t, "the failure of the frozen pod", told)
+	if !g.endedAsFrozen(name) || !failure.Frozen || failure.PodUID != old ||
+		len(told) != 0 || len(receipts) != 1 || commandsOf(g.sent(spec.Claim)) != "" {
+		t.Fatalf("frozen pod ended %t, reported %+v with %d extra reports, prepared %d receipts, sent %q",
+			g.endedAsFrozen(name), failure, len(told), len(receipts), commandsOf(g.sent(spec.Claim)))
+	}
+
+	g.endPod(name)
+	g.eventually("the pod store to forget the frozen pod", func() bool { return g.r.storedPod(name) == nil })
+	if found, absent, err := g.r.ReadPreparedTaskStart(g.ctx, receipts[0]); err != nil || found || !absent {
+		t.Fatalf("prepared start in the departed pod: found %t, absent %t, error %v", found, absent, err)
+	}
+
+	g.autoStart.Store(false)
+	g.commandsMu.Lock()
+	delete(g.wanted, spec.Claim)
+	g.commandsMu.Unlock()
+	spec.Generation++
+	waiting := spawnAsync(g, spec)
+	g.eventually("a replacement pod to appear", func() bool { return g.pod(name) != nil })
+	replacement := string(g.pod(name).UID)
+	if replacement == old {
+		t.Fatalf("the start reused frozen pod %s", old)
+	}
+	g.update(g.pod(name), func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
+	g.neverAnswered(name, time.Hour)
+	failed := testwait.Receive(t, "the unanswered start", waiting)
+	if !errors.Is(failed.err, runtime.ErrNoProcessStarted) || !errors.Is(failed.err, runtime.ErrPodFailed) {
+		t.Fatalf("start in the unanswered replacement: %v, want a counted pod failure without a process", failed.err)
+	}
+	if !g.endedAsFrozen(name) || len(receipts) != 1 || commandsOf(g.sent(spec.Claim)) != "" {
+		t.Fatalf("unanswered pod ended %t, prepared %d receipts, sent %q",
+			g.endedAsFrozen(name), len(receipts), commandsOf(g.sent(spec.Claim)))
+	}
+	failedStarts, ended := 0, 0
+	for len(told) != 0 {
+		failure := <-told
+		switch {
+		case failure.PodUID == replacement && failure.Frozen:
+			ended++
+		case failure.PodUID == replacement && failure.WaitedIn == replacement && failure.Claim == spec.Claim:
+			failedStarts++
+		default:
+			t.Fatalf("unexpected pod failure report: %+v", failure)
+		}
+	}
+	if failedStarts != 1 || ended != 1 {
+		t.Fatalf("unanswered pod %s: %d failed starts and %d ends, want one of each", replacement, failedStarts, ended)
+	}
+
+	g.endPod(name)
+	g.eventually("the pod store to forget the unanswered replacement", func() bool { return g.r.storedPod(name) == nil })
+	g.autoStart.Store(true)
+	spec.Generation++
+	started := g.spawn(spec)
+	if len(told) != 0 {
+		t.Fatalf("the recovered start sent an extra pod failure report: %+v", <-told)
+	}
+	if started.Sandbox.PodUID == old || started.Sandbox.PodUID == replacement || len(receipts) != 2 ||
+		receipts[1].Incarnation != started.Incarnation || receipts[1].Sandbox.PodUID != started.Sandbox.PodUID ||
+		commandsOf(g.sent(spec.Claim)) != "start 4" {
+		t.Fatalf("task prepared %+v and started %+v with commands %q, want one start with its new pod's receipt",
+			receipts, started, commandsOf(g.sent(spec.Claim)))
+	}
+}
+
 func TestAnUpdateWhoseOldPodDoesNotGoIsTold(t *testing.T) {
 	t.Parallel()
 	told := make(chan runtime.PodFailure, 4)
