@@ -463,10 +463,10 @@ type Loader struct {
 	// refuses the value as a decode does; any other is a read that failed, and the next load or
 	// reread checks again, until 3 checks in a row of the App and Cloud KMS key version a
 	// github-app-kms value names have failed: Current then parks that check and runs it at most
-	// once an hour, at activation, and at once when ValueChecked reports a check of that App and key
-	// version passed (ValueCheckParkedMessage). name is the secret's policy name. Nil checks each
-	// value by its decode alone, as agent-secrets and every Loader a test builds that is not about
-	// the check do.
+	// once an hour, at once at each new policy version in the 24 hours after the park, at
+	// activation, and at once when ValueChecked reports a check of that App and key version passed
+	// (ValueCheckParkedMessage). name is the secret's policy name. Nil checks each value by its
+	// decode alone, as agent-secrets and every Loader a test builds that is not about the check do.
 	CheckValue func(ctx context.Context, name, secretType, value string) error
 	// ValueChecked, where it is set, reports, with no call to any upstream, whether the check
 	// CheckValue makes of a type secret's value has passed in this process, made by any caller, a

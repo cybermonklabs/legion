@@ -26,6 +26,9 @@ BACKEND_COUNT = [
 GITHUB_SESSION = [
     "TestGitHubSessionDoesNotStartWithoutAnAirlockGrant",
     "TestGitHubSessionFixtureRejectsUnsafeTempBase",
+    "TestGitHubSessionRenewalDropsTheAnswerForAReplacedGrant",
+    "TestGitHubSessionRenewalStartsNoTryOnceClosed",
+    "TestGitHubSessionRenewalTakesAnUnknownGrantNearItsEndAsItsEnd",
     "TestGitHubSessionRenewalTriesAgainThirtySecondsAfterAFailure",
     "TestGitHubSessionRenewsOnUse",
     "TestGitHubSessionReportsUnreleasedGrantDecisions",

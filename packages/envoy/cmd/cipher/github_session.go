@@ -382,8 +382,12 @@ const (
 // waits for the one fresh try that runs, as the start does, and is served under its grant. A try
 // that fails leaves the grant as it is, and no try of its kind starts until githubSessionRetry
 // later; a request after the end gets no route meanwhile. A try the broker refuses for good sends
-// the refusal to refused. A grant with no end is never renewed, and a session that no request
-// reaches makes no try.
+// the refusal to refused. A successor try that began within githubSessionTry of the grant's end,
+// and that the broker refuses as for a grant it does not hold, fails as the grant's end: the grant
+// serves until its end, and a request after the end takes a fresh grant. The answer to a
+// successor try of a grant another grant has replaced is dropped, except a refusal of the
+// enrollment. A grant with no end is never renewed, a session that no request reaches makes no
+// try, and no try starts once close has begun or the renewal's context has ended.
 type githubSessionRenewal struct {
 	ctx     context.Context
 	now     func() time.Time
@@ -404,6 +408,8 @@ type githubSessionRenewal struct {
 	fresh chan struct{}
 	// freshFailed is when the last fresh try failed.
 	freshFailed time.Time
+	// closed is true once close has begun.
+	closed bool
 }
 
 // newGitHubSessionRenewal holds grant, served by route. Its tries run under ctx, read the time from
@@ -413,13 +419,14 @@ func newGitHubSessionRenewal(ctx context.Context, now func() time.Time, grant gi
 }
 
 // current answers the route a request is served with, or nil when no live grant can be had, and
-// starts the try the request calls for. For a grant that has ended it waits for the fresh try, no
-// longer than ctx and githubSessionTry.
+// starts the try the request calls for unless close has begun or the renewal's context has ended.
+// For a grant that has ended it waits for the fresh try, no longer than ctx and githubSessionTry.
 func (s *githubSessionRenewal) current(ctx context.Context) *githubSessionRoute {
 	s.mu.Lock()
 	now, grant := s.now(), s.grant
+	stopped := s.closed || s.ctx.Err() != nil
 	if grant.expires == nil || now.Before(*grant.expires) {
-		if grant.expires != nil && !now.Before(grant.halfLife()) && !s.renewing && !now.Before(s.renewFailed.Add(githubSessionRetry)) {
+		if !stopped && grant.expires != nil && !now.Before(grant.halfLife()) && !s.renewing && !now.Before(s.renewFailed.Add(githubSessionRetry)) {
 			s.renewing = true
 			s.tries.Add(1)
 			go s.successor(grant)
@@ -430,7 +437,7 @@ func (s *githubSessionRenewal) current(ctx context.Context) *githubSessionRoute 
 	}
 	wait := s.fresh
 	if wait == nil {
-		if now.Before(s.freshFailed.Add(githubSessionRetry)) {
+		if stopped || now.Before(s.freshFailed.Add(githubSessionRetry)) {
 			s.mu.Unlock()
 			return nil
 		}
@@ -457,10 +464,13 @@ func (s *githubSessionRenewal) current(ctx context.Context) *githubSessionRoute 
 
 // successor asks for a successor of grant, bounded by grant's end and githubSessionTry, and
 // installs it when the broker answers another grant that ends later and grant is still the
-// current one.
+// current one. When another grant has replaced grant, it drops the answer unless the broker
+// refused the enrollment. A refusal of a grant the broker does not hold fails as the grant's end
+// when the try began within githubSessionTry of that end, so that its deadline was the end.
 func (s *githubSessionRenewal) successor(grant githubSessionGrant) {
 	defer s.tries.Done()
-	try, end := context.WithDeadline(s.ctx, minTime(*grant.expires, s.now().Add(githubSessionTry)))
+	began := s.now()
+	try, end := context.WithDeadline(s.ctx, minTime(*grant.expires, began.Add(githubSessionTry)))
 	next, err := s.acquire(try, grant.id)
 	end()
 	if err == nil && (next.id == grant.id || next.expires != nil && !next.expires.After(*grant.expires)) {
@@ -470,17 +480,21 @@ func (s *githubSessionRenewal) successor(grant githubSessionGrant) {
 	if err == nil {
 		route, err = s.open(next)
 	}
+	ending := !began.Add(githubSessionTry).Before(*grant.expires) && replacedGrantEnded(err)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.renewing = false
 	switch {
 	case s.ctx.Err() != nil:
-	case pilotRenewalRefusedForGood(err):
+	case enrollmentNotLive(err):
+		s.refuse(fmt.Errorf("the broker refused the pilot grant successor: %w", err))
+	case s.grant.id != grant.id:
+	case pilotRenewalRefusedForGood(err) && !ending:
 		s.refuse(fmt.Errorf("the broker refused the pilot grant successor: %w", err))
 	case err != nil:
 		fmt.Fprintln(s.stderr, "agent-secrets github-session: could not renew the pilot grant; keeping the current grant until its deadline")
 		s.renewFailed = s.now()
-	case s.grant.id == grant.id:
+	default:
 		s.install(next, route)
 		return
 	}
@@ -537,9 +551,12 @@ func (s *githubSessionRenewal) refuse(err error) {
 	}
 }
 
-// close waits for the tries that run, which end with the renewal's context, and closes the
-// current route.
+// close stops new tries, waits for the tries that run, which end with the renewal's context, and
+// closes the current route.
 func (s *githubSessionRenewal) close() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
 	s.tries.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -565,6 +582,14 @@ func pilotRenewalRefusedForGood(err error) bool {
 	default:
 		return false
 	}
+}
+
+// replacedGrantEnded reports whether err is the broker's refusal of a successor whose replaced
+// grant it does not hold as a live grant of the caller's, the answer it gives for a grant that has
+// ended.
+func replacedGrantEnded(err error) bool {
+	var refusal *apiError
+	return errors.As(err, &refusal) && refusal.Code == "NOT_FOUND"
 }
 
 func minTime(a, b time.Time) time.Time {
