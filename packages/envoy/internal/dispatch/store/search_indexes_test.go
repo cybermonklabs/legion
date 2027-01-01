@@ -295,12 +295,17 @@ func TestFilteredPassIndexesCurrentSQLHoldsOnlyWhileEachPassIndexIsBuilt(t *test
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { builder.Close(context.Background()) })
-	if _, err := builder.Exec(ctx, "set statement_timeout = '200ms'"); err != nil {
-		t.Fatal(err)
+	stopped := make(chan error, 1)
+	go func() {
+		_, err := builder.Exec(ctx, "create index concurrently "+invalid+" on search_items (project_key, kind, written_at)")
+		stopped <- err
+	}()
+	waiting := awaitIndexBuildPhase(t, store, invalid, "waiting for writers before build")
+	if _, err := store.Pool.Exec(ctx, "select pg_cancel_backend($1)", waiting); err != nil {
+		t.Fatalf("cancel the build that waits for the writer: %v", err)
 	}
-	_, err = builder.Exec(ctx, "create index concurrently "+invalid+" on search_items (project_key, kind, written_at)")
-	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-		t.Fatalf("the build while a writer holds search_items answered %v; want a statement timeout (57014)", err)
+	if err := testwait.Receive(t, "the cancelled build", stopped); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("the build that was cancelled behind the writer answered %v; want 57014", err)
 	}
 	if err := holding.Rollback(ctx); err != nil {
 		t.Fatal(err)
