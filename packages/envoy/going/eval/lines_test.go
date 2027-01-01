@@ -75,3 +75,53 @@ func TestALineReportCountsACaseRightOnlyWhenEachTryIsRight(t *testing.T) {
 		t.Errorf("the times read p50 %v, p95 %v, %d over the bound of %d tries, want 300, 700, 1 of 5", report.Millis50, report.Millis95, report.Over, report.Tries)
 	}
 }
+
+func TestALineRunMeetsItsFloorsAndTenChangedExpectationsOrAllAskFallUnderThem(t *testing.T) {
+	t.Parallel()
+	cases, err := LoadLineCases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dev []LineCase
+	for _, c := range cases {
+		if c.Set == LineSetDev {
+			dev = append(dev, c)
+		}
+	}
+	if len(dev) == 0 || float64(len(dev)-10)/float64(len(dev)) >= LineRightFloor {
+		t.Fatalf("UNKNOWN: the dev set holds %d cases, so ten changed expectations cannot fall under %.0f%%", len(dev), 100*LineRightFloor)
+	}
+	read := func(wanted []LineCase, line func(int) string, millis float64) LineReport {
+		tries := make([]LineTry, len(wanted))
+		for i := range wanted {
+			tries[i] = LineTry{Case: i, Line: line(i), Served: line(i), Decided: true, Millis: millis}
+		}
+		return ReportLines(wanted, tries, LineMillisFloor)
+	}
+	given := func(i int) string { return dev[i].Line }
+	if misses := read(dev, given, 120).Misses(); len(misses) != 0 {
+		t.Fatalf("a run that gives every case its line in 120 ms misses the floors: %v", misses)
+	}
+	if misses := read(dev, given, LineMillisFloor).Misses(); len(misses) != 1 {
+		t.Errorf("a run whose readings take %.0f ms misses %v, want the time floor alone", LineMillisFloor, misses)
+	}
+	changed := slices.Clone(dev)
+	for i, moved := 0, 0; i < len(changed) && moved < 10; i++ {
+		for _, line := range FirstLines {
+			if !changed[i].Right(line) {
+				changed[i].Line, changed[i].Also = line, nil
+				moved++
+				break
+			}
+		}
+	}
+	if misses := read(changed, given, 120).Misses(); len(misses) != 1 {
+		t.Errorf("the same readings against ten changed expectations miss %v, want the right-line floor", misses)
+	}
+	if misses := read(dev, func(int) string { return "ask" }, 120).Misses(); len(misses) != 1 {
+		t.Errorf("a run that gives every case ask misses %v, want the right-line floor", misses)
+	}
+	if misses := ReportLines(nil, nil, LineMillisFloor).Misses(); len(misses) == 0 {
+		t.Error("a run with no reading meets the floors")
+	}
+}
