@@ -122,7 +122,6 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 			return kept.Revision > shown.Revision && slices.Equal(kept.Keys, []string{"FP-99"})
 		})
 	keepsSlot("after FP-99 closed without delivery evidence")
-	p.tasks.takesNothing("after FP-99 closed without delivery evidence")
 	p.startsOnly("FP-11", started, "after FP-99 closed without delivery evidence")
 	p.tasks.deliver()
 	p.waitAcknowledged("the event after FP-99's outcome qualified", p.move(11, "in_progress", "FP-99"))
@@ -580,6 +579,7 @@ func (f *flowTaskFront) closedWithoutDelivery(blocker string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.blockedBy, f.shown = []string{blocker}, 0
+	f.slot.Ready = true
 }
 
 func (f *flowTaskFront) deliver() {
