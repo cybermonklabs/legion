@@ -24,10 +24,14 @@ type replacedRoute struct {
 var replacedRoutes = []replacedRoute{
 	{replaced: "GET /api/v2/me/definitions", final: "GET /api/v2/definitions"},
 	{replaced: "GET /api/v2/definitions/{id}/stream", final: "GET /api/v2/definitions/{id}"},
-	{replaced: "POST /api/v2/asks/{id}/rewrites", final: "PUT /api/v2/asks/{id}/rewrite"},
-	{replaced: "POST /api/v2/asks/{id}/instructed-rewrites", final: "PUT /api/v2/asks/{id}/rewrite"},
-	{replaced: "GET /api/v2/asks/{id}/rewrites/stream", final: "GET /api/v2/asks/{id}/rewrite",
-		renamed: map[string]string{"NOT_FOUND": "ASK_NOT_FOUND"}, why: "the rewrite is a part of the ask, and GET /asks/{id} names an ask that is not there ASK_NOT_FOUND"},
+	replacedRewrite("POST /api/v2/asks/{id}/rewrites", "PUT /api/v2/asks/{id}/rewrite"),
+	replacedRewrite("POST /api/v2/asks/{id}/instructed-rewrites", "PUT /api/v2/asks/{id}/rewrite"),
+	replacedRewrite("GET /api/v2/asks/{id}/rewrites/stream", "GET /api/v2/asks/{id}/rewrite"),
+}
+
+func replacedRewrite(replaced, final string) replacedRoute {
+	return replacedRoute{replaced: replaced, final: final, renamed: map[string]string{"NOT_FOUND": "ASK_NOT_FOUND"},
+		why: "the rewrite is a part of the ask, and GET /asks/{id} names an ask that is not there ASK_NOT_FOUND"}
 }
 
 func (route replacedRoute) wants(code string) string {
@@ -144,9 +148,12 @@ func TestAFinalRouteStreamsAndHidesAsTheReplacedOne(t *testing.T) {
 					return w.personSessionToken(callerElsewhere, "alice", []string{callerOtherProject}, false)
 				})}
 				id := w.drive.Values["ask"]
-				before, now := send(t, elsewhere, "POST /api/v2/asks/{id}/rewrites", id, "application/json"), send(t, elsewhere, "PUT /api/v2/asks/{id}/rewrite", id, "application/json")
-				if now.Code < http.StatusBadRequest || now.Code != before.Code || now.Body.String() != before.Body.String() {
-					t.Errorf("a token of another project's Rewrite: PUT answers %d %s, and POST answered %d %s: want one refusal", now.Code, now.Body, before.Code, before.Body)
+				route := replacedRewrite("POST /api/v2/asks/{id}/rewrites", "PUT /api/v2/asks/{id}/rewrite")
+				before, now := send(t, elsewhere, route.replaced, id, "application/json"), send(t, elsewhere, route.final, id, "application/json")
+				was := callerReplyOf(t, route.replaced, before.Code, before.Header(), before.Body, "")
+				is := callerReplyOf(t, route.final, now.Code, now.Header(), now.Body, "")
+				if was.code = route.wants(was.code); is.status < http.StatusBadRequest || is != was {
+					t.Errorf("a token of another project's Rewrite: PUT answers %s, and POST answered %s: want one refusal", is, was)
 				}
 			}
 		})

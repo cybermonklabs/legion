@@ -65,7 +65,7 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
   http.get(
-    "/api/v2/asks/:id/rewrite",
+    "/api/v2/asks/:id/rewrites/stream",
     () =>
       new Response("event: end\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream" } })
   ),

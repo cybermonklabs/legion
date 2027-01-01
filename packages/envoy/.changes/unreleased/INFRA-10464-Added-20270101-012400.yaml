@@ -10,6 +10,8 @@ body: |-
     that number alone. The list has no second page.
   - `PUT /api/v2/asks/{id}/rewrite` has a model reword the ask, by the optional `instructions` of
     its body. While a run writes, it joins that run and answers `started: false`.
+    An ask that is not there is `404 ASK_NOT_FOUND`, also where the id is no UUID, and instructions
+    of more than 2,000 characters are `400 CAP_EXCEEDED`.
   - `GET /api/v2/asks/{id}/rewrite` reads that rewrite as `GET /api/v2/asks/{id}` carries it, or
     `null` where the ask was never rewritten. It streams the draft, to the person who pressed
     Rewrite alone, when the `Accept` header names `text/event-stream`. With `at`, the `rewrite.at`
@@ -17,8 +19,7 @@ body: |-
 
   They take the place of `GET /api/v2/definitions/{id}/stream`, `GET /api/v2/me/definitions`,
   `POST /api/v2/asks/{id}/rewrites`, `POST /api/v2/asks/{id}/instructed-rewrites` and
-  `GET /api/v2/asks/{id}/rewrites/stream`, which still answer as before. The web app calls the new
-  addresses.
+  `GET /api/v2/asks/{id}/rewrites/stream`, which still answer as before.
 time: 2027-01-01T01:24:00Z
 custom:
   Issue: INFRA-10464

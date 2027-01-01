@@ -124,8 +124,7 @@ async function defineOn(page: Page, surface: Surface): Promise<void> {
   const reread = await page.waitForResponse(
     (response) =>
       response.request().method() === "GET" &&
-      new URL(response.url()).pathname === `/api/v2/definitions/${id}` &&
-      response.request().headers().accept !== "text/event-stream"
+      new URL(response.url()).pathname === `/api/v2/definitions/${id}`
   );
   expect(
     await reread.json(),

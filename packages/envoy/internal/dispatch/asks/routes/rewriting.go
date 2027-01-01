@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -15,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 
@@ -33,11 +35,36 @@ import (
 // MaxInstructions is the most characters of the instructions that a person gives a rewording.
 const MaxInstructions = 2_000
 
-const (
-	rewriteRoute    = "/api/v2/asks/{id}/rewrite"
-	plainRoute      = "/api/v2/asks/{id}/rewrites"
-	instructedRoute = "/api/v2/asks/{id}/instructed-rewrites"
-)
+type rewriteAddress struct {
+	route                string
+	malformedID, missing func(id string) *apicode.Refused
+	tooLong              func(characters int) *apicode.Refused
+}
+
+var rewriteOfAsk = rewriteAddress{
+	route: "/api/v2/asks/{id}/rewrite", malformedID: NoAsk, missing: NoAsk,
+	tooLong: func(characters int) *apicode.Refused {
+		return apiform.CapExceeded("instructions", characters, MaxInstructions)
+	},
+}
+
+func replacedRewrite(route string) rewriteAddress {
+	return rewriteAddress{
+		route: route,
+		malformedID: func(string) *apicode.Refused {
+			return apicode.Refuse(apicode.AskIDInput, "%s", apiform.IDPathProblem("ask"))
+		},
+		missing: noAskAtReplaced,
+		tooLong: func(characters int) *apicode.Refused {
+			return apicode.Refuse(apicode.RewriteInstructionsTooLong, "%s", message.NewPrinter(language.English).Sprintf(
+				"a Rewrite's instructions hold at most %d characters, and these hold %d", MaxInstructions, characters))
+		},
+	}
+}
+
+func noAskAtReplaced(id string) *apicode.Refused {
+	return apicode.Refuse(apicode.NotFound, "no ask has the id %s", id)
+}
 
 // AskRewriteInput are a person's instructions to the model that rewords an ask.
 type AskRewriteInput struct {
@@ -53,33 +80,32 @@ type AskRewriteAnswer struct {
 
 // Rewrite has a model reword an ask.
 func (h *Routes) Rewrite(w http.ResponseWriter, r *http.Request) {
-	h.rewrite(w, r, plainRoute, func() (string, error) { return "", h.refuseBody(r) })
+	h.rewrite(w, r, replacedRewrite("/api/v2/asks/{id}/rewrites"), func() (string, error) { return "", h.refuseBody(r) })
 }
 
 // PutRewrite has a model reword an ask, as a person instructs it where the body holds instructions.
 // body is the body that input was read from, and undeclared are its members that input does not hold.
 func (h *Routes) PutRewrite(w http.ResponseWriter, r *http.Request, input AskRewriteInput, body []byte, undeclared []string) {
-	h.rewriteInstructed(w, r, rewriteRoute, input, body, undeclared)
+	h.rewriteInstructed(w, r, rewriteOfAsk, input, body, undeclared)
 }
 
 // RewriteWithInstructions is PutRewrite at the address of an instructed rewording alone.
 func (h *Routes) RewriteWithInstructions(w http.ResponseWriter, r *http.Request, input AskRewriteInput, body []byte, undeclared []string) {
-	h.rewriteInstructed(w, r, instructedRoute, input, body, undeclared)
+	h.rewriteInstructed(w, r, replacedRewrite("/api/v2/asks/{id}/instructed-rewrites"), input, body, undeclared)
 }
 
-func (h *Routes) rewriteInstructed(w http.ResponseWriter, r *http.Request, route string, input AskRewriteInput, body []byte, undeclared []string) {
-	h.rewrite(w, r, route, func() (string, error) {
-		return instructionsOf(r.Method+" "+strings.TrimPrefix(route, "/api/v2"), input, body, undeclared)
-	})
+func (h *Routes) rewriteInstructed(w http.ResponseWriter, r *http.Request, at rewriteAddress, input AskRewriteInput, body []byte, undeclared []string) {
+	h.rewrite(w, r, at, func() (string, error) { return at.instructions(r.Method, input, body, undeclared) })
 }
 
-func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, route string, instructions func() (string, error)) {
+func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, at rewriteAddress, instructions func() (string, error)) {
 	person, ok := h.person(w, r)
 	if !ok {
 		return
 	}
-	id, ok := h.askID(w, r)
-	if !ok {
+	id := r.PathValue("id")
+	if _, err := uuid.Parse(id); err != nil {
+		h.Kit.Refuse(w, r, at.malformedID(id))
 		return
 	}
 	run := asking.NewRun{AskID: id}
@@ -92,7 +118,7 @@ func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, route string, i
 	if !ok {
 		return
 	}
-	if run.Viewer, ok = h.projectReader(w, r, caller, id); !ok {
+	if run.Viewer, ok = h.projectReader(w, r, caller, id, at.missing); !ok {
 		return
 	}
 	with, hasModel, err := h.Kit.RewriteModel(r)
@@ -109,7 +135,10 @@ func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, route string, i
 	defer worker.Release()
 	requested, err := h.Asks.StartRun(r.Context(), run, person)
 	if requested.Found {
-		h.Kit.RunRewrite(r.Context(), worker, person, r.Method, route, requested, with)
+		h.Kit.RunRewrite(r.Context(), worker, person, r.Method, at.route, requested, with)
+	}
+	if errors.Is(err, asks.ErrNone) {
+		err = at.missing(id)
 	}
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
@@ -122,10 +151,10 @@ func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, route string, i
 	h.Kit.Answer(w, http.StatusAccepted, answer)
 }
 
-func (h *Routes) projectReader(w http.ResponseWriter, r *http.Request, caller Caller, id string) (model.Viewer, bool) {
+func (h *Routes) projectReader(w http.ResponseWriter, r *http.Request, caller Caller, id string, missing func(id string) *apicode.Refused) (model.Viewer, bool) {
 	viewer, err := h.Kit.Viewer(r.Context(), caller.Actor)
 	if err == nil {
-		err = h.requireProjectOf(r.Context(), viewer, id)
+		err = h.requireProjectOf(r.Context(), viewer, id, missing)
 	}
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
@@ -133,13 +162,13 @@ func (h *Routes) projectReader(w http.ResponseWriter, r *http.Request, caller Ca
 	return viewer, err == nil
 }
 
-func (h *Routes) requireProjectOf(ctx context.Context, viewer model.Viewer, id string) error {
+func (h *Routes) requireProjectOf(ctx context.Context, viewer model.Viewer, id string, missing func(id string) *apicode.Refused) error {
 	reads, err := h.Asks.Reads.InProjectOf(ctx, viewer, id)
 	if err != nil {
 		return fmt.Errorf("read the project of ask %s: %w", id, err)
 	}
 	if !reads {
-		return apicode.Refuse(apicode.NotFound, "no ask has the id %s", id)
+		return missing(id)
 	}
 	return nil
 }
@@ -196,9 +225,10 @@ func quotedNames(names []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-func instructionsOf(route string, input AskRewriteInput, body []byte, undeclared []string) (string, error) {
+func (at rewriteAddress) instructions(method string, input AskRewriteInput, body []byte, undeclared []string) (string, error) {
 	if len(undeclared) > 0 {
-		return "", apicode.Refuse(apicode.InvalidJSON, "%s takes instructions alone, and this body also holds %s", route, quotedNames(undeclared))
+		return "", apicode.Refuse(apicode.InvalidJSON, "%s %s takes instructions alone, and this body also holds %s",
+			method, strings.TrimPrefix(at.route, "/api/v2"), quotedNames(undeclared))
 	}
 	if bytes.Equal(bytes.TrimSpace(body), []byte("null")) {
 		return "", apicode.Refuse(apicode.InvalidJSON, "the body is JSON null: a Rewrite with no instructions sends no body or {}")
@@ -212,8 +242,7 @@ func instructionsOf(route string, input AskRewriteInput, body []byte, undeclared
 	}
 	instructions := strings.TrimSpace(input.Instructions)
 	if count := utf8.RuneCountInString(instructions); count > MaxInstructions {
-		return "", apicode.Refuse(apicode.RewriteInstructionsTooLong, "%s", message.NewPrinter(language.English).Sprintf(
-			"a Rewrite's instructions hold at most %d characters, and these hold %d", MaxInstructions, count))
+		return "", at.tooLong(count)
 	}
 	return lineending.ToLF(instructions), nil
 }
@@ -258,7 +287,7 @@ func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request, selector 
 	if !ok {
 		return
 	}
-	if _, ok := h.projectReader(w, r, caller, id); !ok {
+	if _, ok := h.projectReader(w, r, caller, id, noAskAtReplaced); !ok {
 		return
 	}
 	h.streamDraft(w, r, caller, id, selector)
@@ -282,7 +311,7 @@ func (h *Routes) streamDraft(w http.ResponseWriter, r *http.Request, caller Call
 		if err == nil && running {
 			var viewer model.Viewer
 			if viewer, err = h.Kit.ViewerOf(ctx, caller.Actor); err == nil {
-				err = h.requireProjectOf(ctx, viewer, id)
+				err = h.requireProjectOf(ctx, viewer, id, NoAsk)
 			}
 		}
 		if err != nil || draft == nil {

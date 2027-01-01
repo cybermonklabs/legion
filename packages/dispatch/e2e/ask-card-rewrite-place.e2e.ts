@@ -524,8 +524,7 @@ async function holdDraftAt(page: Page, askId: string, marker: string): Promise<v
         const response = await networkFetch(...request);
         if (
           response.body === null ||
-          response.headers.get("content-type") !== "text/event-stream" ||
-          new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrite`
+          new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrites/stream`
         ) {
           return response;
         }
@@ -560,8 +559,8 @@ async function holdDraftAt(page: Page, askId: string, marker: string): Promise<v
 async function pressRewrite(page: Page, askId: string): Promise<string> {
   const answered = page.waitForResponse(
     (response) =>
-      response.request().method() === "PUT" &&
-      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrite`
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrites`
   );
   await page.keyboard.press("r");
   const response = await answered;
@@ -1027,8 +1026,7 @@ async function allowNullDraft(page: Page, askId: string): Promise<void> {
       const response = await networkFetch(...request);
       if (
         response.body === null ||
-        response.headers.get("content-type") !== "text/event-stream" ||
-        new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrite`
+        new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrites/stream`
       ) {
         return response;
       }
@@ -1151,9 +1149,8 @@ for (const scenario of [
       let requestedStream = false;
       if (noDraft) {
         await page.route(
-          (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrite`,
+          (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrites/stream`,
           async (route) => {
-            if (route.request().method() !== "GET") return route.fallback();
             requestedStream = true;
             await resumeStream.promise;
             await route.continue().catch(() => undefined);
@@ -1591,9 +1588,8 @@ test("a mounted decision holds saved geometry through question DOM batches", asy
     const room = await holdEditorMessages(page, seeded.artifactId);
     let requestedStream = false;
     await page.route(
-      (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrite`,
+      (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrites/stream`,
       async (route) => {
-        if (route.request().method() !== "GET") return route.fallback();
         requestedStream = true;
         await resumeStream.promise;
         await route.continue().catch(() => undefined);
@@ -1997,8 +1993,7 @@ for (const refused of [false, true]) {
       const stale = await page.evaluate(
         async ({ askId, at }) => {
           const response = await fetch(
-            `/api/v2/asks/${askId}/rewrite?at=${encodeURIComponent(at)}`,
-            { headers: { Accept: "text/event-stream" } }
+            `/api/v2/asks/${askId}/rewrites/stream?at=${encodeURIComponent(at)}`
           );
           const reader = response.body?.getReader();
           if (!reader) throw new Error("the Rewrite stream has no body");

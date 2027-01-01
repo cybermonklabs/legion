@@ -34,10 +34,12 @@ func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 	id := rig.Ask(apitest.RewriteQuestion)
 	over := " " + strings.Repeat("é", 1_000) + strings.Repeat("😀", 1_001) + "\n"
 	refused := rig.RewriteWith(id, map[string]any{"instructions": over})
-	if refused.Code != http.StatusBadRequest {
-		t.Fatalf("2,001 characters: %d %s, want 400", refused.Code, refused.Body.String())
+	testserver.AssertCapExceeded(t, "a Rewrite's instructions", refused, "instructions", askroutes.MaxInstructions+1, askroutes.MaxInstructions, "")
+	replaced := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+"/instructed-rewrites", map[string]any{"instructions": over}, "alice")
+	if replaced.Code != http.StatusBadRequest {
+		t.Fatalf("2,001 characters at the replaced route: %d %s, want 400", replaced.Code, replaced.Body.String())
 	}
-	apitest.WantCode(t, refused, "REWRITE_INSTRUCTIONS_TOO_LONG")
+	apitest.WantCode(t, replaced, "REWRITE_INSTRUCTIONS_TOO_LONG")
 	if runs := apitest.CountRows(t, rig.Database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, id); runs != 0 {
 		t.Fatalf("%d runs after the refused Rewrite, want none", runs)
 	}
@@ -197,14 +199,15 @@ func TestARewriteOfAnAskTheCallerCannotReadAnswersAsAMissingAsk(t *testing.T) {
 	for _, row := range []struct {
 		name, method, route, body string
 		status                    int
+		code                      string
 	}{
-		{"a Rewrite with a member it does not declare", http.MethodPut, "rewrite", `{"instruction":"x"}`, http.StatusBadRequest},
-		{"a Rewrite of instructions over their bound", http.MethodPut, "rewrite", string(over), http.StatusBadRequest},
-		{"a Rewrite with no body", http.MethodPut, "rewrite", "", http.StatusNotFound},
-		{"a Rewrite with instructions", http.MethodPut, "rewrite", `{"instructions":"Make it shorter."}`, http.StatusNotFound},
-		{"a plain Rewrite with a body", http.MethodPost, "rewrites", `{"foo":1}`, http.StatusBadRequest},
-		{"a plain Rewrite", http.MethodPost, "rewrites", "", http.StatusNotFound},
-		{"an instructed Rewrite", http.MethodPost, "instructed-rewrites", `{"instructions":"Make it shorter."}`, http.StatusNotFound},
+		{"a Rewrite with a member it does not declare", http.MethodPut, "rewrite", `{"instruction":"x"}`, http.StatusBadRequest, "INVALID_JSON"},
+		{"a Rewrite of instructions over their bound", http.MethodPut, "rewrite", string(over), http.StatusBadRequest, "CAP_EXCEEDED"},
+		{"a Rewrite with no body", http.MethodPut, "rewrite", "", http.StatusNotFound, "ASK_NOT_FOUND"},
+		{"a Rewrite with instructions", http.MethodPut, "rewrite", `{"instructions":"Make it shorter."}`, http.StatusNotFound, "ASK_NOT_FOUND"},
+		{"a plain Rewrite with a body", http.MethodPost, "rewrites", `{"foo":1}`, http.StatusBadRequest, "INVALID_JSON"},
+		{"a plain Rewrite", http.MethodPost, "rewrites", "", http.StatusNotFound, "NOT_FOUND"},
+		{"an instructed Rewrite", http.MethodPost, "instructed-rewrites", `{"instructions":"Make it shorter."}`, http.StatusNotFound, "NOT_FOUND"},
 	} {
 		answer := func(id string) *httptest.ResponseRecorder {
 			response := httptest.NewRecorder()
@@ -217,6 +220,7 @@ func TestARewriteOfAnAskTheCallerCannotReadAnswersAsAMissingAsk(t *testing.T) {
 			t.Errorf("%s: an ask in a private project bob cannot read answers %d %s, and an ask that does not exist %d %s, want one answer, %d",
 				row.name, private.Code, private.Body.String(), absent.Code, absent.Body.String(), row.status)
 		}
+		apitest.WantCode(t, absent, row.code)
 	}
 	if runs := apitest.CountRows(t, rig.Database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, hidden); runs != 0 {
 		t.Fatalf("bob's requests left %d runs of the hidden ask, want none", runs)

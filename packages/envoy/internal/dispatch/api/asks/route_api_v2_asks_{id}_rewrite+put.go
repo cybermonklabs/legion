@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The body is optional. Its instructions are the person's own, which the rewrite follows within the rules of what a " +
 			"rewrite keeps; no body, {} and instructions of white space alone rewrite with none. More than " +
 			core.RouteDescriptionNumbers.Sprintf("%d", askroutes.MaxInstructions) + " characters, counted as code points once the " +
-			"white space at both ends is trimmed, is 400 REWRITE_INSTRUCTIONS_TOO_LONG, and a member the body does not declare " +
+			"white space at both ends is trimmed, is 400 CAP_EXCEEDED, and a member the body does not declare " +
 			"and instructions of null are 400 INVALID_JSON, before the ask is read.\n\n" +
 			"An ask has one rewrite. A PUT while a run of the ask runs joins it: it starts none (started false) and answers that " +
 			"run's rewrite, whose instructions may be another request's or none. A PUT after the run ended starts a new run, whose " +
@@ -38,7 +38,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"refine's ask.edited also holds the agent's own wording as rewrite.original. A refine is an edit: an answer to the " +
 			"wording before it is 409 ASK_EDITED. ask.rewriting, ask.edited and ask.rewrite_failed reach no session as a card.\n\n" +
 			"A question that is not open is 409 ASK_NOT_OPEN, an approval request 409 ASK_KIND_FIXED, and an id no ask has 404 " +
-			"NOT_FOUND, as is an ask of a project the caller does not read. An ask held in, anchored to or owned by a deleted " +
+			"ASK_NOT_FOUND, as is an ask of a project the caller does not read. An ask held in, anchored to or owned by a deleted " +
 			"document is 410 ARTIFACT_DELETED, naming who deleted it and when, before any model call. It needs the person scope, " +
 			"and with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A " +
 			"Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no test model.",
@@ -48,12 +48,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.AskRewriteInput{}, Optional: true},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI,
 		GoingExempt: core.GoingWriteNoToolYet,
-		IDs:         &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
+		IDs:         v2AskIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, rewriteModelRefusal,
-			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, rewriteInstructionsRefusal,
-			instructedRewriteBodyRefusal, rewriteAskIDRefusal,
-			{Condition: apicode.RewrittenAskMissing, Code: apicode.NotFound},
+			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, core.ValuePastBoundRefusal,
+			instructedRewriteBodyRefusal, core.AskMissingRefusal,
 		},
 	}
 })
