@@ -73,10 +73,6 @@ var readerFormerInvocationGrants = []string{
 	"request_invocations.invocation_id",
 }
 
-// readerTaskWorkflowWithheld are the task workflow's columns that
-// 20261228210345_dispatch_reader_task_workflow_columns does not grant: the activation fence, the
-// report replay keys, digests and stored reply, the imported documents that hold launch bindings,
-// and the release fence. No migration before the cutover makes them.
 var readerTaskWorkflowWithheld = []string{
 	"qualified_need_activation.fence",
 	"workflow_run_report_acceptances.original_reply",
@@ -202,10 +198,6 @@ var readerIssueListColumns = []string{
 	"issue_list_times.updated_at",
 }
 
-// readerTaskWorkflowColumnsBeforeTheAdditiveGrant are the task workflow's columns that fresh
-// version order makes before readerTaskRunStartsGrantVersion. Only
-// 20261228210345_dispatch_reader_task_workflow_columns grants them, so they are unread until it
-// runs. readerTaskWorkflowWithheld is left out, as unreadColumns leaves out every withheld column.
 var readerTaskWorkflowColumnsBeforeTheAdditiveGrant = []string{
 	"check_result_supersessions.created_at", "check_result_supersessions.earlier_context",
 	"check_result_supersessions.earlier_result_id", "check_result_supersessions.later_context",
@@ -1022,8 +1014,8 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select max(version), max(applied_at) from public.schema_migrations",
 		"select type, count(*) from public.events group by type limit 1",
 		"select * from public.issues limit 1",
-		"select id, owner, name, prefix, scopes, projects, created_at, last_used_at, revoked_at from public.agent_tokens limit 1",
-		"select id, owner, name, prefix, scopes, created_at, last_used_at, revoked_at from public.agent_read_tokens limit 1",
+		"select id, owner, name, prefix, scopes, projects, created_at, last_used_at, revoked_at, revoked_by from public.agent_tokens limit 1",
+		"select id, owner, name, prefix, scopes, created_at, last_used_at, revoked_at, revoked_by from public.agent_read_tokens limit 1",
 		"select email, name, sub, member_kind, signed_in_at, confirmed_at, signin_epoch from public.people limit 1",
 		"select issuer, subject, state, github_user_id, github_login, access_expires_at, refresh_expires_at from public.github_connections limit 1",
 		"select person, issuer, subject, created_at, consumed_at from public.github_pending_links limit 1",

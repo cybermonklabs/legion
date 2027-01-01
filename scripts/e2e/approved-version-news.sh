@@ -548,7 +548,7 @@ pass
 
 if [ -n "$gateway_audience" ]; then
   begin gateway-token
-  gateway_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-gateway.XXXXXXXX")
+  gateway_tree=$(mktemp -d -p /dev/shm legion-e2e-approved-version-news-gateway.XXXXXXXX) || fail "could not make a private directory in /dev/shm for the identity token"
   key_file=$gateway_tree/key
   mint_gateway_token || fail "$gateway_said"
   refresh_gateway_token &

@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { draftFrame, END_FRAME, holdStreams } from "../../__tests__/held-streams";
 import { api } from "../../api/client";
+import { useModelDraft } from "../../api/model-draft";
 import type { Ask, AskRead, TextRewrite } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -85,7 +86,7 @@ test("Rewrite draws the model's draft as the question while it runs, then the re
     await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
     await waitFor(() =>
       expect(streams.reads.map((read) => read.path)).toEqual([
-        `/api/v2/asks/${ask.id}/rewrites/stream`,
+        `/api/v2/asks/${ask.id}/rewrites/stream?at=2026-10-08T00%3A04%3A00Z`,
       ])
     );
     act(() => streams.reads[0]?.give(draftFrame({ body: "Ship the release" })));
@@ -179,6 +180,94 @@ test("the end frame keeps the draft until the read of the rewritten ask lands", 
   }
 });
 
+test("a decision's card keeps the draft until its block's rewritten words land, and never draws the old ones again", async () => {
+  const user = userEvent.setup();
+  const ask = openAsk({
+    block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
+    block_id: "q1",
+  });
+  const textOf = (question: string) => {
+    const markdown = `:::ask{#q1}\n${question}\n\n- Ship\n- Hold\n:::`;
+    const to = new TextEncoder().encode(markdown).length;
+    return {
+      blocks: [
+        {
+          from: 0,
+          id: "q1",
+          references: { asks: 0, comments: 0 },
+          to,
+          token: "block-1",
+          type: "ask",
+        },
+      ],
+      markdown,
+      token: "text-1",
+      unsettled: false,
+      version: 1,
+    };
+  };
+  const getText = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue(textOf(ask.question));
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  const rewriteAsk = spyOn(api, "rewriteAsk").mockResolvedValue({
+    ask_id: ask.id,
+    rewrite: {
+      at: "2026-10-08T00:04:00Z",
+      by: "person",
+      original: agentWording,
+      state: "rewriting",
+    },
+    started: true,
+  });
+  const streams = holdStreams();
+  const { rerender, view } = renderCard(keyedCard(ask));
+  const oldWordsDrawn: number[] = [];
+  const watch = new MutationObserver(() => {
+    if (card().queryByText(ask.question) !== null) oldWordsDrawn.push(performance.now());
+  });
+  try {
+    await card().findByRole("radio", { name: /^Ship/ });
+    await waitFor(() => expect(getText).toHaveBeenCalled());
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Rewrite" }));
+    await waitFor(() => expect(streams.reads).toHaveLength(1));
+    act(() => streams.reads[0]?.give(draftFrame({ body: "Ship it today?" })));
+    expect(await card().findByText("Ship it today?")).toBeTruthy();
+    await afterFrameAndTasks();
+    watch.observe(screen.getByTestId(`ask-${ask.id}`), {
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+
+    const rewritten = openAsk({
+      ...ask,
+      question: "Ship it today, or hold it a week?",
+      rewrite: { at: rewrittenAt, by: "person", original: agentWording, state: "rewritten" },
+    });
+    getText.mockResolvedValue(textOf(rewritten.question));
+    getAsk.mockResolvedValue(thread(rewritten));
+    act(() => streams.reads[0]?.give(END_FRAME));
+    await afterFrameAndTasks();
+    rerender(keyedCard(rewritten));
+    expect(await card().findByText(rewritten.question)).toBeTruthy();
+    await waitFor(() => expect(card().queryByText("Ship it today?")).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(
+        screen.getByTestId(`ask-${ask.id}`).querySelector("[data-ask-question]")
+      ).toHaveAttribute("data-ask-wording", "saved")
+    );
+    expect(card().getByText(rewritten.question)).toBeTruthy();
+    expect(oldWordsDrawn).toStrictEqual([]);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+    streams.readStream.mockRestore();
+    rewriteAsk.mockRestore();
+    getAsk.mockRestore();
+    getText.mockRestore();
+  }
+});
+
 test("a draft whose stream drops leaves the card on the ask's read until the read carries the rewrite", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
@@ -197,25 +286,29 @@ test("a draft whose stream drops leaves the card on the ask's read until the rea
     await waitFor(() => expect(streams.reads).toHaveLength(1));
     act(() => streams.reads[0]?.give(draftFrame({ body: "Ship the rel" })));
     expect(await card().findByText("Ship the rel")).toBeTruthy();
+    const read = Promise.withResolvers<AskRead>();
+    getAsk.mockReturnValue(read.promise);
+    const readsBefore = getAsk.mock.calls.length;
     act(() => streams.reads[0]?.drop());
     expect(await card().findByText(ask.question)).toBeTruthy();
     expect(card().queryByText("Ship the rel")).not.toBeInTheDocument();
     expect(card().getByRole("status").textContent).toBe("Rewriting…");
+    await waitFor(() => expect(getAsk.mock.calls.length).toBeGreaterThan(readsBefore));
 
-    const rewritten = "Ship it today, or hold it a week?";
-    rerender(
-      keyedCard({
-        ...ask,
-        question: rewritten,
-        rewrite: {
-          at: "2026-10-08T00:06:00Z",
-          by: "person",
-          original: agentWording,
-          state: "rewritten",
-        },
-      })
-    );
-    expect(await card().findByText(rewritten)).toBeTruthy();
+    const rewritten = openAsk({
+      question: "Ship it today, or hold it a week?",
+      rewrite: {
+        at: "2026-10-08T00:06:00Z",
+        by: "person",
+        original: agentWording,
+        state: "rewritten",
+      },
+    });
+    act(() => {
+      read.resolve(thread(rewritten));
+      rerender(keyedCard(rewritten));
+    });
+    expect(await card().findByText(rewritten.question)).toBeTruthy();
   } finally {
     view.unmount();
     streams.readStream.mockRestore();
@@ -433,7 +526,7 @@ test("a draft stream opens only for a run that a press on this page started", as
     act(() => streams.reads[0]?.give(draftFrame({ body: "Ship the rel" })));
     expect(await card().findByText("Ship the rel")).toBeTruthy();
     expect(streams.reads.map((read) => read.path)).toEqual([
-      `/api/v2/asks/${ask.id}/rewrites/stream`,
+      `/api/v2/asks/${ask.id}/rewrites/stream?at=2026-10-08T00%3A08%3A00Z`,
     ]);
   } finally {
     view.unmount();
@@ -484,5 +577,69 @@ test("every card of the ask on the page draws the draft of a run a press there s
     streams.readStream.mockRestore();
     rewriteAsk.mockRestore();
     getAsk.mockRestore();
+  }
+});
+
+test("a second accepted run keeps its draft while the first stream finishes on the same path", async () => {
+  const path = "/api/v2/asks/ask-1/rewrites/stream";
+  const firstRun = "2026-10-08T00:04:00Z";
+  const secondRun = "2026-10-08T00:06:00Z";
+  const firstRefresh = Promise.withResolvers<void>();
+  const streams = holdStreams();
+
+  function Reader({ run, id }: { run: string; id: string }) {
+    const draft = useModelDraft<{ body: string }>(
+      path,
+      run === firstRun ? () => firstRefresh.promise : undefined,
+      run
+    );
+    return <output data-testid={id}>{draft?.body ?? ""}</output>;
+  }
+
+  const cards = (second: boolean) => (
+    <>
+      <Reader id="old-run" run={firstRun} />
+      {second ? <Reader id="new-run" run={secondRun} /> : null}
+    </>
+  );
+  const { rerender, view } = renderCard(cards(false));
+  try {
+    await waitFor(() => expect(streams.reads).toHaveLength(1));
+    act(() => streams.reads[0]?.give(draftFrame({ body: "The first run's words" })));
+    await waitFor(() =>
+      expect(screen.getByTestId("old-run")).toHaveTextContent("The first run's words")
+    );
+
+    rerender(cards(true));
+    await waitFor(
+      () => {
+        const opened = streams.reads.map((stream) => stream.path);
+        if (opened.length !== 2 || opened.some((url) => url !== path)) {
+          throw new Error(
+            `Both accepted runs must open a stream on the same path. Opened: ${JSON.stringify(opened)}`
+          );
+        }
+      },
+      { timeout: 2_000 }
+    );
+    expect(screen.getByTestId("new-run")).toBeEmptyDOMElement();
+    act(() => streams.reads[1]?.give(draftFrame({ body: "The second run's words" })));
+    await waitFor(() =>
+      expect(screen.getByTestId("new-run")).toHaveTextContent("The second run's words")
+    );
+
+    act(() => streams.reads[0]?.give(END_FRAME));
+    expect(screen.getByTestId("old-run")).toHaveTextContent("The first run's words");
+    firstRefresh.resolve();
+    await waitFor(() => expect(screen.getByTestId("old-run")).toBeEmptyDOMElement());
+    expect(screen.getByTestId("new-run")).toHaveTextContent("The second run's words");
+    act(() => streams.reads[1]?.give(draftFrame({ body: "The second run continues" })));
+    await waitFor(() =>
+      expect(screen.getByTestId("new-run")).toHaveTextContent("The second run continues")
+    );
+  } finally {
+    firstRefresh.resolve();
+    view.unmount();
+    streams.readStream.mockRestore();
   }
 });

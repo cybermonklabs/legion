@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A notice that an earlier release left in the queue and that asks nothing of its reader no longer costs a turn after an upgrade: the daemon deletes it unsent.
+  These are an architect's `pr-merged`, its `checks-red` outside `accepting`, and the controller's `held` without a reason.
+  The daemon's log names each one it deletes, with the issue.
+time: 2027-01-01T02:24:28Z
+custom:
+  Issue: INFRA-8609

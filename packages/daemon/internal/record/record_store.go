@@ -154,6 +154,7 @@ type Store interface {
 	PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error)
 	PullRequestRowOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error)
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
+	PullRequestsOfCommit(ctx context.Context, tx pgx.Tx, issue, task string, generation uint64, commit string) ([]CommitPullRequest, error)
 
 	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	MergeRunPullRequestRowOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
@@ -215,8 +216,6 @@ type Store interface {
 	OpenProductionChecksOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]ProductionCheck, error)
 	SparedThroughLinger(ctx context.Context, tx pgx.Tx, root Issue) (map[string]bool, error)
 	PutProductionCheck(ctx context.Context, tx pgx.Tx, check ProductionCheck) error
-	SetProductionCheckWake(ctx context.Context, tx pgx.Tx, issue, project string, openedAt, wakeAt time.Time) error
-	MarkCheckWakeOverride(ctx context.Context, tx pgx.Tx, check ProductionCheck, at time.Time, cooldown time.Duration) (bool, error)
 
 	CarryProductionChecks(ctx context.Context, tx pgx.Tx, issue, tree string, from, to uint64) error
 
@@ -241,7 +240,7 @@ type Store interface {
 	OpenRetrosOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]RunRetro, error)
 
 	NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
-	RunBeganAfter(ctx context.Context, tx pgx.Tx, issue string, at time.Time) (bool, error)
+	RunBeganAfter(ctx context.Context, tx pgx.Tx, issue Issue, newest *RunRetro, at time.Time) (bool, error)
 	NewestRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
 
 	OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
@@ -355,6 +354,7 @@ type Store interface {
 	PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error)
 
 	OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
+	LiveDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
 	CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error)
 	ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error
 
@@ -431,6 +431,9 @@ type Store interface {
 	OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error)
 
 	KeepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals) error
+	KeepPendingStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals, boundary time.Time) error
+	KeepModelEndBoundary(ctx context.Context, tx pgx.Tx, ref StepRef, boundary time.Time) error
+	LatestModelEndBoundary(ctx context.Context, tx pgx.Tx, issue string, agent claim.Token) (time.Time, error)
 	KeepLaunch(ctx context.Context, tx pgx.Tx, key LaunchKey, profile string) error
 
 	AgentLaunches(ctx context.Context, tx pgx.Tx, agent claim.Token, since uint64) (AgentLaunches, error)
@@ -442,8 +445,9 @@ type Store interface {
 	KeepFinal(ctx context.Context, tx pgx.Tx, key LaunchKey, final LaunchRead, profile string) error
 
 	KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount) error
+	LateCountOfRun(ctx context.Context, tx pgx.Tx, project string, ref StepRef, id string, agent claim.Token) (LateCount, bool, error)
 
-	DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
+	DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string, keepLegacy bool) ([]LateCount, error)
 
 	PendingLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
 	DropLateCount(ctx context.Context, tx pgx.Tx, id string) error
@@ -650,6 +654,7 @@ type Store interface {
 	RankState(ctx context.Context, tx pgx.Tx, project string) (RankState, error)
 	PutRankState(ctx context.Context, tx pgx.Tx, project string, state RankState) error
 	VisibleBlockers(ctx context.Context, tx pgx.Tx, project string) (map[string]VisibleBlockers, error)
+	VisibleBlockersForIssue(ctx context.Context, tx pgx.Tx, project, issue string) (VisibleBlockers, error)
 	PutVisibleBlockers(ctx context.Context, tx pgx.Tx, project string, seen map[string]VisibleBlockers) error
 	Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 
@@ -699,6 +704,8 @@ type Store interface {
 
 	KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish, withholding *Withholding) (FirstPublish, error)
 
+	KeepFirstReading(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, reading int64) (int64, error)
+
 	StateRowsAfter(ctx context.Context, tx pgx.Tx, head OutboxRow) ([]OutboxRow, error)
 
 	FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRow, through int64) error
@@ -738,6 +745,8 @@ type Store interface {
 	WaitingNoticesOfIssue(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]OutboxRow, error)
 
 	ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error)
+	ExpediteLingerClosesPastLinger(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]string, error)
+	ExpediteLingerCloseOf(ctx context.Context, tx pgx.Tx, root string, now time.Time) (moved, saved bool, err error)
 
 	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error)
 
@@ -749,8 +758,6 @@ type Store interface {
 
 	DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error
 
-	DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check ProductionCheck) error
-	CheckHoldRetryQueued(ctx context.Context, tx pgx.Tx, check ProductionCheck) (bool, error)
 	LockCheckWakeLease(ctx context.Context, tx pgx.Tx, issue string, id int64, leaseToken string, now time.Time) error
 
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)

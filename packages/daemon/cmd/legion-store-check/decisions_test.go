@@ -360,6 +360,26 @@ func TestARetiredNoticeIsHeldWhereTheNewDaemonTellsAnArchitectInstead(t *testing
 	}
 }
 
+func TestANoticeThatAsksForAnActStaysQueued(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct{ kind, notice, payload string }{
+		"a merge forward of an issue in accepting": {"notice", "checks-red", `{"kind":"checks-red","role":"architect","phase":"accepting","reason":"a conflict"}`},
+		"a missing pull request":                   {"notice", "pull-request-missing", `{"kind":"pull-request-missing","role":"architect","reason":"no pull request"}`},
+		"an escalated hold":                        {"controller_notice", "held", `{"kind":"held","phase":"planning","reason":"escalated"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := seededStore(t)
+			alter(t, store, queueRow, row.kind, row.payload)
+			o := rehearse(t, store, options{}, "read")
+			requireOK(t, o)
+			if deleted := "outbox deleted kind=" + row.kind + " notice=" + row.notice; strings.Contains(o.markdown, deleted) {
+				t.Errorf("report.md lists %q, want the row kept", deleted)
+			}
+		})
+	}
+}
+
 func TestAProvenRowDoesNotHideAnUnprovenOneOfItsKind(t *testing.T) {
 	t.Parallel()
 	store := seededStore(t)

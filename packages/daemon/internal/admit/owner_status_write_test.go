@@ -156,7 +156,7 @@ func (r *ownerRig) restart() {
 	r.admission = newAdmission(r.t, 10, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	r.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
-		ProductionCheckBound: 48 * time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 }
 
 func (r *ownerRig) write(key, status, session string) intake.DispatchIssue {
@@ -828,16 +828,15 @@ func TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove(t *testing.T) {
 	}
 }
 
-// A person's done on a child after its merge closes it on Dispatch's word ahead of its checks: the
-// implementer's session ends and the tester's claim stays for the running production check. A later
-// backlog of the closed child, by a person or by the owning architect's session, keeps it closed
-// (workflow keepClosed; the issue worker takes no stop of an issue closed here) and adds nothing, so
-// the architect's move leaves what a person's leaves.
+// A person's done on a child after its merge closes it on Dispatch's word: the implementer's session
+// ends, and the merge opened no production check (SAMI-1). A later backlog of the closed child, by a
+// person or by the owning architect's session, keeps it closed (workflow keepClosed; the issue worker
+// takes no stop of an issue closed here) and adds nothing, so the architect's move leaves what a
+// person's leaves.
 func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove(t *testing.T) {
 	t.Parallel()
 	type outcome struct {
 		child record.Issue
-		check *record.ProductionCheck
 		rows  []effect
 	}
 	move := func(session string) outcome {
@@ -850,16 +849,14 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 		rig.takeMerge(ownerChild, 42)
 		beforeDone := effects(t, rig.pool)
 		rig.moveBy(ownerChild, record.DoneStatus, false, "person")
-		if got, check := issue(t, rig.pool, ownerChild), rig.check(ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus || check == nil || !check.Open() {
-			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done with its check open: this test proves nothing", ownerChild, got.Phase, got.Status, check)
+		if got, check := issue(t, rig.pool, ownerChild), rig.check(ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus || check != nil {
+			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done and no check: this test proves nothing", ownerChild, got.Phase, got.Status, check)
 		}
 		before := effects(t, rig.pool)
 		closing := rowsFor(before[len(beforeDone):], ownerChild)
-		if closed := rolesOf(closing, "issue_close"); !slices.Contains(closed, claim.RoleImplementer) || slices.Contains(closed, claim.RoleTester) {
-			t.Fatalf("the person's done on %s wrote %#v, want the implementer's session closed and the tester's session kept", ownerChild, closing)
-		}
-		if started := rolesOf(rowsFor(before, ownerChild), "start"); !slices.Contains(started, claim.RoleTester) {
-			t.Fatalf("the merge and close of %s started %+v, want a tester for its running check", ownerChild, started)
+		if closed := rolesOf(closing, "issue_close"); !slices.Contains(closed, claim.RoleImplementer) {
+			t.Fatalf("the person's done on %s wrote %#v, want the implementer's session closed: "+
+				"the comparison would be of two writes that did nothing", ownerChild, closing)
 		}
 		recorded := issue(t, rig.pool, ownerChild)
 		park := intake.DispatchIssue{Key: ownerChild, ResolvedRepo: recorded.Repo, Seq: rig.nextSeq(ownerChild), Type: "issue.updated", Status: "backlog",
@@ -876,19 +873,11 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 		}
 		got := issue(t, rig.pool, ownerChild)
 		check := rig.check(ownerChild)
-		if got.Phase != phase.Done || got.Status != record.DoneStatus || got.DispatchStatus != "backlog" || got.StoppedBy != "" || check == nil || !check.Open() {
-			t.Fatalf("%s after the backlog by %q = phase %s, status %s, Dispatch's %s, stopped by %q, check %+v; want it kept closed with Dispatch's backlog recorded, no stop and its check open",
+		if got.Phase != phase.Done || got.Status != record.DoneStatus || got.DispatchStatus != "backlog" || got.StoppedBy != "" || check != nil {
+			t.Fatalf("%s after the backlog by %q = phase %s, status %s, Dispatch's %s, stopped by %q, check %+v; want it kept closed with Dispatch's backlog recorded, no stop and no check",
 				ownerChild, session, got.Phase, got.Status, got.DispatchStatus, got.StoppedBy, check)
 		}
-		lookID := check.LookID
-		check.LookID = "<look id>"
-		for i, row := range rows {
-			if start, ok := row.payload.(record.SuperviseRequest); ok && start.LookID == lookID {
-				start.LookID, start.Task = "<look id>", strings.ReplaceAll(start.Task, lookID, "<look id>")
-				rows[i].payload = start
-			}
-		}
-		return outcome{child: withoutMovement(got), check: check, rows: rows}
+		return outcome{child: withoutMovement(got), rows: rows}
 	}
 	person := move("")
 	if owner := move(rootArchitect); !reflect.DeepEqual(owner, person) {

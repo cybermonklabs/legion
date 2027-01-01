@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -33,7 +34,7 @@ func readWithCount(t *testing.T, handler http.Handler, document string) countedR
 	if read.Code != http.StatusOK {
 		t.Fatalf("read %s's text: %d %s", document, read.Code, read.Body.String())
 	}
-	text := apitest.DecodeBody[core.ArtifactTextForTest](t, read)
+	text := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, read)
 	if text.Token == "" || text.DeleteCount == nil {
 		t.Fatalf("the read of %s gave token %q and count %v, want both", document, text.Token, text.DeleteCount)
 	}

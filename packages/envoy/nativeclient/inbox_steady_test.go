@@ -408,8 +408,9 @@ func mostWithin(times []time.Time, span time.Duration) (most int) {
 	return most
 }
 
-func holdsSteadily(t *testing.T, held []heldAnswer, starts map[string][]string, moments [][]string) {
+func holdsSteadily(t *testing.T, search *Search, held []heldAnswer, starts map[string][]string, moments [][]string) {
 	t.Helper()
+	ends := search.Part()
 	perMinute, perTen, most, mostInTen, feedsAll := 0, 0, 0, 0, false
 	for _, h := range held {
 		short, long := h.inAMinute, h.inTen
@@ -428,17 +429,21 @@ func holdsSteadily(t *testing.T, held []heldAnswer, starts map[string][]string, 
 		for at, moment := range moments {
 			pause := steadyPauses[(at+plays/len(moments))%len(steadyPauses)]
 			plays++
+			search.Plays.Add(1)
+			play := func() string {
+				return fmt.Sprintf("%v held from %q, then %q, with pauses at %s", held, name, strings.Join(moment, "; "), pause.name)
+			}
 			sent, twice, isLeft := playSteadily(starts[name], held, moment, 0, pause)
 			if len(twice) > 0 {
-				t.Errorf("from %q, then %q, with pauses at %s: the host is given %q again, which it has handled", name, strings.Join(moment, "; "), pause.name, twice)
+				search.Complains(t, 1, fmt.Sprintf("the host is given %q again, which it has handled", twice), play())
 			}
 			if isLeft != "" {
-				t.Errorf("from %q, then %q, with pauses at %s: four minutes after all is sound again %s", name, strings.Join(moment, "; "), pause.name, isLeft)
+				search.Complains(t, 1, "four minutes after all is sound again "+isLeft, play())
 			}
 			for call, times := range sent {
 				short, long := mostWithin(times, time.Minute), len(times)
 				if short > 2*perMinute+4 || long > perTen+2*perMinute+heartbeats {
-					t.Fatalf("from %q, then %q, with pauses at %s: %s goes %d times in a minute and %d times in ten", name, strings.Join(moment, "; "), pause.name, call, short, long)
+					search.Stops(t, fmt.Sprintf("%s goes %d times in a minute and %d times in ten", call, short, long), play())
 				}
 				verb := call[:4]
 				minute[verb], ten[verb] = max(minute[verb], short), max(ten[verb], long)
@@ -446,6 +451,7 @@ func holdsSteadily(t *testing.T, held []heldAnswer, starts map[string][]string, 
 		}
 	}
 	t.Logf("%d plays; most in a minute %v, in ten %v", plays, minute, ten)
+	ends()
 }
 
 var steadyVerbs = []string{"read", "receipt", "refusal", "heartbeat"}
@@ -460,6 +466,7 @@ func fewStarts() map[string][]string {
 func TestInbox_NoCallGoesRoundForOneWrongAnswer(t *testing.T) {
 	t.Parallel()
 	starts := fewStarts()
+	search := NewSearch(t, "one wrong answer held for each kind of call, from %d starts", len(starts))
 	for _, verb := range steadyVerbs {
 		answers := steadyMailAnswers(verb)
 		if sound := slices.IndexFunc(answers, func(a steadyAnswer) bool { return a.name == "the sound one" }); sound >= 0 {
@@ -472,7 +479,7 @@ func TestInbox_NoCallGoesRoundForOneWrongAnswer(t *testing.T) {
 		for _, answer := range answers {
 			t.Run(verb+"/"+answer.name, func(t *testing.T) {
 				t.Parallel()
-				holdsSteadily(t, []heldAnswer{{verb, false, answer}}, starts, steadyMoments[len(steadyMoments)-1:])
+				holdsSteadily(t, search, []heldAnswer{{verb, false, answer}}, starts, steadyMoments[len(steadyMoments)-1:])
 			})
 		}
 	}
@@ -505,9 +512,10 @@ func TestInbox_NoCallGoesRoundWhileAnAnswerStaysWrong(t *testing.T) {
 		"the page comes", "a copy is stored", "the live copy is lost", "a copy is stored", "the live copy arrives", "the mailbox store is restored",
 	}
 	last, startsOfPairs := steadyMoments[len(steadyMoments)-1:], fewStarts()
-	if *everyMailOrder {
+	if *EverySearch {
 		startsOfPairs = starts
 	}
+	search := NewSearch(t, "wrong answers held, alone and in turn from each of %d starts, and two kinds at once from %d", len(starts), len(startsOfPairs))
 	for _, run := range []struct {
 		name    string
 		held    [][]heldAnswer
@@ -517,7 +525,7 @@ func TestInbox_NoCallGoesRoundWhileAnAnswerStaysWrong(t *testing.T) {
 		for _, held := range run.held {
 			t.Run(run.name+"/"+fmt.Sprint(held), func(t *testing.T) {
 				t.Parallel()
-				holdsSteadily(t, held, run.starts, run.moments)
+				holdsSteadily(t, search, held, run.starts, run.moments)
 			})
 		}
 	}

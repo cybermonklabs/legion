@@ -41,6 +41,12 @@
         "string"
       ]
     },
+    "revoked_by": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "scopes": {
       "items": {
         "type": "string"
@@ -63,6 +69,7 @@
     "created_at",
     "last_used_at",
     "revoked_at",
+    "revoked_by",
     "expires_at"
   ],
   "type": "object"

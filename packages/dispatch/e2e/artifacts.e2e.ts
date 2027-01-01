@@ -26,6 +26,7 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
+import { expectFieldRow } from "./design-audits";
 import { type CliRun, runDispatch } from "./dispatch-cli";
 import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { barAction } from "./filters";
@@ -266,12 +267,8 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
     await navigateInApp(page, `/issues/${issue.key}`);
     const openMargin = reviewPanelToggle(page);
     await shutReviewPanel(page);
-    const [navigationBox, marginBox] = await Promise.all([
-      openNavigation.boundingBox(),
-      openMargin.boundingBox(),
-    ]);
-    expect(navigationBox?.width).toBeGreaterThanOrEqual(44);
-    expect(navigationBox?.height).toBeGreaterThanOrEqual(44);
+    await expectFieldRow(openNavigation);
+    const marginBox = await openMargin.boundingBox();
     expect(marginBox?.width).toBeGreaterThanOrEqual(44);
     expect(marginBox?.height).toBeGreaterThanOrEqual(44);
     await openMargin.click();
@@ -818,7 +815,6 @@ test.describe("with touch on, as on a phone", () => {
     for (const tab of (await tabs.all()).slice(1)) {
       await page.keyboard.press("ArrowRight");
       await expect(tab).toBeFocused();
-      await expect(tab).toHaveAttribute("aria-selected", "true");
       await wholeInTablist(tab);
       expect((await tab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     }

@@ -20,6 +20,7 @@ import (
 )
 
 func TestFrozenApprovedVersionSelectedPlanEditHoldsUnconfirmedLaunch(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
 	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})

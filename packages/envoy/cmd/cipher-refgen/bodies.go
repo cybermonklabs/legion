@@ -76,6 +76,8 @@ func (g *graph) fields(ref structRef) ([]jsonField, error) {
 	}
 	file := ref.src.fileOf(ref.spec)
 	var out []jsonField
+	direct := map[string]bool{}
+	promoted := map[int]bool{}
 	for _, f := range st.Fields.List {
 		if len(f.Names) == 0 && f.Tag == nil {
 			embedded, ok, err := g.structOf(ref.src, file, f.Type)
@@ -89,7 +91,10 @@ func (g *graph) fields(ref structRef) ([]jsonField, error) {
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, fields...)
+			for _, field := range fields {
+				promoted[len(out)] = true
+				out = append(out, field)
+			}
 			continue
 		}
 		if f.Tag == nil || len(f.Names) != 1 {
@@ -114,6 +119,7 @@ func (g *graph) fields(ref structRef) ([]jsonField, error) {
 			continue
 		}
 		name, options, _ := strings.Cut(jsonTag, ",")
+		direct[name] = true
 		doc := docOf(f.Doc, f.Comment)
 		if doc == "" {
 			return nil, fmt.Errorf("%s: field %s of %s has no doc comment saying what it is", ref.src.at(f), f.Names[0].Name, ref.spec.Name.Name)
@@ -131,7 +137,13 @@ func (g *graph) fields(ref structRef) ([]jsonField, error) {
 		}
 		out = append(out, field)
 	}
-	return out, nil
+	visible := out[:0]
+	for i, field := range out {
+		if !promoted[i] || !direct[field.Name] {
+			visible = append(visible, field)
+		}
+	}
+	return visible, nil
 }
 
 func (g *graph) storeSettingsFields(tag, where string) ([]jsonField, error) {
@@ -182,6 +194,9 @@ func (g *graph) jsonType(src *source, file *ast.File, e ast.Expr, field *jsonFie
 		inner, err := g.jsonType(src, file, x.X, field)
 		return inner + " or null", err
 	case *ast.ArrayType:
+		if id, ok := x.Elt.(*ast.Ident); x.Len == nil && ok && id.Name == "byte" {
+			return "base64 string or null", nil
+		}
 		inner, err := g.jsonType(src, file, x.Elt, field)
 		if field.Object != nil {
 			field.Many = true
@@ -196,7 +211,13 @@ func (g *graph) jsonType(src *source, file *ast.File, e ast.Expr, field *jsonFie
 		inner, err := g.jsonType(src, file, x.Value, field)
 		return "object of " + inner + " values", err
 	case *ast.Ident:
-		switch x.Name {
+		name := x.Name
+		if ts, _ := src.typeSpec(name); ts != nil {
+			if underlying, ok := ts.Type.(*ast.Ident); ok {
+				name = underlying.Name
+			}
+		}
+		switch name {
 		case "string":
 			return "string", nil
 		case "bool":

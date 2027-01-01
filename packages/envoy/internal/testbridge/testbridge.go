@@ -29,7 +29,7 @@ func withoutProxy() *http.Transport {
 func RequireReaperOff(t testing.TB) {
 	t.Helper()
 	if value := os.Getenv(reaperOff); value != "true" {
-		t.Fatalf("%s=%q, so testcontainers-go would start its reaper, Ryuk, whose container publishes a host port Docker chooses: run the test with %s=true, as its Bazel target does (docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md)", reaperOff, value, reaperOff)
+		t.Fatalf("%s=%q, so testcontainers-go would start its reaper, Ryuk, whose container publishes a host port Docker chooses: run the test with %s=true, as its Bazel target does", reaperOff, value, reaperOff)
 	}
 }
 

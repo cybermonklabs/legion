@@ -220,7 +220,7 @@ export const HistoricalTreeBlockPinSchema = /* @__PURE__ */ lazySchema(
         version: sequence,
         ref: z.string(),
         text: z.string().optional(),
-        state: z.enum(["unchanged", "changed", "removed"]).optional(),
+        state: z.enum(["unchanged", "changed", "removed", "saved"]).optional(),
         removed_version: sequence.optional(),
       })
       .readonly()

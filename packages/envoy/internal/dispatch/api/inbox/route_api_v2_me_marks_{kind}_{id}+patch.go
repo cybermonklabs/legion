@@ -21,10 +21,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "marks", Kind: core.KindItemForAPI, Key: "{kind}/{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyKindUnionForAPI, Arms: MarkArms},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.MarkV2{},
+			Status: http.StatusOK, Response: MarkV2{},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: markStaleV2{}}},
 		},
-		Scope:    core.ScopeSessionForAPI,
+		Scope:    core.ScopeSession,
 		IDs:      v2MarkIDs(),
 		Refusals: markWriteRefusals(),
 	}

@@ -3,12 +3,16 @@
 package search_test
 
 import (
+	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // The filtered count pass visits none of the documents and comments that a project outside the
@@ -35,19 +39,19 @@ func TestTheFilteredPassVisitsNoItemOfAnotherProject(t *testing.T) {
 				t.Fatalf("%s: %v", ran.what, ran.err)
 			}
 			sent := tracer.read(t, "/* meaning pass ").with(map[string]string{filteredAuthor: keptAuthor, filteredStatus: keptStatus}, filteredSince, keptRecent, keptRecentEnd)
-			var parameters core.SearchParameters
+			var parameters searchkit.SearchParameters
 			filter.set(&parameters)
 			since := time.Time{}
-			if *core.SearchParametersSinceForTest(&parameters) != nil {
+			if *searchkit.SearchParametersSinceForTest(&parameters) != nil {
 				since = keptRecent
 			}
 			of := itemsReads(kind+", "+filter.name, sent, since)
-			of[0].byAuthor = *core.SearchParametersAuthorForTest(&parameters) != ""
+			of[0].byAuthor = *searchkit.SearchParametersAuthorForTest(&parameters) != ""
 			if of[0].byAuthor && kind == filteredKinds[0] {
 				sent.SQL = rangeOfAuthor.ReplaceAllString(sent.SQL, "(nullif(s.project_key = $project, false) is not null) and s.kind = $kind")
 				reads = append(reads, &itemsRead{name: "control: the project tested by no index", control: true, sent: sent})
 			}
-			if !of[0].byAuthor && *core.SearchParametersStatusForTest(&parameters) == "" {
+			if !of[0].byAuthor && *searchkit.SearchParametersStatusForTest(&parameters) == "" {
 				for _, read := range of {
 					read.most = rows + 1
 				}
@@ -56,6 +60,62 @@ func TestTheFilteredPassVisitsNoItemOfAnotherProject(t *testing.T) {
 		}
 	}
 	requireNoItemOfAnotherProjectVisited(t, w.database, filteredKinds, filteredFar, filteredHidden, reads)
+}
+
+// The filtered count pass reads one entry more than its row limit and no other, where more items
+// pass: as the server sends it, its largest read of issues or items is that many rows, at page costs
+// that make a bitmap scan the planner's choice. The control is the same statement with bitmap scans
+// allowed, which reads the entry of every item that passes before it returns one.
+func TestTheFilteredPassReadsOneEntryPastItsRowLimit(t *testing.T) {
+	t.Parallel()
+	const rows, passing = 1500, 2000
+	const bitmaps, costs = "set local enable_bitmapscan = ", "set local random_page_cost = 1000"
+	w := newFilteredWorld(t)
+	tracer := &forcedWalkTracer{}
+	options := filteredServerOptions(t, w.database)
+	options.Clock, options.Tracer = w.clock, tracer
+	_, _, _, w.served = testserver.NewRegisteredTestServer(t, options)
+	w.served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+		*core.MeaningFilteredBudgetPassRowsForTest(&budget) = rows
+		return budget
+	}
+	keepItemsWithoutWords(t, w.database)
+	projects := map[string]string{"document": filteredFar, "comment": filteredNear}
+	for _, kind := range filteredKinds {
+		addItems(t, w.database, []string{kind}, projects[kind], 100_000, passing, "z", "alice", "triage", keptMadeAt)
+	}
+	if _, err := w.database.Pool.Exec(t.Context(), `vacuum (analyze) issues, issue_list_times, search_items, artifacts, comments`); err != nil {
+		t.Fatalf("vacuum the listed tables: %v", err)
+	}
+	for _, kind := range filteredKinds {
+		for _, filter := range filteredFilters {
+			tracer.take()
+			if ran := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: projects[kind]}); ran.err != nil {
+				t.Fatalf("%s: %v", ran.what, ran.err)
+			}
+			sent := tracer.read(t, "/* meaning pass ").with(map[string]string{filteredAuthor: "alice", filteredStatus: "triage"}, filteredSince, keptMadeAt, keptNewestEnd)
+			sent.settings = append([]string{costs}, sent.settings...)
+			subject := "the pass of the " + kind + "s by " + filter.name
+			stops := func(plan json.RawMessage) func(testing.TB) {
+				return func(t testing.TB) {
+					most := 0.0
+					for _, read := range explaintest.ScanReads(t, plan) {
+						if slices.Contains(itemsRelations, read.Relation) {
+							most = max(most, read.RowsRead)
+						}
+					}
+					if most != rows+1 {
+						t.Errorf("%s reads %.0f rows in one scan, want %d, one past its row limit\n%s", subject, most, rows+1, explaintest.Outline(t, plan))
+					}
+				}
+			}
+			stops(sent.plan(t, w.database))(t)
+			allowed := sent
+			allowed.settings = append(slices.Clone(sent.settings), bitmaps+"on")
+			plan := allowed.plan(t, w.database)
+			explaintest.RequireControlFails(t, subject, "with bitmap scans allowed", "a pass that stops at its row limit from one that reads every entry", plan, stops(plan))
+		}
+	}
 }
 
 // Items whose document or comment is deleted or gone take none of the rows that the filtered count

@@ -11,6 +11,11 @@
 // up no program that writes a line. A line that finds the queue full, by its count of entries or by
 // the bytes they hold, is lost, and its number is a gap. A line takes at most the first 4 KiB of each
 // text into the queue (logging.BoundText), so a caller whose text a line holds cannot fill it.
+//
+// Every line goes through internal/logging's NewCloudHandler: one JSON object a line, at INFO, in
+// the form Cloud Logging reads, whatever handler the program writes its other logs with. The
+// listener, the intake receiver and the daemon write their other logs with level and msg, so the
+// lines do not go through the handlers of those logs.
 package eventline
 
 import (

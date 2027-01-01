@@ -9,6 +9,7 @@ import type { EnvoyModule } from "./envoy-module";
 import {
   createPi,
   type PassClock,
+  plainIntervals,
   rowProbe,
   rowSessionShutdown,
   sessionContext,
@@ -54,6 +55,7 @@ export function removal(issue: string, topic: string): string {
     payload: JSON.stringify({
       issue_key: issue,
       type: "subscription.removed",
+      created_at: new Date().toISOString(),
       actor: by,
       notify: true,
       payload: { session_id: SESSION, by, topics: [topic] },
@@ -341,18 +343,18 @@ export async function bootConsumer(
     tick: async (clock?: PassClock) => {
       stillOn(ownRow, "ticking the consumer session's heartbeat");
       const before = registrations.length;
-      for (const interval of intervals) interval();
+      for (const interval of [...intervals, ...plainIntervals()]) interval();
       await untilFact("the heartbeat's registration", () => registrations.length > before, clock);
       await settle();
     },
     beat: () => {
       stillOn(ownRow, "ticking the consumer session's heartbeat");
-      for (const interval of intervals) interval();
+      for (const interval of [...intervals, ...plainIntervals()]) interval();
     },
     tickWithoutNats: async () => {
       stillOn(ownRow, "ticking the consumer session's heartbeat");
       const dials = natsState.failConnects;
-      for (const interval of intervals) interval();
+      for (const interval of [...intervals, ...plainIntervals()]) interval();
       await until(
         "the tick's NATS dial",
         rowProbe(() => natsState.failConnects < dials)

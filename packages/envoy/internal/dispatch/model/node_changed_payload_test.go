@@ -28,6 +28,12 @@ func nodeChangedForm() NodeChangedEventPayload {
 			Text: "Should writes keep their order?", Under: "dispatch://ACME-1",
 			StateBefore: new("live"), StateAfter: "live", Act: NodeActMoved, Author: Actor{Kind: "session", ID: "ses_architect01", Proven: true},
 		},
+		{
+			Address: "dispatch://supersession/9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b", Kind: "supersession",
+			Under:       "dispatch://ACME-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c",
+			StateBefore: new("proposed"), StateAfter: "settled", Act: NodeActAccepted, Author: Actor{Kind: "session", ID: "ses_architect01", Proven: true},
+			Fields: map[string]string{"of": "answer"},
+		},
 	}, ByPerson: true}
 }
 

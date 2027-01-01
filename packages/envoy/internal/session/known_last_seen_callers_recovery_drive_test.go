@@ -31,8 +31,8 @@ func TestAKnownRecordLastSeenWriteTheDropLostIsAnsweredAndEachCallerActsAgain(t 
 		clk := &knownClock{at: time.Now().Truncate(time.Millisecond)}
 		timers := clocktest.New(clk.Now())
 		logs := &logtest.Buffer{}
-		touches := KnownSessionTouches{Sessions: func() []ListedSession {
-			return []ListedSession{{SessionID: sessionID, UpdatedAt: clk.Now().UnixMilli()}}
+		touches := KnownSessionTouches{Sessions: func() []ListEntry {
+			return []ListEntry{{SessionID: sessionID, SessionEntry: SessionEntry{UpdatedAt: clk.Now().UnixMilli(), CredentialAt: clk.Now().UnixMilli()}}}
 		}, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
 		known := openKnownOn(t, conn, clk.Now, WithKnownSessionTimers(timers), WithKnownSessionTouches(touches), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
 		next := timers.Now().Add(time.Hour)
@@ -91,7 +91,7 @@ func TestAKnownRecordLastSeenWriteTheDropLostIsAnsweredAndEachCallerActsAgain(t 
 		logs := &logtest.Buffer{}
 		registry := reapingRegistry(t, r.client, stamp.Now, WithSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
 		known := openKnownOn(t, r.client.Connection(), stamp.Now, WithKnownSessionTimers(clocktest.New(stamp.Now())),
-			WithKnownSessionTouches(KnownSessionTouches{Sessions: func() []ListedSession { return nil }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
+			WithKnownSessionTouches(KnownSessionTouches{Sessions: func() []ListEntry { return nil }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
 		if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.reap"}}); err != nil {
 			t.Fatal(err)
 		}

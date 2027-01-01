@@ -2,8 +2,6 @@ package issues
 
 import (
 	"context"
-
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -14,16 +12,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func (s *Server) ChangeIssueStatus(w http.ResponseWriter, r *http.Request) {
-	var input core.StatusChangeInput
+	var input issuekit.StatusChangeInput
 	if err := core.DecodeJSON(r, &input); err != nil {
 		s.WriteStatusChangeRefusal(w, r, err, []core.StatusChangeEntry{})
 		return
@@ -31,14 +31,14 @@ func (s *Server) ChangeIssueStatus(w http.ResponseWriter, r *http.Request) {
 	s.changeIssueStatusFrom(w, r, input)
 }
 
-func (s *Server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, input core.StatusChangeInput) {
+func (s *Server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, input issuekit.StatusChangeInput) {
 	none := []core.StatusChangeEntry{}
 	writer, err := s.RequestWriter(r, input.Actor)
 	if err != nil {
 		s.WriteStatusChangeRefusal(w, r, err, none)
 		return
 	}
-	change, err := core.ParseStatusChange(input)
+	change, err := issuekit.ParseStatusChange(input)
 	if err != nil {
 		s.WriteStatusChangeRefusal(w, r, err, none)
 		return
@@ -50,7 +50,7 @@ func (s *Server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if resumed != nil {
-		core.PartialWriteRecipients(ctx)
+		conversationkit.PartialWriteRecipients(ctx)
 	}
 	run := &StatusChangeRun{
 		Server: s.Server, Key: key, Change: change, Writer: writer, CallerName: StatusChangeCallerName(writer.Actor),
@@ -58,14 +58,15 @@ func (s *Server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		AdviceRoute: core.RouteName(r.Context()),
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
+	reads := store.WithBackgroundPass(ctx)
 	if err == nil && change.Status == "done" {
-		err = run.readClosingChecks(ctx, plan.Steps)
+		err = run.readClosingChecks(reads, plan.Steps)
 	}
 	if err == nil && plan.Conflict != nil {
 		err = plan.Conflict
 	}
 	if err == nil && !change.DryRun && len(run.CloseReads) != 0 {
-		err = run.settleClosingChecks(ctx, plan.Steps)
+		err = run.settleClosingChecks(reads, plan.Steps)
 	}
 	if err == nil && change.DryRun {
 		s.WriteStatusChangeAnswer(w, r, plan.DryRunAnswer())
@@ -104,16 +105,16 @@ func (plan StatusChangePlan) DryRunAnswer() core.StatusChangeAnswer {
 func (s *Server) planStatusChange(
 	ctx context.Context, key string, change core.StatusChange, writer core.IssueWriter, resumed *core.StatusChangeRecovery,
 ) (StatusChangePlan, error) {
-	core.MarkDependencyWrite(ctx)
+	issuekit.MarkDependencyWrite(ctx)
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return StatusChangePlan{}, err
 	}
-	read, err := core.ReadStatusChange(ctx, pool, key, change)
+	read, err := issuekit.ReadStatusChange(ctx, pool, key, change)
 	if err != nil {
 		return StatusChangePlan{}, err
 	}
-	for range core.ParentLockAttempts {
+	for range issuekit.ParentLockAttempts {
 		plan, moved, err := s.planStatusChangeUnderLocks(ctx, key, change, writer, read, resumed)
 		if err != nil || moved == nil {
 			return plan, err
@@ -122,7 +123,7 @@ func (s *Server) planStatusChange(
 	}
 	return StatusChangePlan{}, core.Errorf(apicode.ParentContended,
 		"the issues that the status change of %s writes changed at each of %d attempts while this request waited to lock them, so nothing was applied: read the issue and retry",
-		key, core.ParentLockAttempts)
+		key, issuekit.ParentLockAttempts)
 }
 
 func (s *Server) planStatusChangeUnderLocks(
@@ -150,7 +151,7 @@ func (s *Server) PlanStatusChangeOn(
 	if named.ClosedAt != nil && change.Status == "done" && !resumed.Holds(key) {
 		return StatusChangePlan{}, nil, core.Errorf(apicode.IssueClosed, "issue is closed")
 	}
-	again, err := core.ReadStatusChange(ctx, q, key, change)
+	again, err := issuekit.ReadStatusChange(ctx, q, key, change)
 	if err != nil {
 		return StatusChangePlan{}, nil, err
 	}
@@ -185,7 +186,7 @@ func (s *Server) LoadStatusChangeIssue(
 			return model.Issue{}, core.OutsideProjectScopeError(writer.CallerProject)
 		}
 	}
-	named, err := s.LoadIssue(ctx, q, key)
+	named, err := issuekit.Of(s.Server).LoadIssue(ctx, q, key)
 	if err != nil || change.ExpectedSeq == nil {
 		return named, err
 	}
@@ -200,7 +201,7 @@ func (s *Server) LoadStatusChangeIssue(
 
 func VisibleStatusChangeSteps(
 	ctx context.Context, q core.Queryer, writer core.IssueWriter, read core.StatusChangeRead, steps []core.StatusChangeStep,
-) ([]core.StatusChangeStep, core.IssueWritePlan, error) {
+) ([]core.StatusChangeStep, issuekit.IssueWritePlan, error) {
 	callerProject := writer.CallerProject
 	credential := core.ListedCredential(ctx, callerProject)
 	viewer, _ := core.ViewerFrom(ctx)
@@ -214,9 +215,9 @@ func VisibleStatusChangeSteps(
 			keys = append(keys, step.Key)
 		}
 	}
-	rows, err := core.ReadIssueWriteRows(ctx, q, keys)
+	rows, err := issuekit.ReadIssueWriteRows(ctx, q, keys)
 	if err != nil {
-		return nil, core.IssueWritePlan{}, err
+		return nil, issuekit.IssueWritePlan{}, err
 	}
 	var leftOut map[string]bool
 	if callerProject.Tied() || hides {
@@ -226,7 +227,7 @@ func VisibleStatusChangeSteps(
 				hides && !slices.Contains(viewer.Sees, row.Project)
 		})
 	}
-	writes := core.IssueWritePlan{Steps: make([]core.IssueWriteStep, 0, len(steps))}
+	writes := issuekit.IssueWritePlan{Steps: make([]core.IssueWriteStep, 0, len(steps))}
 	planned := make([]core.StatusChangeStep, 0, len(steps))
 	for _, step := range steps {
 		if leftOut[step.Key] {
@@ -242,10 +243,10 @@ func VisibleStatusChangeSteps(
 
 func (s *Server) JudgeStatusChangePlan(
 	ctx context.Context, q core.Queryer, named model.Issue, change core.StatusChange, writer core.IssueWriter,
-	steps []core.StatusChangeStep, writes core.IssueWritePlan, resumed *core.StatusChangeRecovery,
+	steps []core.StatusChangeStep, writes issuekit.IssueWritePlan, resumed *core.StatusChangeRecovery,
 ) (StatusChangePlan, error) {
 	for _, step := range steps {
-		if _, err := s.AuthorizeManagementWrite(ctx, q, writer, step.IssueWriteStep, step.ProvenSessions, nil, false); err != nil {
+		if _, err := issuekit.Of(s.Server).AuthorizeManagementWrite(ctx, q, writer, step.IssueWriteStep, step.ProvenSessions, nil, false); err != nil {
 			return StatusChangePlan{}, err
 		}
 	}
@@ -255,7 +256,7 @@ func (s *Server) JudgeStatusChangePlan(
 	} else if rule := s.Deps.ParentStatusRule; rule.On() {
 		holds = rule.Holds
 	}
-	conflict, err := core.ParentStatusConflictOf(ctx, q, writes, holds, writer.CallerProject)
+	conflict, err := issuekit.ParentStatusConflictOf(ctx, q, writes, holds, writer.CallerProject)
 	if err != nil {
 		return StatusChangePlan{}, err
 	}
@@ -287,7 +288,7 @@ type StatusChangeRun struct {
 	Outliving   context.Context            `json:"-" dispatch:"private"`
 	Resumed     *core.StatusChangeRecovery `json:"-" dispatch:"private"`
 	pointed     bool
-	named       core.IssueWriteResult
+	named       issuekit.IssueWriteResult
 	namedRan    bool
 	Moved       []core.StatusChangeMove         `json:"-" dispatch:"private"`
 	CloseReads  map[string]*core.CloseCheckRead `json:"-" dispatch:"private"`
@@ -305,7 +306,7 @@ func (run *StatusChangeRun) steps(ctx context.Context, steps []core.StatusChange
 		claim = &held
 	}
 	for index, step := range steps {
-		written, err := s.WriteIssue(ctx, run.Call(step, fence, claim))
+		written, err := issuekit.Of(s).WriteIssue(ctx, run.Call(step, fence, claim))
 		if err != nil {
 			return ran, err
 		}
@@ -320,7 +321,7 @@ func (run *StatusChangeRun) steps(ctx context.Context, steps []core.StatusChange
 				fence.Own[id] = true
 			}
 		}
-		ran = append(ran, core.AnsweredStatusChangeEntry(written.Issue, written.PreviousLastSeq))
+		ran = append(ran, issuekit.AnsweredStatusChangeEntry(written.Issue, written.PreviousLastSeq))
 		ran = written.ReopenedAbove.AppendEntries(ctx, ran, run.Writer.CallerProject, nil)
 		if written.Moved != nil {
 			run.Moved = append(run.Moved, *written.Moved)
@@ -340,9 +341,7 @@ func (run *StatusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 	if err == nil {
 		err = run.finish(issue)
 	}
-	if !errors.Is(err, core.ErrRequestKeyTakenOver) {
-		run.sweep()
-	}
+	r = r.WithContext(core.WithFenceRefusalSoFar(r.Context()))
 	changed := []core.StatusChangeEntry{}
 	if run.Resumed != nil {
 		changed = append(changed, run.Resumed.Changed...)
@@ -369,27 +368,13 @@ func (run *StatusChangeRun) namedIssue() (model.Issue, error) {
 	return model.Issue{}, fmt.Errorf("the status change of %s ran no step of it, and its recovery point holds no entry of that step with its issue", run.Key)
 }
 
-func (run *StatusChangeRun) sweep() {
-	s := run.Server
-	switch {
-	case run.named.Closed:
-		s.SweepClosedIssueAsks(run.Outliving, run.Key, run.named.Withdrawn, run.Writer.Actor)
-	case run.Resumed.Closes(run.Key):
-		withdrawn := make([]asks.Ask, 0, len(run.Resumed.Withdrawn))
-		for _, id := range run.Resumed.Withdrawn {
-			withdrawn = append(withdrawn, asks.Ask{ID: id})
-		}
-		s.SweepClosedIssueAsks(run.Outliving, run.Key, withdrawn, run.Writer.Actor)
-	}
-}
-
 func movesLeftOutLine(count int) string {
 	return fmt.Sprintf("- and %d more, each with a comment of its own", count)
 }
 
 func (run *StatusChangeRun) because(named string, options ...string) string {
 	return fmt.Sprintf("because %s's status change of %s passed `%s`. %s",
-		run.CallerName, named, strings.Join(options, "` and `"), core.StatusChangeRuleSentence)
+		run.CallerName, named, strings.Join(options, "` and `"), issuekit.StatusChangeRuleSentence)
 }
 
 func (run *StatusChangeRun) NamedComment() string {
@@ -453,10 +438,10 @@ func (run *StatusChangeRun) finishUnderSchema(ctx context.Context, issue model.I
 		return tx.Commit(ctx)
 	}
 	writes := writequeue.New(tx, writequeue.Hooks{})
-	if err := core.LockPatchOwners(ctx, tx, run.Key); err != nil {
+	if err := issuekit.LockPatchOwners(ctx, tx, run.Key); err != nil {
 		return err
 	}
-	commented, stored, err := s.QueueIssueComment(ctx, tx, writes, core.IssueOwner(run.Key), core.ParentStatusRuleActor, body)
+	commented, stored, err := conversationkit.Of(s).QueueIssueComment(ctx, tx, writes, core.IssueOwner(run.Key), core.ParentStatusRuleActor, body)
 	if err != nil {
 		return err
 	}
@@ -469,7 +454,7 @@ func (run *StatusChangeRun) finishUnderSchema(ctx context.Context, issue model.I
 		return err
 	}
 	s.Publish(ctx, core.AppendedEvents(commented)...)
-	s.StoreBodyDisplayTrees(ctx, run.Key, stored)
+	conversationkit.Of(s).StoreBodyDisplayTrees(ctx, run.Key, stored)
 	return nil
 }
 
@@ -481,7 +466,7 @@ func (run *StatusChangeRun) Call(step core.StatusChangeStep, fence *core.IssueWr
 		Outliving:   run.Outliving,
 		AdviceRoute: run.AdviceRoute,
 		Step: &core.IssueWriteCallStep{
-			Named: run.Key, Fence: fence, Claim: claim, SweepsLater: step.Key == run.Key,
+			Named: run.Key, Fence: fence, Claim: claim,
 		},
 	}
 	if step.Reparent {

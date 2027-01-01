@@ -5,9 +5,9 @@ package pace
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,21 +30,29 @@ func (p *livePlay) ofManyMessages(t *testing.T) {
 	p.cfg.Replay = stagedDay(t, []string{"a"}, records...)
 }
 
+// inMemory is a directory off the machine's disk, which can stall for longer than a copy may take.
+func inMemory(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/dev/shm", "fanout-pace-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func TestARunThatASignalStopsKeepsItsWholeRecord(t *testing.T) {
 	t.Parallel()
-	p := newPlay(t)
+	p := newPlayIn(t, func() string { return inMemory(t) })
 	p.ofManyMessages(t)
 	ctx, end := context.WithCancelCause(testnats.Context(t))
 	defer end(nil)
-	var replicaRuns atomic.Bool
-	p.before = func(context.Context, fanouttest.ReplicaConfig) error {
-		replicaRuns.Store(true)
-		return nil
-	}
-	p.looking = func(string) error {
-		if replicaRuns.Swap(false) {
-			time.AfterFunc(6*time.Second, func() { end(Signal{Name: "terminated", At: time.Now()}) })
-		}
+	p.before = func(_ context.Context, plan fanouttest.ReplicaConfig) error {
+		go func() {
+			if fanouttest.AwaitPlaces(ctx, plan.URLs, plan.TimesFrom+50) == nil {
+				end(Signal{Name: "terminated", At: time.Now()})
+			}
+		}()
 		return nil
 	}
 	rec := p.runUntil(ctx, t)
@@ -100,7 +108,7 @@ func TestARunPlaysNothingOnMailboxesThatHoldACopy(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = js.Publish(subject, []byte("{}"), nats.Context(ctx))
+		_, err = js.Publish(subject, []byte("{}"), nats.Context(ctx), nats.RetryAttempts(-1))
 		return err
 	}
 	rec := p.run(t)

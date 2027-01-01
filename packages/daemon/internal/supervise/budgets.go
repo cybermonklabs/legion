@@ -99,7 +99,7 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 	if failed, err := m.chargeRelaunch(ctx, o); failed {
 		return err
 	}
-	if charging && Charges(o) && m.awaitingRecord.empty() {
+	if charging && Charges(o) && m.awaitingRecord.emptyButFailures() {
 		return errors.Join(m.persist(ctx), m.launchAfter(ctx, true, false, false, place, ending))
 	}
 	return m.launchAfter(ctx, true, false, false, place, ending)
@@ -143,19 +143,8 @@ func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 	}
 	m.claim.Budgets.LaunchFailures++
 	m.recordLaunchFailure()
-	m.tellRepeatedFailure()
+	m.startFailed(o)
 	return m.launchBudgetSpent()
-}
-
-func (m *Machine) tellRepeatedFailure() {
-	limit := m.deps.Limits.LaunchFailures
-	if m.exhausts() || limit <= 0 || m.claim.Budgets.LaunchFailures%limit != 0 || m.deps.ArchitectLaunchesFailing == nil {
-		return
-	}
-	failing := m.current()
-	m.log.Warn("supervise: the architect's launches keep failing; its issue's failure is handed to ArchitectLaunchesFailing, and the daemon keeps launching it",
-		"launchFailures", m.claim.Budgets.LaunchFailures, "limit", limit, "cause", m.claim.lastLaunchFailureCause())
-	m.awaitRecord(afterRecord{failing: &failing})
 }
 
 const launchFailureWindow = time.Hour
@@ -364,24 +353,33 @@ func (m *Machine) TakeTaskReadmission(ctx context.Context, r Readmission) error 
 // that a launch an earlier attempt could not make, such as one of a role or a model the deployment lacked,
 // does not hold back the corrected attempt. The daemon calls it only for an attempt that has no launch yet,
 // so the attempt that failed, and an event that brings no new attempt, still start nothing.
-func (m *Machine) TakeNewTaskAttempt(ctx context.Context) error {
+//
+// takePosition is the outbox row id that the attempt's take reserved (store.TaskTakePosition), or 0 for none. The
+// claim's last start row moves up to it, as it does for a start that comes from an outbox row: a stop mark that was
+// written before the take is about an earlier attempt, so it no longer holds. A later launch of the same attempt moves
+// nothing, so a stop that is made after the take still holds.
+func (m *Machine) TakeNewTaskAttempt(ctx context.Context, takePosition int64) error {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "TakeNewTaskAttempt"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	if !IsGone(m.claim.State) || ClaimOver(&m.claim) {
+	gone := IsGone(m.claim.State)
+	if ClaimOver(&m.claim) || !gone && takePosition <= m.claim.LastStartRow {
 		return nil
 	}
-	m.log.Info("supervise: a new task attempt queues the failed task claim again with its budgets whole",
-		"cause", string(m.claim.FailureCause), "budgets", m.claim.Budgets)
-	m.clearLaunchFailures()
-	m.claim.State = StateQueued
-	m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
-	m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
-	m.claim.LeakCheckCause = ""
-	m.endLaunchFailureHold()
+	m.claim.LastStartRow = max(m.claim.LastStartRow, takePosition)
+	if gone {
+		m.log.Info("supervise: a new task attempt queues the failed task claim again with its budgets whole",
+			"cause", string(m.claim.FailureCause), "budgets", m.claim.Budgets)
+		m.clearLaunchFailures()
+		m.claim.State = StateQueued
+		m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
+		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
+		m.claim.LeakCheckCause = ""
+		m.endLaunchFailureHold()
+	}
 	return m.persist(ctx)
 }
 

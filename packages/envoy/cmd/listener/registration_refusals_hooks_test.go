@@ -15,16 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A registration's create of a missing consumer that meets the consumer another call created
-// first (jetstream.ErrConsumerExists, which runCreate settles by reading the consumer back) made
-// no recreation of its own: a session whose relay found its consumer missing leaves that mark,
-// and no lost restart counts, as none counts for a registration that found the consumer standing.
-// That holds for a create that ends within the registration's grace (sendCreate) and for one that
-// lands after the registration answered (land), and for a create whose answer did not come back
-// where the read finds the consumer at another start than the create's.
-func TestACreateThatFindsAConsumerAnotherCallMadeCountsNoLostRestart(t *testing.T) {
+// A session whose relay found no consumer leaves the gauge once its registration has one, also
+// where another call created the consumer first (jetstream.ErrConsumerExists, which runCreate
+// settles by reading the consumer back): for a create that ends within the registration's grace
+// (sendCreate), for one that lands after the registration answered (land), and for a create whose
+// answer did not come back where the read finds the consumer at another start than the create's.
+func TestACreateThatFindsAConsumerAnotherCallMadeLeavesTheGauge(t *testing.T) {
 	t.Parallel()
-	lostSeries := consumerRestartsMetric + `{reason="` + consumerRestartLost + `"}`
 	madeByAnother := func(t *testing.T, rig *sessionConsumerRig, sessionID string) {
 		t.Helper()
 		if _, err := rig.consumers.Ensure(testwait.Context(t), sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {
@@ -58,7 +55,7 @@ func TestACreateThatFindsAConsumerAnotherCallMadeCountsNoLostRestart(t *testing.
 		t.Cleanup(func() { consumers.SetCreateFault(nil) })
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 		rig.requireConsumer(t, sessionID)
-		requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0, lostSeries: 0})
+		requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
 	})
 	t.Run("an unanswered create that finds the consumer at another start", func(t *testing.T) {
 		t.Parallel()
@@ -86,7 +83,7 @@ func TestACreateThatFindsAConsumerAnotherCallMadeCountsNoLostRestart(t *testing.
 		if answer.Delivery == nil || answer.Delivery.ConsumerStart != elsewhere || elsewhere == fixed {
 			t.Fatalf("the registration answered %s; want consumer_start %d, the start of the consumer another call made, not the fixed %d", answer.raw, elsewhere, fixed)
 		}
-		requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0, lostSeries: 0})
+		requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
 	})
 	t.Run("after the registration answered", func(t *testing.T) {
 		t.Parallel()
@@ -110,6 +107,6 @@ func TestACreateThatFindsAConsumerAnotherCallMadeCountsNoLostRestart(t *testing.
 		held.let()
 		testwait.Receive(t, "the create's landing", landed)
 		rig.requireConsumer(t, sessionID)
-		requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0, lostSeries: 0})
+		requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
 	})
 }

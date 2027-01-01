@@ -546,14 +546,11 @@ func TestAProductionCheckLooksWorkerDiedReasonIsOneBoundedLine(t *testing.T) {
 	if strings.Contains(reason, "\n") {
 		t.Errorf("the look's worker-died reads over %d lines, want one: %.200q", strings.Count(reason, "\n")+1, reason)
 	}
-	head, tail, ok := strings.Cut(reason, "; its cause is provider_error; look 2 retries the claim at ")
-	if !ok {
-		t.Fatalf("the look's worker-died reads %q, want the cause and the next look after the sentence", reason)
+	head, tail, ok := strings.Cut(reason, "; its cause is provider_error; the check closed as not run, since Legion starts no production look")
+	if !ok || tail != "" {
+		t.Fatalf("the look's worker-died reads %q, want the cause and the check's not-run close after the sentence, and nothing after them", reason)
 	}
 	if limit := len([]rune("production check look 1 lost its tester: ")) + runtime.PodEndRunes + len([]rune(deathReasonCut)) + 2; len([]rune(head)) > limit {
 		t.Errorf("the look's worker-died is %d runes before its cause, want no more than %d: the sentence and its cut mark, quoted", len([]rune(head)), limit)
-	}
-	if len([]rune(tail)) > 200 {
-		t.Errorf("the look's worker-died's next look reads %d runes, want a bounded sentence of the daemon's own: %q", len([]rune(tail)), tail)
 	}
 }

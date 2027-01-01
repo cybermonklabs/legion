@@ -284,6 +284,11 @@ But where a change fits into the document only without the links around its pict
 A suggestion shows the text it would remove and the text it would add. A person decides it:
 
 - **Accept suggestion** applies the change to the document.
+  Dispatch refuses it where somebody has written other words between the suggestion's words, where the suggestion's text stands in several places, or where it has no place in the text any more.
+  Reject it then, or make the suggestion again.
+  Dispatch also refuses an accept that would remove a picture, a footnote reference, HTML, a divider or a block without text between the words.
+  If an earlier accept removed one, choose the version from before that accept under **Version**, select what is missing and copy it, then paste it into the current document.
+  If no version holds it, insert it again.
 - **Reject suggestion** closes it and leaves the text as it was.
 
 Anyone can propose a suggestion, with **Suggest** or through an agent's tools. Only a person can
@@ -360,8 +365,6 @@ that version restores the approved text or when every change since that version 
   never the answer's words.
 - A reading an agent wrote, changed or removed inside a decision or an answered ask.
 - An attribute of an ask block that the server owns, which holds no answer.
-- What Dispatch's decisions step wrote when it moved answered asks and decisions into the spec's
-  `## Decisions` part.
 - A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
   that version lacked each mark gained, while keeping every mark that block held.
 - The `run` of a check block that version holds, which says how the check is run, such as the name

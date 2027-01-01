@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -935,7 +936,7 @@ func apiINFRA979TokenRefusalRows(t *testing.T, rows apiRefusalRows, database *st
 
 type hookRefusalDocs struct{ *docs.Service }
 
-var _ core.DocumentTestHooks = hookRefusalDocs{}
+var _ documentkit.DocumentTestHooks = hookRefusalDocs{}
 
 func (hookRefusalDocs) AskBlockAttributes(context.Context, string) (map[string]pmdoc.BlockValues, error) {
 	return nil, errors.New("fixed document hook read failure")

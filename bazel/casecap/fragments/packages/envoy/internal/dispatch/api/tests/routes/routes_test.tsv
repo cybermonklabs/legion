@@ -24,7 +24,6 @@
 ["TestAKeyReusedForAnotherRequestIsRefused"]	300
 ["TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt"]	300
 ["TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound"]	300
-["TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound"]	300
 ["TestAKeyedHandlerRunsUnderTheServersOwnBound"]	300
 ["TestAKeyedReplayOfASlugWriteLinksWhatItsFirstAnswerLinked"]	300
 ["TestAKeyedWriteNeverRunsUnkeyed"]	300
@@ -242,9 +241,6 @@
 ["TestServerProcessesWithNothingLiveRequiresACredential"]	300
 ["TestTheAPIAdmitsAProofAtAnOriginTheVerifierLists"]	300
 ["TestTheAskListOfASourceAnswersItsQuestionMap"]	300
-["TestTheBackgroundWaitHoldsForAnOpenLiveSocket"]	300
-["TestTheBackgroundWaitHoldsForTheDeliveryHub"]	300
-["TestTheBackgroundWaitHoldsForTheEventStreamRelay"]	300
 ["TestTheBackgroundWaitWaitsForARunningKeyedHandler"]	300
 ["TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers"]	300
 ["TestTheCredentialStateAnswersItsOwnRecordAlone"]	300

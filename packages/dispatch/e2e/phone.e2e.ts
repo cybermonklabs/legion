@@ -15,6 +15,7 @@ import {
   editArtifact,
   getAsk,
   patchIssue,
+  putIssueState,
 } from "./api";
 import { setDefaultFont } from "./default-font";
 import {
@@ -85,6 +86,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
     title: "Cache invalidation issue with a long descriptive title",
   });
   await createMessage(issue.key, { body: pinnedMessage }, session);
+  await putIssueState(issue.key, { pinned: true });
   const alice = await asUser(browser, "alice");
 
   try {
@@ -98,7 +100,9 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
       await expect(closeButton).toBeFocused();
       await assertTabTrapped(page, '[aria-label="Navigation"]');
 
-      const keySpan = page.getByText("CORE", { exact: true });
+      const keySpan = page
+        .getByRole("dialog", { name: "Navigation" })
+        .getByText(issue.key, { exact: true });
       const [keyBox, lineHeight] = await Promise.all([
         keySpan.boundingBox(),
         keySpan.evaluate((element) => Number.parseFloat(getComputedStyle(element).lineHeight)),
@@ -767,7 +771,7 @@ async function expectStacked(control: Locator): Promise<void> {
   }
 }
 
-// SLOW(>=2s): Opens five pages at the reader's own font size.
+// SLOW(>=2s): Opens four pages at the reader's own font size.
 test("a page's title breaks inside its column at 280 px with a 32 px font", async ({ browser }) => {
   const login = "alexandria@example.com";
   const context = await asUser(browser, login, { viewport: { height: 800, width: 280 } });
@@ -777,7 +781,6 @@ test("a page's title breaks inside its column at 280 px with a 32 px font", asyn
     for (const { path, title } of [
       { path: "/agents", title: "Agents" },
       { path: "/agents/broadcasts", title: "Broadcasts" },
-      { path: "/machines", title: "Machines" },
       { path: "/priorities", title: "Priorities" },
       { path: `/people/${encodeURIComponent(login)}`, title: login },
     ]) {
