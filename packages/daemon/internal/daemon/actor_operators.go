@@ -3,7 +3,6 @@ package daemon
 import (
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -62,14 +61,13 @@ func readActorOperators(block *config.ActorOperators) (*actorOperators, error) {
 }
 
 // claimWriterClient is the claim writer's HTTPS client: it trusts only the roots in caFile when
-// the block names one, and the system's roots otherwise.
+// the block names one, and the system's roots otherwise. Its transport is its own, not a clone of
+// http.DefaultTransport, which a process may replace with a transport of another type.
 func claimWriterClient(caFile string) (*http.Client, error) {
-	base, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return nil, errors.New("the default HTTP transport is not an *http.Transport")
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout: 90 * time.Second, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 	}
-	transport := base.Clone()
-	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	if caFile != "" {
 		bundle, err := os.ReadFile(caFile)
 		if err != nil {
