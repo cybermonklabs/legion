@@ -596,7 +596,9 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("a stored push that holds only a push mark ends the record's count, and the record never shows a mark", async () => {
-    const stored = (marked: boolean) => [
+    const stored = (
+      marked: boolean
+    ): { at: number; step: number; values: Record<string, number> }[] => [
       { at: day.from - 6 * hour, step: 1, values: { "checked.points": 10 } },
       { at: day.from + 2 * hour, step: 2, values: { "checked.points": 12 } },
       ...(marked
