@@ -497,7 +497,8 @@ The migration of this release takes these steps in one transaction and in this o
    Writers wait until the commit.
 
 2. Copy the values from old to new.
-   For each pair that differs, the header of the migration names the rule that decides.
+   For each pair that differs, the header of the migration names the rule that decides, and both tables get the value that it picks.
+   Otherwise an older build reads the other value from old, and its next save writes it over the one in new.
    Then give old each item of its kind that only new has: an item with a row in new alone makes the function of step 6 fail, and with it each later write of that item.
    If old cannot hold an item of its own kind, such tables do not merge by this guide.
    For items of another kind, see "New can hold rows of a kind that old never had" below.
@@ -553,8 +554,9 @@ The migration of this release takes these steps in one transaction and in this o
    So without this step the delete can take new before old, and deadlock with a save.
    Making the trigger locks the parent in `share row exclusive` mode: for a busy parent, such as `issues` or `comments`, it is a migration of its own, before this one.
    A save that needs the parent again after it holds a row still deadlocks with the delete of that parent, as it does without a merge: one that writes a row twice, deletes a row and inserts it again, or adds another row of the same parent.
-   Such a save locks the parent before it asks the function of step 6.
-   So does each save that inserts, an upsert too, where a trigger of the table locks the parent at an insert, as `zz_row_security_stamp` does: it locks the parent `for key share` before it asks the function, and saves nothing if the parent is gone.
+   Where a `before` trigger of old sets a value column, each save of the new build writes its row twice, because step 4 brings that value back to new.
+   Such a save locks the parent `for key share` before it asks the function of step 6, and saves nothing if the parent is gone.
+   So does each save that inserts, an upsert too, where a trigger of the table locks the parent at an insert, as `zz_row_security_stamp` does.
    Without that lock, the save holds the row in old when the trigger asks for the parent, while a move or a delete of that parent holds the parent and waits for the row.
 
 The functions of steps 4 to 7 run as their owner ([Background index builds](#background-index-builds), "A trigger function that keeps something for everybody runs as its owner").
@@ -566,9 +568,10 @@ A trigger that exists before the copy writes a wrong copy back over the true val
 Each write of the new build goes in this order:
 
 1. Lock the parent, if step 7 asks it of this save.
-   Then ask the function of step 6, and take every other lock that the older build takes, in its order.
+   Then take each lock that the older build takes, in its order, and ask the function of step 6 where that build first locks or writes the row in old.
+   A save that also adds a row with a foreign key to the item asks before that insert, which locks the item `for key share`: two such saves that ask after it wait for each other.
 
-2. If the answer is no, only insert, with the save's own `on conflict`.
+2. If the answer is no, only insert, with the save's own `on conflict`, and with a count as in point 4.
    Another session can make the same item after the answer, and the trigger of step 5 locks the row in old before the insert meets that item in new.
    An update, a delete or a lock has no such trigger: it would meet the row that appeared a moment ago, and take new before old.
 
@@ -577,18 +580,20 @@ Each write of the new build goes in this order:
 
 4. If the answer is yes, write so that a missing row is made too: `insert … on conflict … do update`, and never an update alone.
    From the second release on the function always answers yes, also for a new item, and the build of the first release still runs then: an update alone would change no row, give no error and lose the value.
+   The insert names every column that a new row needs, because PostgreSQL checks them also where the row exists.
    A value that depends on the stored one, such as a count, comes from the row that the insert meets: `do update set <count> = <new>.<count> + 1`.
-   Where new has no row yet, step 3 locks nothing, and two sessions that each compute the value before they insert keep one of the two.
+   Where new has no row yet, point 3 locks nothing, and two sessions that each compute the value before they insert keep one of the two.
 
 **New can hold rows of a kind that old never had.**
 They stay in new alone, if one condition on new tells them apart and no write changes its answer for a row, for example because the condition reads a column of the key.
 The header of the migration names the condition.
-Each comparison, the triggers on new and the function of step 6 leave exactly these rows out, and the new build does not ask that function for them.
+Each comparison, and each trigger and function of steps 4 to 7, the trigger on old too, leaves exactly these rows out, and the new build does not ask the function of step 6 for them.
 Every other row follows all steps.
 Each function, view, row policy and query that reads or writes new in place of old has the condition too, and so does each statement of the new build that means the rows of old's kind alone.
 Without it, a sum counts the rows that old never had, and a delete takes them away with no error.
 An insert sets the kind.
-Where the key of old alone is not unique in new, a foreign key that moves to new names the kind too, in a column of its own.
+Where the key of old alone is not unique in new, a foreign key that moves to new names the kind too, in a column of its own, `not null` and with the kind of old as its default.
+The build of the first release does not fill that column, and PostgreSQL does not check a foreign key that has a null in it.
 The trigger of step 4 also runs on a delete, where a `when` cannot read `new`, so the condition goes into its function:
 
 ```sql
@@ -677,15 +682,17 @@ create trigger <name>_insert before insert on <old>
   for each row when (new.<value> is not null) execute function <refuse>();
 ```
 
+Where a value column has a default, the condition compares with the default, because the insert of a mark has it too.
+
 From then on old falls behind, so the build of the first release must not ask it any more, and a process of an older build that still runs gets an error instead of losing its write.
-The program does not touch old any more.
+The build of the second release asks the function of step 6 no more, and touches old only where a move changes the project keys.
 It still locks the row in new before it reads a value from it, because the build of the first release runs beside it.
 
 **The third release comes once production cannot go back to a build that reads or writes old, or that asks the function of step 6.**
 A build that only names old in a list, such as `RowSecurityClasses`, does no harm, unless the key fill walks old ([Rolling releases](#rolling-releases), "A migration drops a table that the key fill walks only while").
 Before it, no function of the database asks the function of step 6 any more.
-Its migration first ends each trigger of step 7, also the one on a parent that only new has: without old, its function would make each delete of that parent fail.
-To end it, give its function the body of step 7 without the `perform`, which takes no lock on the parent, and a later migration can drop the trigger:
+This release first ends each trigger of step 7, also the one on a parent that only new has: without old, its function would make each delete of that parent fail.
+To end it, a migration of its own gives its function the body of step 7 without the `perform`, which takes no lock on the parent, and a later one can drop the trigger:
 
 ```sql
 if tg_op = 'UPDATE' then return new; end if;
@@ -693,13 +700,14 @@ return old;
 ```
 
 With `begin end` alone each delete of a parent row fails, and with `return null` it deletes nothing and gives no error.
-Where the drop of old locks the parent anyway, the same migration can drop the trigger first.
-Then it drops old with its foreign keys, the function of step 6, and the column with old's number ([The locks of a merge](#the-locks-of-a-merge)).
+In one migration with the drop of old, a delete of the parent at that moment still runs the old body, and fails once old is gone.
+Only where the drop locks the parent anyway can its migration drop the trigger first.
+The next migration drops old with its foreign keys, the function of step 6, and the column with old's number ([The locks of a merge](#the-locks-of-a-merge)).
 It compares nothing, because old has fallen behind since the second release.
 
 **Race the writes of your own tables in this form before you build it.**
 Let a dozen connections of both builds write the same few items at once, some that have a row and some that have none yet.
-Each build writes as an upsert, as a read with an update after it, as a delete, and as a delete with an insert after it in one transaction, and some transactions delete a parent row, or change its key where a foreign key has `on update cascade`.
+Each build writes as an upsert, as a read with a write after it, as a delete, and as a delete with an insert after it in one transaction, and some transactions delete a parent row, or change its key where a foreign key has `on update cascade`.
 The tables of the race have each trigger that the real ones have, the stamp of the project keys among them: a trigger that locks a parent changes which saves deadlock.
 Each writer locks the parent first where step 7 says so.
 At the end both tables hold what the last write of each item left, and each added one counts.
@@ -725,6 +733,8 @@ Without it, one trigger on old works in one direction, and the releases are thes
 | 2, once production cannot go back to a build that reads old | new alone | new alone | stays, for a build of the first release that still runs |
 | 3, once production cannot go back to a build that writes old | new alone | new alone | goes with the table |
 
+- For an update, the trigger first updates the row in new, and inserts only if there is none, for the reason in step 4 of the first release.
+
 - The trigger compares the times of the two records, and the later one wins.
   Otherwise a late write of the older build takes a newer value away.
 
@@ -748,11 +758,13 @@ Where a write would wait for seconds, use this order instead, and only for a new
 Only the trigger from new to old waits for the comparison, because only that one can write a wrong copy back over the true value.
 
 1. A short migration makes new and puts the trigger on old, `after insert or update of <value columns> or delete`.
-   It writes the whole row to new, and not only the column that changed, so a row that is not copied yet gets there whole.
+   For an update, it only updates the row in new, and does nothing if there is none.
+   The pass brings that row later with its newest value, because it locks the row in old before it reads it.
+   An insert here would lock the parent while the row in old is held, and deadlock with a move (step 4 of the first release).
    It names the columns, because on every update it would also run when the key fill writes keys, and the fill stops where a trigger writes another table.
 
 2. A release pass (`cmd/dispatch/release_passes.go`) copies in batches, in the order of the key, each batch in its own transaction.
-   It first takes the lock that each save of these rows takes, such as `refs.LockItemOwner` or `lockArtifactOwner` of package `docs`: otherwise a save of several rows can deadlock with the batch.
+   It first takes the lock that each save of these rows takes, such as `refs.LockItemOwner` or `lockArtifactOwner` of package `docs`, and locks `for key share` each parent that a trigger of new locks at an insert: otherwise a save of several rows, or a move, can deadlock with the batch.
    Then it locks the rows of the batch in old, `for share`, and inserts with `on conflict do nothing`: otherwise a row that somebody deletes meanwhile comes back in new.
 
 3. The pass compares in batches, without a lock.
