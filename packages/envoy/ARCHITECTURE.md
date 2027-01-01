@@ -1499,6 +1499,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A step that changes something outside Dispatch's database stores a recovery point before it calls out, because no transaction of ours can say afterwards whether the change landed.
   A stored success removes the point, and a stored refusal removes it only where the same attempt stored it and knows that it changed nothing outside.
   So a point that is left means that an attempt may have landed: a step with no stored answer asks again when it is repeated, and a step with a stored refusal repeats that refusal.
+  A Stop whose session already answered is the exception: its point then holds that answer, and its repeat asks nothing outside.
 
 - An issue-state PUT prepares the complete status plan, pending documents, decision withdrawals, comments and optional reason before applying the plan in one joined ledger transaction.
   The completed recovery point commits with those writes, so a retry returns the final answer without repeating the status or reason.
@@ -1618,6 +1619,13 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/platform/routing/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/usecases/request_keys.go`).
 
+- A keyed Stop saves the session's reported withdrawals and the press time on its key before it writes the withdrawal rows, so that a retry can finish those writes without asking the session to stop again.
+  The save is best effort: where it fails, the Stop still writes the rows and answers, and a retry after a lost answer gets the refusal of a committed key, or asks the session again where the rows did not commit.
+  An answer that comes after the Stop's own deadline is recorded, and nothing of it is saved on the key.
+  Recovery keeps only valid, distinct message IDs in their reported order, and whoever pressed Stop first.
+  To a retry, a message that was withdrawn at or after the press is done, so it withdraws no other attempt of it.
+  A first press withdraws the latest attempt that existed at the press, also while another Stop withdraws an earlier one.
+
 - Package `api`'s refusals write through `internal/dispatch/apirefusal`: as an RFC 9457 problem on every row the rules of `/api/v2` bind (`ApiRoute.V2Bound`), and as `{code, error}` on `/api/v1`, on the rows that `Undecoded` marks and on the test hooks.
   The router's refusals that write through `apirefusal` follow the version of the path.
   Two checks hold every row of `/api/v2`, in either form: the route's refusal policy holds each code to the codes that the row declares, and the test binary holds each refusal body to the row's operation in its committed document.
@@ -1663,8 +1671,9 @@ The four share one module, which pins their dependency versions, and one image; 
   The completion of a GitHub account link is mounted beside the API's routes, so it installs the check before its commit itself (`api.Background.AskAtCommit`); the ages above hold there too.
   A side record that commits before a wait must leave out the request's credential and commit callbacks, or it spends that check and can retain the key of a write that stores nothing.
   The recovery point that a step of a named invocation stores is a record of the step's key, as the claim is, so it does not complete the check.
-  It takes the check at its begin all the same, because a change outside the database follows it.
-  A v1 agent upload establishes its body's actor before a key can release a kept or recovered success; unrelated form errors do not replace independently established admission.
+  The point stored before a change outside the database takes the check at its begin all the same, because that change follows it.
+
+- A v1 agent upload establishes its body's actor before a key can release a kept or recovered success; unrelated form errors do not replace independently established admission.
   An ordinary parser failure keeps the keyed layer's claim, failure storage and replay rules, but never grants actor admission or executes an upload.
   Ordinary and discarded inspection share complete request Content-Type, ordinary multipart byte and count eligibility, typed JSON and storable-text validity before establishing an actor, so a key's state cannot change that validity boundary.
   The keyed layer owns original-byte hashing, bounded reads and the decision never to execute a repeat already observed in flight.
