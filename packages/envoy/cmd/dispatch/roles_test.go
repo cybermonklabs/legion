@@ -30,7 +30,7 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	t.Parallel()
 	every := []string{
 		"listener hub", "room sync", "schema installer", "startup announcer", "pprof", "NATS stream presence",
-		"GitHub call receipts", "caller shares", "GitHub rate publisher", "index build overdue check", "private projects", "database sampler", "event wakes",
+		"GitHub call receipts", "caller shares", "commit stamps", "GitHub rate publisher", "index build overdue check", "private projects", "database sampler", "event wakes",
 	}
 	api := []string{"sign-in discovery", "service token discovery", "GitHub snippet evictions", "comment list warm-up", "embedder keep-warm", "socket access refresh", "recipients' catch-up"}
 	rooms := []string{"schema admission"}

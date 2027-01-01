@@ -71,6 +71,7 @@ type Pool struct {
 	// so that each separate pool reports under its own name (ConfigNamed).
 	onPgError        pgconn.PgErrorHandler
 	idleSessionEnded func(EndedSession)
+	tracing          poolTracing
 	cancels          *poolCancels
 	mu               sync.Mutex
 	rooms            *pgxpool.Pool
@@ -859,6 +860,8 @@ func rawHealthConn(conn net.Conn) net.Conn {
 // dial out, which is what a loop that dials and then waits for notifications for the life of the
 // process can afford.
 const listenerPoolSize = 1
+
+const listenerPoolName = "listener"
 
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the
 // shared pool's configuration and hijacked, so it holds no shared connection. The caller closes it.
@@ -1833,7 +1836,7 @@ func (p *Pool) separate(field **pgxpool.Pool, kind poolKind, settings map[string
 }
 
 func (p *Pool) listenerPool() (*pgxpool.Pool, error) {
-	return p.openSeparate(&p.listen, PoolRow{Name: "listener", Roles: roles.All}, listenerPoolSize, nil, closeWhenContextEnds)
+	return p.openSeparate(&p.listen, PoolRow{Name: listenerPoolName, Roles: roles.All}, listenerPoolSize, nil, closeWhenContextEnds)
 }
 
 func (p *Pool) openSeparate(field **pgxpool.Pool, row PoolRow, size int, settings map[string]string, configure ...func(*pgxpool.Config)) (*pgxpool.Pool, error) {
@@ -1950,13 +1953,6 @@ func (p *Pool) Identity() uuid.UUID { return p.identity }
 // caller names.
 func (p *Pool) SessionName(name string) string { return SessionName(name, p.identity) }
 
-// separateConfig is a pool configuration copied from the shared pool's and sized at size. Its
-// connections name themselves applicationName in pg_stat_activity, after the shared pool's own name
-// when it has one and before the process's identity (applicationName), or keep the shared pool's
-// name when it is empty, and send settings in their startup message beside the shared pool's
-// (sessionSettings). The copy keeps the shared pool's tracer, so its connections give back a large
-// statement's arguments on release too (argumentReleaser), and keeps any MaxConnIdleTime and
-// HealthCheckPeriod configured on the shared pool (WithMaxConnIdleTime).
 func (p *Pool) separateConfig(size int, name, applicationName string, settings map[string]string) *pgxpool.Config {
 	config := p.ConfigNamed(name)
 	config.MaxConns = int32(size)
@@ -2043,12 +2039,15 @@ func (p *Pool) separatePoolsLocked() []*pgxpool.Pool {
 func (p *Pool) Config() *pgxpool.Config { return p.pool.Config() }
 
 // ConfigNamed is Config for a pool or a connection of its own, which reports each of its sessions that Postgres ends for
-// sitting idle in a transaction (WithIdleSessionEnded), and counts the cancels of its statements (StatementCancels), under
-// name.
+// sitting idle in a transaction (WithIdleSessionEnded) and counts the cancels of its statements (StatementCancels) under
+// name, and reports its acquires (WithAcquireWaits) under the name its gauges carry.
 func (p *Pool) ConfigNamed(name string) *pgxpool.Config {
 	config := p.pool.Config()
 	if p.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(name, p.onPgError, p.idleSessionEnded)
+	}
+	if p.tracing.waits != nil {
+		config.ConnConfig.Tracer = p.tracing.named(name)
 	}
 	if p.cancels != nil {
 		p.cancels.countAs(name, config)
