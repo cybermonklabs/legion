@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -42,7 +43,7 @@ func testHookAgentPublisher() core.AgentPublisher {
 		return nil
 	}
 	slog.Info("dispatch: targeted messages for a session no store holds go to the test hook's recorder")
-	return api.NewAgentPublishRecorder()
+	return conversations.NewAgentPublishRecorder()
 }
 
 const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
@@ -145,7 +146,10 @@ func repairTestHooks(deps *core.Deps) {
 	deps.TestHooks.Enabled = true
 }
 
-const outsideTurnLine = "dispatch: a transaction waited for an owner's lock outside its turn"
+const (
+	outsideTurnLine  = "dispatch: a transaction waited for an owner's lock outside its turn"
+	outsideFenceLine = "dispatch: a transaction of a repeatable step committed outside the step's fence"
+)
 
 func logOutsideTurns() {
 	if testHooksOff {
@@ -153,11 +157,15 @@ func logOutsideTurns() {
 	}
 	var logged sync.Map
 	store.WatchOwnerLocksForTest(func(seen store.TurnSighting) {
-		if seen.InTurn {
+		line := outsideTurnLine
+		switch {
+		case seen.InTurn:
 			return
+		case seen.Unchecked:
+			line = outsideFenceLine
 		}
-		if _, known := logged.LoadOrStore(seen.Opener, true); !known {
-			slog.Info(outsideTurnLine, "opener", seen.Opener, "what", seen.What)
+		if _, known := logged.LoadOrStore([2]string{line, seen.Opener}, true); !known {
+			slog.Info(line, "opener", seen.Opener, "what", seen.What)
 		}
 	})
 }

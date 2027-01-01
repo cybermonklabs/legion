@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -662,7 +664,7 @@ func TestDocumentsNearestRanksByExactDistanceAndFoldsOnlyASCII(t *testing.T) {
 		},
 	} {
 		var got []string
-		for _, document := range core.DocumentsNearestForTest(test.reference, test.documents) {
+		for _, document := range documentkit.DocumentsNearestForTest(test.reference, test.documents) {
 			got = append(got, document.Name)
 		}
 		if strings.Join(got, ",") != strings.Join(test.want, ",") {
@@ -867,7 +869,7 @@ func TestARefusedFileUploadLeavesNoObjectInTheFileStore(t *testing.T) {
 		{
 			name:   "a new reference key past its bound",
 			path:   issueUploads,
-			upload: strings.Repeat("k", core.MaxNewArtifactKeyBytesForTest), content: apitest.PngBytes("key"), mime: "image/png",
+			upload: strings.Repeat("k", documentkit.MaxNewArtifactKeyBytesForTest), content: apitest.PngBytes("key"), mime: "image/png",
 			status: http.StatusBadRequest, code: "INVALID_ARTIFACT",
 		},
 		{
@@ -1060,7 +1062,7 @@ func TestARepeatOfAStoredUploadWhoseAnswerWasLostIsAnsweredWithItsVersion(t *tes
 			if first.Code != http.StatusCreated {
 				t.Fatalf("the first upload: status=%d body=%s", first.Code, first.Body.String())
 			}
-			landed := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, first.ResponseRecorder)
+			landed := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, first.ResponseRecorder)
 			if landed.Artifact.ID == "" || landed.Artifact.Slug == "" || landed.Version.Number != 1 {
 				t.Fatalf("the first upload: artifact id=%q slug=%q version=%d, want a new artifact at version 1",
 					landed.Artifact.ID, landed.Artifact.Slug, landed.Version.Number)
@@ -1102,13 +1104,13 @@ func TestARepeatOfAStoredUploadWhoseAnswerWasLostIsAnsweredWithItsVersion(t *tes
 
 const unansweredUploadKey = `status = null, headers = null, response = null`
 
-func requireReplayedUpload(t *testing.T, landed core.ArtifactUploadResponseForTest, repeat sentUpload) {
+func requireReplayedUpload(t *testing.T, landed documents.ArtifactUploadResponseForTest, repeat sentUpload) {
 	t.Helper()
 	if repeat.Code != http.StatusCreated || !apitest.Replayed(repeat.ResponseRecorder) || !repeat.readWhole {
 		t.Fatalf("the repeat: status=%d replayed=%v read whole=%v body=%s, want 201 replayed with its body read to the end",
 			repeat.Code, apitest.Replayed(repeat.ResponseRecorder), repeat.readWhole, repeat.Body.String())
 	}
-	got := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, repeat.ResponseRecorder)
+	got := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, repeat.ResponseRecorder)
 	if got.Artifact.ID != landed.Artifact.ID || got.Artifact.Slug != landed.Artifact.Slug || got.Version.Number != landed.Version.Number {
 		t.Fatalf("the repeat: artifact id=%q slug=%q version=%d, want id=%q slug=%q version=%d",
 			got.Artifact.ID, got.Artifact.Slug, got.Version.Number, landed.Artifact.ID, landed.Artifact.Slug, landed.Version.Number)
@@ -1259,7 +1261,7 @@ func TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun(t *testing.T) {
 			send := func() {
 				repeat := sendBigUpload(t, handler, issue.Key, "an-upload")
 				if state.code == "" {
-					requireReplayedUpload(t, apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, landed.ResponseRecorder), repeat)
+					requireReplayedUpload(t, apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, landed.ResponseRecorder), repeat)
 					return
 				}
 				if code, _ := testserver.RefusalOf(t, repeat.ResponseRecorder); repeat.Code != http.StatusConflict || code != state.code || !repeat.readWhole {

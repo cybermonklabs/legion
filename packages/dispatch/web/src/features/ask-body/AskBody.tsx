@@ -54,19 +54,27 @@ import {
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
+import { approvalDocuments } from "../doc/approval-documents";
 import { AskAnswerArea, AskAnswerNotes, type AskAnswerParts } from "../inbox/AskAnswerArea";
 import { AskReaches } from "../inbox/AskRecipients";
-import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
+import {
+  AFTER_RULED_THREAD,
+  askDocumentProject,
+  askUploadOwner,
+  UnsentBox,
+} from "../inbox/AskThread";
 import { useAnswerDraft } from "../inbox/answer-drafts";
-import { clarificationFailure } from "../inbox/answer-failure";
+import { clarificationFailure, keptAnswerNote } from "../inbox/answer-failure";
 import { focusAnswerField, focusChangeForm } from "../inbox/answer-place";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
 import { useBlockQuestion } from "../inbox/block-question";
+import { heldPressWords } from "../inbox/held-press-words";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
+import { useHeldPress } from "../inbox/second-press";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -77,7 +85,7 @@ import { useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { retryCanHelp } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
@@ -126,6 +134,7 @@ export interface ApprovalFootPress {
   readonly onRefusedPress: () => void;
   readonly refusal: string | null;
   readonly refusalShownBy: string | undefined;
+  readonly versionHeld: boolean;
 }
 
 const OUTLINE_FIELD = `min-w-0 text-page-ink ${lineBoxFlush} forced-colors:outline-1 forced-colors:outline-solid forced-colors:has-[textarea:focus-visible]:outline-none`;
@@ -266,7 +275,6 @@ export interface AskBodyProps {
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
-  approvalHold?: string | null;
   holdsFoot?: boolean;
   framed?: boolean;
 
@@ -296,7 +304,6 @@ export function AskBody({
   documentPanel,
   documents,
   approvalFoot,
-  approvalHold = null,
   holdsFoot = false,
 
   documentLink,
@@ -321,6 +328,7 @@ export function AskBody({
     answerOut,
     answerPlaceholder,
     answerRefusal,
+    approveRefusal,
     answers,
     askChanged,
     askedBack,
@@ -343,7 +351,6 @@ export function AskBody({
     onFormAttached,
     otherSelected,
     questionBackOut,
-    questionBackRefusal,
     questionLabel,
     reasonFieldShownBefore,
     reasonRequired: changesPicked,
@@ -363,12 +370,19 @@ export function AskBody({
     toggleOther,
     submitGuard,
     threadQuery,
+    unsentAfterAnswer,
     unsentAnswer,
     upload,
+    versionHeldNow,
+    versionHold,
     words,
   } = form;
   const reasonRequired = changesPicked && approvalAwaits;
-  const versionHold = approvalFoot === undefined ? null : approvalHold;
+  const heldPressLine = heldPressWords(useHeldPress(displayedAsk.id), {
+    changes: reasonRequired,
+    documents: approvalDocuments(displayedAsk.approval),
+    kind: isApproval ? "request" : "question",
+  });
   const inFoot = framed && holdsFoot;
   const answerWords = useAnswerDraft(displayedAsk.id);
   const replySent = useReplySent(
@@ -387,6 +401,7 @@ export function AskBody({
     if (mutation.kept !== undefined || !mutation.keptPending) retriedNote.current = undefined;
   });
   const keptAnswer = mutation.kept ?? (mutation.keptPending ? retriedNote.current : undefined);
+  const retryAnswer = keptAnswer?.retry;
   const source = askTextSource(displayedAsk);
   const askOwner = ask.document ?? owner;
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
@@ -734,7 +749,7 @@ export function AskBody({
                 held={refusing}
                 look="card"
                 onRefusedPress={refusedPress.answer}
-                refusal={versionHold ?? answerRefusal}
+                refusal={answerRefusal}
                 refusalShownBy={reasonId.answer}
                 type="submit"
                 wordsMark={marks?.pageChrome}
@@ -768,8 +783,9 @@ export function AskBody({
                 held: questionBackOut || uploading,
                 note: words.read,
                 onRefusedPress: refusedPress.approve,
-                refusal: versionHold ?? questionBackRefusal,
+                refusal: approveRefusal,
                 refusalShownBy: reasonId.approve,
+                versionHeld: versionHeldNow,
               })}
               {changesOption === undefined ? null : (
                 <RefusableButton
@@ -822,6 +838,7 @@ export function AskBody({
       {(answerText) => (
         <AskAnswerArea
           draft={answerText}
+          heldPress={heldPressLine}
           keySends={choiceShown || answerClosed ? undefined : menu.asksBack ? "askBack" : "answer"}
           onDraftChange={(text) => {
             words.set(text);
@@ -835,12 +852,9 @@ export function AskBody({
               : changing
                 ? { answer: answerRefusal, anyway: null, approve: null, askBack: null }
                 : {
-                    answer: menu.asksBack ? null : (versionHold ?? answerRefusal),
+                    answer: menu.asksBack ? null : answerRefusal,
                     anyway: null,
-                    approve:
-                      approvalFoot === undefined || reasonRequired
-                        ? null
-                        : (versionHold ?? questionBackRefusal),
+                    approve: approvalFoot === undefined || reasonRequired ? null : approveRefusal,
                     askBack: clarificationRefusal,
                   }
           }
@@ -940,43 +954,25 @@ export function AskBody({
             className="mt-3"
             testId="ask-unsent-answer"
             text={unsentAnswer}
-            why={ASK_CARD_WORDS.unsent_answer}
+            why={
+              unsentAfterAnswer ? ASK_CARD_WORDS.unsent_after_answer : ASK_CARD_WORDS.unsent_answer
+            }
           />
         )}
         {answerFailure !== null ? (
-          <QueryError
-            message={
-              mutation.error instanceof SendStoppedError
-                ? stoppedWriteNote(
-                    ASK_FORM_WORDS.stopped.answer,
-                    ASK_FORM_WORDS.stopped.answer_done,
-                    {
-                      anew: ASK_FORM_WORDS.stopped.closed,
-                      stopped: mutation.error,
-                    }
-                  )
-                : answerFailure.message
-            }
-          />
+          <QueryError message={answerFailure.message} />
         ) : mutation.kept === undefined ? null : (
           <KeptWriteNotice
             alert={mutation.kept.alert}
             className="mt-3"
-            message={stoppedWriteNote(
-              ASK_FORM_WORDS.stopped.answer,
-              ASK_FORM_WORDS.stopped.answer_done,
-              {
-                anew: ASK_FORM_WORDS.stopped.closed,
-                stopped: mutation.kept.refusal,
-              }
-            )}
+            message={keptAnswerNote(mutation.kept, true)}
             onDiscard={mutation.kept.discard}
           />
         )}
         {keptClarification === null ? null : <div className="mt-3">{keptClarification}</div>}
         {thread}
         {documents === undefined ? null : (
-          <div className="mt-4 min-w-0" data-ask-documents="">
+          <div className={`mt-4 min-w-0 ${AFTER_RULED_THREAD}`} data-ask-documents="">
             {documents}
           </div>
         )}
@@ -1086,8 +1082,6 @@ export function AskBody({
         } else if (menu.asksBack) {
           event.preventDefault();
           sendClarification();
-        } else if (versionHold !== null) {
-          event.preventDefault();
         } else {
           submit(event, press);
         }
@@ -1117,16 +1111,15 @@ export function AskBody({
       ) : keptAnswer === undefined ? null : (
         <KeptWriteNotice
           alert={keptAnswer.alert}
-          message={keptNote(
-            keptAnswer,
-            ASK_FORM_WORDS.stopped.answer,
-            ASK_FORM_WORDS.stopped.answer_done
-          )}
+          message={keptAnswerNote(keptAnswer)}
           onDiscard={keptAnswer.discard}
-          onRetry={() => {
-            retriedNote.current = keptAnswer;
-            keptAnswer.retry();
-          }}
+          onRetry={
+            retryAnswer &&
+            (() => {
+              retriedNote.current = keptAnswer;
+              retryAnswer();
+            })
+          }
           retrying={mutation.kept === undefined}
         />
       )}
@@ -1135,7 +1128,11 @@ export function AskBody({
       ) : (
         <QueryError
           message={clarificationFailure(clarification)}
-          onRetry={() => submitGuard.retryLast("ask back", clarification)}
+          onRetry={
+            retryCanHelp(clarification.error)
+              ? () => submitGuard.retryLast("ask back", clarification)
+              : undefined
+          }
           retrying={questionBackOut}
         />
       )}
@@ -1314,7 +1311,11 @@ export function AskBody({
       {documents !== undefined
         ? [
             threadBlock,
-            <div className="mt-4 min-w-0" data-ask-documents="" key="documents">
+            <div
+              className={`mt-4 min-w-0 ${AFTER_RULED_THREAD}`}
+              data-ask-documents=""
+              key="documents"
+            >
               {documents}
             </div>,
             inFoot ? turnRegion : null,

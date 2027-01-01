@@ -23,6 +23,15 @@ func (state *startupState) connectRooms(keys auth.SigningKeys) roombus.Transport
 	return roombus.Over(rooms)
 }
 
+func (state *startupState) roomSeal(keys auth.SigningKeys) envoybus.RoomSeal {
+	seal, err := envoybus.NewRoomSeal(keys.Derive(roombus.KeysInfo))
+	if err != nil {
+		slog.Error("dispatch: make the seal of the document rooms", "error", err)
+		state.exitBoot()
+	}
+	return seal
+}
+
 func (state *startupState) closeRooms() {
 	if state.rooms == nil {
 		return

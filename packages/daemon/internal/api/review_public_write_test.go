@@ -10,10 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -29,13 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
-
-const reviewPrivateFixture = "zebracorn-fixture"
-
-const reviewPrivateRules = `[[rules]]
-id = "review-fixture"
-regex = '''(?i)zebracorn[-]fixture'''
-`
 
 const reviewWriteHead = "2222222222222222222222222222222222222222"
 
@@ -77,12 +70,6 @@ func newReviewWriteRig(t *testing.T, repo string, adjust ...func(*Options)) *rev
 	}})
 	rig.h, _, _ = newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
 		opts.Tokens, opts.GitHubAPI = tokenSource{}, github
-		opts.RepositoryVisibility = func(_ context.Context, repository ghrepo.Repository) (string, time.Time, error) {
-			if repository.String() != destination {
-				t.Errorf("visibility read of %s, want served destination %s", repository, destination)
-			}
-			return "public", time.Now(), nil
-		}
 		for _, change := range adjust {
 			change(opts)
 		}
@@ -116,7 +103,7 @@ func newReviewWriteRig(t *testing.T, repo string, adjust ...func(*Options)) *rev
 func reviewWriteEnvironment(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
-	for _, name := range []string{leakguard.CheckVar, leakguard.CheckerVar, leakguard.BytecodeCheckerVar, leakguard.RulesFileVar} {
+	for _, name := range []string{leakguard.CheckVar, leakguard.CheckerVar, leakguard.BytecodeCheckerVar} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("HOME", home)
@@ -128,11 +115,6 @@ func reviewWriteEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	path := filepath.Join(home, "private-names.toml")
-	if err := os.WriteFile(path, []byte(reviewPrivateRules), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(leakguard.PrivateNamesConfigVar, path)
 }
 
 func (rig *reviewWriteRig) request(body string, comments []ReviewComment) ReviewSubmitRequest {
@@ -175,37 +157,10 @@ func (rig *reviewWriteRig) refuses(t *testing.T, req ReviewSubmitRequest, status
 	if !strings.Contains(message, field) || !strings.Contains(message, reason) {
 		t.Fatalf("refusal = %q, want field %s and reason %s", message, field, reason)
 	}
-	if strings.Contains(message, reviewPrivateFixture) {
-		t.Fatalf("the refusal echoed the private-name fixture: %q", message)
-	}
 }
 
-func TestReviewPublicWritePrivateNames(t *testing.T) {
+func TestReviewPublicWriteSharedCheck(t *testing.T) {
 	reviewWriteEnvironment(t)
-	for _, repo := range []string{"cybermonklabs/legion", "sjawhar/legion"} {
-		for _, retry := range []bool{false, true} {
-			for _, field := range []string{"body", "comments[0].body", "comments[1].body"} {
-				t.Run(fmt.Sprintf("%s/retry=%t/%s", repo, retry, field), func(t *testing.T) {
-					rig := newReviewWriteRig(t, repo)
-					body := "Reviewed the requested head."
-					comments := []ReviewComment{{Path: "example.go", Line: 1, Body: "First finding."}, {Path: "example.go", Line: 2, Side: "RIGHT", Body: "Second finding."}}
-					switch field {
-					case "body":
-						body = "Do not publish " + reviewPrivateFixture
-					case "comments[0].body":
-						comments[0].Body = reviewPrivateFixture
-					case "comments[1].body":
-						comments[1].Body = reviewPrivateFixture
-					}
-					req := rig.request(body, comments)
-					if retry {
-						rig.retry(t, req)
-					}
-					rig.refuses(t, req, http.StatusUnprocessableEntity, "REVIEW_TEXT_REFUSED", field, "private-name rules match")
-				})
-			}
-		}
-	}
 	for _, retry := range []bool{false, true} {
 		for _, field := range []string{"body", "comments[0].body", "comments[1].body", "footer"} {
 			t.Run(fmt.Sprintf("configured shared checker/retry=%t/%s", retry, field), func(t *testing.T) {
@@ -250,13 +205,8 @@ func TestReviewPublicWriteKeepsDestinationAndReplay(t *testing.T) {
 		name, repo, body string
 	}{
 		{"valid Legion review with no shared check", "cybermonklabs/legion", "Reviewed the requested head."},
-		{"private-name policy does not cover another repository", "acme/widgets", reviewPrivateFixture},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repository := ghrepo.MustParse(tc.repo)
-			if !ghrepo.IsLegion(repository.Owner(), repository.Name()) {
-				t.Setenv(leakguard.PrivateNamesConfigVar, filepath.Join(t.TempDir(), "missing"))
-			}
 			rig := newReviewWriteRig(t, tc.repo)
 			comments := []ReviewComment{{Path: "example.go", Line: 2, Side: "LEFT", Body: "A public inline finding."}}
 			req := rig.request(tc.body, comments)
@@ -285,15 +235,6 @@ func TestReviewPublicWriteKeepsDestinationAndReplay(t *testing.T) {
 func TestReviewPublicWriteSetupFailure(t *testing.T) {
 	reviewWriteEnvironment(t)
 	for _, retry := range []bool{false, true} {
-		t.Run(fmt.Sprintf("retry=%t", retry), func(t *testing.T) {
-			t.Setenv(leakguard.PrivateNamesConfigVar, filepath.Join(t.TempDir(), "missing"))
-			rig := newReviewWriteRig(t, "cybermonklabs/legion")
-			req := rig.request("Reviewed the requested head.", nil)
-			if retry {
-				rig.retry(t, req)
-			}
-			rig.refuses(t, req, http.StatusServiceUnavailable, "REVIEW_TEXT_CHECK_FAILED", "body", "is missing")
-		})
 		t.Run(fmt.Sprintf("configured shared checker/retry=%t", retry), func(t *testing.T) {
 			t.Setenv(leakguard.CheckVar, filepath.Join(t.TempDir(), "missing"))
 			rig := newReviewWriteRig(t, "cybermonklabs/legion")
@@ -308,13 +249,19 @@ func TestReviewPublicWriteSetupFailure(t *testing.T) {
 
 func TestReviewPublicWriteUsesServingRepository(t *testing.T) {
 	reviewWriteEnvironment(t)
+	check := filepath.Join(t.TempDir(), "public-leak-check.sh")
+	script := "#!/bin/sh\ncase \"$*\" in *'--repo cybermonklabs/legion '*) echo 'LEAK CHECK: refusing: served repository fixture'; exit 3 ;; esac\nexit 0\n"
+	if err := os.WriteFile(check, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(leakguard.CheckVar, check)
 	rig := newReviewWriteRig(t, "acme/previous", func(opts *Options) {
 		opts.Serving = func(ghrepo.Repository) ghrepo.Repository {
 			return ghrepo.MustParse("cybermonklabs/legion")
 		}
 	})
-	req := rig.request(reviewPrivateFixture, nil)
-	rig.refuses(t, req, http.StatusUnprocessableEntity, "REVIEW_TEXT_REFUSED", "body", "private-name rules match")
+	req := rig.request("Reviewed the requested head.", nil)
+	rig.refuses(t, req, http.StatusUnprocessableEntity, "REVIEW_TEXT_REFUSED", "body", "served repository fixture")
 }
 
 func TestReviewPublicWriteRecoversWithoutWriting(t *testing.T) {
@@ -326,7 +273,7 @@ func TestReviewPublicWriteRecoversWithoutWriting(t *testing.T) {
 		SubmittedAt: time.Now().UTC()}
 	review.User.Login = "legion-reviewer[bot]"
 	rig.listed, rig.comments = []githubReview{review}, req.Comments
-	t.Setenv(leakguard.PrivateNamesConfigVar, filepath.Join(t.TempDir(), "missing"))
+	t.Setenv(leakguard.CheckVar, filepath.Join(t.TempDir(), "missing"))
 	for range 2 {
 		answer := rig.submit(req)
 		if answer.Code != http.StatusOK {
@@ -368,79 +315,59 @@ func reviewSharedChecker(t *testing.T, marker string) (string, string) {
 func TestReviewPublicWriteResolvedSettings(t *testing.T) {
 	reviewWriteEnvironment(t)
 	const marker = "configured-review-fixture"
-	for _, setting := range []string{"private_name_rules_file", "leak_check"} {
-		for _, retry := range []bool{false, true} {
-			for _, field := range []string{"body", "comments[0].body", "footer"} {
-				t.Run(fmt.Sprintf("%s/retry=%t/%s", setting, retry, field), func(t *testing.T) {
-					body := "Reviewed the requested head."
-					comments := []ReviewComment{{Path: "example.go", Line: 1, Body: "A public finding."}}
-					refuses := marker
-					switch field {
-					case "body":
-						body = marker
-					case "comments[0].body":
-						comments[0].Body = marker
-					case "footer":
-						refuses = "<!-- legion:"
-					}
-					var adjust func(*Options)
-					reason := "private-name rules match"
-					if setting == "leak_check" {
-						check, manifest := reviewSharedChecker(t, refuses)
-						pointer := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "public-leak-check", "path")
-						if err := os.MkdirAll(filepath.Dir(pointer), 0o700); err != nil {
-							t.Fatal(err)
-						}
-						if err := os.WriteFile(pointer, []byte(check), 0o600); err != nil {
-							t.Fatal(err)
-						}
-						adjust = func(opts *Options) {
-							opts.LeakCheck = leakguard.Setting{Repository: ghrepo.MustParse("acme/review-check"), ManifestSHA256: manifest}
-						}
-						reason = "configured review fixture"
-					} else {
-						content := "[[rules]]\nid = 'configured-review'\nregex = '''" + refuses + "'''"
-						path := filepath.Join(t.TempDir(), "rules.toml")
-						if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-							t.Fatal(err)
-						}
-						adjust = func(opts *Options) { opts.PrivateNameRulesFile = path }
-					}
-					rig := newReviewWriteRig(t, "acme/widgets", adjust)
-					req := rig.request(body, comments)
-					if retry {
-						rig.retry(t, req)
-					}
-					refusedField := field
-					if field == "footer" {
-						refusedField = "body"
-					}
-					rig.refuses(t, req, http.StatusUnprocessableEntity, "REVIEW_TEXT_REFUSED", refusedField, reason)
+	for _, retry := range []bool{false, true} {
+		for _, field := range []string{"body", "comments[0].body", "footer"} {
+			t.Run(fmt.Sprintf("leak_check/retry=%t/%s", retry, field), func(t *testing.T) {
+				body := "Reviewed the requested head."
+				comments := []ReviewComment{{Path: "example.go", Line: 1, Body: "A public finding."}}
+				refuses := marker
+				switch field {
+				case "body":
+					body = marker
+				case "comments[0].body":
+					comments[0].Body = marker
+				case "footer":
+					refuses = "<!-- legion:"
+				}
+				check, manifest := reviewSharedChecker(t, refuses)
+				pointer := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "public-leak-check", "path")
+				if err := os.MkdirAll(filepath.Dir(pointer), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(pointer, []byte(check), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				rig := newReviewWriteRig(t, "acme/widgets", func(opts *Options) {
+					opts.LeakCheck = leakguard.Setting{Repository: ghrepo.MustParse("acme/review-check"), ManifestSHA256: manifest}
 				})
-			}
+				req := rig.request(body, comments)
+				if retry {
+					rig.retry(t, req)
+				}
+				refusedField := field
+				if field == "footer" {
+					refusedField = "body"
+				}
+				rig.refuses(t, req, http.StatusUnprocessableEntity, "REVIEW_TEXT_REFUSED", refusedField, "configured review fixture")
+			})
 		}
 	}
 }
 
 func TestReviewPublicWriteResolvedSettingsUnavailable(t *testing.T) {
 	reviewWriteEnvironment(t)
-	for _, setting := range []string{"private_name_rules_file", "leak_check", "leak_check manifest mismatch"} {
+	for _, setting := range []string{"leak_check", "leak_check manifest mismatch"} {
 		for _, retry := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/retry=%t", setting, retry), func(t *testing.T) {
-				adjust := func(opts *Options) { opts.PrivateNameRulesFile = filepath.Join(t.TempDir(), "missing") }
-				reason := "could not be opened"
-				if strings.HasPrefix(setting, "leak_check") {
-					reason = "could not be found"
-					adjust = func(opts *Options) {
-						opts.LeakCheck = leakguard.Setting{Repository: ghrepo.MustParse("acme/review-check"), ManifestSHA256: strings.Repeat("1", 64)}
-					}
-					if setting == "leak_check manifest mismatch" {
-						reason = "is not the one the deployment names"
-						check, _ := reviewSharedChecker(t, "unused-review-fixture")
-						t.Setenv(leakguard.CheckVar, check)
-					}
+				reason := "could not be found"
+				if setting == "leak_check manifest mismatch" {
+					reason = "is not the one the deployment names"
+					check, _ := reviewSharedChecker(t, "unused-review-fixture")
+					t.Setenv(leakguard.CheckVar, check)
 				}
-				rig := newReviewWriteRig(t, "acme/widgets", adjust)
+				rig := newReviewWriteRig(t, "acme/widgets", func(opts *Options) {
+					opts.LeakCheck = leakguard.Setting{Repository: ghrepo.MustParse("acme/review-check"), ManifestSHA256: strings.Repeat("1", 64)}
+				})
 				req := rig.request("Reviewed the requested head.", nil)
 				if retry {
 					rig.retry(t, req)
@@ -455,6 +382,17 @@ func TestReviewPublicWriteTextNamesNoDaemonFile(t *testing.T) {
 	reviewWriteEnvironment(t)
 	for _, text := range []string{"-FROM golang:1.22", "--attach", "--body-file=/not/a/daemon/file", "-F/not/a/daemon/file"} {
 		t.Run(text, func(t *testing.T) {
+			dir := t.TempDir()
+			calls := filepath.Join(dir, "calls")
+			if err := os.Mkdir(calls, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			check := filepath.Join(dir, "public-leak-check.sh")
+			script := "#!/bin/sh\nn=0\nwhile [ -e '" + calls + "'/$n ]; do n=$((n+1)); done\nfor a; do printf '%s\\0' \"$a\"; done >'" + calls + "'/$n\nexit 0\n"
+			if err := os.WriteFile(check, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(leakguard.CheckVar, check)
 			rig := newReviewWriteRig(t, "cybermonklabs/legion")
 			comments := []ReviewComment{{Path: "example.go", Line: 1, Body: text}}
 			req := rig.request("Reviewed the requested head.", comments)
@@ -464,6 +402,17 @@ func TestReviewPublicWriteTextNamesNoDaemonFile(t *testing.T) {
 			}
 			if !reflect.DeepEqual(rig.posted.Comments, comments) {
 				t.Fatalf("GitHub received comments %+v, want %+v", rig.posted.Comments, comments)
+			}
+			if _, err := os.Stat(filepath.Join(calls, "2")); err == nil {
+				t.Fatalf("the shared check ran more than twice, want twice: the body, then the inline comment")
+			}
+			recorded, err := os.ReadFile(filepath.Join(calls, "1"))
+			if err != nil {
+				t.Fatalf("the shared check did not run for the inline comment: %v", err)
+			}
+			argv := strings.Split(strings.TrimSuffix(string(recorded), "\x00"), "\x00")
+			if n := len(argv); n < 2 || argv[n-2] != "--body" || argv[n-1] != text || slices.Contains(argv[:n-2], text) {
+				t.Fatalf("the shared check read the inline comment as %q, want it once, as the value of --body", argv)
 			}
 		})
 	}
@@ -477,7 +426,6 @@ func TestReviewPublicWriteCheckerHasNoDaemonCredentials(t *testing.T) {
 	t.Setenv("REVIEW_SKIP_CHECK", "bypass")
 	t.Setenv(leakguard.CheckerVar, strings.Repeat("2", 64))
 	t.Setenv(leakguard.BytecodeCheckerVar, "not-a-bytecode-pair")
-	t.Setenv(leakguard.RulesFileVar, filepath.Join(t.TempDir(), "not-the-resolved-rules"))
 	check, manifest := reviewSharedChecker(t, "configured-review-fixture")
 	t.Setenv(leakguard.CheckVar, check)
 	rig := newReviewWriteRig(t, "acme/widgets", func(opts *Options) {
@@ -498,13 +446,16 @@ func TestReviewPublicWriteLogsOnlySetupFailures(t *testing.T) {
 	for _, setup := range []bool{false, true} {
 		t.Run(fmt.Sprintf("setup=%t", setup), func(t *testing.T) {
 			var logged testlog.Buffer
+			const marker = "logged-review-fixture"
+			check, _ := reviewSharedChecker(t, marker)
+			t.Setenv(leakguard.CheckVar, check)
 			rig := newReviewWriteRig(t, "cybermonklabs/legion", func(opts *Options) {
 				opts.Log = slog.New(slog.NewJSONHandler(&logged, nil))
 			})
-			body, status, code, reason := reviewPrivateFixture, http.StatusUnprocessableEntity, "REVIEW_TEXT_REFUSED", "private-name rules match"
+			body, status, code, reason := marker, http.StatusUnprocessableEntity, "REVIEW_TEXT_REFUSED", "configured review fixture"
 			if setup {
-				t.Setenv(leakguard.PrivateNamesConfigVar, filepath.Join(t.TempDir(), "missing"))
-				body, status, code, reason = "Reviewed the requested head.", http.StatusServiceUnavailable, "REVIEW_TEXT_CHECK_FAILED", "is missing"
+				t.Setenv(leakguard.CheckVar, filepath.Join(t.TempDir(), "missing"))
+				body, status, code, reason = "Reviewed the requested head.", http.StatusServiceUnavailable, "REVIEW_TEXT_CHECK_FAILED", ""
 			}
 			logged.Reset()
 			rig.refuses(t, rig.request(body, nil), status, code, "body", reason)
@@ -519,29 +470,24 @@ func TestReviewPublicWriteAttemptStartsAfterChecks(t *testing.T) {
 	reviewWriteEnvironment(t)
 	before := time.Now().UTC().Truncate(time.Second)
 	after := before.Add(3 * time.Minute)
-	var checked atomic.Bool
-	rules := filepath.Join(t.TempDir(), "rules.toml")
-	if err := os.WriteFile(rules, []byte(reviewPrivateRules), 0o600); err != nil {
+	dir := t.TempDir()
+	ran := filepath.Join(dir, "checked")
+	check := filepath.Join(dir, "public-leak-check.sh")
+	if err := os.WriteFile(check, []byte("#!/bin/sh\n: >'"+ran+"'\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	reads := 0
+	t.Setenv(leakguard.CheckVar, check)
 	rig := newReviewWriteRig(t, "acme/widgets", func(opts *Options) {
-		opts.PrivateNameRulesFile = rules
 		opts.Now = func() time.Time {
-			if checked.Load() {
+			if _, err := os.Stat(ran); err == nil {
 				return after
 			}
 			return before
 		}
-		opts.RepositoryVisibility = func(context.Context, ghrepo.Repository) (string, time.Time, error) {
-			reads++
-			checked.Store(true)
-			return "public", after, nil
-		}
 	})
 	answer := rig.submit(rig.request("Reviewed the requested head.", nil))
-	if answer.Code != http.StatusOK || reads == 0 {
-		t.Fatalf("review = %d %s with %d visibility reads, want a posted checked review", answer.Code, answer.Body, reads)
+	if _, err := os.Stat(ran); answer.Code != http.StatusOK || err != nil {
+		t.Fatalf("review = %d %s, and the shared check's mark is %v; want a posted checked review", answer.Code, answer.Body, err)
 	}
 	var attempted time.Time
 	if err := rig.h.store.Pool().QueryRow(t.Context(), `select attempted_at from submitted_reviews where issue=$1`, "LEGION-208").Scan(&attempted); err != nil {
@@ -550,49 +496,4 @@ func TestReviewPublicWriteAttemptStartsAfterChecks(t *testing.T) {
 	if !attempted.Equal(after) {
 		t.Fatalf("attempt started at %s, want %s after the checks", attempted, after)
 	}
-}
-
-const reviewRoleState = "review-role-state"
-
-func TestReviewPublicWritePrivateAnswerEndsAtItsBound(t *testing.T) {
-	reviewWriteEnvironment(t)
-	t.Chdir(t.TempDir())
-	if err := os.Mkdir(reviewRoleState, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	synctest.Test(t, func(t *testing.T) {
-		keeping := leakguard.New(leakguard.Options{Env: os.Environ(), Visibility: func(context.Context, string) (leakguard.Visibility, error) {
-			return leakguard.Private, nil
-		}})
-		if _, err := keeping.Visibility(t.Context(), "acme/kept"); err != nil {
-			t.Fatal(err)
-		}
-		kept, err := filepath.Glob(filepath.Join(reviewRoleState, "legion-gh", "visibility", "*.json"))
-		if err != nil || len(kept) != 1 {
-			t.Fatalf("the guard kept %q, %v under %s, want one answer: run //packages/daemon/internal/api:api_review_public_write_test, whose x_defs name that role state", kept, err, reviewRoleState)
-		}
-
-		visibility, readAt := leakguard.Private, time.Now()
-		s := &server{
-			serving:              func(recorded ghrepo.Repository) ghrepo.Repository { return recorded },
-			privateNameRulesFile: os.Getenv(leakguard.PrivateNamesConfigVar),
-			repositoryVisibilityRead: func(context.Context, ghrepo.Repository) (string, time.Time, error) {
-				if time.Since(readAt) >= leakguard.PrivateVisibilityBound {
-					visibility, readAt = leakguard.Public, time.Now()
-				}
-				return string(visibility), readAt, nil
-			},
-		}
-		check := func() error {
-			return s.checkReviewText(t.Context(), record.SubmittedReview{Repo: "acme/widgets", Number: 42}, ReviewSubmitRequest{}, reviewPrivateFixture)
-		}
-		time.Sleep(leakguard.PrivateVisibilityBound - time.Second)
-		if err := check(); err != nil {
-			t.Fatalf("a check one second inside the private answer's bound = %v, want no refusal", err)
-		}
-		time.Sleep(time.Second)
-		if err := check(); err == nil || !strings.Contains(err.Error(), "private-name rules match") {
-			t.Fatalf("a check %s after the private answer was read = %v, want a refusal under the public answer that replaced it", leakguard.PrivateVisibilityBound, err)
-		}
-	})
 }
