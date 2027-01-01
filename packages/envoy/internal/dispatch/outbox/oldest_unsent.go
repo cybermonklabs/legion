@@ -46,7 +46,9 @@ func newOldestUnsent(c clock.Clock) *oldestUnsent {
 
 func (u *oldestUnsent) readAt(ctx context.Context, pool *store.Pool, at time.Time) {
 	var oldest *time.Time
-	err := pool.QueryRow(ctx, readOldestUnsentSQL).Scan(&oldest)
+	reading, done := u.clock.WithTimeout(ctx, oldestUnsentStale)
+	defer done()
+	err := pool.QueryRow(reading, readOldestUnsentSQL).Scan(&oldest)
 	u.mu.Lock()
 	u.failed = err != nil
 	if err == nil {

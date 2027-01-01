@@ -100,6 +100,39 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 	}
 }
 
+func TestAReadOfTheOldestUnsentAgeThatGetsNoAnswerEndsAndIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	database := storetest.Open(t)
+	silent, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder of the queue: %v", err)
+	}
+	defer func() { _ = silent.Rollback(context.Background()) }()
+	if _, err := silent.Exec(ctx, `lock table event_delivery_queue in access exclusive mode`); err != nil {
+		t.Fatalf("lock the queue: %v", err)
+	}
+	began := time.Now()
+	fake := clocktest.New(began)
+	unsent := newOldestUnsent(fake)
+	var reader sync.WaitGroup
+	reader.Go(func() { unsent.readEvery(ctx, database.Pool) })
+	defer reader.Wait()
+	defer cancel()
+
+	ended := began.Add(oldestUnsentStale)
+	fake.AwaitArmedAt(t, "the limit of the read that gets no answer", ended)
+	fake.Set(ended)
+	fake.AwaitArmedAt(t, "the limit of the read after it", ended.Add(oldestUnsentStale))
+	requireOldestUnsent(t, unsent, 0, false, "no read has answered")
+	if err := silent.Rollback(ctx); err != nil {
+		t.Fatalf("release the queue: %v", err)
+	}
+	fake.AwaitArmedAt(t, "the tick after the read that is answered", ended.Add(oldestUnsentReadEvery))
+	requireOldestUnsent(t, unsent, 0, true, "the read after the one without an answer")
+}
+
 func TestTheOldestUnsentAgeRisesWhileASendIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
