@@ -12,7 +12,7 @@
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
 // the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueueIn) and
 // the keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own fill with
-// no rest between them, filltest.ToHorizonUnpaced, to the newest seeded event). A Dispatch
+// no rest between them, filltest.ToHorizon, to the newest seeded event). A Dispatch
 // server started on the seeded database rewrites none of those; a server that rewrote them would
 // make the two sides of a before-and-after measurement two different data sets. Each asks and
 // ask_followers row names its ask's node, and no issue holds an ask the server's ask repair

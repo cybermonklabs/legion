@@ -37,7 +37,7 @@ const searchAtCutQuery = "wibbleflorp"
 func fillOfflineTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
 	apitest.FillTextVersionsPastWith(t, database, cut, func() {
-		if err := filltest.ToHorizonUnpaced(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+		if err := filltest.ToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 			t.Fatalf("fill the keyword table: %v", err)
 		}
 	})
