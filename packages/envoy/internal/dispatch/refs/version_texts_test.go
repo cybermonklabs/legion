@@ -69,7 +69,9 @@ func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	key := func(version int) versionKey {
 		return versionKey{artifactID: document, version: version, schema: installed}
 	}
-	texts := func(version int) map[string]string { return map[string]string{"b": "version " + strconv.Itoa(version)} }
+	texts := func(version int) versionBlocks {
+		return versionBlocks{texts: map[string]string{"b": "version " + strconv.Itoa(version)}}
+	}
 	var cache VersionTexts
 	for version := 1; version <= versionTextsHeld+1; version++ {
 		cache.put(key(version), texts(version))
@@ -132,6 +134,24 @@ func (s storeOfOneVersion) QueryRow(context.Context, string, ...any) pgx.Row { r
 
 func (s storeOfOneVersion) Query(context.Context, string, ...any) (pgx.Rows, error) {
 	return nil, errors.New("the store is not read here")
+}
+
+func TestAVersionThatCannotBeReadIsNeverAVersionWithoutTheBlock(t *testing.T) {
+	t.Parallel()
+	const document = "00000000-0000-4000-8000-000000000003"
+	unreadableStore := storeOfOneVersion{row: storedVersionRow{number: 4, text: "<div>\nblock HTML\n</div>\n"}}
+	var cache VersionTexts
+	for _, when := range []string{"read from the store", "read from the cache"} {
+		_, held, err := cache.BlockText(context.Background(), unreadableStore, document, 4, "b")
+		var unreadable *UnreadableVersionError
+		if held || !errors.As(err, &unreadable) || unreadable.ArtifactID != document || unreadable.Version != 4 || unreadable.Cause == nil {
+			t.Fatalf("a block of an unreadable version, %s, answers held %t and %v; want an error that names version 4 of %s and why it cannot be read",
+				when, held, err, document)
+		}
+	}
+	if parses := cache.Parses(); parses != 1 {
+		t.Errorf("the cache parsed the unreadable version %d times, want once", parses)
+	}
 }
 
 func renderedBlockText(t *testing.T, markdown, blockID string) string {
