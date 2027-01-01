@@ -19,7 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -198,8 +199,8 @@ func TestTheBestHundredCommentsAtACutFillThePages(t *testing.T) {
 	hold := func(name string, query url.Values) {
 		t.Helper()
 		var got []string
-		for offset := 0; offset <= contracts.SearchKindDepth; offset += core.SearchMaxLimit {
-			query.Set("limit", strconv.Itoa(core.SearchMaxLimit))
+		for offset := 0; offset <= contracts.SearchKindDepth; offset += searchkit.SearchMaxLimit {
+			query.Set("limit", strconv.Itoa(searchkit.SearchMaxLimit))
 			query.Set("offset", strconv.Itoa(offset))
 			page := w.searchAtAs(t, query, cut, "bob")
 			if page.Total != len(readable) || page.Reachable != contracts.SearchKindDepth || page.Degraded != "" {
@@ -450,7 +451,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 				apitest.AngledVector(similarity, 1+20*index))
 		}
 		if items.filler != "" {
-			crowd(items.filler, core.SearchWindowCandidatesForTest-reservedNearest, 0.95)
+			crowd(items.filler, searchkit.SearchWindowCandidatesForTest-reservedNearest, 0.95)
 			crowd(items.reserved, reservedNearest+reservedPast, 0.9)
 		}
 	}
@@ -863,7 +864,7 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 		if at.Degraded != "" {
 			t.Fatalf("%s at the cut is degraded (%s): its meaning arms did not run", search.name, at.Degraded)
 		}
-		if shape := searchShapeOf(t, w.served, w.database, at.SearchID); !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
+		if shape := searchShapeOf(t, w.served, w.database, at.SearchID); !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 			t.Errorf("%s at the cut ran as %q, so no arm over meaning_vectors answered it", search.name, shape)
 		}
 		if asked := testserver.SearchRecordsWhere(t, w.database, "id = $1 and steps @> $2::jsonb", at.SearchID, `[{"name":"second_connection"}]`); len(asked) != 0 {
@@ -873,14 +874,14 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 			t.Errorf("%s at the cut finds the seeded ask: %t, want %t", search.name, found, search.found)
 		}
 	}
-	parameters := core.SearchParameters{Text: searchAtCutQuery, Project: other, Limit: core.SearchDefaultLimit,
+	parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Project: other, Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}
-	mainSQL, err := asof.Bind(cutMainMeaningQuery(t, store.TextVersions{Cut: cut.Time()}, true, core.MeaningOneProjectForTest), cut)
+	mainSQL, err := asof.Bind(cutMainMeaningQuery(t, store.TextVersions{Cut: cut.Time()}, true, searchkit.MeaningOneProjectForTest), cut)
 	if err != nil {
 		t.Fatalf("bind main's statement of one project to the cut: %v", err)
 	}
 	main := searchAnswer{SearchResponse: cutReadResponse(t, w.database, explaintest.Statement{SQL: mainSQL,
-		Args: core.SearchMeaningQueryArgumentsForTest(asof.WithCut(ctx, cut), parameters, apitest.QueryVector(), w.embedder.Identity())}, 0)}
+		Args: searchkit.SearchMeaningQueryArgumentsForTest(asof.WithCut(ctx, cut), parameters, apitest.QueryVector(), w.embedder.Identity())}, 0)}
 	if main.hit("ask", ask) != nil {
 		t.Errorf("main's statement of a search of %s at the cut finds the seeded ask, want it missed as the head misses it", other)
 	}

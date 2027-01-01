@@ -16,13 +16,13 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
@@ -37,7 +37,7 @@ func startKeyFill(t *testing.T, database *store.Store, c clock.Clock) (returned 
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		api.RunKeyFillOnForTest(ctx, c, database, leases, 0)
+		search.RunKeyFillOnForTest(ctx, c, database, leases, 0)
 	}()
 	stop = sync.OnceFunc(func() {
 		cancel()

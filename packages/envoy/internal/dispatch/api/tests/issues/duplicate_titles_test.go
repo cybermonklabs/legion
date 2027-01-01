@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -36,10 +37,10 @@ func snippetSharing(t *testing.T, q core.QueryerForTest, title string, words ...
 	if err := q.QueryRow(context.Background(), `select words.tokens, words.marked
   from (select $1::text as title,
                array(select l.lexeme from unnest(to_tsvector('english', array_to_string($2::text[], ' '))) l) as shared_lex) c
-`+core.DuplicateTitleWordsSQLForTest, title, words).Scan(&tokens, &marked); err != nil {
+`+graphkit.DuplicateTitleWordsSQLForTest, title, words).Scan(&tokens, &marked); err != nil {
 		t.Fatalf("read the title %q: %v", title, err)
 	}
-	return core.CandidateSnippetForTest(title, tokens, marked)
+	return graphkit.CandidateSnippetForTest(title, tokens, marked)
 }
 
 func TestACandidatesSnippetMarksACompoundWhereAWordInsideItIsShared(t *testing.T) {
@@ -97,7 +98,7 @@ func TestACandidatesSnippetIsItsTitleUnmarkedWhereItsTokensDoNotWriteIt(t *testi
 		{"a mark for each token but one", "Gyroscope <b>", []string{"Gyroscope", " ", "<b>"}, []bool{true, false}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got, want := core.CandidateSnippetForTest(row.title, row.tokens, row.marked), html.EscapeString(row.title); got != want {
+			if got, want := graphkit.CandidateSnippetForTest(row.title, row.tokens, row.marked), html.EscapeString(row.title); got != want {
 				t.Errorf("candidateSnippet(%q, %q) = %q, want %q", row.title, row.tokens, got, want)
 			}
 		})
@@ -119,7 +120,7 @@ func TestEveryGeneratedNearCopyTitleIsWrittenByItsTokens(t *testing.T) {
 	rows, err := tx.Query(context.Background(), `select words.tokens, words.marked
   from unnest($1::text[]) with ordinality as g(title, n)
   cross join lateral (select g.title, title_lexemes(g.title) as shared_lex) c
-`+core.DuplicateTitleWordsSQLForTest+`
+`+graphkit.DuplicateTitleWordsSQLForTest+`
  order by g.n`, titles)
 	if err != nil {
 		t.Fatalf("read the titles: %v", err)
@@ -139,18 +140,18 @@ func TestEveryGeneratedNearCopyTitleIsWrittenByItsTokens(t *testing.T) {
 			t.Fatalf("read title %d: %v", index, err)
 		}
 		title := titles[index]
-		words, ok := core.TitleWordsForTest(title, tokens, marked)
+		words, ok := graphkit.TitleWordsForTest(title, tokens, marked)
 		if !ok {
 			t.Errorf("the tokens of title %d, %q, do not write it", index, short(title))
 			continue
 		}
 		for _, word := range words {
-			if !core.TitleWordMarkedForTest(&word) {
+			if !graphkit.TitleWordMarkedForTest(&word) {
 				continue
 			}
 			marks++
-			if strings.ContainsAny(core.TitleWordTextForTest(&word), " <>") {
-				t.Errorf("title %d, %q, marks %q", index, short(title), short(core.TitleWordTextForTest(&word)))
+			if strings.ContainsAny(graphkit.TitleWordTextForTest(&word), " <>") {
+				t.Errorf("title %d, %q, marks %q", index, short(title), short(graphkit.TitleWordTextForTest(&word)))
 			}
 		}
 	}
