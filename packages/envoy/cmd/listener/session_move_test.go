@@ -340,7 +340,7 @@ func TestThePathThatOneListenerHearsStopsTheOthers(t *testing.T) {
 			if err := starts.deps.sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 				t.Fatal(err)
 			}
-			followMoves(t, starts.sessionConsumerRig)
+			followMoves(t, starts.sessionConsumerRig).look(t)
 			if side := starts.deps.consumers.lastSide(session, nil).Side; side != sessionpath.NotOld {
 				t.Errorf("a listener that starts now takes the session's side as %d, want %d", side, sessionpath.NotOld)
 			}

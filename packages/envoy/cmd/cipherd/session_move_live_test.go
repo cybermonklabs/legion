@@ -38,6 +38,8 @@ const (
 	movesClientToken = "the-token-of-the-clients"
 	movesRecords     = "$KV." + native.TransfersBucket + "."
 	onlyOnTheOldPath = "notifications.github.example.app.ci.>"
+
+	movesWrites, movesRequests = 5, 7
 )
 
 type moveStand struct {
@@ -521,40 +523,43 @@ func (m *realMover) awaitOldEnded(t *testing.T) {
 func TestACommandMovesASessionWithTheRealSignIn(t *testing.T) {
 	t.Parallel()
 	s := newMoveStand(t)
-	t.Run("forward", func(t *testing.T) {
-		const writes, requests = 5, 7
-		t.Run("not killed", func(t *testing.T) {
-			t.Parallel()
-			m := s.mover(t, "is not killed")
-			m.requireNative(t)
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			if sent := len(m.requests); sent != requests+1 {
-				t.Errorf("a move and its second start send %d requests, and the cases below kill it at %d of a move", sent, requests)
-			}
-		})
-		for _, after := range []bool{false, true} {
-			when := map[bool]string{false: "before", true: "after"}[after]
-			for number := 1; number <= writes; number++ {
-				t.Run(fmt.Sprintf("killed %s write %d", when, number), func(t *testing.T) {
-					t.Parallel()
-					m := s.mover(t, fmt.Sprintf("is killed %s write %d", when, number))
-					m.isKilledAtWrite(t, number, after)
-					m.atMostOneSide(t)
-					m.requireNative(t)
-				})
-			}
-			for number := 1; number <= requests; number++ {
-				t.Run(fmt.Sprintf("killed %s request %d", when, number), func(t *testing.T) {
-					t.Parallel()
-					m := s.mover(t, fmt.Sprintf("is killed %s request %d", when, number))
-					m.isKilledAtRequest(t, number, after)
-					m.atMostOneSide(t)
-					m.requireNative(t)
-				})
-			}
+	t.Run("not killed", func(t *testing.T) {
+		t.Parallel()
+		m := s.mover(t, "is not killed")
+		m.requireNative(t)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if sent := len(m.requests); sent != movesRequests+1 {
+			t.Errorf("a move and its second start send %d requests, and the cases kill it at %d of a move", sent, movesRequests)
 		}
 	})
+	s.killedAtEach(t, "write", movesWrites, (*realMover).isKilledAtWrite)
+}
+
+func TestACommandKilledAtARequestMovesASessionWithTheRealSignIn(t *testing.T) {
+	t.Parallel()
+	newMoveStand(t).killedAtEach(t, "request", movesRequests, (*realMover).isKilledAtRequest)
+}
+
+func (s *moveStand) killedAtEach(t *testing.T, act string, count int, kill func(m *realMover, t *testing.T, number int, after bool)) {
+	for _, after := range []bool{false, true} {
+		when := map[bool]string{false: "before", true: "after"}[after]
+		for number := 1; number <= count; number++ {
+			name := fmt.Sprintf("killed %s %s %d", when, act, number)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				m := s.mover(t, "is "+name)
+				kill(m, t, number, after)
+				m.atMostOneSide(t)
+				m.requireNative(t)
+			})
+		}
+	}
+}
+
+func TestACommandEndsOnTheOldPathWithTheRealSignIn(t *testing.T) {
+	t.Parallel()
+	s := newMoveStand(t)
 	t.Run("back", func(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
