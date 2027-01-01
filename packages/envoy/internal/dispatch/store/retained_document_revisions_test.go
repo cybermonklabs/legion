@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -363,6 +364,34 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 	started = time.Now()
 	retainedRevisionKeys(t, database, document, "", "deployment")
 	t.Logf("retained-document phase=check-keys ns=%d", time.Since(started).Nanoseconds())
+	profileRetainedRoleCatalog(t, database)
+}
+
+func profileRetainedRoleCatalog(t *testing.T, database *Store) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local search_path = pg_catalog, pg_temp`); err != nil {
+		t.Fatal(err)
+	}
+	var definition string
+	if err := tx.QueryRow(ctx, `select pg_get_functiondef('public.dispatch_equal_request_roles()'::regprocedure)`).Scan(&definition); err != nil {
+		t.Fatal(err)
+	}
+	_, body, found := strings.Cut(definition, "for change in\n")
+	query, _, closed := strings.Cut(body, "\n  loop")
+	if !found || !closed || !strings.HasPrefix(strings.TrimSpace(query), "with served as materialized (") {
+		t.Fatal("the database's role reconciler does not have the expected catalog query")
+	}
+	var plan string
+	if err := tx.QueryRow(ctx, `explain (analyze, buffers, format json) `+query).Scan(&plan); err != nil {
+		t.Fatalf("explain the role reconciler's catalog query: %v", err)
+	}
+	t.Logf("retained-document-role-catalog-explain %q", plan)
 }
 
 // TestTheKeyFillFinishesEveryDocumentRevision: a revision outlives its document. So an old row can name a document that is
