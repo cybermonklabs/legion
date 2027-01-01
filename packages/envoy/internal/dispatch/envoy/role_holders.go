@@ -12,13 +12,15 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
-// RoleHolder is the session that holds a role. Epoch rises with each new holder of the role and with each
-// new process of one.
+// RoleHolder is the session that holds a role, and its process that took the role, which is empty where that process
+// gave no id. Epoch rises with each new holder of the role and with each new process of one.
 type RoleHolder struct {
-	SessionID string
-	Epoch     uint64
+	SessionID        string
+	ClientInstanceID string
+	Epoch            uint64
 }
 
 // RoleReadClient is what a RoleReader needs of envoybus.RoleService, whose comments say what each error
@@ -70,6 +72,13 @@ func (r *RoleReader) Holder(ctx context.Context, role string) (RoleHolder, error
 		}
 	}
 	return RoleHolder{}, unreachable(fmt.Errorf("%w: who holds the role %s cannot be read: %w", ErrUnavailable, role, err))
+}
+
+// RoleClaim is Holder for a reader of claims (roleresolution.ClaimStore): a role that nobody holds has an empty claim
+// and no error.
+func (r *RoleReader) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
+	holder, _ := r.Holder(ctx, role)
+	return roleresolution.RoleClaim{HolderSessionID: holder.SessionID}, nil
 }
 
 func nobodyHolds(role string) error {
