@@ -989,9 +989,7 @@ func (s *Server) ReadIssue(ctx context.Context, who model.Actor, key string, tre
 		CommentCount: parts.CommentCount, ConversationNodes: parts.ConversationNodes, Children: parts.Children, DesignGates: parts.DesignGates,
 		ApprovalGate: parts.ApprovalGate(),
 	}
-	if requested.ReferencedByCount {
-		read.ReferencedByCount = &parts.ReferencedByCount
-	}
+	read.ReferencedByCount = &parts.ReferencedByCount
 	if requested.documentsOnly {
 		read.ArtifactCount = &parts.artifactCount
 	}
