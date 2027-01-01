@@ -271,14 +271,6 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 				continue
 			}
 		}
-		if w.taskIssues != nil {
-			fact.ReopenedAncestors, err = w.readReopenedAncestors(ctx, fact, records, readAncestorReopen)
-			if err != nil {
-				w.log.Warn("could not read the ancestors of the listed todo; the issue reconcile reads it again", "issue", fact.Key, "error", err)
-				w.taskIssues.deferAdmissionRead(fact.Key)
-				continue
-			}
-		}
 		keys[summary.Key] = struct{}{}
 		prepared, err := w.prepareListed(ctx, records, ancestry, fact, boot)
 		if err != nil {
