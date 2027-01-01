@@ -1319,7 +1319,7 @@ type ListenerWake struct {
 func (ListenerWake) namedIssue() (string, bool) { return "", false }
 
 func (w ListenerWake) NamesSession() bool {
-	return w.Kind == ListenerWakeAgent || w.Kind == ListenerWakeFollowed || w.Kind == ListenerWakeReady
+	return w.Kind == ListenerWakeAgent || w.Kind == ListenerWakeFollowed
 }
 
 const (
