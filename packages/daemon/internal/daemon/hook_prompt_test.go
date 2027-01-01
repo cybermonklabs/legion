@@ -103,8 +103,8 @@ func TestAHookPromptAListenerKeepsWaitsForTheListenersReportOfThatCopy(t *testin
 					t.Fatalf("drain the hook prompt: %v", err)
 				}
 			}
-			if attempts, _ := publisher.snapshot(); attempts != 1 {
-				t.Fatalf("publish attempts = %d, want the report to end the row with no send again", attempts)
+			if kept := publisher.keptCopies(); len(kept) != 1 {
+				t.Fatalf("kept copies of the prompt = %d, want the report to end the row with no send again", len(kept))
 			}
 			if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
 				t.Fatalf("hook prompt rows left = %d after the listener's report, want none", left)

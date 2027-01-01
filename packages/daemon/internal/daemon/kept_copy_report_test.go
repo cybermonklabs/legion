@@ -147,8 +147,8 @@ func TestAReportThatComesBeforeTheKeptHookPromptsHoldEndsItsRow(t *testing.T) {
 				runOutbox(t, runner, "run the prompt")
 			}
 
-			if attempts, _ := keeper.snapshot(); attempts != 1 {
-				t.Fatalf("publish attempts = %d, want the one the listener kept", attempts)
+			if kept := keeper.keptCopies(); len(kept) != 1 {
+				t.Fatalf("kept copies of the prompt = %d, want the one the listener kept", len(kept))
 			}
 			if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
 				t.Fatalf("hook prompt rows left = %d, want the report that came before the row's hold to end the row", left)
