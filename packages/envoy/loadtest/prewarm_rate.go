@@ -99,6 +99,7 @@ type prewarmSessionRead struct {
 	ReadMs            float64   `json:"read_ms"`
 	GraphsRecorded    int64     `json:"graphs_recorded"`
 	GraphsLeft        int64     `json:"graphs_left"`
+	ReadError         string    `json:"read_error,omitempty"`
 }
 
 type prewarmScope struct {
@@ -119,9 +120,10 @@ type prewarmScope struct {
 
 type prewarmFields interface {
 	msg() string
+	has(key string) bool
 	time(key string) (time.Time, error)
 	list(key string) ([]string, error)
-	count(key string) (int64, error)
+	count(key string, least int64) (int64, error)
 	took(key string) (string, float64, error)
 	flag(key string) (bool, error)
 	text(key string) (string, error)
@@ -208,10 +210,10 @@ func prewarmPassOf(f prewarmFields) (prewarmPass, error) {
 	if p.Cold, err = f.list("cold"); err != nil {
 		return p, err
 	}
-	if p.Blocks, err = f.count("blocks"); err != nil {
+	if p.Blocks, err = f.count("blocks", 0); err != nil {
 		return p, err
 	}
-	if p.Windows, err = f.count("windows"); err != nil {
+	if p.Windows, err = f.count("windows", 0); err != nil {
 		return p, err
 	}
 	if p.Took, p.TookS, err = f.took("took"); err != nil {
@@ -230,14 +232,24 @@ func prewarmSessionReadOf(f prewarmFields) (prewarmSessionRead, error) {
 	if s.Scope, err = f.text("scope"); err != nil {
 		return s, err
 	}
+	counted := !f.has("read_error")
+	if !counted {
+		if s.ReadError, err = f.text("read_error"); err != nil {
+			return s, err
+		}
+	}
 	for _, c := range []struct {
-		key string
-		to  *int64
+		key   string
+		to    *int64
+		least int64
 	}{
-		{"pass", &s.Pass}, {"session", &s.Session}, {"sequential_bytes", &s.SequentialBytes}, {"probe_bytes", &s.ProbeBytes},
-		{"read_bytes", &s.ReadBytes}, {"graphs_recorded", &s.GraphsRecorded}, {"graphs_left", &s.GraphsLeft},
+		{"pass", &s.Pass, 0}, {"session", &s.Session, 0}, {"sequential_bytes", &s.SequentialBytes, 0}, {"probe_bytes", &s.ProbeBytes, 0},
+		{"read_bytes", &s.ReadBytes, 0}, {"graphs_recorded", &s.GraphsRecorded, 0}, {"graphs_left", &s.GraphsLeft, -1},
 	} {
-		if *c.to, err = f.count(c.key); err != nil {
+		if c.key == "read_bytes" && !counted {
+			continue
+		}
+		if *c.to, err = f.count(c.key, c.least); err != nil {
 			return s, err
 		}
 	}
@@ -247,6 +259,9 @@ func prewarmSessionReadOf(f prewarmFields) (prewarmSessionRead, error) {
 	}{
 		{"sequential_seconds", &s.SequentialSeconds}, {"probe_seconds", &s.ProbeSeconds}, {"read_ms", &s.ReadMs},
 	} {
+		if n.key == "read_ms" && !counted {
+			continue
+		}
 		if *n.to, err = f.number(n.key); err != nil {
 			return s, err
 		}
@@ -271,6 +286,8 @@ func prewarmTookSeconds(s string) (float64, error) {
 type prewarmTextFields map[string]string
 
 func (f prewarmTextFields) msg() string { return f["msg"] }
+
+func (f prewarmTextFields) has(key string) bool { return f[key] != "" }
 
 func (f prewarmTextFields) get(key string) (string, error) {
 	v, ok := f[key]
@@ -303,14 +320,14 @@ func (f prewarmTextFields) list(key string) ([]string, error) {
 	return append([]string{}, strings.Fields(v[1:len(v)-1])...), nil
 }
 
-func (f prewarmTextFields) count(key string) (int64, error) {
+func (f prewarmTextFields) count(key string, least int64) (int64, error) {
 	v, err := f.get(key)
 	if err != nil {
 		return 0, err
 	}
 	n, err := strconv.ParseInt(v, 10, 64)
-	if err != nil || n < 0 {
-		return 0, fmt.Errorf("its %s %q is not a whole number of 0 or more", key, v)
+	if err != nil || n < least {
+		return 0, fmt.Errorf("its %s %q is not a whole number of %d or more", key, v, least)
 	}
 	return n, nil
 }
@@ -364,6 +381,11 @@ func (f prewarmJSONFields) msg() string {
 	return m
 }
 
+func (f prewarmJSONFields) has(key string) bool {
+	_, ok := f[key]
+	return ok
+}
+
 func (f prewarmJSONFields) decode(key, kind string, v any) error {
 	raw, ok := f[key]
 	if !ok {
@@ -389,13 +411,13 @@ func (f prewarmJSONFields) list(key string) ([]string, error) {
 	return append([]string{}, l...), nil
 }
 
-func (f prewarmJSONFields) count(key string) (int64, error) {
+func (f prewarmJSONFields) count(key string, least int64) (int64, error) {
 	var n int64
-	if err := f.decode(key, "a whole number of 0 or more", &n); err != nil {
+	if err := f.decode(key, fmt.Sprintf("a whole number of %d or more", least), &n); err != nil {
 		return 0, err
 	}
-	if n < 0 {
-		return 0, fmt.Errorf("its %s %d is not a whole number of 0 or more", key, n)
+	if n < least {
+		return 0, fmt.Errorf("its %s %d is not a whole number of %d or more", key, n, least)
 	}
 	return n, nil
 }
@@ -589,7 +611,11 @@ The prewarm writes its reads in one of two forms, one build one form:
     is one session's reads in one pass, written also when it read nothing. Of each it reads
     pass, session, scope, sequential_bytes and sequential_seconds, probe_bytes and
     probe_seconds, read_bytes, read_ms, graphs_recorded and graphs_left; it starts at its time
-    less its sequential and probe seconds, and its read bytes are read_bytes. A line that read
+    less its sequential and probe seconds, and its read bytes are read_bytes. A pass
+    that fell into a restart of the database has graphs_left -1, where it ended before it counted
+    the graphs, and read_error in place of read_bytes and read_ms, where its connection broke
+    before it read them: its read_bytes and read_ms are then 0 here.
+    A line that read
     nothing and recorded no graph moves neither the first read's start nor the last read's end,
     unless the log holds no other.
 A line of either that lacks one of these, or holds one that is not its kind of value, is refused

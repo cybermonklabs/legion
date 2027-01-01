@@ -245,6 +245,34 @@ func TestPrewarmRateReadsEachSessionLine(t *testing.T) {
 	}
 }
 
+// TestPrewarmRateReadsAPassThatARestartCut: a pass that fell into a restart of the database writes
+// -1 for the graphs left, or its read_error in place of its reads. Both are read in both forms of a
+// line, with no bytes, and the log's reads stay those of its other lines.
+func TestPrewarmRateReadsAPassThatARestartCut(t *testing.T) {
+	const cut = `dispatch-a: time=2026-12-22T10:12:00.000Z level=INFO msg="dispatch: meaning vector prewarm session read" pass=3 session=0 scope=rerank sequential_bytes=0 sequential_seconds=0 probe_bytes=0 probe_seconds=0 graphs_recorded=0 graphs_left=-1 read_bytes=0 read_ms=0
+dispatch-b: {"time":"2026-12-22T10:12:00Z","level":"INFO","msg":"dispatch: meaning vector prewarm session read","pass":2,"session":0,"scope":"rerank","sequential_bytes":0,"sequential_seconds":0,"probe_bytes":0,"probe_seconds":0,"graphs_recorded":0,"graphs_left":-1,"read_bytes":0,"read_ms":0}
+dispatch-a: time=2026-12-22T10:13:00.000Z level=INFO msg="dispatch: meaning vector prewarm session read" pass=4 session=0 scope=rerank sequential_bytes=8192 sequential_seconds=1 probe_bytes=0 probe_seconds=0 graphs_recorded=0 graphs_left=2 read_error="read the prewarm's reads: unexpected EOF"
+dispatch-b: {"time":"2026-12-22T10:13:00Z","level":"INFO","msg":"dispatch: meaning vector prewarm session read","pass":3,"session":0,"scope":"rerank","sequential_bytes":8192,"sequential_seconds":1,"probe_bytes":0,"probe_seconds":0,"graphs_recorded":0,"graphs_left":2,"read_error":"unexpected EOF"}
+`
+	f, _, err := runPrewarmRateOn(t, prewarmSessionLog+cut)
+	if err != nil {
+		t.Fatalf("prewarm-rate: %v", err)
+	}
+	if len(f.SessionReads) != 8 || f.SessionTotals.ReadBytes != 1400<<20 {
+		t.Fatalf("the file has %d session reads with %d bytes read, want 8 and the 1400 MiB of the other lines", len(f.SessionReads), f.SessionTotals.ReadBytes)
+	}
+	for _, s := range f.SessionReads[4:6] {
+		if s.GraphsLeft != -1 || s.ReadError != "" {
+			t.Errorf("the line with no count of the graphs left is %+v, want graphs_left -1", s)
+		}
+	}
+	for _, s := range f.SessionReads[6:] {
+		if s.GraphsLeft != 2 || !strings.Contains(s.ReadError, "unexpected EOF") || s.ReadBytes != 0 || s.ReadMs != 0 {
+			t.Errorf("the line with no count of its reads is %+v, want its read_error and no bytes", s)
+		}
+	}
+}
+
 func TestPrewarmRateLeavesOutTheReadsBeforeTheDatabasesLastStart(t *testing.T) {
 	f, _, err := runPrewarmRateOn(t, prewarmSessionLog+`dispatch-a: time=2026-12-22T10:20:09.000Z level=INFO msg="dispatch: meaning vector prewarm session read" pass=3 session=0 scope=graphs sequential_bytes=8192 sequential_seconds=8 probe_bytes=0 probe_seconds=0 read_bytes=8192 read_ms=10 graphs_recorded=2 graphs_left=0
 dispatch-b: time=2026-12-22T10:20:02.000Z level=INFO msg="dispatch: meaning vector prewarm session read" pass=3 session=0 scope=graphs sequential_bytes=8192 sequential_seconds=5 probe_bytes=0 probe_seconds=0 read_bytes=8192 read_ms=10 graphs_recorded=0 graphs_left=2
