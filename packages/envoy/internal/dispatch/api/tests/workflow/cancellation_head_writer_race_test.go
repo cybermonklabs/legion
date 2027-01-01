@@ -113,9 +113,12 @@ func TestCancellationWaitsForAnInFlightBoundPullObservation(t *testing.T) {
 				"cancellations": []map[string]string{{"task": "work", "reason": "Retire this work after keeping the pull."}},
 				"archives":      []workflowstore.TaskArchive{{Task: slot.Key, Repository: repo, Tag: tag, Commit: archived}},
 			})
+			var pid int32
+			if err := writer.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&pid); err != nil {
+				t.Fatal(err)
+			}
 			answer := make(chan *httptest.ResponseRecorder, 1)
 			go func() { answer <- rig.Serve(request) }()
-			pid := writer.Conn().PgConn().PID()
 			statement := testwait.Until(t, "the cancellation to wait behind the in-flight pull writer", func() (string, bool) {
 				select {
 				case early := <-answer:
