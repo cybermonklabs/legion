@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    An architect no longer loses the task of its next step when a person stops it. The start of a
+    step waits while the agent holds a task that it has not taken. A stop at that moment ended the
+    waiting start, and after `legion claims retry` or `--fresh-session` the architect ran without
+    that task. Now the retry queues the start of the step again, in the same transaction that lifts
+    the stop. An architect that was given the task is not given it a second time.
+time: 2027-01-01T12:35:55Z
+custom:
+    Issue: INFRA-8609
