@@ -14,12 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -138,6 +140,53 @@ func (s *Server) RoleReach(ctx context.Context, writer PostWriter, token string)
 		return role, known, false, fmt.Errorf("read whether the writer of a post to Legion role %s sees its project: %w", token, err)
 	}
 	return role, known, sees, nil
+}
+
+func init() {
+	apiasks.ReachAnswersWith(func(s *core.Server) asking.Reach { return answerReach{server: &Server{Server: s}} })
+}
+
+// answerReach is the writer rule of a Legion role for the parties that an answer names.
+type answerReach struct {
+	server *Server
+}
+
+func (r answerReach) Reached(ctx context.Context, askID string, who model.Actor, targets []string) []string {
+	return r.server.answerPartiesReached(ctx, who, askID, targets)
+}
+
+// answerPartiesReached drops from named each Legion role whose project this answer's writer does
+// not see. A read it needs that fails drops nobody: the answer names the parties it named, as it
+// did before this rule, rather than taking a fault of one read for a refusal.
+func (s *Server) answerPartiesReached(ctx context.Context, actor model.Actor, askID string, named []string) []string {
+	if len(named) == 0 {
+		return named
+	}
+	writer := PostWriter{Author: actor}
+	ask, err := s.AskReads().AskUnchecked(ctx, askID)
+	if err != nil {
+		slog.Warn("dispatch: read the request an answer names its parties on; every party it names stands",
+			"ask", askID, "error", err)
+		return named
+	}
+	writer.IssueKey, writer.ArtifactID = ask.IssueKey, ask.ArtifactID
+	reached := slices.DeleteFunc(named, func(target string) bool {
+		route, err := model.ParseRoute(target)
+		if err != nil || route.Kind != "role" {
+			return false
+		}
+		_, _, reached, err := s.RoleReach(ctx, writer, route.ID)
+		if err != nil {
+			slog.Warn("dispatch: a read the writer rule of a Legion role needs failed; the party this answer names stands",
+				"ask", askID, "role", route.ID, "error", err)
+			return false
+		}
+		return !reached
+	})
+	if len(reached) == 0 {
+		return nil
+	}
+	return reached
 }
 
 // pinnedRoleRefusal judges a role target whose attempt already names a session, so a retry asks

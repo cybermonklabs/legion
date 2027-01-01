@@ -179,11 +179,11 @@ func assertAgentUnreadCount(t *testing.T, handler http.Handler, login string, wa
 		}
 		return answer
 	}
-	states := apitest.DecodeBody[core.UserAgentStatesForTest](t, get("/api/v1/me/agents/state"))
+	states := apitest.DecodeBody[inbox.UserAgentStatesForTest](t, get("/api/v1/me/agents/state"))
 	if got := states["s1"].UnreadReplies; got != want {
 		t.Errorf("agent state as %s: unread %d, want %d", login, got, want)
 	}
-	mark := apitest.DecodeBody[core.MarkV2ForTest](t, get("/api/v2/me/marks/agent/s1"))
+	mark := apitest.DecodeBody[inbox.MarkV2ForTest](t, get("/api/v2/me/marks/agent/s1"))
 	if mark.UnreadReplies == nil || *mark.UnreadReplies != want {
 		t.Errorf("agent mark as %s: want unread %d, got %+v", login, want, mark)
 	}

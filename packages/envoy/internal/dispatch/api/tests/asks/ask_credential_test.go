@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -128,7 +128,7 @@ func TestTheAskReadsBindTheReadersCredentialAsJSON(t *testing.T) {
 					continue
 				}
 				apitest.RequireRoundTripSeedResponse(t, response, http.StatusOK, "read the Inbox")
-				inbox := apitest.DecodeBody[[]core.InboxAskForTest](t, response)
+				inbox := apitest.DecodeBody[[]inbox.InboxAskForTest](t, response)
 				apitest.RequireSeedCount(t, "Inbox asks", len(inbox), 1)
 				check(t, response, "/0", "/0/thread", inbox[0].Ask, &inbox[0].Thread)
 			}

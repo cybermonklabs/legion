@@ -61,6 +61,7 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 
 type listenerDeliveryHandlerConfig struct {
 	client                     *bus.Client
+	probeRequest               coreRequest
 	storedReader               storedReader
 	laneRefused                *metrics.Counter
 	sourceRefused              *metrics.FixedCounter
@@ -120,6 +121,8 @@ type listenerDeliveryHandlerConfig struct {
 	keptScanMax                int
 	placeAge                   time.Duration
 	keptDrainMax               int
+	keptSearchMax              uint64
+	sweeping                   bool
 }
 
 func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
@@ -141,6 +144,10 @@ func (cfg listenerDeliveryHandlerConfig) keptDrainBound() int {
 		return cfg.keptDrainMax
 	}
 	return roleKeepDrainMax
+}
+
+func (cfg listenerDeliveryHandlerConfig) keptSearchBound() uint64 {
+	return cmp.Or(cfg.keptSearchMax, keptSearchReach)
 }
 
 func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
@@ -423,7 +430,7 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 		Source:         "envoy",
 		SourceEventID:  item.EventID,
 		Topic:          bus.ExceptionTopicPrefix + item.Topic,
-		DedupeKey:      "envoy.exception." + exceptionID,
+		DedupeKey:      bus.DeliveryExceptionDedupePrefix + exceptionID,
 		IssuedAt:       contracts.NowMillis(),
 		PayloadSummary: "delivery exception: " + reason,
 		Payload:        string(payload),

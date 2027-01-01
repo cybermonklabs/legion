@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
-	"slices"
+
 	"sync"
 	"time"
 
@@ -88,31 +88,8 @@ func judgeAdmits(admission *JudgeAdmission, method string, path PathValues) bool
 	return admission.Slug == "" || path.PathValue("slug") == admission.Slug
 }
 
-func judgeRefusal() *apicode.Refused {
+func JudgeRefusal() *apicode.Refused {
 	return Errorf(apicode.Unauthorized, "invalid bearer token")
-}
-
-// HoldJudgeToQueries refuses a request of the Dispatch judge whose query is none of admission's
-// Queries, or is one that decode refuses. decode is the route's own /api/v2 decoder, so the query
-// is judged as the handler reads it.
-func (s *Server) HoldJudgeToQueries(admission *JudgeAdmission, decode func(*http.Request) (*http.Request, error), next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !JudgeCalls(r.Context()) {
-			next(w, r)
-			return
-		}
-		timed := AuthTimeOf(r.Context())
-		timed.Start()
-		decoded, err := decode(r)
-		admitted := err == nil && slices.Contains(admission.Queries, V2QueryValues(decoded).Encode())
-		timed.Stop()
-		if !admitted {
-			noteLimitedCaller(r)
-			s.WriteHandlerError(w, r, judgeRefusal())
-			return
-		}
-		next(w, r)
-	}
 }
 
 type BrokerSocketKeptKey struct{}
@@ -457,7 +434,7 @@ func (records *sessionRecords) Forget() {
 }
 
 func proofStoreFault(ctx context.Context, err error) string {
-	var refused *pgconn.PgError
+	refused := store.ReadSQLState(err).PgError()
 	var unconnected *pgconn.ConnectError
 	switch {
 	case store.ClientLeft(ctx, err):
@@ -466,8 +443,18 @@ func proofStoreFault(ctx context.Context, err error) string {
 		return "timeout"
 	case errors.As(err, &unconnected):
 		return "unreachable"
-	case errors.As(err, &refused):
+	case refused != nil:
 		return "sqlstate " + refused.Code
 	}
 	return "failed"
+}
+
+func (s *Server) CallerResolvesAgain(r *http.Request) error {
+	if _, presented := ciphertoken.Presented(r); !presented {
+		return s.CallerStillResolves(r)
+	}
+	defer AuthTimeOf(r.Context()).Span()()
+	return s.AskCredential(r, func() error {
+		return s.BrokerCallerStands(r.Context(), r.Context(), s.Deps.Store.Pool, r)
+	})
 }

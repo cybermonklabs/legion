@@ -12,20 +12,20 @@
 // and its reader (DecodeDeliveryReady), the causes the listener's expiry notice of a kept copy
 // names, a bus body the listener writes and Dispatch reads (KeptExpiryCauseExpired,
 // KeptExpiryCauseDeliveryMode, KeptExpiryCauseKeyConflict and KeptExpiryCauseTooLarge), and the
-// envelope and the states they carry. The listener (cmd/listener) writes and reads these types,
-// and so does each of its Go clients. Two of them call the listener through Client: Dispatch
-// (internal/dispatch/envoy) and the load-test harness (loadtest). The others make requests of
-// their own: the broker's wake (internal/cipher/wake), the refill rig
-// (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the Legion
-// daemon's publisher, controller probe and agent registry writer, which are another module and so
-// need this package public. LegionHandoff and DeliveryReady are not HTTP bodies: the listener
-// publishes LegionHandoff on the bus for a prospective daemon hand-off reader, and DeliveryReady is
-// a wake report on the wake subject of the session's project (ProjectWakeSubject); no daemon acts
-// on either yet. The bodies of the listener's endpoints for Dispatch (dispatch_endpoints.go) are
-// not HTTP bodies either: they are NATS requests and their answers.
+// envelope and the states they carry. The listener (cmd/listener) writes and reads these types, and
+// so does each of its Go clients. Two of them call the listener through listenerclient: Dispatch
+// (internal/dispatch/envoy) and the load-test harness (loadtest). The others make requests of their
+// own: the broker's wake (internal/cipher/wake), the refill rig (internal/testnats/cmd/refillrig),
+// the delivery probe (cmd/envoy-probe/probe), and the Legion daemon's publisher, controller probe
+// and agent registry writer, which are another module and so need this package public.
+// LegionHandoff and DeliveryReady are not HTTP bodies: the listener publishes LegionHandoff on the
+// bus for a prospective daemon hand-off reader, and DeliveryReady is a wake report on the wake
+// subject of the session's project (ProjectWakeSubject); no daemon acts on either yet. The bodies
+// of the listener's endpoints for Dispatch (dispatch_endpoints.go) are not HTTP bodies either: they
+// are NATS requests and their answers.
 //
 // It imports the standard library, httpoutage and listenerwire/native, and those two import the
-// standard library alone, so a client links nothing of the server by calling it here. No test
+// standard library alone, so a client links nothing of the server by reading its bodies. No test
 // holds the package to those imports, or a client to encoding and decoding its bodies with these
 // types: a change keeps both by hand.
 //
@@ -58,9 +58,26 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/httpoutage"
 )
+
+// IsDeliveryMode reports whether value is one of the targeted delivery modes - aside, btw and
+// steer - which a frame's delivery.mode names and a session's capabilities declare. The listener
+// reads the modes that a session's record declares with it (DeclaresDeliveryMode).
+// DELIVERY_CAPABILITIES in packages/contracts/src/dispatch-api-constants.ts names the same three
+// for the TypeScript clients.
+func IsDeliveryMode(value string) bool {
+	return value == "aside" || value == "btw" || value == "steer"
+}
+
+// DeclaresDeliveryMode reports whether capabilities declare a delivery mode (IsDeliveryMode).
+// Capabilities are an open list - ["send", "subscribe"] is one - so a list that holds none of the
+// modes declares none, as an empty one does.
+func DeclaresDeliveryMode(capabilities []string) bool {
+	return slices.ContainsFunc(capabilities, IsDeliveryMode)
+}
 
 const MaxSessionQueryIDs = 200
 
@@ -187,8 +204,9 @@ const (
 	CodeStoreConflict = "store_conflict"
 	// CodeStreamFull: the stream is full and stored nothing.
 	CodeStreamFull = "stream_full"
-	// CodeNotSent: the deployed stream does not capture the subject of the message, so nothing was
-	// sent; the same message may be sent again once the stream captures it.
+	// CodeNotSent: nothing was sent, since the deployed stream does not capture the subject of the
+	// message, or the lookup of a copy stored under the message's key did not answer; the same
+	// message may be sent again, for an uncaptured subject once the stream captures it.
 	CodeNotSent = "not_sent"
 	// CodeStoredCopyUnread: the stream already knew this message's id, and the listener has no copy
 	// it can answer with: it could not read one, found none at the sequence the stream named, or,
@@ -425,6 +443,7 @@ type SessionInfo struct {
 	PluginVersion    string       `json:"plugin_version,omitempty"`
 	Delivery         string       `json:"delivery"`
 	ClientInstanceID string       `json:"client_instance_id,omitempty"`
+	FromRecord       bool         `json:"from_record,omitempty"`
 }
 
 type StoppedSessionInfo struct {
@@ -434,6 +453,7 @@ type StoppedSessionInfo struct {
 	Title        string   `json:"title"`
 	Capabilities []string `json:"capabilities"`
 	Topics       []string `json:"topics"`
+	FromRecord   bool     `json:"from_record"`
 }
 
 const LiveMoveRegistrationView = "live-move-registration"

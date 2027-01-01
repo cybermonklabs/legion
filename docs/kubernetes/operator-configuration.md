@@ -255,7 +255,7 @@ each issue's pod (every role of it alike) and the image probe's.
     A restored first-queue position whose old reason cleared names no reason.
     Each paced release names `letOutAt`, the let-out moment.
     A supervisor release also names `joinedAt`, the original join time.
-    A restored launch also names `keptPlace`.
+    A restored launch also names `KeptPlace`.
 
     For a recorded wait at the latest join, the line names `dueAtJoin`, the due moment that join was given.
     `laterThanDue` measures how much later than that the wake's work started.
@@ -912,10 +912,11 @@ If the volume fills, a new key write can fail for any slot without deleting the 
   The list starts with the daemon's own settings file, then the operator's files, then the role's own files, then the unit's experiment or memory overlays.
   The daemon stages its file for every launch on Oh My Pi, the controller's and one in a kept pod included, so the list is never empty: Oh My Pi fills an empty one from an `.env` file, the checkout's first.
   The file sets `tools.intentTracing` to `true`, so that Dispatch's live view titles a tool call with the agent's own words, `task.crossInstance` to `false`, so that no agent reads another's output or starts a turn in it past the daemon, and `tools.textToolCalls` to `false`.
-  An operator's file that names one of these keys wins.
+  A later file of the list that names one of these keys wins; Oh My Pi's own `config.yml` does not, since every overlay outranks it.
   For a kept pod that still runs Oh My Pi 18, it also sets `bash.autoBackground.enabled` and `eval.autoBackground.enabled` to `true`; Oh My Pi 19.9 has no such settings.
   The shim passes the list through.
   A launch on another program receives no such file.
+  The image probe runs no role and gets the operator's list alone, or `:`, which names no file, where the operator names none.
   Oh My Pi's defaults govern the keys that no file sets.
   The pod sets `PI_CONFIG_DIR=.omp` and `OMP_SESSION_STORAGE=file` on the agent where the pod leaves them unset, which an operator's pod may not set, since they decide where Oh My Pi keeps the session a resume reads.
   `OMP_CONFIG_ROOT` decides it too, and outranks `PI_CONFIG_DIR`:

@@ -106,7 +106,7 @@ it, at any depth and in any project. The deployment lists those projects
 
 A parent can stay in Triage, Icebox or Backlog while its children are in work.
 
-A child runs in Legion if it or a same-project ancestor carries the `legion` label.
+Legion admits a child only when the child carries the `legion` label itself: the label of its parent or another ancestor does not carry to it, so a child in Todo without the label waits.
 In a listed project, the managing architect can use the broker credential for its current session to move an unstarted, unpaused child from Triage to Todo.
 Only a person or the project's proven controller can move a Legion root to Backlog there.
 The controller does not need permission to set priority P0 for that move.

@@ -87,6 +87,36 @@ export function verificationEntries(tree: AssembledTree): readonly VerificationE
   }));
 }
 
+export interface PlanStep {
+  readonly id: string;
+  readonly serves: readonly string[];
+}
+
+export interface PlanEntry<Step extends PlanStep> {
+  readonly requirement: string;
+  readonly steps: readonly Step[];
+}
+
+export function planEntries<Step extends PlanStep>(
+  tree: AssembledTree,
+  steps: readonly Step[]
+): readonly PlanEntry<Step>[] {
+  const stepsOf = new Map<string, Step[]>();
+  for (const step of steps) {
+    for (const served of new Set(step.serves.map((address) => tree.byAddress.get(address)))) {
+      if (served === undefined) continue;
+      const under = stepsOf.get(served);
+      if (under === undefined) stepsOf.set(served, [step]);
+      else under.push(step);
+    }
+  }
+  const entries = rowsOf(tree, "requirement").map((row) => ({
+    requirement: row.id,
+    steps: stepsOf.get(row.id) ?? [],
+  }));
+  return entries.some((entry) => entry.steps.length > 0) ? entries : [];
+}
+
 export interface DecisionEntry {
   readonly question: string;
   readonly answer: string;

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -177,13 +178,29 @@ const onePlanHead = `-- 20261231060000_one_plan.up.sql: the functions that give 
 const onePlanDownHead = `-- Takes the settings away. The stamps of comments, embeddings and events had the first one before and keep it.
 `
 
-func markOnePlan(classes RowSecurityList, marked bool) {
-	for _, function := range onePlanFunctions {
+func stampTables(functions []string) []string {
+	var tables []string
+	for _, function := range functions {
 		if name, found := strings.CutSuffix(function, "_row_security_stamp()"); found {
-			table := classes[name]
-			table.onePlan = marked
-			classes[name] = table
+			tables = append(tables, name)
 		}
+	}
+	return tables
+}
+
+func markOnePlan(classes RowSecurityList, marked bool) {
+	for _, name := range stampTables(onePlanFunctions) {
+		table := classes[name]
+		table.onePlan = marked
+		classes[name] = table
+	}
+}
+
+func markPrimaryKeyRead(classes RowSecurityList, marked bool) {
+	for _, name := range stampTables(firstOnePlanFunctions) {
+		table := classes[name]
+		table.primaryKeyRead = marked
+		classes[name] = table
 	}
 }
 
@@ -191,6 +208,7 @@ func markOnePlan(classes RowSecurityList, marked bool) {
 func beforeOnePlan(source RowSecurityList) RowSecurityList {
 	classes := maps.Clone(source)
 	markOnePlan(classes, false)
+	markPrimaryKeyRead(classes, false)
 	return classes
 }
 
@@ -217,4 +235,78 @@ func onePlanStatements(change func(function string) string) string {
 		sql.WriteString(statement)
 	}
 	return sql.String()
+}
+
+const primaryKeyReadHead = `-- A stamp that joins a source by id alone reads it by id in its own statement after the existing conditional FOR KEY SHARE statement.
+-- An update that keeps its parent can still read it without locking when the existing guard skips the lock.
+-- A stamp that uses its only parent to get the project key can assign that key directly.
+-- This migration replaces 72 function definitions and preserves their locks, lock order, trigger definitions, and settings.
+`
+
+const primaryKeyReadDownHead = `-- Restores the 72 previous function bodies with plan_cache_mode = force_generic_plan and enable_seqscan = off.
+-- This drops no data and changes no trigger. It deletes its version row so the next upgrade applies the migration again.
+`
+
+const primaryKeyReadDownTail = "delete from public.schema_migrations where version = 20261231231143;\n"
+
+func RowSecurityPrimaryKeyReadSQL() (string, error) {
+	sql, err := primaryKeyReadStatements(false)
+	if err != nil {
+		return "", err
+	}
+	return primaryKeyReadHead + sql, nil
+}
+
+func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
+	sql, err := primaryKeyReadStatements(true)
+	if err != nil {
+		return "", err
+	}
+	return primaryKeyReadDownHead + sql + primaryKeyReadDownTail, nil
+}
+
+func primaryKeyReadStatements(down bool) (string, error) {
+	tables := stampTables(firstOnePlanFunctions)
+	classes := maps.Clone(RowSecurityClasses)
+	for _, name := range tables {
+		installed, found := contentInstalledRegistry[name]
+		if !found {
+			return "", fmt.Errorf("row security: no installed class for %s", name)
+		}
+		table := classes[name]
+		table.OneArtifactSearch = installed.OneArtifactSearch
+		classes[name] = table
+	}
+	const end = "\n$$;\n"
+	var sql strings.Builder
+	for _, name := range tables {
+		before, err := classes.renderStampSQL(name, false)
+		if err != nil {
+			return "", err
+		}
+		after, err := classes.renderStampSQL(name, true)
+		if err != nil {
+			return "", err
+		}
+		if before == after {
+			continue
+		}
+		if slices.Contains(droppedWhileServing, name+"_row_security_stamp()") {
+			return "", fmt.Errorf("row security: cannot replace the stamp of %s because the server can drop its table", name)
+		}
+		beforeBody, beforeTail, beforeFound := strings.Cut(before, end)
+		afterBody, afterTail, afterFound := strings.Cut(after, end)
+		if !beforeFound || !afterFound {
+			return "", fmt.Errorf("row security: no stamp function body for %s", name)
+		}
+		if beforeTail != afterTail {
+			return "", fmt.Errorf("row security: primary-key read changes the statements after the stamp body for %s", name)
+		}
+		rendered := afterBody
+		if down {
+			rendered = beforeBody
+		}
+		sql.WriteString(rendered + end)
+	}
+	return sql.String(), nil
 }

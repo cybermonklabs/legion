@@ -5,10 +5,12 @@ package legion_test
 import (
 	"context"
 	"encoding/json"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -44,8 +46,8 @@ func fenceOuterRefusal(route core.ApiRouteForTest) string {
 	switch {
 	case browser:
 		return apicode.BrowserSignInRequired.Name()
-	case api.CallerRuleAlternativeForTest(route.Caller) != core.ControllerRuleForTest &&
-		slices.ContainsFunc(api.CallerRuleScopesForTest(route.Caller), func(scope string) bool { return scope != model.ScopeLegionStatus }):
+	case requestkit.CallerRuleAlternativeForTest(route.Caller) != core.ControllerRuleForTest &&
+		slices.ContainsFunc(requestkit.CallerRuleScopesForTest(route.Caller), func(scope string) bool { return scope != model.ScopeLegionStatus }):
 		return apicode.OAuthScopeRequired.Name()
 	case route.Scope == core.ScopeDeploymentForTest:
 		return apicode.ProjectScopeDeployment.Name()
@@ -181,7 +183,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 			outside[outer]++
 			if refusal.Code != outer {
 				t.Errorf("%s answered %d %s, want its outer layer's %s (fenceOuterRefusal: its row's class %q, caller rule %s)",
-					name, response.Code, response.Body.String(), outer, route.Scope, api.CallerKindNameForTest(route.Caller.Kind))
+					name, response.Code, response.Body.String(), outer, route.Scope, requestkit.CallerKindNameForTest(route.Caller.Kind))
 			}
 		default:
 			if response.Code != http.StatusConflict || refusal.Code != contracts.StaleEpochCode {
