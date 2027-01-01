@@ -247,7 +247,7 @@ revoke_tokens() {
 }
 
 invoke() {
-  request "$3" POST "/api/v1/issues/$key/lenses" "$4"
+  request "$3" POST "/api/v2/issues/$key/lenses" "$4"
   want_status 201 "$1" "$2"
   cp "$work/body" "$work/invoked"
   lens="$(jq -er '.address' "$work/invoked")" || fail "$1" "$2" "no address: $(body)"

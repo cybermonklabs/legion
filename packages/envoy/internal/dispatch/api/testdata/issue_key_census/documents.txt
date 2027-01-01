@@ -211,6 +211,8 @@ documents.renameArtifactInput actor.proven none
 documents.renameArtifactInput actor.service none
 documents.renameArtifactInput name none
 documents.roomLimitInput full none
+api.roomRecoveryHoldInput artifact_id none
+api.roomRecoveryHoldInput delay_ms none
 documents.safeDeleteSwitchesInput capability_check_off none
 documents.safeDeleteSwitchesInput delete_count_fence_off none
 documents.safeDeleteSwitchesInput earlier_page_close_4410 none

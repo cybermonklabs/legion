@@ -337,7 +337,7 @@ type sessionRelays struct {
 	beforeReply          func()
 	beforeProbe          func(sessionID string)
 	afterProbeLost       func(sessionID string, why relayCancelReason)
-	probeIncarnationRead func(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *nats.RawStreamMsg, probeIncarnation)
+	probeIncarnationRead func(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *bus.StreamValue, probeIncarnation)
 	wantedRead           func(sessionID string) (bool, relayCancelReason, uint64)
 	beforeExpiryNotice   func(sessionID string)
 }
@@ -2023,7 +2023,7 @@ func (m *sessionRelays) owedSince(ctx context.Context, sessionID string, read bu
 	if err != nil {
 		return 0, err
 	}
-	return entry.OwedSince(read), nil
+	return m.delivery.ofStay(sessionID, entry).OwedSince(read), nil
 }
 
 func (m *sessionRelays) consumerStands(ctx context.Context, run *relayRun, start bus.SessionConsumerStart) *standingConsumer {
@@ -2473,14 +2473,14 @@ const (
 	probeUnknown
 )
 
-func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *nats.RawStreamMsg, probeIncarnation) {
+func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *bus.StreamValue, probeIncarnation) {
 	if run.consumerCreated.IsZero() {
 		return nil, nil, probeMismatch
 	}
 	if m.probeIncarnationRead != nil {
 		return m.probeIncarnationRead(ctx, run, frame)
 	}
-	unread := func(read string, err error) (*jetstream.ConsumerInfo, *nats.RawStreamMsg, probeIncarnation) {
+	unread := func(read string, err error) (*jetstream.ConsumerInfo, *bus.StreamValue, probeIncarnation) {
 		m.logger.Warn("session relay could not read whether the delivery of the frame it paused on still stands",
 			slog.String("session_id", run.sessionID), slog.String("read", read), slog.String("error", err.Error()))
 		return nil, nil, probeUnknown
@@ -2508,7 +2508,7 @@ func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayR
 		return nil, nil, probeMismatch
 	}
 	exact, err := bus.ReadExactValue(ctx, bus.JetStreamAPI{Requests: m.cfg.client.APIRequester()}, bus.Stream, frame.streamSeq)
-	stored := exact.Value
+	stored := &exact.Value
 	switch {
 	case errors.Is(err, bus.ErrNoMessage), errors.Is(err, bus.ErrWrongSequence):
 		return nil, nil, probeMismatch
@@ -2517,10 +2517,7 @@ func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayR
 	case stored.Subject != frame.subject || !stored.StoredAt.Equal(frame.storedAt):
 		return nil, nil, probeMismatch
 	}
-	header, _ := nats.DecodeHeadersMsg(stored.Header)
-	return info, &nats.RawStreamMsg{
-		Subject: stored.Subject, Sequence: stored.Seq, Header: header, Data: stored.Data, Time: stored.StoredAt,
-	}, probeMatches
+	return info, stored, probeMatches
 }
 
 func (m *sessionRelays) logRewind(sessionID string, cause relayRewindCause) {
@@ -2755,8 +2752,9 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if run.unfollowed || !slices.Equal(filter, run.filter) {
 		return rewind(filterChanged)
 	}
-	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
-		StreamSeq: stored.Sequence, ConsumerSeq: frame.delivery.Number, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
+	header, _ := nats.DecodeHeadersMsg(stored.Header)
+	msg := bus.SessionMessage{Subject: stored.Subject, Header: header, Data: stored.Data,
+		StreamSeq: stored.Seq, ConsumerSeq: frame.delivery.Number, StoredAt: stored.StoredAt, Delivered: frame.delivered, SessionAcker: frame.acker}
 	held := m.messageHeld(run, frame.streamID, msg.StreamSeq)
 	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
 	checked, verdict := m.sourceVerdict(msg, checked, refusal)

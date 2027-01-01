@@ -449,7 +449,9 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	for i, g := range r.granted {
 		names[i] = g.name
 	}
-	r.recheck = r.policyVersion != set.Version || anyServiceOwned(set, r.granted) || anyListed(set, r.granted) || anyGroupOwned(set, r.granted) || anyProjectTagged(set, r.granted) || anyChannelLimited(set, names) || personPodGrant(*enr)
+	tagged := anyProjectTagged(set, r.granted)
+	channelLimited := anyChannelLimited(set, names)
+	r.recheck = r.policyVersion != set.Version || anyServiceOwned(set, r.granted) || anyListed(set, r.granted) || anyGroupOwned(set, r.granted) || tagged || channelLimited || personPodGrant(*enr)
 	return settled(m.expectCredential(ctx, *enr, names, set), func(ctx context.Context) (releaseReads, error) {
 		read := r
 		var err error
@@ -465,6 +467,9 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 		own, err := m.requesterForNames(ctx, m.Store.Pool, m.principalOf(*enr), *enr, projectFacts{}, set, names)
 		if err != nil {
 			return releaseReads{}, err
+		}
+		if tagged && !channelLimited {
+			ctx = projectaccess.OrKept(ctx)
 		}
 		if read.facts, err = m.projectFacts(ctx, *enr, names, set); err != nil {
 			return releaseReads{}, err

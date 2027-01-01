@@ -27,12 +27,13 @@ With [two sets of NATS servers](#two-sets-of-nats-servers), each store stands on
 | `envoy_transfers` | Reads at each call the record of the session's move, which `envoy-admin` keeps |
 
 The listener gives the log its identity.
-`envoy-infra topology apply` gives `envoy_session_records`, `envoy_fanout` and `envoy_private_projects` theirs, so run it from this release or a later one before the mail is switched on.
-On a deployment with one set of NATS servers, run it with `--set one`: without that flag it leaves `envoy_session_records` and `envoy_fanout` out.
-With two sets, `--set native` on the native servers makes these two, and a run without the flag on the others makes `envoy_private_projects`.
+`envoy-infra topology apply` gives `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout` and `envoy_private_projects` theirs, so run it from this release or a later one before the mail is switched on.
+On a deployment with one set of NATS servers, run it with `--set one`: without that flag it leaves `ENVOY_MAILBOXES`, `envoy_session_records` and `envoy_fanout` out.
+With two sets, `--set native` on the native servers makes these three, and a run without the flag on the others makes `envoy_private_projects`.
 Run no older one on that hub afterwards: it removes the identity, and with it what a recovery wrote beside it, and the mail stays shut until a newer one has run again.
-Nothing in this release makes `ENVOY_MAILBOXES` or `envoy_transfers`, or gives one of them an identity.
-A session that never moved is served while `envoy_transfers` is missing; one that a move has led here hears `unavailable` at each sign-in until its record can be read.
+Nothing in this release makes `envoy_transfers` or gives it an identity.
+A session that never moved is served while `envoy_transfers` is missing.
+One that a move has led here hears `unavailable` until the record of its move can be read: at its first list after the move, and at each later sign-in without the `path_change_saved` of that move.
 
 While a store that a call needs is missing or cannot be read, the call is `unavailable`, and a heartbeat with mail hears `unknown`. The presences are written all the same, and the replica is ready.
 
@@ -300,6 +301,21 @@ So each replica needs this release before any program writes `lost` into such a 
 Where the hub has no `envoy_session_records` yet, the replica starts all the same and serves the presences alone: the mail is `unknown`, each `list`, `mail`, `receipt` and `refuse` is `unavailable`, nothing goes into the log, and `/readyz` stays at 200.
 It writes `catch-up cannot tell who holds a duty` once, and goes on with the mail as soon as the store is made, without a restart.
 
+## The calls of the operator
+
+Three more calls answer `envoy-admin session`, on `envoy.catchup.v1.<call>.operator`. They share 20 places, and no session may send one.
+[The operator's page](../../deploy/session-mail.md) says what each answer means.
+
+| Call | What it does |
+| --- | --- |
+| `report` | Says how the mail of a session stands and what holds it back. It writes nothing |
+| `give_again` | Marks the handled mail of a session since a time, and the next pages give it once more. No place moves |
+| `set_place` | Sets a place that lies above each copy of its mailbox back below the first one that is stored, and notes a loss |
+
+- An answer goes only to an address below `natsgrant.CatchupOperatorInbox`. A call that names another one is dropped, counted as `no_reply_address` and logged.
+- An answer comes within 10 seconds. On a build that is not known to be right, a `report` comes all the same and has the reason `build_refused`; the two others are `unavailable`.
+- Each list in a report that can grow long has at most 256 entries, with the number of the others beside it. So the longest report has less than three quarters of the 1 MiB that the server takes as one message.
+
 ## What one replica does for all sessions
 
 Four duties have one holder at a time among the replicas. Its word stands in the key `duty.<name>` of `envoy_session_records`, and another replica takes over 10 seconds after the last writing.
@@ -365,7 +381,7 @@ One process with 8 processors held only the reader and its connection, with a se
 Three servers on the same machine had 900,000 copies of 900 sessions, with a text of 6,779 bytes each. All sessions asked at once, and each got its 1,000 copies.
 
 - **The calls and duties of the service come on top.** They were not measured together with old mail. The [calls of `list` that wait](#memory-of-the-pod) can take about 595 MiB, by the sum. The GiB between the setting and `GOMEMLIMIT` is for them and for what Go has not yet given back.
-- **The setting counts copies, not bytes.** It allows one copy for each 7,567 bytes, which is what a copy takes on average. With longer texts the same number of copies takes more.
+- **The setting counts the bytes of the copies.** Each counts with its stored body and 512 bytes for what the reader keeps beside it, which is 7,567 bytes for the measured text. The reader asks for up to 1,000 copies at a time, as many as fit at that size. So it can go over the setting by what larger copies of that one request take more. Go rounds a text up to one of its own sizes, which the count leaves out: by an eighth at most, and by up to a quarter just above 32 KiB.
 - **A `GOMEMLIMIT` near the setting costs processor time**, since Go then collects more often. It does not hold back the copies themselves.
 
 ### Order of the rollout
@@ -466,6 +482,7 @@ It finds no break itself. It writes when the last record was stored, and the rea
 | `envoy_catchup_duty_last_run_timestamp_seconds` | When this replica last ended a run of the `duty`; 0 where it never did, and always for `backlog`, which has no end. A pass of `renewal` that ended early, since the log took nothing, is no run |
 | `envoy_catchup_lists_uncompared` | Sessions whose list the replica could not compare with the log yet, although it has tried all lists; 0 while it does not hold the duty `lists` |
 | `envoy_catchup_lists_total` | Lists and handovers that the replica wrote or compared by itself, by `what`: `renewed`, `handed_over`, `repaired`, `taken_over`, `compared`. `repaired` and `taken_over` count only where the store confirmed the replica's own write |
+| `envoy_catchup_oldest_owed_seconds` | [How long the oldest copy has waited](#mail-that-waits) that a session is owed whose host could take it; the highest value of the sessions whose heartbeats this replica hears, and 0 where none waits |
 
 The cases are:
 
@@ -491,6 +508,21 @@ The cases are:
 | `place_wrong` | The place in a record lies above each copy of its mailbox |
 | `reader_silent` | A question for [old mail](#old-mail) has had no answer, from the consumer `catchup-old-mail` or from the replica that reads, or that consumer is not there |
 
+### Mail that waits
+
+After it has answered a heartbeat with `mail`, a replica looks at what the session is owed, and no heartbeat waits for that.
+The first heartbeat that shows mail which its program does not have reads nothing: the replica only notes from where on it waits.
+Each later look comes at least 60 seconds after the one before. It reads the presences of the session, what the session has handled, and the oldest copy that no program of it has.
+That copy counts only if the look before found the same one: an agent that comes back to old mail gets it within seconds, and one that works through a long list has another oldest copy at each look.
+
+- A copy that one program of the session has is not owed. A program counts for 300 seconds after its last heartbeat.
+- A session does not count while each of its programs has 16 copies that it has not confirmed, since a library gives its host no more at one time. A program that has some and is more than 256 copies behind counts as one with 16.
+- The mail of a session that this one replaced counts as its own.
+- While the programs have no more of that mailbox than at the look before, the older of the two copies counts. The list of numbers that fan-out keeps can have moved on behind the first one.
+- The value is the copy's age at the last look, and it does not grow between two looks: another replica may have heard since that the copy is handled.
+- A look that fails leaves the value as it is. A session whose heartbeats this replica has not heard for 5 minutes no longer counts.
+- At most 16 looks run at one time. A session that finds no place has its look at the next heartbeat.
+
 ### Outcomes of the calls
 
 | Outcome | Calls | What it means |
@@ -511,6 +543,12 @@ The cases are:
 | `no_known_end` | `mail` | `unavailable`, since the replica does not know [when its connection ends](#the-two-logins) |
 | `too_high` | `receipt`, `refuse` | `unavailable`, since the call names a number above the newest one that fan-out has noted |
 | `refused`, `not_here` | `refuse` | The copy is refused, or no such copy is there to refuse |
+| `report` | `report` | The report is made |
+| `marked`, `nothing` | `give_again` | The handled mail comes again, or there is none since that time |
+| `replaced`, `not_replaced`, `old_path` | `give_again` | Nothing is marked: another session has the mail, the named mailbox does not lead to this session, or the session is on the old path |
+| `set`, `right`, `not_there` | `set_place` | The place is set back, it was not wrong, or the newest copy is missing and nothing is written |
+| `not_known_here` | `report`, `give_again`, `set_place` | No store of the new path knows the session |
+| `no_reply_address` | `report`, `give_again`, `set_place` | The call names no address of the operator's, so there is no answer |
 | `unavailable` | All | Nothing could be decided, or it is not known whether it is stored. The session asks again |
 | `bad_request`, `no_request_id` | All | The form is wrong. Without a valid id there is no answer |
 | `not_sent` | All | No connection to answer on, an answer of no valid form, or a page whose connection was lost or made anew |
@@ -525,20 +563,21 @@ The [alert rules](../../alerts/README.md) with the owner `catchup` read these se
 It fires so where the passes stop, and where each one ends early since the log takes nothing.
 It fires too for as long as the hub has no `envoy_session_records`, so it may watch a stack only once that store stands there.
 `envoy_catchup_replaced_unread` fires when heartbeats have called the mail unknown for ten minutes since a replaced session cannot be read.
+`envoy_catchup_mail_waits` fires when `envoy_catchup_oldest_owed_seconds` is above 900: a message has waited for more than 15 minutes for a session whose host could take it.
 `envoy_catchup_heartbeats_refused` fires when more than 5 percent of at least 20 heartbeats in 5 minutes were refused or not written, or the server refused their answer.
 `envoy_catchup_list_old` fires when two passes one after the other have counted a `list_old`: a list ends 72 hours after the log last took it.
 
 All logs are JSON on standard error.
 The program writes `catch-up started` and `catch-up stopped`.
 It writes `catch-up refuses a heartbeat` for a wrong request, `catch-up does not write its own record` with the reason, once for each reason, `catch-up cannot renew its logins` with the reason, once until a renewal succeeds, one line where the server refuses its answers, and one for each connection that tries a subscription of its own and is refused it.
-It writes `catch-up refuses a call` for a wrong request, `catch-up cannot go by the rights that a call states`, `catch-up has made an answer of no valid form`, `catch-up does not know when its answering connection ends`, `catch-up has found what an operator has to know` with the `case`, and one line each time that it takes or loses a duty.
+It writes `catch-up refuses a call` for a wrong request, `catch-up cannot go by the rights that a call states`, `catch-up has made an answer of no valid form`, `catch-up does not know when its answering connection ends`, `catch-up has found what an operator has to know` with the `case`, `a session's mail waits although its host could take it` once in 10 minutes for each session whose copy is older than 15 minutes, `catch-up could not see for how long a session's mail has waited` with the reason, and one line each time that it takes or loses a duty.
 It writes `catch-up takes the list of private projects as unfinished` where the key `synced` of `envoy_private_projects`, or the deletion of a project's key, does not carry the header that Dispatch's writes have, or where `synced` holds no time.
 The `error` names each of these keys with what is wrong, and never the value; until Dispatch has written them again, topics and mail that name a project wait.
 There is one line for as long as these faults stay the same, and the next one comes with another fault, or after the list was whole in between.
 Dispatch not having written the list at all brings no line.
 No line names a topic, or a text or a header of a message.
 One lasting state can bring a line with every call and every heartbeat.
-So each replica writes these at most once a minute, with the number that had no line since in `left_out`: the line with the `case`, once for each case, the ones on a wrong call, on the stated rights, on a wrong answer and on the end of the connection, `catch-up cannot tell who holds a duty`, which comes only when that begins, and `could not take calls as fast as they came` and `could not take heartbeats as fast as they came`.
+So each replica writes these at most once a minute, with the number that had no line since in `left_out`: the line with the `case`, once for each case, the ones on a wrong call, on the stated rights, on a wrong answer, on the end of the connection and on a look that failed, `catch-up cannot tell who holds a duty`, which comes only when that begins, and `could not take calls as fast as they came` and `could not take heartbeats as fast as they came`.
 The metrics count every finding and every message that was dropped.
 
 ## Start and stop

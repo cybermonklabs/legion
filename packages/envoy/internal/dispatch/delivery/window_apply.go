@@ -472,8 +472,8 @@ func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, log 
 	default:
 		err = applyWindowSourceTx(ctx, pool, runs, source, queueAt)
 	}
-	if branch, moved := windowPushMovesBase(source.p); moved && source.p["kind"] == "push" && errors.Is(err, errWindowNotRecorded) {
-		return &windowBaseMoveOwed{ref: branch, uncertain: windowPushMoveUncertain(source.p), err: err}
+	if branch, moved, uncertain := windowPushMovesBase(source.p); moved && source.p["kind"] == "push" && errors.Is(err, errWindowNotRecorded) {
+		return &windowBaseMoveOwed{ref: branch, uncertain: uncertain, pushedAt: windowPushTime(source.p["pushed_at"], receivedAt(ctx)), err: err}
 	}
 	return err
 }
@@ -481,6 +481,7 @@ func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, log 
 type windowBaseMoveOwed struct {
 	ref       string
 	uncertain bool
+	pushedAt  *time.Time
 	err       error
 }
 
@@ -638,6 +639,9 @@ func parkWindowEvents(ctx context.Context, pool *store.Pool, repos []string, num
 	if claimed, err := claimEffect(ctx, tx, effectMergeWindow); err != nil || !claimed {
 		return err == nil, err
 	}
+	newest := func(owed, parked string) string {
+		return `case when ` + owed + ` = '-infinity' or ` + parked + ` = '-infinity' then '-infinity'::timestamptz else greatest(` + owed + `, ` + parked + `) end`
+	}
 	for _, repo := range repos {
 		if number > 0 && reason != windowRepairMalformed {
 			err = oweWindowRepair(ctx, tx, repo, number, reason)
@@ -649,9 +653,16 @@ func parkWindowEvents(ctx context.Context, pool *store.Pool, repos []string, num
 		}
 		if move != nil {
 			if _, err := tx.Exec(ctx, `
-				insert into merge_window_base_moves_owed as owed (repo, base_ref, owed_at, uncertain) values ($1, $2, clock_timestamp(), $3)
-				on conflict (repo, base_ref) do update set owed_at = excluded.owed_at, uncertain = owed.uncertain and excluded.uncertain`,
-				repo, move.ref, move.uncertain); err != nil {
+				insert into merge_window_base_moves_owed as owed (repo, base_ref, owed_at, uncertain, uncertain_pushed_at, rewrite_pushed_at, pushed_owed_at)
+				select $1, $2, parked_at, $3::boolean, case when $3 then pushed end, case when not $3 then pushed end, parked_at
+				from (select clock_timestamp() as parked_at, coalesce($4::timestamptz, '-infinity') as pushed) clock
+				on conflict (repo, base_ref) do update set owed_at = excluded.owed_at, uncertain = owed.uncertain and excluded.uncertain,
+					uncertain_pushed_at = `+newest(`(case when owed.pushed_owed_at = owed.owed_at then owed.uncertain_pushed_at
+						when owed.uncertain then '-infinity'::timestamptz end)`, "excluded.uncertain_pushed_at")+`,
+					rewrite_pushed_at = `+newest(`(case when owed.pushed_owed_at = owed.owed_at then owed.rewrite_pushed_at
+						when not owed.uncertain then '-infinity'::timestamptz end)`, "excluded.rewrite_pushed_at")+`,
+					pushed_owed_at = excluded.owed_at`,
+				repo, move.ref, move.uncertain, move.pushedAt); err != nil {
 				return false, err
 			}
 		}

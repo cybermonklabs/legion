@@ -173,7 +173,7 @@ func (i BlockIndex) Whole(ctx context.Context, q store.Queryer, artifactID strin
 
 // storedLinks is the rows of block_refs of artifactID, of every kind where kinds is nil.
 func storedLinks(ctx context.Context, q store.Queryer, artifactID string, kinds []string) ([]indexedLink, error) {
-	rows, err := q.Query(ctx, `
+	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, `
 		select block_id, kind, to_kind, to_id, to_types, created_at, source_seq, node_kind, node_address
 		from block_refs where artifact_id = $1 and ($2::text[] is null or kind = any($2::text[]))
 	`, artifactID, kinds)
@@ -357,7 +357,7 @@ type VersionBlocks struct {
 	// MostWrites is how many rows and links the plan may write (BlockIndexing.Writes) before it answers
 	// ErrTooManyBlockWrites. 0 is no limit.
 	MostWrites int
-	// MostMoves is the same limit for the blocks that only take another number.
+	// MostMoves is the same limit for the stored blocks that take another number.
 	MostMoves int
 }
 
@@ -615,7 +615,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 	if err != nil {
 		return BlockIndexing{}, err
 	}
-	if version.MostMoves > 0 && indexing.moves(index) > version.MostMoves {
+	if version.MostMoves > 0 && indexing.renumbered(index) > version.MostMoves {
 		return BlockIndexing{}, ErrTooManyBlockWrites
 	}
 	indexing.stated.Tuples = append(indexing.stated.Tuples, parents...)
@@ -974,8 +974,8 @@ func (b BlockIndexing) Writes() int {
 	return len(b.ids) + len(b.respelledIDs) + len(b.deleted) + b.linkMoves
 }
 
-// moves is the number of blocks of index that the plan gives another number.
-func (b *BlockIndexing) moves(index BlockIndex) int {
+// renumbered counts the blocks of index that the plan gives another number.
+func (b *BlockIndexing) renumbered(index BlockIndex) int {
 	count := 0
 	for position, id := range b.placedIDs {
 		held, stored := index.blocks[id]
@@ -1153,7 +1153,7 @@ func CurrentPreventionsSQL(columns, blocks string) string {
 // them (graphcensus' writeEndedPreventions, in its transaction). Each logs what it retracts in its
 // own words, and appends the retractions in its write phase, after the read.
 func PreventionRetractions(ctx context.Context, q store.Queryer, blocks string, args []any, at time.Time, writer model.Actor) ([]graphstore.Tuple, error) {
-	rows, err := q.Query(ctx, CurrentPreventionsSQL(`checked.from_kind, checked.from_id, checked.to_id`, blocks)+`
+	rows, err := queryAsOwner(ctx, q, store.OwnerStatesDerivedGraph, CurrentPreventionsSQL(`checked.from_kind, checked.from_id, checked.to_id`, blocks)+`
 		order by checked.to_id, checked.from_kind, checked.from_id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the prevented_by tuples at the checks: %w", err)
@@ -1200,7 +1200,7 @@ func retractGonePointers(ctx context.Context, q store.Queryer, addresses []strin
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, `
+	rows, err := queryAsOwner(ctx, q, store.OwnerStatesDerivedGraph, `
 		select held.from_kind, held.from_id, held.to_kind, held.to_id
 		from (
 			`+graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`, `t.from_kind, t.from_id, t.to_kind, t.to_id, t.asserted`,
@@ -1223,11 +1223,11 @@ func retractGonePointers(ctx context.Context, q store.Queryer, addresses []strin
 	retracted := make([]graphstore.UncausedTuple, 0, len(prevented)+len(constrained))
 	perBlock := map[string]int{}
 	for _, tuple := range prevented {
-		retracted = append(retracted, graphstore.UncausedTuple{Tuple: tuple})
+		retracted = append(retracted, graphstore.UncausedTuple{Tuple: tuple, Derived: true})
 		perBlock[tuple.ToID]++
 	}
 	for _, tuple := range constrained {
-		retracted = append(retracted, graphstore.UncausedTuple{Tuple: tuple})
+		retracted = append(retracted, graphstore.UncausedTuple{Tuple: tuple, Derived: true})
 		perBlock[tuple.FromID]++
 	}
 	for _, block := range slices.Sorted(maps.Keys(perBlock)) {

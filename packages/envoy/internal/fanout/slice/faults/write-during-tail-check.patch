@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -159,7 +159,7 @@
+ }
+ 
+ func (c *core) maySend(s *session) bool {
+-	return !s.settling && (s.behind == nil || s.behind.stored) && len(c.short) == 0 && !c.signed
++	return !s.settling && (s.behind == nil || s.behind.stored) && !c.signed
+ }
+ 
+ func (c *core) send(s *session) {

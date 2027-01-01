@@ -241,7 +241,7 @@ func TestAnUnconditionalRunListingRevalidatesItsTokensLookups(t *testing.T) {
 			list := func() {
 				t.Helper()
 				ctx := WithInstallationReadRetry(Unconditional(t.Context()), row.retry)
-				if _, err := client.ListWorkflowRuns(ctx, "acme", "web", "deploy.yml", "", since, since.Add(time.Hour), WorkflowRunsPageSize, -1, nil, nil,
+				if _, err := client.ListWorkflowRuns(ctx, "acme", "web", "deploy.yml", "", since, since.Add(time.Hour), WorkflowRunsPageSize, -1, nil,
 					func([]byte) (int, int, error) { return 0, 0, nil }); err != nil {
 					t.Fatalf("list the workflow's runs: %v", err)
 				}

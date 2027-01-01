@@ -56,7 +56,7 @@ type Kit interface {
 	// has let them name it.
 	ChargeActing(r *http.Request, session string) error
 	UnderReader(r *http.Request) (model.Actor, error)
-	// MayNameSession refuses a session that person names and that acts for somebody else.
+	// MayNameSession refuses a session that person names and that acts for somebody else or is a Legion daemon's.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
 	// Viewer is what the caller may see, read once for the whole request.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)
@@ -87,8 +87,9 @@ type Kit interface {
 	ReserveRewrite() (*duty.Reservation, error)
 
 	// RunRewrite records that a person asked for a rewording by a method on a route, and starts the
-	// model where a run began.
-	RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, method, route string, requested asking.RunRequested, with reviewer.Model)
+	// model where a run began. refused is why none could begin, or nil: a request that the server runs
+	// again after refused is recorded by its next run.
+	RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, method, route string, requested asking.RunRequested, with reviewer.Model, refused error)
 
 	// Stream is the request and the source that answer r with a stream of what read finds. The time
 	// that r spent on who its caller is ends there, and the source fails once r's credential has ended.

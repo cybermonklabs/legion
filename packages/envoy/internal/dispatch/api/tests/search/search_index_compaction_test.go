@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
@@ -526,7 +525,7 @@ func TestASearchIndexIsAskedAgainOnlyOnceItsAnswerCanHaveChanged(t *testing.T) {
 }
 
 // levelCompactor has one index with the segments of levels, and joins them as pg_textsearch does: eight of the
-// lowest level that has as many become one of the next level. After a join into level 3 it has old pages to give
+// lowest level that has as many become one of the next level. After a join into level 2 it has old pages to give
 // back, which takes owed steps that are cut off. A short step that gives none back takes as long as joinTakes. One
 // with its whole limit is cut off while cut is set.
 type levelCompactor struct {
@@ -603,10 +602,10 @@ func TestWhereOnlyTheStepsJoinAPassWaitsForAFullLevel(t *testing.T) {
 	}
 }
 
-// shortStep is the limit that a pass gives the nth short step after a large join: a second, and five seconds
-// for one in 32, which also has to join eight segments.
-func shortStep(n int) time.Duration {
-	if n%32 == 0 {
+// shortStep is the limit that a pass gives the nth short step of calls after a large join: a second, and five
+// seconds for one in 32, and for one in eight of the last 32, which also has to join eight segments.
+func shortStep(n, calls int) time.Duration {
+	if n%32 == 0 || n > calls-32 && n%8 == 0 {
 		return 5 * time.Second
 	}
 	return time.Second
@@ -634,9 +633,9 @@ func TestThePagesOfALargeJoinAreGivenBackInShortSteps(t *testing.T) {
 			}
 		}
 	}
-	compactor := &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: []int32{8, 7, 7, 0, 0}, owed: 3}
+	compactor := &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: []int32{8, 7, 0, 0, 0}, owed: 3}
 	run := compactor.passes(t)
-	run("with eight small segments, whose join fills each level in turn", 0, 0, 0)
+	run("with eight small segments, whose join fills the next level", 0, 0)
 	run("with old pages to give back and nothing to join")
 	compactor.levels[0] = 8
 	for n := range 3 {
@@ -649,35 +648,45 @@ func TestThePagesOfALargeJoinAreGivenBackInShortSteps(t *testing.T) {
 	run("in the hour after it")
 	lines("after two cuts by the whole limit", map[string]int{search.SearchIndexStepCutLineForTest: 2, search.SearchIndexCompactionPausedLineForTest: 1})
 
+	for _, large := range []struct {
+		when        string
+		levels      []int32
+		first       []time.Duration
+		calls, ends int
+	}{
+		{"after a join of segments of up to 64 MB", []int32{0, 8, 0, 0, 0}, []time.Duration{0}, 32, 8},
+		{"where larger segments stand at the first count", []int32{0, 0, 7, 0, 0}, nil, search.SearchIndexGiveBackCallsForTest, 32},
+	} {
+		records = &logtest.Recorder{}
+		logtest.SetDefault(t, records)
+		compactor = &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: slices.Clone(large.levels), owed: 3, joinTakes: 1700 * time.Millisecond}
+		run = compactor.passes(t)
+		run(large.when, large.first...)
+		compactor.levels[0] = 8
+		for n := 1; n <= large.ends; n++ {
+			run(fmt.Sprintf("%s, with a join that needs 1.7 seconds, at call %d", large.when, n), shortStep(n, large.calls))
+		}
+		if run(large.when + ", after the call that ended it"); compactor.levels[0] != 0 {
+			t.Errorf("%s, after %d short steps the small segments are not joined: %v", large.when, large.ends, compactor.levels)
+		}
+		lines(large.when+", after a join that needed the longer call", nil)
+
+		compactor = &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: slices.Clone(large.levels), owed: 1 << 20}
+		run = compactor.passes(t)
+		run(large.when, large.first...)
+		compactor.levels[0] = 8
+		for n := 1; n <= large.calls; n++ {
+			run(fmt.Sprintf("%s, with pages that do not end, at call %d", large.when, n), shortStep(n, large.calls))
+		}
+		lines(large.when+", after the last short step", map[string]int{search.SearchIndexGiveBackLongLineForTest: 1})
+		run(large.when+", after it", 0)
+	}
+
 	records = &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	compactor = &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: []int32{8, 7, 7, 0, 0}, owed: 3, joinTakes: 1700 * time.Millisecond}
+	compactor = &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: []int32{8, 7, 0, 0, 0}, owed: 3, sync: true}
 	run = compactor.passes(t)
-	run("with eight small segments before a join that needs 1.7 seconds", 0, 0, 0)
-	compactor.levels[0] = 8
-	for n := 1; n <= 32; n++ {
-		run(fmt.Sprintf("with that join to make, at call %d", n), shortStep(n))
-	}
-	if run("after the call that ended it"); compactor.levels[0] != 0 {
-		t.Errorf("after 32 short steps the small segments are not joined: %v", compactor.levels)
-	}
-	lines("after a join that needed the longer call", nil)
-
-	compactor = &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: []int32{8, 7, 7, 0, 0}, owed: 1 << 20}
-	run = compactor.passes(t)
-	run("with eight small segments again", 0, 0, 0)
-	compactor.levels[0] = 8
-	for n := range search.SearchIndexGiveBackCallsForTest {
-		run(fmt.Sprintf("with pages that do not end, at call %d", n+1), shortStep(n+1))
-	}
-	lines("after the last short step", map[string]int{search.SearchIndexGiveBackLongLineForTest: 1})
-	run("after it", 0)
-
-	records = &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-	compactor = &levelCompactor{scriptedCompactor: scriptedCompactor{t: t}, levels: []int32{8, 7, 7, 0, 0}, owed: 3, sync: true}
-	run = compactor.passes(t)
-	run("with eight small segments on a database that refuses the short limit", 0, 0, 0)
+	run("with eight small segments on a database that refuses the short limit", 0, 0)
 	compactor.levels[0] = 8
 	run("with the step after the large join there", time.Second)
 	compactor.levels[0] = 8
@@ -687,73 +696,92 @@ func TestThePagesOfALargeJoinAreGivenBackInShortSteps(t *testing.T) {
 	}
 }
 
-// A worker that starts after a large join and before its old pages are given back, as after a release, also
-// gives them back in short steps. It is a new job on a store with connections of its own, and it shares nothing
-// with the worker that made the join but the database. So what it knows of that join is what the index answers
-// to its first count: a segment of more than 512 MB. Stand-ins for two functions of the extension keep the
-// segments of one index in a table, because a test cannot make a segment of that size.
+// recordedSteps is a store that takes no step: it notes the limit of each, and joined changes the segments instead.
+type recordedSteps struct {
+	*store.Store
+	limits []time.Duration
+	joined func(step int)
+}
+
+func (s *recordedSteps) SearchIndexOwesJoin(context.Context, string) (bool, error) {
+	return true, nil
+}
+
+func (s *recordedSteps) CompactFullSearchIndex(_ context.Context, _ string, limit time.Duration) (store.SearchIndexStep, error) {
+	s.limits = append(s.limits, limit)
+	s.joined(len(s.limits))
+	return store.SearchIndexStep{Ran: true}, nil
+}
+
+// The step after a join that made a segment of more than 64 MB gives the old pages back in a short step: after
+// one of 64 to 512 MB, which eight smaller ones or eight of that size became, and after a larger one. A worker
+// that starts after the join, as after a release, does so too. It is a new job on a store with connections of its
+// own, and it shares nothing with the worker that made the join but the database. So what it knows of that join is
+// what the index answers to its first count. While old pages can wait, a pass leaves eight larger segments alone
+// until eight small ones stand, whose join a short step can end. A stand-in for bm25_level_counts keeps the
+// segments of one index in a table, because a test cannot make segments of that size.
 //
-// Negative control: a process that goes by the joins it has seen itself gives its first step the whole limit.
+// Negative controls: a worker that goes by the joins it has seen itself gives its first step the whole limit; one
+// that goes by segments of more than 512 MB gives it to the step after each smaller join; one that looks for a
+// larger number of them gives it to the step after eight of 64 to 512 MB became one; one that steps at each full
+// level tries a large join in a short step.
 func TestAProcessStartedAfterALargeJoinGivesItsPagesBackInShortSteps(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
-	exec := func(statement string) {
+	exec := func(statement string, args ...any) {
 		t.Helper()
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
 	exec(`create schema stand_in`)
-	exec(`create table stand_in.segments as select '{8,7,7,0,0}'::int[] as levels`)
-	exec(`create table stand_in.steps (n int generated always as identity, limit_ms bigint)`)
+	exec(`create table stand_in.segments as select '{0,0,0,0,0}'::int[] as levels`)
 	exec(`create function stand_in.bm25_level_counts(index regclass) returns int[] language plpgsql as $$
 		begin
 			return case when index = 'search_items_bm25'::regclass then (select levels from stand_in.segments) else '{0,0,0,0,0}' end;
 		end $$`)
-	exec(`create function stand_in.bm25_compact_step(index regclass) returns boolean language plpgsql as $$
-		declare
-			counts int[] := (select levels from stand_in.segments);
-			full_level int := (select min(level) from generate_subscripts(counts, 1) as level where counts[level] >= 8);
-		begin
-			insert into stand_in.steps (limit_ms) select setting::bigint from pg_settings where name = 'statement_timeout';
-			counts[full_level] := counts[full_level] - 8;
-			counts[full_level + 1] := counts[full_level + 1] + 1;
-			update stand_in.segments set levels = counts;
-			return true;
-		end $$`)
-	worker := func() (run func(when string, limits ...time.Duration)) {
+	type segments = []int32
+	const whole, short = time.Duration(0), time.Second
+	// run sets the first of levels, and each step of the pass the next one.
+	worker := func() (run func(when string, levels []segments, limits ...time.Duration)) {
 		fake := clocktest.New(time.Unix(0, 0))
-		pass := search.NewSearchIndexCompactionInStepsForTest(fake, storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		steps := &recordedSteps{Store: storetest.Reopened(t, database, func(config *pgxpool.Config) {
 			config.ConnConfig.RuntimeParams["search_path"] = "stand_in, public"
-		}))
-		return func(when string, limits ...time.Duration) {
+		})}
+		pass := search.NewSearchIndexCompactionInStepsForTest(fake, steps)
+		return func(when string, levels []segments, limits ...time.Duration) {
 			t.Helper()
-			exec(`truncate stand_in.steps`)
-			if !search.SearchIndexCompactionRunForTest(pass, ctx) {
-				t.Errorf("%s the pass failed", when)
-			}
-			rows, err := database.Pool.Query(ctx, `select limit_ms from stand_in.steps order by n`)
-			if err != nil {
-				t.Fatal(err)
-			}
-			took, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (time.Duration, error) {
-				ms, err := pgx.RowTo[int64](row)
-				return time.Duration(ms) * time.Millisecond, err
-			})
-			if err != nil || !slices.Equal(took, limits) {
-				t.Errorf("%s the pass takes steps with the limits %v, %v, want %v", when, took, err, limits)
+			stand := func(step int) { exec(`update stand_in.segments set levels = $1`, levels[min(step, len(levels)-1)]) }
+			stand(0)
+			steps.limits, steps.joined = nil, stand
+			if !search.SearchIndexCompactionRunForTest(pass, ctx) || !slices.Equal(steps.limits, limits) {
+				t.Errorf("%s the pass takes steps with the limits %v, want %v", when, steps.limits, limits)
 			}
 			fake.Advance(search.SearchIndexCompactionIntervalForTest)
 		}
 	}
-	whole := store.SearchIndexStepTimeout
-	worker()("with eight small segments, whose join fills each level in turn,", whole, whole, whole)
-	started := worker()
-	exec(`update stand_in.segments set levels[1] = 8`)
-	started("in a worker that starts after that join, with eight small ones,", time.Second)
-	exec(`update stand_in.segments set levels[1] = 8`)
-	started("once it has given the old pages back and joined the small ones", whole)
+	first := worker()
+	first("with eight small segments, then eight of up to 64 MB", []segments{{8, 7, 0, 0, 0}, {0, 8, 0, 0, 0}, {0, 0, 1, 0, 0}}, whole, whole)
+	for _, join := range []struct {
+		made          string
+		before, after segments
+	}{
+		{"eight of 64 to 512 MB became one of that size", segments{0, 1, 8, 0, 0}, segments{0, 1, 1, 0, 0}},
+		{"eight of 64 to 512 MB became one of more than 512 MB", segments{0, 1, 8, 0, 0}, segments{0, 1, 0, 1, 0}},
+	} {
+		first("with eight of 64 to 512 MB before the old pages are back", []segments{join.before, join.after})
+		small := slices.Clone(join.before)
+		small[0], small[1] = 8, 0
+		first("with eight small ones as well", []segments{small, join.before, join.after}, short, whole)
+		small = slices.Clone(join.after)
+		small[0] = 8
+		joined := slices.Clone(join.after)
+		joined[1]++
+		first("with eight small ones after "+join.made, []segments{small, joined}, short)
+		first("with the next eight", []segments{small, joined}, whole)
+		worker()("in a worker that starts after "+join.made, []segments{small, joined}, short)
+	}
 }
 
 // A pass leaves the joins to the steps before its own steps, each time, and writes nothing out. Where another

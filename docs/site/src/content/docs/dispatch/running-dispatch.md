@@ -615,6 +615,7 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
+  `pass moved-post-writers-copy` (while this build's receipt is missing and the pass has left nothing open),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
   `pass parent-status-repair` (with a project in
@@ -980,22 +981,32 @@ more, so each such start logs the ERROR again until this statement gives those c
 update comment_fallback_copies set settled_at = now() where settled_at is null;
 ```
 
+Two counters count writes that met another write in Postgres, labelled `route`, the method and the pattern.
+`envoy_dispatch_write_attempts_retried_total` counts each time that Dispatch ran such a write again by itself, which its caller does not see.
+`envoy_dispatch_write_conflicts_total` counts the writes that Dispatch answered `503 WRITE_CONFLICT`, because the third run met another write too, or because no new run could start: an earlier step of the write was already stored, a document that the last run failed did not come back, the request's body could not be kept, the caller had left or the time for the request had ended.
+A route whose second counter rises has writes that keep each other from finishing.
+`envoy_dispatch_tree_lock_conflicts_total`, which has no label, counts the writes that got the same answer for another reason: the parents or dependencies that they lock changed in each of three rounds, or an issue was created that they had looked for and not found.
+
 `envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the search worker, the file text extractor, the keyword fill, the suggestion outcomes, the private-projects list and the event store's projects. The first failure logs at WARN and the read that ends them at INFO.
 
 `envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 400 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. After each failed read the process wakes the search worker and the file text extractor, which then look for themselves. It logs as the counter above does.
 
-Three more counters count events worth watching.
+Two more counters count events worth watching.
 `envoy_dispatch_file_replacements_unguarded_total` counts the uploads that replaced a file or a
 picture without naming the version they replace, which Dispatch takes unchecked until every client
 names one, the dashboard's own uploads included.
-`envoy_dispatch_result_roles_named_total` counts the result writes whose body
-named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
-not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
+`envoy_dispatch_search_record_failures_total` counts the search records that could not be
 stored; the loss changes no search's answer. The first logs the artifact's id, not the
 caller: match the upload's path and the line's time with the access log, which names the caller.
 
 Dispatch refuses an upload that replaces a document and names no version of it, and no counter counts those.
 Each logs at INFO as `dispatch: refused an upload that names no version of the document it replaces`, with the document's id as `artifact`, and the caller as `caller_kind` and `caller`.
+
+Dispatch returns `400 RESULT_INPUT` for a result request with a top-level `role` field.
+Each such refusal logs `dispatch: refused a result write that named its role` with the issue or project, session or actor, and route.
+To roll back the refusal, deploy the previous Dispatch build.
+That build accepts the field and stores the role that the recording session holds.
+The rollback needs no data migration.
 
 `envoy_dispatch_search_degraded_total` counts each search answer that carries a `degraded` mark once.
 Its labels `reason` and `cause` are the `degraded` and `degraded_cause` of the search's [record](/legion/dispatch/server/search/#search-records), and `cause` is empty where the reason has none.
@@ -1869,7 +1880,8 @@ files and configuration that its servers will use:
    It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the workflow step order fill, the workflow task attempt keys fill,
+   release passes in this order: the copy of what messages say about their writers,
+   the workflow step order fill, the workflow task attempt keys fill,
    the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks
    are outside the anchor artifact index, zero included. After the release passes, it builds the
@@ -1891,7 +1903,7 @@ files and configuration that its servers will use:
    It waits for every prerequisite before it builds the application.
    To check the database prerequisites without starting a server, run
    `envoy-dispatch migrate wait` with the same image and configuration. It reads the
-   prerequisites every two seconds without running them, exits 0 once they are complete, and
+   prerequisites without running them, waits two seconds after each read, exits 0 once they are complete, and
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
    to change it). It does not wait for server registration.
    When `ENVOY_MESSAGE_ID_KEY_FILE` is configured, mount that file for `migrate wait` too: its configuration check refuses an unreadable or malformed key even with NATS disabled.
@@ -2199,6 +2211,16 @@ the step off only logs a warning for that count.
 
 What most of the release passes leave, and how some of them fail:
 
+- The copy of what messages say about their writers gives each comment that was made from a message, and each delivery attempt of one,
+  what the message says about who wrote it.
+  It commits up to 50 rows at a time, looks again at each release, and records a receipt in `release_pass_receipts` for this build.
+  It does not wait for the key fill.
+  The row `moved_post_writers` in `key_fills` has its `done_at` once the comments and attempts that stand lack nothing,
+  and the last step of the key fill waits for it.
+  A batch that meets the statement's time limit is tried again at half its size.
+  Where one post alone meets it, `migrate` logs that post as `stopped_at` and goes on, the row stays open,
+  and there is no receipt until a later release has brought the rest.
+  With the receipt, `migrate` logs "the pass has its receipt" and `"pass":"moved-post-writers-copy"`.
 - The workflow step order fill indexes runs stored before the triggers were installed. It commits
   each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
   again with the same database. The triggers index writes from serving versions while the fill runs.
@@ -2587,8 +2609,8 @@ declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `
 `GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
 `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
-lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`
-and `DELETE` take no `Idempotency-Key`.
+lists no refusal codes for their reads and only `WRITE_CONFLICT` for their writes, a query key they
+do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built

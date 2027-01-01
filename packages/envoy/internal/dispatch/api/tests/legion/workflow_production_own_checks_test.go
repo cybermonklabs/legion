@@ -112,7 +112,7 @@ func TestVerifiedTaskCloseRequiresTheArchitectsPassOnABuildContainingTheMerge(t 
 					core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
 				})
 				return apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the architect's check",
-					f.Call(t, http.MethodPost, "/results", architect, apitest.ResultBody(tc.check, "pass", commit, map[string]any{"role": ""})), http.StatusCreated))
+					f.Call(t, http.MethodPost, "/results", architect, apitest.ResultBody(tc.check, "pass", commit, nil)), http.StatusCreated))
 			}
 			later := strings.Repeat("c", 40)
 			apitest.SeedExec(t, f.Database, "record which commits contain the delivered merge", `insert into commit_holds
@@ -276,7 +276,7 @@ func TestFixedExperimentGroupsCloseAfterTheArchitectChecksTheDelivery(t *testing
 			})
 			result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the architect's direct pass",
 				f.Call(t, http.MethodPost, "/results", architect, apitest.ResultBody("k1", "pass", revision,
-					map[string]any{"role": "", "run": "GET /healthz", "observed": health.Status})), http.StatusCreated)).Result
+					map[string]any{"run": "GET /healthz", "observed": health.Status})), http.StatusCreated)).Result
 			if result.ID == "" || result.Role != "architect" || result.Session != architect.Token || result.Verdict != "pass" ||
 				result.CheckBlockID != "k1" || result.CheckVersion != 1 || result.CommitSHA != apitest.IntegrationCommit {
 				t.Fatalf("Dispatch lost the architect's direct result on the deployed build: %+v", result)

@@ -41,8 +41,8 @@ var ServerBrokerReplayForTest = func(s *server, codes []apicode.Code, recover ap
 
 func ServerBrokerRoutesForTest(v *server) *map[string]bool { return &v.BrokerRoutes }
 
-var ServerChangeIssueStatusForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request) {
-	(&apiissues.Server{Server: s.Server}).ChangeIssueStatus(arg0, arg1)
+var ServerChangeIssueStatusForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 core.RecoveryHandle[core.StatusChangeRecovery]) {
+	(&apiissues.Server{Server: s.Server}).ChangeIssueStatus(arg0, arg1, arg2)
 }
 
 var ServerDefineSubjectForTest = func(s *server, ctx context.Context, input graphkit.DefineInput, person string, words []string) (graphkit.DefineSubject, error) {

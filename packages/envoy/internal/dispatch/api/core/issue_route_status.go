@@ -62,6 +62,11 @@ func (r RouteRoster) SessionsOf(ids []string) []envoy.Session {
 	return sessions
 }
 
+func (r RouteRoster) Lists(sessionID string) bool {
+	_, held := r.entries[sessionID]
+	return held
+}
+
 func (r RouteRoster) state(sessionID string) string {
 	index, held := r.entries[sessionID]
 	if !held {
@@ -258,7 +263,7 @@ func (s *Server) startRouteRosterFetch(now, ahead time.Time) *rosterFetch {
 		ahead:         ahead,
 		answered:      make(chan struct{}),
 	}
-	if s.GoReadWorker(func() { s.fetchRouteRoster(s.Lifetime, fetch, now) }) {
+	if s.GoReadWorker(s.Lifetime, func() { s.fetchRouteRoster(s.Lifetime, fetch, now) }) {
 		s.Rosters.fetch = fetch
 		return fetch
 	}

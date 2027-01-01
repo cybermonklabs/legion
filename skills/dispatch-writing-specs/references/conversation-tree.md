@@ -14,7 +14,8 @@ Write the spec as a conversation with the person in the issue's conversation tre
 3. **Ask a few questions at a time.** Keep at most three open, and ask first the ones whose answers decide the most.
    Ask each question by itself: the first under the post that raised it, and each next question on that post beside the one before. Put one under an answer only when it asks about that answer alone.
    Ask with one concrete case. Never ask what the person has said, even as a possibility: propose it.
-   Follow `skill://asking-well` and `skill://plain-words`. Start no fresh reader for a question, also where they or `skill://dispatch-decision-support` ask for one: check the draft and prior answers yourself. Link the words the question relies on.
+   Follow `skill://asking-well` and `skill://plain-words`. Start no fresh reader for a question, also where they or `skill://dispatch-decision-support` ask for one: check the draft yourself, and run that skill's search yourself and use its findings as its "Use the findings" section says, which posts no list.
+   Link the words of the draft or of this conversation that the question relies on. Link an earlier answer only to reopen an answered part.
    When the person's own words answer an open question of yours, close it with a reason in words ("Answered by your post about ..."), and propose the requirement under those words.
 
 4. **Propose a requirement when an answer, or a post that plainly states an outcome, settles it.** Propose it at once, under those words.

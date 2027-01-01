@@ -862,8 +862,7 @@ func TestAStatementOverKeysFirstInAPgxBatchKeepsAFailureOfTheServers(t *testing.
 			if err := locks.Send(r.ctx, cutSender{q: tx, cut: keysAt(&locks)}, batch).Close(); !sqlstate.Read(err).Is(pgerrcode.CharacterNotInRepertoire) {
 				t.Errorf("the batch answered %v, want the wait's SQLSTATE %s", err, pgerrcode.CharacterNotInRepertoire)
 			}
-			var server *pgconn.PgError
-			if err := answer.Err(); errors.Is(err, ErrNotRun) || !errors.As(err, &server) || server.Code != pgerrcode.CharacterNotInRepertoire {
+			if err := answer.Err(); errors.Is(err, ErrNotRun) || !sqlstate.Read(err).Is(pgerrcode.CharacterNotInRepertoire) {
 				t.Errorf("the wait answered %v, want its own SQLSTATE %s", err, pgerrcode.CharacterNotInRepertoire)
 			}
 			if listed, granted := answer.Listed(), answer.Granted(); len(listed) != 0 || len(granted) != 0 {
@@ -1180,11 +1179,10 @@ func TestAStatementOverKeysWhoseProbeItsBoundEndsDidNotRun(t *testing.T) {
 			answer := locks.QueueKeys(batch, WaitKeys(LockSpecTerms("PROBE").Keys(), []Mode{Exclusive}))
 			batch.Queue(RestoreStatementTimeout)
 			err := locks.Send(r.ctx, tx, batch).Close()
-			var server *pgconn.PgError
-			if !errors.As(err, &server) || server.Code != pgerrcode.QueryCanceled {
-				t.Fatalf("the batch answered %v, want the probe's SQLSTATE %s as a *pgconn.PgError", err, pgerrcode.QueryCanceled)
+			if !sqlstate.Read(err).Is(pgerrcode.QueryCanceled) {
+				t.Fatalf("the batch answered %v, want the probe's SQLSTATE %s", err, pgerrcode.QueryCanceled)
 			}
-			if !errors.Is(answer.Err(), ErrNotRun) || errors.As(answer.Err(), &server) {
+			if !errors.Is(answer.Err(), ErrNotRun) || errors.As(answer.Err(), new(*pgconn.PgError)) {
 				t.Errorf("the wait behind the cut probe answered %v, want %v alone", answer.Err(), ErrNotRun)
 			}
 			if listed, granted := answer.Listed(), answer.Granted(); len(listed) != 0 || len(granted) != 0 {

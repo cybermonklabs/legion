@@ -162,7 +162,7 @@ func (s *Server) requireKnownSession(ctx context.Context, w http.ResponseWriter,
 		return nil
 	}
 	sessionID := *input.SessionID
-	visibility, err := s.AgentRosterVisibility(ctx, w, []string{sessionID}, false)
+	visibility, err := s.AgentRosterVisibility(ctx, w, []string{sessionID}, nil)
 	if err != nil {
 		return err
 	}

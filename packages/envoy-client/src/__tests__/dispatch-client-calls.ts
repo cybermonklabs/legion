@@ -108,7 +108,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     client.recordResult("DSP-1", {
       actor,
       check: "k1",
-      role: "implementer",
       verdict: "pass",
       commit: "1111111111111111111111111111111111111111",
     }),
@@ -116,7 +115,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     client.dryRunResult("DSP-1", {
       actor,
       check: "k1",
-      role: "implementer",
       verdict: "pass",
       commit: "1111111111111111111111111111111111111111",
     }),

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -278,13 +279,24 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 	if deployed.Mirror != nil {
 		f.add("mirror", none{}, deployed.Mirror.Name, "", func(c *nats.StreamConfig) { c.Mirror = nil })
 	}
-	if deployed.RePublish != nil {
-		f.add("republish", none{}, deployed.RePublish.Source+" to "+deployed.RePublish.Destination, "", func(c *nats.StreamConfig) { c.RePublish = nil })
+	if !reflect.DeepEqual(declared.RePublish, deployed.RePublish) {
+		f.add("republish", showRepublish(declared.RePublish), showRepublish(deployed.RePublish), "", func(c *nats.StreamConfig) { c.RePublish = declared.RePublish })
 	}
 	if deployed.SubjectTransform != nil {
 		f.add("subject_transform", none{}, deployed.SubjectTransform.Source+" to "+deployed.SubjectTransform.Destination, "", func(c *nats.StreamConfig) { c.SubjectTransform = nil })
 	}
 	return f
+}
+
+func showRepublish(republish *nats.RePublish) any {
+	if republish == nil {
+		return none{}
+	}
+	shown := republish.Source + " to " + republish.Destination
+	if republish.HeadersOnly {
+		shown += ", headers only"
+	}
+	return shown
 }
 
 func withServerDefaults(config nats.StreamConfig) nats.StreamConfig {
