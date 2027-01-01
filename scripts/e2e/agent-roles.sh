@@ -889,7 +889,7 @@ refusal() {
   model_again
 }
 drive_model_errors() {
-  local each replicas daemon_pods
+  local each
   executable AGENT_ROLES_MODEL || return 0
   has_turn_ends || return 0
   replicas=$(cluster get "deployment/$AGENT_ROLES_DAEMON" --output jsonpath='{.spec.replicas}' </dev/null) && [ "$replicas" -gt 0 ] &&
@@ -965,7 +965,7 @@ drive_fourth_program() {
 finish() {
   local status=$? each
   trap '' INT TERM HUP
-  for each in "${undo[@]}"; do "$each" >>"$at/runner" 2>&1 || printf '   AFTER THE RUN: %s failed, see %s\n' "$each" "$at/runner" >&2; done
+  for each in "${undo[@]}"; do ("$each") >>"$at/runner" 2>&1 || printf '   AFTER THE RUN: %s failed, see %s\n' "$each" "$at/runner" >&2; done
   if [ -e "$at/run/manifest.json" ]; then
     timeout --signal=KILL 300 bun "$root/scripts/e2e/staging-run.ts" capture --run-dir "$at/run" --label end >>"$at/runner" 2>&1 </dev/null || true
     runner cleanup --abort >>"$at/runner" 2>&1 || printf '   AFTER THE RUN: the cleanup of the issue in %s failed\n' "$at/run/manifest.json" >&2
@@ -985,7 +985,7 @@ for case in "${cases[@]}"; do
   jq -n --arg program "$program" '{program: $program}' >"$at/evidence.json"
   printf '== %s on %s\n' "$case" "$program"
   (
-    issue='' pod='' sent='' reply='' failed='[]' helper_sent='' ran='{}' undo=()
+    issue='' pod='' sent='' reply='' failed='[]' helper_sent='' ran='{}' replicas='' daemon_pods='' undo=()
     trap finish EXIT
     trap 'exit 130' INT TERM HUP
     "drive_${case//-/_}"
