@@ -2102,7 +2102,6 @@ issues.StateInput reason none
 issues.StateInput state none
 issues.StateInput unlink_children none
 path acks/{store} none
-path agent-tokens/{id} none
 path agents/{session_id} none
 path architecture-sources/{owner} none
 path architecture-sources/{repo} none
