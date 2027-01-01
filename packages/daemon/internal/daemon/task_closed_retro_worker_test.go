@@ -520,11 +520,13 @@ func TestEachEndOfTheRetroAfterTheCloseEndsItsWorkersKeep(t *testing.T) {
 
 // TestTheFailureOfTheRetroAgentsClaimReleasesItsTask: the claim of the retro's agent fails through its machine,
 // by a provider error that cannot clear in a turn the agent ran with no prompt of the daemon's (supervise's
-// unpromptedTurnEnded, providerErrorTurnEnded, then fail). That claim holds the task's launch, so it applies no
-// ClaimFailed fact (taskClaimObservation) and workflow's endRetroOfFailedClaim does not end the retro: the retro
-// after the close stays open. The keep ends anyway, since it keeps no claim that failed or ran out of tries, and
-// the next reconcile of the done issue, which the failure's task observation wakes, releases the task in Dispatch
-// and records its launch's end.
+// unpromptedTurnEnded, providerErrorTurnEnded, then fail). The rig wires no workflow engine, so the retro after the
+// close stays open, as it does in production: that claim holds the task's launch, so its durable state applies no
+// ClaimFailed fact (claimDurableState returns through taskClaimObservation) and workflow's endRetroOfFailedClaim does
+// not run for it. The test hands the failed claim to claimDurableState, as the supervisor does after the durable
+// write, and requires the task observation to wake the done issue's task reconcile, since nothing else reads a done
+// issue again. The keep ends anyway, since it keeps no claim that failed or ran out of tries: that reconcile
+// releases the task in Dispatch and records its launch's end.
 func TestTheFailureOfTheRetroAgentsClaimReleasesItsTask(t *testing.T) {
 	t.Parallel()
 	rig := newRetroWorkerRig(t, nil)
@@ -546,7 +548,30 @@ func TestTheFailureOfTheRetroAgentsClaimReleasesItsTask(t *testing.T) {
 	if err != nil || !slices.ContainsFunc(open, func(r record.RunRetro) bool { return r.Agent == worker.Token }) {
 		t.Fatalf("premise: the open retros of %s are %+v (%v), want the one the failed claim works still open", custodyTestIssue, open, err)
 	}
-	why := "the reconcile after the retro's agent's claim failed, with the retro after the close still open"
+	woken := make(chan string, 16)
+	queue, err := newTaskIssueQueue(rig.w, retroWorkerWakeClient{}, func(context.Context, dispatch.WorkflowSnapshot) error {
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue.prepare = func(_ context.Context, issue string) error {
+		woken <- issue
+		return nil
+	}
+	queue.life = t.Context()
+	rig.w.taskIssues, rig.w.life = queue, t.Context()
+	rig.w.claimDurableState(failed, failed.State)
+	select {
+	case got := <-woken:
+		if got != custodyTestIssue {
+			t.Fatalf("the failure of the retro's agent's claim woke the task reconcile of %s, want %s", got, custodyTestIssue)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the failure of the retro's agent's claim woke no task reconcile of %s within 30s: nothing else reads a done "+
+			"issue again, so Dispatch keeps the failed worker's task held", custodyTestIssue)
+	}
+	why := "the reconcile the failure of the retro's agent's claim woke, with the retro after the close still open"
 	rig.reconcile()
 	if closes := rig.client.closes(workerTask.key); closes != 1 {
 		t.Errorf("%s: the daemon asked Dispatch %d times to close task %s, want once", why, closes, workerTask.key)

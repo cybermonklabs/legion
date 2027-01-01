@@ -93,7 +93,7 @@ func (w *workflowRuntime) closedTaskRetroWorkers(ctx context.Context, snapshot d
 			}
 			held, found, err := w.bootStore.ReadClaim(ctx, launch.Claim)
 			if err != nil {
-				return nil, fmt.Errorf("read the claim %s of %s task %s: %w", launch.Claim, snapshot.Issue, slot.Key, err)
+				return nil, fmt.Errorf("read the worker of %s task %s: %w", snapshot.Issue, slot.Key, err)
 			}
 			if found && !supervise.IsGone(held.State) {
 				workers[slot.Key] = launch.Claim
@@ -116,8 +116,9 @@ type closedTaskReleases struct {
 
 const closedTaskReleaseLine = "task release: the reconcile of a done issue releases its tasks, except those a retro after the close still uses"
 
-// note logs the decision of a closed issue's reconcile unless it logged the same last time. A reconcile
-// of an issue that is not closed, or that keeps no own task, forgets the issue.
+// note logs the decision of a closed issue's reconcile unless it logged the same last time while it kept a
+// task. A reconcile of an issue that is not closed, or that keeps no own task, forgets the issue, so a later
+// reconcile of a done issue whose tasks are all released logs the same release again.
 func (r *closedTaskReleases) note(log *slog.Logger, issue string, facts taskgraph.Issue, actions []taskgraph.Action, workers map[string]claim.Token) {
 	if log == nil {
 		return

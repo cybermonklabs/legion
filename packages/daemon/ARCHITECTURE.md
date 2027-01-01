@@ -395,7 +395,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It keeps no task whose claim failed or ran out of tries (`supervise.IsGone`): that claim runs no process, and its retro may never end.
   It keeps no task for a production check: Dispatch's generated production task runs a merge's after-merge checks, and Dispatch holds a verified close until that task passes.
   When a retro after the close ends and its agent works no other open retro, workflow ends that agent with an `issue_close` row (`stopIssueAfterRetro`); the outbox then wakes the task reconcile of the issue whose task that agent holds, because nothing else reads a done issue again, and that reconcile releases the task.
-  Each new decision logs one info line, `task release: …`, that names the tasks it released and the tasks it kept, each with why (`internal/daemon/task_closed_retro_workers.go`).
+  Each decision logs one info line, `task release: …`, that names the tasks it released and the tasks it kept, each with why (`internal/daemon/task_closed_retro_workers.go`); while it keeps a task, a decision that repeats the last one logs nothing.
 
 - The retained phase workflow accepts worker requests through `handoff_complete` and `request_backward_move`.
   It refuses both where the worker's claim serves an earlier run of the issue, since that turn's step belongs to a run that is over.
