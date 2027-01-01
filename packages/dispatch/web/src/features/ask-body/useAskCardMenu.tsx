@@ -33,13 +33,14 @@ export interface AskCardMenu {
   };
   readonly split: Omit<
     SplitButtonProps,
-    "actionRefusalShownBy" | "look" | "onActionRefusedPress" | "size"
+    "actionForm" | "actionRefusalShownBy" | "look" | "onActionRefusedPress" | "size"
   >;
 }
 
 type SplitButtonProps = ComponentProps<typeof SplitButton>;
 
 export function AskMenuButton({
+  form,
   look,
   menu,
   menuOnly = false,
@@ -47,6 +48,7 @@ export function AskMenuButton({
   reasonId,
   size,
 }: Pick<SplitButtonProps, "look" | "size"> & {
+  form?: string;
   menu: Pick<AskCardMenu, "actionsRef" | "split">;
   menuOnly?: boolean;
   onRefusedPress?: () => void;
@@ -57,6 +59,7 @@ export function AskMenuButton({
       <SplitButton
         {...menu.split}
         action={menuOnly ? undefined : menu.split.action}
+        actionForm={form}
         actionRefusalShownBy={reasonId}
         look={look}
         onActionRefusedPress={onRefusedPress}

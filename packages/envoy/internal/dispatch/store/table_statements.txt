@@ -66,6 +66,7 @@ block_refs link | the links that each block of a document contains, and since wh
 branch_commits observation | whether a branch contains a commit
 broadcasts text | one text that somebody sent to several sessions at once
 browser_principals actor | the account at the sign-in service to which a person's browser sign-in belongs
+check_ins setting | that an agent is asked for its status again and again: which agent, in which comment thread of an issue, with what question and how often, and from when the next time counts | nearest graph_tuples: a row there is one link or one value, and a reminder has to lock the agent, the thread, the interval and the time as one row
 check_result_retractions judgement | that somebody took a result of a check back, and why
 check_result_supersessions judgement | that a later result of a check takes the place of an earlier one, and why
 check_results judgement | what somebody stated about a check of an issue: passed or failed, at which commit, and what they saw
