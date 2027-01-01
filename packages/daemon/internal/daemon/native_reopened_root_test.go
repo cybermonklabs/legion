@@ -73,10 +73,12 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 		missed         bool
 		labelledChild  bool
 		closedOnChecks bool
+		laterEdit      bool
 	}{
 		{name: "the bus delivers the write's events"},
 		{name: "the bus delivers the write's events over a labelled child", labelledChild: true},
 		{name: "the daemon was down when Dispatch committed the write", missed: true, labelledChild: true, closedOnChecks: true},
+		{name: "a person's later edit of the root reaches the daemon before the child's move", labelledChild: true, laterEdit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -190,6 +192,18 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 				{root, reopenEvent(r.freshID(), root, 4, "issue.updated", parentStatusRuleActor, reopenIssuePayload(root, "in_progress", "", true, 4))},
 				{root, reopenEvent(r.freshID(), root, 5, "comment.created", parentStatusRuleActor, map[string]any{
 					"body": "Dispatch moved this issue from `done` to `in_progress` in the write that reopened " + child + " below it.", "anchor": nil})},
+			}
+			if tc.laterEdit {
+				// A person edits the reopened root's title after the write. The bus delivers the root's events, that
+				// edit at 6 included, before the child's move, so the root's record can take a revision past the rule's
+				// reopen before anything reads it.
+				edit := reopenIssuePayload(root, "in_progress", "", true, 6)
+				edit["changed"], edit["title"] = []string{"title"}, root+" edited"
+				childMove := moves[0]
+				moves = append(moves[1:], struct {
+					key   string
+					event json.RawMessage
+				}{root, reopenEvent(r.freshID(), root, 6, "issue.updated", actor, edit)}, childMove)
 			}
 			commit := func() {
 				r.board.place(child, "todo", root, tc.labelledChild)
