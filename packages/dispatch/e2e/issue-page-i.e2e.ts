@@ -3164,8 +3164,12 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     );
     const firstLine = issueHeader(page).locator("[data-scrolled-title]");
     const linkCount = await links.count();
+    const header = await firstLine.evaluate((element) => ({
+      scrollY: window.scrollY,
+      scrolledTitle: element.getAttribute("data-scrolled-title"),
+    }));
+    console.log(`tooltip-scroll-initial ${JSON.stringify({ ...header, linkCount })}`);
     for (let index = 0; index < linkCount; index += 1) {
-      await page.evaluate(() => window.scrollTo(0, 0));
       await expect(
         firstLine,
         "the head's first line still shows the title at the top"
