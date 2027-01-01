@@ -496,13 +496,20 @@ describe("the review kind", () => {
         '    path: () => { contributions.length = 0; return "/"; } },\n' +
         "];\n",
       "web/src/features/people/people.review.ts":
-        `export const contributions = [${entry("three", "/people/:login")}];\n` +
+        "export const contributions = [\n" +
+        '  { kind: "reviewed", layers: ["scan"], name: "three", pattern: "/people/:login", path: () => "/people/x",\n' +
+        '    ready: (page) => { const contributions = page.getByTestId("issue-contributions"); return [contributions]; } },\n' +
+        "];\n" +
         "export type Three = (typeof contributions)[number];\n" +
         "export const other = { contributions: 1 };\n",
+      "web/src/features/settings/settings.review.ts":
+        `export const contributions = [${entry("four", "/settings")}];\n` +
+        'export class Register extends (Object.assign(contributions[0], { name: "agents" }), Object) {}\n',
     });
     const refusals = [
       "web/src/features/agents/agents.review.ts:2: refers to contributions outside its declaration, so the file could change it after the literal that the script reads",
       "web/src/features/inbox/inbox.review.ts:3: refers to contributions outside its declaration, so the file could change it after the literal that the script reads",
+      "web/src/features/settings/settings.review.ts:2: refers to contributions outside its declaration, so the file could change it after the literal that the script reads",
     ];
     expect(await errorsOf(renderContributions({ kinds: [reviewKind], packageDir: root }))).toEqual(
       refusals
@@ -510,6 +517,7 @@ describe("the review kind", () => {
     expect(await errorsOf(printSets({ kinds: [reviewKind], packageDir: root }))).toEqual(refusals);
     rmSync(join(root, "web/src/features/agents/agents.review.ts"));
     rmSync(join(root, "web/src/features/inbox/inbox.review.ts"));
+    rmSync(join(root, "web/src/features/settings/settings.review.ts"));
     expect(await printSets({ kinds: [reviewKind], packageDir: root })).toEqual([
       "review three reviewed /people/:login scan",
     ]);
