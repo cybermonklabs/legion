@@ -121,6 +121,22 @@ func (s departureWrites) RecordLandingDeparture(ctx context.Context, left ...mer
 	return s.landingStore.RecordLandingDeparture(ctx, left...)
 }
 
+// noCallEnd fails each write of the end of a merge call that GitHub did not take.
+type noCallEnd struct{ landingStore }
+
+func (noCallEnd) RecordMergeCallNotTaken(context.Context, int64) error {
+	return errors.New("the write of the call end failed")
+}
+
+func moveRefusalsBack(t *testing.T, r *stagingRig, seconds int) {
+	t.Helper()
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_merges set intended_at=intended_at-$3::int*interval '1 second',
+		refused_at=refused_at-$3::int*interval '1 second', failure_posted_at=failure_posted_at-$3::int*interval '1 second'
+		where repo=$1 and staging=$2`, stagingRepo, r.first(t).ID, seconds); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type callEndThenStop struct {
 	landingStore
 	stop *bool
@@ -247,19 +263,85 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 			t.Fatalf("departures = %+v; want #3 and the layer above it, and #2, which merged, not told as a departure", d)
 		}
 	})
+	// A direct merge that GitHub refuses is called once more after the wait. After the second
+	// refusal the member leaves as not_ready, and the others land.
+	t.Run("direct_refusal_called_once_more_then_not_ready", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		withLandingGit(r, g, nil)
+		g.refuse[2] = "Approval withdrawn"
+		r.step(t)
+		if got := g.merges(); !slices.Equal(got, all[:2]) || landed(t, r) || landingFailure(t, r) != "" || g.check("head-2") != "failure" {
+			t.Fatalf("merges = %v, staging %+v, failure %q, head-2 merge-bot %q; want #2 refused once, failure on head-2 and the landing waiting",
+				got, r.first(t), landingFailure(t, r), g.check("head-2"))
+		}
+		if d, left := departures(t, r, r.first(t).ID)[2]; left {
+			t.Fatalf("#2 departure = %+v after one refusal; want a second call first", d)
+		}
+		r.step(t)
+		if got := g.merges(); len(got) != 2 {
+			t.Fatalf("merges = %v; want no second call before the wait", got)
+		}
+		moveMergeCallEndsBack(t, r, 16)
+		stepUntilLanded(t, r, 3)
+		requireLanded(t, r, g, all[0], all[1], all[1], all[2], all[3])
+		requireDeparture(t, r, 2, mergebot.LeftNotReady, "GitHub refused the merge of #2 twice: Approval withdrawn")
+	})
+	t.Run("direct_refusal_lands_on_its_second_call", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		withLandingGit(r, g, nil)
+		g.refuse[2] = "Base branch was modified. Review and try the merge again."
+		r.step(t)
+		if got := g.merges(); !slices.Equal(got, all[:2]) || landed(t, r) {
+			t.Fatalf("merges = %v, staging %+v; want #2 refused once and the landing waiting", got, r.first(t))
+		}
+		delete(g.refuse, 2)
+		moveMergeCallEndsBack(t, r, 16)
+		stepUntilLanded(t, r, 3)
+		requireLanded(t, r, g, all[0], all[1], all[1], all[2], all[3])
+		if d, left := departures(t, r, r.first(t).ID)[2]; left {
+			t.Fatalf("#2 departure = %+v; want #2 merged on its second call", d)
+		}
+	})
+	// A direct refusal whose call end was not recorded waits from GitHub's refusal: a step inside
+	// that wait makes no second call.
+	t.Run("direct_refusal_without_a_call_end_waits", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		withLandingGit(r, g, nil)
+		r.b.Stagings = noCallEnd{landingStore: r.s}
+		g.refuse[2] = "Approval withdrawn"
+		r.step(t)
+		rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(rows, func(a mergebot.MergeAction) bool { return a.RefusedKind == mergebot.RefusedByGitHub })
+		if i < 0 || rows[i].FailurePlan.CallEndedAt != nil || rows[i].RefusedAt.IsZero() {
+			t.Fatalf("fixture: want #2's refusal recorded with no call end; rows=%+v", rows)
+		}
+		r.step(t)
+		if got := g.merges(); !slices.Equal(got, all[:2]) || landed(t, r) {
+			t.Fatalf("merges = %v, staging %+v; want no second call of #2 inside the wait from its refusal", got, r.first(t))
+		}
+		moveRefusalsBack(t, r, 16)
+		stepUntilLanded(t, r, 3)
+		requireLanded(t, r, g, all[0], all[1], all[1], all[2], all[3])
+		requireDeparture(t, r, 2, mergebot.LeftNotReady, "GitHub refused the merge of #2 twice: Approval withdrawn")
+	})
 	t.Run("pending_stack_request_sent_once_after_a_refusal", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3)
 		withLandingGit(r, g, nil)
 		g.refuse[1] = "Approval withdrawn"
 		g.pending = 2
 		r.step(t)
-		want := []string{"merge #1 head-1", "merge-async #3 head-3"}
+		moveMergeCallEndsBack(t, r, 16)
+		r.step(t)
+		want := []string{"merge #1 head-1", "merge #1 head-1", "merge-async #3 head-3"}
 		if got := g.merges(); !slices.Equal(got, want) {
-			t.Fatalf("merges = %v; want #1's refused call and one call for the stack while its request is pending", got)
+			t.Fatalf("merges = %v; want #1's two refused calls and one call for the stack while its request is pending", got)
 		}
 		stepUntilLanded(t, r, 4)
 		requireLanded(t, r, g, append(want, "merge #4 head-4")...)
-		requireDeparture(t, r, 1, mergebot.LeftRefused, "Approval withdrawn")
+		requireDeparture(t, r, 1, mergebot.LeftNotReady, "GitHub refused the merge of #1 twice: Approval withdrawn")
 	})
 	t.Run("refused_call_then_found_merged_at_tested_head_counts", func(t *testing.T) {
 		r, g := newLandingRig(t)

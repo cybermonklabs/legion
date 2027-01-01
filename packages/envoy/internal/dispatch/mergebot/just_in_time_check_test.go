@@ -78,14 +78,20 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 		r, g := newLandingRig(t)
 		g.refuse[2] = "Pull Request is not mergeable"
 		r.landSteps(t, g, 2)
-		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) {
-			t.Fatalf("refusal: merges=%v staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) || landed(t, r) || g.check("head-2") != "failure" {
+			t.Fatalf("first refusal: merges=%v staging=%+v head-2 merge-bot=%q; want #2 called once, failure on head-2, and the landing waiting to call it again",
+				got, r.first(t), g.check("head-2"))
+		}
+		moveMergeCallEndsBack(t, r, 16)
+		r.landSteps(t, g, 2)
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) {
+			t.Fatalf("second refusal: merges=%v staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
 		}
 		if c := g.check("head-2"); c != "failure" {
 			t.Fatalf("refused head-2 merge-bot = %q, want failure", c)
 		}
-		if d := departures(t, r, r.first(t).ID)[2]; d.reason != mergebot.LeftRefused {
-			t.Fatalf("#2's departure = %+v, want refused", d)
+		if d := departures(t, r, r.first(t).ID)[2]; d.reason != mergebot.LeftNotReady || !strings.Contains(d.test, "twice") {
+			t.Fatalf("#2's departure = %+v, want not_ready after GitHub refused it twice", d)
 		}
 	})
 	t.Run("unknown outcome, not applied", func(t *testing.T) {
@@ -250,7 +256,9 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 	t.Run("a member that leaves its group", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.refuse[3] = "Pull Request is not mergeable"
-		r.landSteps(t, g, 3)
+		r.landSteps(t, g, 1)
+		moveMergeCallEndsBack(t, r, 16)
+		r.landSteps(t, g, 2)
 		if got := failedOn(g, "head-1", "head-2", "head-4"); len(got) != 0 || g.check("head-3") != "failure" || g.check("head-4") != "success" || !landed(t, r) {
 			t.Fatalf("failures on merged heads %v; head-3 %q head-4 %q; staging=%+v", got, g.check("head-3"), g.check("head-4"), r.first(t))
 		}

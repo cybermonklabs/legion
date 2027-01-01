@@ -934,15 +934,17 @@ func TestMergeBotLandsDirectNothingFromADiscardedStaging(t *testing.T) {
 func TestMergeBotLeavesAMemberGitHubRefusesAfterATitleEdit(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.editTitle(2)
+	r.landSteps(t, g, 1)
+	moveMergeCallEndsBack(t, r, 16)
 	r.landSteps(t, g, 2)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) {
-		t.Fatalf("merges = %v, staging=%+v; want #2's merge refused and the others merged", got, r.first(t))
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) {
+		t.Fatalf("merges = %v, staging=%+v; want #2's merge refused twice and the others merged", got, r.first(t))
 	}
 	if g.check("head-2") != "failure" || g.check("head-3") != "success" || g.check("head-4") != "success" {
 		t.Fatalf("merge-bot: head-2 %q head-3 %q head-4 %q", g.check("head-2"), g.check("head-3"), g.check("head-4"))
 	}
-	if d := departures(t, r, r.first(t).ID)[2]; d.reason != mergebot.LeftRefused || !strings.Contains(d.test, `"pr-title" is failing`) {
-		t.Fatalf("#2's departure = %+v; want it refused with GitHub's reason", d)
+	if d := departures(t, r, r.first(t).ID)[2]; d.reason != mergebot.LeftNotReady || !strings.Contains(d.test, `"pr-title" is failing`) {
+		t.Fatalf("#2's departure = %+v; want it not_ready with GitHub's reason", d)
 	}
 }
 
