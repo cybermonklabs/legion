@@ -93,6 +93,12 @@ _SEED_WRITE_CASES = [
     "TestTheMergesDriverStartsOnACopyOfTheSeed",
 ]
 
+_SEED_STEP_CASES = [
+    "TestTheSeedsDeploysTellAsManyIssuesAsProductions",
+    "TestTheSeedStepRefusesASeedWithTooFewLiveChecks",
+    "TestTheSeedStepChangesNoClose",
+]
+
 _SEED_DOCUMENT_CASES = [
     "TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights",
     "TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour",
@@ -243,6 +249,7 @@ _PART_CASES = (
     _SEED_ROUTE_CASES +
     _SEED_WRITE_CASES +
     _SEED_DOCUMENT_CASES +
+    _SEED_STEP_CASES +
     _DURABLE_PROBE_CASES +
     _FAILOVER_CASES +
     _FAILOVER_MATCH_PARTS.values() +
@@ -718,6 +725,7 @@ go_library(
         "replay-2026-12-31.json",
         "request-roles.sql",
         "routes-2026-10-26-1719Z.txt",
+        "seed-live-checks.sql",
         "vm/sample.sh",
         "open-docs-2026-11-30.json",
         "copy-ledger-084016198.json",
@@ -2847,6 +2855,7 @@ go_test(
 # gazelle:exclude mix_writes_more_test.go
 # gazelle:exclude sender_dispatch_test.go
 # gazelle:exclude sender_transport_test.go
+# gazelle:exclude seed_live_checks_test.go
 # gazelle:exclude seed_test.go
 # gazelle:exclude search_words_test.go
 # gazelle:exclude search_kind_test.go
@@ -2928,6 +2937,7 @@ go_test(
         "search_replacement_test.go",
         "search_replica_test.go",
         "search_words_test.go",
+        "seed_live_checks_test.go",
         "seed_test.go",
         "sender_dispatch_test.go",
         "sender_transport_test.go",
@@ -3243,6 +3253,16 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_SEED_DOCUMENT_CASES),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_seed_step_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_SEED_STEP_CASES),
     ],
 )
 
