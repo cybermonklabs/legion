@@ -6,12 +6,16 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -258,5 +262,162 @@ func TestSingleNodeScanEvidenceSecrets(t *testing.T) {
 				t.Fatalf("scanned file contents %q, %v, want %q", body, err, test.want)
 			}
 		})
+	}
+}
+
+// singleNodeSocketHolders lists, in ascending order, every process with a descriptor for the
+// socket that keeper describes, reading every /proc/<pid>/fd as the script's listening_holders
+// did. It skips a process that exits during the scan or whose descriptors this user cannot read.
+func singleNodeSocketHolders(keeper os.FileInfo) ([]int, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	var holders []int
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		dir := filepath.Join("/proc", entry.Name(), "fd")
+		fds, err := os.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", dir, err)
+		}
+		for _, fd := range fds {
+			if info, err := os.Stat(filepath.Join(dir, fd.Name())); err == nil && os.SameFile(keeper, info) {
+				holders = append(holders, pid)
+				break
+			}
+		}
+	}
+	slices.Sort(holders)
+	return holders, nil
+}
+
+// singleNodeHeldOnlyBy fails unless exactly pids hold the socket keeper describes, as the script's
+// held_only_by did. This process keeps the socket, so a scan that does not find this process's own
+// descriptor could not see the socket at all, and says so instead of reporting a holder set.
+func singleNodeHeldOnlyBy(keeper os.FileInfo, pids ...int) error {
+	holders, err := singleNodeSocketHolders(keeper)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(holders, os.Getpid()) {
+		return fmt.Errorf("the /proc scan found no descriptor of this process (PID %d) for the kept socket, so it could not see the socket; holders seen: %v", os.Getpid(), holders)
+	}
+	want := slices.Compact(slices.Sorted(slices.Values(pids)))
+	if !slices.Equal(holders, want) {
+		return fmt.Errorf("the kept listening socket is held by %v, not by %v alone", holders, want)
+	}
+	return nil
+}
+
+func TestSingleNodeHeldOnlyBy(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	file, err := listener.(*net.TCPListener).File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	keeper, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := singleNodeHeldOnlyBy(keeper, os.Getpid()); err != nil {
+		t.Fatalf("the keeper alone: %v", err)
+	}
+	// Planted second holder: a child given the socket as the daemon is given it.
+	child := exec.Command("sleep", "60")
+	child.ExtraFiles = []*os.File{file}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	if err := singleNodeHeldOnlyBy(keeper, os.Getpid()); err == nil || !strings.Contains(err.Error(), strconv.Itoa(child.Process.Pid)) {
+		t.Fatalf("the planted second holder PID %d went unseen: %v", child.Process.Pid, err)
+	}
+	if err := singleNodeHeldOnlyBy(keeper, os.Getpid(), child.Process.Pid); err != nil {
+		t.Fatalf("the keeper and the child: %v", err)
+	}
+	// A file no process holds: the scan must say that it could not see it, not pass.
+	unheld, err := os.Stat(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := singleNodeHeldOnlyBy(unheld, os.Getpid()); err == nil || !strings.Contains(err.Error(), "could not see") {
+		t.Fatalf("a socket this process does not hold passed: %v", err)
+	}
+}
+
+type singleNodeReview struct {
+	ID          int64
+	State, Body string
+	User        struct{ Login string }
+}
+
+func singleNodeReviewIDs(rows []singleNodeReview, login, direct, posted string) (directIDs, postedIDs []int64) {
+	for _, row := range rows {
+		if row.User.Login != login || row.State != "COMMENTED" || row.ID <= 0 {
+			continue
+		}
+		if row.Body == direct {
+			directIDs = append(directIDs, row.ID)
+		}
+		if strings.HasPrefix(row.Body, posted+"\n\n<!-- legion: ") {
+			postedIDs = append(postedIDs, row.ID)
+		}
+	}
+	return
+}
+
+// singleNodePullReviews reads one pull request's reviews from the github-raw.json that
+// scripts/e2e/daemon-writes.ts writes. That record also holds the arrays "activity" and "pulls",
+// so only the "pull-<n>" entry is decoded, as the script's jq '.["pull-<n>"].reviews[]' read it.
+func singleNodePullReviews(data []byte, pull int) ([]singleNodeReview, error) {
+	var record map[string]json.RawMessage
+	if err := json.Unmarshal(data, &record); err != nil {
+		return nil, err
+	}
+	entry, ok := record[fmt.Sprintf("pull-%d", pull)]
+	if !ok {
+		return nil, fmt.Errorf("no pull-%d entry", pull)
+	}
+	var reviews struct{ Reviews []singleNodeReview }
+	if err := json.Unmarshal(entry, &reviews); err != nil {
+		return nil, fmt.Errorf("decode pull-%d: %w", pull, err)
+	}
+	return reviews.Reviews, nil
+}
+
+func TestSingleNodePullReviews(t *testing.T) {
+	t.Parallel()
+	// The shape daemon-writes.ts writes: top-level arrays beside each pull request's object.
+	raw := []byte(`{"activity":[{"ref":"refs/heads/legion/x"}],"pulls":[{"number":7}],
+"pull-7":{"events":[],"comments":[],"reviews":[
+{"id":11,"state":"COMMENTED","body":"direct","user":{"login":"app[bot]"}},
+{"id":12,"state":"COMMENTED","body":"posted\n\n<!-- legion: r -->","user":{"login":"app[bot]"}}]}}`)
+	reviews, err := singleNodePullReviews(raw, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct, posted := singleNodeReviewIDs(reviews, "app[bot]", "direct", "posted")
+	if !slices.Equal(direct, []int64{11}) || !slices.Equal(posted, []int64{12}) {
+		t.Fatalf("direct %v, posted %v", direct, posted)
+	}
+	if _, err := singleNodePullReviews(raw, 8); err == nil {
+		t.Fatal("a pull request the record lacks was read as having no reviews")
+	}
+	// The decode the port first used fails on this shape, which is why it was replaced.
+	var whole map[string]struct{ Reviews []singleNodeReview }
+	if err := json.Unmarshal(raw, &whole); err == nil {
+		t.Fatal("decoding the whole record as pull request objects no longer fails; the control is stale")
 	}
 }

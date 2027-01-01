@@ -39,7 +39,7 @@ func TestSingleNodeRelayControlLive(t *testing.T) {
 		r.plantGitHubRequest()
 	}
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		t.Skip("relay-control UNKNOWN: LEGION_TEST_PG_DSN is missing for the isolated Dispatch database")
+		t.Fatal("relay-control UNKNOWN: LEGION_TEST_PG_DSN is missing for the isolated Dispatch database")
 	}
 	s := startSingleNodeServices(t, true, hub)
 	t.Cleanup(r.collectDeliveryEvidence)

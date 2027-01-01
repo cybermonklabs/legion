@@ -101,6 +101,9 @@ func (h *Hub) Env() []string {
 		"SSL_CERT_FILE=" + h.caFile, "SSL_CERT_DIR=" + h.emptyCertDir,
 		"GIT_SSL_CAINFO=" + h.caFile, "GIT_SSL_CAPATH=" + h.emptyCertDir,
 		"NODE_EXTRA_CA_CERTS=" + h.caFile, "GH_HOST=",
+		// Without it Node's fetch and node:https, in Node and in Bun, ignore the proxy and
+		// trust their own roots, so the guard would not see them.
+		"NODE_USE_ENV_PROXY=1",
 	}
 }
 

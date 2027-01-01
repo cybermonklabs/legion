@@ -317,7 +317,7 @@ func (s *singleNodeServices) startHost(t *testing.T, ci bool, hub *githubtest.Hu
 	if natsBin == "" {
 		s.natsURL = os.Getenv("LEGION_TEST_NATS_URL")
 		if s.natsURL == "" {
-			t.Skip("single-node host services UNKNOWN: set LEGION_E2E_NATS_BIN or LEGION_TEST_NATS_URL")
+			t.Fatal("single-node host services UNKNOWN: set LEGION_E2E_NATS_BIN or LEGION_TEST_NATS_URL")
 		}
 	} else {
 		port := singleNodeFreePort(t)
@@ -460,7 +460,7 @@ func singleNodeAwait(parent context.Context, limit time.Duration, read func(cont
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("%w (last read: %w)", ctx.Err(), err)
+			return fmt.Errorf("%w (last read: %w)", context.Cause(ctx), err)
 		case <-ticker.C:
 		}
 	}

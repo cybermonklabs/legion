@@ -90,6 +90,10 @@ type deliveryRig struct {
 	paneUnread    map[string]string
 	paneViolation error
 	paneFailed    chan struct{}
+	// runCtx ends, with the violation as its cause, when the pane watcher ends the run, so
+	// every wait stops then, as the script's waits did on pane-endpoint-violation.txt.
+	runCtx    context.Context
+	runCancel context.CancelCauseFunc
 }
 
 func startDeliveryRig(t *testing.T, opts deliveryRigOptions) *deliveryRig {
@@ -97,6 +101,7 @@ func startDeliveryRig(t *testing.T, opts deliveryRigOptions) *deliveryRig {
 	fixtureenv.Live(t)
 	r := &deliveryRig{t: t, opts: opts, project: opts.Project, repository: opts.Repository, work: t.TempDir(), private: t.TempDir(),
 		wakeup: make(chan struct{}, 1), paneChecked: make(map[string]int), paneUnread: make(map[string]string), paneFailed: make(chan struct{})}
+	r.runCtx, r.runCancel = context.WithCancelCause(t.Context())
 	if r.project == "" {
 		t.Fatal("delivery rig requires a Dispatch project")
 	}
@@ -190,7 +195,7 @@ func startDeliveryRig(t *testing.T, opts deliveryRigOptions) *deliveryRig {
 	r.modelUnavailable = model.unavailable
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
 		if r.modelUnavailable != "" {
-			t.Skipf("agent steps UNKNOWN: %s; LEGION_TEST_PG_DSN is also unset, so only the Hub could start", r.modelUnavailable)
+			t.Fatalf("UNKNOWN: agent steps: %s; LEGION_TEST_PG_DSN is also unset, so only the Hub could start", r.modelUnavailable)
 		}
 		t.Fatal("LEGION_TEST_PG_DSN is required for the delivery rig's isolated PostgreSQL databases")
 	}
@@ -485,7 +490,7 @@ func deliveryModelInputs() deliveryModel {
 func (r *deliveryRig) requireModel() {
 	r.t.Helper()
 	if r.modelUnavailable != "" {
-		r.t.Skipf("agent steps UNKNOWN: %s", r.modelUnavailable)
+		r.t.Fatalf("UNKNOWN: agent steps: %s", r.modelUnavailable)
 	}
 }
 
@@ -973,17 +978,30 @@ func (r *deliveryRig) githubRead(ctx context.Context, path string, result any) (
 	return deliveryHTTP(ctx, r.githubClient, http.MethodGet, "https://api.github.com"+path, "", "", nil, result)
 }
 
+// plantGitHubRequest sends one request to a GitHub host from each kind of client the tests
+// start: curl, Bun's fetch and node:https, and Node's fetch and node:https. Each must give one
+// guard refusal; without NODE_USE_ENV_PROXY three of the four Node-style clients went direct.
 func (r *deliveryRig) plantGitHubRequest() {
 	r.t.Helper()
 	const host = "uploads.github.com"
 	const target = "https://" + host + "/"
-	for _, plant := range []struct {
+	const fetch = `fetch("` + target + `").then(() => process.exit(0), () => process.exit(1))`
+	const get = `require("node:https").get("` + target + `", () => process.exit(0)).on("error", () => process.exit(1))`
+	plants := []struct {
 		tool string
 		args []string
 	}{
 		{"curl", []string{"--disable", "--silent", "--show-error", "--max-time", "5", target}},
-		{"bun", []string{"-e", `await fetch("` + target + `")`}},
-	} {
+		{"bun", []string{"-e", fetch}},
+		{"bun", []string{"-e", get}},
+		{"node", []string{"-e", fetch}},
+		{"node", []string{"-e", get}},
+	}
+	if _, err := exec.LookPath("node"); err != nil {
+		r.t.Logf("no node on PATH, so no Node process runs in this test: the two Node plants are skipped")
+		plants = plants[:3]
+	}
+	for _, plant := range plants {
 		before := len(r.hub.RealGitHub())
 		ctx, cancel := context.WithTimeout(r.t.Context(), 10*time.Second)
 		out, err := r.command(ctx, plant.tool, plant.args...).CombinedOutput()
@@ -1025,9 +1043,7 @@ func (r *deliveryRig) checkLivePanes(ctx context.Context) bool {
 	if failed, _ := r.hub.WebhookState(); failed != nil {
 		r.watchMu.Lock()
 		defer r.watchMu.Unlock()
-		r.paneViolation = webhookRefusal(failed)
-		close(r.paneFailed)
-		r.killDeliveryTmux()
+		r.endRun(webhookRefusal(failed))
 		return false
 	}
 	claims, _, err := r.claimsList(ctx)
@@ -1050,15 +1066,30 @@ func (r *deliveryRig) checkLivePanes(ctx context.Context) bool {
 			continue
 		}
 		if err := r.deliveryEndpoints(env); err != nil {
-			r.paneViolation = fmt.Errorf("%s pane on %s (incarnation %s, agent PID %d): %w", claim.Role, claim.Issue, inc, pid, err)
-			close(r.paneFailed)
-			r.killDeliveryTmux()
+			r.endRun(fmt.Errorf("%s pane on %s (incarnation %s, agent PID %d): %w", claim.Role, claim.Issue, inc, pid, err))
 			return false
 		}
 		delete(r.paneUnread, inc)
 		r.paneChecked[inc] = pid
 	}
 	return true
+}
+
+// endRun records why the watcher ended the run, stops every wait on the run context and
+// stops the agents. The caller holds watchMu.
+func (r *deliveryRig) endRun(err error) {
+	r.paneViolation = err
+	close(r.paneFailed)
+	r.runCancel(err)
+	r.killDeliveryTmux()
+}
+
+// ctx is the run context: the test's own context for a rig without a pane watcher.
+func (r *deliveryRig) ctx() context.Context {
+	if r.runCtx == nil {
+		return r.t.Context()
+	}
+	return r.runCtx
 }
 
 func webhookRefusal(failed *githubtest.HubDelivery) error {
@@ -1273,12 +1304,14 @@ func (r *deliveryRig) evidenceJSON(name string, value any) {
 
 func (r *deliveryRig) collectDeliveryEvidence() {
 	r.hub.SetWebhook("", "")
-	r.evidenceJSON("github-requests.json", r.hub.Requests())
-	r.evidenceJSON("github-unserved.json", r.hub.Unserved())
-	r.evidenceJSON("github-guard-other.json", r.hub.Other())
-	r.evidenceJSON("github-guard-refusals.json", r.hub.RealGitHub())
-	r.evidenceJSON("github-deliveries.json", r.hub.Deliveries())
-	r.t.Logf("GitHub Hub recorded %d unserved requests and %d non-GitHub proxy attempts", len(r.hub.Unserved()), len(r.hub.Other()))
+	// Each list is written as [] when empty, so an empty record is not read as a missing one.
+	r.evidenceJSON("github-requests.json", emptyNotNull(r.hub.Requests()))
+	r.evidenceJSON("github-unserved.json", emptyNotNull(r.hub.Unserved()))
+	r.evidenceJSON("github-guard-other.json", emptyNotNull(r.hub.Other()))
+	r.evidenceJSON("github-guard-refusals.json", emptyNotNull(r.hub.RealGitHub()))
+	r.evidenceJSON("github-deliveries.json", emptyNotNull(r.hub.Deliveries()))
+	r.t.Logf("GitHub Hub recorded %d requests, %d unserved, %d refused real-GitHub attempts and %d non-GitHub proxy attempts",
+		len(r.hub.Requests()), len(r.hub.Unserved()), len(r.hub.RealGitHub()), len(r.hub.Other()))
 	r.watchMu.Lock()
 	if r.paneViolation != nil {
 		r.writeEvidence("pane-endpoint-violation.txt", []byte(r.paneViolation.Error()+"\n"))
@@ -1312,6 +1345,14 @@ func (r *deliveryRig) collectDeliveryEvidence() {
 	if err != nil {
 		r.t.Errorf("scan delivery evidence for sign-in values: %v", err)
 	}
+}
+
+// emptyNotNull gives an empty list for nil, so JSON evidence shows [] rather than null.
+func emptyNotNull[T any](list []T) []T {
+	if list == nil {
+		return []T{}
+	}
+	return list
 }
 
 func (r *deliveryRig) evidenceSecrets() []string {

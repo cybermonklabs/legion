@@ -326,9 +326,16 @@ func (r *rig) writeProfile(in rigModelInputs) {
 	}
 	writeProofFile(t, filepath.Join(agent, "models.yml"),
 		"# Written by packages/daemon/internal/daemon/rig_live_test.go.\nproviders:\n"+provider)
+	// Every role is the one model, as scripts/e2e/lib/install-model-gateway.sh writes it: the
+	// daemon's boot gate (promptreferences.go) refuses to start while a task agent the shipped
+	// prompts dispatch names a role (@deep, @oracle, @review) that the profile leaves unset.
+	roles := "modelRoles:\n"
+	for _, role := range []string{"default", "smol", "slow", "vision", "plan", "commit", "tiny", "task", "advisor", "review", "oracle", "deep"} {
+		roles += "  " + role + ": " + r.model + "\n"
+	}
 	writeProofFile(t, filepath.Join(agent, "config.yml"),
 		"# Written by packages/daemon/internal/daemon/rig_live_test.go.\nenabledModels:\n  - "+r.model+"\n"+
-			"startup:\n  setupWizard: false\n")
+			roles+"startup:\n  setupWizard: false\n")
 }
 
 func (r *rig) listenerHealth() map[string]any {
