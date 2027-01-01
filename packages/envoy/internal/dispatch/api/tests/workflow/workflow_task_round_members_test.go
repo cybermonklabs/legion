@@ -66,6 +66,8 @@ func TestAFailedRoundTakesNoLateCheckerAndUnrelatedChecksDoNotHoldIt(t *testing.
 	requireMembers("after late was refused and after launched")
 
 	passed := f.ReportFor(t, owed, owedBinding, owedWorker, report.Facts{Summary: "The work of a passes", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	produced := apitest.TaskAttemptIn(t, f.Workflow(t), a).Report
+	f.TaskWorkflowRig.TakeReturned(t, "a", "", *produced, []string{failure.ID})
 	settled := f.Workflow(t)
 	if len(settled.FailureRounds) != 0 {
 		t.Fatalf("the round still waits after its last member reported, with aside %s and after %s running: %+v", aside, after, settled.FailureRounds)
@@ -168,6 +170,8 @@ func TestARoundMemberRestartsOnlyAfterItsLaunchEndsAndItsOldLaunchCannotPass(t *
 			if counted.Status != report.Accepted || counted.Run != current || counted.Launch != number {
 				t.Fatalf("the current launch's pass is %+v, want accepted on launch %d of %s", counted, number, current)
 			}
+			produced := apitest.TaskAttemptIn(t, f.Workflow(t), join).Report
+			f.TaskWorkflowRig.TakeReturned(t, "join", "", *produced, []string{failure.ID})
 			settled := f.Workflow(t)
 			next := apitest.TaskSlotIn(t, settled, "join").Attempt
 			if len(settled.FailureRounds) != 0 || next == "" || next == join {
@@ -194,13 +198,14 @@ func TestTheChecksAfterACIRepairRoundRunOnTheRepairedRevision(t *testing.T) {
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
 	work := f.Take(t, "work", f.Team)
 	implementer := f.Worker(t, "session-repair-implementer")
-	f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, apitest.TaskWorkflowHead), implementer,
+	produced := f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, apitest.TaskWorkflowHead), implementer,
 		report.Facts{Summary: "Implemented work", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	test, review := f.Take(t, "test", f.Team), f.Take(t, "review", f.Team)
 	tester, reviewer := f.Worker(t, "session-repair-tester"), f.Worker(t, "session-repair-reviewer")
 	testBinding := f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
 	reviewBinding := f.ConfirmAt(t, review, reviewer, apitest.TaskWorkflowHead)
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild())
+	f.TaskWorkflowRig.TakeReturned(t, "work", "", produced, nil, "build")
 	repairing := f.Workflow(t)
 	if len(repairing.CIFailures) != 1 || repairing.CIFailures[0].Source != work || len(repairing.FailureRounds) != 1 {
 		t.Fatalf("the failed build started no fix of %s: %+v, rounds %+v", work, repairing.CIFailures, repairing.FailureRounds)
