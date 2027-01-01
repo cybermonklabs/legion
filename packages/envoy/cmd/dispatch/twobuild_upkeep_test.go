@@ -218,6 +218,7 @@ func standingUpkeepMarks(t *testing.T, db *store.Store) []string {
 func waitForNoUpkeepMarks(t *testing.T, db *store.Store) {
 	t.Helper()
 	upkeepWaitFor(t, db, "the worker to drain its marks", `select not exists(select from search_upkeep_marks where source=any($1))`, upkeep.OwnSources)
+	upkeepExec(t, db, `insert into search_upkeep_marks (source, kind, key) select 'issue_item', 'issue', min(key) from issues`)
 	requireNoUpkeepMarks(t, db)
 }
 
