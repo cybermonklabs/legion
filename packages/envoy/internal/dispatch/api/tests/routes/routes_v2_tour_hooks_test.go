@@ -366,6 +366,13 @@ func refusalBody(name string, value any) func(*testing.T, *testserver.RouteTour,
 	}
 }
 
+func refusalRoundTripOfFile(text string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+		request.Body = map[string]any{"file": []byte(text)}
+		return request
+	}
+}
+
 func brokerRefuses(method, path, code string, status int) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
 	body := map[string]string{"code": code, "error": "the secrets broker's refusal"}
 	if status < http.StatusInternalServerError {

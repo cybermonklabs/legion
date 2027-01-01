@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -485,6 +486,110 @@ class TrainMediumPRTest(unittest.TestCase):
     def test_a_failing_case_blocks_when_main_passed_every_selected_label(self):
         row, = self.run_pr('untagged-regression', 'BLOCK', 1)['labels']
         self.assertEqual(len(row['passing_on_main']), 1)
+
+
+SHELL = Path(__file__).with_name('train-medium.sh').resolve()
+NPM_CACHE = '/work/bin/rt-npm-cache'
+FAKE_BAZEL = '''#!/usr/bin/env python3
+import json
+import os
+import sys
+
+with open(os.environ['BAZEL_LOG'], 'a') as log:
+    log.write(json.dumps(sys.argv[1:]) + '\\n')
+command = next(argument for argument in sys.argv[1:] if not argument.startswith('-'))
+if command == 'info':
+    print(os.environ['BAZEL_LOG'] + '.testlogs')
+'''
+FAKE_SELECTOR = '''import os
+import subprocess
+
+signs_in = os.environ.get('LEGION_TESTED_BUILD_SERVICE') == 'true' and all(
+    os.environ.get(name) for name in ('ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'))
+startup = ['--host_jvm_args=-Xmx8g'] if signs_in else []
+subprocess.run([os.environ['BAZEL'], *startup, 'query', '--output=streamed_jsonproto', 'kind(test, //pkg:*)'],
+               check=True)
+print('//pkg:go_test_shard_2')
+'''
+
+
+class TrainMediumShellTest(unittest.TestCase):
+    """train-medium.sh itself, with fakes for the programs it runs."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        cls.repo = cls.root / 'repo'
+        tools = cls.root / 'tools'
+        tools.mkdir()
+        files = {
+            '.bazelversion': '8.9.0\n',
+            '.github/changelog-packages': '',
+            '.github/scripts/ci-required.py': FAKE_SELECTOR,
+            '.github/scripts/ci-tools.sh': 'ci_tools_field() { cat .bazelversion; }\n'
+                                           'ci_tools_fetch() { cp "$FAKE_BAZEL" "$2"; }\n',
+            '.github/actions/setup-bazel/day-old-release.sh': 'echo v1.0.0\n',
+            'bazel/full-suite.sh': 'full_suite_resource_args() { echo --local_resources=cpu=2; }\n',
+            'bazel/stage-change-base.py': 'import pathlib, sys\npathlib.Path(sys.argv[-1]).mkdir(parents=True)\n',
+        }
+        for name, text in files.items():
+            (cls.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (cls.repo / name).write_text(text)
+        for args in (('init', '-q'), ('config', 'user.name', 'Fixture'),
+                     ('config', 'user.email', 'fixture@example.invalid'), ('add', '-A'), ('commit', '-qm', 'main')):
+            cls.git(*args)
+        cls.base = cls.git('rev-parse', 'HEAD')
+        (cls.repo / 'head.txt').write_text('change')
+        cls.git('add', 'head.txt')
+        cls.git('commit', '-qm', 'head')
+        fake_bazel = tools / 'bazel'
+        fake_bazel.write_text(FAKE_BAZEL)
+        npm_cache = tools / 'rt-npm-cache'
+        npm_cache.write_text('#!/usr/bin/env bash\n')
+        script = SHELL.read_text()
+        assert script.count(NPM_CACHE) == 1, script.count(NPM_CACHE)
+        cls.script = tools / SHELL.name
+        cls.script.write_text(script.replace(NPM_CACHE, shlex.quote(str(npm_cache))))
+        for program in (fake_bazel, npm_cache, cls.script):
+            program.chmod(0o755)
+        cls.env = os.environ | {'RUNNER_TEMP': str(cls.root), 'FAKE_BAZEL': str(fake_bazel),
+                                'TRAIN_MEDIUM_INVOCATION': '00000000-0000-4000-8000-000000000000',
+                                'LEGION_TESTED_BUILD_SERVICE': 'true',
+                                'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://example.invalid',
+                                'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'fixture'}
+
+    @classmethod
+    def git(cls, *args):
+        return subprocess.check_output(['git', *args], cwd=cls.repo, text=True).strip()
+
+    def bazel_calls(self, *args):
+        scratch = Path(tempfile.mkdtemp(dir=self.root))
+        work = scratch / 'work'
+        work.mkdir()
+        log = scratch / 'bazel.log'
+        args = [str(work) if arg == 'WORK' else arg for arg in args]
+        result = subprocess.run([str(self.script), self.base, *args], cwd=self.repo,
+                                env=self.env | {'BAZEL_LOG': str(log)}, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        commands = [next(index for index, argument in enumerate(call) if not argument.startswith('-')) for call in calls]
+        return [(tuple(call[:index]), call[index]) for call, index in zip(calls, commands)]
+
+    def test_each_bazel_command_gives_the_same_larger_heap(self):
+        for args, commands in ((('--record', 'WORK'), ['query', 'query', 'info', 'test']),
+                               (('--replay', 'WORK', LABEL), ['info', 'test']),
+                               ((), ['query', 'test'])):
+            with self.subTest(mode=args[:1]):
+                calls = self.bazel_calls(*args)
+                self.assertEqual([command for _, command in calls], commands)
+                startups = {startup for startup, _ in calls}
+                self.assertEqual(len(startups), 1, startups)
+                heaps = [option.removeprefix('--host_jvm_args=-Xmx') for option in startups.pop()
+                         if option.startswith('--host_jvm_args=-Xmx')]
+                self.assertEqual(len(heaps), 1, heaps)
+                self.assertRegex(heaps[0], r'^[0-9]+g$')
+                self.assertGreater(int(heaps[0][:-1]), 1)
+
 
 
 if __name__ == '__main__':

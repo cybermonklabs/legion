@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -44,6 +46,7 @@ type AsOfWorld struct {
 	openQuestion, handbookAsk, deletedComment, deletedMessage string
 	resolved                                                  string
 	Hidden                                                    string
+	startedStep                                               string
 	parentOwner                                               model.SearchOwner
 }
 
@@ -166,6 +169,8 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 		t.Fatalf("upload the agent's brief: status=%d body=%s", upload.Code, upload.Body.String())
 	}
 	w.uploadSlug = apitest.DecodeBody[apitest.UploadedArtifact](t, upload).Artifact.Slug
+	w.startedStep = uuid.NewString()
+	apitest.PutStepOK(t, handler, w.Parent, w.startedStep, apitest.ImplementerStart(apitest.DaemonSessionOf(apitest.AsOfProject)))
 	return w
 }
 
@@ -264,6 +269,9 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handle
 	if recorded := RecordResult(t, handler, w.Parent, apitest.ResultBody("k1", "fail", apitest.NewHeadCommit, map[string]any{"failed": 1})); recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result after the cut: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
+	daemon := apitest.DaemonSessionOf(apitest.AsOfProject)
+	apitest.PutStepOK(t, handler, w.Parent, w.startedStep, apitest.ImplementerEnd(daemon, "passed", apitest.StepEnd))
+	apitest.PutStepOK(t, handler, w.Parent, uuid.NewString(), apitest.ImplementerStart(daemon))
 	apitest.UnmarkDeleted(t, database, w.withdrawn)
 	for _, document := range [apitest.AsOfDocumentsRemoved]string{w.Removed} {
 		if removed := apitest.RemoveDocument(t, handler, document); removed.Code != http.StatusNoContent {
