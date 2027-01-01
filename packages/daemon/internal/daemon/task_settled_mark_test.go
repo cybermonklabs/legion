@@ -58,8 +58,9 @@ func TestEachReadOfTheWorkflowRecordsWhetherAWorkersTaskIsSettled(t *testing.T) 
 		{"a report that was applied", reported(report.Applied), false},
 		{"the same report again", reported(report.Applied), false},
 		{"a report that was returned", reported(report.Returned), true},
+		{"a workflow without the attempt, whose task was open", dispatch.WorkflowAttempt{ID: "another"}, true},
 		{"another attempt that took the task over", dispatch.WorkflowAttempt{ID: run}, false},
-		{"a workflow without the attempt", dispatch.WorkflowAttempt{ID: "another"}, false},
+		{"a workflow without the attempt, whose task was settled", dispatch.WorkflowAttempt{ID: "another"}, false},
 	} {
 		if err := w.settleTaskDeliveries(t.Context(), dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{read.attempt}}); err != nil {
 			t.Fatalf("%s: settle the task's launches: %v", read.name, err)
