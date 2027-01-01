@@ -341,6 +341,9 @@ func TestTheOwnersOfADaysDocumentsHoldTheirSlugs(t *testing.T) {
 		{"the last issue alone holds a slug of the day", order[3], []string{"b.md"}, []string{"a.md"},
 			weighted("key", 3, 0.8, mixKeyWeight{Key: "GONE-1", Weight: 0.2}),
 			weighted("slug", 2, 0, mixKeyWeight{Key: "a-md", Weight: 0.6}, mixKeyWeight{Key: "b-md", Weight: 0.4})},
+		{"the day names more issues than the copy holds", order[0], []string{"a.md", "b.md", "c.md"}, []string{"a.md", "b.md", "c.md"}, gone("key", 9), gone("slug", 3)},
+		{"the day's named issues take every issue of the copy, and others were read beside them", order[0], []string{"a.md", "b.md", "c.md"}, []string{"a.md", "b.md", "c.md"},
+			weighted("key", 9, 0.4, mixKeyWeight{Key: "GONE-1", Weight: 0.15}, mixKeyWeight{Key: "GONE-2", Weight: 0.15}, mixKeyWeight{Key: "GONE-3", Weight: 0.15}, mixKeyWeight{Key: "GONE-4", Weight: 0.15}), gone("slug", 3)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -350,7 +353,7 @@ func TestTheOwnersOfADaysDocumentsHoldTheirSlugs(t *testing.T) {
 			const draws = 4000
 			_, unsent := drawDocReads(t, plan(readRoute(http.MethodGet, docReadRoute, 2*mixRefuseAbove, tc.owner, tc.slugs)), name, 3, draws)
 			if share := shareOf(len(unsent), draws); share > 0.005 {
-				t.Errorf("%.3f of the day's reads found no document, though three issues of the copy can carry them all", share)
+				t.Errorf("%.3f of the day's reads found no document, though the issues of the copy can carry them all", share)
 			}
 		})
 	}

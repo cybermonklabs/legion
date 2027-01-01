@@ -632,6 +632,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
 
    - Document reads couple owner/slug marginals over held pairs; *summary.json.mix.documents* reports feasible mass, deficit and offered/sent counts.
      The stand-ins for a day's owners and slugs that the copy lacks are chosen together, so that the chosen owners hold the chosen slugs.
+     If the day names more owners than the copy holds, several of them share one stand-in.
 
    - `--create-project KEY` (`loadgen run`: `-mix-create-project KEY`) moves only issue creates.
      Prepare the copy project and memberships before the window.

@@ -1942,12 +1942,15 @@ case $verb in
       # The copy's record in the runner, which replay-mix reads the copy's multiple and source from:
       # FAKE_COPY_MULTIPLE, 10 unless set, FAKE_COPY_SOURCE, a dump's copy unless set, its file_search
       # FAKE_COPY_FILE_SEARCH, its ready_at FAKE_COPY_READY_AT and, with FAKE_COPY_PROBES, its probe
-      # projects, each absent unless set. The real
+      # projects, each absent unless set. FAKE_COPY_TIMES_PUT gives it the ready_at and the finished_at
+      # of the record that the run put there. The real
       # loadgen plans on the whole record, so FAKE_REAL_PLAN gives it the one that the run staged.
       "cat /work/copy/copy.json") [ -z "${FAKE_REAL_PLAN:-}" ] || exec cat -- "$FAKE_DIR/runner/work/copy/copy.json"
         jq -cn --argjson m "${FAKE_COPY_MULTIPLE:-10}" --arg k "${FAKE_COPY_SOURCE:-dump}" --arg r "${FAKE_COPY_READY_AT:-}" --arg f "${FAKE_COPY_FILE_SEARCH:-}" --arg p "${FAKE_COPY_PROBES:-}" \
+          --arg put "$([ -z "${FAKE_COPY_TIMES_PUT:-}" ] || cat -- "$FAKE_DIR/runner/work/copy/copy.json")" \
           '{schema: 1, copy_id: "cp-fake-1", multiple: $m, source: {kind: $k}} + (if $r == "" then {} else {ready_at: $r} end) + (if $f == "" then {} else {file_search: $f} end)
-            + (if $p == "" then {} else {probe: {projects: ["PROBEA", "PROBEB"]}} end)' ;;
+            + (if $p == "" then {} else {probe: {projects: ["PROBEA", "PROBEB"]}} end)
+            + (if $put == "" then {} else $put | fromjson | {ready_at, finished_at} | with_entries(select(.value != null)) end)' ;;
       "cat /work/copy/copy-fills.json")
         [ "${FAKE_COPY_FILLS:-}" != missing ] || exit 1
         jq -cn --arg id "$(jq -r .data.run "$lockf")" --arg bad "${FAKE_COPY_FILLS:-}" '
@@ -4702,7 +4705,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL FAKE_MIGRATE_FAIL_JOBS FAKE_MIGRATE_FAIL_REASON FAKE_MIGRATE_KILLED FAKE_MIGRATE_LOG FAKE_SERVER_IMAGE FAKE_PVCS FAKE_PVCS_FILE \
   FAKE_QUOTA_JSON FAKE_QUOTA_FORBIDDEN \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
-  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_COPY_PROBES FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
+  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_COPY_PROBES FAKE_COPY_TIMES_PUT FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
@@ -9166,7 +9169,9 @@ visibility_before_the_run() {
 # its third ends with the pod. dispatch-quiet logs one line and then nothing, and its follow does not
 # end with the pod. dispatch-anew's container ends, and the one that replaces it logs too.
 # dispatch-last's follow is silent before the last line of a pod that is gone when it is asked about,
-# so a note names it. dispatch-halted's follow says that the server was stopped, which ends the run.
+# so a note names it. No nap ends before each first follow has brought its pod's first lines, since a
+# follow that is stopped before then starts again with no position. dispatch-halted's follow says that
+# the server was stopped, which ends the run.
 # Then the two streams of a shape run, item 2's and the prewarm's, whose first follows fall silent.
 # A nap is so short here that a slow machine starts a sound follow once more, so the note's counts of
 # dispatch-busy and dispatch-late have a least value and no exact one.
@@ -9182,7 +9187,7 @@ followed_logs_check() {
   followed_wait() {
     for ((tries = 0; tries < 200; tries++)); do
       ! "${@:2}" || return 0
-      sleep 0.05
+      "$real_sleep" 0.05
     done
     fail "$1: $(grep -F ' server-log-read ' "$fake/kubectl.log" | tail -n 20)"
   }
@@ -9209,6 +9214,8 @@ followed_logs_check() {
     }
     followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-anew=1 dispatch-last=1 dispatch-late=waiting
     replay_logs_follow followed "$dir/step"
+    followed_begun() { grep -q '^[1-9]' "$dir/run/tmp/follow-followed-dispatch-busy" && [ -s "$dir/run/tmp/follow-followed-dispatch-quiet" ] && [ -s "$dir/run/tmp/follow-followed-dispatch-anew" ] && [ -s "$dir/run/tmp/follow-followed-dispatch-last" ]; } 2>/dev/null
+    followed_wait "the first follows of the pods' logs did not bring their first lines" followed_begun
     followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-anew=2 dispatch-late=waiting
     followed_line 2026-12-28T10:00:09.000000001 2 >>"$fake/livelog.dispatch-anew"
     : >"$tmp/followed-logs/ask"
@@ -16061,7 +16068,7 @@ no_create || fail "a refused shape --base-build created something"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "a refused shape --base-build ran the tool: $(cat "$fake/scratch-sql-calls")"
 
 printf '%s\n' '{"version":10,"done":false}' >"$fake/tree-fill"
-run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${base_args[@]}"
+FAKE_COPY_TIMES_PUT=1 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${base_args[@]}"
 ((RC == 0)) || fail "shape --base-build exited $RC: $(cat "$tmp/out")"
 { [ "$(jq -c '[.ended, .bound_seconds]' "$fake/runner/work/steps/shape/tree-fill-wait.json")" = '["bound",0]' ] && grep -qF "the copy's finished_at 2026-12-20T05:00:00Z + 24 h" "$tmp/out"; } ||
   fail "shape --base-build on a copy.json with no ready_at did not bound its wait for the display tree fill from finished_at: $(cat "$fake/runner/work/steps/shape/tree-fill-wait.json" 2>&1) $(grep -F 'display tree fill' "$tmp/out")"

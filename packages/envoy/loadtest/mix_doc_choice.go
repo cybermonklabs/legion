@@ -31,15 +31,14 @@ func chooseMixDocs(ownerSpread, slugSpread mixKeySpread, owners []string, docs m
 	for i, owner := range owners {
 		at[owner] = i
 	}
-	var away []string
+	var away []mixKeyWeight
 	rest := eachMixDocTop(ownerSpread, func(key string, w float64) {
 		if i, held := at[key]; held {
 			c.room[i] += w
 			c.named[i] = true
 			return
 		}
-		away = append(away, key)
-		c.places = append(c.places, w)
+		away = append(away, mixKeyWeight{Key: key, Weight: w})
 	})
 	free := 0
 	for i, named := range c.named {
@@ -51,11 +50,20 @@ func chooseMixDocs(ownerSpread, slugSpread mixKeySpread, owners []string, docs m
 			c.unnamed[j]++
 		}
 	}
-	if len(away) > free {
-		away, c.places = away[:free], c.places[:free]
+	keysAt := make([][]string, min(len(away), free))
+	tailFrom, tailPlaces := len(keysAt), min(spreadRest(ownerSpread), free-len(keysAt))
+	if tailPlaces == 0 {
+		tailFrom, tailPlaces = 0, min(spreadRest(ownerSpread), free)
 	}
-	if n := min(spreadRest(ownerSpread), free-len(away)); n > 0 {
-		c.places = append(c.places, slices.Repeat([]float64{rest / float64(n)}, n)...)
+	c.places = make([]float64, max(len(keysAt), tailFrom+tailPlaces))
+	if free > 0 {
+		for k, kw := range away {
+			keysAt[k%free] = append(keysAt[k%free], kw.Key)
+			c.places[k%free] += kw.Weight
+		}
+	}
+	for k := range tailPlaces {
+		c.places[tailFrom+k] += rest / float64(tailPlaces)
 	}
 	for _, w := range c.places {
 		c.loose += w
@@ -134,9 +142,12 @@ func chooseMixDocs(ownerSpread, slugSpread mixKeySpread, owners []string, docs m
 		if i < 0 {
 			continue
 		}
-		if k < len(away) {
-			population.stand[away[k]] = owners[i]
-		} else {
+		if k < len(keysAt) {
+			for _, key := range keysAt[k] {
+				population.stand[key] = owners[i]
+			}
+		}
+		if k >= tailFrom && k < tailFrom+tailPlaces {
 			population.tail = append(population.tail, owners[i])
 		}
 	}
