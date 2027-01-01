@@ -440,7 +440,7 @@ const server = Bun.serve({
     if (pathname === FILE_ROUND_TRIP && request.method === "POST") {
       return roundTrip(Buffer.from(body.file as string, "base64").toString("utf8"), body);
     }
-    if (pathname === "/api/v1/issues/DSP-2" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-2" && request.method === "GET") {
       return Response.json(blocksIssue);
     }
     if (pathname === "/api/v1/artifacts/doc-2/text") {
@@ -454,7 +454,7 @@ const server = Bun.serve({
         ...(searchParams.get("blocks") === "true" ? { blocks: listed } : {}),
       });
     }
-    if (pathname === "/api/v1/issues/DSP-5" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-5" && request.method === "GET") {
       return Response.json(codeIssue);
     }
     if (pathname === "/api/v1/artifacts/doc-5/text") {
@@ -514,16 +514,16 @@ const server = Bun.serve({
         advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },
       });
     }
-    if (pathname === "/api/v1/issues/DSP-3" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-3" && request.method === "GET") {
       return Response.json(olderServerIssue);
     }
-    if (pathname === "/api/v1/issues/DSP-6" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-6" && request.method === "GET") {
       return Response.json(beforeDueDatesIssue);
     }
     if (pathname === "/api/v1/issues/DSP-3/events" || pathname === "/api/v1/issues/DSP-6/events") {
       return Response.json([]);
     }
-    if (pathname === "/api/v1/issues/DSP-4" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-4" && request.method === "GET") {
       return Response.json({
         ...olderServerIssue,
         key: "DSP-4",
@@ -561,7 +561,7 @@ const server = Bun.serve({
     ) {
       return Response.json({ node: { kind: "issue", id: "DSP-3" }, edges: [], members: [] });
     }
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json(issue);
     }
     if (pathname === "/api/v2/projects" && request.method === "POST") {
@@ -960,6 +960,80 @@ const RESULT_ARGV = [
 
 describe("the dispatch CLI", () => {
   test.each([
+    ["set", ["--name", "First evaluation"], { name: "First evaluation" }],
+    ["done", [], { done: true }],
+    ["reopen", [], { done: false }],
+    ["due", ["--due-date", "2030-04-05"], { due_date: "2030-04-05" }],
+    ["remove", [], null],
+  ] as const)(
+    "an older Dispatch server refuses milestone %s without claiming a write",
+    async (action, options, fields) => {
+      const path = "/api/v2/issues/DSP-1";
+      const ordinary = leastAnswerFor("PATCH", path);
+      if (ordinary === undefined) throw new Error("the ordinary issue PATCH answer is missing");
+      const submitted: unknown[] = [];
+      const fetchImpl: typeof fetch = Object.assign(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          if (request.method !== "PATCH" || new URL(request.url).pathname !== path)
+            return fetch(request);
+          submitted.push(await request.json());
+          const key = request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "";
+          expect(key).not.toBe("");
+          return Response.json(
+            { ...(ordinary.body as object), key: "DSP-1", title: "Native workspace" },
+            { status: 200, headers: { [IDEMPOTENCY_KEY_HEADER]: key } }
+          );
+        },
+        { preconnect: fetch.preconnect }
+      );
+      const result = await run(
+        ["milestone", action, "--issue", "DSP-1", "--id", "first-eval", ...options],
+        omp,
+        "",
+        { fetchImpl }
+      );
+      expect(result).toEqual({
+        code: 1,
+        stdout: "This Dispatch server does not support milestones yet, so nothing was saved.\n",
+        stderr: "",
+      });
+      expect(submitted).toEqual([
+        expect.objectContaining({ milestones: { "first-eval": fields } }),
+      ]);
+    }
+  );
+
+  test("an older Dispatch server refuses milestone list without printing the query choices", async () => {
+    const fetched: string[] = [];
+    const detail =
+      "include takes blocks, comment_count, open_asks, children, progress, design_gates, reach, " +
+      "referenced_by_count, legion, blocker_evidence, plan_needs, pull_request, approval_gate, " +
+      'conversation_nodes, check_in, check_in_reminders; "milestones" is none of them';
+    const fetchImpl: typeof fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        const url = new URL(request.url);
+        if (request.method !== "GET" || url.pathname !== "/api/v2/issues/DSP-1")
+          return fetch(request);
+        fetched.push(url.searchParams.get("include") ?? "");
+        return Response.json(
+          { code: "INVALID_QUERY", error: detail, detail, status: 400, title: "Bad Request" },
+          { status: 400, headers: { "Content-Type": "application/problem+json" } }
+        );
+      },
+      { preconnect: fetch.preconnect }
+    );
+    const result = await run(["milestone", "list", "--issue", "DSP-1"], omp, "", { fetchImpl });
+    expect(result).toEqual({
+      code: 1,
+      stdout: "This Dispatch server does not support milestones yet, so nothing was saved.\n",
+      stderr: "",
+    });
+    expect(fetched).toEqual(["milestones"]);
+  });
+
+  test.each([
     ["no", false],
     ["yes", true],
   ] as const)(
@@ -1062,7 +1136,7 @@ describe("the dispatch CLI", () => {
               name: "notes.md",
             });
           }
-          if (path === "/api/v1/issues/DSP-1") return Response.json(issue);
+          if (path === "/api/v2/issues/DSP-1") return Response.json(issue);
           throw new Error(`unexpected ${request.method} ${path}`);
         }) as typeof fetch;
         const argv =
@@ -2992,7 +3066,7 @@ describe("the dispatch CLI", () => {
         return Response.json({ ...((await answer.json()) as object), ...changed });
       }) as typeof fetch;
     const answering = (changed: Record<string, string>) =>
-      changing("/api/v1/issues/DSP-3", changed);
+      changing("/api/v2/issues/DSP-3", changed);
 
     test("is printed in a visible form", async () => {
       const { code, stdout, stderr } = await run(read, omp, "", {
@@ -3076,7 +3150,7 @@ describe("the dispatch CLI", () => {
             return new Response(stored, { headers: { "Content-Type": "text/plain" } });
           }
           const answer = await fetch(request);
-          if (pathname !== "/api/v1/issues/DSP-5") return answer;
+          if (pathname !== "/api/v2/issues/DSP-5") return answer;
           const issue = (await answer.json()) as { artifacts: object[] };
           const artifacts = issue.artifacts.map((artifact) => ({
             ...artifact,
@@ -3191,7 +3265,7 @@ describe("the dispatch CLI", () => {
         "Dispatch read DSP-3 without its advances: this Dispatch server predates priorities, so nothing was sent; upgrade the server"
       );
       expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
-        "GET /api/v1/issues/DSP-3",
+        "GET /api/v2/issues/DSP-3",
       ]);
     }
   });
@@ -3550,7 +3624,7 @@ describe("the dispatch CLI", () => {
       "t-1 table (sha256:t; 0 comments, 1 ask): | # | Line | | | --- | --- | --- | | 1 | Backfill | extra |",
     ];
 
-    const reads = ["/api/v1/issues/DSP-2", "/api/v1/artifacts/doc-2/text"];
+    const reads = ["/api/v2/issues/DSP-2", "/api/v1/artifacts/doc-2/text"];
 
     test("lists block ids, tokens, anchors, opening words, one-line attributes and table entries", async () => {
       const { code, stdout } = await run(["doc-read", "--issue", "DSP-2", "--blocks"], omp);
@@ -3602,7 +3676,7 @@ describe("the dispatch CLI", () => {
       expect(stdout).toBe(
         "chart.png is an uploaded image, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.\n"
       );
-      expect(requests.map((request) => request.path)).toEqual(["/api/v1/issues/DSP-2"]);
+      expect(requests.map((request) => request.path)).toEqual(["/api/v2/issues/DSP-2"]);
     });
 
     test("refuses a conversation's upload, naming it, as it refuses an issue's", async () => {

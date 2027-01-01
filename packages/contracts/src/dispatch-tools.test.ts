@@ -101,6 +101,7 @@ const validCalls = {
   dispatch_issue_update: { issue: "DSP-1", status: "in_progress" },
   dispatch_issue_blocker_add: specFor("dispatch_issue_blocker_add").example,
   dispatch_issue_blocker_remove: specFor("dispatch_issue_blocker_remove").example,
+  dispatch_milestone: specFor("dispatch_milestone").example,
   dispatch_claim: { issue: "DSP-1" },
   dispatch_ask: specFor("dispatch_ask").example,
   dispatch_edit_ask: { ...specFor("dispatch_edit_ask").example, multiple: false, urgency: "high" },

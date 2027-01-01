@@ -1,7 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENCY_KEY_PATTERN } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
-import { leastAnswerFor } from "../../test/route-answers";
+import {
+  answersOf,
+  instance,
+  leastAnswerFor,
+  milestonePatchBody,
+  routeOf,
+} from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { DISPATCH_WRITE_RETRY, DispatchClient } from "../dispatch-http";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
@@ -39,10 +45,43 @@ const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "unfollowAsk",
   "writePersonWait",
 ] satisfies ClientMethod[];
-const STATUS_CHANGES: readonly string[] = [
-  "changeIssueStatus",
-  "dryRunStatusChange",
-] satisfies ClientMethod[];
+const PATCH_ISSUE = "PATCH /api/v2/issues/{key}";
+
+function issuePatchResponse(path: string, body: RequestInit["body"]): Response {
+  if (typeof body !== "string") throw new Error(`${PATCH_ISSUE} needs a JSON body`);
+  const input = JSON.parse(body) as {
+    readonly milestones?: Readonly<Record<string, { readonly name?: string } | null>>;
+    readonly include_children?: boolean;
+    readonly unlink_children?: boolean;
+    readonly include_parent?: boolean;
+    readonly dry_run?: boolean;
+  };
+  const statusChange =
+    input.include_children || input.unlink_children || input.include_parent || input.dry_run;
+  const component =
+    input.milestones !== undefined
+      ? "IssueMilestoneAnswer"
+      : statusChange
+        ? "StatusChangeAnswer"
+        : "IssuePatchAnswerWithWriteAdvice";
+  const [answer] = answersOf(PATCH_ISSUE, component);
+  if (answer === undefined) throw new Error(`${PATCH_ISSUE} declares no ${component} answer`);
+  if (input.milestones === undefined) {
+    return Response.json(instance(answer.schema, "least", 0, answer.held), {
+      status: answer.status,
+    });
+  }
+  const entries = Object.entries(input.milestones);
+  const [entry] = entries;
+  if (entry === undefined || entries.length !== 1) {
+    throw new Error("A milestone client call must change one milestone");
+  }
+  const [id, fields] = entry;
+  const key = decodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
+  return Response.json(milestonePatchBody(answer, "least", key, id, fields), {
+    status: answer.status,
+  });
+}
 
 // If this test fails because it is brittle, delete it.
 test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH and each PUT and DELETE that Dispatch keys under a key, every POST, PATCH, ask state and claim answered", async () => {
@@ -74,9 +113,11 @@ test("every DispatchClient method reaches Dispatch through its one request funct
               ? JSON.parse(init.body)
               : undefined,
         });
-        const written = isAnswered(method)
-          ? leastAnswerFor(method, path, STATUS_CHANGES.includes(name) ? 1 : 0)
-          : undefined;
+        if (!isAnswered(method)) return Response.json({});
+        if (method === "PATCH" && routeOf(method, path) === PATCH_ISSUE) {
+          return issuePatchResponse(path, init?.body);
+        }
+        const written = leastAnswerFor(method, path);
         return written === undefined
           ? Response.json({})
           : Response.json(written.body, { status: written.status });
