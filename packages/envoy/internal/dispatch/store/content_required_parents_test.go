@@ -23,11 +23,12 @@ var storeMissingSource = map[string]string{
 	"messages": `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'stored later')`,
 }
 
-// TestARowOfAMissingSourceIsClosedUntilTheSourceIsStored writes rows that name a source that nobody stores, and stored
+// TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource writes rows that name a source that nobody stores, and stored
 // rows that come to name one. Each save is taken. The row holds the mark that no reader has among their projects, and it
-// counts as complete. Once the source is stored in the same transaction, the row has the source's project and no mark. An
-// issue's insert need not reach the row in this stage, so there the row is stamped once more.
-func TestARowOfAMissingSourceIsClosedUntilTheSourceIsStored(t *testing.T) {
+// counts as complete. Then the source is stored in the same transaction, and the next stamp of the row gives it the source's
+// project and no mark. The insert of an issue, a document, a comment or a message stamps no such row, so the row is written
+// once more there. The insert of any other source stamps it at once.
+func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	facts.LoadHandWrittenRows(t, database.Pool)
@@ -303,7 +304,8 @@ func missingSourceClosesRow(t *testing.T, database *Store, table, source, id str
 	run(statement, values...)
 	want("without its source", true, false)
 	run(source, id)
-	run("update " + relation + " set " + key + " = " + key + " where exists (select from issues where key = '" + id + "')")
+	run("update " + relation + " set " + key + " = " + key + " where '" + id + "' in (select key from issues" +
+		" union all select id::text from artifacts union all select id::text from comments union all select id::text from messages)")
 	want("beside its source", false, true)
 }
 

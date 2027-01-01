@@ -545,102 +545,6 @@ func TestRunReadinessKeepsAnUnrelatedDeadlineAfterAMissingPull(t *testing.T) {
 	}
 }
 
-func TestReadinessRetriesPendingMergeabilityEarlyOnce(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	r, fake := newReadinessTestReconcile(t)
-	fake.pulls = []map[string]any{readinessTestPull("UNKNOWN", "base")}
-	fake.direct[7] = fake.pulls[0]
-	primeReadiness(t, r)
-	if stored := readGitHubReadinessTest(t, r); stored["mergeability_pending"] != true {
-		t.Fatalf("initial listing did not store pending mergeability: %v", stored)
-	}
-	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
-		set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(clock_timestamp() - interval '10 seconds')),
-			github_readiness_fence = jsonb_set(coalesce(github_readiness_fence, '{}'), '{pending_merge_at}',
-				to_jsonb(clock_timestamp() - interval '10 seconds'))
-		where repo = 'acme/widgets' and number = 7`); err != nil {
-		t.Fatal(err)
-	}
-	now, err := r.windowClock(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
-		heldDurable: heldDurable{tuning: tuningFor(t)}}
-	body := windowPullRequestBody("edited", 7, "head-7", now.UTC().Format(time.RFC3339Nano), 1, 2, 1)
-	body["changes"] = map[string]any{"title": map[string]any{"from": "the old title"}}
-	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "pending-title-edit", "pr.7", "pull_request", body)); err != nil {
-		t.Fatal(err)
-	}
-	before := fake.initialReads[7]
-	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := fake.initialReads[7] - before; got != 1 {
-		t.Fatalf("the invalidation did not read ongoing mergeability, got %d by-number reads", got)
-	}
-	if at, err := r.nextPendingGitHubReadiness(ctx); err != nil || at.IsZero() || at.After(r.clock.Now().Add(7*time.Second)) {
-		t.Fatalf("the early event moved the deadline of the first pending answer, got %s, %v", at, err)
-	}
-	for i, step := range []struct {
-		age  time.Duration
-		want int
-	}{{10 * time.Second, 0}, {16 * time.Second, 1}, {16 * time.Second, 0}, {5*time.Minute + time.Second, 1}} {
-		if i == 3 {
-			fake.direct[7] = readinessTestPull("MERGEABLE", "base")
-		}
-		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
-			set github_readiness = jsonb_set(github_readiness, '{read_at}',
-				to_jsonb(clock_timestamp() - $1::interval)), github_readiness_invalidated_at = null,
-				github_readiness_fence = jsonb_set(github_readiness_fence, '{pending_merge_at}',
-					to_jsonb(clock_timestamp() - $1::interval), false)
-			where repo = 'acme/widgets' and number = 7`, step.age); err != nil {
-			t.Fatal(err)
-		}
-		before := fake.initialReads[7]
-		if _, err := r.refreshGitHubReadiness(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if got := fake.initialReads[7] - before; got != step.want {
-			t.Fatalf("attempt %d: %d by-number reads after %s, want %d", i+1, got, step.age, step.want)
-		}
-	}
-	if held := readGitHubReadinessTest(t, r); held["conflict"] != "MERGEABLE" || held["mergeability_pending"] == true {
-		t.Fatalf("the five-minute fallback did not store settled mergeability: %v", held)
-	}
-}
-
-func TestReadinessRetriesPendingNonCandidateOnce(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	r, fake := newReadinessTestReconcile(t)
-	p := readinessTestPull("UNKNOWN", "base")
-	p["reviewDecision"] = "REVIEW_REQUIRED"
-	fake.pulls, fake.direct[7] = []map[string]any{p}, p
-	primeReadiness(t, r)
-	if held := readGitHubReadinessTest(t, r); held["mergeability_pending"] != true || held["non_candidate"] != true {
-		t.Fatalf("control: expected a non-candidate with pending mergeability, got %v", held)
-	}
-	for _, step := range []struct {
-		age  time.Duration
-		want int
-	}{{16 * time.Second, 0}, {5*time.Minute + time.Second, 1}, {5*time.Minute + time.Second, 0}} {
-		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
-			set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(clock_timestamp() - $1::interval))
-			where repo = 'acme/widgets' and number = 7`, step.age); err != nil {
-			t.Fatal(err)
-		}
-		before := fake.initialReads[7]
-		if _, err := r.refreshGitHubReadiness(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if got := fake.initialReads[7] - before; got != step.want {
-			t.Fatalf("after %s, got %d by-number reads, want %d", step.age, got, step.want)
-		}
-	}
-}
-
 func TestReadinessWakesForLandingWhenOrdinaryPassDiscoversABase(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -931,19 +835,18 @@ func TestReadinessResumesPendingMergeabilityAfterRestart(t *testing.T) {
 	}
 	releaseSlot()
 
-	var pendingAt time.Time
+	var deadline time.Time
 	var fenceHead string
 	err = first.pool.QueryRow(ctx, `update pull_request_window_facts
 		set github_readiness_fence = coalesce(github_readiness_fence, '{}') ||
-			jsonb_build_object('head', github_readiness->'head', 'pending_merge_at',
-				(github_readiness->>'read_at')::timestamptz - interval '5 seconds')
+			jsonb_build_object('head', github_readiness->'head', 'retry', true, 'retries', 1, 'retry_at',
+				(github_readiness->>'read_at')::timestamptz + interval '10 seconds')
 		where repo = 'acme/widgets' and number = 7
-		returning (github_readiness_fence->>'pending_merge_at')::timestamptz,
-			github_readiness_fence->>'head'`).Scan(&pendingAt, &fenceHead)
+		returning (github_readiness_fence->>'retry_at')::timestamptz,
+			github_readiness_fence->>'head'`).Scan(&deadline, &fenceHead)
 	if err != nil {
 		t.Fatalf("persist the pending mergeability fence: %v", err)
 	}
-	deadline := pendingAt.Add(15 * time.Second)
 	observation := func() mergewindow.GitHubReadiness {
 		t.Helper()
 		var got mergewindow.GitHubReadiness
@@ -958,9 +861,9 @@ func TestReadinessResumesPendingMergeabilityAfterRestart(t *testing.T) {
 		initial.Head != "head-7" || initial.Base != "base" || initial.BaseRef != "main" || initial.Review != "APPROVED" || initial.NonCandidate {
 		t.Fatalf("control: expected pending mergeability for approved head-7 against main at base, got %+v", initial)
 	}
-	if fenceHead != initial.Head || initial.ReadAt.Sub(pendingAt) != 5*time.Second {
-		t.Fatalf("control: fence head=%q at %s, want %q five seconds before the current observation at %s",
-			fenceHead, pendingAt, initial.Head, initial.ReadAt)
+	if fenceHead != initial.Head || deadline.Sub(initial.ReadAt) != 10*time.Second {
+		t.Fatalf("control: fence head=%q retry at %s, want %q ten seconds after the current observation at %s",
+			fenceHead, deadline, initial.Head, initial.ReadAt)
 	}
 
 	counts := func() (byNumber, listings int) {
@@ -1062,11 +965,11 @@ func TestReadinessResumesPendingMergeabilityAfterRestart(t *testing.T) {
 			update pull_request_window_facts set
 				github_readiness = jsonb_set(github_readiness, '{read_at}',
 					to_jsonb((github_readiness->>'read_at')::timestamptz - age.delta)),
-				github_readiness_fence = jsonb_set(github_readiness_fence, '{pending_merge_at}',
-					to_jsonb((github_readiness_fence->>'pending_merge_at')::timestamptz - age.delta))
+				github_readiness_fence = jsonb_set(github_readiness_fence, '{retry_at}',
+					to_jsonb((github_readiness_fence->>'retry_at')::timestamptz - age.delta))
 			from age where repo = 'acme/widgets' and number = 7
 			returning statement_timestamp(),
-				(github_readiness_fence->>'pending_merge_at')::timestamptz + interval '15 seconds',
+				(github_readiness_fence->>'retry_at')::timestamptz,
 				(github_readiness->>'read_at')::timestamptz + interval '15 seconds'`,
 			deadline).Scan(&dbNow, &elapsedDeadline, &fallback)
 		if err != nil || !elapsedDeadline.Before(dbNow) || !fallback.After(dbNow) {
@@ -1135,7 +1038,7 @@ func TestReadinessRetriesWhenPendingMergeSettlesWithoutRules(t *testing.T) {
 		t.Helper()
 		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness =
 			jsonb_set(github_readiness, '{read_at}', to_jsonb(clock_timestamp() - interval '6 minutes')),
-			github_readiness_fence = jsonb_set(github_readiness_fence - 'head_repair_at', '{pending_merge_at}',
+			github_readiness_fence = jsonb_set(github_readiness_fence - 'head_repair_at', '{retry_at}',
 				to_jsonb(clock_timestamp() - interval '6 minutes'), false)
 			where repo = 'acme/widgets' and number = 7`); err != nil {
 			t.Fatal(err)
@@ -1372,9 +1275,9 @@ func (rig *readinessRunTest) ageReadinessFacts(t *testing.T, d time.Duration) {
 				jsonb_set(github_readiness, '{read_at}', to_jsonb((github_readiness->>'read_at')::timestamptz - $1::interval))
 				else github_readiness end,
 			github_readiness_fence = case when github_readiness_fence is not null then
-				(github_readiness_fence - 'head_repair_at' - 'pending_merge_at') || jsonb_strip_nulls(jsonb_build_object(
+				(github_readiness_fence - 'head_repair_at' - 'retry_at') || jsonb_strip_nulls(jsonb_build_object(
 					'head_repair_at', (github_readiness_fence->>'head_repair_at')::timestamptz - $1::interval,
-					'pending_merge_at', (github_readiness_fence->>'pending_merge_at')::timestamptz - $1::interval))
+					'retry_at', (github_readiness_fence->>'retry_at')::timestamptz - $1::interval))
 				end,
 			github_readiness_invalidated_at = github_readiness_invalidated_at - $1::interval
 		where repo = 'acme/widgets';
@@ -1587,29 +1490,6 @@ func setReadinessPeriod(t *testing.T, r *WindowReconcile, census, read string) {
 		where repo = 'acme/widgets' and number = 7`); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func ageReadinessRuleCarry(t *testing.T, r *WindowReconcile, by time.Duration) {
-	t.Helper()
-	if len(r.readinessRuleCarry) == 0 {
-		t.Fatal("control: the pass before carried no branch rules")
-	}
-	for key, result := range r.readinessRuleCarry {
-		result.started = result.started.Add(-by)
-		r.readinessRuleCarry[key] = result
-	}
-}
-
-func readinessCarriedRulesAt(t *testing.T, r *WindowReconcile) time.Time {
-	t.Helper()
-	var at time.Time
-	for _, result := range r.readinessRuleCarry {
-		at = result.started
-	}
-	if at.IsZero() {
-		t.Fatal("control: the pass before carried no branch rules")
-	}
-	return at
 }
 
 func TestReadinessRepairReadsTheRollupOfAPendingNativeReviewPolicyPull(t *testing.T) {
@@ -1906,79 +1786,46 @@ func TestReadinessDoesNotRereadAServedReviewPolicyPullBesideAMissingOne(t *testi
 
 func TestReadinessReadsEachOfFortyOneReviewPolicyPullsOnce(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		between func(*testing.T, *WindowReconcile, *windowTestGitHub)
-		rules   int64
-	}{
-		{"within five minutes of the rules read", func(*testing.T, *WindowReconcile, *windowTestGitHub) {}, 1},
-		{"five minutes after the rules read", func(t *testing.T, r *WindowReconcile, _ *windowTestGitHub) {
-			ageReadinessRuleCarry(t, r, windowReadinessSweepInterval)
-		}, 2},
-		{"after a policy change during the pass", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
-			rulesAt := readinessCarriedRulesAt(t, r)
-			var changed atomic.Bool
-			fake.mu.Lock()
-			defer fake.mu.Unlock()
-			fake.readinessQueryTime = func(string, string) {
-				if !changed.CompareAndSwap(false, true) {
-					return
-				}
-				if _, err := r.pool.Exec(t.Context(), `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
-					values ('acme/widgets', 999, $1::timestamptz + interval '1 microsecond', '{"action": "deleted", "id": 999}')`,
-					rulesAt); err != nil {
-					t.Error(err)
-				}
-			}
-		}, 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			more := make([]int, 0, windowRepairReads)
-			for number := 8; number < 8+windowRepairReads; number++ {
-				more = append(more, number)
-			}
-			last := more[len(more)-1]
-			r, fake := primeNativeReviewPolicyPull(t, "MERGEABLE", more...)
-			if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts
-				set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(`+staleReadinessRead+`)),
-					github_readiness_fence = case when number = $1 then coalesce(github_readiness_fence, '{}'::jsonb) ||
-						jsonb_build_object('head_repair_at', clock_timestamp() - interval '6 minutes') else github_readiness_fence end
-				where repo = 'acme/widgets'`, last); err != nil {
-				t.Fatal(err)
-			}
-			var rules atomic.Int64
-			fake.mu.Lock()
-			fake.readinessRuleTime = func(string) { rules.Add(1) }
-			before := maps.Clone(fake.initialReads)
-			fake.mu.Unlock()
-			for pass := range 2 {
-				if pass == 1 {
-					tc.between(t, r, fake)
-				}
-				if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
-					t.Fatalf("pass %d: %v", pass, err)
-				}
-			}
-			var current bool
-			if err := r.pool.QueryRow(t.Context(), `select coalesce(jsonb_typeof(f.github_readiness->'rules') = 'object'
-					and jsonb_typeof(f.github_readiness->'head_checks') = 'object'
-					and (f.github_readiness#>>'{rules,policy_at}')::timestamptz
-						is not distinct from (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = f.repo)
-					and (f.github_readiness->>'read_at')::timestamptz > `+readinessCensusAt+`, false)
-				from pull_request_window_facts f where f.repo = 'acme/widgets' and f.number = $1`, last).Scan(&current); err != nil || !current {
-				t.Errorf("#%d holds no fresh rules and head checks read under the current policy: %t, %v", last, current, err)
-			}
-			fake.mu.Lock()
-			defer fake.mu.Unlock()
-			for _, number := range append([]int{7}, more...) {
-				if got := fake.initialReads[number] - before[number]; got != 1 {
-					t.Errorf("two repairs read #%d %d times, want 1", number, got)
-				}
-			}
-			if rules.Load() != tc.rules {
-				t.Errorf("two repairs of %d review-policy pulls read the rules %d times, want %d", 1+len(more), rules.Load(), tc.rules)
-			}
-		})
+	more := make([]int, 0, windowRepairReads)
+	for number := 8; number < 8+windowRepairReads; number++ {
+		more = append(more, number)
+	}
+	last := more[len(more)-1]
+	r, fake := primeNativeReviewPolicyPull(t, "MERGEABLE", more...)
+	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts
+		set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(`+staleReadinessRead+`)),
+			github_readiness_fence = case when number = $1 then coalesce(github_readiness_fence, '{}'::jsonb) ||
+				jsonb_build_object('head_repair_at', clock_timestamp() - interval '6 minutes') else github_readiness_fence end
+		where repo = 'acme/widgets'`, last); err != nil {
+		t.Fatal(err)
+	}
+	var rules atomic.Int64
+	fake.mu.Lock()
+	fake.readinessRuleTime = func(string) { rules.Add(1) }
+	before := maps.Clone(fake.initialReads)
+	fake.mu.Unlock()
+	for pass := range 2 {
+		if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
+			t.Fatalf("pass %d: %v", pass, err)
+		}
+	}
+	var current bool
+	if err := r.pool.QueryRow(t.Context(), `select coalesce(jsonb_typeof(f.github_readiness->'rules') = 'object'
+			and jsonb_typeof(f.github_readiness->'head_checks') = 'object'
+			and (f.github_readiness#>>'{rules,read_at}')::timestamptz >= coalesce(
+				(select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = f.repo), '-infinity')
+			and (f.github_readiness->>'read_at')::timestamptz > `+readinessCensusAt+`, false)
+		from pull_request_window_facts f where f.repo = 'acme/widgets' and f.number = $1`, last).Scan(&current); err != nil || !current {
+		t.Errorf("#%d holds no fresh rules and head checks read under the current policy: %t, %v", last, current, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	for _, number := range append([]int{7}, more...) {
+		if got := fake.initialReads[number] - before[number]; got != 1 {
+			t.Errorf("two repairs read #%d %d times, want 1", number, got)
+		}
+	}
+	if rules.Load() != 2 {
+		t.Errorf("two repairs of %d review-policy pulls read the rules %d times, want once each", 1+len(more), rules.Load())
 	}
 }

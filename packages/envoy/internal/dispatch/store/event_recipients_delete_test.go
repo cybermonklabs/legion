@@ -32,12 +32,8 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 	old, inside := now.Add(-48*time.Hour), now.Add(-time.Hour)
 	const person, agent = `{"kind":"user","id":"alice"}`, `{"kind":"session","id":"session-writer"}`
 	ids := map[int64]string{}
-	event := func(name, actor string, createdAt time.Time, published bool) int64 {
+	event := func(name, actor string, createdAt time.Time, publishedAt *time.Time) int64 {
 		t.Helper()
-		var publishedAt *time.Time
-		if published {
-			publishedAt = new(createdAt.Add(time.Second))
-		}
 		var id int64
 		if err := store.Pool.QueryRow(ctx, `
 			with written as (
@@ -60,18 +56,24 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		unpublished = "an agent's event still unpublished, created before the window"
 		publishing  = "an agent's event created before the window and published while the pass runs"
 		recent      = "an agent's event published inside the window"
+		late        = "an agent's event created before the window and published inside it"
 	)
+	soon := func(createdAt time.Time) *time.Time { return new(createdAt.Add(time.Second)) }
 	events := map[string]int64{
-		personsOld:  event(personsOld, person, old, true),
-		agentsOld:   event(agentsOld, agent, old, true),
-		unpublished: event(unpublished, agent, old, false),
-		publishing:  event(publishing, agent, old, false),
-		recent:      event(recent, agent, inside, true),
+		personsOld:  event(personsOld, person, old, soon(old)),
+		agentsOld:   event(agentsOld, agent, old, soon(old)),
+		unpublished: event(unpublished, agent, old, nil),
+		late:        event(late, agent, old, &inside),
+		publishing:  event(publishing, agent, old, nil),
+		recent:      event(recent, agent, inside, soon(inside)),
 	}
 	written := []deletionRow{
 		{personsOld, "role", "reviewer"},
 		{personsOld, "session", "session-reader"},
+		{agentsOld, "role", "reviewer"},
 		{agentsOld, "session", "session-reader"},
+		{late, "role", "reviewer"},
+		{late, "session", "session-reader"},
 		{unpublished, "role", "reviewer"},
 		{unpublished, "session", "session-reader"},
 		{publishing, "role", "reviewer"},
@@ -126,6 +128,7 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 
 	want := map[deletionRow]bool{
 		{personsOld, "session", "session-reader"}:  true,
+		{late, "role", "reviewer"}:                 true,
 		{unpublished, "role", "reviewer"}:          true,
 		{unpublished, "session", "session-reader"}: true,
 		{publishing, "role", "reviewer"}:           true,

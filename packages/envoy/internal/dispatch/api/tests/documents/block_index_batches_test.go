@@ -346,11 +346,8 @@ func (i *pairedIssue) keepShared(node map[string]any) {
 	for _, own := range []string{"made_at", "children_cursor", "placement_seq"} {
 		delete(node, own)
 	}
-	document, _ := node["document"].(map[string]any)
-	position, placed := document["position"].(float64)
-	if items := i.items[fmt.Sprint(document["artifact_id"])]; placed && items > 0 && int(position) > items {
-		// Each item is one block, its paragraph, and the list is one more.
-		document["position"] = position - float64(items+1)
+	if document, held := node["document"].(map[string]any); held {
+		delete(document, "position")
 	}
 }
 

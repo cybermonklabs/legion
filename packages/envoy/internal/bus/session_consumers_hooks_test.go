@@ -880,7 +880,7 @@ func TestACreateThatFailedBeforeItsPublishLeavesNoneUnderWay(t *testing.T) {
 			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("CREATE", fixedName(t, row.session)))
 			client := relayedClient(t, relay)
 			consumers, conn := sessionConsumersOn(client, 0, nil), client.Connection()
-			_, create, err := consumers.PrepareAt(testwait.Context(t), row.session, []string{contracts.LegacyAgentSubject(row.session)}, 0, 0, false, AtOwnStart)
+			_, create, err := consumers.PrepareAt(testwait.Context(t), row.session, []string{contracts.LegacyAgentSubject(row.session)}, 0, false, AtOwnStart)
 			if err != nil || create == nil {
 				t.Fatalf("plan the consumer = %+v, %v; want a create to send", create, err)
 			}
@@ -944,7 +944,7 @@ func TestACreateThatWasSentStaysUnderWayWhenItsWindowEndsBeforeItsFlush(t *testi
 			t.Cleanup(proxy.Restore)
 			consumers := sessionConsumersOn(client, 0, nil)
 			filters := []string{contracts.LegacyAgentSubject(row.session), "notifications.team." + strings.Repeat("t", pastEveryBuffer)}
-			_, create, err := consumers.PrepareAt(testwait.Context(t), row.session, filters, 0, 0, false, AtOwnStart)
+			_, create, err := consumers.PrepareAt(testwait.Context(t), row.session, filters, 0, false, AtOwnStart)
 			if err != nil || create == nil {
 				t.Fatalf("plan the consumer = %+v, %v; want a create to send", create, err)
 			}

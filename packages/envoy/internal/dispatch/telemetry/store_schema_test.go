@@ -369,9 +369,11 @@ func runTwo(t *testing.T, client *telemetry.Client) int {
 // only as edges through issue_blocked_by_edges_public; the step and repository CI views, each of
 // which it reads through its public view, and their inputs; the review rounds' table and view, the
 // view of which it reads through its public view; Dispatch's views (dispatchReadViews), each
-// read through its public view too; and the views of one snapshot of a stored table
-// (oneSnapshotViews), which legion_dispatch_reader reads. events.github_rate's malformed
-// count, events.github_rate_malformed, names no project, and legion_reader reads it.
+// read through its public view too; the views of one snapshot of a stored table
+// (oneSnapshotViews), which legion_dispatch_reader reads; and the delivery ledger's tables and
+// views (deliveryLedgerObjects), which name every repository's runs and no project, and whose
+// readers' views their own logins will read. events.github_rate's malformed count,
+// events.github_rate_malformed, names no project, and legion_reader reads it.
 var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
@@ -381,7 +383,7 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"state_unknown_intervals", "pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary",
 	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves", "pull_request_reviews"}, timelineViews,
 	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects,
-	storedBlockerObjects, oneSnapshotViews)
+	storedBlockerObjects, oneSnapshotViews, deliveryLedgerObjects)
 
 var storedCIObjects = []string{"issue_ci_rows", "pull_request_heads_of", "issue_ci_run_attempts_of", "issue_ci_jobs_of", "issue_ci_runs_of",
 	"issue_ci_summary_of", "issue_design_gate_holds_of", "stored_visit_segments", "visit_segment_rows"}

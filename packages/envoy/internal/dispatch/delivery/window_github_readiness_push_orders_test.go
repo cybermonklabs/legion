@@ -19,7 +19,7 @@ import (
 const ordersStep = 5 * time.Second
 
 // step moves the fixture on by d. Beside what advanceTo ages, it ages the times advanceTo leaves
-// alone: invalidations, the fence's head repair and pending merge times, and head event times.
+// alone: invalidations, the fence's head repair and retry times, and head event times.
 func (f *pushCensusFixture) step(t *testing.T, d time.Duration) {
 	t.Helper()
 	if _, err := f.r.pool.Exec(t.Context(), `update pull_request_window_facts set
@@ -27,10 +27,10 @@ func (f *pushCensusFixture) step(t *testing.T, d time.Duration) {
 		github_readiness_fence = github_readiness_fence
 			|| case when github_readiness_fence->>'head_repair_at' is null then '{}'::jsonb else jsonb_build_object('head_repair_at',
 				(github_readiness_fence->>'head_repair_at')::timestamptz - $2::interval) end
-			|| case when github_readiness_fence->>'pending_merge_at' is null then '{}'::jsonb else jsonb_build_object('pending_merge_at',
-				(github_readiness_fence->>'pending_merge_at')::timestamptz - $2::interval) end
+			|| case when github_readiness_fence->>'retry_at' is null then '{}'::jsonb else jsonb_build_object('retry_at',
+				(github_readiness_fence->>'retry_at')::timestamptz - $2::interval) end
 		where repo = $1 and (github_readiness_invalidated_at is not null
-			or github_readiness_fence ?| array['head_repair_at', 'pending_merge_at'])`, pushCensusRepo, d); err != nil {
+			or github_readiness_fence ?| array['head_repair_at', 'retry_at'])`, pushCensusRepo, d); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.r.pool.Exec(t.Context(), `update pull_request_heads set event_at = event_at - $2::interval

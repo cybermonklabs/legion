@@ -12,5 +12,3 @@ type windowHooks struct{}
 func (*windowHooks) passLoopHooks() duty.WokenHooks { return duty.WokenHooks{} }
 
 func (*windowHooks) hearReadinessRests(*duty.WokenLoop, clock.Clock) {}
-
-func (*windowHooks) runBeforeFileChoice() {}

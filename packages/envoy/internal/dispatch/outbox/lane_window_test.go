@@ -45,9 +45,6 @@ func (s *laneScene) burstOf(t *testing.T, count int, lane laneBurst) laneTrips {
 	atRest("the empty outbox listening and resting before the commit")
 	written := lane.write(s, t, count)
 	committed := time.Now()
-	for _, event := range written {
-		s.broker.Publish(event)
-	}
 	subjects := slices.Clone(lane.topics)
 	if lane.copies != "" {
 		subjects = append(subjects, lane.copies)

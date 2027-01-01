@@ -689,10 +689,27 @@ def route_tests(commit, definitions):
 
 
 def public_test(label):
-    """The label of the test that label is a shard of, or label itself. A go_test with shards is <name>, which runs
-    shard 1, and <name>_shard_<n> from n = 2 (bazel/go/defs.bzl), so a selection that takes the test takes each
-    of its shards."""
-    return re.sub(r'_shard_(?:[2-9]|[1-9][0-9]+)$', '', label)
+    """The label of the test that label is a shard of, or label itself, so a selection that takes the test takes
+    each of its shards, <name>_shard_<n> (bazel/go/defs.bzl)."""
+    return re.sub(r'_shard_[1-9][0-9]*$', '', label)
+
+
+# The selector asks for these tests, or looks for them in the graph, by this label alone.
+EXACT_TESTS = {GAZELLE_TEST, NOTE_CHECK, *GRAPH_TESTS,
+               *(f'//{DISPATCH_WEB}:{name}' for names in DISPATCH_TEST_INPUTS.values() for name in names)}
+
+
+def other_name(label):
+    """The second of the two names that the first part of a split test can have, <name> and <name>_shard_1."""
+    return label.removesuffix('_shard_1') if label.endswith('_shard_1') else f'{label}_shard_1'
+
+
+def head_name(label, base_tests, head_tests):
+    """The label in the head of the test that the base or the selector calls label. Its two names are one test, unless
+    a tree has a test at both."""
+    other = other_name(label)
+    moved = label not in head_tests and other in head_tests and not {label, other} <= base_tests
+    return other if moved and label not in EXACT_TESTS else label
 
 
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
@@ -1261,21 +1278,23 @@ def check_dispatch_graph(base):
         sys.exit(broken)
 
 
-def check_demotions(missing, packages, protected):
-    refuse_missing_extra_tests(missing & protected)
+def check_demotions(missing, base_tests, packages, protected):
+    """Refuse the change where a required test of the base, a key of missing, is still a rule of the head by the name
+    that missing gives it, or where the selector names it."""
+    refuse_missing_extra_tests(missing.keys() & protected)
     affected = {label[2:].partition(':')[0] for label in missing}
     present = query_labels(affected & packages, 'rules')
     refused = False
-    for label in sorted(missing):
-        if label not in present and label not in NAMED_LABELS:
+    for label, name in sorted(missing.items()):
+        if name not in present and NAMED_LABELS.isdisjoint({label, other_name(label)} - (base_tests - {label})):
             message = 'Removed or renamed required test'
         elif label in DEMOTION_EXCEPTIONS:
             message = 'Approved change to required test'
         else:
             refused = True
-            message = ('Required test is no longer small and nonmanual' if label in present else
+            message = ('Required test is no longer small and nonmanual' if name in present else
                        'Removed or renamed a required test that the selector names')
-        print(f'{message}: {label}', file=sys.stderr)
+        print(f'{message}: {label}' + (f', now {name}' if name != label else ''), file=sys.stderr)
     if refused:
         sys.exit('For an intentional change, first get an exception for the exact label in DEMOTION_EXCEPTIONS '
                  'approved and merged separately on main, or for a label that RELATED_TESTS names, merge a selector '
@@ -1428,8 +1447,15 @@ def select(base, head, mode='required'):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
-        check_demotions(previous - labels, new_tree.keys(), triggered.keys())
-        unlisted = {name for name in related - labels - DEMOTION_EXCEPTIONS if not fnmatch.filter(labels, name)}
+        missing = {name for name in (previous | related) - labels if not fnmatch.filter(labels, name)}
+        affected = {label[2:].partition(':')[0] for label in missing}
+        tests_before = query_labels(affected & old_tree.keys(), 'test rules', cwd=comparison_workspace(base))
+        tests = query_labels(affected & new_tree.keys(), 'test rules')
+        names = {label: head_name(label, tests_before, tests) for label in missing}
+        missing = {label for label in missing if names[label] not in labels}
+        check_demotions({label: names[label] for label in missing & previous}, tests_before, new_tree.keys(),
+                        triggered.keys())
+        unlisted = (missing & related) - DEMOTION_EXCEPTIONS
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
         shards = {label for label in labels if public_test(label) in guarded} - related - reached

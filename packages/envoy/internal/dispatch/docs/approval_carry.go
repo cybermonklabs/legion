@@ -53,11 +53,19 @@ func refuseSecondCarry(ctx context.Context, tx pgx.Tx, artifactID string) error 
 	return nil
 }
 
+func storedReview(ctx context.Context, tx pgx.Tx, artifactID string) (*model.ArtifactReview, error) {
+	newest, err := NewestReview(ctx, tx, artifactID)
+	if err == nil {
+		queueFor(ctx, tx).keepStoredReview(artifactID, newest)
+	}
+	return newest, err
+}
+
 func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID string, version model.Version, rendered renderedTree, sink func(model.Event)) error {
 	if err := refuseSecondCarry(ctx, tx, artifactID); err != nil {
 		return err
 	}
-	newest, err := NewestReview(ctx, tx, artifactID)
+	newest, err := storedReview(ctx, tx, artifactID)
 	if err != nil || newest == nil || newest.State != "approved" {
 		return err
 	}
@@ -72,7 +80,7 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 	if err := refuseSecondCarry(ctx, tx, artifactID); err != nil {
 		return err
 	}
-	newest, err := NewestReview(ctx, tx, artifactID)
+	newest, err := storedReview(ctx, tx, artifactID)
 	if err != nil || newest == nil || newest.State != "approved" {
 		return err
 	}

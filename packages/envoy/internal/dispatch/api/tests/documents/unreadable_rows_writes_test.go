@@ -163,7 +163,6 @@ func requireUnreadableRowsAnswerAsMissing(t *testing.T, lane int) {
 				if caller.Names != "" {
 					sender.Pair(t, caller, write, "the body "+string(refused)+", which the body's decoder refuses", write.RefusedBody, row)
 				}
-				sender.CheckPair(t, caller, write, row)
 			}
 			sender.NotMissing(t, by.owner, write, rows[index].Private)
 			reader := by.fullMember
@@ -197,7 +196,6 @@ func requireUnreadableRowsAnswerAsMissing(t *testing.T, lane int) {
 			}
 			sender.Pair(t, by.fullMember, write, "a valid request", write.Body, rows[index].Private)
 			sender.Pair(t, by.fullMember, write, "the body "+string(refused)+", which the body's decoder refuses", write.RefusedBody, rows[index].Private)
-			sender.CheckPair(t, by.fullMember, write, rows[index].Private)
 		})
 	}
 }
@@ -302,7 +300,6 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 		t.Run(write.Route, func(t *testing.T) {
 			for _, caller := range []apitest.UnreadableRowCaller{browser, personalToken, namingPrivate} {
 				sender.Pair(t, caller, write, "a valid request", write.Body, storedRows[index])
-				sender.CheckPair(t, caller, write, storedRows[index])
 			}
 		})
 	}
@@ -341,12 +338,13 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 			recorded := reverseRows[index][0]
 			sender.Pair(t, recordingProject, write, "a valid request to a result whose check is public", write.Body, recorded)
 			sender.Pair(t, recordingProject, write, "a refused body to a result whose check is public", write.RefusedBody, recorded)
-			sender.CheckPair(t, recordingProject, write, recorded)
-			unretracted := sender.ScopeDenial(t, recordingProject, write, "the unretracted result "+recorded.Id, recorded.Id)
+			denial := func(what, id string) scopeDenial {
+				return scopeDenial{what: what, call: sender.Send(t, recordingProject, write, write.Body, id, "")}
+			}
+			unretracted := denial("the unretracted result "+recorded.Id, recorded.Id)
 			want := write.CodeName(apicode.ResultNotFound)
 			for at, caller := range []apitest.UnreadableRowCaller{browser, personalToken} {
 				row := reverseRows[index][at]
-				sender.CheckPair(t, caller, write, row)
 				hidden := sender.Pair(t, caller, write, "a valid request", write.Body, row)
 				if code, _ := apitest.UnreadableRowRefusal(hidden); hidden.Code != http.StatusNotFound || code != want {
 					t.Errorf("%s, of the result %s on a private issue against a public check: %d %s, want 404 %s",
@@ -354,14 +352,12 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 				}
 				sender.Taken(t, owner, write, row, status)
 				sender.Pair(t, caller, write, "a request to the result after its owner retracted it", write.Body, row)
-				sender.CheckPair(t, caller, write, row)
 			}
 			sender.Pair(t, recordingProject, write, "a valid request to the retracted result whose check is public", write.Body, recorded)
 			sender.Pair(t, recordingProject, write, "a refused body to the retracted result whose check is public", write.RefusedBody, recorded)
-			sender.CheckPair(t, recordingProject, write, recorded)
 			requireOneScopeDenial(t, recordingProject.Name+", "+write.Route, write, unretracted,
-				sender.ScopeDenial(t, recordingProject, write, "the retracted result "+recorded.Id, recorded.Id),
-				sender.ScopeDenial(t, recordingProject, write, "a full id no result holds", sender.Missing))
+				denial("the retracted result "+recorded.Id, recorded.Id),
+				denial("a full id no result holds", sender.Missing))
 		})
 	}
 	for index, write := range sharedWrites {
@@ -380,7 +376,6 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 		t.Run(write.Route, func(t *testing.T) {
 			for _, caller := range []apitest.UnreadableRowCaller{sharedAgent, by.serviceAgent} {
 				sender.Pair(t, caller, write, "a valid request", write.Body, sharedHiddenRows[index])
-				sender.CheckPair(t, caller, write, sharedHiddenRows[index])
 			}
 		})
 	}
@@ -409,7 +404,6 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 				if strings.Contains(hidden.Body.String(), apitest.BrokerTestPerson) {
 					t.Errorf("%s: the row %s's answer names its author %s: %s", caller.Name, noProjectRows[index].Id, apitest.BrokerTestPerson, strings.TrimSpace(hidden.Body.String()))
 				}
-				sender.CheckPair(t, caller, write, noProjectRows[index])
 			}
 		})
 	}
@@ -432,7 +426,6 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 						t.Errorf("%s: the row %s's answer names its party %s: %s", caller.Name, refusedPartyRows[index].Id, party, strings.TrimSpace(hidden.Body.String()))
 					}
 				}
-				sender.CheckPair(t, caller, write, refusedPartyRows[index])
 			}
 		})
 	}
@@ -719,23 +712,22 @@ func TestV2ReadChecksKeepUUIDAdmissionBeforeHandlerRules(t *testing.T) {
 	}
 }
 
-func requireOneScopeDenial(t *testing.T, who string, write testserver.UnreadableRowWrite, denials ...apitest.UnreadableRowDenial) {
+type scopeDenial struct {
+	what string
+	call *httptest.ResponseRecorder
+}
+
+func requireOneScopeDenial(t *testing.T, who string, write testserver.UnreadableRowWrite, denials ...scopeDenial) {
 	t.Helper()
 	want := write.CodeName(apicode.ProjectScope)
-	_, first := apitest.UnreadableRowRefusal(denials[0].Call)
+	_, first := apitest.UnreadableRowRefusal(denials[0].call)
 	for _, denial := range denials {
-		code, message := apitest.UnreadableRowRefusal(denial.Call)
-		if denial.Call.Code != http.StatusForbidden || code != want {
-			t.Errorf("%s, of %s: the call answered %d %s, want 403 %s", who, denial.What, denial.Call.Code, strings.TrimSpace(denial.Call.Body.String()), want)
+		code, message := apitest.UnreadableRowRefusal(denial.call)
+		if denial.call.Code != http.StatusForbidden || code != want {
+			t.Errorf("%s, of %s: the call answered %d %s, want 403 %s", who, denial.what, denial.call.Code, strings.TrimSpace(denial.call.Body.String()), want)
 		}
 		if message != first {
-			t.Errorf("%s: the call of %s says %q, and the call of %s %q, want one message", who, denial.What, message, denials[0].What, first)
-		}
-		if denial.Step == nil {
-			continue
-		}
-		if step := *denial.Step; step.Method != write.Method || step.Route != write.Path || step.Verdict != "denied" || step.Code != want || step.Message != message {
-			t.Errorf("%s, of %s: the capability route answered %+v, want %s %s denied %s with its call's message %q", who, denial.What, step, write.Method, write.Path, want, message)
+			t.Errorf("%s: the call of %s says %q, and the call of %s %q, want one message", who, denial.what, message, denials[0].what, first)
 		}
 	}
 }

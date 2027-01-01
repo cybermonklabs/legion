@@ -353,7 +353,6 @@ func contentSessionOwnersKeyCase() rowSecurityKeyCase {
 		WriteOldNotApplicable: "access.TieSession inserts a broker-proven session/person tie only when absent; it never updates the first-at timestamp or an existing tie.",
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
-			setSessionHistory(t, database, "-infinity")
 			if _, err := RecordSessionUse(context.Background(), database.Pool, SessionUse{Session: "catalog-session", Person: "carol"}); err != nil {
 				t.Fatal(err)
 			}

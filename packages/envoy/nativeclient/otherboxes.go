@@ -217,10 +217,11 @@ func (b *inbox) slotsTaken() (n int) {
 	for _, m := range b.others {
 		first := uint64(0)
 		for _, i := range b.items {
-			if seq := uint64(0); i.copy != nil && i.state != open && i.session() == m.session {
-				if seq = m.numberOf(i.key); first == 0 || seq < first {
-					first = seq
-				}
+			if i.copy == nil || i.state == open {
+				continue
+			}
+			if seq := m.numberOf(i.key); seq != 0 && (first == 0 || seq < first) {
+				first = seq
 			}
 		}
 		for _, k := range m.known {
@@ -231,4 +232,17 @@ func (b *inbox) slotsTaken() (n int) {
 		}
 	}
 	return n
+}
+
+func (b *inbox) unconfirmed() (ids []string) {
+	isOpen := func(c messageCopy) bool {
+		return !b.anyBox(func(m *mailbox) bool { return m.store == c.store && c.Seq <= m.stands.Seq })
+	}
+	for id, k := range b.known {
+		if k.isHandedOver && len(k.copies) == 0 || (k.end == endHandled || k.isHandedOver) && slices.ContainsFunc(k.copies, isOpen) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
 }

@@ -70,6 +70,8 @@ type overrides struct {
 	appCalls                *appCallBounds
 	refreshClock            legionclock.Clock
 	owedRest                time.Duration
+	retainedRelistAfter     time.Duration
+	readRetry               *bootprobe.Retry
 	owedPasses              func(*owedPassTimer)
 	gate                    func(ctx context.Context) error
 	probe                   func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
@@ -171,6 +173,7 @@ type plan struct {
 	exitAwaits              func(ctx context.Context, c supervise.Claim) (bool, error)
 	cacheRepositories       func() []ghrepo.Repository
 	memoryGuardKills        *memoryGuardKills
+	podFailures             *podFailures
 	agentRuns               *taskwayRuns
 	taskEnds                *taskEnds
 	agentRegistry           *taskway.Registry
