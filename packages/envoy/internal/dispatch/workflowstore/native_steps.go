@@ -152,7 +152,10 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 			continue
 		}
 		launch := shownLaunch(a)
-		if launch == nil || launch.Session == "" || a.Report != nil && (uint64(launch.Number) != a.Report.Launch || launch.Session != a.Report.Session) {
+		if a.Report != nil {
+			launch = reportingTaskLaunch(a)
+		}
+		if launch == nil || launch.Session == "" {
 			continue
 		}
 		a.Step = projection.step(a, launch, plan.Generation)

@@ -133,6 +133,9 @@ Render both variables before deploying a release that requires them; an older re
 
 With `BROKER_NATIVE_NATS_URLS` set beside `BROKER_NATS_URLS`, the same process also answers a second set of hub servers, those with `accountLayout: native`.
 It has a connection and a login level of its own for them, and the series of these servers carry the label `hub="native"`.
+`BROKER_NATIVE_NATS_SERVER_NAMES` names each of those servers, as `BROKER_NATS_SERVER_NAMES` names today's.
+With these names the broker cuts the connections of an ended right on both sets, and the end counts as done once every server of both has answered.
+Without them it asks today's servers alone, and each end stays open until no login from before it can be left.
 Nothing of the second set holds up the start, `GET /healthz` or a rollout.
 Those servers let in sessions on the mail path `native` alone. `BROKER_NATS_PATHS_LET_IN` says which paths today's servers let in: `legacy,native`, the default, or `legacy`.
 `packages/envoy/infra/docs/nats-hub.md`, "Two sets of servers", gives the order of a rollout and the way back.

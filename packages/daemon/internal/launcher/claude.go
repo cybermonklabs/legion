@@ -248,6 +248,9 @@ func agentKeeper(command shimwire.LauncherStart, env []string, clientURL string,
 	if order == nil {
 		return newClaudeKeeper(env, command.ResumeFile, clientURL, log)
 	}
+	if order.Program != shimwire.AgentProgramClaudeCode {
+		return nil, nil // The other programs have no file of Claude Code to keep.
+	}
 	session := order.Conversation
 	var claimFence *ompsessions.KeeperFence
 	if command.Claim != "" {
