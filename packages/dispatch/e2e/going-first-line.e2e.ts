@@ -216,7 +216,7 @@ test("words entered before the server names the line go as an Ask that the run s
   await expect(page.getByRole("link", { name: /Hull plating survey/u })).toBeVisible();
   await page.route(`**${LINES}`, () => undefined);
 
-  await setDecisions({ picks: {}, yes: ["op:priority"] });
+  await setDecisions({ picks: { "priority:*": "1" }, yes: ["op:priority"] });
   await enterBeforeTheLine(page, `set ${hull.key} to P1`);
   await expect(
     panel(page).getByRole("region", { name: "Plan" }),

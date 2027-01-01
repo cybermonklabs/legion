@@ -106,7 +106,7 @@ test("the level and Approvals chosen in the bar go with the run, and Continue af
   const chooseLevel = async (name: string) => {
     await level.click();
     const levels = page.getByRole("dialog", { name: "Level" });
-    await expect(levels).toContainText("Reads more before it answers.");
+    await expect(levels).toContainText("Standard: most questions");
     await levels.getByRole("radio", { name: new RegExp(`^${name}`, "u") }).click();
     await expect(level).toHaveText(`Level: ${name}`);
   };
