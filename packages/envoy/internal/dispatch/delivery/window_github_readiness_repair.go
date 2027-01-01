@@ -50,24 +50,27 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 	}()
 	go duty.RunWoken(ctx, duty.WokenLoop{Wake: readiness, MinGap: windowWakeGap, Clock: r.clock, Hooks: r.readinessLoopHooks(),
 		Pass: func(ctx context.Context) time.Time {
-			var more bool
+			var next time.Time
 			served := duty.Exclusive(ctx, r.logger, leases, windowReadinessRepairLease, time.Time{}, 0, func(ctx context.Context) {
 				var err error
-				more, err = r.refreshGitHubReadiness(ctx)
+				next, err = r.refreshGitHubReadiness(ctx)
 				if err != nil && ctx.Err() == nil {
 					r.logger.Error("dispatch: merge window readiness repair", "error", err)
 				}
 			})
-			if more || !served {
+			if !served {
 				return r.clock.Now().Add(windowWakeGap)
 			}
-			return time.Time{}
+			return next
 		},
 	})
 	return ordinary
 }
 
-func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, error) {
+// refreshGitHubReadiness reads again the GitHub facts each repository owes, and answers when to run
+// again: after windowWakeGap where more stays owed than one run reads, or a landing member's read
+// did not cover it, and never (zero) otherwise.
+func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time, error) {
 	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
@@ -137,5 +140,15 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 		more = more || len(due) > n
 	}
 	r.logUnread(&cost)
-	return more, errors.Join(errs...)
+	var next time.Time
+	if more {
+		next = r.clock.Now().Add(windowWakeGap)
+	}
+	return next, errors.Join(errs...)
 }
+
+// windowReadinessRetryAfter is how long the readiness repair waits to run again when it cannot read
+// a repository's due facts yet: before the window's first complete read stores the repository's
+// default branch, no pull request is a candidate (windowReadinessRepo.candidate), so a read could
+// cover none of them.
+const windowReadinessRetryAfter = time.Minute
