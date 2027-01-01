@@ -675,8 +675,31 @@ func suspendAfterNativeProcessEnd(t *testing.T, r *issueRig, st *store.Store, la
 	if free, err := tasks.endFormerTaskAgents(ctx, snapshot, launch.Task, next); free || !errors.Is(err, wait.ErrWaiting) {
 		t.Errorf("another agent may have the task: %t, %v; the former agent's program has exited, and its launcher still holds what the program left", free, err)
 	}
-	// The former agent's own next start waits as well.
-	if err := tasks.checkProcessStart(ctx, stored); !errors.Is(err, errOwnProcessStays) {
+	// The former agent's own next start waits as well. Its machine makes the check under its lock, before
+	// it lets the last process go: the claim keeps its generation and the locator of that process.
+	errStartChecked := errors.New("the check before the start passed")
+	startOnMachine := func() error {
+		t.Helper()
+		deps := r.sup.deps
+		deps.CheckProcessStart = func(ctx context.Context, c supervise.Claim) error {
+			if err := tasks.checkProcessStart(ctx, c); err != nil {
+				return err
+			}
+			return errStartChecked
+		}
+		held := stored
+		held.StoppedStartRow, held.Over = 0, false
+		m, err := supervise.NewMachine(ctx, deps, held)
+		if err != nil {
+			t.Fatalf("build the former agent's machine: %v", err)
+		}
+		err = m.StartTaskProcess(ctx, "", nil)
+		if after := m.Claim(); after.Generation != held.Generation || !reflect.DeepEqual(after.Locator, held.Locator) {
+			t.Errorf("the start moved the claim from generation %d at %+v to generation %d at %+v", held.Generation, held.Locator, after.Generation, after.Locator)
+		}
+		return err
+	}
+	if err := startOnMachine(); !errors.Is(err, errOwnProcessStays) {
 		t.Errorf("the former agent may start again: %v; its program has exited, and its launcher still holds what the program left", err)
 	}
 	// A start of the former agent for another task counts its claim up before any launcher takes it.
@@ -737,8 +760,8 @@ func suspendAfterNativeProcessEnd(t *testing.T, r *issueRig, st *store.Store, la
 			t.Errorf("another agent may have the task after the former agent's end: %t, %v; the launch keeps the generation %d", free, err, generation)
 		}
 	}
-	if err := tasks.checkProcessStart(ctx, stored); err != nil {
-		t.Errorf("the start of the former agent is held after the end of what its program left: %v", err)
+	if err := startOnMachine(); !errors.Is(err, errStartChecked) {
+		t.Errorf("the start of the former agent did not pass its check after the end of what its program left: %v", err)
 	}
 	if err := runner.suspendIssue(ctx, row, value); err != nil {
 		t.Fatalf("suspend after the original native scope drained: %v", err)
