@@ -308,11 +308,12 @@ func (b *bench) execute(ctx context.Context, tree, program string, tests []strin
 
 // dir is the directory of the package under test from the top of a checkout that b.trees name.
 func (b *bench) dir() string {
-	rel, err := filepath.Rel(b.trees[0], cmp.Or(b.was.Dirs[b.was.Path], b.was.Dirs[b.was.Path+"_test"]))
-	if err != nil {
-		panic(err)
+	for _, p := range b.was.Packages {
+		if rel, err := filepath.Rel(b.trees[0], p.Dir); err == nil && (p.Path == b.was.Path || p.Path == b.was.Path+"_test") {
+			return rel
+		}
 	}
-	return rel
+	panic("the program has no package of " + b.was.Path)
 }
 
 // recordAll runs the groups of the unchanged program and records each. A test that fails without any change is left out.

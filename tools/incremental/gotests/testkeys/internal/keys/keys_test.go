@@ -222,7 +222,7 @@ func runOn(t *testing.T, e *Engine, bin *golist.Binary) *Result {
 }
 
 func engine() *Engine {
-	return &Engine{Store: store.NewMemory(), Analyser: "test", NeedGraph: true}
+	return &Engine{Store: store.NewMemory(), Analyser: "test"}
 }
 
 type step struct {
@@ -235,8 +235,8 @@ func (c *checkout) steps(tests []string, steps []step) *Result {
 	c.t.Helper()
 	e := engine()
 	prev := c.run(e)
-	if got := slices.Sorted(maps.Keys(byName(prev))); !slices.Equal(got, tests) || len(prev.Tests) != len(tests) {
-		c.t.Fatalf("%d keys of the tests %v, want one for each of %v", len(prev.Tests), got, tests)
+	if got := slices.Sorted(maps.Keys(byName(prev))); !slices.Equal(got, tests) || len(testKeys(prev)) != len(tests) {
+		c.t.Fatalf("%d keys of the tests %v, want one for each of %v", len(testKeys(prev)), got, tests)
 	}
 	for _, s := range steps {
 		s.edit()
@@ -261,7 +261,7 @@ func (c *checkout) steps(tests []string, steps []step) *Result {
 
 func byName(res *Result) map[string]string {
 	out := map[string]string{}
-	for _, t := range res.Tests {
+	for _, t := range testKeys(res) {
 		out[t.Name] = t.Key
 		if t.Key == "" {
 			out[t.Name] = "unknown: " + t.Unknown
@@ -282,8 +282,8 @@ func changedTests(before, after *Result) []string {
 	return out
 }
 
-func changes(before, after *Result, test string) []Change {
-	return Diff(before.Graph.Parts(test), after.Graph.Parts(test))
+func changes(before, after *Result, test string) []change {
+	return diff(partsOf(before, test), partsOf(after, test))
 }
 
 func TestAKeyChangesOnlyWithWhatItsTestReaches(t *testing.T) {
@@ -313,7 +313,7 @@ func TestAKeyChangesOnlyWithWhatItsTestReaches(t *testing.T) {
 
 	c.edit("lib/lib.go", "return \"hello\"", "return \"hi\"")
 	greet := c.run(e)
-	if got, want := changes(quiet, greet, "TestHello"), []Change{{"changed", "example.com/fixture/lib.(English).Greet"}}; !slices.Equal(got, want) {
+	if got, want := changes(quiet, greet, "TestHello"), []change{{"changed", "example.com/fixture/lib.(English).Greet"}}; !slices.Equal(got, want) {
 		t.Fatalf("the change to TestHello is %v, want %v", got, want)
 	}
 	if got, want := changedTests(quiet, greet), []string{"TestHello", "TestHello/english"}; !slices.Equal(got, want) {
@@ -322,7 +322,7 @@ func TestAKeyChangesOnlyWithWhatItsTestReaches(t *testing.T) {
 
 	c.edit("lib/lib.go", "type French struct{}", "func (English) Farewell() string { return \"bye\" }\n\ntype French struct{}")
 	method := c.run(e)
-	if got, want := changes(greet, method, "TestHello"), []Change{{"added", "example.com/fixture/lib.(English).Farewell"}}; !slices.Equal(got, want) {
+	if got, want := changes(greet, method, "TestHello"), []change{{"added", "example.com/fixture/lib.(English).Farewell"}}; !slices.Equal(got, want) {
 		t.Fatalf("a new method of a type TestHello uses changed %v, want %v", got, want)
 	}
 	if got, want := changedTests(greet, method), []string{"TestHello", "TestHello/english"}; !slices.Equal(got, want) {
@@ -342,10 +342,8 @@ func TestAKeyChangesOnlyWithWhatItsTestReaches(t *testing.T) {
 			t.Fatalf("the stored summary of %s differs from the one made from nothing", s.Path)
 		}
 	}
-	stored := *e
-	stored.NeedGraph = false
-	if again := c.run(&stored); !again.Stats.KeysFromStore || len(changedTests(fromNothing, again)) != 0 {
-		t.Fatalf("the keys the store holds for the binary (read: %t) differ from the keys from nothing for %v", again.Stats.KeysFromStore, changedTests(fromNothing, again))
+	if again := c.run(e); again.Stats.Analysed != 0 || len(changedTests(fromNothing, again)) != 0 {
+		t.Fatalf("with a store that holds all, %d packages were analysed, and the keys differ from those from nothing for %v", again.Stats.Analysed, changedTests(fromNothing, again))
 	}
 }
 
@@ -353,14 +351,14 @@ func TestADeclarationKeyCoversWhatItReferences(t *testing.T) {
 	t.Parallel()
 	c := newCheckout(t)
 	e := engine()
-	before := c.run(e).Graph.DeclKeys()
+	before := c.run(e).Graph.declKeys()
 	const even, odd, add, sum = "example.com/fixture/lib.Even", "example.com/fixture/lib.Odd", "example.com/fixture/lib.Add", "example.com/fixture/app.Sum"
 	if before[even] == "" || before[even] != before[odd] {
 		t.Fatalf("Even and Odd call each other and have the keys %q and %q, want one shared key", before[even], before[odd])
 	}
 
 	c.edit("lib/lib.go", "func Unreached() int { return 1 }", "// Unreached is never called.\nfunc Unreached() int {\n\treturn 2\n}")
-	after := c.run(e).Graph.DeclKeys()
+	after := c.run(e).Graph.declKeys()
 	for id, key := range before {
 		if after[id] != key && id != "example.com/fixture/lib.Unreached" {
 			t.Fatalf("an edit to a declaration nothing references changed the key of %s", id)
@@ -371,7 +369,7 @@ func TestADeclarationKeyCoversWhatItReferences(t *testing.T) {
 	}
 
 	c.edit("lib/lib.go", "return a + b", "return b + a")
-	edited := c.run(e).Graph.DeclKeys()
+	edited := c.run(e).Graph.declKeys()
 	if edited[add] == after[add] || edited[sum] == after[sum] {
 		t.Fatalf("an edit to Add left the key of Add or of Sum, which calls it, as it was")
 	}
@@ -897,7 +895,7 @@ func TestAModuleDependencyThatCanReachCodeNothingMentionsLeavesNoKey(t *testing.
 					t.Errorf("%s has no key: %s", name, key)
 				}
 			}
-			for _, setting := range res.Graph.Parts("TestN").Settings {
+			for _, setting := range res.Graph.Settings() {
 				if strings.HasPrefix(setting, "header ") {
 					t.Errorf("a header of the module or of the system joined the key by its bytes: %s", setting)
 				}
@@ -962,7 +960,6 @@ func TestAHeaderOutsideADependencysModuleJoinsTheKeyWithItsBytes(t *testing.T) {
 				t.Setenv("CPATH", shared)
 			}
 			e := engine()
-			e.NeedGraph = false
 			first := checkout.run(e)
 			for name, key := range byName(first) {
 				if len(key) != 64 {
@@ -1001,7 +998,6 @@ func TestACompilerThatStopsAnsweringLeavesNoKeyThoughTheStoreHoldsOne(t *testing
 	c.set("CGO_ENABLED", "1")
 	c.set("CC", cc)
 	e := engine()
-	e.NeedGraph = false
 	for name, key := range byName(c.run(e)) {
 		if len(key) != 64 {
 			t.Fatalf("%s has no key: %s", name, key)
@@ -1061,7 +1057,6 @@ func TestAHeaderThatAppearsAndShadowsAnothersMovesTheKeyOfTheNextRun(t *testing.
 	c := newUser(t, proxy, nil)
 	c.set("CGO_ENABLED", "1")
 	e := engine()
-	e.NeedGraph = false
 	first := byName(c.run(e))
 	if again := byName(c.run(e)); !maps.Equal(again, first) {
 		t.Fatalf("a run that changes nothing gave other keys")
@@ -1109,7 +1104,6 @@ exec gcc "$@"
 	c.set("CGO_ENABLED", "1")
 	c.set("CC", cc)
 	e := engine()
-	e.NeedGraph = false
 	for name, key := range byName(c.run(e)) {
 		if len(key) != 64 {
 			t.Fatalf("after the first run %s has no key: %s", name, key)
@@ -1172,7 +1166,6 @@ func TestAPreambleRecordThatSaysNothingOfItselfIsMadeAgain(t *testing.T) {
 			c := newUser(t, proxy, nil)
 			c.set("CGO_ENABLED", "1")
 			e := engine()
-			e.NeedGraph = false
 			key := store.Key(preambleFormat, "test", hashBytes([]byte(source)))
 			if err := e.Store.Put(context.Background(), key, damaged(key)); err != nil {
 				t.Fatal(err)
@@ -1232,7 +1225,6 @@ func TestAFileWhosePresenceSelectsAnotherHeaderOfTheModuleMovesTheKeyOfTheNextRu
 			c := newUser(t, proxy, nil)
 			c.set("CGO_ENABLED", "1")
 			e := engine()
-			e.NeedGraph = false
 			first := byName(c.run(e))
 			if len(first["TestN"]) != 64 {
 				t.Fatalf("after the first run TestN has no key: %s", first["TestN"])
@@ -1270,7 +1262,6 @@ func TestAnIncludePathThatSelectsAnotherHeaderOfTheModuleIsSeenByAStoredRun(t *t
 	c.set("GOMODCACHE", modcache)
 	root := filepath.Join(modcache, "example.com", "third@v1.0.0")
 	e := engine()
-	e.NeedGraph = false
 	t.Setenv("CPATH", filepath.Join(root, "safe"))
 	if first := byName(c.run(e)); len(first["TestN"]) != 64 {
 		t.Fatalf("after the first run TestN has no key: %s", first["TestN"])
@@ -1340,7 +1331,6 @@ func TestEachNameTheGoCommandGivesTheAssemblerIsReadForWhatItIncludes(t *testing
 			checkout := newUser(t, proxy, nil)
 			checkout.set("CGO_ENABLED", "1")
 			e := engine()
-			e.NeedGraph = false
 			first := checkout.run(e)
 			for test, key := range byName(first) {
 				if len(key) != 64 {
@@ -1456,7 +1446,7 @@ func TestADependencyThatCannotBeKeyedLeavesNoKeyInTheBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range res.Tests {
+	for _, k := range testKeys(res) {
 		if k.Key != "" || k.Unknown != "Bazel builds it otherwise" {
 			t.Errorf("%s has the key %q and the reason %q, want no key and the package's reason", k.Name, k.Key, k.Unknown)
 		}
@@ -1471,179 +1461,6 @@ func TestAPackageThatDoesNotTypeCheckLeavesNoKeyInTheBinary(t *testing.T) {
 		if !strings.Contains(key, "example.com/fixture/lib does not type-check") {
 			t.Errorf("%s has the key %q, though lib does not type-check", name, key)
 		}
-	}
-}
-
-var sharedState = map[string]string{
-	"go.mod":     "module example.com/fixture\n\ngo 1.27\n\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => ./dep\n",
-	"dep/go.mod": "module example.com/dep\n\ngo 1.27\n",
-	"dep/dep.go": `package dep
-
-var Names = map[string]bool{}
-
-func Remember(n string) { remember(Names, n) }
-
-func remember(m map[string]bool, n string) { m[n] = true }
-
-func Known(n string) bool { return Names[n] }
-`,
-	"shared/shared.go": `package shared
-
-import (
-	"fmt"
-	"os"
-)
-
-var (
-	count int
-	limit = 10
-	cache = map[string]int{}
-)
-
-func Inc() int { count++; return count }
-
-func Count() int { return count }
-
-func Limit() string { return fmt.Sprint(limit) }
-
-func Put(k string) { cache[k] = 1 }
-
-func Has(k string) bool { _, ok := cache[k]; return ok }
-
-func Alone() string { return fmt.Sprint("alone") }
-
-func SetArgs() { os.Args = []string{"shared"} }
-
-func Args() int { return len(os.Args) }
-
-var bumps int
-
-func bump() int { bumps++; return 1 }
-
-var Snapshot = bump()
-
-func Bumps() int { return bumps }
-`,
-	"shared/shared_test.go": `package shared
-
-import "testing"
-
-func TestInc(t *testing.T) { Inc() }
-
-func TestCount(t *testing.T) { _ = Count() }
-
-func TestLimit(t *testing.T) { _ = Limit() }
-
-func TestPut(t *testing.T) { Put("a") }
-
-func TestHas(t *testing.T) { _ = Has("a") }
-
-func TestAlone(t *testing.T) { _ = Alone() }
-
-func TestSetArgs(t *testing.T) { SetArgs() }
-
-func TestArgs(t *testing.T) { _ = Args() }
-
-func TestEnv(t *testing.T) { t.Setenv("MODE", "test") }
-
-func TestSnapshot(t *testing.T) { _ = Snapshot }
-
-func TestBumps(t *testing.T) { _ = Bumps() }
-`,
-	"shared/method.go": `package shared
-
-import (
-	"sync"
-	"sync/atomic"
-)
-
-type meter struct{ n atomic.Int64 }
-
-func (m *meter) read() int64 { return m.n.Load() }
-
-func (m *meter) write(n int64) { m.n.Store(n) }
-
-func (m *meter) reset() { m.write(0) }
-
-var (
-	mu    sync.Mutex
-	flag  atomic.Bool
-	idle  meter
-	gauge meter
-)
-`,
-	"shared/method_test.go": `package shared
-
-import "testing"
-
-func TestLockA(t *testing.T) { mu.Lock(); defer mu.Unlock() }
-
-func TestLockB(t *testing.T) { mu.Lock(); defer mu.Unlock() }
-
-func TestIdleA(t *testing.T) { _ = idle.read() }
-
-func TestIdleB(t *testing.T) { _ = idle.read() }
-
-func TestFlag(t *testing.T) { _ = flag.Load() }
-
-func TestFlip(t *testing.T) { flag.CompareAndSwap(false, true) }
-
-func TestGet(t *testing.T) { _ = gauge.read() }
-
-func TestSet(t *testing.T) { gauge.reset() }
-`,
-	"shared/dep_test.go": `package shared
-
-import (
-	"testing"
-
-	"example.com/dep"
-)
-
-func TestRemember(t *testing.T) { dep.Remember("a") }
-
-func TestKnown(t *testing.T) { _ = dep.Known("a") }
-`,
-}
-
-func sortedNames(groups map[string][]string) map[string][]string {
-	out := map[string][]string{}
-	for names, vars := range groups {
-		tests := strings.Fields(names)
-		slices.Sort(tests)
-		out[strings.Join(tests, " ")] = vars
-	}
-	return out
-}
-
-func TestTestsThatShareAWrittenVariableAreReportedAndKeepTheirKeys(t *testing.T) {
-	t.Parallel()
-	c := newCheckout(t, sharedState)
-	c.pkg = "./shared"
-	e := engine()
-	first := c.run(e)
-	groups := map[string][]string{}
-	for _, g := range first.Groups {
-		var vars []string
-		for _, v := range g.Vars {
-			vars = append(vars, v.ID)
-		}
-		groups[strings.Join(g.Tests, " ")] = vars
-	}
-	want := map[string][]string{
-		"TestCount TestInc": {"example.com/fixture/shared.count"},
-		"TestHas TestPut":   {"example.com/fixture/shared.cache"},
-		"TestFlip TestFlag": {"example.com/fixture/shared.flag"},
-		"TestSet TestGet":   {"example.com/fixture/shared.gauge"},
-	}
-	want = sortedNames(want)
-	if !maps.EqualFunc(groups, want, slices.Equal) {
-		t.Fatalf("groups %v, want %v: TestLimit reads a variable no test writes, fmt's pool and os.Args are the standard library's, dep.Remember hands its map to the code that writes it, only an initializer writes bumps, and locking mu or loading idle writes nothing", groups, want)
-	}
-	c.edit("shared/shared.go", "count++", "count += 2")
-	inc := c.run(e)
-	if got, want := changedTests(first, inc), []string{"TestInc"}; !slices.Equal(got, want) {
-		t.Fatalf("an edit to Inc changed the keys of %v, want %v: before=%v after=%v", got, want, byName(first), byName(inc))
 	}
 }
 
@@ -1816,9 +1633,6 @@ func TestBazelsCCodeIsKeyedOnlyFromAnAuditedModuleThatNoFileOfTheRepositoryCanSt
 			developer := runOn(t, e, bin)
 			e.BazelRoot = checkout.dir
 			ci := runOn(t, e, bin)
-			if ci.Stats.KeysFromStore {
-				t.Error("the first Bazel run reused keys computed for the go command")
-			}
 			if c.want == "" {
 				before := byName(developer)
 				for name, key := range byName(ci) {

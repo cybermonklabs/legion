@@ -30,14 +30,6 @@ type exportsRecord struct {
 	Failed string `json:"failed,omitempty"`
 }
 
-const keysetFormat = "binary/v4"
-
-type keysetRecord struct {
-	Format string    `json:"format"`
-	Tests  []TestKey `json:"tests"`
-	Groups []Group   `json:"groups,omitempty"`
-}
-
 type envelope struct {
 	Key    string `json:"key"`
 	Record any    `json:"record"`

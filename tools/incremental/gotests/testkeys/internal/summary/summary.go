@@ -30,11 +30,9 @@ package summary
 import "github.com/sjawhar/legion/tools/incremental/gotests/testkeys/internal/store"
 
 // Format names the encoding and the meaning of a Summary. A change to either bumps it, so a summary
-// an older analyser wrote is never read as a current one. Format 5 holds, beside the declarations
-// a package writes, the synthetic nodes and the registration items that give a constant-named
-// subtest a key of its own (Decl's Items). Format 6 adds Decl's Sig and SigRefs, and format 9 its Place and Entry. Format 10 adds
-// its Blocks.
-const Format = 10
+// an older analyser wrote is never read as a current one. Format 6 adds Decl's Sig and SigRefs, and format 9 its Place and Entry. Format 10 adds
+// its Blocks, and format 11 takes out the subtests and the variables that a declaration writes.
+const Format = 11
 
 // Summary is the analysis of one package as one test binary compiles it.
 //
@@ -95,40 +93,19 @@ type Summary struct {
 // those are is in every key of the binary, and what they hold is not: one of them more or fewer
 // can move every package's initialization, and the compiler can leave out the task of a
 // declaration it writes into the binary's data instead.
-//
-// Writes are the IDs of the package-level variables the declaration's code writes directly: the
-// variable, or a field, element or pointee reached from it, is assigned or incremented, has its
-// address taken, receives or sends on a channel, or is the first argument of delete, clear,
-// close, copy or append.
-//
-// Through is each package-level variable whose address a method call takes, with that method: the
-// call writes the variable when the method writes through its receiver. Mutates says that a
-// method with a pointer receiver writes through its receiver, and Calls are the methods it calls
-// on it, which write it when they write through theirs. None of these enters a key: they are for
-// the report of tests that share state.
-//
-// Items are the registrations of the declaration's own scope, in source order, and Escaping says
-// that scope hands its *testing.T where the analysis cannot follow it, so no name it registers is
-// known (Item).
 type Decl struct {
-	ID       string   `json:"id"`
-	Kind     string   `json:"kind"`
-	File     string   `json:"file"`
-	Local    string   `json:"local"`
-	Refs     []string `json:"refs,omitempty"`
-	Sig      string   `json:"sig,omitempty"`
-	SigRefs  []string `json:"sig_refs,omitempty"`
-	Place    *Place   `json:"place,omitempty"`
-	Entry    bool     `json:"entry,omitempty"`
-	Runs     bool     `json:"runs,omitempty"`
-	Blocks   []string `json:"blocks,omitempty"`
-	Task     bool     `json:"task,omitempty"`
-	Writes   []string `json:"writes,omitempty"`
-	Through  []Call   `json:"through,omitempty"`
-	Mutates  bool     `json:"mutates,omitempty"`
-	Calls    []string `json:"calls,omitempty"`
-	Items    []Item   `json:"items,omitempty"`
-	Escaping bool     `json:"escaping,omitempty"`
+	ID      string   `json:"id"`
+	Kind    string   `json:"kind"`
+	File    string   `json:"file"`
+	Local   string   `json:"local"`
+	Refs    []string `json:"refs,omitempty"`
+	Sig     string   `json:"sig,omitempty"`
+	SigRefs []string `json:"sig_refs,omitempty"`
+	Place   *Place   `json:"place,omitempty"`
+	Entry   bool     `json:"entry,omitempty"`
+	Runs    bool     `json:"runs,omitempty"`
+	Blocks  []string `json:"blocks,omitempty"`
+	Task    bool     `json:"task,omitempty"`
 }
 
 // Place is what the program itself is told of where a declaration stands (runtime.Caller), so a //line directive moves it.
@@ -149,10 +126,4 @@ func (p *Place) Key() string {
 		return ""
 	}
 	return store.Key("go-place/v1", p.File, p.Lines)
-}
-
-// Call is a call of a method on a package-level variable, by the IDs of both.
-type Call struct {
-	Var    string `json:"var"`
-	Method string `json:"method"`
 }

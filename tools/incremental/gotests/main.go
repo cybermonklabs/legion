@@ -181,6 +181,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if !*only {
+		if err := os.MkdirAll(filepath.Join(p.root, tables), 0o755); err != nil {
+			return err
+		}
+	}
 	// Where the input ends, the engine is gone, and the next one works in the same tree.
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
@@ -389,14 +394,15 @@ func (p *plugin) runProgram(ctx context.Context, w work, r *ran) error {
 	return nil
 }
 
+// tables is a directory below the root. It is there before the engine looks at anything, because the root can be the directory of a
+// package, and then a new name in it is a change.
+var tables = filepath.Join(".incremental", "gotests", "tables")
+
 // writeTable gives the place of a program's table of keys, from the root. It is a file, because the engine hands out the text of an
 // answer itself where that is all that it has, and each record of a process would hold the table.
 func (p *plugin) writeTable(name, text string) (string, error) {
-	at := filepath.Join(".incremental", "gotests", "tables", digest(name)[:16])
+	at := filepath.Join(tables, digest(name)[:16])
 	whole := filepath.Join(p.root, at)
-	if err := os.MkdirAll(filepath.Dir(whole), 0o755); err != nil {
-		return "", err
-	}
 	beside, err := os.CreateTemp(filepath.Dir(whole), "new-")
 	if err != nil {
 		return "", err
@@ -406,7 +412,30 @@ func (p *plugin) writeTable(name, text string) (string, error) {
 	if err := errors.Join(err, beside.Close()); err != nil {
 		return "", err
 	}
-	return at, os.Rename(beside.Name(), whole)
+	if err := os.Rename(beside.Name(), whole); err != nil {
+		return "", err
+	}
+	return at, waitPast(whole)
+}
+
+// waitPast returns once the clock of a file's file system has moved past the file's last change, as the engine asks for before it hears of
+// an output: with the same time it could not tell a later write from this one.
+func waitPast(file string) error {
+	was, err := changed(file)
+	if err != nil {
+		return err
+	}
+	clock := file + ".clock"
+	defer func() { _ = os.Remove(clock) }()
+	for {
+		if err := os.WriteFile(clock, []byte("tick"), 0o644); err != nil {
+			return err
+		}
+		if now, err := changed(clock); err != nil || now.After(was) {
+			return err
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func (p *plugin) program(ctx context.Context, of listed) (*program, error) {

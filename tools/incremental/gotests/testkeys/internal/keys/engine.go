@@ -60,10 +60,7 @@ import (
 // Engine computes test keys. Analyser names the analysis, so summaries and keys another analyser
 // wrote never mix with this one's. Settings are build settings the go command does not see, such
 // as the link-time values a Bazel target sets; each joins every key. With Fresh, the engine reads
-// nothing from the store, analyses every package from its source and stores nothing. With
-// NeedGraph, it computes the keys from the summaries even when the store holds them, so the result
-// has the graph that explains them. With OnlyGraph, it gives the graph and no keys: a walk for each of 7,000 tests takes
-// seconds. BazelRoot names the workspace when Bazel builds the binary,
+// nothing from the store, analyses every package from its source and stores nothing. BazelRoot names the workspace when Bazel builds the binary,
 // using its pinned C toolchain instead of the compiler that the go command names.
 type Engine struct {
 	Store     store.Store
@@ -71,49 +68,29 @@ type Engine struct {
 	Settings  []string
 	BazelRoot string
 	Fresh     bool
-	NeedGraph bool
-	OnlyGraph bool
 }
 
 // Stats counts the work of a run: the packages of the binary, those of the repository's own
 // modules, the packages it parsed or type-checked, the summaries it read from the store, the
-// store calls that failed, whether the keys themselves came from the store, and the run's seconds.
+// store calls that failed, and the run's seconds.
 type Stats struct {
-	Packages      int     `json:"packages"`
-	Own           int     `json:"own"`
-	Analysed      int     `json:"analysed"`
-	FromStore     int     `json:"from_store"`
-	StoreErrors   int     `json:"store_errors"`
-	KeysFromStore bool    `json:"keys_from_store"`
-	Seconds       float64 `json:"seconds"`
+	Packages    int     `json:"packages"`
+	Own         int     `json:"own"`
+	Analysed    int     `json:"analysed"`
+	FromStore   int     `json:"from_store"`
+	StoreErrors int     `json:"store_errors"`
+	Seconds     float64 `json:"seconds"`
 }
 
-// TestKey is the key of one test, fuzz target or example. When the package under test and its
-// external test package both have a function of that name, the key covers both. Unknown says why
-// there is no key: a test with no key is never reusable.
-type TestKey struct {
-	Name    string `json:"name"`
-	Key     string `json:"key,omitempty"`
-	Unknown string `json:"unknown,omitempty"`
-}
-
-// Result is the keys of one binary's tests and the groups of its tests that share state. Binary
-// names the binary by the hash of its settings and of all its packages' inputs. Analysed names
-// every package the run parsed or type-checked, by the go command's ID for it. Graph and
-// Summaries are what made the keys, when the run computed them rather than read them.
+// Result is the graph of one binary's declarations. Analysed names every package the run parsed or type-checked, by the go
+// command's ID for it, and Summaries are what made the graph.
 type Result struct {
-	Tests     []TestKey
-	Groups    []Group
 	Stats     Stats
-	Binary    string
 	Analysed  []string
 	Graph     *Graph
 	Summaries []*summary.Summary
 	// Repository is a directory of the repository whose list of files the analysis looked through, or empty.
 	Repository string
-	// Sources hashes each file of the repository's own packages that the go command hashes for them, comments too, and names
-	// every other package. Two binaries with the same Sources and settings have the same bytes.
-	Sources string
 }
 
 // AnalyserVersion identifies the running binary by the hash of its bytes.
@@ -145,7 +122,6 @@ type run struct {
 	audited    []link
 	repo       []string
 	searched   string
-	sources    string
 	variant    string
 	analysed   []string
 	mu         sync.Mutex
@@ -195,13 +171,6 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	for _, path := range slices.Sorted(maps.Keys(r.headers)) {
 		settings = append(settings, "header "+path+" "+r.headers[path])
 	}
-	binary := r.binaryKey(settings)
-	if !e.Fresh && !e.NeedGraph && !e.OnlyGraph {
-		if ks, ok := r.storedKeys(ctx, binary); ok {
-			r.stats.KeysFromStore = true
-			return r.result(binary, ks, nil, nil, start), nil
-		}
-	}
 	sums, err := r.summaries(ctx)
 	if err != nil {
 		return nil, err
@@ -215,20 +184,11 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if e.OnlyGraph {
-		return r.result(binary, &keysetRecord{}, g, sums, start), nil
-	}
-	ks := &keysetRecord{Format: keysetFormat, Tests: g.Keys(), Groups: g.Groups()}
-	r.keepRecord(ctx, binary, ks)
-	return r.result(binary, ks, g, sums, start), nil
-}
-
-func (r *run) result(binary string, ks *keysetRecord, g *Graph, sums []*summary.Summary, start time.Time) *Result {
 	r.stats.Packages, r.stats.Analysed = len(r.states), len(r.analysed)
 	r.stats.Own = len(r.own)
 	r.stats.StoreErrors = int(r.errs.Load())
 	r.stats.Seconds = time.Since(start).Seconds()
-	return &Result{Tests: ks.Tests, Groups: ks.Groups, Stats: r.stats, Binary: binary, Analysed: r.analysed, Graph: g, Summaries: sums, Repository: r.searched, Sources: r.sources}
+	return &Result{Stats: r.stats, Analysed: r.analysed, Graph: g, Summaries: sums, Repository: r.searched}, nil
 }
 
 func (r *run) packages() []Package {
@@ -277,25 +237,4 @@ func settingsOf(bin *golist.Binary, extra []string) []string {
 	}
 	sort.Strings(out)
 	return slices.Compact(out)
-}
-
-func (r *run) binaryKey(settings []string) string {
-	parts := append([]string{keysetFormat, r.e.Analyser, r.bin.Unknown, r.unfollowed, "settings"}, settings...)
-	parts = append(append(parts, "tests"), r.testPaths()...)
-	parts = append(parts, "packages")
-	for _, st := range r.states {
-		parts = append(parts, st.inputs)
-		for _, d := range st.deps {
-			parts = append(parts, "imports", d.pkg.ID)
-		}
-	}
-	return store.Key(parts...)
-}
-
-func (r *run) storedKeys(ctx context.Context, key string) (*keysetRecord, bool) {
-	var ks keysetRecord
-	if !r.readRecord(ctx, key, &ks) || ks.Format != keysetFormat {
-		return nil, false
-	}
-	return &ks, true
 }

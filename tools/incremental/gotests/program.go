@@ -80,8 +80,20 @@ func (p *plugin) analyse(ctx context.Context, of listed) (*program, error) {
 	return a, nil
 }
 
-// changedSince says which file of the program's own packages is another one since a time or came since, and nothing where none is. The
-// kernel sets the time of the last change, and no program can set it back.
+// changed is when a file last changed. The kernel sets this time, and no program can set it back.
+func changed(file string) (time.Time, error) {
+	info, err := os.Stat(file)
+	if err != nil {
+		return time.Time{}, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return time.Time{}, errors.New("the file system does not say when a file changed")
+	}
+	return time.Unix(st.Ctim.Unix()), nil
+}
+
+// changedSince says which file of the program's own packages is another one since a time or came since, and nothing where none is.
 func changedSince(b *analysis.Binary, at time.Time) string {
 	for _, p := range b.Packages {
 		if !p.Own {
@@ -101,15 +113,11 @@ func changedSince(b *analysis.Binary, at time.Time) string {
 			}
 		}
 		for _, file := range files {
-			info, err := os.Stat(file)
+			last, err := changed(file)
 			if err != nil {
 				return err.Error()
 			}
-			st, ok := info.Sys().(*syscall.Stat_t)
-			if !ok {
-				return "the file system does not say when a file changed"
-			}
-			if !time.Unix(st.Ctim.Unix()).Before(at.Add(-tick)) {
+			if !last.Before(at.Add(-tick)) {
 				return file + " changed since the plug-in read it, or just before"
 			}
 		}

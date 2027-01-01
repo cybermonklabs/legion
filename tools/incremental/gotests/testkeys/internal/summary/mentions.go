@@ -20,16 +20,14 @@ func (a *analysis) newMentions() *mentions {
 
 func (a *analysis) mentions(root ast.Node) *mentions {
 	m := a.newMentions()
-	a.mention(m, root, nil, nil)
+	a.mention(m, root, nil)
 	return m
 }
 
-// mention reads the names of a part of a declaration into m: it leaves out the subtree of each
-// node of skip, and the declaration of each identifier of unref, whose name it hashes all the
-// same. A name is unref where another node of the summary holds what the walk reaches through it.
-func (a *analysis) mention(m *mentions, root ast.Node, skip map[ast.Node]bool, unref map[*ast.Ident]bool) {
+// mention reads the names of a part of a declaration into m, without the body where one is given.
+func (a *analysis) mention(m *mentions, root ast.Node, without *ast.BlockStmt) {
 	ast.Inspect(root, func(n ast.Node) bool {
-		if skip[n] {
+		if body, ok := n.(*ast.BlockStmt); ok && body == without {
 			return false
 		}
 		id, ok := n.(*ast.Ident)
@@ -42,9 +40,7 @@ func (a *analysis) mention(m *mentions, root ast.Node, skip map[ast.Node]bool, u
 			m.unresolved = id.Name
 		}
 		for _, obj := range []types.Object{def, use} {
-			if !unref[id] {
-				m.object(obj)
-			}
+			m.object(obj)
 			m.names[id.Pos()] += name(obj)
 		}
 		return true

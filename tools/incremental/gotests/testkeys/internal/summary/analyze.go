@@ -266,9 +266,6 @@ func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit
 	}
 	decl.Place = a.place(fs, d, number)
 	decl.Sig, decl.SigRefs = a.signature(fs, d, m)
-	decl.Writes, decl.Through = writtenVars(a.p.Info, d, false)
-	decl.Mutates, decl.Calls = receiverWrites(a.p.Info, d)
-	decl.Items, decl.Escaping = a.subtests(fs, from, d, decl.ID)
 	a.add(decl, h, m)
 	return initID
 }
@@ -278,9 +275,9 @@ func (a *analysis) signature(fs *fileScan, d *ast.FuncDecl, whole *mentions) (st
 	head, end := a.newMentions(), d.End()
 	if d.Body != nil {
 		end = d.Body.Pos()
-		a.mention(head, d, map[ast.Node]bool{d.Body: true}, nil)
+		a.mention(head, d, d.Body)
 	} else {
-		a.mention(head, d, nil, nil)
+		a.mention(head, d, nil)
 	}
 	delete(head.refs, declID(a.p.Info.Defs[d.Name]))
 	h := sha256.New()
@@ -318,6 +315,15 @@ func hasOnlyParam(fn *types.Func, typeName string) bool {
 		return false
 	}
 	return isTesting(sig.Params().At(0).Type(), typeName)
+}
+
+func isTesting(t types.Type, name string) bool {
+	ptr, ok := types.Unalias(t).(*types.Pointer)
+	if !ok {
+		return false
+	}
+	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "testing" && named.Obj().Name() == name
 }
 
 func (a *analysis) typeSpec(fs *fileScan, from token.Pos, s *ast.TypeSpec) {
@@ -382,7 +388,6 @@ func (a *analysis) varSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec, nBlan
 		m := a.mentions(s)
 		h := a.start(fs, "var", from, s)
 		a.source(fs, h, s, m)
-		decl.Writes, decl.Through = writtenVars(a.p.Info, s, true)
 		a.add(decl, h, m)
 	}
 }

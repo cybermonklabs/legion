@@ -18,8 +18,7 @@ import (
 // mentions is left out, because a run that executes that body has the function among what it
 // executed.
 //
-// Refs are the declarations it mentions, Vars those of them that are variables, and Writes the
-// variables its code writes, by their place in the table.
+// Refs are the declarations it mentions, and Vars those of them that are variables, by their place in the table.
 //
 // Local hashes its own source alone. Runs says that every process of the binary executes it before any test, and Quiet that
 // it is a variable whose first value does nothing else all the same, so that only a use of the variable can see it. Blocks says
@@ -33,7 +32,6 @@ type Use struct {
 	Local  string   `json:"local"`
 	Refs   []int32  `json:"refs,omitempty"`
 	Vars   []int32  `json:"vars,omitempty"`
-	Writes []int32  `json:"writes,omitempty"`
 	Runs   bool     `json:"runs,omitempty"`
 	Quiet  bool     `json:"quiet,omitempty"`
 	Blocks []string `json:"blocks,omitempty"`
@@ -71,7 +69,7 @@ func (g *Graph) Uses() []Use {
 	out := make([]Use, len(g.decls))
 	for i, d := range g.decls {
 		quiet := d.Runs && d.Kind == "var" && !strings.Contains(d.ID, "._#") && len(d.Blocks) == 0
-		u := Use{ID: d.ID, Kind: d.Kind, Local: d.Local, Blocks: d.Blocks, Quiet: quiet, Refs: g.refs[i], Writes: g.writes[i], Runs: d.Runs, Var: d.Kind == "var", Entry: d.Entry}
+		u := Use{ID: d.ID, Kind: d.Kind, Local: d.Local, Blocks: d.Blocks, Quiet: quiet, Refs: g.refs[i], Runs: d.Runs, Var: d.Kind == "var", Entry: d.Entry}
 		if d.Place != nil {
 			at := *d.Place
 			if !path.IsAbs(at.File) {
