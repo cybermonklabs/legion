@@ -321,11 +321,11 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	return heads[0], nil
 }
 
-// ReadStatusBackfillContexts keeps the status-list paging set that the backfill
-// used before served statuses began hiding receipt gaps with another spelling.
+// ReadStatusBackfillContexts keeps the status-list paging set that the backfill used before served
+// statuses began hiding receipt gaps with another spelling, and before an answer in another copy
+// stream incarnation settled a receipt's delivery (backfillHiding).
 func ReadStatusBackfillContexts(ctx context.Context, q store.Queryer, repo, sha string) (map[string]bool, error) {
-	heads, err := readHeadsInSnapshot(ctx, q, []HeadRef{{Repo: repo, SHA: sha}},
-		func(held, owed string) bool { return held == owed })
+	heads, err := readHeadsInSnapshot(ctx, q, []HeadRef{{Repo: repo, SHA: sha}}, backfillHiding)
 	if err != nil {
 		return nil, err
 	}
@@ -335,6 +335,19 @@ func ReadStatusBackfillContexts(ctx context.Context, q store.Queryer, repo, sha 
 	}
 	return want, nil
 }
+
+// receiptHiding is how a read of heads hides a stored status behind a receipt the record still
+// owes: lanes is the query of lane states, which names the owed receipts' contexts, and same says
+// whether a receipt's context hides a status's.
+type receiptHiding struct {
+	lanes string
+	same  func(held, owed string) bool
+}
+
+var (
+	servedHiding   = receiptHiding{lanes: readLaneStates, same: strings.EqualFold}
+	backfillHiding = receiptHiding{lanes: readBackfillLaneStates, same: func(held, owed string) bool { return held == owed }}
+)
 
 type headRecord struct {
 	Head
@@ -364,28 +377,28 @@ type snapshots interface {
 // snapshot is ReadHeads' own. A caller's transaction must be REPEATABLE READ or SERIALIZABLE: in any other, each statement has a
 // snapshot of its own, and ReadHeads refuses to answer. ReadEvidence answers there.
 func ReadHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, error) {
-	return readHeadsInSnapshot(ctx, q, refs, strings.EqualFold)
+	return readHeadsInSnapshot(ctx, q, refs, servedHiding)
 }
 
-func readHeadsInSnapshot(ctx context.Context, q store.Queryer, refs []HeadRef, sameReceiptContext func(string, string) bool) ([]Head, error) {
+func readHeadsInSnapshot(ctx context.Context, q store.Queryer, refs []HeadRef, hiding receiptHiding) ([]Head, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
 	pool, opens := q.(snapshots)
 	if !opens {
-		return readHeads(ctx, q, refs, sameReceiptContext)
+		return readHeads(ctx, q, refs, hiding)
 	}
 	var heads []Head
 	err := pool.InSnapshot(ctx, func(tx pgx.Tx) (err error) {
-		heads, err = readHeads(ctx, tx, refs, sameReceiptContext)
+		heads, err = readHeads(ctx, tx, refs, hiding)
 		return err
 	})
 	return heads, err
 }
 
-func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef, sameReceiptContext func(string, string) bool) ([]Head, error) {
+func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef, hiding receiptHiding) ([]Head, error) {
 	asked := askHeads(refs)
-	lanes, err := lanesOf(ctx, q, asked)
+	lanes, err := lanesBy(ctx, q, asked, hiding.lanes)
 	if err != nil {
 		return nil, fmt.Errorf("cievents: read the lane's state at %s: %w", asked, err)
 	}
@@ -424,7 +437,7 @@ func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef, sameReceipt
 	if err := readGaveUp(ctx, q, asked, records); err != nil {
 		return nil, fmt.Errorf("cievents: read the given-up repairs of %s: %w", asked, err)
 	}
-	applyReceiptGaps(records, sameReceiptContext)
+	applyReceiptGaps(records, hiding.same)
 	heads := make([]Head, len(records))
 	for i := range records {
 		heads[i] = records[i].finish()
