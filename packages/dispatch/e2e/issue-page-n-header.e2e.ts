@@ -141,7 +141,7 @@ test("the header fits its labels within 50 ms of a load @phone", async ({ browse
 });
 
 const NARROWED_ONCE_DRAWN =
-  '[data-testid="issue-state-actions"] [data-testid="issue-header-labels"]:not(.invisible):has(> [data-header-label]:nth-child(13)) { max-width: calc(100% - 170px) !important; }';
+  '[data-testid="issue-state-actions"] [data-testid="issue-header-labels"]:not(.invisible):has(> [data-header-label]:nth-child(13)) { max-width: calc(100% - 120px) !important; }';
 
 interface LabelLine {
   chips: number;
@@ -187,7 +187,7 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
       });
     }, NARROWED_ONCE_DRAWN);
     await page.context().addInitScript(recordLabelLines);
-    await page.setViewportSize(viewportAt(990));
+    await page.setViewportSize(viewportAt(949));
     const traffic = watchApiRequests(page);
     await gotoIssue(page, `/issues/${seeded.key}`);
     await expectQueriesSettled(page, traffic, () => expectHeaderDrawn(page));
@@ -264,7 +264,7 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
       page.getByTestId("issue-header-labels"),
       "the labels' box is drawn"
     ).not.toHaveClass(/\binvisible\b/);
-    const where = "at 990 px, the box narrowed in the frame of the reading that drew its fit";
+    const where = "at 949 px, the box narrowed in the frame of the reading that drew its fit";
     const drawn = await settledValue(`the header's labels ${where}`, async () => ({
       ...(await labelsAgainstTheCount(page)),
       held: await propertiesLine(page).evaluate(
@@ -275,6 +275,17 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
       maxWidth: await propertiesLine(page).evaluate((properties) => {
         const box = properties.querySelector('[data-testid="issue-header-labels"]');
         return box === null ? "no box" : getComputedStyle(box).maxWidth;
+      }),
+      moved: await propertiesLine(page).evaluate((properties) => {
+        const box = properties.querySelector('[data-testid="issue-header-labels"]');
+        const count = properties.querySelector('[data-testid="issue-labels-left"]');
+        const first = properties.firstElementChild;
+        if (box === null || count === null || first === null) return false;
+        const outer = box.getBoundingClientRect();
+        return (
+          outer.top >= first.getBoundingClientRect().bottom &&
+          count.getBoundingClientRect().top < outer.bottom
+        );
       }),
     }));
     const lines = await page.evaluate(() => window.__labelLines ?? []);
@@ -290,6 +301,10 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
       { chips: 12, hidden: false, maxWidth: expect.not.stringMatching(/^none$/) },
       { chips: 11, hidden: false, maxWidth: "none" },
     ]);
+    expect(
+      drawn.moved,
+      `${where}: the fit did not move the labels' box under the row's first line, with the count beside it`
+    ).toBe(true);
     expect(drawn.held, `${where}: the line holds ${drawn.held} chips, not 11`).toBe(11);
     expect(drawn.maxWidth, `${where}: the narrowing rule still holds the labels' box`).toBe("none");
     expect(drawn.cut, `${where}: the labels' box cuts a chip the line holds`).toEqual([]);
