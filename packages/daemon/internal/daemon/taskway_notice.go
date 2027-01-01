@@ -136,6 +136,7 @@ func (n *taskwayNotices) again(cause string, of func(claim.Token, *taskNoticeSta
 			held.sent, held.nextAt, held.cause = false, now, cause
 			if earliest := held.triedAt.Add(taskNoticePace); now.Before(earliest) {
 				held.nextAt = earliest
+				time.AfterFunc(earliest.Sub(now), n.lookNow)
 			}
 		}
 	}
