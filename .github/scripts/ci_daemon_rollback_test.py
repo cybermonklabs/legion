@@ -1546,7 +1546,7 @@ class ReplayClosureTest(unittest.TestCase):
         fake.write_text(f"#!{sys.executable} -I\n" + FAKE_GO)
         fake.chmod(0o755)
         with patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "REAL_GO": self.real_go}):
-            for mode in ("real", "truncated", "record dropped", "empty", "failed"):
+            for mode in ("real", "truncated", "record dropped", "dependency dropped", "empty", "failed"):
                 with self.subTest(mode=mode), patch.dict(os.environ, {"FAKE_GO": mode}):
                     if mode == "real":
                         # Control: the stand-in passes go's output through unchanged.
@@ -1744,25 +1744,31 @@ class ReplayClosureTest(unittest.TestCase):
                          {edit: selected_unrelated[edit] for edit in ("none", "the unrelated package imported by a replayed test")})
 
 
-# A stand-in for go: it runs the real go (REAL_GO) and hands its list output on whole or in part (FAKE_GO).
+# A stand-in for go: it runs the real go (REAL_GO) and hands the output of its package listings on whole
+# or in part (FAKE_GO).
 FAKE_GO = """import json, os, subprocess, sys
 result = subprocess.run([os.environ["REAL_GO"], *sys.argv[1:]], stdout=subprocess.PIPE)
 out, mode = result.stdout, os.environ.get("FAKE_GO", "real")
-if sys.argv[1:2] == ["list"] and mode != "real":
+if sys.argv[1:2] == ["list"] and "-deps" in sys.argv and mode != "real":
     if mode == "failed":
         sys.exit(1)
     if mode == "empty":
         out = b""
     elif mode == "truncated":
         out = out[: len(out) // 2]
-    elif mode == "record dropped":
-        decoder, text, kept, position = json.JSONDecoder(), out.decode(), [], 0
+    elif mode in ("record dropped", "dependency dropped"):
+        # Each package of the root record, or pg, which only other packages name, in their Deps.
+        if mode == "record dropped":
+            kept = lambda path: "/internal/record" not in path
+        else:
+            kept = lambda path: not path.endswith("/internal/platform/pg")
+        decoder, text, packages, position = json.JSONDecoder(), out.decode(), [], 0
         while position < len(text.rstrip()):
             package, end = decoder.raw_decode(text, position + len(text[position:]) - len(text[position:].lstrip()))
-            if "/internal/record" not in package["ImportPath"]:
-                kept.append(json.dumps(package))
+            if kept(package["ImportPath"]):
+                packages.append(json.dumps(package))
             position = end
-        out = "\\n".join(kept).encode()
+        out = "\\n".join(packages).encode()
 sys.stdout.buffer.write(out)
 sys.exit(result.returncode)
 """

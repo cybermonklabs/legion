@@ -120,7 +120,7 @@ REPLAY_PACKAGE = re.compile(r'\t(replayModule \+ )?"([^"\\\n]+)",')
 REPLAY_PACKAGES_SET = re.compile(r"(?<![\w.])replayPackages\s*(?:\[[^\]\n]*\]\s*)?(?::|<<|>>|&\^|[-+*/%&|^])?=(?!=)")
 # The build the replay's runner makes, whatever runs plan: ubuntu's amd64 runner with cgo.
 GO_ENV = {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1", "GOFLAGS": ""}
-GO_LIST_FIELDS = "ImportPath,Dir,Standard,Module,Match,Incomplete,Error,DepsErrors,EmbedFiles,TestEmbedFiles,XTestEmbedFiles"
+GO_LIST_FIELDS = "ImportPath,Dir,Standard,Module,Match,Deps,Incomplete,Error,DepsErrors,EmbedFiles,TestEmbedFiles,XTestEmbedFiles"
 # The longest the closure of both trees may take, in the plan job and again in ci's wait; then it is
 # unknown, and the template replay runs. On GitHub's runner it took 58 to 60 s with go's module cache
 # empty, and 11 to 13 s with it full (#19718).
@@ -348,6 +348,10 @@ def replay_closure(tree, deadline):
                 files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
         if missing := [pattern for pattern in roots if pattern not in matched]:
             raise ClosureError(f"go list listed no package for {', '.join(missing)}")
+        # -deps prints each package that a listed package names in its Deps.
+        names = {package["ImportPath"] for package in listed}
+        if unlisted := sorted({name for package in listed for name in package.get("Deps") or [] if name not in names}):
+            raise ClosureError(f"go list printed no package for {len(unlisted)} of the dependencies it names, such as {unlisted[0]}")
     workspace = go_list(module, deadline, "env", "GOWORK").strip()
     if workspace not in ("", "off"):
         if (work := inside(workspace)) is None:
