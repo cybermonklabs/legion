@@ -17,8 +17,9 @@ export type SecondSave =
   | "is refused for good"
   | "meets an issue closed since";
 
-const FINAL_CODES: Partial<Record<SavingBox["field"], string>> = {
+const FINAL_CODES: Record<SavingBox["field"], string> = {
   due_date: "DUE_DATE_INPUT",
+  repo: "PRECONDITION_FAILED",
   title: "CAP_EXCEEDED",
 };
 
