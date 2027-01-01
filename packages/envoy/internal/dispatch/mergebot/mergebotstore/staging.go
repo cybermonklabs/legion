@@ -453,7 +453,30 @@ func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uu
 	_, err := s.pool.Exec(ctx, `update merge_bot_stagings set refs_deleted_at=now() where repo=$1 and id=$2 and ended_at is not null and refs_deleted_at is null`, repo, id)
 	return err
 }
-func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging',now()) on conflict(repo,kind) do update set claimed_at=excluded.claimed_at where merge_bot_marks.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond'`, repo, interval.Microseconds())
-	return tag.RowsAffected() == 1, err
+
+// ClaimStagingStep claims repo's staging step where the claim that stands is at least interval old.
+// It locks the claim row before it writes, so the claim it answers as Prior is the one that its write
+// replaced or that refused it.
+func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (mergebot.StagingClaim, error) {
+	var claim mergebot.StagingClaim
+	err := inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error {
+		var prior *time.Time
+		err := tx.QueryRow(ctx, `select claimed_at from merge_bot_marks where repo=$1 and kind='staging' for update`, repo).Scan(&prior)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if prior != nil {
+			claim.Prior = *prior
+		}
+		err = tx.QueryRow(ctx, `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging',now()) on conflict(repo,kind) do update set claimed_at=excluded.claimed_at where merge_bot_marks.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond' returning claimed_at`, repo, interval.Microseconds()).Scan(&claim.At)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		claim.Won = err == nil
+		return err
+	})
+	if err != nil {
+		return mergebot.StagingClaim{}, err
+	}
+	return claim, nil
 }

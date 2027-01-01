@@ -750,7 +750,8 @@ func TestOneUnansweredReadAfterALongWaitTakesNobodyOut(t *testing.T) {
 }
 
 // While a landing is open the bot takes its steps sooner than it does for a test run, since each merge
-// waits for one. Once the landing ended, the longer pause holds again.
+// waits for one. Once the landing ended, the longer pause holds again. The test moves the bot's own
+// claim back by the pause, and the bot's memory of that claim with it, so the claim stays the bot's.
 func TestTheBotStepsALandingSoonerThanATestRun(t *testing.T) {
 	w := newWaitingLanding(t, 1)
 	w.pull(1).Rank.Known = false
@@ -758,9 +759,13 @@ func TestTheBotStepsALandingSoonerThanATestRun(t *testing.T) {
 	deliverStagingPass(t, w.stagingRig)
 	stepsAfter := func(pause time.Duration) bool {
 		t.Helper()
-		if _, err := w.p.Exec(t.Context(), `update merge_bot_staging_claims set claimed_at=now()-$1::bigint*interval '1 microsecond' where repo=$2`,
-			pause.Microseconds(), stagingRepo); err != nil {
+		tag, err := w.p.Exec(t.Context(), `update merge_bot_staging_claims set claimed_at=now()-$1::bigint*interval '1 microsecond' where repo=$2`,
+			pause.Microseconds(), stagingRepo)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if tag.RowsAffected() == 1 {
+			mergebot.StagingClaimForTest(w.b, stagingRepo, stagingClaimAt(t, w))
 		}
 		w.b.Step(t.Context())
 		var claimed bool
