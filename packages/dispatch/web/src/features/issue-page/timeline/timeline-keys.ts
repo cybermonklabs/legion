@@ -1,9 +1,12 @@
 import type { RefObject } from "react";
 
 import { useKeymap } from "../../shell/keymap";
-import { moveToRow, treeEnterKey, useTreeEntry } from "../useTreeKeymap";
+import { bringOnScreen } from "../identity-block";
+import { treeEnterKey, useTreeEntry } from "../useTreeKeymap";
 
 export const TIMELINE_ROW = "[data-timeline-task]";
+
+const ROW_STOPS = "a[href], [data-timeline-run]";
 
 export function useTimelineKeys({
   holdsEscape,
@@ -11,7 +14,7 @@ export function useTimelineKeys({
   onEnter,
 }: {
   readonly holdsEscape: boolean;
-  readonly list: RefObject<HTMLOListElement | null>;
+  readonly list: RefObject<HTMLDivElement | null>;
   readonly onEnter: (key: string) => void;
 }): void {
   const rows = (): HTMLElement[] => [
@@ -28,7 +31,9 @@ export function useTimelineKeys({
   const entry = useTreeEntry();
   const moveTo = (held: readonly HTMLElement[], index: number): void => {
     const target = held[Math.max(0, Math.min(held.length - 1, index))];
-    if (target !== undefined) moveToRow(target, { preventScroll: true });
+    if (target === undefined) return;
+    target.focus({ preventScroll: true });
+    bringOnScreen(target);
   };
   useKeymap("issue", [
     treeEnterKey({ entry, moveTo: (index) => moveTo(rows(), index), rows }),
@@ -82,17 +87,17 @@ export function useTimelineKeys({
       effect: "moves the reader",
       id: "tree-link",
       keys: "f",
-      label: "Move to the next link on the focused row",
+      label: "Move to the next link or run on the focused row",
       palette: false,
       run: () => {
         const held = rows();
-        const links = [...(held[at(held)]?.querySelectorAll<HTMLElement>("a[href]") ?? [])];
-        const on = links.indexOf(document.activeElement as HTMLElement);
-        links[(on + 1) % links.length]?.focus();
+        const stops = [...(held[at(held)]?.querySelectorAll<HTMLElement>(ROW_STOPS) ?? [])];
+        const on = stops.indexOf(document.activeElement as HTMLElement);
+        stops[(on + 1) % stops.length]?.focus();
       },
       when: () => {
         const held = rows();
-        return (held[at(held)]?.querySelector("a[href]") ?? null) !== null;
+        return (held[at(held)]?.querySelector(ROW_STOPS) ?? null) !== null;
       },
     },
     {

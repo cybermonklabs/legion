@@ -6,6 +6,7 @@ import type {
   TimelineOutput,
   TimelinePullRequest,
   TimelineRole,
+  TimelineRun,
   TimelineTask,
 } from "../../../api/types";
 import { safeExternalHref } from "../../../lib/external-href";
@@ -20,15 +21,19 @@ import {
   hoursUsed,
   hoursWords,
   instant,
+  type Lane,
   MINUTE,
+  pastDue,
   pullRequestMarks,
   ROLES,
+  runLanes,
   runOpen,
   runSpan,
   type Span,
   sentBack,
   type TaskState,
   taskState,
+  type Undated,
 } from "./timeline-arithmetic";
 import { TIMELINE_WORDS } from "./timeline-words";
 
@@ -39,18 +44,30 @@ export interface Frame {
   readonly day: (at: number) => string;
   readonly due: number | undefined;
   readonly now: number;
+  readonly when: (at: number) => string;
 }
 
 export const ROLE_LOOK: Readonly<Record<TimelineRole, string>> = {
   accept: "bg-page-passed",
   implement: "bg-page-question",
   merge: "bg-page-lens",
-  plan: "bg-page-bullet",
+  plan: "bg-page-quiet",
   review: "bg-page-child",
   test: "bg-page-statement",
 };
 
+export const STOPPED_LOOK: Readonly<Record<TimelineRole, string>> = {
+  accept: "border-[1.5px] border-page-passed",
+  implement: "border-[1.5px] border-page-question",
+  merge: "border-[1.5px] border-page-lens",
+  plan: "border-[1.5px] border-page-quiet",
+  review: "border-[1.5px] border-page-child",
+  test: "border-[1.5px] border-page-statement",
+};
+
 export const SENT_BACK_LOOK = "border-b-[3px] border-page-failed";
+
+export const PAST_DUE_LOOK = "bg-page-failed";
 
 const RINGS: Readonly<Record<TaskState, readonly [string, string]>> = {
   done: ["done", "text-issue-ring-done"],
@@ -62,6 +79,7 @@ export const ROW = "grid min-w-0 min-[762px]:grid-cols-[300px_minmax(0,1fr)]";
 const NAME = "relative min-w-0 py-[7px] pr-3 pl-6 text-[13px] leading-[17px] max-[761px]:pb-0";
 const TRACK = "relative min-w-0 overflow-hidden";
 const FACTS = "block text-xs text-page-muted";
+const QUIET_FACTS = "block text-xs text-page-quiet";
 
 export function share(axis: GanttAxis, at: number): number {
   return ((at - axis.from) / (axis.to - axis.from)) * 100;
@@ -141,6 +159,7 @@ function pullRequestState(output: TimelinePullRequest, frame: Frame): string {
   const words = TIMELINE_WORDS.pull_request;
   const merged = instant(output.merged_at);
   if (merged !== undefined) return words.merged(frame.day(merged));
+  if (output.state === "merged") return words.merged(undefined);
   if (output.state !== "open") return words.closed;
   if (output.draft) return words.draft;
   if (output.awaits_first_review) return words.waits;
@@ -175,15 +194,18 @@ function OutputMark({
         {square}
       </Mark>
     ) : (
-      <Link aria-label={name} className={link} style={style} tabIndex={reach} to={href}>
+      <Link className={link} style={style} tabIndex={reach} to={href}>
         {square}
+        <span className="sr-only">{name}</span>
       </Link>
     );
   }
   const marks = pullRequestMarks(output, frame.now);
-  const ends = [marks.waits?.from, marks.waits?.to, marks.open?.from, marks.open?.to]
+  const dated = [marks.waits?.from, marks.waits?.to, marks.open?.from, marks.open?.to]
     .concat(marks.merged)
     .flatMap((at) => at ?? []);
+  const undated = dated.length === 0 && output.state === "open";
+  const ends = undated ? [frame.now] : dated;
   if (ends.length === 0) return null;
   const whole = spanStyle(axis, { from: Math.min(...ends), to: Math.max(...ends) });
   const href = safeExternalHref(output.url);
@@ -201,7 +223,7 @@ function OutputMark({
   return (
     <>
       {piece(marks.waits, "border border-page-decision")}
-      {piece(marks.open, "bg-page-decision")}
+      {piece(undated ? { from: frame.now, to: frame.now } : marks.open, "bg-page-decision")}
       {dot === undefined ? null : (
         <i
           aria-hidden="true"
@@ -211,14 +233,15 @@ function OutputMark({
       )}
       {whole === undefined || href === null ? null : (
         <a
-          aria-label={name}
           className={`${link} z-2 -mx-1 box-content px-1`}
           href={href}
           rel="noreferrer"
           style={whole}
           tabIndex={reach}
           target="_blank"
-        />
+        >
+          <span className="sr-only">{name}</span>
+        </a>
       )}
     </>
   );
@@ -246,7 +269,15 @@ export function OutputMarks({
   ));
 }
 
-function Hours({ task, used }: { task: TimelineTask; used: number }): ReactNode {
+function Hours({
+  quiet,
+  task,
+  used,
+}: {
+  quiet: boolean;
+  task: TimelineTask;
+  used: number;
+}): ReactNode {
   const estimate = task.estimate_minutes === null ? undefined : task.estimate_minutes * MINUTE;
   const over = estimate !== undefined && used > estimate;
   const words = [
@@ -260,7 +291,7 @@ function Hours({ task, used }: { task: TimelineTask; used: number }): ReactNode 
   if (used === 0 && words.length === 0) return null;
   return (
     <>
-      <span className={FACTS} data-timeline-hours="" {...pageChrome}>
+      <span className={quiet ? QUIET_FACTS : FACTS} data-timeline-hours="" {...pageChrome}>
         {used === 0 ? null : (
           <b className={`font-semibold ${over ? "text-page-failed" : ""}`}>{hoursWords(used)}</b>
         )}
@@ -291,6 +322,62 @@ function Hours({ task, used }: { task: TimelineTask; used: number }): ReactNode 
   );
 }
 
+function undatedWords(undated: Undated): string {
+  switch (undated.kind) {
+    case "itself":
+      return TIMELINE_WORDS.no_date_itself;
+    case "circle":
+      return TIMELINE_WORDS.no_date_circle(undated.next);
+    case "estimate":
+      return TIMELINE_WORDS.no_date;
+    case "date":
+      return TIMELINE_WORDS.no_date_date;
+  }
+}
+
+function RunMark({
+  lane,
+  look,
+  name,
+  style,
+}: {
+  lane: Lane;
+  look: string;
+  name: string;
+  style: CSSProperties | undefined;
+}): ReactNode {
+  if (style === undefined) return null;
+  const rightward = Number.parseFloat(String(style.left)) > 50;
+  return (
+    <span
+      className="group absolute block"
+      style={{
+        ...style,
+        height: `${10 / lane.lanes}px`,
+        top: `calc(var(--run-top) + ${(10 * lane.lane) / lane.lanes}px)`,
+      }}
+    >
+      <span
+        aria-label={name}
+        className={`block size-full rounded-[1px] ${look} ${focusVisibleRing}`}
+        data-timeline-run=""
+        role="img"
+        tabIndex={-1}
+        title={name}
+      />
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute bottom-full z-4 mb-0.5 hidden rounded-xs bg-page-paper px-1 text-[11px] leading-3 whitespace-nowrap text-page-ink group-focus-within:block max-[761px]:top-full max-[761px]:bottom-auto max-[761px]:mt-0.5 max-[761px]:mb-0 ${
+          rightward ? "right-0" : "left-0"
+        }`}
+        data-timeline-run-name=""
+      >
+        {name}
+      </span>
+    </span>
+  );
+}
+
 export function TaskRow({
   changed,
   frame,
@@ -298,7 +385,7 @@ export function TaskRow({
   planned,
   stop,
   task,
-  waits,
+  undated,
 }: {
   changed: boolean;
   frame: Frame;
@@ -306,7 +393,7 @@ export function TaskRow({
   planned: Span | undefined;
   stop: boolean;
   task: TimelineTask;
-  waits: boolean;
+  undated: Undated | undefined;
 }): ReactNode {
   const { axis, now } = frame;
   const state = taskState(task);
@@ -315,20 +402,20 @@ export function TaskRow({
   const done = instant(task.done_at);
   const agents = agentCount(task);
   const back = sentBack(task);
-  const facts = [
-    ...(done !== undefined
-      ? [frame.day(done)]
+  const late = pastDue(planned, frame.due);
+  const date =
+    done !== undefined
+      ? frame.day(done)
       : planned !== undefined
-        ? [TIMELINE_WORDS.by(frame.day(planned.to))]
-        : waits
-          ? [TIMELINE_WORDS.no_date]
-          : []),
-    ...(agents === 0 ? [] : [TIMELINE_WORDS.agent_count(agents)]),
-  ];
+        ? TIMELINE_WORDS.by(frame.day(planned.to))
+        : undated === undefined
+          ? undefined
+          : undatedWords(undated);
   const runs = task.runs.flatMap((run) => {
     const span = runSpan(run, now);
     return span === undefined ? [] : [{ run, span }];
   });
+  const lanes = runLanes(runs.map(({ span }) => span));
   const idle =
     runs.length === 0
       ? undefined
@@ -337,10 +424,24 @@ export function TaskRow({
           to: done === undefined ? now : Math.max(...runs.map(({ span }) => span.to)),
         };
   const quiet = frame.cut !== undefined && !changed;
+  const runName = (run: TimelineRun, span: Span): string => {
+    const open = runOpen(run);
+    const ended = instant(run.ended_at);
+    let end: string | null | undefined = ended === undefined ? undefined : frame.when(ended);
+    if (open) end = frame.closed ? undefined : null;
+    return TIMELINE_WORDS.run(
+      TIMELINE_WORDS.roles[run.role],
+      hoursWords(span.to - span.from),
+      frame.when(span.from),
+      end,
+      open ? null : run.result
+    );
+  };
   return (
-    <li
-      className={`${ROW} rounded-xs ${focusVisibleRing} ${quiet ? "opacity-40" : ""}`}
+    <div
+      className={`${ROW} rounded-xs ${focusVisibleRing}`}
       data-timeline-task={task.key}
+      {...(quiet ? { "data-timeline-quiet": "" } : {})}
       onFocus={(event) => onFocus(task, event.target === event.currentTarget)}
       role="treeitem"
       tabIndex={stop ? 0 : -1}
@@ -357,17 +458,23 @@ export function TaskRow({
           {`${TIMELINE_WORDS.states[state]}: `}
         </span>
         <span
-          className={`line-clamp-2 font-semibold ${frame.cut !== undefined && changed ? "text-page-step" : ""}`}
+          className={`line-clamp-2 font-semibold ${
+            quiet ? "text-page-quiet" : frame.cut !== undefined && changed ? "text-page-step" : ""
+          }`}
           {...authorText}
         >
           {task.label}
         </span>
-        {facts.length === 0 ? null : (
-          <span className={FACTS} {...pageChrome}>
-            {facts.join(" · ")}
+        {date === undefined && agents === 0 ? null : (
+          <span className={quiet ? QUIET_FACTS : FACTS} {...pageChrome}>
+            {date === undefined ? null : (
+              <span className={late === undefined ? undefined : "text-page-failed"}>{date}</span>
+            )}
+            {date !== undefined && agents > 0 ? " · " : null}
+            {agents === 0 ? null : TIMELINE_WORDS.agent_count(agents)}
           </span>
         )}
-        <Hours task={task} used={used} />
+        <Hours quiet={quiet} task={task} used={used} />
         {back === 0 ? null : (
           <span
             className={`text-xs ${state === "done" || frame.closed ? "text-page-muted" : "text-page-waiting-text"}`}
@@ -378,7 +485,10 @@ export function TaskRow({
           </span>
         )}
       </div>
-      <div className={`${TRACK} min-h-10 max-[761px]:min-h-[26px]`} data-timeline-track="">
+      <div
+        className={`${TRACK} min-h-10 [--run-top:13px] max-[761px]:min-h-[26px] max-[761px]:[--run-top:4px]`}
+        data-timeline-track=""
+      >
         <Lines frame={frame} />
         {idle === undefined ? null : (
           <Mark
@@ -387,19 +497,18 @@ export function TaskRow({
             style={spanStyle(axis, idle)}
           />
         )}
-        {runs.map(({ run, span }) => {
+        {runs.map(({ run, span }, index) => {
           const failed = run.result === "failed" && (run.role === "test" || run.role === "review");
           return (
-            <Mark
-              className={`top-[13px] h-2.5 max-[761px]:top-1 ${ROLE_LOOK[run.role]} ${
-                failed ? SENT_BACK_LOOK : run.result === "stopped" ? "opacity-45" : ""
-              }`}
+            <RunMark
               key={`${run.role} ${run.attempt} ${run.session_id} ${span.from}`}
-              name={TIMELINE_WORDS.run(
-                TIMELINE_WORDS.roles[run.role],
-                hoursWords(span.to - span.from),
-                runOpen(run) && !frame.closed ? null : (run.result ?? "")
-              )}
+              lane={lanes[index] ?? { lane: 0, lanes: 1 }}
+              look={
+                run.result === "stopped"
+                  ? STOPPED_LOOK[run.role]
+                  : `${ROLE_LOOK[run.role]} ${failed ? SENT_BACK_LOOK : ""}`
+              }
+              name={runName(run, span)}
               style={spanStyle(axis, span)}
             />
           );
@@ -411,9 +520,16 @@ export function TaskRow({
             style={spanStyle(axis, planned)}
           />
         )}
+        {late === undefined || done !== undefined ? null : (
+          <Mark
+            className={`top-[13px] h-2.5 max-[761px]:top-1 ${PAST_DUE_LOOK}`}
+            name={TIMELINE_WORDS.past_due(hoursWords(late.to - late.from))}
+            style={spanStyle(axis, late)}
+          />
+        )}
         <OutputMarks frame={frame} line="second" outputs={task.outputs} tabbable={false} />
       </div>
-    </li>
+    </div>
   );
 }
 
@@ -425,12 +541,16 @@ export function AgentsRow({ agents, frame }: { agents: AgentsAtOnce; frame: Fram
         <span className="block font-semibold">{TIMELINE_WORDS.agents}</span>
         <span className={FACTS}>
           {frame.closed
-            ? TIMELINE_WORDS.agents_most(Math.round(agents.most))
-            : TIMELINE_WORDS.agents_now(agents.open, Math.round(agents.most))}
+            ? TIMELINE_WORDS.agents_most(agents.most)
+            : TIMELINE_WORDS.agents_now(agents.open, agents.most)}
         </span>
       </div>
       <div
-        aria-label={TIMELINE_WORDS.agents_strip}
+        aria-label={TIMELINE_WORDS.agents_strip(
+          agents.most,
+          frame.closed ? undefined : agents.open,
+          hoursWords(agents.hours)
+        )}
         className={`${TRACK} h-[52px] max-[761px]:h-10`}
         role="img"
       >

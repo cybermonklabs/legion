@@ -103,7 +103,7 @@ export function forecasts(tasks: readonly TimelineTask[], now: number): Readonly
       const held = new Set([...seen, task.key]);
       const needed = task.needs.flatMap((key) => {
         const need = byKey.get(key);
-        return need === undefined || key === task.key ? [] : [endOf(need, held)];
+        return need === undefined ? [] : [endOf(need, held)];
       });
       if (needed.every((one) => one !== undefined)) {
         const from = Math.max(now, ...needed);
@@ -118,28 +118,70 @@ export function forecasts(tasks: readonly TimelineTask[], now: number): Readonly
   return planned;
 }
 
-export function waitsOnUnestimated(tasks: readonly TimelineTask[]): ReadonlySet<string> {
+export type Undated =
+  | { readonly kind: "itself" }
+  | { readonly kind: "circle"; readonly next: string }
+  | { readonly kind: "estimate" }
+  | { readonly kind: "date" };
+
+function circles(tasks: readonly TimelineTask[]): ReadonlyMap<string, Undated> {
+  const open = new Map(
+    tasks.filter((task) => task.done_at === null).map((task) => [task.key, task] as const)
+  );
+  const needsOf = (task: TimelineTask) =>
+    task.needs.flatMap((key) => {
+      const need = open.get(key);
+      return need === undefined ? [] : [need];
+    });
+  const reaches = (from: TimelineTask, to: string): boolean => {
+    const seen = new Set<string>();
+    const next = needsOf(from);
+    for (let need = next.pop(); need !== undefined; need = next.pop()) {
+      if (need.key === to) return true;
+      if (seen.has(need.key)) continue;
+      seen.add(need.key);
+      next.push(...needsOf(need));
+    }
+    return false;
+  };
+  const found = new Map<string, Undated>();
+  for (const task of open.values()) {
+    if (task.needs.includes(task.key)) {
+      found.set(task.key, { kind: "itself" });
+      continue;
+    }
+    const next = needsOf(task).find((need) => reaches(need, task.key));
+    if (next !== undefined) found.set(task.key, { kind: "circle", next: next.label });
+  }
+  return found;
+}
+
+export function undatedTasks(tasks: readonly TimelineTask[]): ReadonlyMap<string, Undated> {
   const byKey = new Map(tasks.map((task) => [task.key, task]));
+  const circled = circles(tasks);
   const unestimated = (task: TimelineTask): boolean =>
     task.done_at === null && (!task.in_plan || task.estimate_minutes === null);
-  const reaches = (task: TimelineTask): boolean => {
+  const reason = (task: TimelineTask): Undated | undefined => {
     const seen = new Set([task.key]);
     const next = [...task.needs];
+    let dateless = false;
     for (let key = next.pop(); key !== undefined; key = next.pop()) {
       const need = byKey.get(key);
       if (need === undefined || seen.has(key)) continue;
       seen.add(key);
-      if (unestimated(need)) return true;
+      if (unestimated(need)) return { kind: "estimate" };
+      if (circled.has(key)) dateless = true;
       if (need.done_at === null) next.push(...need.needs);
     }
-    return false;
+    return dateless ? { kind: "date" } : undefined;
   };
-  return new Set(
-    tasks
-      .filter((task) => task.in_plan && task.done_at === null && task.estimate_minutes !== null)
-      .filter(reaches)
-      .map((task) => task.key)
-  );
+  const undated = new Map<string, Undated>();
+  for (const task of tasks) {
+    if (!task.in_plan || task.done_at !== null || task.estimate_minutes === null) continue;
+    const why = circled.get(task.key) ?? reason(task);
+    if (why !== undefined) undated.set(task.key, why);
+  }
+  return undated;
 }
 
 export interface Arrow {
@@ -153,19 +195,52 @@ export function needArrows(
   planned: ReadonlyMap<string, Span>,
   now: number
 ): readonly Arrow[] {
-  return tasks.flatMap((task): Arrow[] => {
-    const own = planned.get(task.key);
-    if (own === undefined || task.runs.length > 0) return [];
-    const latest = task.needs
-      .flatMap((key) => {
-        const end = planned.get(key)?.to;
-        return end === undefined || end <= now ? [] : [{ end, key }];
-      })
-      .sort((one, other) => other.end - one.end)[0];
-    return latest === undefined || Math.abs(latest.end - own.from) >= MINUTE
+  const byKey = new Map(tasks.map((task) => [task.key, task]));
+  return tasks.flatMap((task): Arrow[] =>
+    task.done_at !== null
       ? []
-      : [{ at: own.from, from: latest.key, to: task.key }];
-  });
+      : [...new Set(task.needs)].flatMap((key) => {
+          const need = byKey.get(key);
+          return need === undefined || key === task.key || need.done_at !== null
+            ? []
+            : [{ at: planned.get(key)?.to ?? now, from: key, to: task.key }];
+        })
+  );
+}
+
+export function pastDue(planned: Span | undefined, due: number | undefined): Span | undefined {
+  if (planned === undefined || due === undefined || planned.to <= due) return undefined;
+  return { from: Math.max(planned.from, due), to: planned.to };
+}
+
+export interface Lane {
+  readonly lane: number;
+  readonly lanes: number;
+}
+
+export function runLanes(spans: readonly Span[]): readonly Lane[] {
+  const order = spans
+    .map((span, index) => ({ from: span.from, index, to: Math.max(span.to, span.from + 1) }))
+    .sort((one, other) => one.from - other.from || one.index - other.index);
+  const lanes: Lane[] = spans.map(() => ({ lane: 0, lanes: 1 }));
+  let group: { index: number; lane: number }[] = [];
+  let ends: number[] = [];
+  let reach = Number.NEGATIVE_INFINITY;
+  const close = () => {
+    for (const { index, lane } of group) lanes[index] = { lane, lanes: ends.length };
+    group = [];
+    ends = [];
+  };
+  for (const span of order) {
+    if (span.from >= reach) close();
+    reach = group.length === 0 ? span.to : Math.max(reach, span.to);
+    const free = ends.findIndex((end) => end <= span.from);
+    const lane = free === -1 ? ends.length : free;
+    ends[lane] = span.to;
+    group.push({ index: span.index, lane });
+  }
+  close();
+  return lanes;
 }
 
 export interface AgentSlice extends Span {
@@ -174,6 +249,7 @@ export interface AgentSlice extends Span {
 }
 
 export interface AgentsAtOnce {
+  readonly hours: number;
   readonly most: number;
   readonly open: number;
   readonly slices: readonly AgentSlice[];
@@ -182,34 +258,77 @@ export interface AgentsAtOnce {
 const SLICE = 30 * MINUTE;
 const MOST_SLICES = 160;
 
+interface AgentMoment extends Span {
+  readonly roles: ReadonlyMap<TimelineRole, number>;
+  readonly total: number;
+}
+
+function agentMoments(tasks: readonly TimelineTask[], now: number): readonly AgentMoment[] {
+  const spans = tasks.flatMap((task) =>
+    task.runs.flatMap((run) => {
+      const span = runSpan(run, now);
+      return span === undefined || !run.session_id || span.to <= span.from
+        ? []
+        : [{ role: run.role, session: run.session_id, span }];
+    })
+  );
+  const points = [...new Set(spans.flatMap(({ span }) => [span.from, span.to]))].sort(
+    (a, b) => a - b
+  );
+  return points.slice(0, -1).map((from, index): AgentMoment => {
+    const to = points[index + 1] ?? from;
+    const bySession = new Map<string, { readonly role: TimelineRole; readonly start: number }>();
+    for (const { role, session, span } of spans) {
+      if (span.from > from || span.to < to) continue;
+      const held = bySession.get(session);
+      if (held === undefined || span.from > held.start) {
+        bySession.set(session, { role, start: span.from });
+      }
+    }
+    const roles = new Map<TimelineRole, number>();
+    for (const { role } of bySession.values()) roles.set(role, (roles.get(role) ?? 0) + 1);
+    return { from, roles, to, total: bySession.size };
+  });
+}
+
 export function agentsAtOnce(
   tasks: readonly TimelineTask[],
   from: number,
+  to: number,
   now: number
 ): AgentsAtOnce {
-  const runs = tasks.flatMap((task) => task.runs);
-  const open = runs.filter(runOpen).length;
-  if (now <= from) return { most: 0, open, slices: [] };
-  const count = Math.min(MOST_SLICES, Math.ceil((now - from) / SLICE));
-  const width = (now - from) / count;
-  const spans = runs.flatMap((run) => {
-    const span = runSpan(run, now);
-    return span === undefined ? [] : [{ role: run.role, span }];
-  });
+  const open = new Set(
+    tasks.flatMap((task) => task.runs.filter(runOpen).flatMap((run) => run.session_id || []))
+  ).size;
+  const moments = agentMoments(tasks, now);
+  const most = moments.reduce((highest, moment) => Math.max(highest, moment.total), open);
+  const hours = agentHours(tasks, now);
+  if (to <= from) return { hours, most, open, slices: [] };
+  const count = Math.min(MOST_SLICES, Math.ceil((to - from) / SLICE));
+  const width = (to - from) / count;
   const slices = Array.from({ length: count }, (_unused, index): AgentSlice => {
     const start = from + index * width;
     const end = start + width;
-    const roles = new Map<TimelineRole, number>();
-    let total = 0;
-    for (const { role, span } of spans) {
-      const share = Math.max(0, Math.min(end, span.to) - Math.max(start, span.from)) / width;
-      if (share <= 0) continue;
-      roles.set(role, (roles.get(role) ?? 0) + share);
-      total += share;
-    }
-    return { from: start, roles, to: end, total };
+    const highest = moments.reduce<AgentMoment | undefined>(
+      (held, moment) =>
+        Math.min(end, moment.to) > Math.max(start, moment.from) && moment.total > (held?.total ?? 0)
+          ? moment
+          : held,
+      undefined
+    );
+    return { from: start, roles: highest?.roles ?? new Map(), to: end, total: highest?.total ?? 0 };
   });
-  return { most: Math.max(0, ...slices.map((slice) => slice.total)), open, slices };
+  return { hours, most, open, slices };
+}
+
+function agentHours(tasks: readonly TimelineTask[], now: number): number {
+  const bySession = new Map<string, Span[]>();
+  for (const run of tasks.flatMap((task) => task.runs)) {
+    const span = runSpan(run, now);
+    if (span === undefined || !run.session_id) continue;
+    bySession.set(run.session_id, [...(bySession.get(run.session_id) ?? []), span]);
+  }
+  return [...bySession.values()].reduce((total, spans) => total + unionLength(spans), 0);
 }
 
 export interface PullRequestMarks {
@@ -278,7 +397,8 @@ export function timeWindow(
 
 export function hoursWords(span: number): string {
   const hours = span / HOUR;
-  if (hours < 1) return `${Math.round(hours * 60)}m`;
+  const minutes = Math.round(span / MINUTE);
+  if (minutes < 60) return `${minutes}m`;
   if (hours < 10) return `${Math.round(hours * 10) / 10}h`;
   return `${Math.round(hours)}h`;
 }

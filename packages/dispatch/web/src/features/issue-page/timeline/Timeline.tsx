@@ -8,15 +8,17 @@ import { pageGanttLink, pageGanttPlanned } from "../../../theme/classes";
 import { pageChrome } from "../page-structure";
 import { axisOf, dayEnd, wallClock } from "../plan-filter/gantt-time";
 import { FailedReadLine } from "../slots/failed-read-line";
-import { useMinute } from "./minute-clock";
+import { useDispatchMinute } from "./minute-clock";
 import {
   AgentsRow,
   type Frame,
   Lines,
   OutputsRow,
+  PAST_DUE_LOOK,
   ROLE_LOOK,
   ROW,
   SENT_BACK_LOOK,
+  STOPPED_LOOK,
   share,
   TaskRow,
 } from "./TimelineRows";
@@ -28,6 +30,7 @@ import {
   instant,
   needArrows,
   outputTimes,
+  pastDue,
   pullRequestMarks,
   ROLES,
   SINCE_SPANS,
@@ -35,7 +38,7 @@ import {
   type Span,
   taskTimes,
   timeWindow,
-  waitsOnUnestimated,
+  undatedTasks,
   type Zoom,
 } from "./timeline-arithmetic";
 import { useTimelineKeys } from "./timeline-keys";
@@ -83,6 +86,7 @@ function keyOf(
   tasks: IssueTimeline["tasks"],
   outputs: readonly TimelineOutput[],
   planned: boolean,
+  late: boolean,
   now: number
 ): readonly { readonly look: string; readonly words: string }[] {
   const runs = tasks.flatMap((task) => task.runs);
@@ -104,12 +108,18 @@ function keyOf(
       shown: sentBack,
       words: TIMELINE_WORDS.sent_back_key,
     },
+    {
+      look: STOPPED_LOOK.implement,
+      shown: runs.some((run) => run.result === "stopped"),
+      words: TIMELINE_WORDS.stopped_key,
+    },
     { look: "h-px! bg-page-quiet", shown: runs.length > 0, words: TIMELINE_WORDS.no_step },
     {
       look: `border ${pageGanttPlanned}`,
       shown: planned,
       words: TIMELINE_WORDS.still_expected_key,
     },
+    { look: PAST_DUE_LOOK, shown: late, words: TIMELINE_WORDS.past_due_key },
     {
       look: "border border-page-decision",
       shown: pulls.some((marks) => marks.waits !== undefined),
@@ -143,8 +153,8 @@ function TimelineChart({
   read,
 }: Omit<TimelineProps, "issueKey"> & { readonly read: IssueTimeline }): ReactNode {
   const closed = instant(read.closed_at);
-  const minute = useMinute(closed === undefined);
-  const now = closed ?? Math.max(instant(read.as_of) ?? minute, minute);
+  const dispatchMinute = useDispatchMinute(closed === undefined);
+  const now = closed ?? dispatchMinute ?? instant(read.as_of) ?? 0;
   const [zoom, setZoom] = useState<Zoom>(() =>
     firstZoom([...read.tasks.flatMap(taskTimes), ...read.outputs.flatMap(outputTimes)], now)
   );
@@ -170,8 +180,8 @@ function TimelineChart({
     () => (closed === undefined ? forecasts(read.tasks, now) : new Map<string, Span>()),
     [closed, now, read.tasks]
   );
-  const waits = useMemo(
-    () => (closed === undefined ? waitsOnUnestimated(read.tasks) : new Set<string>()),
+  const undated = useMemo(
+    () => (closed === undefined ? undatedTasks(read.tasks) : undefined),
     [closed, read.tasks]
   );
   const tasks = useMemo(
@@ -201,12 +211,13 @@ function TimelineChart({
     day,
     due,
     now,
+    when: (at) => `${day(at)} ${hours.format(at)}`,
   };
-  const agents = agentsAtOnce(tasks, axis.from, Math.min(now, axis.to));
+  const agents = agentsAtOnce(tasks, axis.from, Math.min(now, axis.to), now);
   const arrows = needArrows(tasks, planned, now);
   const box = useRef<HTMLDivElement | null>(null);
   const head = useRef<HTMLDivElement | null>(null);
-  const list = useRef<HTMLOListElement | null>(null);
+  const list = useRef<HTMLDivElement | null>(null);
   const [focused, setFocused] = useState<string | undefined>(undefined);
   const stop =
     [land, focused].find((key) => tasks.some((task) => task.key === key)) ?? tasks[0]?.key;
@@ -239,12 +250,14 @@ function TimelineChart({
     const drawn = arrows.flatMap(({ at, from, to }) => {
       const one = trackOf(from);
       const other = trackOf(to);
-      if (one === undefined || other === undefined || other.top <= one.top) return [];
+      if (one === undefined || other === undefined || other.top === one.top) return [];
       const place = Math.min(100, Math.max(0, share(axis, at)));
-      const x = one.left - frameBox.left + (one.width * place) / 100 + 5;
-      const y = one.top - frameBox.top + 18;
-      const end = other.top - frameBox.top + 12;
-      return [`M${x - 5} ${y}H${x}V${end}M${x - 3} ${end - 4}L${x} ${end}L${x + 3} ${end - 4}`];
+      const x = Math.round(one.left - frameBox.left + (one.width * place) / 100 + 5);
+      const y = Math.round(one.top - frameBox.top + 18);
+      const down = other.top > one.top;
+      const end = Math.round(other.top - frameBox.top + (down ? 12 : 24));
+      const head = down ? end - 4 : end + 4;
+      return [`M${x - 5} ${y}H${x}V${end}M${x - 3} ${head}L${x} ${end}L${x + 3} ${head}`];
     });
     const next = drawn.join("");
     setPaths((held) => (held === next ? held : next));
@@ -275,6 +288,7 @@ function TimelineChart({
     tasks,
     outputs,
     tasks.some((task) => planned.has(task.key)),
+    tasks.some((task) => pastDue(planned.get(task.key), due) !== undefined),
     now
   );
   if (tasks.length === 0 && outputs.length === 0) return null;
@@ -365,7 +379,7 @@ function TimelineChart({
         {agents.slices.length === 0 || tasks.every((task) => task.runs.length === 0) ? null : (
           <AgentsRow agents={agents} frame={frame} />
         )}
-        <ol aria-label={TIMELINE_WORDS.tasks} className="m-0 list-none p-0" ref={list} role="tree">
+        <div aria-label={TIMELINE_WORDS.tasks} ref={list} role="tree">
           {tasks.map((task) => (
             <TaskRow
               changed={frame.cut !== undefined && changedAfter(taskTimes(task), frame.cut)}
@@ -378,10 +392,10 @@ function TimelineChart({
               planned={planned.get(task.key)}
               stop={task.key === stop}
               task={task}
-              waits={waits.has(task.key)}
+              undated={undated?.get(task.key)}
             />
           ))}
-        </ol>
+        </div>
         {outputs.length === 0 ? null : <OutputsRow frame={frame} outputs={outputs} />}
         <svg
           aria-hidden="true"
