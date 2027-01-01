@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -153,8 +152,8 @@ func TestEachReaderPlacesTheBlocksOfALargeVersionBetweenItsTwoPasses(t *testing.
 		kept: "part_of", removed: "part_of gone", added: "part_of live",
 	}, between)
 
-	if tick, err := rig.documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil || tick.Documents != 1 {
-		t.Fatalf("the second pass indexed %d documents, %v, want the large one", tick.Documents, err)
+	if indexed := rig.indexOwedDocuments(t); indexed != 1 {
+		t.Fatalf("the second pass indexed %d documents, want the large one", indexed)
 	}
 	rows, err := rig.database.Pool.Query(ctx, `select node_address from document_blocks where artifact_id = $1`, document.ID)
 	if err != nil {
