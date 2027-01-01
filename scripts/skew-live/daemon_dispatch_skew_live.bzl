@@ -10,6 +10,10 @@ _PACKS = {
     "DAEMON": "daemon-pack",
     "DISPATCH": "dispatch-pack",
 }
+_BUILDS = {
+    "DAEMON": "daemon-build",
+    "DISPATCH": "dispatch-build",
+}
 
 def _pack_files(pack):
     for group in ["archive", "commit", "pack"]:
@@ -28,11 +32,26 @@ def _pack_files(pack):
         "_MODULES_COMMIT": ":%s-commit" % pack,
     }
 
+def _build_files(build):
+    for group in ["binary", "record"]:
+        native.filegroup(
+            name = "%s-%s" % (build, group),
+            srcs = [":" + build],
+            output_group = group,
+        )
+    return {
+        "_BINARY": ":%s-binary" % build,
+        "_RECORD": ":%s-record" % build,
+    }
+
 def daemon_dispatch_skew_live_test(name):
     tags = ["requires-docker"]
     pack_labels = {}
     for variable, pack in _PACKS.items():
         for suffix, label in _pack_files(pack).items():
+            pack_labels["SKEW_%s%s" % (variable, suffix)] = label
+    for variable, build in _BUILDS.items():
+        for suffix, label in _build_files(build).items():
             pack_labels["SKEW_%s%s" % (variable, suffix)] = label
     images = image_attributes([_IMAGE])
 

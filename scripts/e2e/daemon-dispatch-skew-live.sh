@@ -356,6 +356,10 @@ add_pack_proxy daemon "$repo" "$runfiles/${SKEW_DAEMON:?}" "$daemon" e1bb7969bac
   "$runfiles/${SKEW_DAEMON_MODULES:?}" "$runfiles/${SKEW_DAEMON_MODULES_COMMIT:?}" "$evidence/sources.txt"
 add_pack_proxy dispatch "$repo" "$runfiles/${SKEW_DISPATCH:?}" "$dispatch" 96936e289b64c565941acc076dff9ca18bae9ab4 \
   "$runfiles/${SKEW_DISPATCH_MODULES:?}" "$runfiles/${SKEW_DISPATCH_MODULES_COMMIT:?}" "$evidence/sources.txt"
+check_build_record daemon "$runfiles/${SKEW_DAEMON_BINARY:?}" "$runfiles/${SKEW_DAEMON_RECORD:?}" "$daemon" \
+  e1bb7969bac5f60267fcc32de148782c909a5b50 "$evidence/sources.txt"
+check_build_record dispatch "$runfiles/${SKEW_DISPATCH_BINARY:?}" "$runfiles/${SKEW_DISPATCH_RECORD:?}" "$dispatch" \
+  96936e289b64c565941acc076dff9ca18bae9ab4 "$evidence/sources.txt"
 # The caches are under TEST_TMPDIR and not in the scratch directory: a test's build with GOFLAGS=
 # leaves read-only module files.
 export_go_env "${TEST_TMPDIR:?}/go" "$evidence/sources.txt"

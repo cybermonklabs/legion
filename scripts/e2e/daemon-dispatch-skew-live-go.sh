@@ -31,6 +31,31 @@ add_pack_proxy() {
   pack_proxy[$source]=file://$modules
 }
 
+check_build_record() {
+  local kind=$1 binary=$2 record=$3 commit=$4 tree=$5 sources=$6 sum want
+  local -a lines
+  [[ $kind == daemon || $kind == dispatch ]] || fail "no build is named $kind-build"
+  mapfile -t lines 2>/dev/null <"$record" || fail "cannot read $record, the build record of the $kind binary"
+  ((${#lines[@]} >= 7)) || fail "$record holds ${#lines[@]} lines, too few for a build record of the $kind binary"
+  [[ ${lines[0]} == "skew build $kind" ]] || fail "$record is no build record of the $kind binary: ${lines[0]}"
+  [[ ${lines[1]} == "commit $commit tree $tree" ]] || fail "the $kind binary was built from '${lines[1]}', not from commit $commit tree $tree"
+  [[ ${lines[5]} == 'sums unchanged' ]] || fail "the build record of the $kind binary says no 'sums unchanged': ${lines[5]}"
+  [[ ${lines[-1]} =~ ^sha256\ [0-9a-f]{64}$ ]] || fail "the build record of the $kind binary ends with no sha256 line: ${lines[-1]}"
+  want=${lines[-1]#sha256 }
+  sum=$(sha256sum <"$binary") || fail "cannot hash $binary, the $kind binary"
+  [[ ${sum%% *} == "$want" ]] || fail "the $kind binary $binary has sha256 ${sum%% *}, not the $want of its build record"
+  if [[ $kind == dispatch ]]; then
+    local text
+    text=$(printf '%s\n' "${lines[@]}")
+    grep -Eqx 'build -tags=([^,]*,)*testhooks(,[^,]*)*' <<<"$text" ||
+      fail 'the build record of the dispatch binary names no build tag testhooks'
+    grep -Fqx "build vcs.revision=$commit" <<<"$text" ||
+      fail "the build record of the dispatch binary names no vcs.revision=$commit"
+  fi
+  { printf 'skew build: the %s binary matches the sha256 of its build record:\n' "$kind" && printf '  %s\n' "${lines[@]}"; } |
+    tee -a "$sources" || fail "cannot keep the build record of the $kind binary in $sources"
+}
+
 # export_go_env <go-directory> <sources>
 # The daemon's go test and the Dispatch build that its tests run share one environment: go test puts
 # GOROOT/bin first on the tests' PATH and passes its own environment on. So GOPROXY holds both packs'

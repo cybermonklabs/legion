@@ -23,6 +23,12 @@ The test reads these two trees, and not `@go_module_proxy`, which holds the modu
 a module update on main removes from that tree the versions that the pinned commits need.
 The target takes the Go SDK alone, the tool `go_sdk`, and not the tool `go`, which would bring `@go_module_proxy` into the test's inputs.
 
+The target also takes the two binaries from the targets `daemon-build` and `dispatch-build`, each a `skew_go_build` of one pack, one build action of mnemonic `SkewGoBuild` that runs [`daemon-dispatch-skew-build.sh`](daemon-dispatch-skew-build.md) offline from that pack's own `files.tar`:
+the daemon's test binary, `go test -c -race ./internal/daemon`, and Dispatch, `go build -tags testhooks ./cmd/dispatch`.
+Each writes a record that names its commit, its command and the binary's sha256.
+These actions declare every input and read no network, so they may run on remote executors, and the remote cache keeps their outputs.
+A build that fails, or that changed a sums file, makes the target fail to build, and the build log holds go's message or the script's.
+
 The launcher refuses a run outside an isolated test Docker:
 `LEGION_TEST_DOCKER_HOST` must name a socket `unix://<path>/legion-test-docker/docker.sock`, and `LEGION_TEST_NET_CGROUP` must be `/init/legion-test-net/tests`.
 `//scripts:daemon_dispatch_skew_packs_test` runs the launcher with a Docker socket or a cgroup that is not the isolated one.
@@ -33,6 +39,7 @@ It also calls the functions of `daemon-dispatch-skew-live-go.sh` that the launch
 It checks that `add_pack_proxy` and `export_go_env` set `GOPROXY` to the daemon tree and then the Dispatch tree, with the Go environment below, and that they refuse a tree whose commit file names the other pack, a tree with no zip, a tree path with a comma and a pack of another commit, each by name and with no `GOPROXY`.
 It checks that `keep_go_output` writes go test's exit status from the script's `go-test.exit` to the arm's `go-test.exit`, or `UNKNOWN` when the script wrote none, a `go-failures.txt` that starts with the setup failure from go test's events, a `go-test-stderr.txt` with no `go: downloading` line and no password, and, for 20 failed builds, the record's first 400 lines and a line that counts the rest.
 It checks that `wal_comparison` accepts a pass arm of at least 1 MiB of WAL and at least ten times the failure arm's, and refuses less, and a reading that is not a count.
+It checks that `check_build_record` accepts a fixture binary beside its record and refuses a changed binary by its sha256 and a record of another commit, as [the build script's page](daemon-dispatch-skew-build.md) describes.
 
 ## The test log
 
@@ -75,6 +82,11 @@ the daemon commit `a8d1243215896292303a83ca01ebe3213e20485f` with the root tree 
 For each pack, the launcher then reads `modules/<pack>/commit`, which must be the commit and root tree it imported, and counts the module zips in the pack's module tree, which must be more than 0.
 A tree from another commit, a tree with no zip, or a tree path with a `,`, `|`, `#`, `?`, `%` or a space, which a `GOPROXY` file URL would split or decode, fails the run by name.
 It appends `skew pack: <n> module zips for commit <commit>, …` to `sources.txt`.
+With `check_build_record`, it then checks each binary's record before any arm:
+the record's first line must name the binary's kind, its second must be the commit and root tree the launcher imported, its sixth must be `sums unchanged`, and its last must be a sha256 equal to the binary's.
+The Dispatch record must also name the build tag `testhooks` and `vcs.revision=05cdb479489f0cb6fca2362c549173e3d85161d2`.
+A record of another kind or commit, a record without those lines, or a binary whose sha256 is not its record's fails the run by name.
+It appends each record to `sources.txt`.
 With `export_go_env`, it then sets the whole Go environment, offline:
 `GOPROXY` is the daemon pack's tree and then the Dispatch pack's, as `file://` URLs separated by a comma;
 `GOFLAGS` is `-modcacherw -mod=readonly`;
@@ -231,7 +243,7 @@ The test's undeclared outputs directory, which Bazel archives, holds these files
 
 - `python.txt` and `docker-version.txt`;
 
-- `sources.txt`, the two imports, the module trees, the order of the trees in `GOPROXY`, and `GOFLAGS`;
+- `sources.txt`, the two imports, the module trees, the two build records, the order of the trees in `GOPROXY`, and `GOFLAGS`;
 
 - `memory-guard.txt`, when the guard stopped the run;
 

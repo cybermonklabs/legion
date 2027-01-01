@@ -605,10 +605,100 @@ if fetch_refused "fetch-daemon-dispatch-skew-pack: $mod_commit has root tree $mo
 fi
 grep -F "wrong root tree for $mod_commit" "$work/fetch-mutant.err" ||
   { echo 'control: the fetch script without its tree check failed another way' >&2; cat "$work/fetch-mutant.err" >&2; exit 1; }
+
+build_script=$root/scripts/e2e/daemon-dispatch-skew-build.sh
+git init -q --template= --object-format=sha1 "$work/buildsrc"
+mkdir -p "$work/buildsrc/packages/envoy/cmd/dispatch"
+printf 'go 1.22\n\nuse ./packages/envoy\n' >"$work/buildsrc/go.work"
+: >"$work/buildsrc/go.work.sum"
+printf 'module example.com/envoy\n\ngo 1.22\n\nrequire example.com/skewdep v1.2.0\n' >"$work/buildsrc/packages/envoy/go.mod"
+git -C "$work/modsrc" show "$mod_commit:app/go.sum" >"$work/buildsrc/packages/envoy/go.sum"
+printf 'package main\n\nimport "example.com/skewdep"\n\nfunc main() { println(skewdep.Version(), skewdep.OnlyInTwo()) }\n' \
+  >"$work/buildsrc/packages/envoy/cmd/dispatch/main.go"
+git -C "$work/buildsrc" add -A
+git -C "$work/buildsrc" commit -qm dispatch
+build_commit=$(git -C "$work/buildsrc" rev-parse HEAD)
+build_tree=$(git -C "$work/buildsrc" rev-parse 'HEAD^{tree}')
+bash "$make_pack" "$work/buildsrc" "$build_commit" "$work/build.pack"
+printf '%s %s\n' "$build_commit" "$build_tree" >"$work/build.commit"
+mkdir -p "$work/mainlike-stage/files" "$work/stand-in/zig-cache" "$work/gosums/bin"
+cp -R "$work/main-like/." "$work/mainlike-stage/files/"
+bash "$archiver" "$work/mainlike-stage"
+printf '#!/bin/sh\necho "the stand-in cc ran: $*" >&2\nexit 1\n' >"$work/stand-in/zig-cc.sh"
+printf '#!/bin/sh\necho "the stand-in zig ran: $*" >&2\nexit 1\n' >"$work/stand-in/zig"
+chmod +x "$work/stand-in/zig-cc.sh" "$work/stand-in/zig"
+printf '#!/usr/bin/env bash\nGOROOT=%q %q "$@" || exit\n[[ $1 != build ]] || printf "example.com/unpinned v1.0.0 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\\n" >>../../go.work.sum\n' \
+  "$goroot" "$go" >"$work/gosums/bin/go"
+chmod +x "$work/gosums/bin/go"
+go_build() {
+  local name=$1 archive=$2 made=$3 go_command=$4
+  TMPDIR=$work bash "$build_script" dispatch "$build_commit" "$build_tree" "$work/build.pack" "$archive" "$made" "$go_command" \
+    "$(command -v git)" "$(command -v tar)" "$import_pack" "$work/stand-in/zig-cc.sh" "$work/stand-in/zig" "$work/stand-in/zig-cache" \
+    "$work/built-$name/dispatch" "$work/built-$name/record"
+}
+go_build_refused() {
+  local name=$1 want_status=$2 want=$3 status=0
+  shift 3
+  go_build "$name" "$@" 2>"$work/built-$name.err" || status=$?
+  cat "$work/built-$name.err"
+  [[ $status == "$want_status" ]] || { echo "the build script exited $status, want $want_status, for $name" >&2; exit 1; }
+  grep -F -- "$want" "$work/built-$name.err" || { echo "the build script refused $name without $want" >&2; exit 1; }
+  [[ ! -e $work/built-$name/dispatch && ! -e $work/built-$name/record && ! -e $work/built-$name/dispatch.work ]] ||
+    { echo "the refused build $name left an output or its work directory" >&2; exit 1; }
+}
+go_build good "$work/fetched-1/files.tar" "$work/build.commit" "$go" || { echo 'the build script did not build the fixture pack from its own modules' >&2; exit 1; }
+cat "$work/built-good/record"
+[[ ! -e $work/built-good/dispatch.work ]] || { echo 'the build script left its work directory' >&2; exit 1; }
+built_sum=$(sha256sum "$work/built-good/dispatch")
+[[ $(sed -n '1p;2p;6p;$p' "$work/built-good/record") == "skew build dispatch"$'\n'"commit $build_commit tree $build_tree"$'\n''sums unchanged'$'\n'"sha256 ${built_sum%% *}" ]] ||
+  { echo 'the build record does not name the kind, the commit, unchanged sums and the sha256 of the binary' >&2; exit 1; }
+grep -Fx 'command go build -tags testhooks -o dispatch ./cmd/dispatch in packages/envoy' "$work/built-good/record"
+grep -Fx 'build -tags=testhooks' "$work/built-good/record"
+grep -Fx "build vcs.revision=$build_commit" "$work/built-good/record"
+grep -Fx 'build -trimpath=true' "$work/built-good/record"
+go_build_refused main-like 1 'example.com/skewdep' "$work/mainlike-stage/files.tar" "$work/build.commit" "$go"
+go_build_refused sums 3 'go.work.sum' "$work/fetched-1/files.tar" "$work/build.commit" "$work/gosums/bin/go"
+go_build_refused other-commit 1 "come from '$mod_commit $mod_tree', not from commit $build_commit tree $build_tree" \
+  "$work/fetched-1/files.tar" "$work/fetched-1/commit" "$go"
+cp "$work/built-good/dispatch" "$work/swapped"
+printf 'x' >>"$work/swapped"
+record_check() {
+  local script=$1 binary=$2 commit=$3
+  (
+    # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
+    fail() { printf 'fail: %s\n' "$*"; exit 1; }
+    # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
+    source "$script"
+    check_build_record dispatch "$binary" "$work/built-good/record" "$commit" "$build_tree" "$work/record-sources"
+  ) >"$work/record-check.out" 2>&1
+}
+record_refused() {
+  local want=$1
+  shift
+  if record_check "$@"; then printf 'the launcher accepted %s %s:\n' "$2" "$3" >&2; cat "$work/record-check.out" >&2; return 1; fi
+  cat "$work/record-check.out"
+  grep -F -- "$want" "$work/record-check.out" || { printf 'the launcher refused %s without %s\n' "$2" "$want" >&2; return 1; }
+}
+record_check "$live_go" "$work/built-good/dispatch" "$build_commit" ||
+  { echo 'the launcher refused the binary of its build record' >&2; cat "$work/record-check.out" >&2; exit 1; }
+grep -Fx "  sha256 ${built_sum%% *}" "$work/record-sources"
+record_refused "has sha256 $(sha256sum <"$work/swapped" | cut -d ' ' -f1), not the ${built_sum%% *} of its build record" \
+  "$live_go" "$work/swapped" "$build_commit" || exit 1
+record_refused "was built from 'commit $build_commit tree $build_tree', not from commit $mod_commit tree $build_tree" \
+  "$live_go" "$work/built-good/dispatch" "$mod_commit" || exit 1
+sed '/has sha256/d' "$live_go" >"$work/live-go-no-sha256.sh"
+if record_refused 'has sha256' "$work/live-go-no-sha256.sh" "$work/swapped" "$build_commit" 2>"$work/record-mutant.err"; then
+  echo 'control: the test accepted a launcher without its sha256 comparison' >&2
+  exit 1
+fi
+cat "$work/record-mutant.err"
+grep -F 'the launcher accepted' "$work/record-mutant.err" ||
+  { echo 'control: the launcher without its sha256 comparison failed another way' >&2; exit 1; }
 printf 'skew pack fixture: verified good pack and rejected wrong commit, wrong tree, missing blob, missing blob behind an inherited alternate, extra history, a second pack that relies on the first import, and a directory as output; an inherited GIT_DIR left the import in place\n'
 printf 'skew launcher fixture: refused a Docker that is not the Job test Docker, a cgroup that is not the isolated test cgroup, and neither, each before any Docker call or evidence\n'
 printf 'skew event filter fixture: kept the one passing event of the named test in %s, and refused the same event in another package, events in two packages, an event with no package, a failed event and a subtest event alone\n' "$event_package"
 printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed nothing for a passing run or for a package that printed FAIL lines and passed, kept the FAIL line of a stream cut before its fail event, kept the FAIL line of the script log of run 3 with no events file, an empty one or one of text alone, started each record with one line for each failure, kept the first and last 30 lines of each long block, kept the FAIL line of the tested package in a killed run after a copied go test exited 0, printed nothing for a summary line alone at exit 0, listed no path but the tested package outside a test block, and named exit 2 with no terminal event\n'
 printf 'skew launcher Go fixture: set GOPROXY to the daemon tree and then the Dispatch tree, offline; refused a tree whose commit file names the other pack, a tree with no zip, a tree path with a comma and a pack of another commit, with no GOPROXY; kept a go-failures.txt that starts with the setup failure from the events, a go-test-stderr.txt with no download line and no password, the first 400 lines and a count of a longer record, the exit status of go test or UNKNOWN in go-test.exit, and a WAL comparison that refuses a pass arm under 1 MiB or under ten times the failure arm\n'
 printf 'skew pack fetch fixture: fetched a commit by its ID into a pack that the import accepts and a files.tar of the modules it pins, the same bytes twice; refused an absent ID, a root tree that is not the pinned tree, and a go.sum that does not match, with no output; a copy without its own tree check failed the test\n'
+printf 'skew build fixture: built a Dispatch-shaped pack from its own files.tar with a record of its kind, commit, command, unchanged sums, testhooks, vcs.revision and sha256; refused a main-like files.tar with go naming example.com/skewdep, a build that wrote go.work.sum with exit 3, and a module archive of another commit, with no output; the launcher kept the record, refused a swapped binary by sha256 and a record of another commit; a launcher without its sha256 comparison failed the test\n'
 printf 'skew pack modules fixture: took go.work, go.work.sum and the used module go.mod and go.sum from a pack commit, skipping a go.mod outside go.work; built it from that tree behind one that lacks the pinned version; failed from the main-like tree alone with v1.2.0.mod: no such file or directory; refused a go.sum that does not match the download at its pin; refused a commit with no go.work, a pack of two commits, a pack that lacks a blob of its commit, a pack of another commit than the pinned one and a pack whose commit has another tree than the pinned one, before any download; refused a go command that is not an absolute path to an executable file named go\n'
