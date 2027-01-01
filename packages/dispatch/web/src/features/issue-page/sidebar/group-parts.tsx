@@ -1,12 +1,8 @@
-import { LAYOUT_GROUP_MAX } from "../../../components/CappedGroup";
 import { pageQuietText } from "../../../theme/shell-classes";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../shell/useDialog";
 import { stoppedWriteNote } from "../../writes/keyed-write";
 import { DETAILS_ROW_ATTRIBUTE, type DetailsRow } from "../details-rows";
 import { PROPERTY_GROUP_NAMES, type PropertyGroupName, pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
-
-export const PHONE_GROUP_MAX = 3;
 
 export const GROUP_TITLES = PROPERTY_GROUP_NAMES;
 
@@ -16,10 +12,6 @@ export function groupId(group: PropertyGroupName): string {
 
 export function groupHeading(group: PropertyGroupName): HTMLElement | null {
   return document.querySelector<HTMLElement>(`#${groupId(group)} h2 button`);
-}
-
-export function useGroupMax(): number {
-  return useMediaQuery(PHONE_VIEWPORT_QUERY) ? PHONE_GROUP_MAX : LAYOUT_GROUP_MAX;
 }
 
 export function NoneValue() {

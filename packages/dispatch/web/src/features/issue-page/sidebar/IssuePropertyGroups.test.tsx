@@ -40,7 +40,6 @@ import type {
   ReferenceTargets,
   UserState,
 } from "../../../api/types";
-import { LAYOUT_GROUP_MAX } from "../../../components/CappedGroup";
 import { pageFailedText } from "../../../theme/classes";
 import configuredFalse from "../../dashboard/fixtures/legion-issue/configured-false.json";
 import { dueDateControlName, dueDateTextControlName } from "../../issue/DueDateControl";
@@ -147,6 +146,10 @@ function refusedBeforeItsKey(): ApiError {
     undefined,
     true
   );
+}
+
+function issueLinkName(key: string): RegExp {
+  return new RegExp(`^${key}(?: |$)`, "u");
 }
 
 function keysFrom2(count: number): string[] {
@@ -507,7 +510,7 @@ test("a blocked-by that is set can be changed and cleared from the panel", async
   const { unmount } = renderDetails();
 
   try {
-    expect(await screen.findByRole("link", { name: "CORE-2" })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: issueLinkName("CORE-2") })).toBeInTheDocument();
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 1) })
     );
@@ -527,7 +530,7 @@ test("a blocked-by that is set can be changed and cleared from the panel", async
     await waitFor(() =>
       expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
     );
-    expect(await screen.findByRole("link", { name: "CORE-3" })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: issueLinkName("CORE-3") })).toBeInTheDocument();
 
     await user.click(
       await screen.findByRole("button", { name: blockedByControlName("CORE-1", 1) })
@@ -1217,11 +1220,15 @@ test("the issues an issue waits on are drawn from its needs, and from blocked_by
     await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) });
     drawIssue(getIssue, queryClient, { ...issue, blocked_by: null, needs: ["CORE-2"] });
     await screen.findByRole("button", { name: blockedByControlName("CORE-1", 1) });
-    within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", { name: "CORE-2" });
+    within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", {
+      name: issueLinkName("CORE-2"),
+    });
 
     drawIssue(getIssue, queryClient, { ...issue, blocked_by: ["CORE-3"], needs: null });
     await waitFor(() =>
-      within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", { name: "CORE-3" })
+      within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", {
+        name: issueLinkName("CORE-3"),
+      })
     );
   } finally {
     unmount();
@@ -1287,7 +1294,11 @@ test("on a closed issue, leaving the blocked-by editor hands the focus to the fi
     expect(
       document.activeElement,
       "Escape in the blocked-by editor of a closed issue did not give the focus to the first issue it waits on"
-    ).toBe(within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", { name: "CORE-3" }));
+    ).toBe(
+      within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", {
+        name: issueLinkName("CORE-3"),
+      })
+    );
   } finally {
     unmount();
     restore();
@@ -1428,7 +1439,7 @@ test("Details' Blocks is read again when another issue starts waiting on this on
     );
     const row = detailsRow(PROPERTY_LABELS.blocks);
     expect(
-      await within(row).findByRole("link", { name: "CORE-5" }),
+      await within(row).findByRole("link", { name: issueLinkName("CORE-5") }),
       "Blocks does not draw the issue that started waiting on CORE-1"
     ).toHaveAttribute("href", "/issues/CORE-5");
     await waitFor(() => expect(row).toHaveTextContent("Ship the release"));
@@ -1450,7 +1461,7 @@ test("Details' Blocks draws the new title of an issue that waits on this one onc
 
   try {
     const row = await waitFor(() => detailsRow(PROPERTY_LABELS.blocks));
-    await within(row).findByRole("link", { name: "CORE-5" });
+    await within(row).findByRole("link", { name: issueLinkName("CORE-5") });
     await waitFor(() => expect(row).toHaveTextContent("Ship the release"));
 
     title = "Ship the second release";
@@ -1492,7 +1503,7 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
     );
 
     drawIssue(getIssue, queryClient, { ...issue, blocks: ["CORE-5", "CORE-6"] });
-    await blocksRow().findByRole("link", { name: "CORE-6" });
+    await blocksRow().findByRole("link", { name: issueLinkName("CORE-6") });
     await waitFor(() => expect(titleReads(titles, newcomer)).toBe(1));
     expect(
       detailsRow(PROPERTY_LABELS.blocks),
@@ -1564,7 +1575,7 @@ test("Blocked by keeps the titles it drew while the names read of a changed list
       blocked_by: ["CORE-3", "CORE-4"],
       needs: ["CORE-3", "CORE-4"],
     });
-    await blockedBy().findByRole("link", { name: "CORE-4" });
+    await blockedBy().findByRole("link", { name: issueLinkName("CORE-4") });
     await waitFor(() => expect(titleReads(titles, added)).toBe(1));
     expect(
       detailsRow(PROPERTY_LABELS.blocked_by),
@@ -1725,7 +1736,7 @@ test("a read that fails again in the same words is said again, while Retry keeps
   const blocksRow = () => within(detailsRow(PROPERTY_LABELS.blocks));
 
   try {
-    await screen.findByRole("link", { name: "CORE-3" });
+    await screen.findByRole("link", { name: issueLinkName("CORE-3") });
     await waitFor(() => expect(titles).toHaveBeenCalledTimes(1));
     const failed = (await blocksRow().findByRole("alert")).querySelector("p");
     const retry = blocksRow().getByRole("button", { name: TITLES_RETRY });
@@ -1774,7 +1785,7 @@ test("Blocks says the titles it could not read, and its Retry draws them and han
     const retry = await waitFor(() => blocksRow().getByRole("button", { name: TITLES_RETRY }));
     expect(blocksRow().getByRole("alert")).toHaveTextContent(TITLES_NOT_LOADED);
     expect(
-      blocksRow().getByRole("link", { name: "CORE-5" }),
+      blocksRow().getByRole("link", { name: issueLinkName("CORE-5") }),
       "Blocks drew no issue whose title it could not read"
     ).toHaveAttribute("href", "/issues/CORE-5");
     expect(
@@ -1986,50 +1997,46 @@ test.each(PAGED_LISTS)(
   }
 );
 
-const CAPPED_LISTS: readonly (readonly [string, (user: UserEvent) => Promise<HTMLElement>])[] = [
+const PAGED_ROWS: readonly (readonly [string, (user: UserEvent) => Promise<HTMLElement>])[] = [
   [PROPERTY_LABELS.blocks, () => drawnRow(PROPERTY_LABELS.blocks)],
   [PROPERTY_LABELS.pull_request, () => drawnRow(PROPERTY_LABELS.pull_request)],
   [PROPERTY_LABELS.external_links, () => drawnRow(PROPERTY_LABELS.external_links)],
   [PROPERTY_LABELS.files, (user) => openFiles(user, MANY)],
 ];
 
-test.each(CAPPED_LISTS)(
-  "%s: 10 entries under +N, which says how many are left and draws them all, then Show fewer draws 10 again, and the focus stays on the control",
-  async (label, opened) => {
+test.each(PAGED_ROWS)(
+  "%s: 20 entries at a time under Show more, which says how many are left, moves the focus to the first entry it drew and goes at the end",
+  async (_label, opened) => {
     const user = userEvent.setup();
     const restoreReads = stubManyEntries();
     const { unmount } = renderDetails(undefined, OPEN_DRAWER);
-    const words = label.toLowerCase();
 
     try {
       const box = await opened(user);
       const entries = () => within(box).getAllByRole("link");
       await waitFor(() =>
-        expect(entries(), "the list does not draw its first 10 entries").toHaveLength(
-          LAYOUT_GROUP_MAX
-        )
+        expect(entries(), "the list does not draw its first 20 entries").toHaveLength(PAGE_SIZE)
       );
-      const more = within(box).getByRole("button", {
-        name: `+${MANY - LAYOUT_GROUP_MAX}, show all ${MANY} ${words}`,
-      });
-      expect(more, "+N does not say how many entries are left").toHaveTextContent(
-        `+${MANY - LAYOUT_GROUP_MAX}`
-      );
+      const more = within(box).getByRole("button", { name: SHOW_MORE });
+      expect(more.textContent).toBe(showMoreName(MANY - PAGE_SIZE));
 
       act(() => more.focus());
       await user.keyboard("{Enter}");
-      expect(entries(), "+N did not draw every entry").toHaveLength(MANY);
+      expect(entries(), "Show more did not draw the next 20 entries").toHaveLength(2 * PAGE_SIZE);
+      expect(more.textContent).toBe(showMoreName(MANY - 2 * PAGE_SIZE));
       expect(
-        within(box).getByRole("button", { name: `Show fewer ${words}` }),
-        "+N was not drawn again as Show fewer once every entry was drawn"
-      ).toBe(more);
-      expect(document.activeElement, "+N lost the focus as it drew every entry").toBe(more);
+        entries()[PAGE_SIZE]?.contains(document.activeElement),
+        "Show more did not move the focus to the first entry it drew"
+      ).toBe(true);
 
+      act(() => more.focus());
       await user.keyboard("{Enter}");
-      expect(entries(), "Show fewer did not draw the first 10 entries again").toHaveLength(
-        LAYOUT_GROUP_MAX
-      );
-      expect(document.activeElement, "Show fewer lost the focus").toBe(more);
+      expect(entries()).toHaveLength(MANY);
+      expect(more.isConnected, "Show more stayed once every entry was drawn").toBe(false);
+      expect(
+        entries()[2 * PAGE_SIZE]?.contains(document.activeElement),
+        "Show more went with the last entries and did not move the focus to the first it drew"
+      ).toBe(true);
     } finally {
       unmount();
       restoreReads();
@@ -2129,7 +2136,7 @@ test("Advances opens the priorities' picker with the focus in its search box, an
   });
   const view = renderDetails();
   try {
-    await screen.findByRole("link", { name: "CORE-3" });
+    await screen.findByRole("link", { name: issueLinkName("CORE-3") });
     await user.click(
       within(detailsRow(PROPERTY_LABELS.advances)).getByRole("button", {
         name: addPriorityControlName("CORE-1"),
@@ -2466,7 +2473,7 @@ test("Repository's None on an empty repository row opens the box, with the focus
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
 
   try {
-    await screen.findByRole("link", { name: "CORE-3" });
+    await screen.findByRole("link", { name: issueLinkName("CORE-3") });
     await waitFor(() => expect(priorities).toHaveBeenCalled());
     expect(listProjects).toHaveBeenCalled();
     const none = within(detailsRow(PROPERTY_LABELS.repository)).getByRole("button", {
@@ -2506,7 +2513,7 @@ test("Repository's text on a row that inherits its repository opens the box, whi
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
 
   try {
-    await screen.findByRole("link", { name: "CORE-3" });
+    await screen.findByRole("link", { name: issueLinkName("CORE-3") });
     await waitFor(() => expect(priorities).toHaveBeenCalled());
     const text = await within(detailsRow(PROPERTY_LABELS.repository)).findByRole("button", {
       name: repoTextControlName("CORE-1", { resolvedRepo: "acme/web", words: CONTROL_NAME_WORDS }),
@@ -2584,7 +2591,7 @@ test("Due date's None on an issue without one opens the box, with the focus in i
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
 
   try {
-    await screen.findByRole("link", { name: "CORE-3" });
+    await screen.findByRole("link", { name: issueLinkName("CORE-3") });
     await waitFor(() => expect(priorities).toHaveBeenCalled());
     const none = within(detailsRow(PROPERTY_LABELS.due_date)).getByRole("button", {
       name: dueDateTextName(null),
@@ -3084,7 +3091,9 @@ test("Details keeps its parent editor through a preset switch and drawer close w
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { parent: "CORE-9" }, keyedAttempt)
     );
-    await within(detailsRow(PROPERTY_LABELS.parent)).findByRole("link", { name: "CORE-9" });
+    await within(detailsRow(PROPERTY_LABELS.parent)).findByRole("link", {
+      name: issueLinkName("CORE-9"),
+    });
   } finally {
     view.unmount();
     priorities.mockRestore();
@@ -3606,7 +3615,7 @@ test("a press at a closed issue's Parent row, which draws no opener, presses not
   const { press, stayed, unmount } = renderPressAt("parent");
 
   try {
-    const link = await screen.findByRole("link", { name: "CORE-2" });
+    const link = await screen.findByRole("link", { name: issueLinkName("CORE-2") });
     expect(firstUsableIn(rowAt("parent")), "the parent's link takes no press").toBe(link);
     expect(
       rowAt("parent").querySelector(`[${DETAILS_OPENER_ATTRIBUTE}]`),
@@ -3668,7 +3677,7 @@ test("Details clears the parent with an empty editor save", async () => {
   const { unmount } = renderDetails();
 
   try {
-    await screen.findByRole("link", { name: "CORE-9" });
+    await screen.findByRole("link", { name: issueLinkName("CORE-9") });
     await user.click(
       within(detailsRow(PROPERTY_LABELS.parent)).getByRole("button", {
         name: CONTROL_LABELS.edit_parent,
@@ -3688,7 +3697,7 @@ test("Details clears the parent with an empty editor save", async () => {
         "the Parent row still offers to edit a parent the issue no longer has"
       ).toHaveTextContent(CONTROL_LABELS.set_parent)
     );
-    expect(screen.queryByRole("link", { name: "CORE-9" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: issueLinkName("CORE-9") })).not.toBeInTheDocument();
   } finally {
     unmount();
     restore();
@@ -4059,7 +4068,7 @@ test("leaving the parent's or the route's editor gives the focus back to its row
       )
     );
 
-    await within(rowAt("parent")).findByRole("link", { name: "CORE-9" });
+    await within(rowAt("parent")).findByRole("link", { name: issueLinkName("CORE-9") });
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.edit_parent }));
     await user.click(within(rowAt("parent")).getByRole("button", { name: CONTROL_LABELS.cancel }));
     expect(document.activeElement, "Cancel of the parent's editor left the focus on the page").toBe(
@@ -4178,7 +4187,7 @@ test("a close made elsewhere leaves the focus on the parent's link, which still 
   const stopBlurring = emulateChromiumFocusFixup();
 
   try {
-    const link = await screen.findByRole("link", { name: "CORE-2" });
+    const link = await screen.findByRole("link", { name: issueLinkName("CORE-2") });
     act(() => link.focus());
     drawIssue(getIssue, queryClient, { ...closedIssue, parent: "CORE-2" });
     await waitFor(() =>
@@ -5035,16 +5044,18 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       after: { waiting: ["CORE-6"] },
       before: { waiting: ["CORE-5", "CORE-6"] },
       focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.blocks)).findByRole("link", { name: "CORE-5" }),
+        within(await drawnRow(PROPERTY_LABELS.blocks)).findByRole("link", {
+          name: issueLinkName("CORE-5"),
+        }),
     },
   ],
   [
-    "Blocks' +1, the issues that wait falling to 10",
+    "Blocks' Show more, the issues that wait falling to 20",
     {
-      after: { waiting: keysFrom2(LAYOUT_GROUP_MAX) },
-      before: { waiting: keysFrom2(LAYOUT_GROUP_MAX + 1) },
+      after: { waiting: keysFrom2(PAGE_SIZE) },
+      before: { waiting: keysFrom2(PAGE_SIZE + 1) },
       focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.blocks)).findByRole("button", { name: /^\+1, / }),
+        within(await drawnRow(PROPERTY_LABELS.blocks)).findByRole("button", { name: SHOW_MORE }),
     },
   ],
   [
@@ -5055,7 +5066,9 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
         issue: { ...issue, blocked_by: ["CORE-2", "CORE-3"], needs: ["CORE-2", "CORE-3"] },
       },
       focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", { name: "CORE-2" }),
+        within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", {
+          name: issueLinkName("CORE-2"),
+        }),
     },
   ],
   [
@@ -5064,7 +5077,9 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       after: { issue: { ...issue, blocked_by: [], needs: [] } },
       before: { issue: { ...issue, blocked_by: ["CORE-2"], needs: ["CORE-2"] } },
       focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", { name: "CORE-2" }),
+        within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", {
+          name: issueLinkName("CORE-2"),
+        }),
     },
   ],
   [
@@ -5073,7 +5088,9 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       after: { issue: { ...issue, parent: null } },
       before: { issue: { ...issue, parent: "CORE-2" } },
       focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.parent)).findByRole("link", { name: "CORE-2" }),
+        within(await drawnRow(PROPERTY_LABELS.parent)).findByRole("link", {
+          name: issueLinkName("CORE-2"),
+        }),
     },
   ],
   [
@@ -5179,14 +5196,12 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     },
   ],
   [
-    "Files' +1, the files falling to 10",
+    "Files' Show more, the files falling to 20",
     {
-      after: { issue: withNotes(LAYOUT_GROUP_MAX - 1) },
-      before: { issue: withNotes(LAYOUT_GROUP_MAX) },
+      after: { issue: withNotes(PAGE_SIZE - 1) },
+      before: { issue: withNotes(PAGE_SIZE) },
       focused: async (user) =>
-        within(await openFiles(user, LAYOUT_GROUP_MAX + 1)).findByRole("button", {
-          name: /^\+1, /,
-        }),
+        within(await openFiles(user, PAGE_SIZE + 1)).findByRole("button", { name: SHOW_MORE }),
     },
   ],
   [

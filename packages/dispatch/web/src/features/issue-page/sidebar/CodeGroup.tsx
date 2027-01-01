@@ -4,7 +4,6 @@ import { type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { EVENT_FRESH } from "../../../api/query-client";
 import type { IssueDetails } from "../../../api/types";
-import { CappedGroup } from "../../../components/CappedGroup";
 import { ListMoreControl } from "../../../components/ShowMore";
 import { pageRowHoverBg } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
@@ -29,7 +28,6 @@ import {
   groupId,
   NoneValue,
   rowMarks,
-  useGroupMax,
 } from "./group-parts";
 import { OpensDetailsAt } from "./refusal-opens";
 
@@ -44,7 +42,8 @@ export function CodeGroup({
   issue: IssueDetails;
   reading: boolean;
 }): ReactNode {
-  const max = useGroupMax();
+  const pullRequestPages = useListPages<HTMLDivElement>();
+  const linkPages = useListPages<HTMLDivElement>();
   const links = issue.external_links ?? [];
   const pullRequests = links.filter((link) => link.kind === "github_pr");
   const otherLinks = links.filter((link) => link.kind !== "github_pr");
@@ -80,16 +79,15 @@ export function CodeGroup({
         {pullRequests.length === 0 ? (
           <NoneValue />
         ) : reading ? (
-          <CappedGroup
+          <div
             className="flex w-full min-w-0 flex-col items-start gap-1"
-            label={PROPERTY_LABELS.pull_request.toLowerCase()}
-            max={max}
-            name="pull-requests"
+            ref={pullRequestPages.list}
           >
-            {pullRequests.map((link) => (
+            {pullRequests.slice(0, pullRequestPages.drawn).map((link) => (
               <GitHubLink key={link.url} link={link} />
             ))}
-          </CappedGroup>
+            <ListMoreControl more={pullRequestPages.more(pullRequests.length)} />
+          </div>
         ) : null}
       </Property>
       {otherLinks.length === 0 ? null : (
@@ -98,16 +96,12 @@ export function CodeGroup({
           marks={rowMarks(PROPERTY_LABELS.external_links)}
         >
           {reading ? (
-            <CappedGroup
-              className="flex w-full min-w-0 flex-col items-start gap-1"
-              label={PROPERTY_LABELS.external_links.toLowerCase()}
-              max={max}
-              name="links"
-            >
-              {otherLinks.map((link) => (
+            <div className="flex w-full min-w-0 flex-col items-start gap-1" ref={linkPages.list}>
+              {otherLinks.slice(0, linkPages.drawn).map((link) => (
                 <GitHubLink key={link.url} link={link} />
               ))}
-            </CappedGroup>
+              <ListMoreControl more={linkPages.more(otherLinks.length)} />
+            </div>
           ) : null}
         </Property>
       )}
@@ -145,13 +139,14 @@ export function CodeGroup({
           />
         </div>
       </Property>
-      <FilesRow issue={issue} max={max} />
+      <FilesRow issue={issue} />
     </PropertyGroup>
   );
 }
 
-function FilesRow({ issue, max }: { issue: IssueDetails; max: number }): ReactNode {
+function FilesRow({ issue }: { issue: IssueDetails }): ReactNode {
   const [open, setOpen] = useState(false);
+  const filePages = useListPages<HTMLDivElement>();
   const list = useId();
   const artifacts = issue.artifacts ?? [];
   return (
@@ -174,13 +169,8 @@ function FilesRow({ issue, max }: { issue: IssueDetails; max: number }): ReactNo
           </PaletteScope>
           {open ? (
             <div className="w-full" data-testid="issue-files" id={list}>
-              <CappedGroup
-                className="flex w-full min-w-0 flex-col"
-                label={PROPERTY_LABELS.files.toLowerCase()}
-                max={max}
-                name="files"
-              >
-                {artifacts.map((artifact) => (
+              <div className="flex w-full min-w-0 flex-col" ref={filePages.list}>
+                {artifacts.slice(0, filePages.drawn).map((artifact) => (
                   <Link
                     className={`grid w-full grid-cols-[minmax(0,1fr)_auto] items-baseline gap-2 rounded-md p-1 text-sm ${pageInkText} ${pageRowHoverBg}`}
                     key={artifact.id}
@@ -201,7 +191,8 @@ function FilesRow({ issue, max }: { issue: IssueDetails; max: number }): ReactNo
                     </span>
                   </Link>
                 ))}
-              </CappedGroup>
+              </div>
+              <ListMoreControl more={filePages.more(artifacts.length)} />
             </div>
           ) : null}
         </div>

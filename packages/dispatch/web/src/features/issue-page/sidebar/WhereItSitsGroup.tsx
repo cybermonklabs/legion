@@ -3,13 +3,14 @@ import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
 import type { IssueDetails } from "../../../api/types";
-import { CappedGroup } from "../../../components/CappedGroup";
+import { ListMoreControl } from "../../../components/ShowMore";
 import { pageFailedText } from "../../../theme/classes";
 import { DueDateControl, type DueDateControlFailure } from "../../issue/DueDateControl";
 import { IssuePriorityLine } from "../../priorities/IssuePriorityLine";
 import { SendStoppedError } from "../../writes/keyed-write";
 import { BlockedByControl, IssueLine } from "../BlockedByControl";
 import { DetailsErrorLine, useRetryHandOff } from "../details-error";
+import { useListPages } from "../details-leaves";
 import { detailsEditor, detailsOpener } from "../details-rows";
 import { IssueFieldForms } from "../IssueFieldForms";
 import { neededIssues } from "../needed-issues";
@@ -27,7 +28,6 @@ import {
   groupId,
   NoneValue,
   rowMarks,
-  useGroupMax,
 } from "./group-parts";
 import { OpensDetailsAt } from "./refusal-opens";
 import { useRelationTitles } from "./relation-titles";
@@ -61,7 +61,7 @@ export function WhereItSitsGroup({
   reading: boolean;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  const max = useGroupMax();
+  const blockPages = useListPages<HTMLDivElement>();
   const [blockedByEditing, setBlockedByEditing] = useState(false);
   const [blockedByDraft, setBlockedByDraft] = useState("");
   const blockedByWrite = useIssueBlockedBy(issue.key, () => setBlockedByEditing(false));
@@ -206,13 +206,8 @@ export function WhereItSitsGroup({
           {blocks.length === 0 ? (
             <NoneValue />
           ) : (
-            <CappedGroup
-              className="flex w-full min-w-0 flex-col items-start gap-1"
-              label={PROPERTY_LABELS.blocks.toLowerCase()}
-              max={max}
-              name="blocks"
-            >
-              {blocks.map((key) => (
+            <div className="flex w-full min-w-0 flex-col items-start gap-1" ref={blockPages.list}>
+              {blocks.slice(0, blockPages.drawn).map((key) => (
                 <IssueLine
                   issueKey={key}
                   key={key}
@@ -220,7 +215,8 @@ export function WhereItSitsGroup({
                   title={titles.titleOf(key)}
                 />
               ))}
-            </CappedGroup>
+              <ListMoreControl more={blockPages.more(blocks.length)} />
+            </div>
           )}
           {titles.failedLine}
         </div>
