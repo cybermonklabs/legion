@@ -28,7 +28,7 @@ import { useIssuePriority } from "../../features/issue/useIssuePriority";
 import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
 import { stoppedWriteNote } from "../../features/writes/keyed-write";
 import { badgeLow } from "../../theme/classes";
-import { textMutedOnSurface } from "../../theme/shell-classes";
+import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import {
   PriorityBadge,
   PriorityControl,
@@ -821,7 +821,7 @@ test("an unset priority's badge says No priority in the muted grey on no fill, u
     const words = screen.getByText("No priority", { selector: "span" });
     const classes = Array.from(words.classList);
     expect(classes.some((name) => name.startsWith("bg-"))).toBe(false);
-    expect(classes).toEqual(expect.arrayContaining(textMutedOnSurface.split(" ")));
+    expect(classes).toEqual(expect.arrayContaining(textMutedOnSurfaceMuted.split(" ")));
   } finally {
     none.unmount();
   }
