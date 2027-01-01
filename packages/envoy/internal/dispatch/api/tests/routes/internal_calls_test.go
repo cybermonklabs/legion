@@ -78,7 +78,8 @@ func respelled(pattern string) string {
 }
 
 // TestARowKeepsItsRulesAtItsInternalAddress gives each row of /api/v2 an internal address of another
-// method and spelling, and holds every rule that Dispatch finds by a route's address to the same answer there.
+// method and spelling, and holds the rules that Dispatch finds by a route's address to the same answers there.
+// It leaves out the one that stands at a public address alone: the kept answer of a document's own remover.
 func TestARowKeepsItsRulesAtItsInternalAddress(t *testing.T) {
 	t.Parallel()
 	served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
