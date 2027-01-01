@@ -114,7 +114,7 @@ func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max in
 		return nil, errCINotConnected
 	}
 	messages := make([]CIMessage, 0, max)
-	err := PullOwn(ctx, conn, cmp.Or(c.pullClock, clock.Real()), c.ownDeliveries(stream, durable), max, wait, func(msg *nats.Msg, meta *nats.MsgMetadata) {
+	_, err := PullOwn(ctx, conn, cmp.Or(c.pullClock, clock.Real()), c.ownDeliveries(stream, durable), max, wait, func(msg *nats.Msg, meta *nats.MsgMetadata) {
 		messages = append(messages, CIMessage{
 			Subject: msg.Subject, Data: msg.Data, Header: msg.Header,
 			StreamSeq: meta.Sequence.Stream, ConsumerSeq: meta.Sequence.Consumer, Published: meta.Timestamp,
@@ -127,8 +127,9 @@ func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max in
 
 // PullOwn sends one pull for up to most messages of own's consumer, which the server answers within
 // wait, and hands each to take. It returns once most came, the server ended the pull or wait ran out,
-// none of which is an error. A context that has ended sends no pull, since nobody would read the
-// message that it brings. It leaves what another consumer delivered as it is and waits on.
+// none of which is an error. over is false where wait ran out without a word of the server that the pull
+// is over. A context that has ended sends no pull, since nobody would read the message that it brings.
+// PullOwn leaves what another consumer delivered as it is and waits on.
 //
 // A message with a reply address is a stored one and goes to take, whatever its headers say. PullOwn
 // reads the inbox through a channel to tell it from the server's own answers.
@@ -136,9 +137,9 @@ func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max in
 // The server ends the pull before ctx does, since a message that it sends to an inbox that is gone
 // waits out the consumer's acknowledgement wait. A pull for one message has no no_wait: with that the
 // server refuses it at once while other pulls wait for more messages than the consumer has pending.
-func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natsconn.OwnDeliveries, most int, wait time.Duration, take func(*nats.Msg, *nats.MsgMetadata)) error {
+func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natsconn.OwnDeliveries, most int, wait time.Duration, take func(*nats.Msg, *nats.MsgMetadata)) (over bool, err error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		left := time.Until(deadline)
@@ -149,7 +150,7 @@ func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natscon
 	replies := make(chan *nats.Msg, most+pullReplyRoom)
 	sub, err := conn.ChanSubscribe(inbox, replies)
 	if err != nil {
-		return fmt.Errorf("bus: subscribe the inbox of a pull of %s on %s: %w", consumer, stream, err)
+		return false, fmt.Errorf("bus: subscribe the inbox of a pull of %s on %s: %w", consumer, stream, err)
 	}
 	defer func() { _ = sub.Unsubscribe() }()
 	closed := conn.StatusChanged(nats.CLOSED)
@@ -160,10 +161,10 @@ func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natscon
 		NoWait  bool  `json:"no_wait,omitempty"`
 	}{Batch: most, Expires: wait.Nanoseconds(), NoWait: most > 1})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+stream+"."+consumer, inbox, request); err != nil {
-		return fmt.Errorf("bus: send a pull of %s on %s: %w", consumer, stream, err)
+		return false, fmt.Errorf("bus: send a pull of %s on %s: %w", consumer, stream, err)
 	}
 	bounded, cancel := clk.WithTimeout(ctx, wait+pullMargin)
 	defer cancel()
@@ -172,20 +173,20 @@ func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natscon
 		select {
 		case msg = <-replies:
 		case <-closed:
-			return nats.ErrConnectionClosed
+			return false, nats.ErrConnectionClosed
 		case <-bounded.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		}
 		if status, description := pullStatus(msg); status != "" && len(msg.Data) == 0 {
 			switch status {
 			case pullStatusHeartbeat:
 				continue
 			case "404", pullStatusExpired:
-				return nil
+				return true, nil
 			case pullStatusNoResponders:
-				return nats.ErrNoResponders
+				return false, nats.ErrNoResponders
 			default:
-				return fmt.Errorf("bus: the server refused a pull of %s on %s: %s %s", consumer, stream, status, description)
+				return false, fmt.Errorf("bus: the server refused a pull of %s on %s: %s %s", consumer, stream, status, description)
 			}
 		}
 		if meta, delivered := own.Of(msg); delivered {
@@ -193,5 +194,5 @@ func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natscon
 			taken++
 		}
 	}
-	return nil
+	return true, nil
 }
