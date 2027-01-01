@@ -183,12 +183,12 @@ func (w *window) indexCompletions() completionIndex {
 	mayJudge := func(i int) bool { return w.subject(i) || w.unreadLayer[i].Unread != "" }
 	var places int
 	for i, p := range w.prs {
-		if w.mayLandOnDefault(i) && (!p.Draft || StateUnread(*p)) && !w.queued(i) && mayJudge(i) && w.chain[i] != nil &&
+		if w.mayLandOnDefault(i) && (!p.Draft || StateUnread(p)) && !w.queued(i) && mayJudge(i) && w.chain[i] != nil &&
 			!slices.ContainsFunc(w.chain[i], func(j int) bool { return !mayJudge(j) }) {
 			x.viable[i] = true
 		}
 		counted := false
-		atQueuedHead := p.Draft && StateUnread(*p) && w.mayLandOnDefault(i) && w.placesFirst(p.Head)
+		atQueuedHead := p.Draft && StateUnread(p) && w.mayLandOnDefault(i) && w.placesFirst(p.Head)
 		if (w.subject(i) && !w.draft(i) || p.Draft && (x.viable[i] || atQueuedHead)) && !w.queued(i) && !w.recorded(p.Number) {
 			x.firstSeats[i] = w.placesFirst(p.Head)
 			if x.viable[i] || x.firstSeats[i] {
@@ -1234,7 +1234,7 @@ func (w *window) replayAsked(x completionIndex, i int, inputs []replayFact, worl
 
 func (w *window) mayHoldOnceUndrafted(q int) bool {
 	p := w.prs[q]
-	return p.Draft && StateUnread(*p) && w.unreadLayer[q].Unread != "" && w.mayLandOnDefault(q)
+	return p.Draft && StateUnread(p) && w.unreadLayer[q].Unread != "" && w.mayLandOnDefault(q)
 }
 
 func (w *window) ownQueueFact(i int, original judgement, inputs []replayFact) int {

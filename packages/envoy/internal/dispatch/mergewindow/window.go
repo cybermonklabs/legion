@@ -776,7 +776,7 @@ func (w *window) refusedOutsideQueue(i int) bool {
 }
 
 func outsideQueue(p PullRequest) PullRequest {
-	p.Queued, p.QueueHead, p.Draft = false, "", p.Draft && !StateUnread(*p)
+	p.Queued, p.QueueHead, p.Draft = false, "", p.Draft && !StateUnread(p)
 	p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), func(fact string) bool { return fact == UnreadQueue })
 	return p
 }
