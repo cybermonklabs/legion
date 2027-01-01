@@ -375,7 +375,7 @@ restart_judge='
           elif $run != "daemon-rollout" and $r.heard > $r.to then "the message reached the agent only \($r.heard - $r.to) seconds after the end of the fault" else empty end)
       end
     ] as $wrong |
-    if $wrong != [] then $wrong[]
+    if $wrong != [] then $wrong | sort_by(startswith("UNKNOWN"))[]
     elif $run != "pod-ends" and $second == null then "UNKNOWN no command of the agent ran when the fault ended" else empty end
     end;'
 
@@ -402,6 +402,7 @@ self_test_restart() {
       says("began at 1000 got no result"; .; .calls[0].ended = null), says("began at 1255 got no result"; .; .calls[1].broken = true),
       says("began at 1000 stood still for 21 seconds"; .; .calls[0].ticks |= .[:160] + .[180:]),
       says("UNKNOWN the command that began at 1000 printed no time"; .; .calls[0].ticks = []),
+      says("the message did not reach the agent; UNKNOWN the command"; .; .calls[0].ticks = [] | .heard = null),
       says("UNKNOWN no command of the agent ran when the fault ended"; .; .calls |= .[:1]), says("UNKNOWN the fault did not begin"; .; .to = null)),
     (("daemon-stops", "daemon-cut") |
       says("only 10 seconds after the end of the fault"; .; .heard = 1310), says("UNKNOWN the fault lasted 119 seconds"; .; .to = 1269)),
@@ -651,7 +652,8 @@ talks() {
   local end=$((SECONDS + $1))
   while :; do
     if staging read conversation "$role" >"$dir/conversation.json" 2>"$dir/conversation.err" &&
-      jq -e --arg run "$what" --arg word "$word" --argjson from "${down_at:-null}" "$talk $2" "$dir/conversation.json" >/dev/null; then return; fi
+      jq -e --arg run "$what" --arg word "$word" --argjson from "${down_at:-null}" --argjson to "${up_at:-null}" \
+        "$talk $2" "$dir/conversation.json" >/dev/null; then return; fi
     [ "$SECONDS" -lt "$end" ] || return 1
     sleep 5
   done
@@ -747,7 +749,7 @@ restarts_daemon() {
       down='' up_at=$(date +%s)
       ;;
   esac
-  talks 600 '[.[] | select(.kind == "result") | .id] as $done | '"$commands"' | all(.[]; .id | IN($done[]))' || true
+  talks 600 '[.[] | select(.kind == "result") | .id] as $done | '"$commands"' | all(.[] | select(.at <= $to); .id | IN($done[]))' || true
   [ -n "$heard_at" ] || ! talks 5 'any(.[]; .kind == "message" and (.text | contains($word)))' || heard_at=$(date +%s)
   sleep 60
   take conversation work agents pod
