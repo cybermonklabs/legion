@@ -185,6 +185,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"messages_scope_marks":                                 {},
 	"messages_search_items_queue":                          {},
 	"messages_search_term_queue":                           {},
+	"note_search_items_unwritten":                          {},
 	"owe_workflow_task_readiness":                          {},
 	"owe_workflow_task_readiness_trunk":                    {},
 	"owe_workflow_task_readiness_write":                    {},

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -84,6 +85,60 @@ func (d *firstReadAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 		d.ahead.Add(int64(d.by))
 	}
 	return d.StatementRecorder.TraceQueryStart(ctx, conn, data)
+}
+
+var shareLookups = []string{core.SearchKeywordListRowsKeptForTest, core.SearchKeywordListRowsReachedForTest}
+
+type shareLookupAhead struct {
+	*storetest.StatementRecorder
+	by     time.Duration
+	ahead  atomic.Int64
+	mu     sync.Mutex
+	search *pgx.Conn
+	limit  int64
+	after  []int64
+	reads  int
+}
+
+func (d *shareLookupAhead) clock() clock.Clock {
+	return clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(d.ahead.Load())) })
+}
+
+func (d *shareLookupAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	limit, sets := statementTimeoutOf(data.SQL)
+	switch {
+	case slices.Contains(shareLookups, data.SQL):
+		if d.search == conn {
+			d.after = append(d.after, d.limit)
+		}
+		d.search, d.limit = conn, 0
+		d.ahead.Add(int64(d.by))
+	case d.search != conn:
+	case sets:
+		d.limit = limit
+	case strings.Contains(data.SQL, bm25ReadSQLStart):
+		d.after = append(d.after, d.limit)
+		d.reads++
+	}
+	return d.StatementRecorder.TraceQueryStart(ctx, conn, data)
+}
+
+func (d *shareLookupAhead) limitsAfterLookups() (limits []int64, reads int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.after), d.reads
+}
+
+func statementTimeoutOf(sql string) (milliseconds int64, sets bool) {
+	const setting = "set local statement_timeout = "
+	at := strings.LastIndex(sql, setting)
+	if at < 0 {
+		return 0, false
+	}
+	milliseconds, err := strconv.ParseInt(strings.TrimSpace(sql[at+len(setting):]), 10, 64)
+	return milliseconds, err == nil
 }
 
 type fallbackSearch struct {
@@ -267,6 +322,57 @@ func TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft(t *testing.T) {
 	if timeout := secondReadTimeout(t, search); timeout < least || timeout > most {
 		t.Fatalf("the second read's timeout is %d ms, want half of what the first read left of the %s bound, with the server's clock %s ahead at the first read: between %d and %d ms",
 			timeout, bound, ahead.by, least, most)
+	}
+}
+
+// A search with the one list asks how many rows the projects that it names hold, and the read after the
+// question has what is left of its time. The broadened read has half of what the first read left, and its
+// question takes from that half.
+//
+// Negative control: a read that gets the whole bound after the question runs over the search's own bound.
+func TestAReadOfTheOneListHasWhatTheCountOfItsProjectsRowsLeft(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, q   string
+		broadened bool
+		share     time.Duration
+	}{
+		{"the first read", "lighthouse keeper tide", false, 1},
+		{"the broadened read", `"` + fallbackAbsentPhrase + `" lighthouse keeper tide`, true, 2},
+	} {
+		for lookups := 1; lookups <= len(shareLookups); lookups++ {
+			t.Run(row.name+", "+strconv.Itoa(lookups)+" lookups", func(t *testing.T) {
+				t.Parallel()
+				recorder := &storetest.StatementRecorder{}
+				lookup := &shareLookupAhead{StatementRecorder: recorder}
+				w := newFallbackWorldTraced(t, testserver.TestServerOptions{
+					SearchTestOptions: apitest.SearchTestOptions{SearchOneKeywordList: true}, Tracer: lookup, Clock: lookup.clock(),
+				}, recorder)
+				if lookups > 1 {
+					if err := w.database.RecountSearchWordCounts(t.Context(), "FALL"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				bound := api.ServerStatementBoundForTest(w.served)
+				lookup.by = bound / 8
+				query := apitest.Keywords(row.q)
+				query.Set("project", "FALL")
+				search := w.Search(t, query)
+				if len(search.answer.Results) == 0 || search.answer.Query.Broadened != row.broadened {
+					t.Fatalf("the search answered %v, broadened %t; want the comments that hold its words, broadened %t", searchRowsOf(search.answer), search.answer.Query.Broadened, row.broadened)
+				}
+				limits, reads := lookup.limitsAfterLookups()
+				if len(limits) != lookups || reads != 1 {
+					t.Fatalf("the search made %d lookups of its projects' rows and %d reads after them, under the statement timeouts %v ms, want %d lookups and one read", len(limits), reads, limits, lookups)
+				}
+				for at, limit := range limits {
+					most := (bound/row.share - time.Duration(at+1)*lookup.by).Milliseconds()
+					if least := most - (3 * time.Second).Milliseconds(); limit < least || limit > most {
+						t.Errorf("the statement after lookup %d of %d ran under a statement timeout of %d ms, want between %d and %d ms of the %s bound", at+1, lookups, limit, least, most, bound)
+					}
+				}
+			})
+		}
 	}
 }
 
