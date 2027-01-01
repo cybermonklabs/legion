@@ -220,42 +220,6 @@ func (s *Server) revokeCredentialGrant(w http.ResponseWriter, r *http.Request) {
 	s.RelayBrokerResponse(w, r, body, err)
 }
 
-func (s *Server) listMachineLogins(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	body, err := client.MachineLogins(r.Context(), model.CanonicalLogin(actor.ID))
-	s.RelayBrokerResponse(w, r, body, err)
-}
-
-func (s *Server) revokeMachineLogin(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	body, err := client.RevokeMachineLogin(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
-	s.RelayBrokerResponse(w, r, body, err)
-}
-
-func (s *Server) listSignIns(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	body, err := client.SignIns(r.Context(), model.CanonicalLogin(actor.ID))
-	s.RelayBrokerResponse(w, r, body, err)
-}
-
-func (s *Server) revokeSignIn(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	body, err := client.RevokeSignIn(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
-	s.RelayBrokerResponse(w, r, body, err)
-}
-
 func (s *Server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*cipher.Client, bool) {
 	if s.Deps.AgentSecrets == nil {
 		core.WriteError(w, r, apicode.FeatureOff, "agent-secrets is not configured on this Dispatch")

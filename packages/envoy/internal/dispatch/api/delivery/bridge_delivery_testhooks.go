@@ -16,8 +16,6 @@ var CiPassesWithinForTest = ciPassesWithin
 
 type CoveredRepositoryForTest = coveredRepository
 
-type DeployResponseForTest = deployResponse
-
 type ForwardMergesResponseForTest = forwardMergesResponse
 
 type MergeBotGroupV2ForTest = mergeBotGroupV2

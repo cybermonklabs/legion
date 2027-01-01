@@ -56,7 +56,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/lens-kinds":                                   "the kinds of lens, no project's row",
 	"GET /api/v2/limit-set":                                    "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/limits":                                       "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/machine-logins":                               "the caller's own sign-ins and devices, no project's row",
 	"GET /api/v2/machine-logins":                               "the caller's own sign-ins and devices, no project's row",
 	"GET /api/v1/me/agent-tokens":                              "the caller's own tokens alone, which name a project by its key",
 	"GET /api/v2/me/agent-tokens":                              "the caller's own tokens alone, which name a project by its key",
@@ -100,7 +99,6 @@ var sightBlindExempt = map[string]string{
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",
 	"GET /api/v2/settings/text-model": "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/signins":             "the caller's own sign-ins and devices, no project's row",
 	"GET /api/v2/source-maps/{file}":  "a source map of the page that the server hands out, no project's row",
 }
 
