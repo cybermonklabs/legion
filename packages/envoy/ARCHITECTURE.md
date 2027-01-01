@@ -3311,7 +3311,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The search items worker takes its lease for one transaction (`duty.TryTransactionLease`), so none of its writes lands late.
 
 - A group that the merge bot tested stays open while its landing waits, and the landing goes on from it with no new test.
-  No clock ends it: after a time without a merge the bot only says what it waits for, in its log and in the staging answer.
+  After a time without a merge the bot says what it waits for, in its log and in the staging answer; at 10 minutes the member that it waits for can leave, and a failed landing whose end still waits is discarded, so no wait holds a repository's merges for good.
+  The warning of each repository pages on its own: the alarm groups the count of its line by the line's `repo`.
   A pull request that cannot merge leaves the landing alone, and the others merge from the same test.
   Each member's change was tested, so a member that left takes nothing from the others, and a new test would only delay them.
   Dispatch's git worker decides whether a pull request conflicts with the default branch, just before its merge, and a conflict takes that pull request out.
