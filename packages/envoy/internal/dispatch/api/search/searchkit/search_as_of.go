@@ -450,7 +450,8 @@ func searchAsOfDocumentLegs(cut string) string {
 
 const searchAsOfDocumentWords = `(case when $2 = '' or querytree(q.tsq) = 'T' then q.tsq else ` + searchAsOfQueryWords + ` end)`
 
-const searchAsOfDocumentWordsUnplanned = `(select ` + searchAsOfDocumentWords + ` from q)`
+const searchAsOfPriceOfWords = `
+     and (case when v.number < 0 then to_tsvector('english', v.number::text)::text else '' end) is not null`
 
 func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged, filters string) string {
 	return columns + `
@@ -458,7 +459,7 @@ func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged, filters string
     join artifacts a on a.id = v.artifact_id` + issue + `
     join projects p on p.key = a.project_key, q
    where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-     and v.search @@ ` + searchAsOfDocumentWordsUnplanned + `
+     and v.search @@ ` + searchAsOfDocumentWords + searchAsOfPriceOfWords + `
      and (case when ` + searchAsOfDocumentWords + ` = q.tsq then true when a.project_key = $2 then v.search @@ q.tsq else false end)
      and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut + filters + `
   union all
