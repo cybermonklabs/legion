@@ -77,7 +77,7 @@ func parseIntakeHoldToken(token string) intakeHoldToken {
 
 type DurableLeases interface {
 	duty.Leases
-	duty.Holds
+	duty.HoldPool
 }
 
 func consumerLease(durable string) string { return "delivery-consumer-" + durable }

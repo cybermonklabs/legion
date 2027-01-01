@@ -279,7 +279,7 @@ func TestATakeStoppedWhileItWaitsForAConnectionSendsNothing(t *testing.T) {
 	database := storetest.Open(t)
 	var sent atomic.Bool
 	pool := storetest.Traced(t, storetest.SingleConnection(t, database).Pool, takeTrace{sent: func() { sent.Store(true) }, answered: func() {}}, nil)
-	busy, err := pool.Acquire(testwait.Context(t))
+	busy, err := pool.AcquireJudged(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("take the pool's only connection: %v", err)
 	}
@@ -330,6 +330,35 @@ func TestATakeThatCommitsAfterItsContextEndedLapsesItsRowOnAPoolWithNoConnection
 		t.Fatalf("the take whose context ended answered hold %v, error %v; want no hold and %v", hold, err, context.Canceled)
 	}
 	requireNameFree(t, database.Pool, second.Pool, opts, "a take that committed after its context ended")
+}
+
+func TestATryForAHoldLeavesThePoolItsConnection(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	pool := storetest.SingleConnection(t, database).Pool
+	backend := func() (pid int) {
+		t.Helper()
+		if err := pool.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatalf("read the connection's backend: %v", err)
+		}
+		return pid
+	}
+	before := backend()
+	hold, err := duty.TryHold(t.Context(), pool, holdName, uuid.New(), tokenHoldOptions(""))
+	if err != nil || hold == nil {
+		t.Fatalf("the try on a free name answered hold %v, error %v; want a hold", hold, err)
+	}
+	t.Cleanup(func() { _ = hold.Release(context.Background()) })
+	if after := backend(); after != before {
+		t.Errorf("after a try that took the hold the pool runs on backend %d, want %d still", after, before)
+	}
+	before = backend()
+	if standby, err := duty.TryHold(t.Context(), pool, holdName, uuid.New(), tokenHoldOptions("")); err != nil || standby != nil {
+		t.Fatalf("the try on a held name answered hold %v, error %v; want neither", standby, err)
+	}
+	if after := backend(); after != before {
+		t.Errorf("after a try that found the hold taken the pool runs on backend %d, want %d still", after, before)
+	}
 }
 
 type answerLostAfterStop struct {

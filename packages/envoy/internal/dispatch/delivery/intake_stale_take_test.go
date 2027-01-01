@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -87,7 +86,7 @@ type heldTake struct {
 	once             sync.Once
 }
 
-func (h *heldTake) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
+func (h *heldTake) AcquireForHold(ctx context.Context) (duty.HoldConn, error) {
 	held := false
 	h.once.Do(func() { held = true })
 	if held {
@@ -97,5 +96,5 @@ func (h *heldTake) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 		case <-ctx.Done():
 		}
 	}
-	return h.DurableLeases.Acquire(ctx)
+	return h.DurableLeases.AcquireForHold(ctx)
 }

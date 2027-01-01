@@ -30,10 +30,17 @@ type Holds interface {
 }
 
 // HoldPool is what TryHold takes a hold from: the pool the hold then renews and ends itself through, and
-// that pool's Acquire, for the one connection the take and its give-back run on.
+// the one connection of it that the take and its give-back run on. Every process tries for a hold again
+// and again, so AcquireForHold answers a connection that the pool keeps in use afterwards.
 type HoldPool interface {
 	Holds
-	Leases
+	AcquireForHold(ctx context.Context) (HoldConn, error)
+}
+
+// HoldConn is a connection of a HoldPool, until Release gives it back.
+type HoldConn interface {
+	Holds
+	Release()
 }
 
 // ErrHoldLost is a hold finding that its row is no longer its own. SetToken answers it where the row
@@ -253,7 +260,7 @@ func TryHold(ctx context.Context, pool HoldPool, name string, holder uuid.UUID, 
 		return nil, fmt.Errorf("hold %q: options TTL %s, Renew %s, Margin %s: need 0 <= Margin < TTL and 0 < Renew < TTL - Margin",
 			name, opts.TTL, opts.Renew, opts.Margin)
 	}
-	conn, err := pool.Acquire(ctx)
+	conn, err := pool.AcquireForHold(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("take hold %q: %w", name, err)
 	}

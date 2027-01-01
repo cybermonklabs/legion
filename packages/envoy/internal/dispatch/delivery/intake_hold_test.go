@@ -53,6 +53,13 @@ func (l *cuttableLeases) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return l.pool.Acquire(ctx)
 }
 
+func (l *cuttableLeases) AcquireForHold(ctx context.Context) (duty.HoldConn, error) {
+	if l.cut.Load() {
+		return nil, errCutOff
+	}
+	return l.pool.AcquireForHold(ctx)
+}
+
 func (l *cuttableLeases) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	if l.cut.Load() {
 		return pgconn.CommandTag{}, errCutOff
