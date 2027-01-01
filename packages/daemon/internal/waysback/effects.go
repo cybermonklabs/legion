@@ -62,31 +62,37 @@ const foreignKeyCheck = `select coalesce(
 	'')`
 
 // triggerCheck says why a trigger of table $1, enabled or not, that runs on a DELETE ($2 true) or
-// an UPDATE ($2 false) can change other rows: it is not a fence trigger, one whose function is
-// legion_tree_fence as the release's migration 20261222035058_tree_fence creates it, in PL/pgSQL,
-// not SECURITY DEFINER, with body $3, and where that body calls legion_fence_cascades ($4 not ""),
-// the database's one legion_fence_cascades is so with body $4. That function reads and raises
-// LGT01 or returns null, and writes no row: a raise aborts the way back, so no row of another
-// project changes. $3 "" exempts no trigger.
+// an UPDATE ($2 false) can change other rows: it is not a fence trigger, one with no WHEN condition
+// whose function is legion_tree_fence as the release's migration 20261222035058_tree_fence creates
+// it, in PL/pgSQL, not SECURITY DEFINER, with no setting of its own (such as a search_path), with
+// body $3, and where that body calls legion_fence_cascades ($4 not ""), the database's one
+// legion_fence_cascades is so with body $4. That function reads and raises LGT01 or returns null,
+// and writes no row: a raise aborts the way back, so no row of another project changes. A WHEN
+// condition is an expression PostgreSQL runs on each row, which can call any function. $3 ""
+// exempts no trigger.
 const triggerCheck = `with fence as (
 	select $3::text <> '' and ($4::text = '' or (
-		select count(*) = 1 and coalesce(bool_and(l.lanname = 'plpgsql' and not p.prosecdef and p.prosrc = $4::text), false)
+		select count(*) = 1 and coalesce(bool_and(l.lanname = 'plpgsql' and not p.prosecdef and p.proconfig is null
+			and p.prosrc = $4::text), false)
 		from pg_proc p join pg_language l on l.oid = p.prolang
 		where p.proname = 'legion_fence_cascades')) as sound
 )
 select coalesce(
 	(select format('the trigger %s of %s runs on each %s, and %s', tg.tgname, $1::text,
-			case when $2::bool then 'delete' else 'update' end,
-			case when p.proname = 'legion_tree_fence'
-				then 'its legion_tree_fence or legion_fence_cascades is not the one that 20261222035058_tree_fence creates'
-				else format('the runner cannot tell what its function %s writes', tg.tgfoid::regprocedure) end)
+			case when $2::bool then 'delete' else 'update' end, r.reason)
 		from pg_trigger tg
 		left join pg_proc p on p.oid = tg.tgfoid
 		left join pg_language l on l.oid = p.prolang
+		cross join lateral (select case
+			when p.proname is distinct from 'legion_tree_fence'
+				then format('the runner cannot tell what its function %s writes', tg.tgfoid::regprocedure)
+			when tg.tgqual is not null then 'the runner cannot tell what its WHEN condition writes'
+			when not coalesce(l.lanname = 'plpgsql' and not p.prosecdef and p.proconfig is null and p.prosrc = $3::text
+				and (select sound from fence), false)
+				then 'its legion_tree_fence or legion_fence_cascades is not the one that 20261222035058_tree_fence creates'
+			end as reason) r
 		where tg.tgrelid = to_regclass($1::text) and not tg.tgisinternal
-			and (tg.tgtype::int & (case when $2::bool then 8 else 16 end)) <> 0
-			and not coalesce(p.proname = 'legion_tree_fence' and l.lanname = 'plpgsql' and not p.prosecdef
-				and p.prosrc = $3::text and (select sound from fence), false)
+			and (tg.tgtype::int & (case when $2::bool then 8 else 16 end)) <> 0 and r.reason is not null
 		order by tg.tgname limit 1),
 	'')`
 
