@@ -106,7 +106,6 @@ This package has no `AGENTS.md`.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
   A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
   A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
-  `PaletteEnd` ends the scope for the controls and draws no element, for a popup whose stuck head and foot must stay its own children: the controls in it have the theme's colours, and text in it that sets no colour of its own has the palette's text colour, which the popup sets.
   Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, `ChoiceMark`, `DisclosureButton`, switches, chips, tabs, menus, popovers and dialogs carry the name; another control draws in the theme's colours until it carries it too.
 
 - `useListbox` (`src/ui/use-listbox.ts`) holds the typed words, the marked row and the keys of a list that a person searches and walks by key.

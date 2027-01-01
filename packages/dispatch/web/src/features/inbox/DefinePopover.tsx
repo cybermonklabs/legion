@@ -1,7 +1,7 @@
 import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { sameRead } from "../../api/read-purpose";
@@ -72,8 +72,6 @@ export interface SelectedWords {
   column: { left: number; right: number };
 }
 
-/** The words selected in `root`, or in its question's words where the page draws them outside it
- *  (`question`), or from those words on into `root`; the popover keeps to `root`'s column. */
 export function selectedWordsIn(
   root: HTMLElement | null,
   question: HTMLElement | null = null
@@ -296,6 +294,10 @@ export function DefinePopover({
       document.removeEventListener("pointerdown", onPointer, true);
     };
   }, []);
+  useLayoutEffect(() => {
+    const opened = shownBox(range);
+    if (opened !== null) setScrolled({ box: opened, press: rect });
+  }, [range, rect]);
   useEffect(() => {
     const follow = (event: Event) => {
       if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
@@ -312,7 +314,7 @@ export function DefinePopover({
   }, [range, rect]);
 
   const tooltips = useTooltips();
-  const prose = `text-[13px] leading-5 ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
+  const prose = `text-sm leading-prose ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
   const failure =
     definition === undefined
       ? answer?.failure

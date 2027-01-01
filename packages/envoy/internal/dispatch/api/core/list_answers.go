@@ -25,7 +25,7 @@ func (s *Server) WriteListAnswer(w http.ResponseWriter, r *http.Request, key Lis
 
 func (s *Server) WriteKeptListAnswer(w http.ResponseWriter, key ListAnswerKey, body ListAnswerBytes, gzipped, ownerHeld bool) {
 	if ownerHeld && gzipped == key.Gzip {
-		s.ListAnswers.Keep(key, body)
+		s.Hooks.AroundListKeep(key.Begun, func() { s.ListAnswers.Keep(key, body) })
 	}
 	writeListAnswerBytes(w, gzipped, body)
 }
@@ -46,31 +46,19 @@ func (s *Server) WritePastListAnswer(w http.ResponseWriter, r *http.Request, cut
 	writeListAnswerBytes(w, false, encoded)
 }
 
-// ListAnswerKeyFor is the key a list read keeps its answer under, naming the generation the read
-// took (ListAnswerGeneration) before it read its basis. The answer of a caller from whom rows are
+// ListAnswerKeyFor is the key of a kept list answer. The answer of a caller from whom rows are
 // hidden is kept and written plain, since the route's layers still take the origins of hidden
 // agents out of it.
-func (s *Server) ListAnswerKeyFor(r *http.Request, generation uint64, route, owner, etag string) ListAnswerKey {
+func ListAnswerKeyFor(r *http.Request, route, owner, etag string, begun ListReadBegun) ListAnswerKey {
 	sight := ListAnswerSight(r.Context())
-	key := ListAnswerKey{
+	return ListAnswerKey{
 		Route: route,
 		Owner: owner,
 		Etag:  etag,
 		Sight: sight,
+		Begun: begun,
 		Gzip:  sight == "" && AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
 	}
-	key.Generation = generation
-	return key
-}
-
-// ListAnswerGeneration is the generation a list read names in its key (ListAnswerKeyFor). The read
-// takes it before its basis, the first read its ETag and its answer come from, so a Forget after
-// any of those reads keeps the read's answer out (ListAnswerCache.keep).
-func (s *Server) ListAnswerGeneration() uint64 {
-	if s.ListAnswers == nil {
-		return 0
-	}
-	return s.ListAnswers.Generation.Load()
 }
 
 func ListAnswerSight(ctx context.Context) string {

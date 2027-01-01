@@ -230,11 +230,12 @@ func TestAWriteNamesEachRecipientOnlyToWhoSeesIt(t *testing.T) {
 			t.Errorf("a comment of %s names %s, want known %t and %s", row.name, asJSON(t, got), row.known, asJSON(t, row.want))
 		}
 	}
-	apitest.SeedExec(t, w.Rig.Database, "the agent in sight used a login that names the project", `insert into agent_sessions (id, target_project_keys) values ($1, array[$2::text])
-		on conflict (id) do update set target_project_keys = excluded.target_project_keys`, agentOfSeen, apitest.SightSeen)
+	apitest.SeedExec(t, w.Rig.Database, "the agent in sight is the limited member's own and used a login that names the project", `
+		insert into agent_sessions (id, target_project_keys, person) values ($1, array[$2::text], $3)
+		on conflict (id) do update set target_project_keys = excluded.target_project_keys, person = excluded.person`, agentOfSeen, apitest.SightSeen, apitest.SightRestricted)
 	got := recipientsOf(t, w.commented(t, apitest.SightRestricted, "role:"+roleHeld, uuid.NewString()))
 	if want := []model.WriteRecipient{role(roleHeld, "will_keep", nil), seen}; got.Known || !reflect.DeepEqual(got.Items, want) {
-		t.Errorf("a comment of a limited member, where an agent's login names the project, names %s, want known false and %s", asJSON(t, got), asJSON(t, want))
+		t.Errorf("a comment of a limited member, where their own agent's login names the project, names %s, want known false and %s", asJSON(t, got), asJSON(t, want))
 	}
 }
 

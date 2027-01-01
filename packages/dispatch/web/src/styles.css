@@ -552,17 +552,6 @@ html[data-issue-page-drawn] {
   .field-control {
     isolation: isolate;
   }
-
-  .field-search::before {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    inset-block: min(0px, calc(50% - 22px));
-  }
-
-  .field-search > input {
-    position: relative;
-  }
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {

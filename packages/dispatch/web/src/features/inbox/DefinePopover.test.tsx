@@ -225,6 +225,21 @@ test("a dialog that opens by a key closes the popover", async () => {
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
+test("the popover opens at the words where they stand when it opens, not where they stood when the menu found them", async () => {
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim on a shard."))
+  );
+  giveTheWindowASize();
+  const range = {
+    commonAncestorContainer: document.body,
+    getBoundingClientRect: () => new DOMRect(200, 300, 80, 20),
+  } as unknown as Range;
+  renderPopover({ range, rect: new DOMRect(40, 40, 80, 20) });
+  const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
+  expect(await within(dialog).findByText("A timed claim on a shard.")).toBeTruthy();
+  expect(await placed(dialog)).toEqual([200, 326]);
+});
+
 test("an open popover takes no focus and adds no stop to the way Tab goes through the page", async () => {
   const user = userEvent.setup();
   restores.push(
