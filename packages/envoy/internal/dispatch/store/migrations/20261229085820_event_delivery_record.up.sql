@@ -84,3 +84,24 @@ begin
         and not exists (select from jsonb_each_text(previous.refused_destinations) f where f.value = direct_refusal);
 end
 $$;
+
+-- It locks as event_delivery_record does, so its caller too takes the events in the order of their ids.
+create function event_delivery_lock(event_id bigint) returns setof public.event_delivery_state language plpgsql as $$
+declare
+    source public.events%rowtype;
+begin
+    if (select legacy_writes from public.event_delivery_rollout where one)
+       or not exists (select from public.event_delivery_state where id = event_id) then
+        select * into source from public.events where id = event_id for no key update;
+        if source.id is null then
+            return;
+        end if;
+        insert into public.event_delivery_state
+            (id, published_at, attempt_count, next_attempt_at, published_destinations, publish_error, refused_destinations, owed_keys, owed_seq)
+        values (source.id, source.published_at, source.attempt_count, source.next_attempt_at, source.published_destinations,
+                source.publish_error, source.refused_destinations, source.owed_keys, source.owed_seq)
+        on conflict (id) do nothing;
+    end if;
+    return query select * from public.event_delivery_state where id = event_id for no key update;
+end
+$$;

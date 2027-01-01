@@ -1632,6 +1632,7 @@ The bridge copies an older build's delivery changes atomically only when at leas
 Metadata updates insert missing state, lock the authoritative state row and refresh the pending-payload and owner schedule without replacing newer delivery values.
 The four trigger functions of the delivery state run as their owner, so a write by a role from which a row policy hides the event still schedules it.
 The publisher's `event_delivery_record` function keeps settlement, recipients and graph rows atomic, locks event ids in order and writes no unchanged delivery state.
+The outbox adds a late copy's session to an event that is published already, so it takes the same locks through `event_delivery_lock`, which also makes a missing state row, and writes the destinations itself.
 
 The rollout has three release gates:
 
@@ -1639,7 +1640,7 @@ The rollout has three release gates:
    Old publishers and image rollback remain valid.
 
 2. A release after the last legacy reader may set `legacy_writes = false` once `seeded` is true and every old writer and old rollback target is gone.
-   Settlement and controller wakes then change state alone.
+   Settlement, late copies and controller wakes then change state alone.
    An attempted legacy delivery change fails with SQLSTATE `55000`.
 
 3. At least one release later, remove the old columns, compatibility bridge and fallback view arms, and retire their indexes through `retired_indexes.go`.
