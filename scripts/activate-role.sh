@@ -63,72 +63,107 @@ if [ "$role" != "reviewer" ]; then
   done
 fi
 
-if [ -d "$target" ]; then
-  for name in "${staged_skills[@]}"; do
-    dest="$target/$name"
+# Claude Code reads its task agents from the directory beside its skills.
+agents_dir=""
+agents_target=""
+staged_agents=()
+if [ "$host" = "claude" ]; then
+  agents_dir="$staged_root/$role/$host/agents"
+  agents_target="$(dirname "$target")/agents"
+  for entry in "$agents_dir"/*.md; do
+    [ -f "$entry" ] || continue
+    staged_agents+=("$(basename "$entry")")
+  done
+  [ "${#staged_agents[@]}" -gt 0 ] || refuse "no task agents found in $agents_dir; was the image built with them for role=$role?"
+fi
+
+# resolved_link prints the path that a symlink names, whether or not something is there.
+resolved_link() {
+  local link_target
+  link_target=$(readlink "$1")
+  case "$link_target" in
+    /*) realpath -m "$link_target" ;;
+    *)  realpath -m "$(dirname "$1")/$link_target" ;;
+  esac
+}
+
+# check_links refuses before any change where the directory or a name in it is taken by something that is not ours.
+check_links() {
+  local into=$1 name dest resolved
+  shift
+  if [ ! -d "$into" ]; then
+    if [ -e "$into" ] || [ -L "$into" ]; then
+      refuse "conflict: $into exists and is not a directory; remove it first"
+    fi
+    return 0
+  fi
+  for name in "$@"; do
+    dest="$into/$name"
     if [ -L "$dest" ]; then
-      link_target=$(readlink "$dest")
-      case "$link_target" in
-        /*) resolved=$(realpath -m "$link_target") ;;
-        *)  resolved=$(realpath -m "$(dirname "$dest")/$link_target") ;;
-      esac
+      resolved=$(resolved_link "$dest")
       case "$resolved" in
         "$staged_root/"*) ;;
-        *) refuse "conflict: $dest is a symlink to $link_target (resolves to $resolved, outside staged root $staged_root); remove it first" ;;
+        *) refuse "conflict: $dest is a symlink to $(readlink "$dest") (resolves to $resolved, outside staged root $staged_root); remove it first" ;;
       esac
     elif [ -e "$dest" ]; then
       refuse "conflict: $dest exists and is not a managed symlink; remove it first"
     fi
   done
-fi
-
-mkdir -p "$target"
-
-declare -A expected_targets
-for name in "${staged_skills[@]}"; do
-  expected_targets["$(realpath -m "${staged_dir}/${name}")"]=1
-done
-
-for entry in "$target"/*; do
-  [ -e "$entry" ] || [ -L "$entry" ] || continue
-  [ -L "$entry" ] || continue
-  link_target=$(readlink "$entry")
-  case "$link_target" in
-    /*) resolved=$(realpath -m "$link_target") ;;
-    *)  resolved=$(realpath -m "$(dirname "$entry")/$link_target") ;;
-  esac
-  case "$resolved" in
-    "$staged_root/"*)
-      if [ -z "${expected_targets[$resolved]+x}" ]; then
-        rm "$entry"
-      fi
-      ;;
-  esac
-done
+}
 
 linked=0
 kept=0
-for name in "${staged_skills[@]}"; do
-  source="${staged_dir}/${name}"
-  source_real=$(realpath -m "$source")
-  dest="$target/$name"
-  if [ -L "$dest" ]; then
-    existing=$(readlink "$dest")
-    case "$existing" in
-      /*) existing_real=$(realpath -m "$existing") ;;
-      *)  existing_real=$(realpath -m "$(dirname "$dest")/$existing") ;;
+
+# link_staged makes the links of into exactly the named entries of from, and leaves what is not ours.
+link_staged() {
+  local from=$1 into=$2 name entry resolved source dest existing_real
+  shift 2
+  mkdir -p "$into"
+
+  local -A expected_targets=()
+  for name in "$@"; do
+    expected_targets["$(realpath -m "$from/$name")"]=1
+  done
+
+  for entry in "$into"/*; do
+    [ -L "$entry" ] || continue
+    resolved=$(resolved_link "$entry")
+    case "$resolved" in
+      "$staged_root/"*)
+        if [ -z "${expected_targets[$resolved]+x}" ]; then
+          rm "$entry"
+        fi
+        ;;
     esac
-    if [ "$existing_real" = "$source_real" ]; then
-      kept=$((kept + 1))
-      continue
+  done
+
+  for name in "$@"; do
+    source="$from/$name"
+    dest="$into/$name"
+    if [ -L "$dest" ]; then
+      existing_real=$(resolved_link "$dest")
+      if [ "$existing_real" = "$(realpath -m "$source")" ]; then
+        kept=$((kept + 1))
+        continue
+      fi
+      case "$existing_real" in
+        "$staged_root/"*) rm "$dest" ;;
+        *) refuse "unexpected unmanaged symlink at $dest -> $(readlink "$dest") (resolves to $existing_real) during link phase; aborting" ;;
+      esac
     fi
-    case "$existing_real" in
-      "$staged_root/"*) rm "$dest" ;;
-      *) refuse "unexpected unmanaged symlink at $dest -> $existing (resolves to $existing_real) during link phase; aborting" ;;
-    esac
-  fi
-  ln -s "$source" "$dest"
-  linked=$((linked + 1))
-done
+    ln -s "$source" "$dest"
+    linked=$((linked + 1))
+  done
+}
+
+check_links "$target" "${staged_skills[@]}"
+if [ "${#staged_agents[@]}" -gt 0 ]; then
+  check_links "$agents_target" "${staged_agents[@]}"
+fi
+
+link_staged "$staged_dir" "$target" "${staged_skills[@]}"
+if [ "${#staged_agents[@]}" -gt 0 ]; then
+  link_staged "$agents_dir" "$agents_target" "${staged_agents[@]}"
+fi
 
 echo "$me: activated role=$role host=$host target=$target ($linked linked, $kept kept)"

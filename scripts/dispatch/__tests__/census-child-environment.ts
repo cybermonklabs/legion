@@ -19,6 +19,7 @@ const callerSettings: readonly string[] = [
   "ENVOY_CONFIG_FILE",
   "ENVOY_INBOUND",
   "ENVOY_MACHINE_ID",
+  "ENVOY_NATIVE_NATS_URL",
   "ENVOY_NATS_URL",
   "ENVOY_TOKEN",
   "ENVOY_TOKEN_FILE",

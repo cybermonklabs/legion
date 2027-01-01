@@ -153,7 +153,7 @@ func (s *Service) takesHeartbeats(ctx context.Context) error {
 	failed, storedAt := s.failure, s.presenceStoredAt
 	s.mu.Unlock()
 	if left := failed.at.Add(failureWindow).Sub(now); failed.err != nil && left > 0 {
-		return heldBack{left, fmt.Errorf("a presence was not written in the last %s: %w", failureWindow, failed.err)}
+		return heldBack{left, fmt.Errorf("a presence was not confirmed as written in the last %s: %w", failureWindow, failed.err)}
 	}
 	if s.settings.RecordNeedsHeartbeats && elapsed(storedAt, now) > presenceWindow {
 		return errNoPresence

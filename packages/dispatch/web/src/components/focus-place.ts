@@ -363,6 +363,45 @@ function markedListAround(bar: Element, marked: readonly Element[]): Element | n
   return null;
 }
 
+const dialogOpeners = new WeakMap<Element, () => Element | null>();
+
+export function registerDialogOpener(dialog: Element, read: () => Element | null): void {
+  dialogOpeners.set(dialog, read);
+}
+
+function dialogOpenerAround(element: Element): Element | null {
+  for (let around: Element | null = element; around !== null; around = around.parentElement) {
+    const read = dialogOpeners.get(around);
+    if (read !== undefined) return read();
+  }
+  return null;
+}
+
+function panelTriggerOf(control: Element | null): Element | null {
+  const panel = control?.closest(`[${PANEL_ATTRIBUTE}]`);
+  if (panel == null || panel.id === "") return control;
+  return document.querySelector(`[aria-controls~="${CSS.escape(panel.id)}"]`) ?? control;
+}
+
+function dialogOpenersOf(element: Element): Element[] {
+  const openers: Element[] = [];
+  let opener = panelTriggerOf(dialogOpenerAround(element));
+  while (opener !== null && !openers.includes(opener)) {
+    openers.push(opener);
+    opener = panelTriggerOf(dialogOpenerAround(opener));
+  }
+  return openers;
+}
+
+export function controlBehind(root: Element, element: Element | null): Element | null {
+  if (element === null || root.contains(element)) return element;
+  return dialogOpenersOf(element).find((opener) => root.contains(opener)) ?? element;
+}
+
+export function focusedControlFor(root: Element): Element | null {
+  return controlBehind(root, panelTriggerOf(document.activeElement));
+}
+
 const SELECTION_BAR = `[data-control="${CONTROL.selectionBar}"]`;
 
 const PRESS_REGION = `${DIALOG}, ${SELECTION_BAR}`;
@@ -1259,8 +1298,10 @@ function armPress(
   const heldBefore = handedOver === undefined && isHeld(control);
   const madeIn = control.closest(PRESS_REGION) ?? control.closest("main");
   const placesAtArm = new WeakSet<Element>();
-  for (let place = control.parentElement; place !== null; place = place.parentElement) {
-    placesAtArm.add(place);
+  for (const from of [control, ...dialogOpenersOf(control)]) {
+    for (let place = from.parentElement; place !== null; place = place.parentElement) {
+      placesAtArm.add(place);
+    }
   }
   const roots = new Map<Element, (() => readonly Element[]) | undefined>();
   const heldAtArm = new Set<Element>();
