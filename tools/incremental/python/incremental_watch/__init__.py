@@ -60,6 +60,13 @@ Nothing names these:
   `connection.connect("service.sock")`;
 - what only one of its own changes needs, without which the stage would fail: the directory of what
   it makes or removes, `os.remove("logs/old.txt")`, and that no other thing is in the same place;
+- what somebody else writes into a file of the stage's own before the stage reads that back by the
+  same name: `open("own.txt", "w").write("1")`, then `echo 2 > own.txt` from outside, then
+  `open("own.txt").read()`. Another file that they put in its place counts, and so does this one
+  where the stage reads it by way of a link;
+- that a directory on the way is another one than at the time, where a started program only listed
+  names there or asked for one, and then a name was added beside that: `ls tables/names`, then
+  `mv other tables` and `touch tables/new` from outside;
 - that two names are one file, where they were before the stage: it writes `one` and reads that
   again, and a stage beside it writes `other`, after `ln one other` before the run;
 - whether a file or directory is there that it then makes, or writes from nothing, itself, and what

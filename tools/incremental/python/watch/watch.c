@@ -25,6 +25,15 @@
 //                          and r also what could not be opened to read, if it is no u. A directory that was opened is an
 //                          l (or a y); w only where it worked. w is also the new name of a rename or a link, after the
 //                          call, where it worked. A truncate is w where it cut to nothing, else b
+//   O <look><path>         as r, of a file that was opened to read: how it looked then. A look is five numbers, each with a
+//                          space after it: its inode, its size, the times of its last write and of its last change in
+//                          nanoseconds, and its device
+//   c <how><look>          a file that the process changes, as it looked right after that: w where an open emptied or made
+//                          it (O_TRUNC, O_EXCL), b where an open to write kept what was in it, x where the process let go
+//                          of one that it had open to write (close, fclose, dup2, or the end of a program that got it as
+//                          one of its first three), m where a rename, a link or a truncate gave it its name or its end,
+//                          and b and then x before and after a call that sets its times;
+//                          also where Python announced it. ? without a look: one that a started process will open
 //   u                      a file that could not be opened to read, since nothing is there (ENOENT, ENOTDIR), after
 //                          the call
 //   h                      the old name of a rename or a link that worked: what is in the file goes on under the new one
@@ -777,9 +786,9 @@ static void look_is_over(const void *from) {
     if (in_stage && (announced & LOOKS) && from_interpreter(from)) announced &= ~(unsigned)LOOKS;
 }
 
-// A note of a path that was named, made whole, once in a process. `from` is who called, `what` the kind of call for
-// left_out.
-static void note_at(char kind, unsigned what, int dir, const char *path, const void *from) {
+// A note of `first` and a path that was named, made whole, once in a process. `from` is who called, `what` the kind of call
+// for left_out.
+static void note_with(char kind, struct part first, unsigned what, int dir, const char *path, const void *from) {
     if (!listening() || !path || !*path) return;
     int out = left_out(what, dir, path, from);
     if (out == 1) return;
@@ -787,21 +796,28 @@ static void note_at(char kind, unsigned what, int dir, const char *path, const v
     if (out == 2) kind = 'i';
     else if (out == 3 && kind == 'd') kind = 'D';
     int before = errno;
-    uint64_t hash = 1469598103934665603u ^ (unsigned char)kind;
+    uint64_t hash = hash_of(1469598103934665603u ^ (unsigned char)kind, first.text, first.size);
     int as_named = kind == 'v' || is_whole(path);
     char *room = as_named ? NULL : take_room();
     long size = !room ? (as_named ? (long)strnlen(path, PATH_MAX) : -2) : whole_path(dir, path, room);
     const char *whole = room ? room : path;
-    if (size >= 0 && !seen_before(hash_of(hash_of(hash, whole, (size_t)size), more, strlen(more)))) {
+    int is_new = size >= 0 && !seen_before(hash_of(hash_of(hash, whole, (size_t)size), more, strlen(more)));
+    // An O is noted again after a change of the path, as an r is, and that is forgotten by the path alone.
+    if (size >= 0 && kind == 'O') is_new |= !seen_before(hash_of(1469598103934665603u ^ 'r', whole, (size_t)size));
+    if (is_new) {
         struct stat s;
         int is_known = kind == 'l' && !K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW);
         put(is_known && S_ISDIR(s.st_mode) ? 'y' : is_known && S_ISREG(s.st_mode) ? 'z' : kind,
-            (struct part[]){{whole, (size_t)size}, {more, strlen(more)}}, 1 + (out == 2));
+            (struct part[]){first, {whole, (size_t)size}, {more, strlen(more)}}, 2 + (out == 2));
     }
     else if (size == -1) lose();
     if (size >= 0) forget_the_other_side(1469598103934665603u, kind, whole, (size_t)size);
     give_room(room);
     errno = before;
+}
+
+static void note_at(char kind, unsigned what, int dir, const char *path, const void *from) {
+    note_with(kind, (struct part){"", 0}, what, dir, path, from);
 }
 
 // Whether the kernel kept a call from what is there, and did not find nothing.
@@ -1077,6 +1093,47 @@ static long answered(int worked, int dir, const char *path, const void *from) {
     return worked;
 }
 
+// How a file looks, as an O and a c have it: who writes it moves its times, and another file in its place has another inode.
+#define STAMP 128  // room for one
+static size_t look_of(const struct stat *s, char *into) {
+    const long parts[] = {(long)s->st_ino, s->st_size, nanoseconds(s->st_mtim), nanoseconds(s->st_ctim), (long)s->st_dev};
+    size_t at = 0;
+    for (int i = 0; i < 5; i++) at += decimal(into + at, parts[i]), into[at++] = ' ';
+    return at;
+}
+
+static void note_own(char how, const struct stat *s) {
+    char look[1 + STAMP];
+    look[0] = how;
+    size_t size = 1 + look_of(s, look + 1);
+    if (S_ISREG(s->st_mode) && !seen_before(hash_of(1469598103934665603u ^ 'c', look, size))) put('c', &(struct part){look, size}, 1);
+}
+
+static void note_own_at(char how, int dir, const char *path, int flags) {
+    struct stat s;
+    if (listening() && !K4(SYS_newfstatat, dir, path, &s, flags)) note_own(how, &s);
+}
+
+// The descriptors that an open to write ever gave. What one of them is when the process lets go of it, the kernel says.
+#define WRITTEN 1024
+static _Atomic uint64_t written[WRITTEN / 64];
+
+static int is_written(int fd) {
+    return fd >= 0 && fd < WRITTEN && (atomic_load_explicit(&written[fd / 64], memory_order_relaxed) >> fd % 64 & 1);
+}
+
+static void mark_written(int fd) {
+    if (fd >= 0 && fd < WRITTEN && !is_written(fd)) atomic_fetch_or(&written[fd / 64], 1ull << fd % 64);
+}
+
+static int is_to_write(long flags) { return flags >= 0 && (flags & O_ACCMODE) != O_RDONLY && !(flags & O_PATH); }
+
+// Before the process lets go of a descriptor.
+static void lets_go(int fd) {
+    struct stat s;
+    if (is_written(fd) && listening() && is_to_write(K3(SYS_fcntl, fd, F_GETFL, 0)) && !K2(SYS_fstat, fd, &s)) note_own('x', &s);
+}
+
 // After a call that failed to make, change or take away a name: what the failure depended on. ENOENT and ENOTDIR can be
 // about another part of the path or the other name, so an s only where nothing is there when this looks, else an l. An
 // l for a name that was there (EEXIST, EISDIR), a d for a directory that was not empty where it is the one that `lists`, an
@@ -1109,6 +1166,8 @@ static long made(long answer, char kind, unsigned what, int dir, const char *pat
 // both names.
 static long moved(long answer, int od, const char *old, int nd, const char *new, unsigned flags, const void *from) {
     int error = errno, swapped = !!(flags & RENAME_EXCHANGE);
+    if (answer == 0) note_own_at('m', nd, new, AT_SYMLINK_NOFOLLOW);
+    if (answer == 0 && swapped) note_own_at('m', od, old, AT_SYMLINK_NOFOLLOW);
     if ((answer == 0 || is_of_a_path(error)) && both_left_out(RENAMES, od, old, nd, new, from)) return answer;
     if (answer == 0) {
         note_at('h', 0, od, old, from);
@@ -1135,6 +1194,7 @@ static void say_one_file(int od, const char *old, int nd, const char *new) {
 // both. A link of a descriptor (AT_EMPTY_PATH) has no old name. Where it failed, what that depended on, of both names.
 static long linked(long answer, int od, const char *old, int nd, const char *new, const void *from) {
     int error = errno;
+    if (answer == 0) note_own_at('m', nd, new, AT_SYMLINK_NOFOLLOW);
     if (answer == 0 && listening() && old && *old && new) say_one_file(od, old, nd, new), errno = error;
     if ((answer == 0 || is_of_a_path(error)) && both_left_out(LINKS, od, old, nd, new, from)) return answer;
     if (answer == 0) note_at('h', 0, od, old, from), note_at('w', 0, nd, new, from);
@@ -1282,6 +1342,15 @@ static int through_link(long fd, int flags, int dir, const char *path, const voi
     return is_link;
 }
 
+// After an open that worked: of which file it was, where that was one to write.
+static void to_write(long fd, int flags) {
+    struct stat s;
+    if (!is_to_write(flags) || !listening()) return;
+    mark_written((int)fd);
+    if (fd < 0) put('c', &(struct part){"?", 1}, 1);
+    else if (!K2(SYS_fstat, fd, &s)) note_own(flags & O_TRUNC || (flags & O_CREAT && flags & O_EXCL) ? 'w' : 'b', &s);
+}
+
 // After an open that gave the descriptor `fd`, or -1 where it is not in this process: what it opened for, but a file to
 // write anew only where it worked, since one that was there is not new; where it failed, what that depended on. One that
 // asks for a directory and finds none reads nothing: it is a look, and so is one that finds a directory, whose names a
@@ -1292,6 +1361,7 @@ static long opened_as(long answer, long fd, int flags, int dir, const char *path
     int unnamed = (flags & O_TMPFILE) == O_TMPFILE, error = errno;
     int looks = error == EISDIR || ((flags & O_DIRECTORY) && (error == ENOTDIR || error == ENOENT));
     int is_read = fd >= 0 && KIND(flags) == 'r' && listening() && !K2(SYS_fstat, fd, &s);
+    if (answer >= 0) to_write(fd, flags);
     if (answer < 0 && (unnamed || KIND(flags) != 'r')) refused_to_write(error, what, dir, path, from), errno = error;
     if (unnamed && answer >= 0) note_at('l', what, dir, path, from);
     else if (answer < 0 && (unnamed || looks || (flags & O_ACCMODE) == O_WRONLY || KIND(flags) == 'w'))
@@ -1299,6 +1369,8 @@ static long opened_as(long answer, long fd, int flags, int dir, const char *path
     else if (is_read && S_ISDIR(s.st_mode)) took(answer, 'l', what, dir, path, from);
     else if (!through_link(fd, flags, dir, path, from)) {
         if (is_read) led_by((int)fd, &s, dir, path);
+        char look[STAMP];
+        if (is_read && S_ISREG(s.st_mode)) return note_with('O', (struct part){look, look_of(&s, look)}, what, dir, path, from), answer;
         int is_nothing = answer < 0 && KIND(flags) == 'r' && (error == ENOENT || error == ENOTDIR);
         took(answer, is_nothing ? 'u' : KIND(flags), what, dir, path, from);
     }
@@ -2537,6 +2609,26 @@ OUT FILE *freopen64(const char *p, const char *m, FILE *f) {
     return fopened(real_(p, m, f), m, p, FROM);
 }
 
+// What the process had open to write, as it lets go of it.
+OUT int close(int fd) {
+    REAL(close, -1);
+    lets_go(fd);
+    return real_(fd);
+}
+OUT int fclose(FILE *f) {
+    REAL(fclose, EOF);
+    int before = errno, fd = fileno(f);
+    if (is_written(fd)) fflush(f), lets_go(fd);
+    errno = before;
+    return real_(f);
+}
+OUT int dup2(int old, int new) {
+    REAL(dup2, -1);
+    if (old != new) lets_go(new);
+    if (is_written(old)) mark_written(new);
+    return real_(old, new);
+}
+
 OUT DIR *opendir(const char *p) {
     REAL(opendir, NULL);
     DIR *answer = real_(p);
@@ -2899,6 +2991,8 @@ OUT int chdir(const char *p) {
 //
 //   LOOK     l where it worked, else what the failure depended on (failed_at)
 //   SETS     as LOOK, and t where it worked
+//   TIMES    as LOOK, and a c for the file before (b) and after that (x): what is in it stays, as with one that is opened to
+//            write and closed again
 //   LINK     as readlink: l where it had an answer or found what is no link (EINVAL)
 //   MAKE     w for the new name where it worked, else what the failure depended on; the names of the directory before
 //   LIST     d for the directory
@@ -2906,7 +3000,7 @@ OUT int chdir(const char *p) {
 //   TEMPDIR  m for the directory that the template became, as TEMP
 //   NAME     s for the name that the template became, which was not there
 //   RING     the program is named (U): what it reads and writes through io_uring is not heard
-enum heard_as { LOOK, SETS, LINK, MAKE, LIST, TEMP, TEMPDIR, NAME, RING };
+enum heard_as { LOOK, SETS, TIMES, LINK, MAKE, LIST, TEMP, TEMPDIR, NAME, RING };
 #define NO_NUMBER (-1)
 #define ROWS(ROW) \
     ROW(__readlink_chk, NO_NUMBER, N, 0, LINK, ssize_t, (const char *a0, char *a1, size_t a2, size_t a3), (a0, a1, a2, a3)) \
@@ -2953,10 +3047,10 @@ enum heard_as { LOOK, SETS, LINK, MAKE, LIST, TEMP, TEMPDIR, NAME, RING };
     ROW(statfs64, NO_NUMBER, N, 0, LOOK, int, (const char *a0, struct statfs64 *a1), (a0, a1)) \
     ROW(statvfs, NO_NUMBER, N, 0, LOOK, int, (const char *a0, struct statvfs *a1), (a0, a1)) \
     ROW(statvfs64, NO_NUMBER, N, 0, LOOK, int, (const char *a0, struct statvfs64 *a1), (a0, a1)) \
-    ROW(utime, SYS_utime, N, 0, LOOK, int, (const char *a0, const struct utimbuf *a1), (a0, a1)) \
-    ROW(utimensat, SYS_utimensat, 0, 1, LOOK, int, (int a0, const char *a1, const struct timespec a2[2], int a3), \
+    ROW(utime, SYS_utime, N, 0, TIMES, int, (const char *a0, const struct utimbuf *a1), (a0, a1)) \
+    ROW(utimensat, SYS_utimensat, 0, 1, TIMES, int, (int a0, const char *a1, const struct timespec a2[2], int a3), \
         (a0, a1, a2, a3)) \
-    ROW(utimes, SYS_utimes, N, 0, LOOK, int, (const char *a0, const struct timeval a1[2]), (a0, a1))
+    ROW(utimes, SYS_utimes, N, 0, TIMES, int, (const char *a0, const struct timeval a1[2]), (a0, a1))
 #define NUMBERS(NUMBER) \
     NUMBER(getdents, SYS_getdents, 0, N, LIST) \
     NUMBER(io_uring_setup, SYS_io_uring_setup, N, N, RING)
@@ -2974,7 +3068,11 @@ static void name_this_program(const char *why) {
 static long heard(enum heard_as as, long answer, int dir, const char *path, const void *from) {
     int error = errno;
     switch (as) {
-    case SETS: if (answer >= 0) note_at('t', LOOKS, dir, path, from); __attribute__((fallthrough));
+    case SETS:
+    case TIMES:
+        if (answer >= 0 && as == SETS) note_at('t', LOOKS, dir, path, from);
+        if (answer >= 0 && as == TIMES) note_own_at('x', dir, path, 0);
+        __attribute__((fallthrough));
     case LOOK:
         if (answer >= 0) note_at('l', LOOKS, dir, path, from);
         else failed_at(error, 0, LOOKS, dir, path, from);
@@ -2984,6 +3082,7 @@ static long heard(enum heard_as as, long answer, int dir, const char *path, cons
     case LIST: took(answer, 'd', LISTS, dir, path, from); break;
     case TEMP:
     case TEMPDIR:
+        if (as == TEMP && answer >= 0) to_write(answer, O_RDWR | O_CREAT | O_EXCL);
         if (as == TEMP ? answer >= 0 : answer != 0) note_at(as == TEMP ? 'w' : 'm', 0, dir, path, from);
         else not_changed(error, 0, 0, dir, path, from);
         break;
@@ -3002,6 +3101,7 @@ static long heard(enum heard_as as, long answer, int dir, const char *path, cons
 #define PATH_1 (const char *)a1
 #define NONE_LOOK -1
 #define NONE_SETS -1
+#define NONE_TIMES -1
 #define NONE_LINK -1
 #define NONE_MAKE -1
 #define NONE_LIST -1
@@ -3013,6 +3113,7 @@ static long heard(enum heard_as as, long answer, int dir, const char *path, cons
     OUT type name parameters { \
         REAL(name, (type)NONE_##as); \
         if (NAMES_BEFORE(as)) names_before(AT_##at, PATH_##path, 0, FROM); \
+        if ((as) == TIMES) note_own_at('b', AT_##at, PATH_##path, 0); \
         type answer = real_ arguments; \
         heard(as, (long)answer, AT_##at, PATH_##path, FROM); \
         return answer; \
@@ -3041,6 +3142,7 @@ static const struct numbered *numbered_as(long number) {
 // After truncate: as an open that cuts the file to nothing (w), or that keeps some of it (b).
 static long cut(long answer, const char *path, long long length, const void *from) {
     int error = errno;
+    if (answer == 0) note_own_at('m', AT_FDCWD, path, 0);
     if (answer == 0) note_at(length ? 'b' : 'w', CUTS, AT_FDCWD, path, from);
     else refused_to_write(error, CUTS, AT_FDCWD, path, from), failed_at(error, 0, CUTS, AT_FDCWD, path, from);
     errno = error;
@@ -3307,10 +3409,13 @@ __attribute__((constructor)) static void start(void) {
     for (struct real *real = __start_reals; real < __stop_reals; real++) next_of(real);
     has_asked = 1;
     if (atomic_load(&here)) look_at_libraries(IF_NEW), hook_python(0);
+    for (int fd = 0; fd < 3; fd++) mark_written(fd);
     errno = before;
 }
 
 __attribute__((destructor)) static void stop(void) {
+    if (!in_stage && is_written(1)) fflush(stdout);  // which the C library does only after this
+    for (int fd = 0; fd < 3 && !in_stage; fd++) lets_go(fd);
     if (!in_stage) look_at_libraries(IF_NEW);
 }
 
@@ -3580,10 +3685,11 @@ static const struct stand_in stand_ins[] = {
     STAND(__fxstatat), STAND(__fxstatat64), STAND(__lxstat), STAND(__lxstat64), STAND(__open), STAND(__open64),
     STAND(__open64_2), STAND(__open_2), STAND(__openat64_2), STAND(__openat_2), STAND(__readlink_chk),
     STAND(__readlinkat_chk), STAND(__realpath_chk), STAND(__xstat), STAND(__xstat64), STAND(access),
-    STAND(bindtextdomain), STAND(canonicalize_file_name), STAND(chdir), STAND(chmod), STAND(chown), STAND(creat),
-    STAND(creat64), STAND(dlmopen), STAND(dlopen), {"dlsym", (void *)watch_dlsym}, STAND(eaccess), STAND(euidaccess),
+    STAND(bindtextdomain), STAND(canonicalize_file_name), STAND(chdir), STAND(chmod), STAND(chown), STAND(close),
+    STAND(creat), STAND(creat64), STAND(dlmopen), STAND(dlopen), {"dlsym", (void *)watch_dlsym}, STAND(dup2),
+    STAND(eaccess), STAND(euidaccess),
     STAND(execl), STAND(execle), STAND(execlp), STAND(execv), STAND(execve), STAND(execveat), STAND(execvp),
-    STAND(execvpe), STAND(faccessat), STAND(fchmodat), STAND(fchownat), STAND(fdopendir), STAND(fexecve),
+    STAND(execvpe), STAND(faccessat), STAND(fchmodat), STAND(fchownat), STAND(fclose), STAND(fdopendir), STAND(fexecve),
     STAND(fopen), STAND(fopen64), STAND(freopen), STAND(freopen64), STAND(fstatat), STAND(fstatat64),
     STAND(fts64_read), STAND(fts_read), STAND(ftw), STAND(ftw64), STAND(futimesat), STAND(getdents64),
     STAND(getdirentries), STAND(getdirentries64), STAND(getenv), STAND(getxattr), STAND(glob), STAND(glob64),

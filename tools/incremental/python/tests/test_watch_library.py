@@ -36,8 +36,9 @@ MAPPED = 1 << 30
 
 
 def read(notes: pathlib.Path | str, *, tells: bool = False) -> tuple[list[tuple[str, str]], int]:
-    """The notes as kind and text, and how many were lost. A look that found a directory or a file is
-    an l as any other one that found something, unless `tells`."""
+    """The notes as kind and text, and how many were lost. Unless `tells`, a look that found a
+    directory or a file is an l as any other one that found something, a read is an r without how the
+    file looked, and how the files of its own looked is left out."""
     data = pathlib.Path(notes).read_bytes()
     assert data[:8] == MAGIC
     used, _, lost, at = struct.unpack_from("<QQQQ", data, USED)
@@ -51,9 +52,13 @@ def read(notes: pathlib.Path | str, *, tells: bool = False) -> tuple[list[tuple[
         if size & TAKEN:
             lost += 1
         else:
-            text = data[at + 4 : at + 4 + length]
-            kind = chr(text[0])
-            found.append(("l" if kind in "yz" and not tells else kind, os.fsdecode(text[1:])))
+            text = os.fsdecode(data[at + 4 : at + 4 + length])
+            kind, text = text[0], text[1:]
+            if not tells:
+                kind, text = ("r", text.split(" ", 5)[5]) if kind == "O" else (kind, text)
+                kind = "l" if kind in "yz" else kind
+            if tells or kind != "c":
+                found.append((kind, text))
         at += (4 + length + 7) & ~7
     return found, lost
 
@@ -365,6 +370,50 @@ def test_an_open_is_noted(function: str, stage: Stage, programs, tmp_path: pathl
 def test_an_open_says_how(how: str, kind: str, stage: Stage, programs, tmp_path: pathlib.Path):
     stage.run(programs["calls"], how, "file.txt", cwd=tmp_path)
     assert stage.kinds(kind) == [str(tmp_path / "file.txt")]
+
+
+def look_of(path: pathlib.Path) -> str:
+    at = path.stat()
+    return f"{at.st_ino} {at.st_size} {at.st_mtime_ns} {at.st_ctime_ns} {at.st_dev} "
+
+
+@pytest.mark.parametrize("function", ["close", "dup2", "fclose"])
+def test_a_file_that_was_written_is_noted_as_the_process_lets_go_of_it(
+    function: str, stage: Stage, programs, tmp_path: pathlib.Path
+):
+    """All that is in it then is its own, and who reads it back later can compare."""
+    assert stage.run(programs["calls"], function, "file.txt", cwd=tmp_path).stdout == "0 0\n"
+    assert stage.read()[1] == 0
+    own = [text for kind, text in read(stage.notes, tells=True)[0] if kind == "c"]
+    assert (tmp_path / "file.txt").read_text() == "text"
+    assert own[-1] == "x" + look_of(tmp_path / "file.txt")
+
+
+@uses("open", "fopen", "rename")
+def test_a_read_says_how_the_file_looked_and_a_rename_which_one_it_was(
+    stage: Stage, programs, tmp_path: pathlib.Path
+):
+    (tmp_path / "file.txt").write_text("text")
+    for function in ("open", "fopen"):
+        stage.run(programs["calls"], function, "file.txt", cwd=tmp_path)
+    look = look_of(tmp_path / "file.txt")
+    stage.run(programs["calls"], "rename", "file.txt", "new.txt", cwd=tmp_path)
+    assert stage.read()[1] == 0
+    notes = read(stage.notes, tells=True)[0]
+    assert [text for kind, text in notes if kind == "O"] == [f"{look}{tmp_path}/file.txt"]
+    assert [text for kind, text in notes if kind == "c"] == ["m" + look_of(tmp_path / "new.txt")]
+
+
+@uses("open")
+def test_what_a_program_wrote_to_what_it_was_started_with_is_noted_at_its_end(
+    stage: Stage, tmp_path: pathlib.Path
+):
+    """The shell opens the file, and the program only gets it, as its first three."""
+    (tmp_path / "words.txt").write_text("text")
+    stage.run("sh", "-c", "cat words.txt > file.txt", cwd=tmp_path)
+    assert stage.read()[1] == 0
+    own = [text for kind, text in read(stage.notes, tells=True)[0] if kind == "c"]
+    assert own[-1] == "x" + look_of(tmp_path / "file.txt")
 
 
 @uses("open", "fopen")

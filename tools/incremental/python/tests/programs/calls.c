@@ -97,6 +97,15 @@ static long walked64(const char *p) {
     return f ? fts64_close(f) : -1;
 }
 
+// Writes four letters into the file, and lets go of it by `how`.
+static long written(const char *how, const char *p) {
+    FILE *f = fopen(p, "w");
+    if (!f || fputs("text", f) < 0) return -1;
+    if (!strcmp(how, "fclose")) return fclose(f);
+    fflush(f);
+    return !strcmp(how, "close") ? close(fileno(f)) : dup2(0, fileno(f)) < 0 ? -1 : 0;
+}
+
 int main(int count, char **a) {
     if (count < 3) return 2;
     const char *how = a[1], *p = a[2], *q = count > 3 ? a[3] : "";
@@ -119,6 +128,7 @@ int main(int count, char **a) {
     else if (IS("open-directory")) r = open(p, O_RDONLY | O_DIRECTORY);
     else if (IS("fopen-append")) r = fopen(p, "a+") ? 0 : -1;
     else if (IS("fopen-a")) r = fopen(p, "a") ? 0 : -1;
+    else if (IS("close") || IS("dup2") || IS("fclose")) r = written(how, p);
     else if (IS("open64")) r = open64(p, flags, 0644);
     else if (IS("openat")) r = openat(here, p, flags, 0644);
     else if (IS("openat64")) r = openat64(here, p, flags, 0644);
