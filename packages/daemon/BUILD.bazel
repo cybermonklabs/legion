@@ -295,6 +295,7 @@ exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
+        "//packages/daemon/cmd/migration-rollback-check:__pkg__",
         "//packages/envoy/internal/testnats:__pkg__",
         "//scripts:__pkg__",
     ],
