@@ -25,7 +25,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
-	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -33,20 +32,6 @@ const RecipientPreference = `return=representation; include="dispatch-recipients
 const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
 
 const StoredWriteRecipients = StoredSuccessorValue + "write recipients"
-
-const WriteRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
-	"It is a write-time routing snapshot, not a delivery receipt. " +
-	"It leaves out the events of a project that the caller does not see. The report of an unsubscribe request is the exception: it names its own event. " +
-	"It leaves out each session, and each role of a project, that the caller does not see. " +
-	"One that the caller's own comment or message is addressed to stays, with the state of its delivery. " +
-	"No session_id names a session that the caller does not see, and a role on the route that such a session holds reads as one that nobody holds. " +
-	"For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
-	"An event-bearing write by a limited member never claims the audience is complete. " +
-	"An event or a recipient that is left out does not change known, so a known empty audience does not say that nobody receives the event. " +
-	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
-	"For an array or bodiless success, Prefer: " + RecipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
-	"A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. " +
-	"Preference changes neither the write's idempotency identity nor its canonical recovery answer."
 
 type writeRecipientFields struct {
 	Recipients *model.WriteRecipients `json:"write_recipients,omitempty"`
@@ -62,14 +47,14 @@ type writeValueResponse struct {
 	writeRecipientFields
 }
 
-type writeEventCapture struct {
+type WriteEventCapture struct {
 	mu       sync.Mutex
 	ids      []int64
 	closed   bool
 	complete bool
 }
 
-func (capture *writeEventCapture) observe(id int64) {
+func (capture *WriteEventCapture) observe(id int64) {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 	if capture.closed {
@@ -80,34 +65,28 @@ func (capture *writeEventCapture) observe(id int64) {
 	}
 }
 
-func (capture *writeEventCapture) finish() []int64 {
+func (capture *WriteEventCapture) finish() []int64 {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 	capture.closed = true
 	return capture.ids
 }
 
-type writeCaptureKey struct{}
+type WriteCaptureKey struct{}
 
-func PartialWriteRecipients(ctx context.Context) {
-	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
-		capture.markPartial()
-	}
-}
-
-func (capture *writeEventCapture) markPartial() {
+func (capture *WriteEventCapture) MarkPartial() {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 	capture.complete = false
 }
 
 func WithholdWriteRecipients(ctx context.Context) {
-	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
+	if capture, ok := ctx.Value(WriteCaptureKey{}).(*WriteEventCapture); ok {
 		capture.withhold()
 	}
 }
 
-func (capture *writeEventCapture) withhold() {
+func (capture *WriteEventCapture) withhold() {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 	capture.ids, capture.closed, capture.complete = nil, true, false
@@ -119,11 +98,11 @@ func ReportsWriteRecipients(route ApiRoute) bool {
 
 func (s *Server) NameWriteRecipients(next http.HandlerFunc, previous ...*model.WriteRecipients) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		capture := &writeEventCapture{complete: w.Header().Get(contracts.IdempotencyReplayedHeader) != "?1"}
+		capture := &WriteEventCapture{complete: w.Header().Get(contracts.IdempotencyReplayedHeader) != "?1"}
 		if len(previous) > 0 && previous[0] != nil {
 			capture.ids, capture.complete = previous[0].EventIDs, previous[0].Known
 		}
-		r = r.WithContext(context.WithValue(events.WithCommittedObserver(r.Context(), capture.observe), writeCaptureKey{}, capture))
+		r = r.WithContext(context.WithValue(events.WithCommittedObserver(r.Context(), capture.observe), WriteCaptureKey{}, capture))
 		defer capture.finish()
 		next(&WriteRecipientWriter{ResponseWriter: w, server: s, request: r, capture: capture}, r)
 	}
@@ -133,7 +112,7 @@ type WriteRecipientWriter struct {
 	http.ResponseWriter
 	server  *Server
 	request *http.Request
-	capture *writeEventCapture
+	capture *WriteEventCapture
 }
 
 func (w *WriteRecipientWriter) WriteHeader(status int) {
@@ -476,15 +455,18 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 		}
 	}
 	hides, err := s.HiddenAgents(ctx, viewer, agents)
-	unread := func(project string) bool { return !viewer.Reads(project) }
 	shown := make([]gatheredRecipient, 0, len(gathered))
 	for _, item := range gathered {
-		hidden := item.Kind == "session" && hides(agent(item.ID)) ||
-			item.Kind == "role" && slices.ContainsFunc(legionclaim.RoleProjects(item.ID), unread)
-		if hidden && !item.addressed {
+		untold := func(session *string) bool {
+			return !access.ReadsDelivery(viewer, item.Kind+":"+item.ID, Deref(session))
+		}
+		hidden := item.Kind == "session" && hides(agent(item.ID))
+		if (hidden || untold(nil)) && !item.addressed {
 			continue
 		}
-		unnamed := func(session *string) bool { return session != nil && (hidden || hides(agent(*session))) }
+		unnamed := func(session *string) bool {
+			return session != nil && (hidden || untold(session) || hides(agent(*session)))
+		}
 		if unnamed(item.SessionID) {
 			item.SessionID = nil
 			if len(item.Attempts) == 0 {
@@ -492,7 +474,11 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 			}
 		}
 		for index := range item.Attempts {
-			if attempt := &item.Attempts[index]; unnamed(attempt.SessionID) {
+			attempt := &item.Attempts[index]
+			if untold(attempt.SessionID) {
+				attempt.State, attempt.Kept = model.DeliveryStateQueued, true
+			}
+			if unnamed(attempt.SessionID) {
 				attempt.SessionID = nil
 			}
 		}
@@ -639,17 +625,38 @@ func mergeWriteVary(header http.Header, lines []string) {
 	}
 }
 
-func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, headers http.Header, body []byte, recipients *model.WriteRecipients) error {
-	for key, values := range headers {
+// ServiceDescRel is the relation of the link that names the document of the API that a request calls.
+const ServiceDescRel = `; rel="service-desc"`
+
+// CopyAnswerHeaders puts the headers of an answer on the one in hand. The link to the document stays
+// the one of the request in hand, because a kept answer may come from the write's other address.
+func CopyAnswerHeaders(to, answer http.Header) {
+	for key, values := range answer {
 		switch {
 		case strings.EqualFold(key, canonicalWriteValueHeader), key == StoredWriteRecipients:
 		case strings.EqualFold(key, "Vary"):
-			mergeWriteVary(w.Header(), values)
+			mergeWriteVary(to, values)
+		case key == "Link":
+			isOther := func(link string) bool { return !strings.HasSuffix(link, ServiceDescRel) }
+			links := slices.DeleteFunc(slices.Clone(to.Values(key)), isOther)
+			to.Del(key)
+			for _, link := range values {
+				if isOther(link) {
+					links = append(links, link)
+				}
+			}
+			for _, link := range links {
+				to.Add(key, link)
+			}
 		default:
-			w.Header()[key] = values
+			to[key] = values
 		}
 	}
-	w.Header().Del(canonicalWriteValueHeader)
+	to.Del(canonicalWriteValueHeader)
+}
+
+func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, headers http.Header, body []byte, recipients *model.WriteRecipients) error {
+	CopyAnswerHeaders(w.Header(), headers)
 	nonObject := status >= 200 && status < 300 &&
 		(status == http.StatusNoContent || recipients != nil || bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")))
 	if nonObject {
@@ -727,7 +734,7 @@ func TopLevelMember(body []byte, name string) (start, end int, found bool) {
 func (s *Server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
 	kind := ""
 	switch fresh.(type) {
-	case displaymodel.ShapedComment, model.Comment, replayedComment:
+	case displaymodel.ShapedComment, model.Comment, ReplayedComment:
 		kind = "comment.created"
 	case ShapedMessage, model.Message:
 		kind = "message.created"

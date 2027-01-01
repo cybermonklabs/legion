@@ -76,7 +76,7 @@ func TestANewTaskAttemptQueuesAFailedTaskClaimAgain(t *testing.T) {
 			held := failedWithinTheHour(failureLimit)
 			held.State = state
 			h := windowHarnessOf(t, held, false)
-			if err := h.m.TakeNewTaskAttempt(h.ctx); err != nil {
+			if err := h.m.TakeNewTaskAttempt(h.ctx, 0); err != nil {
 				t.Fatalf("take the new attempt: %v", err)
 			}
 			h.wantState(StateQueued)
@@ -95,7 +95,7 @@ func TestANewTaskAttemptQueuesAFailedTaskClaimAgain(t *testing.T) {
 		held.State, held.Failure, held.FailureCause, held.FailedAt = StateQueued, "", "", time.Time{}
 		held.Budgets.LaunchFailures = failureLimit - 1
 		h := windowHarnessOf(t, held, false)
-		if err := h.m.TakeNewTaskAttempt(h.ctx); err != nil {
+		if err := h.m.TakeNewTaskAttempt(h.ctx, 0); err != nil {
 			t.Fatalf("take the new attempt: %v", err)
 		}
 		for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {

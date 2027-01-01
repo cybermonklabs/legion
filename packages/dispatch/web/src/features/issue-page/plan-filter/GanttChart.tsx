@@ -25,11 +25,12 @@ import {
 } from "../../../theme/shell-classes";
 import { useReleaseFocus } from "../IssueTree";
 import { useRowOnScreen } from "../NodeRow";
+import { type OneLineBox, useOneLineBox } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS } from "../page-words";
 import { AxisGrid, AxisHead, iso, spanStyle, TimeMarks } from "./GanttTimeMarks";
 import { CHART_ROW, type DrawnPlace, useGanttKeys } from "./gantt-keys";
-import type { GanttAxis } from "./gantt-time";
+import { axisOf, type GanttAxis, type GanttTick, type WallClock, wallClock } from "./gantt-time";
 import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from "./plan-order";
 
 /**
@@ -75,9 +76,9 @@ import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from ".
  * `data-plan-waits-on`) where it draws no planned bar. Each time is an instant as
  * `Date.prototype.toISOString` writes it.
  *
- * The chart measures its head row's axis column, and tells its caller how many ticks that column
- * allows (`onAxisTicks`, `axisTicksFor`): one for each 3 rem of it and never more than 12, and
- * none to tell where no column is drawn, at 760 px and below.
+ * The chart measures its head row's axis column and lays the axis's ticks for it (`axisFor`): at
+ * most one for each 3 rem of it and never more than 12 (`axisTicksFor`), each with room for its
+ * words. Until it has measured one, the ticks are `layout`'s own.
  *
  * It is a tree, named as the outline is, and its rows are its items: the outline's own keys work
  * it, under the ids the outline registers them with (`useTreeKeymap.ts`), so `?` names each once.
@@ -110,6 +111,22 @@ export function axisTicksFor(width: number, rem: number): number {
   return Math.min(12, Math.floor(width / (3 * rem)));
 }
 
+export function axisFor(
+  axis: GanttAxis,
+  { rem, width, widthOf }: OneLineBox,
+  wordsOf: (tick: GanttTick) => string,
+  clock: WallClock
+): GanttAxis {
+  const { from, to } = axis;
+  return axisOf(
+    from,
+    to,
+    axisTicksFor(width, rem),
+    clock,
+    (tick) => ((widthOf(wordsOf(tick), 0.75) + rem / 4) / width) * (to - from)
+  );
+}
+
 export type GanttPart =
   | { readonly kind: "cycle"; readonly rows: readonly GanttRow[] }
   | { readonly kind: "facts" | "label" | "third"; readonly row: GanttRow };
@@ -129,9 +146,6 @@ export interface GanttChartProps {
   readonly land: string | undefined;
   /** `planChart`'s answer. */
   readonly layout: GanttLayout;
-  /** Tells the caller how many ticks the head row's axis column allows (`axisTicksFor`), and
-   *  `undefined` where no axis column is drawn. */
-  readonly onAxisTicks: (ticks: number | undefined) => void;
   /** Enter on a row, by the key of the row it stands for. */
   readonly onEnterRow: (key: string) => void;
   /** A row taking the focus, by the key of the row it stands for. */
@@ -224,7 +238,6 @@ export function GanttChart({
   holdsEscape,
   land,
   layout,
-  onAxisTicks,
   onEnterRow,
   onFocusRow,
   onLand,
@@ -291,25 +304,14 @@ export function GanttChart({
     onLand(row, land);
   }, [land, onLand, places]);
 
-  // The ticks the head row's axis column allows, and the arrows, from where the browser laid the
-  // rows out, each read again whenever the chart's box changes. An arrow whose row is not drawn,
-  // or no shape of which meets its end, is not drawn.
+  // The arrows, from where the browser laid the rows out, read again whenever the chart's box
+  // changes. An arrow whose row is not drawn, or no shape of which meets its end, is not drawn.
   const [links, setLinks] = useState<DrawnLinks>(NO_LINKS);
-  const tellTicks = useRef(onAxisTicks);
-  tellTicks.current = onAxisTicks;
-  const told = useRef<number | undefined>(undefined);
   const arrows = layout.arrows;
   useLayoutEffect(() => {
     const element = chart.current;
     if (element === null) return;
     const measure = () => {
-      const width = axisColumn.current?.getBoundingClientRect().width ?? 0;
-      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-      const allowed = width > 0 ? axisTicksFor(width, rem) : undefined;
-      if (allowed !== told.current) {
-        told.current = allowed;
-        tellTicks.current(allowed);
-      }
       const frame = element.getBoundingClientRect();
       const drawn = [...element.querySelectorAll<HTMLElement>(CHART_ROW)];
       const rowsByKey = new Map<string, HTMLElement>();
@@ -352,17 +354,26 @@ export function GanttChart({
 
   useGanttKeys({ chart, holdsEscape, onEnterRow, places });
 
-  const { axis, due, now } = layout;
-  const dueDate = useMemo(
+  const { due, now } = layout;
+  const date = useMemo(
+    () => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone }),
+    [timeZone]
+  );
+  const dueDate = due === undefined ? undefined : date.format(due - 1);
+  const wordsOf = useMemo(() => {
+    const hour = new Intl.DateTimeFormat(undefined, {
+      hour: "2-digit",
+      hourCycle: "h23",
+      minute: "2-digit",
+      timeZone,
+    });
+    return (tick: GanttTick) => (tick.day ? date : hour).format(tick.at);
+  }, [date, timeZone]);
+  const box = useOneLineBox(axisColumn);
+  const axis = useMemo(
     () =>
-      due === undefined
-        ? undefined
-        : new Intl.DateTimeFormat(undefined, {
-            day: "numeric",
-            month: "short",
-            timeZone,
-          }).format(due - 1),
-    [due, timeZone]
+      box === undefined ? layout.axis : axisFor(layout.axis, box, wordsOf, wallClock(timeZone)),
+    [box, layout.axis, timeZone, wordsOf]
   );
   // The instants a row's times are written in: the date and the hour in the reader's zone.
   const when = useMemo(() => {
@@ -401,7 +412,7 @@ export function GanttChart({
           {heading}
         </span>
         <div className="relative min-w-0 self-stretch" ref={axisColumn}>
-          <AxisHead axis={axis} due={due} dueDate={dueDate} now={now} timeZone={timeZone} />
+          <AxisHead axis={axis} due={due} dueDate={dueDate} now={now} wordsOf={wordsOf} />
         </div>
         {thirdHeading === undefined ? null : (
           <span className={`px-3 ${CAP}`} {...pageChrome}>

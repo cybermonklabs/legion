@@ -107,9 +107,9 @@ func (c *Config) WorkspaceDomains() []string {
 	if c.SignIn.Domain == "" {
 		return nil
 	}
-	domain := strings.ToLower(c.SignIn.Domain)
-	if ascii, err := idna.Lookup.ToASCII(domain); err == nil {
-		domain = ascii
+	domain, err := idna.Lookup.ToASCII(c.SignIn.Domain)
+	if err != nil {
+		domain = strings.ToLower(c.SignIn.Domain)
 	}
 	return append([]string{domain}, c.SignInWorkspaceDomains...)
 }

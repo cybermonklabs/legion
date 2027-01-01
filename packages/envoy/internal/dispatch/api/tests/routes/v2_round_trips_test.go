@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -62,7 +62,7 @@ func TestTheV2RoundTripsRefuseEachTextAsTheirV1RoutesDo(t *testing.T) {
 					v2 := roundTripV2(t, kind, test.Text, newDocument)
 					if v1.Code == http.StatusOK {
 						minted := func(answered *httptest.ResponseRecorder) string {
-							return mintedBlockID.ReplaceAllString(apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, answered).Markdown, "#minted")
+							return mintedBlockID.ReplaceAllString(apitest.DecodeBody[graph.MarkdownRoundTripResponseForTest](t, answered).Markdown, "#minted")
 						}
 						if v2.Code != http.StatusOK || minted(v2) != minted(v1) {
 							t.Fatalf("the v2 round trip of the %s, new_document %v: status=%d body=%.300s, want /api/v1's 200 %.300s",
@@ -113,7 +113,7 @@ func TestEachRoundTripIgnoresAU0000InAMemberItDoesNotDeclare(t *testing.T) {
 			t.Fatalf("POST %s with a U+0000 in an undeclared member answered %d %s, want 200",
 				route.pattern, answered.Code, answered.Body.String())
 		}
-		markdown := apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, answered).Markdown
+		markdown := apitest.DecodeBody[graph.MarkdownRoundTripResponseForTest](t, answered).Markdown
 		if first == "" {
 			if markdown == "" {
 				t.Fatalf("POST %s answered the empty markdown for %q", route.pattern, text)

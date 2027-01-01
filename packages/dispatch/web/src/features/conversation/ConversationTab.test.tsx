@@ -68,6 +68,7 @@ import { accessSensitiveReads } from "../../api/event-refresh";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
+import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
 import type {
   Actor,
   Agent,
@@ -1586,6 +1587,29 @@ test("each handoff version is a card naming its phase, version and author, and e
   }
 });
 
+test("a handoff card opened after the connection was lost shows the fields read again, not the ones read before", async () => {
+  const user = userEvent.setup();
+  const record = handoffRecord("handoff-1", 1, '{"summary":"Read before"}', "2026-09-10T09:00:00Z");
+  const stub = stubLists({ handoffs: [record] });
+  const client = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    await screen.findByText("Read before");
+
+    stub.lists.handoffs = [{ ...record, body: '{"summary":"Read again"}' }];
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(screen.queryByText("Read before")).not.toBeInTheDocument());
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    expect(await screen.findByText("Read again")).toBeInTheDocument();
+    expect(screen.queryByText("Read before")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
+
 test("a handoff body that is not a JSON object is drawn whole by the renderer", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -2484,6 +2508,42 @@ test.each(CONVERSATION_READS)(
     }
   }
 );
+
+test("a page of comments that a background refresh adds is read in the background", async () => {
+  const stub = stubLists();
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const reads: [string | undefined, string][] = [];
+  let before: string | null = null;
+  list.mockImplementation(async (_issue, asked) => {
+    reads.push([asked?.before, readContext().purpose]);
+    return asked?.before === undefined
+      ? { ...commentThreadPage([comment("kept")]), before, remaining: before === null ? 0 : 1 }
+      : commentThreadPage([comment("late")]);
+  });
+  const client = newQueryClient();
+  const { queryKey } = conversationCommentsQuery("CORE-1");
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    await screen.findByText(BODY_WORDS.kept);
+    reads.splice(0);
+    before = "older";
+
+    act(
+      () =>
+        void readingAs(backgroundRead(), () => client.invalidateQueries({ exact: true, queryKey }))
+    );
+
+    await screen.findByText(BODY_WORDS.late);
+    expect(reads).toEqual([
+      [undefined, "background"],
+      ["older", "background"],
+    ]);
+  } finally {
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
 
 test("a refresh of the comments that failed is still told once a later page of them is read, until all of them are read again", async () => {
   const user = userEvent.setup();

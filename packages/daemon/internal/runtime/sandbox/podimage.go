@@ -86,24 +86,6 @@ func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
 	return r.IssueVolumeRecovery(issue, since).Kept
 }
 
-// IssueDiskEndsWithPod reads the issue's Sandbox from the daemon's Sandbox store and answers
-// whether it owns no kept claim, so its disk ends with its pod. It answers false where it cannot
-// read the Sandbox or its claim templates.
-func (r *Runtime) IssueDiskEndsWithPod(issue string) bool {
-	name, err := r.issueSandbox(issue)
-	if err != nil {
-		return false
-	}
-	u, err := r.storedObject(name)
-	if err != nil || u == nil {
-		return false
-	}
-	if _, readable := storedClaimTemplates(u); !readable {
-		return false
-	}
-	return !storedOwnsKeptVolume(u)
-}
-
 func (r *Runtime) IssueVolumeRecovery(issue string, since time.Time) runtime.IssueVolumeRecovery {
 	name, err := r.issueSandbox(issue)
 	if err != nil {
@@ -168,8 +150,10 @@ func (r *Runtime) IssuePod(issue string) (string, bool) {
 }
 
 // IssuePodProcess reports whether the original Pod is absent, available, or still present but unavailable.
+// It reports unread while the list or watch of the Sandbox or pod store has failed: the store may then hold
+// a pod that has changed since.
 func (r *Runtime) IssuePodProcess(issue, podUID string) runtime.IssuePodProcessState {
-	if podUID == "" {
+	if podUID == "" || r.sandboxFeed.check() != nil || r.podFeed.check() != nil {
 		return runtime.IssuePodProcessUnread
 	}
 	pod, read := r.ownedIssuePod(issue)

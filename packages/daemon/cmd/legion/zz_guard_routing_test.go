@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -149,25 +150,8 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 	q := func(p string) string {
 		return "'" + strings.ReplaceAll(p, "'", `'"'"'`) + "'"
 	}
-	qp := q(probePath)
-	qd := q(probePath + ".diag")
-	qs := q(probePath + ".diag.js")
-	instrumentedCmd := strings.Join([]string{
-		`printf '%s' "$PLUGIN_DATA" > ` + qp + ` 2>/dev/null`,
-		`_in=` + qp + `.in.$$`,
-		`_out=` + qp + `.out.$$`,
-		`_err=` + qp + `.err.$$`,
-		`_pre=` + qp + `.pre.$$`,
-		`cat > "$_in"`,
-		`bun ` + qs + ` pre "$_in" > "$_pre" 2>/dev/null`,
-		originalCmd + ` < "$_in" > "$_out" 2>"$_err"`,
-		`_rc=$?`,
-		`cat "$_out"`,
-		`cat "$_err" >&2`,
-		`bun ` + qs + ` post "$_in" "$_out" "$_err" "$_pre" "$_rc" >> ` + qd + ` 2>/dev/null`,
-		`rm -f "$_in" "$_out" "$_err" "$_pre"`,
-		`exit "$_rc"`,
-	}, "; ")
+	instrumentedCmd := `printf '%s' "$PLUGIN_DATA" > ` + q(probePath) + ` 2>/dev/null; exec bun --no-env-file --config=/dev/null ` +
+		q(probePath+".diag.js") + ` "${PLUGIN_ROOT}/dist/codex-tool-hook.js"`
 	serializedOrig, _ := json.Marshal(originalCmd)
 	serializedInst, _ := json.Marshal(instrumentedCmd)
 	raw := string(hooksData)
@@ -185,7 +169,7 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 	}
 }
 
-func stripChannelServer(t *testing.T, pluginDir string) {
+func replaceChannelServerStart(t *testing.T, pluginDir, pluginDataFile string) {
 	t.Helper()
 	hooksPath := filepath.Join(pluginDir, "hooks", "hooks.json")
 	data, err := os.ReadFile(hooksPath)
@@ -205,6 +189,7 @@ func stripChannelServer(t *testing.T, pluginDir string) {
 		t.Fatalf("parse SessionStart: %v", err)
 	}
 	const marker = "codex-hook.js"
+	replaced := 0
 	var kept []json.RawMessage
 	for _, group := range groups {
 		var g struct {
@@ -224,8 +209,12 @@ func stripChannelServer(t *testing.T, pluginDir string) {
 				continue
 			}
 			if strings.Contains(hook.Command, marker) && strings.Contains(hook.Command, "session-start") {
-				t.Logf("stripped SessionStart hook: %s", hook.Command)
-				continue
+				t.Logf("replaced SessionStart hook: %s", hook.Command)
+				entry, _ = json.Marshal(map[string]any{
+					"type": "command", "timeout": 20,
+					"command": `printf '%s' "$PLUGIN_DATA" > '` + strings.ReplaceAll(pluginDataFile, "'", `'"'"'`) + "'",
+				})
+				replaced++
 			}
 			keptHooks = append(keptHooks, entry)
 		}
@@ -233,6 +222,9 @@ func stripChannelServer(t *testing.T, pluginDir string) {
 			keptJSON, _ := json.Marshal(map[string]any{"hooks": keptHooks})
 			kept = append(kept, json.RawMessage(keptJSON))
 		}
+	}
+	if replaced != 1 {
+		t.Fatalf("hooks.json: expected exactly 1 SessionStart command of %s to replace, found %d", marker, replaced)
 	}
 	keptGroups, _ := json.Marshal(kept)
 	hooks["SessionStart"] = keptGroups
@@ -249,12 +241,15 @@ func writeDiagScript(t *testing.T, probePath, sessionID, canary string) {
 	sid, _ := json.Marshal(sessionID)
 	can, _ := json.Marshal(canary)
 	canaryFile, _ := json.Marshal(probePath + ".canary")
+	diagPath, _ := json.Marshal(probePath + ".diag")
 	script := fmt.Sprintf(`const { basename, join } = require("path");
 const fs = require("fs");
-const phase = process.argv[2]; // "pre" or "post"
+const { constants } = require("os");
+const hookPath = process.argv[2];
 const parentSID = %s;
 const canaryStr = %s;
 const canaryNameFile = %s;
+const diagFile = %s;
 
 function pluginData() {
   return process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA || "";
@@ -322,61 +317,71 @@ function rolloutThreadId(tp) {
   return valid ? thread.toLowerCase() : undefined;
 }
 
-if (phase === "pre") {
-  const inp = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
-  const sid = typeof inp.session_id === "string" ? inp.session_id : "";
-  const result = probeInbox(sid);
-  process.stdout.write(JSON.stringify(result) + "\n");
-} else {
-  const inp = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
-  const out = fs.readFileSync(process.argv[4], "utf8");
-  let hookStderr = "";
-  try { hookStderr = fs.readFileSync(process.argv[5], "utf8"); } catch {}
-  let pre = { dir_class: "missing", count: 0, canary_found: false, other_items: 0 };
-  try { pre = JSON.parse(fs.readFileSync(process.argv[6], "utf8").trim()); } catch {}
-  const rc = parseInt(process.argv[7], 10);
-  const sid = typeof inp.session_id === "string" ? inp.session_id : "";
-  const threadFromPath = rolloutThreadId(inp.transcript_path);
-  const post = probeInbox(sid);
-  const canaryInTaken = probeTaken(sid);
-  const canaryInQueued = probeQueued(sid);
-  let stderrClass = "none";
-  if (hookStderr.length > 0) {
-    if (hookStderr.includes("no current parent role receipt")) stderrClass = "no_role_receipt";
-    else if (hookStderr.includes("thread marker")) stderrClass = "enoent_marker";
-    else if (hookStderr.includes("role receipt") || hookStderr.includes("Codex role receipt")) stderrClass = "enoent_role";
-    else if (hookStderr.includes("hook context") && hookStderr.includes("not kept")) stderrClass = "enoent_context";
-    else if (hookStderr.includes("phase-inputs") || hookStderr.includes("phase_input")) stderrClass = "enoent_phase";
-    else if (hookStderr.includes("ENOENT")) stderrClass = "enoent";
-    else if (hookStderr.includes("EACCES")) stderrClass = "eacces";
-    else if (hookStderr.toLowerCase().includes("error")) stderrClass = "other_error";
-    else stderrClass = "info";
-  }
-  const d = {
-    agent_id_nonempty: typeof inp.agent_id === "string" && inp.agent_id !== "",
-    session_is_parent: sid === parentSID,
-    rollout_thread_matches: threadFromPath === parentSID.toLowerCase(),
-    rollout_thread_valid: threadFromPath !== undefined,
-    canary_in_output: out.includes(canaryStr),
-    tool_name: typeof inp.tool_name === "string" ? inp.tool_name : "",
-    exit: rc,
-    stderr_class: stderrClass,
-    sid_encoded_differs: encodeURIComponent(sid) !== sid,
-    pre_class: pre.dir_class,
-    pre_count: pre.count,
-    pre_canary: pre.canary_found,
-    pre_other: pre.other_items,
-    post_class: post.dir_class,
-    post_count: post.count,
-    post_canary: post.canary_found,
-    post_other: post.other_items,
-    canary_in_taken: canaryInTaken,
-    canary_in_queued: canaryInQueued,
-    has_plugin_data: pluginData().length > 0,
-  };
-  process.stdout.write(JSON.stringify(d) + "\n");
+function writeAll(fd, buf) {
+  for (let off = 0; off < buf.length; ) off += fs.writeSync(fd, buf, off);
 }
-`, string(sid), string(can), string(canaryFile))
+
+const input = fs.readFileSync(0);
+let inp = null;
+try { inp = JSON.parse(input.toString("utf8")); } catch {}
+const sid = inp !== null && typeof inp.session_id === "string" ? inp.session_id : "";
+let pre = { dir_class: "missing", count: 0, canary_found: false, other_items: 0 };
+if (inp !== null) {
+  try { pre = probeInbox(sid); } catch {}
+}
+const hook = Bun.spawnSync([process.execPath, "--no-env-file", "--config=/dev/null", hookPath], {
+  stdin: input, stdout: "pipe", stderr: "pipe", env: process.env,
+});
+const rc = hook.exitCode ?? 128 + (constants.signals[hook.signalCode] ?? 0);
+writeAll(1, hook.stdout);
+writeAll(2, hook.stderr);
+if (inp !== null) {
+  try {
+    const out = hook.stdout.toString("utf8");
+    const hookStderr = hook.stderr.toString("utf8");
+    const threadFromPath = rolloutThreadId(inp.transcript_path);
+    const post = probeInbox(sid);
+    const canaryInTaken = probeTaken(sid);
+    const canaryInQueued = probeQueued(sid);
+    let stderrClass = "none";
+    if (hookStderr.length > 0) {
+      if (hookStderr.includes("no current parent role receipt")) stderrClass = "no_role_receipt";
+      else if (hookStderr.includes("thread marker")) stderrClass = "enoent_marker";
+      else if (hookStderr.includes("role receipt") || hookStderr.includes("Codex role receipt")) stderrClass = "enoent_role";
+      else if (hookStderr.includes("hook context") && hookStderr.includes("not kept")) stderrClass = "enoent_context";
+      else if (hookStderr.includes("phase-inputs") || hookStderr.includes("phase_input")) stderrClass = "enoent_phase";
+      else if (hookStderr.includes("ENOENT")) stderrClass = "enoent";
+      else if (hookStderr.includes("EACCES")) stderrClass = "eacces";
+      else if (hookStderr.toLowerCase().includes("error")) stderrClass = "other_error";
+      else stderrClass = "info";
+    }
+    const d = {
+      agent_id_nonempty: typeof inp.agent_id === "string" && inp.agent_id !== "",
+      session_is_parent: sid === parentSID,
+      rollout_thread_matches: threadFromPath === parentSID.toLowerCase(),
+      rollout_thread_valid: threadFromPath !== undefined,
+      canary_in_output: out.includes(canaryStr),
+      tool_name: typeof inp.tool_name === "string" ? inp.tool_name : "",
+      exit: rc,
+      stderr_class: stderrClass,
+      sid_encoded_differs: encodeURIComponent(sid) !== sid,
+      pre_class: pre.dir_class,
+      pre_count: pre.count,
+      pre_canary: pre.canary_found,
+      pre_other: pre.other_items,
+      post_class: post.dir_class,
+      post_count: post.count,
+      post_canary: post.canary_found,
+      post_other: post.other_items,
+      canary_in_taken: canaryInTaken,
+      canary_in_queued: canaryInQueued,
+      has_plugin_data: pluginData().length > 0,
+    };
+    fs.appendFileSync(diagFile, JSON.stringify(d) + "\n");
+  } catch {}
+}
+process.exit(rc);
+`, string(sid), string(can), string(canaryFile), string(diagPath))
 	if err := os.WriteFile(probePath+".diag.js", []byte(script), 0o600); err != nil {
 		t.Fatalf("write diag script: %v", err)
 	}
@@ -704,24 +709,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 				}
 			}
 
-		case strings.Contains(latest, "tv-warmup"):
-			item = fixtureAssistant("ready")
-
-		case strings.Contains(latest, "tv-tools"):
-			out := body.output("root_probe")
-			if out != "" {
-				if !strings.Contains(out, rootProbeToken) {
-					t.Errorf("root_probe output did not contain the marker token")
-				}
-				item = fixtureAssistant("tools ready")
-			} else {
-				item = codexFixtureCall(body, "root_probe", "exec_command", "exec_command",
-					map[string]any{"cmd": "echo " + rootProbeToken, "workdir": workspace})
-				if item == nil {
-					t.Errorf("tools phase: no callable tool")
-				}
-			}
-
 		case strings.Contains(latest, "tv-spawn"):
 			mu.Lock()
 			rootPayloadSeq = append(rootPayloadSeq, countPayload(body))
@@ -732,6 +719,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			case body.output(fixtureWaitCall) != "":
 				item = fixtureAssistant("child did not finish")
 			case body.output(fixtureSpawnCall) != "":
+				t.Logf("spawn_agent answered: %.1000s", body.output(fixtureSpawnCall))
 				noteParentSpawnReturned()
 				item = body.delegationCall(fixtureWaitCall, "wait_agent", map[string]int{"timeout_ms": 90000})
 			default:
@@ -752,9 +740,10 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 
 	dataProbe := filepath.Join(root, "plugin-data-probe")
 	instrumentHooksForProbe(t, pluginDir, dataProbe)
-	stripChannelServer(t, pluginDir)
+	pluginDataFile := filepath.Join(root, "plugin-data-at-start")
+	replaceChannelServerStart(t, pluginDir, pluginDataFile)
 
-	install := runtime.CodexInstall{Binary: codex, Bun: bun, RoleEntry: roleEntry, Plugin: pluginDir}
+	install := runtime.CodexInstall{Binary: codexWithoutProjectDocs(write, codex), Bun: bun, RoleEntry: roleEntry, Plugin: pluginDir}
 	if err := install.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -788,7 +777,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		workerPath = "/usr/bin:/bin"
 	}
 	worker.Env = append([]string{
-		"HOME=" + root, "PATH=" + workerPath, "TMPDIR=" + filepath.Join(root, "tmp"),
+		"HOME=" + root, "PATH=" + workerPath, "TMPDIR=/tmp",
 		testMainEnv + "=1", "LEGION_BOOT_TOKEN_FILE=" + boot,
 		"LEGION_ROLE=implementer", "LEGION_ISSUE=GUARD-1", "LEGION_GENERATION=1", "LEGION_WORKSPACE=" + workspace,
 		"LEGION_DAEMON_URL=" + listener, "AGENT_SECRETS_URL=" + listener,
@@ -798,10 +787,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		"ENVOY_URL=" + listener, "ENVOY_NATS_URL=nats://127.0.0.1:1",
 		"XDG_RUNTIME_DIR=" + root,
 	}, install.Environment(home, prompt, spec)...)
-
-	if err := os.MkdirAll(filepath.Join(root, "tmp"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 
 	rig := startCodexFixtureWorker(t, ctx, worker)
 	defer func() { stopCodexFixtureWorker(t, rig) }()
@@ -820,36 +805,16 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 
 	writeDiagScript(t, dataProbe, sessionID, payload)
 
-	rig.start("warmup", "tv-warmup")
-	rig.end("warmup", "completed")
-
-	rig.start("tools", "tv-tools generation 1")
-	rig.end("tools", "completed")
-
-	var pluginData string
-	for tries := 0; tries < 30; tries++ {
-		data, err := os.ReadFile(dataProbe)
-		if err == nil {
-			pluginData = strings.TrimSpace(string(data))
-			if pluginData != "" {
-				break
-			}
-			t.Fatal("PostToolUse hook ran but PLUGIN_DATA was empty")
+	inboxOf := func() (string, error) {
+		data, err := os.ReadFile(pluginDataFile)
+		if err != nil {
+			return "", fmt.Errorf("the SessionStart hook did not write PLUGIN_DATA: %w", err)
 		}
-		if !os.IsNotExist(err) {
-			t.Fatalf("probe file unreadable: %v", err)
+		if len(data) == 0 {
+			return "", errors.New("the SessionStart hook ran but PLUGIN_DATA was empty")
 		}
-		time.Sleep(200 * time.Millisecond)
+		return filepath.Join(string(data), "codex-inbox", sessionID), nil
 	}
-	if pluginData == "" {
-		t.Fatal("PostToolUse hook did not write the probe file after tools phase")
-	}
-	t.Logf("plugin_data_present=%t", pluginData != "")
-
-	inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
-	waitingDir := filepath.Join(inboxDir, "waiting")
-	takenDir := filepath.Join(inboxDir, "taken")
-	queuedDir := filepath.Join(inboxDir, "queued")
 
 	go func() {
 		defer close(messageInjected)
@@ -865,6 +830,12 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			return
 		}
 
+		inboxDir, err := inboxOf()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		waitingDir := filepath.Join(inboxDir, "waiting")
 		if err := os.MkdirAll(waitingDir, 0o700); err != nil {
 			t.Errorf("mkdir waiting: %v", err)
 			return
@@ -894,6 +865,14 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 
 	rig.start("postchild", "tv-postchild check inbox")
 	rig.end("postchild", "completed")
+
+	inboxDir, err := inboxOf()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitingDir := filepath.Join(inboxDir, "waiting")
+	takenDir := filepath.Join(inboxDir, "taken")
+	queuedDir := filepath.Join(inboxDir, "queued")
 
 	mu.Lock()
 	gotCanaryName := canaryName

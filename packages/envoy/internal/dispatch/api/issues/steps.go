@@ -2,11 +2,13 @@ package issues
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"cmp"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -25,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"strings"
 )
 
 type stepWriteInput struct {
@@ -179,6 +183,10 @@ func (s *Server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write workflowstore.StepWrite, actor model.Actor, key string, assignee bool, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
+	shown := func(steps []workflowstore.StepRead, record model.StepRecord) model.StepRecord {
+		record.Attempt = workflowstore.AttemptSeen(steps, record.ID, core.RunSeen(r.Context()))
+		return record
+	}
 	if unchanged != nil && !assignee {
 		if id, err := uuid.Parse(r.PathValue("id")); err == nil {
 			steps, err := workflowstore.IssueSteps(r.Context(), s.Deps.Store.Pool, key)
@@ -188,7 +196,7 @@ func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 			}
 			index := slices.IndexFunc(steps, func(step workflowstore.StepRead) bool { return step.ID == id.String() })
 			if index >= 0 && unchanged(steps[index]) {
-				core.WriteJSON(w, http.StatusOK, steps[index].Record())
+				core.WriteJSON(w, http.StatusOK, shown(steps, steps[index].Record()))
 				return
 			}
 		}
@@ -244,7 +252,7 @@ func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 	record := steps[index].Record()
 	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
 		return model.StepRecorded.New(model.Event{}, actor, model.StepRecordedEventPayload{StepRecord: record, Changed: changed})
-	}, record)
+	}, shown(steps, record))
 }
 
 func (s *Server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, set []string, eventOf func(changed []string) model.Event, record any, appended ...model.Event) {
@@ -335,7 +343,7 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	}
 	caller, _, admitted := core.AdmittedCallerOf(r)
 	if admitted && core.RouteScopeRefusal(caller.Credential, core.RouteScopeSet{model.ScopePerson}) == nil {
-		read.ConversationSessions, err = s.stepConversationSessions(r.Context(), key, read.Tasks)
+		read.ConversationSessions, err = s.stepConversationSessions(r.Context(), w, key, read.Tasks)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -344,7 +352,7 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *Server) stepConversationSessions(ctx context.Context, key string, tasks []model.StepTask) ([]string, error) {
+func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWriter, key string, tasks []model.StepTask) ([]string, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil || viewer.Restricted {
 		return nil, err
@@ -408,7 +416,7 @@ func (s *Server) stepConversationSessions(ctx context.Context, key string, tasks
 			}
 		}
 	}
-	visible, err := s.AgentRosterVisibility(ctx, listed, false)
+	visible, err := s.AgentRosterVisibility(ctx, w, listed, false)
 	if err != nil {
 		return nil, err
 	}
@@ -496,4 +504,282 @@ func stepConversationRoots(seesEveryRow bool) string {
 		  and ` + readable + `
 	)
 	from (select distinct id from unnest($1::text[]) session(id)) session`
+}
+
+// ReadIssueSteps reads an issue's historical and native steps from one snapshot.
+func (s *Server) ReadIssueSteps(ctx context.Context, key string) (model.IssueSteps, error) {
+	var read model.IssueSteps
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		project, _, err := core.IssueProject(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if project == "" || !core.ProjectSeen(ctx)(project) {
+			return pgx.ErrNoRows
+		}
+		read, err = issueStepsInSnapshot(ctx, tx, key)
+		return err
+	})
+	return read, err
+}
+
+// ProjectKeptRun is a kept answer that is a run of a step, with the attempt that the request's viewer counts now.
+func ProjectKeptRun(ctx context.Context, q store.Queryer, stored []byte) ([]byte, error) {
+	var run model.StepRecord
+	var members map[string]json.RawMessage
+	if err := errors.Join(json.Unmarshal(stored, &run), json.Unmarshal(stored, &members)); err != nil {
+		return nil, fmt.Errorf("decode a kept run: %w", err)
+	}
+	steps, err := workflowstore.IssueSteps(ctx, q, run.Issue)
+	if err != nil {
+		return nil, err
+	}
+	attempt := workflowstore.AttemptSeen(steps, run.ID, core.RunSeen(ctx))
+	if attempt == run.Attempt {
+		return stored, nil
+	}
+	members["attempt"] = strconv.AppendInt(nil, int64(attempt), 10)
+	return contracts.EncodeInStoredOrder(stored, members)
+}
+
+func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (model.IssueSteps, error) {
+	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, core.RunSeen(ctx))
+	if err != nil {
+		return model.IssueSteps{}, err
+	}
+	plans, err := workflowstore.IssuesPlans(ctx, q, []string{key})
+	if err != nil {
+		return model.IssueSteps{}, err
+	}
+	versions := plans[key].Versions
+	if err := RedactVisiblePlanVersions(ctx, q, versions); err != nil {
+		return model.IssueSteps{}, err
+	}
+	native, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx))
+	if err != nil {
+		return model.IssueSteps{}, err
+	}
+	read := IssueStepTasks(key, versions, steps)
+	if len(native) != 0 {
+		recorded := make(map[string]bool, len(steps))
+		for _, step := range steps {
+			recorded[step.ID] = true
+		}
+		native = slices.DeleteFunc(native, func(step model.StepRecord) bool { return recorded[step.ID] })
+		read.Tasks = appendNativeStepTasks(read.Tasks, native)
+	}
+	return read, nil
+}
+
+func appendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []model.StepTask {
+	indexes := make(map[string]int, len(tasks))
+	for index, task := range tasks {
+		indexes[task.Task] = index
+	}
+	for _, step := range native {
+		index, known := indexes[step.Task]
+		if !known {
+			index = len(tasks)
+			indexes[step.Task] = index
+			tasks = append(tasks, model.StepTask{Task: step.Task, Document: step.PlanDocument})
+		}
+		tasks[index].Steps = append(tasks[index].Steps, step)
+	}
+	return tasks
+}
+
+type firstStepRecords struct {
+	records []model.StepRecord
+	runs    int
+}
+
+func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string, limit int, visibleProjects []string) (map[string]firstStepRecords, error) {
+	plans, err := workflowstore.IssuesPlans(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	planned := make(map[string][]string, len(plans))
+	for key, held := range plans {
+		if len(held.Versions) == 0 {
+			continue
+		}
+		tasks := held.Versions[len(held.Versions)-1].Plan.Tasks
+		planned[key] = make([]string, len(tasks))
+		for index, task := range tasks {
+			planned[key][index] = task.ID
+		}
+	}
+	nativeReader := workflowstore.NewListedNativeStepRead(plans, visibleProjects)
+	nativeCounts, err := nativeReader.Counts(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	counts := make(map[string]map[string]int, len(nativeCounts))
+	for key, taskCounts := range nativeCounts {
+		counts[key] = taskCounts.ByTask
+	}
+	runs, err := workflowstore.IssuesFirstStepReads(ctx, q, keys, planned, limit, counts, visibleProjects)
+	if err != nil {
+		return nil, err
+	}
+	tasksByIssue := make(map[string][]model.StepTask, len(keys))
+	budgets := make(map[string]map[string]int, len(nativeCounts))
+	for _, key := range keys {
+		tasks := IssueStepTasks(key, plans[key].Versions, runs[key].Steps).Tasks
+		tasksByIssue[key] = tasks
+		if budget := listedNativeStepBudget(tasks, nativeCounts[key], limit); len(budget) != 0 {
+			budgets[key] = budget
+		}
+	}
+	native, err := nativeReader.Steps(ctx, q, budgets)
+	if err != nil {
+		return nil, err
+	}
+	read := make(map[string]firstStepRecords, len(keys))
+	for _, key := range keys {
+		tasks := tasksByIssue[key]
+		if len(native[key]) != 0 {
+			tasks = appendNativeStepTasks(tasks, native[key])
+		}
+		total := runs[key].Runs + nativeCounts[key].Total
+		records := make([]model.StepRecord, 0, min(total, limit))
+		for _, task := range tasks {
+			records = append(records, task.Steps[:min(limit-len(records), len(task.Steps))]...)
+			if len(records) == limit {
+				break
+			}
+		}
+		read[key] = firstStepRecords{records: records, runs: total}
+	}
+	return read, nil
+}
+
+// History comes first within a task. Tasks that have only native records and
+// are absent from the latest plan follow every task already in the history.
+func listedNativeStepBudget(tasks []model.StepTask, native workflowstore.ListedNativeStepCounts, limit int) map[string]int {
+	if native.Total == 0 {
+		return nil
+	}
+	last := make(map[string]int, len(tasks))
+	for index, task := range tasks {
+		last[task.Task] = index
+	}
+	budget := map[string]int{}
+	remaining := limit
+	take := func(task string) {
+		if slots := min(remaining, native.ByTask[task]); slots > 0 {
+			budget[task] = slots
+			remaining -= slots
+		}
+	}
+	for index, task := range tasks {
+		remaining -= len(task.Steps)
+		if remaining <= 0 {
+			return budget
+		}
+		if last[task.Task] == index {
+			take(task.Task)
+		}
+	}
+	for _, task := range native.Order {
+		if remaining == 0 {
+			break
+		}
+		if _, known := last[task]; !known {
+			take(task)
+		}
+	}
+	return budget
+}
+
+func StepRecordsOf(tasks []model.StepTask) []model.StepRecord {
+	runs := 0
+	for _, task := range tasks {
+		runs += len(task.Steps)
+	}
+	records := make([]model.StepRecord, 0, runs)
+	for _, task := range tasks {
+		records = append(records, task.Steps...)
+	}
+	return records
+}
+
+func IssueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workflowstore.StepRead) model.IssueSteps {
+	read := model.IssueSteps{Issue: issue, Tasks: []model.StepTask{}}
+	tasks := map[string]int{}
+	var plan *workflowstore.Plan
+	if len(plans) > 0 {
+		plan = &plans[len(plans)-1].Plan
+	}
+	if plan != nil {
+		type stepOf struct {
+			task string
+			step int
+			role string
+		}
+		newest := map[stepOf]string{}
+		for _, step := range steps {
+			if step.Generation == plan.Generation && step.Kind == workflowstore.StepKindStep {
+				newest[stepOf{step.Task, step.Place, step.Role}] = step.Result
+			}
+		}
+		document := stepPlanDocument(plan.Document)
+		for _, task := range plan.Tasks {
+			tasks[task.ID] = len(read.Tasks)
+			planned := model.StepTask{Task: task.ID, Document: document, Planned: make([]model.PlannedStep, 0, len(task.Steps)), Steps: []model.StepRecord{}}
+			for _, word := range task.Steps {
+				for _, name := range workflowstore.JoinedSteps(word) {
+					place := len(planned.Planned) + 1
+					role, _, _ := strings.Cut(name, ":")
+					state := contracts.PlannedStepNotStarted
+					if result, ran := newest[stepOf{task.ID, place, role}]; ran {
+						state = cmp.Or(result, contracts.PlannedStepRunning)
+					}
+					planned.Planned = append(planned.Planned, model.PlannedStep{Step: place, Name: name, State: state})
+				}
+			}
+			if task.Needs != nil {
+				needs := append([]string{}, (*task.Needs)...)
+				planned.Needs = &needs
+			}
+			read.Tasks = append(read.Tasks, planned)
+		}
+	}
+	for _, step := range steps {
+		index, known := tasks[step.Task]
+		if !known {
+			index = len(read.Tasks)
+			tasks[step.Task] = index
+			read.Tasks = append(read.Tasks, model.StepTask{Task: step.Task})
+		}
+		record := step.Record()
+		record.PlanDocument = stepPlanDocument(planInForce(plans, step))
+		read.Tasks[index].Steps = append(read.Tasks[index].Steps, record)
+	}
+	return read
+}
+
+func planInForce(plans []workflowstore.MadePlan, step workflowstore.StepRead) *workflowstore.PlanDocument {
+	for index := len(plans) - 1; index >= 0; index-- {
+		plan := &plans[index]
+		if plan.Plan.Generation == step.Generation && (step.StartedAt == nil || !plan.Made.After(*step.StartedAt)) {
+			document := plan.Plan.Document
+			if document == nil || document.Version == 0 {
+				return nil
+			}
+			return document
+		}
+	}
+	return nil
+}
+
+func stepPlanDocument(document *workflowstore.PlanDocument) *model.StepPlanDocument {
+	if document == nil {
+		return nil
+	}
+	return &model.StepPlanDocument{ArtifactID: document.ArtifactID, Version: document.Version}
 }

@@ -86,14 +86,16 @@ const (
 	// webhook's failed deliveries (internal/dispatch/redeliver).
 	WebhookRedeliveryBucket = topology.WebhookRedeliveryBucket
 	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
-	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
+	// marks of its stopping pods (ListenerHandBackPrefix), the standby marks of its pods that
+	// delivered without a lease (ListenerStandbyPrefix) and its delivery ledger
 	// (ListenerLedgerPrefix). The listener opens it for the lease (cmd/listener) and keeps its keys
 	// 20 minutes past their last write (topology.ListenerStateMaxAge); no listener of this
 	// build writes the marks or the ledger yet. Like LastSeenBucket it is in no ListenerBuckets
 	// list: its grant is narrower than KVWrite (natsgrant.ListenerState). The topology table owns
 	// its name and declares the same retention policy. Each pod of a machine also keeps there the
 	// failed renewals of role claims it recorded (ListenerRenewalFailurePrefix), which every pod of
-	// the machine reads.
+	// the machine reads. Its keys also name the standby marks of pods that deliver without the lease
+	// (ListenerStandbyPrefix), which no listener of this build writes yet.
 	ListenerStateBucket = topology.ListenerStateBucket
 	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
 	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
@@ -152,8 +154,9 @@ const (
 
 // The keys in RoleGroupsBucket and RoleGroupsCopyBucket of the two records that say who serves a role,
 // the listener or the role service (internal/roles, Group). RoleGroupKeys is the subject filter of
-// both. A missing record counts as one that says moving. Without RoleGroupSmall no role at all is
-// served, since only its list says which group a role is in.
+// both. Each record can lie in both buckets, so that the loss of one of them stops no role, and
+// roles.JoinGroup says which of the two counts. Nobody serves a group whose record is missing in both.
+// Without RoleGroupSmall no role at all is served, since only its list says which group a role is in.
 const (
 	RoleGroupSmall = "group.small"
 	RoleGroupRest  = "group.rest"
@@ -229,6 +232,12 @@ func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool)
 // A key scoped to the writing machine would leave such a read with no record to find.
 const LastSeenPrefix = "seen."
 
+// LastSeenKey is sessionID's last-seen record's key in LastSeenBucket: LastSeenPrefix and the
+// session's token (SessionKeyToken).
+func LastSeenKey(sessionID string) string {
+	return LastSeenPrefix + SessionKeyToken(sessionID)
+}
+
 // ListenerLeaseKey is the key for machine machineID's delivery lease in ListenerStateBucket. By a
 // key write, the listener's grant (natsgrant.ListenerState) allows a write of this key and of no
 // other machine's lease key. The machine's token in it is its durable's name in the bucket's
@@ -263,6 +272,19 @@ func RefusalPrefix(durable string) string {
 // listenerStateToken spells it.
 func ListenerHandBackPrefix(durable string) string {
 	return "handback." + listenerStateToken(durable) + "."
+}
+
+// ListenerStandbyPrefix begins each standby mark in ListenerStateBucket of the listeners that bind
+// durable (ListenerDurable): the key `standby.<durable>.<holder boot>` is for a mark that a pod
+// which delivered without a lease writes when it stands by for the pod that holds the lease, named
+// for the boot that the lease record names. No listener of this build writes or reads one yet. In
+// the listener of dispatch://INFRA-557 and dispatch://INFRA-6344, the holder's relays will wait for
+// that mark before they restart a session's consumer. By a key write, the listener's grant
+// (natsgrant.ListenerState) allows a write of its own machine's marks and of no other machine's,
+// and the MaxAge that listener gives the bucket removes a mark nobody reads. durable is spelled in
+// the key as listenerStateToken spells it.
+func ListenerStandbyPrefix(durable string) string {
+	return "standby." + listenerStateToken(durable) + "."
 }
 
 // ListenerRenewalFailurePrefix begins each record in ListenerStateBucket of a failed renewal of a
@@ -310,17 +332,16 @@ func listenerStateToken(durable string) string {
 var plainSessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // SessionKeyToken is the session's token in a delivery ledger key of ListenerStateBucket
-// (ListenerLedgerPrefix, internal/dedupe) and in its last-seen key of LastSeenBucket (LastSeenKey,
-// internal/session): the id itself when plainSessionID holds, so an operator reading the bucket
-// sees whose record it is, else "=" and the first 32 hex of the id's sha256, since an id can hold a
-// character a KV key refuses (a dot splits a token, `:` leaves nats.go's key alphabet) or run past
-// the key bound. A plain id holds no "=", so the two forms never meet.
+// (ListenerLedgerPrefix, internal/dedupe) and in a last-seen key of LastSeenBucket (LastSeenKey):
+// the id itself when plainSessionID holds, so an operator reading the bucket sees whose record it
+// is, else "=" and id.Keyed of the id, since an id can hold a character a KV key refuses (a dot
+// splits a token, `:` leaves nats.go's key alphabet) or run past the key bound. A plain id holds
+// no "=", so the two forms never meet.
 func SessionKeyToken(sessionID string) string {
 	if plainSessionID.MatchString(sessionID) {
 		return sessionID
 	}
-	sum := sha256.Sum256([]byte(sessionID))
-	return "=" + hex.EncodeToString(sum[:16])
+	return "=" + id.Keyed(sessionID)
 }
 
 // NotificationTopicPrefix begins every notification topic: the subjects the stream carries, the
@@ -330,6 +351,10 @@ const NotificationTopicPrefix = "notifications."
 // ExceptionTopicPrefix begins a delivery's exception lane: a failed or refused delivery is reported
 // on ExceptionTopicPrefix followed by its original topic.
 const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
+
+// DeliveryExceptionDedupePrefix begins the dedupe key of a delivery exception the listener
+// publishes on an ExceptionTopicPrefix topic: the key is this prefix and the exception's id.
+const DeliveryExceptionDedupePrefix = "envoy.exception."
 
 // DispatchTopicPrefix begins Dispatch's lane: every topic Dispatch publishes an issue's, a
 // document's or a project's events on, the Legion records of a run of an issue, and its own
@@ -416,8 +441,7 @@ func IsLegionWakeSubject(topic string) bool {
 
 // PrivateLegionWakeSubjects are the private wake lane's subjects: every private project's own form
 // of LegionWakeTopic (contracts.PrivateSubject), which that project's daemon reads. The role service
-// publishes there, and the account layout crosses the lane from its account and from fan-out's
-// (natslayout).
+// and fan-out publish there, each from its own account of the account layout (natslayout).
 func PrivateLegionWakeSubjects() string {
 	return contracts.PrivateSubject("*", LegionWakeTopic)
 }
@@ -450,6 +474,10 @@ func IsLegionReportSubject(topic string) bool {
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
 // every GitHub notification (internal/dispatch/delivery).
 const DispatchDeliveryDurable = consumernames.DispatchDeliveryDurable
+
+// DispatchPullRequestDurable preserves the shared delivery durable's position when the
+// worker can record pull request events but cannot read GitHub.
+const DispatchPullRequestDurable = "delivery-pull-requests"
 
 // DispatchJobDurable is the stream's durable consumer that an older Dispatch build binds, over a
 // deploy run's job events. This build binds it nowhere, and its delivery reconcile deletes it once
@@ -724,15 +752,14 @@ func KeptRoleForSubjects(role string) string {
 	return KeptRoleForPrefix + "*.role." + role
 }
 
-// KeptDaemonPrefix begins the stored notices to each project's daemon (KeptDaemonSubject), which
-// the role service's storage identity alone writes, never a listener. It lies under
-// KeptTopicPrefix, so the stream carries it as one of the listener's own lanes
-// (listenerOwnStreamLanes): no consumer filter this package computes takes it, no session may
-// register an interest reaching it, the publish route refuses a topic under it, and the kept-role
-// sweep, which reads the whole kept prefix, passes over it: ParseKeptRoleSubject names no role copy
-// in it. The daemon of project <P> reads its own notices through a durable consumer it creates on
-// the stream itself, filtered to KeptDaemonPrefix + <P> + ".>", which no other project's notice
-// matches.
+// KeptDaemonPrefix begins the stored notices to each project's daemon (KeptDaemonSubject). Only the
+// role service's storage identity writes them, never a listener. It lies under KeptTopicPrefix, so
+// the stream carries it as one of the listener's own lanes (listenerOwnStreamLanes): no consumer
+// filter this package computes takes it, no session may register an interest reaching it, the
+// publish route refuses a topic under it, and the kept-role sweep, which reads the whole kept
+// prefix, passes over it: ParseKeptRoleSubject names no role copy in it. The daemon of project <P>
+// reads its own notices through a durable consumer it creates on the stream itself, filtered to
+// KeptDaemonPrefix + <P> + ".>", which no other project's notice matches.
 const KeptDaemonPrefix = KeptTopicPrefix + "daemon."
 
 // KeptDaemonSubject is the subject of a stored notice to project's daemon about a message for
@@ -813,13 +840,12 @@ func ListenerOwnLanes() []string {
 // of such a topic, so a lane added to listenerOwnStreamLanes is covered wherever the question is
 // asked, and no caller lists a lane of its own.
 func ListenerOwnLaneOf(topic string) string {
-	return laneOf(listenerOwnStreamLanes, topic)
-}
-
-// StreamFilterLaneOf is the lane of streamFilterLanes that topic lies under, spelled as
-// ListenerOwnLanes spells a lane, and "" for a topic under neither.
-func StreamFilterLaneOf(topic string) string {
-	return laneOf(streamFilterLanes, topic)
+	for _, lane := range listenerOwnStreamLanes {
+		if SubjectContains(lane, topic) {
+			return listenerOwnLanePrefix(lane)
+		}
+	}
+	return ""
 }
 
 func lanePrefixes(lanes []string) []string {
@@ -828,15 +854,6 @@ func lanePrefixes(lanes []string) []string {
 		prefixes[i] = listenerOwnLanePrefix(lane)
 	}
 	return prefixes
-}
-
-func laneOf(lanes []string, topic string) string {
-	for _, lane := range lanes {
-		if SubjectContains(lane, topic) {
-			return listenerOwnLanePrefix(lane)
-		}
-	}
-	return ""
 }
 
 func listenerOwnLanePrefix(lane string) string {

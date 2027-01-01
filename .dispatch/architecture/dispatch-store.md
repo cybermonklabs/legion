@@ -7,7 +7,6 @@ depends_on:
   dispatch-auth: build
   dispatch-broadcast: build
   dispatch-duty: build
-  dispatch-github: build
   dispatch-lib: build
   dispatch-model: build
   dispatch-platform: build

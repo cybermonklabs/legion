@@ -37,11 +37,13 @@ type Client struct {
 	metadata brokerMetadata
 }
 
+// New makes a client that follows no redirect: one would take the account token and the request to another
+// address, whose 2xx would then read as the broker's yes.
 func New(baseURL, tokenFile string) *Client {
 	return &Client{
 		URL:     strings.TrimSuffix(baseURL, "/"),
 		Account: ciphertoken.NewAccountToken(TokenFileSetting, tokenFile),
-		HTTP:    &http.Client{Timeout: CallTimeout},
+		HTTP:    redirects.Refused(&http.Client{Timeout: CallTimeout}),
 	}
 }
 
@@ -98,14 +100,18 @@ func (c *Client) exchange(ctx context.Context, method, path string, body json.Ra
 	if browser {
 		request.Header.Set(cipherwire.HeaderApproverBrowser, "true")
 	}
+	return c.answer(request, path)
+}
+
+func (c *Client) answer(request *http.Request, path string) (status int, body json.RawMessage, err error) {
 	response, err := c.HTTP.Do(request)
 	if err != nil {
-		return 0, nil, fmt.Errorf("agent-secrets: %s %s: %w", method, path, err)
+		return 0, nil, fmt.Errorf("agent-secrets: %s %s: %w", request.Method, path, err)
 	}
 	defer response.Body.Close()
 	responseBody, err := io.ReadAll(response.Body)
 	if err != nil {
-		return 0, nil, fmt.Errorf("agent-secrets: read %s %s response: %w", method, path, err)
+		return 0, nil, fmt.Errorf("agent-secrets: read %s %s response: %w", request.Method, path, err)
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		brokerErr := &Error{Status: response.StatusCode, Body: responseBody, RetryAfter: response.Header.Get("Retry-After")}
@@ -219,15 +225,15 @@ func (s signInRevoke) body() (json.RawMessage, error) {
 }
 
 // TellLosses tells the broker of losses. A nil error is the broker's yes to each of them, which is a 204
-// from the broker's own address alone: something else can answer any other success in its place, and a
-// redirect would take the losses and the account token there.
+// alone: something else can answer any other success in its place.
 func (c *Client) TellLosses(ctx context.Context, losses cipherwire.AccessLosses) error {
 	body, err := json.Marshal(losses)
 	if err != nil {
 		return fmt.Errorf("agent-secrets: encode the losses: %w", err)
 	}
-	patient := &Client{URL: c.URL, Account: c.Account, HTTP: redirects.Refused(&http.Client{Transport: c.HTTP.Transport, Timeout: LossesTimeout})}
-	status, _, err := patient.exchange(ctx, http.MethodPost, "/v1/access-losses", body, false)
+	patient := *c.HTTP
+	patient.Timeout = LossesTimeout
+	status, _, err := (&Client{URL: c.URL, Account: c.Account, HTTP: &patient}).exchange(ctx, http.MethodPost, "/v1/access-losses", body, false)
 	if err == nil && status != http.StatusNoContent {
 		return &Error{Status: status}
 	}
@@ -299,7 +305,11 @@ func (d *brokerMetadata) keep(served Capabilities) {
 }
 
 func (c *Client) readMetadata(ctx context.Context) (Capabilities, error) {
-	body, err := c.do(ctx, http.MethodGet, metadataPath, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+metadataPath, nil)
+	if err != nil {
+		return Capabilities{}, fmt.Errorf("agent-secrets: build %s %s request: %w", http.MethodGet, metadataPath, err)
+	}
+	_, body, err := c.answer(request, metadataPath)
 	if err != nil {
 		return Capabilities{}, err
 	}

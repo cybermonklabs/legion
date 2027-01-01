@@ -21,11 +21,13 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -180,7 +182,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 			if created.Code != http.StatusCreated {
 				t.Fatalf("Define POST = %d %s, want 201", created.Code, created.Body)
 			}
-			id := apitest.DecodeBody[core.DefinitionReadForTest](t, created).ID
+			id := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, created).ID
 			return stream{rig.Served, rig.Handler, "/api/v2/definitions/" + id + "/stream", running(rig.Served, `select finished_at is null from definitions where id = $1`, id)}
 		}},
 		{"a rewrite's", func(t *testing.T, _ *atomic.Int64) stream {
@@ -265,7 +267,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		admitted := signIn.asked.Load()
 		apitest.WaitUntil(t, "a check of the stream's caller, which follows the stream's first read of its run", func() bool { return signIn.asked.Load() > admitted })
 		held.Armed.Store(true)
-		if err := goingrun.Stop(t.Context(), api.ServerDepsForTest(s.served).Store.Pool, id, model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{}}, apiMoveGoing.GoingStoppedByPersonForTest); err != nil {
+		if err := goingrun.Stop(t.Context(), api.ServerDepsForTest(s.served).Store.Pool, id, model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{}}, apigoing.GoingStoppedByPersonForTest); err != nil {
 			t.Fatalf("stop the run: %v", err)
 		}
 		api.ServerGoingRunEventsForTest(s.served).NotifyRunChanged(id)
@@ -353,7 +355,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 
 	t.Run("a definition's, before it claims its stopped run", func(t *testing.T) {
 		t.Parallel()
-		held := apitest.NewHeldStatement(t, "select draft, "+core.PendingDefinition)
+		held := apitest.NewHeldStatement(t, "select draft, "+graphkit.PendingDefinition)
 		s, rig, id := stoppedDefine(t, held)
 		signIn := endable(s)
 		held.Armed.Store(true)
@@ -372,7 +374,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		t.Helper()
 		s, id := answer(t, testserver.TestServerOptions{})
 		for _, frame := range []going.Event{going.Text("The ferry"), going.Text(" left."), going.End(3, 0)} {
-			if _, err := apiMoveGoing.AppendGoingEventForTest(t.Context(), api.ServerDepsForTest(s.served).Store.Pool, id, frame); err != nil {
+			if _, err := apigoing.AppendGoingEventForTest(t.Context(), api.ServerDepsForTest(s.served).Store.Pool, id, frame); err != nil {
 				t.Fatalf("store the frame: %v", err)
 			}
 		}
@@ -405,7 +407,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 
 	t.Run("a withdrawn answer's, during the write of its ending", func(t *testing.T) {
 		t.Parallel()
-		ending := apitest.NewHeldStatement(t, apiMoveGoing.GoingNextFrameForTest)
+		ending := apitest.NewHeldStatement(t, apigoing.GoingNextFrameForTest)
 		ending.When = func(context.Context, *pgx.Conn) bool { return false }
 		s, id := answer(t, testserver.TestServerOptions{Tracer: ending})
 		issue := apitest.CreateInteractionIssue(t, s.handler, "LATE", "What the answer reads", "The issue the comment is on.")
@@ -429,14 +431,62 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		}
 	})
 
+	t.Run("a command run's, once its token lost a project", func(t *testing.T) {
+		t.Parallel()
+		verifies := clocktest.New(time.Now())
+		rig := testserver.NewBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = verifies.Now })
+		caller := testserver.NewBrokerCaller(t)
+		const token = "a-token-that-loses-a-project"
+		listing := apitest.LiveNamedToken(caller.Jkt)
+		listing.ProjectScope, listing.Projects = ciphertoken.ProjectScopePerson, []string{"KEPT", "LOST"}
+		rig.Broker.Says(token, listing)
+		run := apitest.StartCommandBarRun(t, rig.Handler, apitest.BrokerTestPerson)
+		var passed atomic.Int64
+		(*api.ServerBrokerTokenCheckForTest(rig.Served)) = func(r *http.Request) error {
+			err := api.ServerBrokerTokenStillLiveForTest(rig.Served, r)
+			if err == nil {
+				passed.Store(rig.Broker.Count())
+			}
+			return err
+		}
+		sink := &apitest.StartedSink{GoingStreamSink: &apitest.GoingStreamSink{HeaderField: http.Header{}, Flushed: make(chan struct{}, 1)}, Started: make(chan struct{}), Wrote: func() {}}
+		request := caller.Presenting(t, http.MethodGet, apitest.CommandBarRuns+"/"+run+"/events", token, nil).WithContext(t.Context())
+		served := make(chan struct{})
+		go func() {
+			defer close(served)
+			rig.Handler.ServeHTTP(sink, request)
+		}()
+		testwait.Receive(t, "the start of the stream", sink.Started)
+		renewed := func() func() bool {
+			asked := rig.Broker.Count()
+			verifies.Advance(apitest.BrokerAnswerHolds())
+			return func() bool { return passed.Load() > asked }
+		}
+		for range 2 {
+			apitest.WaitUntil(t, "a check of the open stream to pass on a new answer", renewed())
+		}
+
+		lost := listing
+		lost.Projects, lost.IssuedProjects = []string{"KEPT"}, listing.Projects
+		rig.Broker.Says(token, lost)
+		stands := renewed()
+		apitest.WaitUntil(t, "the open stream to end or to pass a check", func() bool { return apitest.Ended(served) || stands() })
+		if !apitest.Ended(served) {
+			t.Fatal("the stream is open after a check whose answer told of the loss")
+		}
+		if !running(rig.Served, `select state = 'queued' from going_runs where id = $1::uuid`, run)(t) {
+			t.Error("the stream's run had ended too, so the row does not show what ended the stream")
+		}
+	})
+
 	t.Run("a command run's, before its keepalive", func(t *testing.T) {
 		t.Parallel()
-		const write = apiMoveGoing.GoingRunCallerCheckForTest / 2
+		const write = apigoing.GoingRunCallerCheckForTest / 2
 		waits := clocktest.New(time.Now())
 		s, id := commandRun(t, testserver.TestServerOptions{GoingStreamPollClock: waits})
 		say(t, s, id, "The ferry")
 		signIn := endable(s)
-		due := waits.Now().Add(apiMoveGoing.GoingRunStreamIdleForTest)
+		due := waits.Now().Add(apigoing.GoingRunStreamIdleForTest)
 		sink, served := open(t, s, signIn, func() { waits.Advance(write) })
 		waits.AwaitArmedAt(t, "the keepalive, counted from the end of the frame's write,", due.Add(write))
 		waits.Set(due.Add(-write))

@@ -127,8 +127,8 @@ func ResolveArgumentSQL(parameter string) string {
 			as resolved(sees, restricted, private, keep_list))`
 }
 
-// RecordedPersonSQL is the visibility argument of what the person of the login loginExpr may see at a browser: RecordedViewer of
-// them, for a statement that has to say what a stored person finds.
+// RecordedPersonSQL is the visibility argument of what the person of the login loginExpr may see at their own sign-in, for a
+// statement that has to say what a stored person finds. RecordedViewer reads the same projects and holds no sign-in.
 func RecordedPersonSQL(loginExpr string) string {
 	return ResolveArgumentSQL(`jsonb_build_object('person', ` + loginExpr + `, 'broker', false, 'agent', false)`)
 }
@@ -230,6 +230,20 @@ func ArgumentViewer(encoded []byte) (model.Viewer, error) {
 	return viewer, nil
 }
 
+// KeepArgument keeps the reader that the rows of a statement gave back in VisibilityArgument's form, and none for a statement
+// without a row.
+func KeepArgument(ctx context.Context, encoded []byte) error {
+	if encoded == nil {
+		return nil
+	}
+	reader, err := ArgumentViewer(encoded)
+	if err != nil {
+		return err
+	}
+	KeepReader(ctx, reader)
+	return nil
+}
+
 // SeesEveryRow reports whether a read for viewer withholds no row, so it binds none of this
 // file's clauses: the server's own viewer (model.ServerViewer), and an open viewer while no project
 // is private, which reads every row as every caller did before projects could be private, whatever
@@ -269,6 +283,18 @@ func HiddenPrivateProjectClause(keyExpr, viewerParam string) string {
 // did before a project could be private. The server's own viewer is open.
 func OpenClause(viewerParam string) string {
 	return clause("OpenClause", ViewerFlag(viewerParam, "open"))
+}
+
+// SeesEveryRowClause is SeesEveryRow of the viewer that viewerParam binds.
+func SeesEveryRowClause(viewerParam string) string {
+	return clause("SeesEveryRowClause", `(`+ViewerFlag(viewerParam, "all")+` or `+ViewerFlag(viewerParam, "open")+` and not `+ViewerFlag(viewerParam, "private")+`)`)
+}
+
+// WorkflowWriterClause passes a run of a workflow when the viewer sees each project that actorExpr, the actor who wrote it,
+// names.
+func WorkflowWriterClause(actorExpr, viewerParam string) string {
+	return clause("WorkflowWriterClause", `(`+SeesEveryRowClause(viewerParam)+`
+		or to_jsonb(public.workflow_step_writer_projects(`+actorExpr+`)) <@ (`+viewerParam+`::jsonb->'sees'))`)
 }
 
 // PersonClause passes a person, by login, to an open viewer; to any other viewer, when it is the
@@ -512,6 +538,10 @@ func RoleClause(roleExpr, viewerParam string) string {
 // server's once one is. A node of the graph store that names neither a project nor parties has a
 // rule of its own (StoreNodeClause); the reads of references show one that stands on another node to
 // a reader of every project alone.
+//
+// A full member's sessions are the same under both rules for a session, so SessionContentClause alone
+// judges each agent for them.
+//
 // A switch to private does not wait for such a conversation: a deployment runs `envoy-dispatch
 // census --store` before its first project turns private, and backfills the graph store where the
 // census finds one.
@@ -528,7 +558,7 @@ func PartyClause(partiesExpr, viewerParam string) string {
 				select 1 from unnest(%[1]s) party
 				where party like 'session:%%'
 					and not coalesce(party <> ('session:' || (%[4]s::jsonb->>'session')) and ('reader:session:' || (%[4]s::jsonb->>'session')) = any(%[1]s), false)
-					and not (%[5]s and %[7]s)
+					and not (%[7]s and (%[3]s or %[5]s))
 				offset 0)))`,
 		partiesExpr, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), viewerParam,
 		SessionClause("substr(party, 9)", viewerParam), ViewerFlag(viewerParam, "private"),
@@ -553,7 +583,7 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 		Broker: actor.Credential.Session != "",
 		Agent:  readsAsAgent(actor),
 		Listed: actor.Credential.Projects,
-		Lost:   actor.Credential.LostProjects,
+		Lost:   actor.Credential.LostEveryProject(),
 	}
 	login := ""
 	switch {
@@ -648,7 +678,7 @@ func ResolvesAlike(a, b model.Actor) bool {
 		return false
 	}
 	return a.Credential == nil ||
-		slices.Equal(a.Credential.Projects, b.Credential.Projects) && a.Credential.LostProjects == b.Credential.LostProjects &&
+		slices.Equal(a.Credential.Projects, b.Credential.Projects) && a.Credential.LostEveryProject() == b.Credential.LostEveryProject() &&
 			(a.Credential.Session == "") == (b.Credential.Session == "")
 }
 

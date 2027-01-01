@@ -14,6 +14,7 @@ export interface QueryErrorProps {
   retryLabel?: string;
   retryName?: string;
   retrying?: boolean;
+  tone?: string;
 }
 
 export function AgentListRefilling({ className }: { className?: string }): ReactNode {
@@ -34,12 +35,13 @@ export function QueryError({
   retryLabel = "Retry",
   retryName,
   retrying = false,
+  tone = dangerText,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
   const retryPress = useReadPress(retrying, () => onRetry?.());
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : dangerText}`}
+      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : tone}`}
       role={refilling || !alert ? undefined : "alert"}
     >
       {}

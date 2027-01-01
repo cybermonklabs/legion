@@ -39,7 +39,6 @@ import {
   DISPATCH_TIMING_GET_ROUTES,
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
-  DISPATCH_WEB_BUILD_HEADER,
   DISPATCH_WEB_CAPABILITIES_HEADER,
   readGitHubSnippetMetadata,
   WEB_CAPABILITY_DOCUMENT_DELETE,
@@ -47,7 +46,7 @@ import {
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
 import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
-import { everyRow } from "@legion/contracts/whole-list";
+import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 
 import {
   type BrowserRequestTiming,
@@ -58,7 +57,6 @@ import {
   type WritePressRoute,
 } from "../lib/browser-timings";
 import { beginRead, endRead } from "../lib/read-observation";
-import { runningBuild } from "./build";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
@@ -79,6 +77,8 @@ import {
   storedRepoParams,
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
+import { readContext, sameRead } from "./read-purpose";
+import { type WebRead, webRequestHeaders } from "./request-context";
 
 import type {
   Actor,
@@ -314,6 +314,7 @@ export interface WriteRequest<T = unknown> {
   readonly body?: unknown;
   readonly ifMatch?: string;
   readonly messageSource?: AgentMessageSource;
+  readonly repeatActsAgain?: true;
   readonly [answeredWith]?: T;
 }
 
@@ -549,6 +550,7 @@ export function isRetryableQueryError(error: unknown): boolean {
 }
 
 const BUSY_CODES: ReadonlySet<string> = new Set(["DATABASE_BUSY", "REQUEST_TIMEOUT"]);
+const ENDED_ROUTE_CODES: ReadonlySet<string> = new Set(["API_V1_ENDED", "API_ROUTE_ENDED"]);
 
 export function busyRetryAfterMs(error: unknown): number | undefined {
   if (!(error instanceof ApiError) || error.status !== 503) return undefined;
@@ -666,7 +668,17 @@ export function createArtifactCommentRequest(
 }
 
 export function askHandOnRequest(id: string, askedOf: string) {
-  return writeRequest("put", "/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf });
+  return {
+    ...writeRequest("put", "/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf }),
+    repeatActsAgain: true as const,
+  };
+}
+
+export function claimReleaseRequest(key: string) {
+  return {
+    ...writeRequest("delete", "/api/v1/issues/{key}/claim", { key }),
+    repeatActsAgain: true as const,
+  };
 }
 
 export function projectAccessRequest(
@@ -1112,6 +1124,15 @@ export interface MyInboxRead {
   readonly answer: MeInbox;
   readonly asOf: string;
 }
+
+function everyListRow<Row>(
+  readPage: (page: { limit: number; offset: number }) => Promise<ListPage<Row>>,
+  keyOf: (row: Row) => string
+): Promise<Row[]> {
+  const same = sameRead();
+  return everyRow((page) => same(() => readPage(page)), keyOf, LIST_KEPT_CHANGING);
+}
+
 export class DispatchApiClient {
   constructor(
     private readonly fetchImpl: FetchImplementation,
@@ -1131,12 +1152,9 @@ export class DispatchApiClient {
     bodyRead: "exchange" | "caller" = "exchange",
     trees = true
   ): Promise<T> {
-    const limit =
-      deadlineMs !== undefined
-        ? deadlineMs
-        : (init.method ?? "GET").toUpperCase() === "GET"
-          ? REQUEST_DEADLINE_MS
-          : null;
+    const reads = (init.method ?? "GET").toUpperCase() === "GET";
+    const purpose = reads ? readContext().purpose : "write";
+    const limit = deadlineMs !== undefined ? deadlineMs : reads ? REQUEST_DEADLINE_MS : null;
     const readAnswer =
       timing === undefined
         ? read
@@ -1148,7 +1166,7 @@ export class DispatchApiClient {
     if (limit === null) {
       try {
         return await readAnswer(
-          await this.answered(path, init, undefined, timing, uploaded, undefined, trees)
+          await this.answered(path, init, purpose, undefined, timing, uploaded, undefined, trees)
         );
       } catch (error) {
         timing?.failed();
@@ -1183,6 +1201,7 @@ export class DispatchApiClient {
         await this.answered(
           path,
           { ...init, signal },
+          purpose,
           moved,
           timing,
           uploaded,
@@ -1228,7 +1247,7 @@ export class DispatchApiClient {
         try {
           const response = await this.fetchImpl(path, {
             credentials: "same-origin",
-            headers: { Accept: "application/json" },
+            headers: { Accept: "application/json", ...webRequestHeaders("write") },
             signal: AbortSignal.any([asking, AbortSignal.timeout(everyMs)]),
           });
           if (response.ok) {
@@ -1251,20 +1270,20 @@ export class DispatchApiClient {
   private answered(
     path: string,
     init: RequestInit,
+    purpose: WebRead,
     arrived?: () => void,
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
     quiet?: () => void,
     trees = true
   ): Promise<Response> {
-    const build = runningBuild();
     const sent = {
       credentials: "same-origin",
       ...init,
       headers: [
         ...new Headers(init.headers),
         ...(trees ? [["Dispatch-Trees", "1"] as [string, string]] : []),
-        ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
+        ...Object.entries(webRequestHeaders(purpose)),
         [DISPATCH_WEB_CAPABILITIES_HEADER, WEB_CAPABILITIES],
       ],
     } satisfies RequestInit;
@@ -1302,7 +1321,7 @@ export class DispatchApiClient {
       );
       if (!response.ok) {
         const refusal = await errorFrom(response);
-        if (refusal.status === 410 && refusal.code === "API_V1_ENDED") noteEndedRoute();
+        if (refusal.status === 410 && apiErrorCodeIn(refusal, ENDED_ROUTE_CODES)) noteEndedRoute();
         throw refusal;
       }
       return response;
@@ -1527,10 +1546,9 @@ export class DispatchApiClient {
   }
 
   async listProjectDefaultAssignees(): Promise<ProjectDefaultAssignee[]> {
-    const projects = await everyRow(
+    const projects = await everyListRow(
       (page) => this.read("/api/v2/projects", {}, { include: ["default_assignee"], ...page }),
-      (project) => project.key,
-      LIST_KEPT_CHANGING
+      (project) => project.key
     );
     return projects.flatMap(({ default_assignee: assignee, key }) =>
       assignee === undefined ? [] : [{ assignee, project: key }]
@@ -1590,10 +1608,9 @@ export class DispatchApiClient {
   }
 
   listAgentTokens() {
-    return everyRow(
+    return everyListRow(
       (page) => this.read("/api/v2/me/agent-tokens", {}, page),
-      (token) => token.id,
-      LIST_KEPT_CHANGING
+      (token) => token.id
     );
   }
 
@@ -1610,19 +1627,27 @@ export class DispatchApiClient {
   }
 
   async revokeAgentToken(id: string, bounds: WriteBounds): Promise<void> {
-    await this.remove("/api/v2/me/agent-tokens/{id}", { id }, bounds);
+    await this.remove("/api/v2/tokens/{id}", { id }, bounds);
   }
 
   listUsers(): Promise<DispatchUser[]> {
-    return everyRow(
+    return everyListRow(
       (page) => this.read("/api/v2/users", {}, page),
-      (user) => user.login,
-      LIST_KEPT_CHANGING
+      (user) => user.login
     );
   }
 
-  async listIssues(query: Query<"/api/v1/issues", "get"> = {}) {
-    const answer = await this.read("/api/v1/issues", {}, query);
+  async listIssues(
+    query: Omit<Query<"/api/v1/issues", "get">, "project"> & { project?: string } = {}
+  ) {
+    const answer = await this.read(
+      "/api/v1/issues",
+      {},
+      {
+        ...query,
+        project: query.project === undefined ? undefined : [query.project],
+      }
+    );
     return Array.isArray(answer) ? answer : (answer.issues ?? []);
   }
   async listIssuePage(
@@ -1696,14 +1721,17 @@ export class DispatchApiClient {
   }
 
   releaseIssueClaim(key: string, bounds: WriteBounds) {
-    return this.remove("/api/v1/issues/{key}/claim", { key }, bounds);
+    return this.send(claimReleaseRequest(key), bounds);
   }
 
   async getIssueEvents(
     key: string,
-    query: Query<"/api/v1/issues/{key}/events", "get"> = {}
+    query: Query<"/api/v1/issues/{key}/events", "get"> = {},
+    signal?: AbortSignal
   ): Promise<DispatchEvent[]> {
-    return this.json<DispatchEvent[]>(routeUrl("/api/v1/issues/{key}/events", { key }, query));
+    return this.json<DispatchEvent[]>(routeUrl("/api/v1/issues/{key}/events", { key }, query), {
+      signal,
+    });
   }
 
   getIssueResults(key: string, query?: Query<"/api/v1/issues/{key}/results", "get">, trees = true) {
@@ -1782,6 +1810,7 @@ export class DispatchApiClient {
     sessions: readonly string[],
     roles: readonly string[]
   ): Promise<AgentStateRow[]> {
+    const same = sameRead();
     if (!this.#statesRouteAbsent) {
       try {
         const page = await this.read(
@@ -1795,17 +1824,15 @@ export class DispatchApiClient {
         this.#statesRouteAbsent = true;
       }
     }
-    return statesOfList(await this.listAgents(), sessions, roles);
+    return statesOfList(await same(() => this.listAgents()), sessions, roles);
   }
 
   async listAgentPods(sessions: readonly string[]): Promise<AgentPodRow[]> {
+    const same = sameRead();
     const rows: AgentPodRow[] = [];
     for (let start = 0; start < sessions.length; start += KNOWN_SESSIONS_MAX) {
-      const page = await this.read(
-        "/api/v1/agents/pods",
-        {},
-        { id: sessions.slice(start, start + KNOWN_SESSIONS_MAX) }
-      );
+      const id = sessions.slice(start, start + KNOWN_SESSIONS_MAX);
+      const page = await same(() => this.read("/api/v1/agents/pods", {}, { id }));
       rows.push(...(page.items ?? []));
     }
     return rows;
@@ -1900,24 +1927,25 @@ export class DispatchApiClient {
     return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
   }
 
-  listMyAnswers(page: Query<"/api/v1/me/answers", "get">) {
-    return this.read("/api/v1/me/answers", {}, page);
+  listMyAnswers(page: Query<"/api/v1/me/answers", "get">, signal?: AbortSignal) {
+    return this.read("/api/v1/me/answers", {}, page, { signal });
   }
 
   listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {
     return this.read("/api/v1/me/agreements", {}, query);
   }
 
-  listPersonNodes(person: string, page: { limit: number; offset: number }) {
-    return this.read("/api/v2/nodes", {}, { person, ...page });
+  listPersonNodes(person: string, page: { limit: number; offset: number }, signal?: AbortSignal) {
+    return this.read("/api/v2/nodes", {}, { person, ...page }, { signal });
   }
 
   listMyReplies(
     page: Omit<Query<"/api/v1/me/replies", "get">, "kind"> & {
       kind?: readonly InboxThreadKind[];
-    }
+    },
+    signal?: AbortSignal
   ) {
-    return this.read("/api/v1/me/replies", {}, { ...page, kind: page.kind?.join(",") });
+    return this.read("/api/v1/me/replies", {}, { ...page, kind: page.kind?.join(",") }, { signal });
   }
 
   async markThreadRead(threadId: string, readThrough: string, bounds: WriteBounds): Promise<void> {
@@ -2153,11 +2181,12 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/artifacts/{slug}", { key, slug });
   }
 
-  listArtifactVersions(id: string, offset: number) {
+  listArtifactVersions(id: string, offset: number, signal?: AbortSignal) {
     return this.read(
       "/api/v2/artifacts/{id}/versions",
       { id },
-      { limit: 50, offset, sort: "-number" }
+      { limit: 50, offset, sort: "-number" },
+      { signal }
     );
   }
 
@@ -2353,9 +2382,15 @@ export class DispatchApiClient {
 
   getIssueReferences(
     key: string,
-    shape?: IssueReferenceShape
+    shape?: IssueReferenceShape,
+    signal?: AbortSignal
   ): Promise<IssueReferencePresentation> {
-    return this.read("/api/v1/issues/{key}/references", { key }, { ...shape, versions: "latest" });
+    return this.read(
+      "/api/v1/issues/{key}/references",
+      { key },
+      { ...shape, versions: "latest" },
+      { signal }
+    );
   }
 
   getIssueCollaborators(key: string) {
@@ -2372,6 +2407,7 @@ export class DispatchApiClient {
   readonly #referenceReadsWaiting: (() => void)[] = [];
 
   async getReferenceReads(reads: readonly string[]): Promise<ReferenceReadsPage> {
+    const same = sameRead();
     if (!this.#referenceReadsRouteAbsent) {
       try {
         return await this.read("/api/v1/reference-reads", {}, { read: [...reads] });
@@ -2380,7 +2416,9 @@ export class DispatchApiClient {
         this.#referenceReadsRouteAbsent = true;
       }
     }
-    const settled = await Promise.allSettled(reads.map((read) => this.#queuedReferenceRead(read)));
+    const settled = await Promise.allSettled(
+      reads.map((read) => this.#queuedReferenceRead(() => same(() => this.oneReferenceRead(read))))
+    );
     const items = settled.map((result) => {
       if (result.status === "rejected") throw result.reason;
       return result.value;
@@ -2388,7 +2426,9 @@ export class DispatchApiClient {
     return { items, limit: items.length, offset: 0, total: items.length };
   }
 
-  async #queuedReferenceRead(read: string): Promise<ReferenceReadMember> {
+  async #queuedReferenceRead(
+    read: () => Promise<ReferenceReadMember>
+  ): Promise<ReferenceReadMember> {
     if (this.#referenceReadsOut < REFERENCE_READS_IN_FLIGHT) {
       this.#referenceReadsOut += 1;
     } else {
@@ -2397,7 +2437,7 @@ export class DispatchApiClient {
       await place.promise;
     }
     try {
-      return await this.oneReferenceRead(read);
+      return await read();
     } finally {
       const next = this.#referenceReadsWaiting.shift();
       if (next === undefined) this.#referenceReadsOut -= 1;
@@ -2628,10 +2668,9 @@ export class DispatchApiClient {
   }
 
   getCredentialGrants() {
-    return everyRow(
+    return everyListRow(
       (page) => this.read("/api/v2/credential-grants", {}, page),
-      (grant) => grant.grant_id,
-      LIST_KEPT_CHANGING
+      (grant) => grant.grant_id
     );
   }
 
@@ -2644,10 +2683,9 @@ export class DispatchApiClient {
   }
 
   getMachineLogins() {
-    return everyRow(
+    return everyListRow(
       (page) => this.read("/api/v2/machine-logins", {}, page),
-      (login) => login.credential_id,
-      LIST_KEPT_CHANGING
+      (login) => login.credential_id
     );
   }
 
@@ -2656,10 +2694,9 @@ export class DispatchApiClient {
   }
 
   getSignIns() {
-    return everyRow(
+    return everyListRow(
       (page) => this.read("/api/v2/me/signins", {}, page),
-      (signIn) => signIn.signin_id,
-      LIST_KEPT_CHANGING
+      (signIn) => signIn.signin_id
     );
   }
 

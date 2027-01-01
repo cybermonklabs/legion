@@ -545,13 +545,6 @@ func LiveRefusal(sub string, code apicode.Code, message string) dispatchwire.Liv
 	return apirefusal.LiveError(sub, code, message)
 }
 
-func timeOrZero(t *time.Time) time.Time {
-	if t == nil {
-		return time.Time{}
-	}
-	return *t
-}
-
 func EqualStringPointers(a, b *string) bool {
 	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }

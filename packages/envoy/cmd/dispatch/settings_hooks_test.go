@@ -177,6 +177,19 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_CI_RECONCILE_INTERVAL=%q (expected a positive Go duration)", invalid))
 		}
 	},
+	"DISPATCH_TEST_CI_OVERDUE_AFTER": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_OVERDUE_AFTER"
+		if boot := resolveWith(t, nil); boot.CIOverdueAfter != 0 {
+			t.Errorf("%s unset: CIOverdueAfter = %v, want 0 (production's waits)", name, boot.CIOverdueAfter)
+		}
+		if boot := resolveWith(t, map[string]string{name: "2s"}); boot.CIOverdueAfter != 2*time.Second {
+			t.Errorf("%s=2s: CIOverdueAfter = %v, want 2s", name, boot.CIOverdueAfter)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+	},
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); !boot.CIReconcilePassDeadline.IsZero() {
 			t.Errorf("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE unset: CIReconcilePassDeadline = %q, want the zero value (the pass bound at its interval)", boot.CIReconcilePassDeadline)

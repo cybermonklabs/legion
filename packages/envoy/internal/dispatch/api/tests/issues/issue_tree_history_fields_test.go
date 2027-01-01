@@ -15,7 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -335,7 +335,7 @@ func TestHistoricalTreeFieldInventory(t *testing.T) {
 		projected, addressed := 0, 0
 		for _, example := range examples {
 			for _, node := range example.answer.Nodes {
-				_, _, decoded := core.DecodeNodeAddressForTest(node.ID)
+				_, _, decoded := graphkit.DecodeNodeAddressForTest(node.ID)
 				switch {
 				case projection.MatchString(node.ID):
 					projected++

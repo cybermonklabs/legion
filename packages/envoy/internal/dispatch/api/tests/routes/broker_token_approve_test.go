@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -133,7 +134,7 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 		if _, listed := credentialCreationRows[name]; listed {
 			continue
 		}
-		if api.CallerRuleAuthForTest(route.Caller) == "sign-in" {
+		if requestkit.CallerRuleAuthForTest(route.Caller) == "sign-in" {
 			t.Run("sign-in only "+name, func(t *testing.T) {
 				response := rig.Serve(caller.Presenting(t, route.Method, apitest.RouteProbePath(route.Pattern), token, testserver.ApproveProbeBody(t, route)))
 				if refused, code := testserver.AuthRefusal(response, route.Caller); !refused || code != "403 "+apicode.OAuthScopeRequired.V1Name() {
@@ -152,10 +153,10 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 		t.Run("refused "+name, func(t *testing.T) {
 			target := strings.ReplaceAll(apitest.RouteProbePath(route.Pattern), "{email}", member)
 			body := map[string]string{"member_kind": "full"}
-			if name == "DELETE /api/v2/members/{email}" {
+			if route.Method == http.MethodDelete {
 				// A removal answers its status only for a registration, which an administrator's
 				// PUT makes, whichever row ran first.
-				registered := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPut, "/api/v2/members/"+member, body, "", ""), apitest.BrokerTestPerson))
+				registered := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPut, target, body, "", ""), apitest.BrokerTestPerson))
 				if registered.Code != http.StatusOK {
 					t.Fatalf("register %s from %s's browser: %d %s, want 200", member, apitest.BrokerTestPerson, registered.Code, registered.Body.String())
 				}
