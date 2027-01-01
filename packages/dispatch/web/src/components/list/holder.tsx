@@ -1,9 +1,8 @@
-import type { ClaimHolderLiveness, ClaimHolding } from "@legion/contracts";
+import type { ClaimHolderLiveness, ClaimHolding, IssueClaim } from "@legion/contracts";
 import { claimHolds, claimTakeableAt, claimTakeableNow } from "@legion/contracts/claim-holds";
 import type { ReactNode } from "react";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
-import type { IssueClaim } from "../../api/types";
 import { AgentName, useAgentText } from "../../features/refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../../features/refs/agent-registry";
 import { pageInkText } from "../../theme/shell-classes";

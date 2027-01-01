@@ -120,7 +120,7 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) (ended settleOutcome) {
 	parent = store.WithRun(parent, "")
 	settle := &settlement{settledRoom: settledRoom{service: s, room: room, generation: generation, started: time.Now(), parent: parent}}
-	s.settleSeams.beforeStart(room)
+	s.serviceSeams.runBeforeSettleStart(room)
 	state := s.lockState(room)
 	for retiring := state.retiring; retiring != nil; retiring = state.retiring {
 		s.unlockState(room, state)
@@ -181,20 +181,18 @@ func (st *settlement) stoppedShort(err error) settleOutcome {
 
 func (st *settlement) run() (settleStep, settleOutcome) {
 	s, room := st.service, st.room
-	ledger := &Ledger{service: s, ownTx: true, pinned: true}
+	ledger := &Ledger{service: s, ownTx: true, attempt: store.RoomAttemptFrom(st.parent), pinned: true}
 	st.ledger = ledger
 	defer func() { st.ledger.Discard() }()
 	defer st.letClose()
 	st.cursor = s.cursorOf(st.doc)
 	ctx := withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(st.parent, ledger)), st.cursor))
 	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{}, store.StatementTimeoutSetting(wholeVersionStatementTimeout))
+	tx, err = s.hooks.nameSettlement(ctx, s.store.Pool, tx, err)
 	if err != nil {
 		return settleDone, st.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
 	defer tx.Rollback(ctx)
-	if err := s.hooks.nameSettlement(ctx, s.store.Pool, tx); err != nil {
-		return settleDone, st.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
-	}
 	ledger.openQueue(tx)
 	st.tx = tx
 	owner, open, err := lockArtifactOwner(ctx, tx, room)
@@ -295,7 +293,7 @@ func (st *settlement) abandon(err error) settleOutcome {
 		return st.endOnRefusedUpdate()
 	}
 	if len(st.slots) > 0 {
-		st.service.failRoom(st.room, err)
+		st.service.failRoomOf(st.ledger.attempt, st.room, err)
 		st.service.discardSuppressedPersistence(st.room, st.slots...)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}
@@ -325,7 +323,7 @@ func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcom
 	}
 	s, room, tx := st.service, st.room, st.tx
 	st.ledger.Discard()
-	st.ledger = &Ledger{service: s, ownTx: true, schema: st.ledger.schema, pinned: true}
+	st.ledger = &Ledger{service: s, ownTx: true, attempt: st.ledger.attempt, schema: st.ledger.schema, pinned: true}
 	st.ledger.openQueue(tx)
 	ctx = withLedger(ctx, st.ledger)
 	if err := lockSettlementFence(ctx, tx, room); err != nil {

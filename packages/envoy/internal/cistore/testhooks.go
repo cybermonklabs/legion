@@ -19,7 +19,7 @@ type SummaryObserver interface {
 // WithSummaryObserver observes the summary loop's natural scheduling decisions and completed
 // passes. It does not request or reschedule passes; nil leaves the loop unobserved.
 func WithSummaryObserver(observer SummaryObserver) Option {
-	return func(o *openOpts) { o.summaryObserver = observer }
+	return func(o *openOpts) { o.testHooks.summaryObserver = observer }
 }
 
 // WithWriterBucketWrap has OpenWriter hand the bucket handle it opens to wrap and keep what wrap
@@ -82,6 +82,10 @@ func (h *revisionsTestHooks) afterWatch(err error) {
 		h.ended(err)
 	}
 }
+
+type searchLooks struct{ looks int }
+
+func (l *searchLooks) look() { l.looks++ }
 
 func (r scheduleReason) String() string {
 	switch r {
