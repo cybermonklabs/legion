@@ -1053,6 +1053,71 @@ for (const what of ["post", "question", "requirement", "check"] as const) {
   });
 }
 
+for (const what of ["post", "question"] as const) {
+  for (const count of [2, 3] as const) {
+    // SLOW(>=2s): a seeded issue, three pages, a save held for 5.5 s, two edits of one row and their reads.
+    test(`tree-edit-late-save-${count}-tabs: a person changes a saved ${what} in one of ${count} tabs and leaves it, writes newer words in another tab 1.5 s later while the first save hangs, and the first save reaches the server 4 s after the newer words are stored; the server and every tab keep the newer words and show no note`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(DESK);
+      const seeded = await seedTree();
+      const id = await ownRow(seeded.key, what, "Who reads the log first?");
+      const path = `/issues/${seeded.key}/conversation?conversation=tree`;
+      const [older, newer] = ["The older words of this row.", "The newer words of this row."];
+      await page.goto(path);
+      const context = page.context();
+      const opened: Page[] = [];
+      for (let each = 1; each < count; each += 1) {
+        const other = await context.newPage();
+        await other.setViewportSize(DESK);
+        await other.goto(path);
+        await expect(rowOf(other, id)).toBeVisible();
+        opened.push(other);
+      }
+      const [slow] = opened;
+      if (slow === undefined) throw new Error("a second tab is open");
+      const tabs = [page, ...opened];
+      const release = Promise.withResolvers<void>();
+      let held = 0;
+      await slow.route(/\/api\/v\d\/(asks|comments)\//u, async (route) => {
+        if (route.request().method() !== "PATCH") return route.continue();
+        held += 1;
+        if (held === 1) await release.promise;
+        return route.continue();
+      });
+      const edit = async (tab: Page, words: string) => {
+        await tab.bringToFront();
+        const editor = tab.locator(`[data-tree-editor="${id}"]`);
+        await rowOf(tab, id).locator("[data-tree-words]").click();
+        await tab.keyboard.press("e");
+        await expect(editor).toBeFocused();
+        await editor.fill(words);
+        await tab.keyboard.press("Escape");
+        await expect(editor).toHaveCount(0);
+      };
+
+      await edit(slow, older);
+      await expect.poll(() => held, "the first save hangs").toBe(1);
+      await page.waitForTimeout(1_500);
+      await edit(page, newer);
+      await expect.poll(() => storedText(seeded.key, id), "the newer words are stored").toBe(newer);
+      await page.waitForTimeout(4_000);
+      const late = slow.waitForResponse((response) => response.request().method() === "PATCH");
+      release.resolve();
+      await late;
+      await page.waitForTimeout(1_500);
+
+      expect(await storedText(seeded.key, id), "the server keeps the newer words").toBe(newer);
+      for (const tab of tabs) {
+        await expect(rowOf(tab, id).locator("[data-tree-words]")).toHaveText(newer);
+        await expect(treeOf(tab).locator("[data-tree-note]:not(:empty)")).toHaveCount(0);
+      }
+      await page.reload();
+      await expect(rowOf(page, id).locator("[data-tree-words]")).toHaveText(newer);
+    });
+  }
+}
+
 // SLOW(>=2s): a seeded issue, a held save, two saves of one row, typing at 100 ms a key, and their reads.
 test("tree-edit-again-alone: one person leaves a proposal, opens it again while its save is not answered, changes it again and goes on to the next row; both rows store the person's words and nothing is refused", async ({
   page,

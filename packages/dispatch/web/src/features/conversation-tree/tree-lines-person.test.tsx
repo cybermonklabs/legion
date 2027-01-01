@@ -521,7 +521,7 @@ test("a refused edit is not sent again when the page opens, and other words go o
   }
 });
 
-test("words written after an edit that got no answer take its place, also when they are the saved ones", async () => {
+test("words written after an edit that got no answer go out after that edit is sent again under its first key, also when they are the saved ones, so the edit arriving late writes over nothing", async () => {
   const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
   try {
     const alice = open("alice");
@@ -532,11 +532,12 @@ test("words written after an edit that got no answer take its place, also when t
     await rest(20);
     state.answer = () => Promise.resolve({ id: "c1" });
     rewrite(alice.view, key, "The line.");
-    await waitFor(() => expect(sent).toHaveLength(3));
-    expect(sent[2]?.words).toBe("The line.");
-    expect(sent[2]?.key).not.toBe(sent[1]?.key as string);
+    await waitFor(() => expect(sent).toHaveLength(4));
+    expect(sent[2]).toEqual(sent[1] as Sent);
+    expect(sent[3]?.words).toBe("The line.");
+    expect(sent[3]?.key).not.toBe(sent[1]?.key as string);
     await rest(50);
-    expect(sent).toHaveLength(3);
+    expect(sent).toHaveLength(4);
     alice.view.unmount();
   } finally {
     restore();
