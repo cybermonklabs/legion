@@ -1,0 +1,6 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "base_test",
+    srcs = glob(["*_test.go"]),
+)
