@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire"
 
@@ -629,8 +630,8 @@ func (d *outboxDispatch) Approval(context.Context, string) (dispatch.Approval, e
 	return d.approval, d.approvalErr
 }
 func (d *outboxDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
-func (d *outboxDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *outboxDispatch) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *outboxDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil
@@ -640,16 +641,16 @@ func (d *outboxDispatch) PutGatedSteps(_ context.Context, project string, steps 
 	d.gatedSteps = append(d.gatedSteps, append(make([]string, 0, len(steps)), steps...))
 	return d.gatedStepsErr
 }
-func (d *outboxDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
+func (d *outboxDispatch) PutStep(context.Context, string, string, report.StepWrite) error {
 	return d.recordErr
 }
-func (d *outboxDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
+func (d *outboxDispatch) PutStepRating(context.Context, string, string, report.StepRatingWrite) error {
 	return d.recordErr
 }
-func (d *outboxDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
+func (d *outboxDispatch) PutStepExperiment(context.Context, string, string, report.StepExperimentWrite) error {
 	return d.recordErr
 }
-func (d *outboxDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
+func (d *outboxDispatch) PutPlan(context.Context, string, string, report.PlanWrite) error {
 	return d.recordErr
 }
 func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
@@ -692,10 +693,18 @@ func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSumm
 func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
 	return dispatch.EventPage{Last: after}, nil
 }
-func (noArtifacts) PutStepCommits(context.Context, string, string, dispatch.StepWrite, dispatch.StepCommits) error {
+func (noArtifacts) PutStep(context.Context, string, string, report.StepWrite) error { return nil }
+func (noArtifacts) PutStepRating(context.Context, string, string, report.StepRatingWrite) error {
 	return nil
 }
-func (noArtifacts) PutAttestation(context.Context, string, dispatch.AttestationKey, dispatch.AttestationWrite) error {
+func (noArtifacts) PutStepExperiment(context.Context, string, string, report.StepExperimentWrite) error {
+	return nil
+}
+func (noArtifacts) PutPlan(context.Context, string, string, report.PlanWrite) error { return nil }
+func (noArtifacts) PutStepCommits(context.Context, string, string, report.StepCommitsWrite) error {
+	return nil
+}
+func (noArtifacts) PutAttestation(context.Context, string, dispatch.AttestationKey, report.AttestationWrite) error {
 	return nil
 }
 
@@ -3576,8 +3585,8 @@ func TestOutboxStartRelaunchesAFailedClaim(t *testing.T) {
 	}
 	runtime.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
 	_ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token})
-	if got := machine.Claim().State; got != supervise.StateFailed {
-		t.Fatalf("claim state = %s, want failed", got)
+	if got := machine.Claim().State; got != supervise.StateExhausted {
+		t.Fatalf("claim state = %s, want exhausted", got)
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Task: "Continue. Reason: retry held phase.", Generation: issue.Generation}, time.Now())
@@ -3661,8 +3670,8 @@ func failTheClaim(t *testing.T, machine *supervise.Machine, token claim.Token, r
 	t.Helper()
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
 	_ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token})
-	if got := machine.Claim().State; got != supervise.StateFailed {
-		t.Fatalf("tester after its launches failed = %s, want failed", got)
+	if got := machine.Claim().State; got != supervise.StateExhausted {
+		t.Fatalf("tester after its launches failed = %s, want exhausted", got)
 	}
 }
 
@@ -4170,8 +4179,8 @@ func TestTerminalReplayAfterPersistedFailureTellsOnceAndHoldsNothing(t *testing.
 		t.Fatal("launch with exhausted budget returned no error")
 	}
 	persisted := machine.Claim()
-	if persisted.State != supervise.StateFailed {
-		t.Fatalf("persisted claim state = %s, want failed before the terminal hook", persisted.State)
+	if persisted.State != supervise.StateExhausted {
+		t.Fatalf("persisted claim state = %s, want exhausted before the terminal hook", persisted.State)
 	}
 
 	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
@@ -5595,7 +5604,7 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 		logged, told string
 	}{
 		{name: "a status write", kind: record.OutboxKindDispatchStatus, payload: record.OrdinaryStatusWrite("done", "in_progress", ""),
-			route: "PATCH /api/v1/issues/LEGION-2", code: "NOT_FOUND", meets: func(d *outboxDispatch, noRoute error) { d.statusErr = noRoute },
+			route: "PATCH /api/v2/issues/LEGION-2", code: "NO_ROUTE", meets: func(d *outboxDispatch, noRoute error) { d.statusErr = noRoute },
 			logged: "outbox status write refused by Dispatch; its architect is told what the issue holds now", told: "The status done is not set"},
 		{name: "a claim release", kind: record.OutboxKindClaimRelease, payload: record.ClaimRelease{},
 			route: "GET /api/v2/issues/LEGION-2", code: "NO_ROUTE", meets: func(d *outboxDispatch, noRoute error) { d.getErr = noRoute },
@@ -5615,8 +5624,8 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 				Task: "default", Step: 2, Kind: "step", Role: "implementer", Type: "implementation",
 				Agent: "legion-legion-legion-2-implementer", Generation: 1, StartedAt: &started}, now))
 			noRoute := &dispatch.Error{Status: http.StatusNotFound, Code: tc.code, Message: "no route for " + tc.route}
-			noStepRoute := &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND",
-				Message: "no route for PUT /api/v1/issues/LEGION-2/steps/1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b"}
+			noStepRoute := &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE",
+				Message: "no route for PUT /api/v2/issues/LEGION-2/steps/1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b"}
 			client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-2", Status: "in_progress"}, recordErr: noStepRoute}
 			tc.meets(client, noRoute)
 			logs := &syncBuffer{}

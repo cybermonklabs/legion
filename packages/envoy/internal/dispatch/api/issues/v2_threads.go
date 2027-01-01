@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -64,40 +65,10 @@ func (s *Server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 		writeHandoffPhaseError(w, r, query.Phase)
 		return
 	}
-	var total int
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `
-		select count(*) from handoffs where issue_key = $1 and ($2 = '' or phase = $2)
-	`, key, query.Phase).Scan(&total); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("count the issue's handoffs: %w", err))
-		return
-	}
 	withBody := slices.Contains(query.Include, "body")
-	columns := core.HandoffColumns
-	if withBody {
-		columns += ", body"
-	}
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
-		select `+columns+`
-		from handoffs
-		where issue_key = $1 and ($2 = '' or phase = $2)
-		order by `+handoffListOrder(query.Sort)+`
-		limit $3 offset $4
-	`, key, query.Phase, query.Limit, query.Offset)
+	handoffs, total, err := s.readHandoffPage(r.Context(), key, query, withBody)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	handoffs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (handoffV2, error) {
-		if !withBody {
-			summary, err := core.ScanHandoff(row)
-			return handoffV2{HandoffSummary: summary}, err
-		}
-		var body string
-		summary, err := core.ScanHandoff(row, &body)
-		return handoffV2{HandoffSummary: summary, Body: &body}, err
-	})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return
 	}
 	if withBody && texttrees.Wanted(r) {
@@ -108,6 +79,54 @@ func (s *Server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	core.WriteJSON(w, http.StatusOK, core.NewPage(handoffs, total, query.PageQuery))
+}
+
+func (s *Server) readHandoffPage(ctx context.Context, key string, query issueHandoffsV2Query, withBody bool) ([]handoffV2, int, error) {
+	var total int
+	var handoffs []handoffV2
+	columns := core.HandoffColumns
+	if withBody {
+		columns += ", body"
+	}
+	err := s.InReadSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `
+			select count(*) from handoffs where issue_key = $1 and ($2 = '' or phase = $2)
+		`, key, query.Phase).Scan(&total); err != nil {
+			return fmt.Errorf("count the issue's handoffs: %w", err)
+		}
+		rows, err := tx.Query(ctx, `
+			select `+columns+`
+			from handoffs
+			where issue_key = $1 and ($2 = '' or phase = $2)
+			order by `+handoffListOrder(query.Sort)+`
+			limit $3 offset $4
+		`, key, query.Phase, query.Limit, query.Offset)
+		if err != nil {
+			return err
+		}
+		handoffs, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (handoffV2, error) {
+			if !withBody {
+				summary, err := core.ScanHandoff(row)
+				return handoffV2{HandoffSummary: summary}, err
+			}
+			var body string
+			summary, err := core.ScanHandoff(row, &body)
+			return handoffV2{HandoffSummary: summary, Body: &body}, err
+		})
+		if err != nil {
+			return err
+		}
+		summaries := make([]*model.HandoffSummary, len(handoffs))
+		for i := range handoffs {
+			summaries[i] = &handoffs[i].HandoffSummary
+		}
+		return core.ProjectHandoffIdentities(ctx, tx, key, summaries)
+	})
+	return handoffs, total, err
 }
 
 func (s *Server) createIssueHandoffV2(w http.ResponseWriter, r *http.Request) {

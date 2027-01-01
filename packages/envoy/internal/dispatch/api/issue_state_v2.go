@@ -67,8 +67,8 @@ func (s *server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
 		callerName:  apiissues.StatusChangeCallerName(writer.Actor),
 		outliving:   core.OutlivingTheClient(r),
 		adviceRoute: core.RouteName(r.Context()),
+		facts:       core.IssueGitHubFacts{},
 	}
-	r = r.WithContext(core.ShareGitHubFacts(r.Context()))
 	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
 		attempt := run
 		var err error
@@ -128,6 +128,7 @@ type issueStateRun struct {
 	callerName  string
 	outliving   context.Context
 	adviceRoute string
+	facts       core.IssueGitHubFacts
 }
 
 type issueStateCheck struct {
@@ -211,7 +212,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 			}
 			continue
 		case errors.Is(err, core.ErrStaleCloseChecks):
-			ctx = core.ShareGitHubFacts(ctx)
+			clear(run.facts)
 			preparation.checks, preparation.reading, stale = make(map[string]issueStateCheck), true, true
 		case err != nil && preparation.reading:
 			preparation.reading = false
@@ -230,7 +231,10 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		lookups, stale = lookups+1, false
 		for _, key := range discovery.keys {
 			projection := discovery.projections[key]
-			read, err := run.server.ReadProjectedCloseChecks(ctx, key, nil, run.change.DryRun, projection)
+			if preparation.checks[key].read != nil {
+				delete(run.facts, key)
+			}
+			read, err := run.server.ReadProjectedCloseChecks(run.facts.Under(ctx, key), key, nil, run.change.DryRun, projection)
 			if err != nil {
 				return core.StatusChangeAnswer{}, err
 			}

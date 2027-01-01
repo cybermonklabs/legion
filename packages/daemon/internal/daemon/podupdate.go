@@ -18,7 +18,7 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -620,6 +620,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		ended    roundEnd
 		asked    bool
 		cacheErr error
+		unsent   string
 	)
 	due := rc.due(issue, round, recorded.Operation, at, &ended)
 	check := func(ctx context.Context) error {
@@ -631,6 +632,9 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		if cacheErr != nil {
 			return fmt.Errorf("%w: %w", errReplacementNotDue, cacheErr)
 		}
+		if unsent = s.unsentReports(issue, pod); unsent != "" {
+			return fmt.Errorf("%w: %s", errReplacementNotDue, unsent)
+		}
 		return due(ctx)
 	}
 	if err := rc.call(limited, s.recordedDue(recorded, &asked, check)); err != nil {
@@ -638,6 +642,8 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 			s.log.Info(rc.notDue, "issue", issue, "round", round, "pod", pod, "reason", err)
 			if cacheErr != nil {
 				s.tellLateRound(ctx, issue, live, round, pod, reasons, cacheHeldReason(cacheErr), clock)
+			} else if unsent != "" {
+				s.tellLateRound(ctx, issue, live, round, pod, reasons, fixedReason(boundPastReason+"The pod waits for the answer to its reports: "+unsent+"."), clock)
 			} else if errors.Is(err, supervise.ErrMachineBusy) && clock.pastBoundBy(live, round, s.plan.orphanSweep) {
 				s.tellLateRound(ctx, issue, live, round, pod, reasons, busyMemberReason(err), clock)
 			}
@@ -664,6 +670,14 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		return
 	}
 	s.roundReplaced(ctx, replace, ended, told, recorded, !asked)
+}
+
+func (s *supervision) unsentReports(issue, pod string) string {
+	reader, ok := s.runtime.(runtime.UnsentReportReader)
+	if !ok {
+		return ""
+	}
+	return reader.UnsentReports(issue, pod).Keeps(pod)
 }
 
 func cacheHeldReason(err error) stallReason {
@@ -1100,6 +1114,9 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	clock := s.roundClockNow()
 	if ends, held := launchRoundPodEnds(group, launching, round, clock); !ends {
 		return s.keepAtLaunch(issue, round, token, held)
+	}
+	if unsent := s.unsentReports(issue, podUID); unsent != "" {
+		return s.keepAtLaunch(issue, round, token, unsent)
 	}
 	reasons := s.roundTerms(group, round)
 	caches, _ := s.runtime.(runtime.RepositoryCacheGate)
@@ -2069,9 +2086,6 @@ func sha256ReviewHeadsDrift(rt runtime.Runtime, issue, pod string, group []super
 	return reasons
 }
 
-// sha256ReviewHeadLack says whether c's launch waits on pod because it reviews a SHA-256
-// repository's 64-digit head and the pod's role-init cannot prepare one (the sandbox's
-// reviewRoleAwaitsCommits refuses that launch until a round replaces the pod).
 func sha256ReviewHeadLack(rt runtime.Runtime, issue, pod string, c supervise.Claim) (runtime.DriftReason, bool) {
 	heads, ok := rt.(runtime.IssuePodSHA256ReviewHeads)
 	if !ok || pod == "" || c.Locator != nil || podOf(c.AwaitsPod) != pod || commitid.FormatName(c.ReviewLaunchHead) != commitid.SHA256 {
@@ -2275,11 +2289,6 @@ func groupPod(group []supervise.Claim) (string, bool) {
 	return pod, false
 }
 
-// forgetLeftPods clears, in this reading of an issue's claims, the process of each claim that runs
-// nothing in a pod that no other claim of the issue runs in or waits on. A claim keeps the place of
-// its last process, and a replacement starts no agent whose work ended in the new pod, so that place
-// would read as a second pod for as long as the issue lives, and no round would open again. A claim
-// that records the round over that pod keeps it: the replacement is in flight.
 func forgetLeftPods(group []supervise.Claim) {
 	used := map[string]bool{}
 	for _, c := range group {
@@ -2706,7 +2715,7 @@ func blockedVolumeRestart(reason string) string {
 
 func keptDiskLocation(issue, unpushed string, moved repositoryMove) string {
 	if !moved.from.IsZero() {
-		if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
+		if old, err := rolestart.WorkspaceDir(moved.from, issue); err == nil {
 			return fmt.Sprintf("%[3]s is on that volume, in the workspace of `%[1]s` at `%[2]s`. When you can access the retained volume, read that work at `%[2]s`. ", moved.from, old, unpushed) +
 				saveOldWork
 		}
@@ -2771,7 +2780,7 @@ const saveOldWork = "Have each role resolve only its own unpublished work. Push 
 
 func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
 	if moved != (repositoryMove{}) {
-		if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
+		if old, err := rolestart.WorkspaceDir(moved.from, issue); err == nil {
 			if moved.unread() {
 				return fmt.Sprintf("%[3]s is on that volume, "+
 					"in the workspace of `%[1]s` at `%[2]s`. "+

@@ -15,6 +15,7 @@ import {
 } from "@legion/envoy-client/test/dispatch-stack";
 import {
   deleteRelayCapturingStreams,
+  natsConnection,
   ompNatsGuard,
   STANDIN_STREAM_ID,
   sendRelayFrame,
@@ -118,7 +119,7 @@ async function dispatchListener(
   nats: string
 ): Promise<DispatchListener> {
   const { cleanup } = fixture;
-  const connection = await connect({ servers: nats });
+  const connection = await natsConnection(connect, nats, "the stand-in listener's frames");
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
   const encoder = new TextEncoder();

@@ -27,7 +27,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	inventory := natsgrant.LevelExample()
 	builderOf := map[config.NATSServiceKind]string{
 		config.NATSListener: "Listener", config.NATSWebhookListener: "WebhookListener", config.NATSEdgeListener: "Edge",
-		config.NATSDispatch: "Dispatch", config.NATSDaemon: "Daemon", config.NATSProofFrontier: "ProofFrontier",
+		config.NATSDispatch: "Dispatch", config.NATSDispatchListener: "DispatchListener", config.NATSDaemon: "Daemon", config.NATSProofFrontier: "ProofFrontier",
 		config.NATSOSSVFind: "OSSVFind", config.NATSOSSVFindConsumers: "OSSVFindConsumers", config.NATSTopology: "Topology",
 		config.NATSIntakeReceiver: "IntakeReceiver", config.NATSMeasure: "Measure", config.NATSJSRead: "JSRead",
 		config.NATSStepDown: "StepDown", config.NATSConsumerAge: "ConsumerAge",
@@ -35,12 +35,12 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSAuditDrill: "AuditDrill", config.NATSAuditDrillControl: "AuditDrillControl",
 		config.NATSBrokerWake: "kind:" + natsgrant.KindBrokerWake, config.NATSRoleStorage: "kind:" + natsgrant.KindRoleStorage,
 		config.NATSRoleService: "RoleService", config.NATSCatchupStore: "kind:" + natsgrant.KindCatchupStore, config.NATSCatchupAnswer: "CatchupAnswer",
-		config.NATSSessionMove:   "SessionMove",
+		config.NATSSessionMove:   "kind:" + natsgrant.KindSessionMove,
 		config.NATSConnectionCut: "ConnectionCut",
 	}
 	unissued := []string{
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost", "NativeSession",
-		"RoleDispatch", "RolePassListener", "RoleSession", "SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
+		"RoleDispatch", "RoleListener", "RolePassListener", "RoleSession", "SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 	}
 	type grant struct {
 		builder string

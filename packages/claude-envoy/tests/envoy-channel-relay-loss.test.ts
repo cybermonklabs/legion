@@ -1112,14 +1112,21 @@ async function inSessionOfRefusingStore(
   }
   const goTo = (sessionId: string, isFork?: boolean): Promise<void> =>
     writeSessionHandoff(handoff, sessionId, isFork)
+  // The clock stands from the message's send until the session is the next one. A turn of the
+  // switch can be one of real file work, and a second for each such turn could make the message
+  // wait a minute in the left session while it is still the session, which is then told there.
   const leaveAsMessageWaits = async (sessionId: string, next: string): Promise<void> => {
+    let isSent = false
     atLeave = async (left) => {
       if (left !== sessionId) return
       atLeave = undefined
+      isSent = true
       await turnsUntil(`the message taken by ${sessionId}`, sendMessage(sessionId), { state })
     }
     await goTo(next)
-    await openRelayOf(next)
+    await openRelayOf(next, () => {
+      if (!isSent || identity.id === next) pass()
+    })
   }
   const end = async (): Promise<void> => {
     let isOver = false

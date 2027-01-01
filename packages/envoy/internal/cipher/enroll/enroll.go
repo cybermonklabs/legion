@@ -630,15 +630,49 @@ func (s *Service) namePrincipal(cred Credential, in Enrollment) *string {
 	if in.SessionID == nil || *in.SessionID == "" {
 		return nil
 	}
+	return nullable(NamePrincipal(s.Subjects, NameRow{Kind: in.Kind, Operator: loginOperator(in.Operator),
+		Subject: loginOperator(in.Subject), LauncherService: loginOperator(cred.Service), Session: *in.SessionID}))
+}
+
+// NameRow is what an enrollment's row records that decides whose its session name is
+// (NamePrincipal): its kind; the person it acts for (operator), "" for none; its subject, a pod's
+// account or the machine subject of a machine's own session, "" for none; the service of its
+// launcher credential, "" for none; and the session it records, "" for none.
+type NameRow struct {
+	Kind, Operator, Subject, LauncherService, Session string
+}
+
+// NamePrincipal is the principal the session name of the enrollment row records binds to. For a
+// pod whose row records its account (Subject) it is that account's
+// (identity.Subjects.PodPrincipal), also under a person's login, except for a person's pod named
+// for the session its Sandbox recorded, which is the person's: a pod under a person's pod login
+// (podperson.LoginService) whose session is not the broker's name for the pod
+// (exchange.PersonPodNamed). Otherwise it is the person's for an enrollment under a person's login
+// (exchange.PersonPrincipal of the canonical login), a pod whose row records no account included,
+// and the machine's for a machine's own session. It is "" for any other enrollment. Only the pod's
+// account's and the machine's principal are read from subjects: where subjects is nil, those
+// answers are "", and an enrollment whose name is the person's still answers the person.
+//
+// Create binds an enrollment's name to it (namePrincipal), and package requests reads with it
+// whether another principal holds the name an ended request named, so the two read one rule.
+func NamePrincipal(subjects identity.Subjects, row NameRow) string {
+	namedForItsSession := row.Operator != "" && row.LauncherService == podperson.LoginService &&
+		row.Session != "" && !exchange.PersonPodNamed(row.Session)
 	switch {
-	case in.Kind == "pod" && in.Subject != nil && in.personPod != personPodForSession:
-		return nullable(s.Subjects.PodPrincipal(*in.Subject))
-	case cred.Operator != nil:
-		return nullable(exchange.PersonPrincipal(*cred.Operator))
-	case s.machineCredential(cred):
-		return nullable(s.Subjects.ReadSubject(*cred.Subject).Principal)
+	case row.Kind == "pod" && row.Subject != "" && !namedForItsSession:
+		if subjects == nil {
+			return ""
+		}
+		return subjects.PodPrincipal(row.Subject)
+	case row.Operator != "":
+		return exchange.PersonPrincipal(record.CanonicalLogin(row.Operator))
+	case subjects == nil || row.Kind != "session" || row.Subject == "":
+		return ""
 	}
-	return nil
+	if read := subjects.ReadSubject(row.Subject); read.Kind == identity.SubjectMachine {
+		return read.Principal
+	}
+	return ""
 }
 
 var claimPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,127}$`)
@@ -1584,7 +1618,7 @@ func (s *Service) RetireCredential(ctx context.Context, id, actor string) error 
 	if _, err := tx.Exec(ctx, `update launcher_credentials set expires_at = now() where id = $1`, id); err != nil {
 		return err
 	}
-	if err := oauthstore.DeleteCredentialTokens(ctx, tx, id); err != nil {
+	if err := oauthstore.RetireCredentialTokens(ctx, tx, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `insert into audit (kind, actor, detail) values ('launcher_credential.retired',$1,

@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The answer to a question that was asked outside any project can hold the words of a private project. Once a project is
+  private, an agent or a personal token whose list names a private project that its person does not see no longer gets
+  such an answer: `GET /api/v2/going-requests/{id}/stream` and `PUT /api/v2/going-requests/{id}/cancellation` answer
+  `404 GOING_REQUEST_NOT_FOUND`, and `GET /references` leaves its words out. A question that the person
+  asked at their own sign-in still answers there. While every project is public, each answers as before.
+time: 2026-12-31T15:10:00Z

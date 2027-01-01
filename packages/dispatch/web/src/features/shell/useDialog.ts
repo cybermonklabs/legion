@@ -21,7 +21,14 @@ import {
 } from "../../components/focus-place";
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
 import { PanelShown } from "./KeptPanel";
-import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
+import {
+  DIALOG_SCOPE,
+  type KeyBinding,
+  LIST_TRIGGER,
+  takesText,
+  useKeymap,
+  useKeymapScope,
+} from "./keymap";
 
 export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
@@ -35,6 +42,10 @@ export const INBOX_TIGHT_HEAD_QUERY = "(width >= 1024px) and (width < 80rem)";
 
 function isTextField(element: HTMLElement): boolean {
   return takesText(element) || element.matches("[role=searchbox],[role=textbox]");
+}
+
+function takesLetters(element: HTMLElement): boolean {
+  return isTextField(element) || element.matches(LIST_TRIGGER);
 }
 
 export function dialogOpen(): boolean {
@@ -141,7 +152,8 @@ function ownField(container: HTMLElement): HTMLElement | undefined {
 }
 
 function firstFieldOf(container: HTMLElement): HTMLElement | undefined {
-  return focusRecords.get(container)?.namedField?.current ?? ownField(container);
+  const named = focusRecords.get(container)?.namedField?.current;
+  return named != null && !named.matches(":disabled") ? named : ownField(container);
 }
 
 function giveBackToField(container: HTMLElement, field: HTMLElement): void {
@@ -227,7 +239,7 @@ function recordOpening(
   }
   if (!dialogOwnsFocus(container, active)) {
     const named = initialFocusRef?.current;
-    if (named != null && isTextField(named)) {
+    if (named != null && takesLetters(named)) {
       named.focus();
       record.namedFieldTookFocus = document.activeElement === named;
     }
@@ -250,6 +262,12 @@ function stopBeingFocusable(container: HTMLElement, record: FocusRecord): void {
   record.madeFocusable = false;
 }
 
+function laterDialogOwnsFocus(container: HTMLElement, active: Element | null): boolean {
+  const opened = [...focusRecords.keys()];
+  const later = opened.slice(opened.indexOf(container) + 1);
+  return later.some((dialog) => dialogOwnsFocus(dialog, active));
+}
+
 function focusFieldNextFrame(container: HTMLElement, record: FocusRecord): () => void {
   const frame = window.requestAnimationFrame(() => {
     record.firstFramePending = false;
@@ -258,7 +276,9 @@ function focusFieldNextFrame(container: HTMLElement, record: FocusRecord): () =>
     const active = document.activeElement;
     if (
       active === container ||
-      (!record.namedFieldTookFocus && !dialogOwnsFocus(container, active))
+      (!record.namedFieldTookFocus &&
+        !dialogOwnsFocus(container, active) &&
+        !laterDialogOwnsFocus(container, active))
     ) {
       field.focus();
     } else {
@@ -402,6 +422,7 @@ export function useDialog<T extends HTMLElement>({
 export interface PackageDialogOptions {
   initialFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
+  restoreFocusTo?: () => HTMLElement | null | undefined;
 }
 
 export interface PackageDialogHandle {
@@ -419,6 +440,7 @@ const keepFocusWhereThePageLeftIt = (): false => false;
 export function usePackageDialog({
   initialFocusRef,
   onClose,
+  restoreFocusTo,
 }: PackageDialogOptions): PackageDialogHandle {
   const away = !useContext(PanelShown);
   const [popup, setPopup] = useState<HTMLElement | null>(null);
@@ -431,6 +453,8 @@ export function usePackageDialog({
   awayRef.current = away;
   const namedFieldRef = useRef(initialFocusRef);
   namedFieldRef.current = initialFocusRef;
+  const restoreFocusToRef = useRef(restoreFocusTo);
+  restoreFocusToRef.current = restoreFocusTo;
   const openerRef = useOpener(true);
   useKeymap(DIALOG_SCOPE, [closeKey(containerRef, onCloseRef)]);
 
@@ -457,7 +481,7 @@ export function usePackageDialog({
     const dropFrame = record === null ? undefined : focusFieldNextFrame(container, record);
     return () => {
       dropFrame?.();
-      if (!awayRef.current) giveFocusBack(container, record, undefined);
+      if (!awayRef.current) giveFocusBack(container, record, restoreFocusToRef.current?.());
       else if (openDialog() !== null) focusReturnTarget(record?.giveBackTo ?? null);
       else if (container.contains(document.activeElement)) {
         (document.activeElement as HTMLElement | null)?.blur();

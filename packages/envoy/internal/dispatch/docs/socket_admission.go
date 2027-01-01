@@ -206,13 +206,22 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	admission.joining.Store(true)
-	if !s.reserveConnection() {
+	if err := s.awaitRoomRetirement(r.Context(), room); err != nil {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	if !s.reserveRoom(room) {
+	if !s.reserveConnection() {
+		s.refuseBusy(w, r, room, unreadCharge)
+		return
+	}
+	charge, fits, err := s.reserveRoom(r.Context(), room)
+	if !fits {
 		s.releaseConnection()
-		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		if err != nil {
+			http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		s.refuseBusy(w, r, room, charge)
 		return
 	}
 	admission.earlierPage, admission.deletes = earlier, deletes
@@ -262,7 +271,14 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	defer connection.page.leave()
-	s.srv.ServeHTTP(writer, r.WithContext(ctx))
+	r = r.WithContext(ctx)
+	config, admitted := s.authorize(r)
+	if !admitted {
+		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	connection.config = config
+	s.srv.ServeHTTP(writer, r)
 }
 
 func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, room string) bool {
@@ -436,6 +452,14 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 			preload.release()
 		}
 	}
+}
+
+func admittedConfig(r *http.Request) (websocket.ConnectionConfig, bool) {
+	connection, _ := r.Context().Value(connectionContextKey{}).(*connectionState)
+	if connection == nil {
+		return websocket.ConnectionConfig{}, false
+	}
+	return connection.config, true
 }
 
 func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) {

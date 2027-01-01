@@ -162,6 +162,28 @@ test("a copy of a left mailbox that comes behind the read that leads back needs 
   expect(b.judge.faults).toContain(twice);
 });
 
+test("a copy of a left mailbox asks for a read of its own beside an older word, whatever its number, and only for one", () => {
+  const b = new Bench();
+  b.signed();
+  b.answer(b.send(read), page());
+  b.judge.live("mailbox-2", 1n, ID(9));
+  b.answer(b.send(read), page([], "mailbox-2"));
+  b.judge.live("mailbox-1", 2n, ID(2));
+  const asks = b.send(read);
+  const alone = b.judge.copy();
+  b.judge.live("mailbox-1", 1n, ID(1));
+  const answer = { ...page(), through: through(1) };
+  const answered = { request_id: asks.toString(16).padStart(32, "0"), result: answer };
+  b.answer(asks, answer);
+  b.answer(b.send(read), answer);
+  expect(b.judge.faults).toEqual([]);
+  b.judge.sent(b.call + 1, read, `request-${b.call}`, b.seen);
+  expect(b.judge.faults).toContain(twice);
+  alone.answered(asks, answered, read, [], b.seen);
+  alone.sent(asks + 1, read, `request-${asks}`, b.seen);
+  expect(alone.faults).toContain(twice);
+});
+
 test("its number holds the place until a page has gone over it, also once no read is owed", () => {
   const b = standsAgain();
   b.answer(b.send(from(1)), { ...page(), through: through(1) });

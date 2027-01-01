@@ -88,11 +88,14 @@ describe("rights", () => {
       expect(isFree(bench)).toBe(true);
       expect(bench.asked("receipt")).toHaveLength(bench === page ? 1 : 0);
       bench.forgetAsked();
-      await bench.run(20 * MINUTE);
+      await bench.run(15 * MINUTE);
+      const last = lastRead(bench, start);
+      await bench.run(5 * MINUTE);
       expect(bench.asked("claim", "catchup", "receipt", "release")).toEqual([]);
       if (bench !== claim) continue;
-      expect(lastRead(bench, start)).toBeGreaterThan(12 * MINUTE);
-      expect(lastRead(bench, start)).toBeLessThan(14 * MINUTE);
+      expect(last).toBeGreaterThan(12 * MINUTE);
+      expect(last).toBeLessThan(14 * MINUTE);
+      expect(lastRead(bench, start) - last).toBeGreaterThanOrEqual(5 * MINUTE);
     }
     const again = newBench();
     const program = again.start({ rights: FEWER });
@@ -267,11 +270,14 @@ describe("rights", () => {
     bench.service.store("m1");
     const start = bench.now;
     bench.forgetAsked().start({ process: "process-2", rights: FEWER });
-    await bench.run(20 * MINUTE);
+    await bench.run(15 * MINUTE);
+    const last = lastRead(bench, start);
+    await bench.run(5 * MINUTE);
     expect(bench.hears()).toEqual(["reviewer not-allowed"]);
     expect(bench.asked("claim", "catchup")).toEqual(["claim reviewer soft"]);
-    expect(lastRead(bench, start)).toBeGreaterThan(12 * MINUTE);
-    expect(lastRead(bench, start)).toBeLessThan(14 * MINUTE);
+    expect(last).toBeGreaterThan(12 * MINUTE);
+    expect(last).toBeLessThan(14 * MINUTE);
+    expect(lastRead(bench, start) - last).toBeGreaterThanOrEqual(5 * MINUTE);
   });
 
   test("rule 11: the rights change to others that do not reach the role, a look names an earlier process, and nothing is pending", async () => {

@@ -72,23 +72,25 @@ type provenSessionsEvent struct {
 }
 
 func (p *provenSessionsRun) setting() error {
-	var projects []struct {
-		Key            string `json:"key"`
-		ProvenSessions bool   `json:"proven_sessions"`
+	var projects struct {
+		Items []struct {
+			Key            string `json:"key"`
+			ProvenSessions bool   `json:"proven_sessions"`
+		} `json:"items"`
 	}
-	if err := p.personRead("/api/v1/projects", &projects); err != nil {
+	if err := p.personRead("/api/v2/projects?limit=200", &projects); err != nil {
 		return err
 	}
-	for _, project := range projects {
+	for _, project := range projects.Items {
 		if project.Key == p.cfg.Project {
-			p.say("GET /api/v1/projects lists %s with proven_sessions %t; Dispatch runs with DISPATCH_PARENT_STATUS_RULE_PROJECTS=%s", project.Key, project.ProvenSessions, p.cfg.Project)
+			p.say("GET /api/v2/projects lists %s with proven_sessions %t; Dispatch runs with DISPATCH_PARENT_STATUS_RULE_PROJECTS=%s", project.Key, project.ProvenSessions, p.cfg.Project)
 			if project.ProvenSessions != p.on {
 				return fmt.Errorf("%s has proven_sessions %t, want %t", project.Key, project.ProvenSessions, p.on)
 			}
 			return nil
 		}
 	}
-	return fmt.Errorf("GET /api/v1/projects lists no project %s", p.cfg.Project)
+	return fmt.Errorf("GET /api/v2/projects lists no project %s", p.cfg.Project)
 }
 
 func (p *provenSessionsRun) daemonPublication() error {

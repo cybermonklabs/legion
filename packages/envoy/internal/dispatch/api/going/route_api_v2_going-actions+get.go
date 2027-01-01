@@ -27,10 +27,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			goingToolsLeftOutNames(), goingToolsAwaitingV2(), goingToolsLeftOutReasons()),
 		Handler:  (&Server{Server: s}).listGoingActionsV2,
 		Resource: "going-actions", Kind: core.KindCollectionForAPI,
-		Query:       goingActionsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.GoingActionV2]{}},
-		List:        core.ListBoundsForAPI{Whole: true},
-		Refusals:    core.ListRefusals(),
-		RefusalForm: core.RefusalProblem,
+		Query:    goingActionsV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.GoingActionV2]{}},
+		List:     core.ListBoundsForAPI{Whole: true},
+		Refusals: core.ListRefusals(),
 	}
 })
