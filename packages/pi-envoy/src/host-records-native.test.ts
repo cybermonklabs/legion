@@ -1361,6 +1361,100 @@ describe("a move from the relay to the native path", () => {
     })
   );
 
+  test(
+    "ZA1 a person's message whose line is written while Dispatch is asked shows once",
+    inRow(async () => {
+      const { host, envoy, raw } = await queuedAtTheMove("za-written-while-asked");
+      host.dispatch.storesAccepted(raw);
+      const take = holdRequest(host.dispatch, "/accept");
+      let isAnswered = false;
+      const word = envoy.library.give("m-1", raw).finally(() => {
+        isAnswered = true;
+      });
+      await settleUntil(() => take.isAsked());
+      await host.step();
+      expect(typedRows(host.journal())).toHaveLength(1);
+      take.letGo();
+      await settle();
+      await host.endTurn();
+      await settleUntil(() => isAnswered);
+      expect(await word).toMatch(/^handled/);
+      expect([typedRows(host.journal()).length, host.shown(WORDS).length]).toEqual([1, 0]);
+    })
+  );
+
+  test(
+    "ZA2 a Stop after that line was written does not say that the message did not run",
+    inRow(async () => {
+      const { host, envoy, raw } = await queuedAtTheMove("za-stop-while-asked");
+      host.dispatch.storesAccepted(raw);
+      const take = holdRequest(host.dispatch, "/accept");
+      void envoy.library.give("m-1", raw);
+      await settleUntil(() => take.isAsked());
+      await host.step();
+      expect(typedRows(host.journal())).toHaveLength(1);
+      const withdrawn = await host.pressStop();
+      await host.abortTurn();
+      await until(
+        "the Stop's answer",
+        rowProbe(() => host.stopAnswers().length > 0)
+      );
+      take.letGo();
+      await settle();
+      expect(withdrawn()).toEqual([]);
+    })
+  );
+
+  test(
+    "ZA3 a copy of the same attempt as an Aside shows once",
+    inRow(async () => {
+      const { host, envoy } = await queuedAtTheMove("za-aside-copy");
+      const aside = personMail({ body: WORDS, mode: "aside", event: "later" });
+      host.dispatch.stores(aside);
+      let isAnswered = false;
+      const word = envoy.library.give("m-1", aside).finally(() => {
+        isAnswered = true;
+      });
+      await settleUntil(() => isAnswered || host.typed.length > 1);
+      await host.endTurn();
+      await settleUntil(() => isAnswered);
+      expect(await word).toMatch(/^handled/);
+      expect([typedRows(host.journal()).length, host.shown(WORDS).length]).toEqual([1, 0]);
+    })
+  );
+
+  test(
+    "ZA4 a corrected text of the same attempt shows while the old skill waits",
+    inRow(async () => {
+      const envoy = new StandInEnvoy("legacy");
+      const { host } = await start("za-corrected-skill", envoy);
+      const raw = personMail({ body: "/skill:summary" });
+      await host.startTurn();
+      host.relay(1, raw);
+      await until(
+        "Oh My Pi to queue the skill",
+        rowProbe(() => host.queued(RECORDED_MESSAGE))
+      );
+      await envoy.moveToNative();
+      await until(
+        "the session to open its mail",
+        rowProbe(() => envoy.libraries.length > 0)
+      );
+      await settle();
+      const body = "words of the later frame";
+      const editedAt = new Date(Date.now() + 1_000).toISOString();
+      let isAnswered = false;
+      const word = envoy.library.give("m-2", personMail({ body, editedAt, event: "later" })).finally(() => {
+        isAnswered = true;
+      });
+      await settleUntil(() => isAnswered || host.queuedCards() + host.typed.length > 1);
+      await host.endTurn();
+      await settleUntil(() => isAnswered);
+      expect(await word).toMatch(/^handled/);
+      expect(host.shown(body).length + host.typed.filter(({ text }) => text.includes(body)).length).toBe(1);
+    })
+  );
+
   const waitingAtTheMove = async (
     label: string,
     words: string,
