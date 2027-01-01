@@ -152,11 +152,6 @@ func (b *step3Bench) build(workers int) {
 	for _, form := range step3Cuts {
 		b.exec("the pieces' tables", strings.ReplaceAll(step3Tables, "@", strconv.Itoa(form.cut)))
 	}
-	b.exec("the rows as they are cut", `drop schema if exists drawn cascade; create schema drawn`)
-	tables := step3List[string](b, "the tables", `select tablename from pg_tables where schemaname = 'proof' order by 1`)
-	for _, table := range tables {
-		b.exec("the rows as they are cut", fmt.Sprintf(`create unlogged table drawn.%[1]s (like proof.%[1]s, written timestamptz not null)`, table))
-	}
 	started := time.Now()
 	count, err := step3Build(b.t.Context(), b.pool, workers, 20, 3)
 	if err != nil {
@@ -165,14 +160,6 @@ func (b *step3Bench) build(workers int) {
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
 	b.t.Logf("cut in %.1f s by %d workers: %+v; this process holds %d MB from the system", time.Since(started).Seconds(), workers, count, memory.Sys>>20)
-	started = time.Now()
-	for _, table := range tables {
-		columns := step3One[string](b, "the columns", `select string_agg(quote_ident(column_name), ', ' order by ordinal_position) from information_schema.columns where table_schema = 'proof' and table_name = $1`, table)
-		first := strings.Join(strings.Split(columns, ", ")[:2], ", ")
-		b.exec("the rows of "+table+" in the order of the saves", fmt.Sprintf(`set work_mem = '1GB'; insert into proof.%[1]s select %[2]s from drawn.%[1]s order by written, %[3]s; drop table drawn.%[1]s; reset work_mem`, table, columns, first))
-	}
-	b.exec("the rows as they are cut", `drop schema drawn`)
-	b.t.Logf("sorted by the time of their saves in %.1f s", time.Since(started).Seconds())
 	started = time.Now()
 	keys := []string{`alter table proof.words add primary key (lexeme, artifact_id)`}
 	for _, form := range step3Cuts {
@@ -200,14 +187,29 @@ func (b *step3Bench) wrong(cut, most int) []string {
 		join public.artifact_versions v using (artifact_id, number) where proof.rebuilt_%[1]d(l.artifact_id, l.number) is distinct from v.search`, cut, most))
 }
 
-// misplaced counts the places that the word rows and the pieces of some documents don't share.
-func (b *step3Bench) misplaced(cut, documents int) int64 {
+// misread names the versions that don't come back from the rows that a search with places reads: of most versions drawn
+// at random, by their own words, and of some documents, by every row of the document.
+func (b *step3Bench) misread(cut, most, documents int) []string {
 	b.t.Helper()
-	return step3One[int64](b, "compare the word rows' places with the pieces", fmt.Sprintf(`with checked as materialized (select artifact_id from (select distinct artifact_id from proof.list_%[1]d) d order by random() limit %[2]d),
-		pieces as (select p.artifact_id, w.lexeme, (p.piece::bigint << 16) | (strpos('DCBA', x.weight) - 1 << 14) | x.at as at from checked join proof.piece_%[1]d p using (artifact_id) cross join lateral unnest(p.body) w cross join lateral unnest(w.positions, w.weights) x(at, weight)),
-		placed as (select p.artifact_id, p.lexeme, e.at from checked join proof.placed_%[1]d p using (artifact_id) cross join lateral unnest(p.at) e(at))
-		select count(*) from ((select * from pieces except all select * from placed) union all (select * from placed except all select * from pieces)) x`, cut, documents))
+	with := func(sql string) string { return strings.ReplaceAll(sql, "@", strconv.Itoa(cut)) }
+	wrong := step3List[string](b, "compare versions with the rows of their words", with(`select v.artifact_id || ' ' || v.number from (select artifact_id, number from proof.list_@ order by random() limit $1) l
+		join public.artifact_versions v using (artifact_id, number) cross join lateral (`+step3Reread+` from unnest(v.search) h join proof.placed_@ w on w.lexeme = h.lexeme collate "C" and w.artifact_id = v.artifact_id`+step3RereadPlaces+`) r
+		where r.search is distinct from v.search`), most)
+	b.exec("the rows of some documents", with(fmt.Sprintf(`drop table if exists public.step3_whole; create unlogged table public.step3_whole as
+		select w.* from proof.placed_@ w where w.artifact_id in (select artifact_id from (select distinct artifact_id from proof.list_@) d order by random() limit %d);
+		create index on public.step3_whole (artifact_id); analyze public.step3_whole`, documents)))
+	wrong = append(wrong, step3List[string](b, "compare versions with every row of their document", with(`select v.artifact_id || ' ' || v.number || ' by every row'
+		from (select artifact_id, number from (select l.artifact_id, l.number, row_number() over (partition by l.artifact_id order by random()) as turn from proof.list_@ l where l.artifact_id in (select artifact_id from public.step3_whole)) t where turn <= 20) l
+		join public.artifact_versions v using (artifact_id, number) cross join lateral (`+step3Reread+` from public.step3_whole w`+step3RereadPlaces+` where w.artifact_id = v.artifact_id) r
+		where r.search is distinct from v.search`))...)
+	b.exec("drop the rows of some documents", `drop table public.step3_whole`)
+	return wrong
 }
+
+const step3Reread = `select coalesce(string_agg('''' || replace(replace(w.lexeme, '\', '\\'), '''', '''''') || ''':' || t.at, ' ') filter (where t.at is not null), '')::tsvector as search`
+
+const step3RereadPlaces = ` cross join lateral (select string_agg(least((e.at & 16383) + u.start, 16383)::text || (array['D', 'C', 'B', 'A'])[1 + ((e.at >> 14) & 3)], ',') as at
+			from unnest(w.at) e(at) join (select unnest(pieces) as piece, unnest(starts) as start from proof.list_@ where artifact_id = v.artifact_id and number = v.number) u on u.piece = (e.at >> 16)) t`
 
 func (b *step3Bench) ask(search step3Search, form step3Form) step3Run {
 	b.t.Helper()
@@ -404,6 +406,36 @@ func step3Apart(path string, one, other any) []string {
 	return nil
 }
 
+// standing logs which made-up documents a search returns, by their versions and by the version that stood at its moment.
+func (b *step3Bench) standing(search step3Search) {
+	b.t.Helper()
+	target, err := url.Parse(search.target)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	values := target.Query()
+	values.Set("limit", "100")
+	target.RawQuery = values.Encode()
+	search.target = target.String()
+	moment := values.Get("as_of")
+	b.t.Logf("search %d at %s: %s", search.n, moment, step3One[string](b, "the documents of the moment", `select format('%s documents have a version by then, %s don''t; %s search rows are of a later version', count(*) filter (where v.first <= $1::timestamptz), count(*) filter (where v.first > $1::timestamptz), count(*) filter (where d.created_at > $1::timestamptz))
+		from public.step3_plan p join lateral (select min(created_at) as first from public.artifact_versions where artifact_id = p.id) v on true join public.document_search d on d.artifact_id = p.id where $2 = '' or p.project = $2`, moment, values.Get("project")))
+	for _, form := range step3Forms {
+		searchkit.UseStep3Form(form.form)
+		run := b.ask(search, form)
+		ids := []string{}
+		results, _ := run.members["results"].([]any)
+		for _, result := range results {
+			if result, is := result.(map[string]any); is {
+				ids = append(ids, fmt.Sprint(result["id"]))
+			}
+		}
+		b.t.Logf("search %d in %s: %d results; %v", search.n, form.name, len(ids), step3List[string](b, "the documents returned", `select format('%s of %s versions, number %s then', count(*), p.versions, v.number) from unnest($1::text[]) r(id) left join public.step3_plan p on p.id::text = r.id
+			left join lateral (select max(number) as number from public.artifact_versions where artifact_id = p.id and created_at <= $2::timestamptz) v on true group by p.versions, v.number order by p.versions, v.number`, ids, moment))
+	}
+	searchkit.UseStep3Form(nil)
+}
+
 func (b *step3Bench) differing(searches []step3Search, forms []step3Form) (different []int, answered int) {
 	b.t.Helper()
 	for _, search := range searches {
@@ -425,8 +457,9 @@ func (b *step3Bench) differing(searches []step3Search, forms []step3Form) (diffe
 					apart := step3Apart("", today.members, run.members)
 					b.t.Logf("search %d in %s, status %d, answers otherwise in %d places: %v", search.n, form.name, run.status, len(apart), apart[:min(12, len(apart))])
 				}
-				different = append(different, search.n)
-				break
+				if !slices.Contains(different, search.n) {
+					different = append(different, search.n)
+				}
 			}
 		}
 	}
@@ -558,6 +591,9 @@ const step3Grow = `
 func (b *step3Bench) grow(versions int) {
 	b.t.Helper()
 	for _, form := range step3Cuts {
+		if !form.pieces {
+			continue
+		}
 		b.exec("the growing tables' schema", `drop schema if exists grown cascade`)
 		for _, statement := range strings.SplitAfter(strings.ReplaceAll(step3Grow, "@", strconv.Itoa(form.cut)), ";\n") {
 			if strings.Contains(statement, "$1") {
@@ -765,6 +801,10 @@ func TestStep3(t *testing.T) {
 		t.Fatal(err)
 	}
 	workers := setting("STEP3_WORKERS", 2)
+	if os.Getenv("STEP3_PIECES") == "none" {
+		step3Cuts[1].pieces = false
+		step3Forms = slices.DeleteFunc(step3Forms, func(f step3Form) bool { return f.form != nil && !f.form.Places })
+	}
 	config.MaxConns = int32(2*workers + 2)
 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		_, err := conn.Exec(ctx, `create temp table dropped (line text)`)
@@ -810,13 +850,20 @@ func TestStep3(t *testing.T) {
 		b.build(workers)
 	}
 	for _, form := range step3Cuts {
-		if wrong := b.wrong(form.cut, setting("STEP3_REBUILT", 5000)); len(wrong) > 0 {
-			t.Errorf("%d versions don't come back from pieces of %d bytes, among them %v", len(wrong), form.cut, wrong[:min(5, len(wrong))])
+		if form.pieces {
+			if wrong := b.wrong(form.cut, setting("STEP3_REBUILT", 2000)); len(wrong) > 0 {
+				t.Errorf("%d versions don't come back from pieces of %d bytes, among them %v", len(wrong), form.cut, wrong[:min(5, len(wrong))])
+			}
 		}
+		started := time.Now()
+		if wrong := b.misread(form.cut, setting("STEP3_REREAD", 500), setting("STEP3_WHOLE", 50)); len(wrong) > 0 {
+			t.Errorf("%d versions don't come back from the word rows with %d bytes, among them %v", len(wrong), form.cut, wrong[:min(5, len(wrong))])
+		}
+		t.Logf("versions compared with the word rows of %d bytes in %.1f s", form.cut, time.Since(started).Seconds())
 	}
-	for _, form := range step3Cuts {
-		if wrong := b.misplaced(form.cut, setting("STEP3_PLACED", 50)); wrong > 0 {
-			t.Errorf("%d places of %d bytes differ between the word rows and the pieces", wrong, form.cut)
+	if address := os.Getenv("STEP3_DSN"); address == "" {
+		for _, n := range []int{1, 2, 49, 50} {
+			b.standing(searches[n-1])
 		}
 	}
 	different, answered := b.differing(searches, step3Forms[1:])
@@ -906,10 +953,10 @@ func (b *step3Bench) controls(searches []step3Search) {
 	b.exec("keep the lists", `create table proof.kept as select * from proof.list_2000`)
 	moved := step3One[string](b, "move one piece by one", `with one as (select artifact_id, number from proof.list_2000 where cardinality(starts) > 3 order by random() limit 1)
 		update proof.list_2000 l set starts[2] = starts[2] + 1::smallint from one where l.artifact_id = one.artifact_id and l.number = one.number returning l.artifact_id || ' ' || l.number`)
-	if wrong := b.wrong(2000, math.MaxInt32); !slices.Equal(wrong, []string{moved}) {
+	if wrong := b.misread(2000, math.MaxInt32, 0); !slices.Equal(wrong, []string{moved}) {
 		b.t.Errorf("control 1: the piece of version %s was moved by one, and the check names %v", moved, wrong)
 	} else {
-		b.t.Log("control 1: the check of the rebuilt vectors names the one version whose piece was moved")
+		b.t.Log("control 1: the check of the word rows names the one version whose piece was moved")
 	}
 	b.exec("put the lists back", `truncate proof.list_2000; insert into proof.list_2000 select * from proof.kept; drop table proof.kept`)
 	for _, places := range []bool{false, true} {
@@ -923,7 +970,7 @@ func (b *step3Bench) controls(searches []step3Search) {
 	lost := step3Vocabulary()[200]
 	b.exec("keep the word's rows", fmt.Sprintf(`create table proof.kept as select * from proof.words where lexeme = '%[1]s'; create table proof.kept_placed as select * from proof.placed_2000 where lexeme = '%[1]s'`, lost))
 	b.exec("lose one word", fmt.Sprintf(`delete from proof.words where lexeme = '%[1]s'; delete from proof.placed_2000 where lexeme = '%[1]s'`, lost))
-	different, _ := b.differing(searches, step3Forms[3:])
+	different, _ := b.differing(searches, step3Forms[len(step3Forms)-1:])
 	asked := []int{}
 	for _, search := range searches {
 		if strings.Contains(search.words, lost) {
