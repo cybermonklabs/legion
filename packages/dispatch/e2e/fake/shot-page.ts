@@ -303,7 +303,7 @@ interface DocumentReading {
   readonly url: string;
 }
 
-function readDocumentState(marks: {
+export function readDocumentState(marks: {
   readonly capture: CapturePhase | undefined;
   readonly data: readonly string[];
   readonly line: string;

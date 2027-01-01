@@ -10,12 +10,24 @@ import { dispatchProxy } from "../../web/dev-proxy";
 import { shellScenario } from "./scenarios/shell";
 import { type Fake, startFake } from "./server";
 import { failures } from "./shot";
-import { SIZES, shoot, type Target, warmPages } from "./shot-page";
+import {
+  LOADING_LINE,
+  LOADING_TEXTS,
+  readDocumentState,
+  SIZES,
+  servedLines,
+  shoot,
+  type Target,
+  warmPages,
+} from "./shot-page";
 import { browserOptions } from "./shot-server";
 
 const PACKAGE = fileURLToPath(new URL("../..", import.meta.url));
 const TOKEN = "shot-inbox-test";
 const COLD_MS = 50_000;
+const LOADING_WORDS_ROUTE = "/auth/shot-test/loading-words";
+const PROJECT_LOADING = "Loading project…";
+const ISSUES_LOADING = "Loading issues…";
 
 let browser: Browser;
 let fake: Fake;
@@ -26,7 +38,14 @@ let out = "";
 beforeAll(async () => {
   const scenario = shellScenario();
   fake = startFake({
-    endpoints: scenario.endpoints,
+    endpoints: [
+      ...scenario.endpoints,
+      {
+        answer: () => ({ body: { titles: [PROJECT_LOADING, ISSUES_LOADING] }, status: 200 }),
+        method: "GET",
+        path: LOADING_WORDS_ROUTE,
+      },
+    ],
     log: () => undefined,
     token: TOKEN,
     world: scenario.world,
@@ -75,13 +94,10 @@ test("the Inbox of the shell scenario passes at both sizes through the real page
   expect(taken.sizes.map(({ size }) => size.name)).toEqual(["desktop", "phone"]);
 }, 60_000);
 
-test("the project page marks pending text even when a fixture uses the same wording", async () => {
+test("the screenshot detector recognizes both project loading states when fake data matches", async () => {
   const page = await browser.newPage();
   const projects = Promise.withResolvers<void>();
   const issues = Promise.withResolvers<void>();
-  const projectLoading = "Loading project…";
-  const issuesLoading = "Loading issues…";
-  const words = [projectLoading, issuesLoading];
   try {
     await page.route(
       (url) => url.pathname === "/api/v1/projects",
@@ -97,31 +113,54 @@ test("the project page marks pending text even when a fixture uses the same word
         await route.continue();
       }
     );
-    await page.route("**/auth/shot-test/loading-words", (route) => route.fulfill({ json: words }));
     await page.goto(`${target.pageUrl}/projects/CORE/issues`, {
       timeout: 10_000,
       waitUntil: "commit",
     });
-    const served = await page.evaluate(async () => {
-      const answer = await fetch("/auth/shot-test/loading-words");
-      return await answer.json();
-    });
-    expect(served).toEqual(words);
+    const answer = await page.evaluate(async (path) => {
+      const response = await fetch(path);
+      if (!response.ok) throw new Error(`the loading-words fixture returned ${response.status}`);
+      return await response.json();
+    }, LOADING_WORDS_ROUTE);
+    const seeded = new Set<string>();
+    servedLines(answer, seeded);
+    if (!seeded.has(PROJECT_LOADING) || !seeded.has(ISSUES_LOADING)) {
+      throw new Error("the fake response did not seed both project loading messages");
+    }
+    const marks = {
+      capture: undefined,
+      data: [...seeded],
+      line: LOADING_LINE.source,
+      texts: LOADING_TEXTS,
+    };
+    const projectMessage = `"${PROJECT_LOADING}"`;
+    const issuesMessage = `"${ISSUES_LOADING}"`;
 
-    const pendingProject = page.getByText(projectLoading, { exact: true });
+    const pendingProject = page.getByText(PROJECT_LOADING, { exact: true });
     await pendingProject.waitFor({ timeout: 7_000 });
-    const projectRole = await pendingProject.getAttribute("role");
+    const project = await page.evaluate(readDocumentState, marks);
     projects.resolve();
 
-    const pendingIssues = page.getByText(issuesLoading, { exact: true });
+    const pendingIssues = page.getByText(ISSUES_LOADING, { exact: true });
     await pendingIssues.waitFor({ timeout: 7_000 });
-    const issuesRole = await pendingIssues.getAttribute("role");
+    const list = await page.evaluate(readDocumentState, marks);
     issues.resolve();
 
     await page.getByRole("heading", { name: "Core", exact: true }).waitFor({ timeout: 7_000 });
     await pendingProject.waitFor({ state: "hidden", timeout: 7_000 });
     await pendingIssues.waitFor({ state: "hidden", timeout: 7_000 });
-    expect({ projectRole, issuesRole }).toEqual({ projectRole: "status", issuesRole: "status" });
+    const ready = await page.evaluate(readDocumentState, marks);
+    expect({
+      projectWhileHeld: project.loading.includes(projectMessage),
+      listWhileHeld: list.loading.includes(issuesMessage),
+      projectAfterRelease: ready.loading.includes(projectMessage),
+      listAfterRelease: ready.loading.includes(issuesMessage),
+    }).toEqual({
+      projectWhileHeld: true,
+      listWhileHeld: true,
+      projectAfterRelease: false,
+      listAfterRelease: false,
+    });
   } finally {
     projects.resolve();
     issues.resolve();
