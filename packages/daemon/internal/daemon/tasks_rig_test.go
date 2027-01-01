@@ -71,6 +71,7 @@ type tasksRig struct {
 	changesAsked    map[string]int
 	afterStep       func(c *stepClaimant, step taskStep)
 	ended           map[claim.Token]bool
+	stoppedUnready  map[claim.Token]string
 	done            bool
 	tune            func(*overrides)
 
@@ -599,7 +600,7 @@ func (r *tasksRig) attach() {
 	for _, token := range order {
 		spec := last[token]
 		c, ok := r.claims[token]
-		if ok && c.bootToken == spec.BootToken {
+		if ok && c.bootToken == spec.BootToken || r.stoppedUnready[token] == spec.BootToken {
 			continue
 		}
 		// The fake runtime records a call even when its process never becomes attachable.
@@ -611,6 +612,7 @@ func (r *tasksRig) attach() {
 		switch {
 		case !ok || r.ended[token]:
 			if !r.joinTaskAgent(spec, agent, &secret) {
+				r.stoppedUnready[token] = spec.BootToken
 				continue
 			}
 			if ok {
@@ -1167,7 +1169,7 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 		git: fixturegit.Isolated(t, filepath.Join(root, "home")), conflicting: conflicting,
 		merged: map[int]string{}, told: map[string]toldCopy{}, firstRunning: map[string]map[string]record.TaskState{},
 		preparedHeads: map[string]string{}, lasts: map[string]string{}, tested: map[string]string{},
-		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}}
+		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}, stoppedUnready: map[claim.Token]string{}}
 	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
 	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		if !r.repo.Handler(w, req) {
