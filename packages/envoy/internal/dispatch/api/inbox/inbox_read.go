@@ -303,7 +303,7 @@ func (s *Server) markInboxReadUnder(
 // PUT /api/v1/me/threads/{id}/read takes steps 1, 2 and 4 for its one thread, step 1 exclusively
 // (moveThreadReadIn, replies.go). A PATCH of /api/v2/me/marks that names items and a PATCH of
 // /api/v2/me/marks/{kind}/{id} take steps 0 to 4 once for all the marks the request names
-// (writeMarksIn and lockMarkThreads, v2_me.go): step 0 exclusively (core.MarksAlone), step 1
+// (writeMarksIn and lockMarkThreads, mark_writes.go): step 0 exclusively (core.MarksAlone), step 1
 // exclusively where the request moves a thread's read mark, and step 2 with the projects of the
 // issues and the asks it marks as well.
 //
