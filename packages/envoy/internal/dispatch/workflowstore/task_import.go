@@ -101,6 +101,8 @@ func HasTaskImport(ctx context.Context, tx pgx.Tx, issue string) (imported bool,
 	return imported, err
 }
 
+const insertAttemptInputSQL = `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2::uuid, $3::uuid, $4)`
+
 func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflowImport, actor model.Actor, at time.Time) (TaskWorkflowImportReceipt, bool, error) {
 	answer := TaskWorkflowImportReceipt{ID: input.ID, Plan: input.Plan.ID}
 	body, err := json.Marshal(input)
@@ -382,8 +384,6 @@ func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input Task
 	}
 	return written, err
 }
-
-const insertAttemptInputSQL = `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2::uuid, $3::uuid, $4)`
 
 func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt TaskImportAttempt) error {
 	for _, launch := range attempt.Launches {

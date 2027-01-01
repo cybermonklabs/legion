@@ -359,6 +359,12 @@ The repair then stores the cause as the owner's `reason`, leaves the windows as 
 A later edit of such a document writes its windows as usual.
 Such an owner keeps its old block IDs until ordinary indexing writes its windows again.
 
+A document whose latest version an older renderer wrote is not one of these where its content has not changed since that version.
+The two texts can then differ in blank space, and ordinary indexing, the window pass and the repair all take the live text for the latest version.
+An earlier release refused such documents for one of three reasons, and the repair tries each owner with one of those three once more.
+While an open room in the repair's own process gives the text, nothing proves the document unchanged, so the owner stays listed without a reason until the room closes.
+Where that release had already ended the repair, `completed_at` is null again until those owners are decided.
+
 `20261230225100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
 None of these migrations changes the older trigger functions or the compatibility probe, `search_upkeep_kept_triggers_stand()`, so the record alone does not stop their work.
 
