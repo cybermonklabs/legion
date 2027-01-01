@@ -74,6 +74,7 @@ func TestTheStateOnlyMigrationLeavesTheMirrorOnBesideAnOpenEventWriter(t *testin
 	t.Parallel()
 	ctx := t.Context()
 	database := openMigratedTestStore(t, migrationBefore(t, facts.DeliveryStateOnlyVersion))
+	execFixture(t, ctx, database, "leave the copy unended", `update event_delivery_rollout set seeded = false`)
 	text, err := MigrationText(facts.DeliveryStateOnlyVersion)
 	if err != nil {
 		t.Fatal(err)

@@ -359,7 +359,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1")
 		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_1", t0900)
 		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 2, "ses_1", t1000)
-		if err := db.Migrate(ctx); err != nil {
+		if err := storetest.MigrateOlderEvents(ctx, db); err != nil {
 			t.Fatalf("migrate to head: %v", err)
 		}
 
@@ -434,7 +434,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			`, t1100); err != nil {
 				t.Fatalf("seed non-session event: %v", err)
 			}
-			if err := db.Migrate(ctx); err != nil {
+			if err := storetest.MigrateOlderEvents(ctx, db); err != nil {
 				t.Fatalf("migrate to head: %v", err)
 			}
 
@@ -698,7 +698,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1")
 		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_1", t0900)
 		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 2, "ses_1", t1000)
-		if err := db.Migrate(ctx); err != nil {
+		if err := storetest.MigrateOlderEvents(ctx, db); err != nil {
 			t.Fatalf("migrate to head: %v", err)
 		}
 
