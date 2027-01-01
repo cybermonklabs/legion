@@ -813,6 +813,36 @@ func TestAnOwedPassWhoseCountAnotherPassPaysWhileATryOfANewerCountAppliesNamesTh
 	}
 }
 
+// TestAnOwedPassWhoseRetryPaysItsCountBeforeAnotherPassPaysANewerOneNamesTheOwedPass: the owed pass fails on count 1,
+// and its retry applies and pays count 1. Before the retry returns, count 2 is owed and a rank read's pass pays through
+// count 2. The failures end with one line, and it names the owed pass, which paid count 1 first.
+func TestAnOwedPassWhoseRetryPaysItsCountBeforeAnotherPassPaysANewerOneNamesTheOwedPass(t *testing.T) {
+	t.Parallel()
+	r := newOwedPassRig(t, "boot-a")
+	last := r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		if n == 1 {
+			return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+		}
+		result, err := r.ran(apply)
+		r.owe(2)
+		r.passed("admit.Recover", 0, 2)
+		return result, err
+	})
+	r.owe(1)
+	first := r.next("the try of count 1, which fails")
+	r.appliedAt("the retry of count 1, the rest after the failure, which applies", first.at.Add(2*time.Second), last)
+	r.quiet()
+	r.unarmed("the timer once the rank read's pass paid count 2")
+	r.end()
+	ended := linesOf(t, r.logs, owedPassRecoveredMsg)
+	if len(ended) != 1 || ended[0]["failures"] != float64(1) || ended[0]["by"] != "the owed pass" {
+		t.Fatalf("the loop wrote %d lines %q (%v), want one, naming the one failure and the owed pass, which paid count 1 before the rank read's pass: %s",
+			len(ended), owedPassRecoveredMsg, ended, r.logs.String())
+	}
+}
+
 // TestAnOwedPassWhoseTryFailsAfterAnotherPassPaidItsCountStartsNoNewFailures: the owed pass's try of count 1 takes
 // 3 min and fails, so its rest is 6 min and its wait five minutes, and count 2 is owed. While the try of count 2 runs,
 // a rank read's pass pays through count 2; then that try fails too. Nothing stays owed: the failures on count 1 end
