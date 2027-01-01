@@ -12,9 +12,13 @@ type Program string
 
 // The programs that call /api/internal.
 const (
-	AnyProgram   Program = "any program"
-	LegionDaemon Program = "the Legion daemon"
-	LegionTool   Program = "the plugins' legion tool"
+	AnyProgram      Program = "any program"
+	LegionDaemon    Program = "the Legion daemon"
+	WebPage         Program = "the web page"
+	DispatchCommand Program = "the worker's dispatch command"
+	Launcher        Program = "the worker's launcher"
+	Worker          Program = "the worker of the launch"
+	LegionTool      Program = "the plugins' legion tool"
 )
 
 // InternalAddress is the address of a row under InternalPrefix. An empty Method or Pattern is the
@@ -29,6 +33,11 @@ type InternalAddress struct {
 func (address InternalAddress) Stated() bool {
 	return len(address.Programs) > 0 || address.Method != "" || address.Pattern != ""
 }
+
+// The programs of one project that call it.
+const (
+	PrivacyStore Program = "a store that holds a copy"
+)
 
 // RowAddress is the method and the pattern that a row declares, without the prefix.
 type RowAddress struct {
