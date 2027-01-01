@@ -174,10 +174,23 @@ export class NativeMail {
   }
 
   noRights(): void {
+    this.#bar("no-rights");
+    if (!this.#ended) this.#tellSession({ kind: "no-rights" });
+  }
+
+  pathUnknown(reason: string): void {
+    if (!this.#ended) this.#session?.on({ kind: "path-unknown", reason });
+  }
+
+  oldPath(): void {
+    if (this.#ended) this.crash();
+    else this.#bar("old-path");
+  }
+
+  #bar(kind: "no-rights" | "old-path"): void {
     this.#roles.up = false;
     this.#roles.hasRights = false;
-    this.#tellAll({ kind: "no-rights" }, { kind: "no-rights" }, true);
-    if (!this.#ended) this.#tellSession({ kind: "no-rights" });
+    this.#tellAll({ kind: "no-rights" }, { kind }, true);
   }
 
   #connected(kind: "up" | "rights", under: SessionUnder | undefined): void {
