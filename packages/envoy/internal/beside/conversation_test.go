@@ -915,6 +915,28 @@ func TestARefusedMessageComesAgainLaterAndHoldsUpNoOther(t *testing.T) {
 	r.wantSettled("m1")
 }
 
+func TestAForgottenMessageIsNotOfferedAgain(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.refuses["loss"] = true
+	r := join(t, h)
+	r.put("loss")
+	testwait.Eventually(t, "the launcher to refuse the message", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.entry("loss").refused > 0
+	})
+	r.Forget("loss")
+	h.mu.Lock()
+	delete(h.refuses, "loss")
+	h.mu.Unlock()
+	r.Put(Message{ID: "again", Blocks: textBlocks("text of again"), Quiet: true}, func(string) {})
+	r.put("m1")
+	h.waitFor("m1", "again")
+	time.Sleep(longestWait + time.Second)
+	h.waitFor("m1", "again")
+}
+
 // The second can say that the first is over.
 func TestQuietMessagesKeepTheirOrderAlsoAfterARefusal(t *testing.T) {
 	t.Parallel()

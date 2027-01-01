@@ -109,7 +109,7 @@ func Run(ctx context.Context, s Settings) error {
 		return err
 	}
 	l := &link{
-		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, takeBack: conversation.TakeBack, changed: make(chan struct{}, 1),
+		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, takeBack: conversation.TakeBack, forget: conversation.Forget, changed: make(chan struct{}, 1),
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	l.begin()
@@ -184,6 +184,7 @@ type link struct {
 	sources  func() json.RawMessage
 	put      func(Message, func(refused string))
 	takeBack func(message string) bool
+	forget   func(message string)
 	changed  chan struct{}
 
 	early atomic.Bool

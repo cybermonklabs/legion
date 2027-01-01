@@ -176,6 +176,13 @@ func (c *Conversation) TakeBack(id string) bool {
 	return true
 }
 
+// Forget offers a message no more. The launcher can have it already.
+func (c *Conversation) Forget(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.open = slices.DeleteFunc(c.open, func(e *entry) bool { return e.ID == id })
+}
+
 func (c *Conversation) entry(id string) *entry {
 	at := slices.IndexFunc(c.open, func(e *entry) bool { return e.ID == id })
 	if at < 0 {
