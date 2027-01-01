@@ -2359,7 +2359,15 @@ function startCodexThreadRuntime(
         session?.shutdown(retainRegistration),
       ])
       await settledWithin(
-        Promise.all([...recordStores.values()].map((store) => store.close())),
+        Promise.all(
+          [...recordStores.values()].map((store) =>
+            store.close().catch((error: unknown) => {
+              process.stderr.write(
+                `envoy-channel: Codex rollout files did not close as Envoy stopped — ${messageFor(error)}\n`,
+              )
+            }),
+          ),
+        ),
         SHUTDOWN_SETTLE_MS,
       )
       if (connection !== undefined) {

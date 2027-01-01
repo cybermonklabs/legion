@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
@@ -7,22 +7,27 @@ import {
   type DirectReplyStandIn,
   directReplyStandIn,
 } from "@legion/envoy-client/test/direct-reply-stand-in"
-import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { until } from "@legion/test-fixtures/wait"
 import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
-import { ANSWER, heldResponses, SESSION, useAnsweringSessions } from "./answering-session"
+import { ANSWER, SESSION, useAnsweringSessions } from "./answering-session"
 import { FakeNats, noInterest, recordingClient } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
 
 const {
+  fakeClock,
+  gate,
+  heldResponses,
   machineOf,
   machineThatOpens,
   machineWithHeldSave,
+  machineWithLockHolder,
   pass,
   passThrough,
   passUntil,
+  realClock,
   start,
-  storeCallsAreOver,
+  stopwatch,
 } = useAnsweringSessions()
 
 const post = (body: string, mode: "steer" | "btw" = "steer"): string =>
@@ -96,7 +101,7 @@ class StoredMail extends FakeNats {
 
 async function relayedAtOnce(body: string) {
   const asked = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const release = gate()
   const machine = await machineThatOpens("Codex", async (open) => {
     asked.resolve()
     await release.promise
@@ -181,6 +186,7 @@ test("a stop of a Codex session waits for an answer whose save is not done, post
   const session = await start(machine, standIn)
   session.relay(post("/compact"))
   await passUntil("the save of the answer", () => order.length > 0)
+  await fakeClock()
   let isEnded = false
   const stopped = session.end().then(() => {
     isEnded = true
@@ -189,8 +195,7 @@ test("a stop of a Codex session waits for an answer whose save is not done, post
   expect({ isEnded, tries: standIn.tries }).toEqual({ isEnded: false, tries: [] })
 
   release()
-  await turnsUntil("the session's end", () => isEnded)
-  await stopped
+  await passThrough("the session's end", stopped)
   expect(standIn.tries).toHaveLength(1)
   expect(await machine.completions()).toEqual(["answered-command"])
 })
@@ -205,14 +210,16 @@ test("a stop of a Codex session posts an answer whose save does not come in time
   const session = await start(machine, posts.standIn)
   session.relay(post("/compact"))
   await passUntil("the save of the answer", () => order.length > 0)
-  const began = Date.now()
-  await passThrough("the session's end", session.end())
+  await fakeClock()
+  const elapsed = stopwatch()
+  const stopped = passThrough("the session's end", session.end())
+  await pass(3_000)
+  await stopped
   expect(standIn.tries).toHaveLength(1)
-  expect(Date.now() - began).toBeLessThanOrEqual(3_000)
-
-  jest.useRealTimers()
+  expect(elapsed()).toBeLessThanOrEqual(3_000)
+  await realClock()
   release()
-  await turnsUntil("the late save", () => order.length > 1)
+  await passUntil("the late save", () => order.length > 1)
   expect(order[1]).toBe("committed")
   const next = await start(machine, posts.standIn)
   const answers = next.relay(post("/compact"), 1, 2)
@@ -232,20 +239,32 @@ test("a stop of a Codex session waits for the record of a command that its route
   await passUntil("the save of the refused command", () => order.length > 0)
   expect(standIn.tries).toHaveLength(1)
 
+  await fakeClock()
   const stopped = session.end().then(() => order.push("stopped"))
   await turnsUntil("the relay to close", () => nats.unsubscribed.includes(deliverSubject(SESSION)))
-  for (let turns = 20; turns > 0; turns -= 1) await turn()
+  await pass(900)
   expect(order).toEqual(["the save began"])
   release()
-  await turnsUntil("the save", () => order.length > 1)
+  await passUntil("the save", () => order.length > 1)
   await passThrough("the session's end", stopped)
 
   expect(order).toEqual(["the save began", "committed", "stopped"])
   expect(await machine.completions()).toEqual(["answered-command"])
 })
 
+test("realClock() refuses to drop the timers of a Codex session's end that is still pending", async () => {
+  const session = await start(
+    await machineOf("Codex"),
+    directReplyStandIn(() => "stored"),
+  )
+  await fakeClock()
+  const stopped = passThrough("the session's end", session.end())
+  await expect(realClock()).rejects.toThrow("await the end first")
+  await pass(3_000)
+  await stopped
+})
+
 const REPLIES_PATH = "/direct-replies"
-const LATE_ROW_GUARD_MS = 20_000
 
 async function lateAnswer(
   { completions }: Awaited<ReturnType<typeof machineOf>>,
@@ -254,21 +273,14 @@ async function lateAnswer(
   release: () => void,
 ): Promise<void> {
   let kinds: readonly string[] = []
-  const state = (): string => Bun.inspect({ tries, kinds })
-  jest.useRealTimers()
-  try {
-    release()
-    await turnsUntil("the late answer", () => tries.length === 1, { state })
-    await turnsUntil(`the record of ${recorded}`, () => kinds.includes(recorded), {
-      state,
-      turn: async () => {
-        kinds = await completions()
-      },
-    })
-    await turnsUntil("each store call to end", storeCallsAreOver, { state })
-  } finally {
-    jest.useFakeTimers()
-  }
+  release()
+  await until("the late answer", () => tries.length === 1)
+  await turnsUntil(`the record of ${recorded}`, () => kinds.includes(recorded), {
+    state: () => Bun.inspect({ tries, kinds }),
+    turn: async () => {
+      kinds = await completions()
+    },
+  })
 }
 
 for (const { answer, body, mode, recorded } of [
@@ -294,6 +306,7 @@ for (const { answer, body, mode, recorded } of [
     const session = await start(machine, held.standIn)
     session.relay(raw)
     await passUntil("the answer to reach Dispatch", () => held.keys.length === 1)
+    await fakeClock()
     let isEnded = false
     const stopped = session.end().then(() => {
       isEnded = true
@@ -303,8 +316,7 @@ for (const { answer, body, mode, recorded } of [
     expect(await machine.completions()).toEqual([])
 
     held.release()
-    await turnsUntil("the session's end", () => isEnded)
-    await stopped
+    await passThrough("the session's end", stopped)
     expect(await machine.completions()).toEqual([recorded])
     expect(standIn.tries).toHaveLength(1)
   })
@@ -316,14 +328,22 @@ for (const { answer, body, mode, recorded } of [
     const session = await start(machine, held.standIn)
     session.relay(raw)
     await passUntil("the answer to reach Dispatch", () => held.keys.length === 1)
-    const began = Date.now()
-    await passThrough("the session's end", session.end())
-    expect(Date.now() - began).toBe(3_000)
+    await fakeClock()
+    const elapsed = stopwatch()
+    let isEnded = false
+    const stopped = passThrough("the session's end", session.end()).then(() => {
+      isEnded = true
+    })
+    await pass(2_999)
+    expect(isEnded, "the stop ended before its 3 s").toBe(false)
+    await pass(1)
+    await stopped
+    expect(elapsed()).toBe(3_000)
     expect(await machine.completions()).toEqual([])
 
     const second = heldResponses(standIn, REPLIES_PATH)
     second.release()
-    jest.useRealTimers()
+    await realClock()
     const next = await start(machine, second.standIn)
     const answers = next.relay(raw, 1, 2)
     await passUntil("the relay's done", () => answers().includes("done"))
@@ -347,23 +367,25 @@ test.each([
 ] as const)(
   "a stop of a Codex session does not wait for a side question that still runs, and its late answer, %s the session opens again, is posted once and recorded, and the question %s",
   async (order, _, recorded, shown) => {
-    useRowGuard(LATE_ROW_GUARD_MS)
     const raw = post("what blocks it?", "btw")
     const machine = await machineOf("Codex")
     const standIn = directReplyStandIn(() => "stored")
-    const asking = Promise.withResolvers<string>()
+    const asking = gate("")
     const session = await start(machine, standIn, { ask: () => asking.promise })
     session.relay(raw)
     await passUntil("the question to be asked", () => session.asked() === 1)
-    const began = Date.now()
-    await passThrough("the session's end", session.end({ processLives: true }))
-    expect(Date.now() - began).toBeLessThanOrEqual(1_000)
+    await fakeClock()
+    const elapsed = stopwatch()
+    const stopped = passThrough("the session's end", session.end({ processLives: true }))
+    await pass(1_000)
+    await stopped
+    expect(elapsed()).toBeLessThanOrEqual(1_000)
     expect(standIn.tries).toEqual([])
 
+    await realClock()
     const answered = () =>
       lateAnswer(machine, standIn, "answered-side-question", () => asking.resolve(ANSWER))
     if (order === "before") await answered()
-    jest.useRealTimers()
     const next = await start(machine, standIn)
     const answers = next.relay(raw, 1, 2)
     await passUntil("the relay's done", () => answers().includes("done"))
@@ -374,6 +396,38 @@ test.each([
     expect(await machine.completions()).toEqual([...recorded])
   },
 )
+
+test("a Codex session that opens again ends after the save of the relay position of its replayed late side question waited for the records lock", async () => {
+  const raw = post("what blocks it?", "btw")
+  const { machine, holdLockBefore, lockWaits } = await machineWithLockHolder("Codex")
+  const standIn = directReplyStandIn(() => "stored")
+  const asking = gate("")
+  const session = await start(machine, standIn, { ask: () => asking.promise })
+  session.relay(raw)
+  await passUntil("the question to be asked", () => session.asked() === 1)
+  await passThrough("the session's end", session.end({ processLives: true }))
+  await lateAnswer(machine, standIn, "answered-side-question", () => asking.resolve(ANSWER))
+  const next = await start(machine, standIn)
+  const positions = (await machine.kinds()).filter((kind) => kind === "relay-position").length
+  const lock = holdLockBefore("relay-position")
+  const answers = next.relay(raw, 1, 2)
+  await passUntil("the relay's done", () => answers().includes("done"))
+  await passThrough("the records lock to be held", lock.held)
+  await passUntil(
+    "the save of the relay position to wait for the records lock",
+    () => lockWaits() > 0,
+  )
+  await passThrough("the records lock to be free", lock.release())
+  await until(
+    "the save of the relay position",
+    async () =>
+      (await machine.kinds()).filter((kind) => kind === "relay-position").length > positions,
+  )
+  expect(next.asked()).toBe(0)
+  expect(next.shown).toEqual([])
+  expect(standIn.tries).toEqual([expect.objectContaining({ body: ANSWER })])
+  expect(await machine.completions()).toEqual(["answered-side-question"])
+})
 
 test.each([
   [
@@ -391,25 +445,27 @@ test.each([
 ] as const)(
   "a command that Dispatch accepts after a Codex session's stop is refused once, by %s, and never shown when the session opens again",
   async (by, body, outcome, recorded) => {
-    useRowGuard(LATE_ROW_GUARD_MS)
     const machine = await machineOf("Codex")
     const standIn = directReplyStandIn(() => "stored", "/compact")
     const held = heldResponses(standIn, "/state")
     const session = await start(machine, held.standIn)
     session.relay(post("/compact"))
     await passUntil("the accept to reach Dispatch", () => held.keys.length === 1)
-    const began = Date.now()
-    await passThrough(
+    await fakeClock()
+    const elapsed = stopwatch()
+    const stopped = passThrough(
       "the session's end",
       session.end({ processLives: by === "the stopped session" }),
     )
-    expect(Date.now() - began).toBeLessThanOrEqual(1_000)
+    await pass(1_000)
+    await stopped
+    expect(elapsed()).toBeLessThanOrEqual(1_000)
     expect(standIn.tries).toEqual([])
+
+    await realClock()
     if (by === "the stopped session") {
       await lateAnswer(machine, standIn, "refused", held.release)
     }
-
-    jest.useRealTimers()
     const next = await start(machine, standIn)
     const answers = next.relay(post("/compact"), 1, 2)
     await passUntil("the relay's done", () => answers().includes("done"))

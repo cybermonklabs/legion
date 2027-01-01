@@ -131,6 +131,45 @@ test("a row names the exact rollout and bytes that hold it, also behind a go-bac
   expect(found(await records.confirmRow(binding, row)).row).toEqual(row)
 })
 
+test.each([1, 2])(
+  "a close that %i of its rollout files refuse tries every file and ends with each refusal",
+  async (refusals) => {
+    const { home, open } = homes()
+    const records = open(THREAD)
+    const identity = mail(THREAD, "the build is green")
+    const card = found(await records.prepareCard(identity, cardOf("the build is green")))
+    const first = writeRollout(home, { thread: THREAD, made: 1 })
+    first.append(...inputRows(card))
+    const second = writeRollout(home, { thread: THREAD, made: 2, suffix: BACK, base: first.here() })
+    second.append(...typedRows("later words"))
+    found(await records.findRow({ sessionId: THREAD, journalId: THREAD }, identity))
+    first.close()
+    second.close()
+    const probe = await fs.open(first.path)
+    const handles: Pick<fs.FileHandle, "close"> = Object.getPrototypeOf(probe)
+    await probe.close()
+    const close = handles.close
+    const refused = Array.from(
+      { length: refusals },
+      (_, index) => new Error(`refusal ${index + 1}`),
+    )
+    const left = [...refused]
+    const closes = spyOn(handles, "close").mockImplementation(async function (this: fs.FileHandle) {
+      await close.call(this)
+      const refusal = left.shift()
+      if (refusal !== undefined) throw refusal
+    })
+    try {
+      const closing = records.close()
+      if (refusals === 1) await expect(closing).rejects.toBe(refused[0])
+      else await expect(closing).rejects.toMatchObject({ errors: refused })
+      expect(closes).toHaveBeenCalledTimes(2)
+    } finally {
+      closes.mockRestore()
+    }
+  },
+)
+
 test("a found row that then changed is absent, and one whose rollout is gone is unavailable", async () => {
   const { home, open } = homes()
   const records = open(THREAD)

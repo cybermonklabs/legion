@@ -1178,3 +1178,48 @@ test("a person's message whose accept is under way when an outage begins is queu
   )
   expect(run.queuedRuns()).toBe(1)
 })
+
+test("a Codex server that stops prints a rollout file that did not close", async () => {
+  const run = open("01a2b5d3-56bd-7681-b489-339810d0ce49")
+  const rollout = run.rollout({ made: 1 })
+  rollout.append(...typedRows("the rollout that the server reads"))
+  const preload = join(run.root, "close-preload.ts")
+  const armed = join(run.root, "arm-close")
+  const refused = join(run.root, "refused-close")
+  const failure = "planted failure closing the rollout as the server stops"
+  const control = "stderr capture control as the server stops"
+  writeFileSync(
+    preload,
+    `
+    import { existsSync, readlinkSync, writeFileSync } from "node:fs"
+    import { open } from "node:fs/promises"
+    const probe = await open(import.meta.path)
+    const handles = Object.getPrototypeOf(probe)
+    await probe.close()
+    const close = handles.close
+    let isPlanted = false
+    handles.close = async function () {
+      let path
+      if (existsSync(${JSON.stringify(armed)})) {
+        try {
+          path = readlinkSync("/proc/self/fd/" + this.fd)
+        } catch {}
+      }
+      const caller = new Error().stack
+      await close.call(this)
+      if (!isPlanted && path === ${JSON.stringify(rollout.path)} && caller?.includes("codex-record-rows.ts")) {
+        isPlanted = true
+        writeFileSync(${JSON.stringify(refused)}, path)
+        process.stderr.write(${JSON.stringify(`${control}\n`)})
+        throw new Error(${JSON.stringify(failure)})
+      }
+    }
+  `,
+  )
+  await run.start(rollout, { preload })
+  writeFileSync(armed, "armed")
+  await run.end()
+  expect(readFileSync(refused, "utf8")).toBe(rollout.path)
+  expect(run.timesLogged(control)).toBe(1)
+  expect(run.timesLogged(`Codex rollout files did not close as Envoy stopped — ${failure}`)).toBe(1)
+})

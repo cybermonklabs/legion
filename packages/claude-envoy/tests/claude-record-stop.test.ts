@@ -1,11 +1,22 @@
-import { expect, jest, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { DIRECT_POST, directReplyStandIn } from "@legion/envoy-client/test/direct-reply-stand-in"
-import { turnsUntil } from "@legion/test-fixtures/fake-clock"
-import { ANSWER, heldResponses, SESSION, useAnsweringSessions } from "./answering-session"
+import { until } from "@legion/test-fixtures/wait"
+import { ANSWER, SESSION, useAnsweringSessions } from "./answering-session"
 import { personPostFrame } from "./dispatch-frames"
 
-const { machineOf, machineWithHeldSave, pass, passThrough, passUntil, start } =
-  useAnsweringSessions()
+const {
+  fakeClock,
+  gate,
+  heldResponses,
+  machineOf,
+  machineWithHeldSave,
+  pass,
+  passThrough,
+  passUntil,
+  realClock,
+  start,
+  stopwatch,
+} = useAnsweringSessions()
 
 const REPLIES_PATH = "/direct-replies"
 const PRINTED = "Total cost: $1.02"
@@ -40,6 +51,7 @@ for (const { name, body, mode, words, recorded } of CASES) {
     const session = await start(machine, held.standIn, { runCommand: async () => PRINTED })
     session.relay(raw)
     await passUntil("the answer to reach Dispatch", () => held.keys.length === 1)
+    await fakeClock()
     let isEnded = false
     const stopped = session.end().then(() => {
       isEnded = true
@@ -49,8 +61,7 @@ for (const { name, body, mode, words, recorded } of CASES) {
     expect(await machine.completions()).toEqual([])
 
     held.release()
-    await turnsUntil("the session's end", () => isEnded)
-    await stopped
+    await passThrough("the session's end", stopped)
     expect(await machine.completions()).toEqual([recorded])
     expect(standIn.tries).toEqual([expect.objectContaining({ body: words })])
   })
@@ -61,6 +72,7 @@ for (const { name, body, mode, words, recorded } of CASES) {
     const session = await start(machine, standIn, { runCommand: async () => PRINTED })
     session.relay(raw)
     await passUntil("the save of the answer", () => order.length > 0)
+    await fakeClock()
     let isEnded = false
     const stopped = session.end().then(() => {
       isEnded = true
@@ -69,8 +81,7 @@ for (const { name, body, mode, words, recorded } of CASES) {
     expect({ isEnded, tries: standIn.tries }).toEqual({ isEnded: false, tries: [] })
 
     release()
-    await turnsUntil("the session's end", () => isEnded)
-    await stopped
+    await passThrough("the session's end", stopped)
     expect(standIn.tries).toEqual([expect.objectContaining({ body: words })])
     expect(await machine.completions()).toEqual([recorded])
   })
@@ -82,13 +93,21 @@ for (const { name, body, mode, words, recorded } of CASES) {
     const session = await start(machine, held.standIn, { runCommand: async () => PRINTED })
     session.relay(raw)
     await passUntil("the answer to reach Dispatch", () => held.keys.length === 1)
-    const began = Date.now()
-    await passThrough("the session's end", session.end())
-    expect(Date.now() - began).toBe(3_000)
+    await fakeClock()
+    const elapsed = stopwatch()
+    let isEnded = false
+    const stopped = passThrough("the session's end", session.end()).then(() => {
+      isEnded = true
+    })
+    await pass(2_999)
+    expect(isEnded, "the stop ended before its 3 s").toBe(false)
+    await pass(1)
+    await stopped
+    expect(elapsed()).toBe(3_000)
 
     const second = heldResponses(standIn, REPLIES_PATH)
     second.release()
-    jest.useRealTimers()
+    await realClock()
     const next = await start(machine, second.standIn)
     const answers = next.relay(raw, 1, 2)
     await passUntil("the relay's done", () => answers().includes("done"))
@@ -102,21 +121,25 @@ for (const { name, body, mode, words, recorded } of CASES) {
   test(`a stop of a Claude Code session with records does not wait for ${name} that is still to come, and posts it once it is there`, async () => {
     const machine = await machineOf("Claude Code")
     const standIn = directReplyStandIn(() => "stored", body)
-    const running = Promise.withResolvers<string>()
+    const running = gate("")
     const session = await start(machine, standIn, {
       ask: () => running.promise,
       runCommand: () => running.promise,
     })
     session.relay(raw)
     await passUntil("the run to start", () => session.asked() + session.ran() === 1)
-    const began = Date.now()
-    await passThrough("the session's end", session.end({ processLives: true }))
-    expect(Date.now() - began).toBeLessThanOrEqual(1_000)
+    await fakeClock()
+    const elapsed = stopwatch()
+    const stopped = passThrough("the session's end", session.end({ processLives: true }))
+    await pass(1_000)
+    await stopped
+    expect(elapsed()).toBeLessThanOrEqual(1_000)
     expect(standIn.tries).toEqual([])
 
+    await realClock()
     running.resolve(words)
     await passUntil("the late answer", () => standIn.tries.length === 1)
-    await pass(1_000)
+    await until(`the record of ${recorded}`, async () => (await machine.completions()).length > 0)
     expect(standIn.tries).toEqual([expect.objectContaining({ body: words })])
     expect(await machine.completions()).toEqual([recorded])
   })

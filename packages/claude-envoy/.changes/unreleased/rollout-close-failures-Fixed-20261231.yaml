@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When Envoy stops a Codex session and a rollout file it read does not close, Envoy now prints
+  "envoy-channel: Codex rollout files did not close as Envoy stopped" with the error on stderr. It
+  tries to close every rollout file first, and a close that hangs does not hide a close that failed.
+time: 2026-12-31T18:26:55Z
+custom:
+  Issue: INFRA-8090

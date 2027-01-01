@@ -13,6 +13,7 @@ import {
 } from "@legion/envoy-client/test/direct-reply-stand-in"
 import { handledAttemptKey, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { until } from "@legion/test-fixtures/wait"
 import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
 import { createChannelDelivery } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
@@ -64,13 +65,34 @@ const peer = (label: string): string =>
     payload_summary: `peer message ${label}`,
   })
 
+const {
+  fakeClock,
+  gate,
+  machineOf,
+  machineWithLockHolder,
+  machineWithoutRecords,
+  pass,
+  passThrough,
+  passUntil,
+  realClock,
+  start,
+} = useAnsweringSessions()
 const scratchState = useScratchState()
-const { machineOf, machineWithoutRecords, pass, passThrough, passUntil, start } =
-  useAnsweringSessions()
 type Session = Awaited<ReturnType<typeof start>>
 
+async function startOnFakeClock(...args: Parameters<typeof start>): Promise<Session> {
+  const session = await start(...args)
+  await fakeClock()
+  return session
+}
+
 const ENDINGS = [
-  ["shut down", (session) => void session.end({ processLives: true })],
+  [
+    "shut down",
+    (session) => {
+      session.end({ processLives: true }).catch(() => undefined)
+    },
+  ],
   ["moved to another id", ({ identity }) => identity.set("ses_after_clear")],
 ] as const satisfies readonly (readonly [string, (session: Session) => void])[]
 
@@ -91,6 +113,7 @@ for (const { host, as } of HOSTS) {
         await passUntil("the relay's done", () => first().includes("done"))
         const again = relay(raw, 1, 2)
         await passUntil("the repeat's done", () => again().includes("done"))
+        await fakeClock()
         await pass(2 * MINUTE)
 
         expect(bodies(standIn)).toEqual([said])
@@ -110,7 +133,7 @@ for (const { host, as } of HOSTS) {
         `${name} waits out an outage ($outage) with its delivery open, and is stored once`,
         async ({ outage, told }) => {
           const standIn = directReplyStandIn(() => outage, COMMAND)
-          const { notices, relay } = await start(await machineOf(host), standIn)
+          const { notices, relay } = await startOnFakeClock(await machineOf(host), standIn)
 
           const answers = relay(raw)
           await firstTry(standIn)
@@ -120,6 +143,7 @@ for (const { host, as } of HOSTS) {
 
           const before = standIn.tries.length
           standIn.answers = () => "stored"
+          await pass(MINUTE)
           await passUntil("the relay's done", () => answers().includes("done"))
 
           expect(standIn.tries).toHaveLength(before + 1)
@@ -134,7 +158,7 @@ for (const { host, as } of HOSTS) {
         `${name} that waits for the session's sign-in (%s) is told once, after ten minutes, and is stored by itself`,
         async (refusal) => {
           const standIn = directReplyStandIn(() => refusal, COMMAND)
-          const { notices, relay } = await start(await machineOf(host), standIn)
+          const { notices, relay } = await startOnFakeClock(await machineOf(host), standIn)
 
           const answers = relay(raw)
           await firstTry(standIn)
@@ -144,6 +168,7 @@ for (const { host, as } of HOSTS) {
 
           const before = standIn.tries.length
           standIn.answers = () => "stored"
+          await pass(MINUTE)
           await passUntil("the relay's done", () => answers().includes("done"))
 
           expect(standIn.tries).toHaveLength(before + 1)
@@ -158,7 +183,7 @@ for (const { host, as } of HOSTS) {
 
       test(`${name} that waits holds up no other mail, which shows in its order`, async () => {
         const standIn = directReplyStandIn(() => "unavailable", COMMAND)
-        const { relay, shown } = await start(await machineOf(host), standIn)
+        const { relay, shown } = await startOnFakeClock(await machineOf(host), standIn)
         const labels = ["one", "two", "three"]
 
         const waiting = relay(raw)
@@ -192,7 +217,7 @@ for (const { host, as } of HOSTS) {
 
     test("an answer that waits costs Dispatch no more than one request a minute", async () => {
       const standIn = directReplyStandIn(() => "unavailable")
-      const { relay } = await start(await machineOf(host), standIn)
+      const { relay } = await startOnFakeClock(await machineOf(host), standIn)
 
       relay(SIDE_QUESTION)
       await firstTry(standIn)
@@ -209,6 +234,7 @@ for (const { host, as } of HOSTS) {
 
       const answers = relay(SIDE_QUESTION)
       await passUntil("the relay's done", () => answers().includes("done"))
+      await fakeClock()
       await pass(2 * MINUTE)
 
       expect(standIn.tries).toHaveLength(1)
@@ -225,7 +251,7 @@ for (const { host, as } of HOSTS) {
       test(`a session that ${ending} before Dispatch refuses its answer is told nothing, and records nothing`, async () => {
         const machine = await machineOf(host)
         const standIn = directReplyStandIn(() => "unavailable")
-        const session = await start(machine, standIn)
+        const session = await startOnFakeClock(machine, standIn)
 
         session.relay(SIDE_QUESTION)
         await firstTry(standIn)
@@ -241,14 +267,16 @@ for (const { host, as } of HOSTS) {
     test("a command whose session ended in an outage is answered by the next one with its saved outcome, and does not run again", async () => {
       const machine = await machineOf(host)
       const standIn = directReplyStandIn(() => "unavailable", COMMAND)
-      const ended = await start(machine, standIn)
+      const ended = await startOnFakeClock(machine, standIn)
       ended.relay(COMMAND_POST)
       await firstTry(standIn)
       await pass(2 * MINUTE)
-      await passThrough("the session's end", ended.end())
+      const stopped = passThrough("the session's end", ended.end())
+      await pass(3_000)
+      await stopped
       const tried = standIn.tries.length
 
-      jest.useRealTimers()
+      await realClock()
       const next = await start(machine, standIn)
       standIn.answers = () => "stored"
       const answers = next.relay(COMMAND_POST, 1, 2)
@@ -263,18 +291,21 @@ for (const { host, as } of HOSTS) {
     test("a side question whose session ended in an outage is answered by the next one with its saved answer, and is not asked again", async () => {
       const machine = await machineOf(host)
       const standIn = directReplyStandIn(() => "unavailable")
-      const ended = await start(machine, standIn)
+      const ended = await startOnFakeClock(machine, standIn)
       ended.relay(SIDE_QUESTION)
       await firstTry(standIn)
       await pass(2 * MINUTE)
-      await passThrough("the session's end", ended.end())
+      const stopped = passThrough("the session's end", ended.end())
+      await pass(3_000)
+      await stopped
       standIn.answers = () => "stored"
       const tried = standIn.tries.length
 
-      jest.useRealTimers()
+      await realClock()
       const next = await start(machine, standIn)
       const answers = next.relay(SIDE_QUESTION, 1, 2)
       await passUntil("the relay's done", () => answers().includes("done"))
+      await fakeClock()
       await pass(MINUTE)
 
       expect(next.asked()).toBe(0)
@@ -288,20 +319,25 @@ for (const { host, as } of HOSTS) {
       const standIn = directReplyStandIn(() => "refused", COMMAND)
       const killed = await start(machine, standIn)
       const toldAtRecord: number[] = []
-      machine.refusesCompletion = () => toldAtRecord.push(killed.notices().length)
+      killed.refuseCompletions(() => {
+        toldAtRecord.push(killed.notices().length)
+      })
       killed.relay(COMMAND_POST)
       await passUntil("the record's first try", () => toldAtRecord.length > 0)
       await passThrough("the process's end", killed.end())
+      await passUntil(
+        "the killed session's records to write again",
+        () => killed.writesAfterKill() > 0,
+      )
       expect(toldAtRecord[0]).toBe(1)
       expect(await machine.completions()).toEqual([])
       const tried = standIn.tries.length
 
-      machine.refusesCompletion = undefined
       standIn.answers = () => "stored"
-      jest.useRealTimers()
       const next = await start(machine, standIn)
       const answers = next.relay(COMMAND_POST, 1, 2)
       await passUntil("the relay's done", () => answers().includes("done"))
+      await passUntil("the next session's try", () => standIn.tries.length > tried)
 
       expect(standIn.tries).toHaveLength(tried + 1)
       expect(bodies(standIn).at(-1)).toBe(outcomeOf(host))
@@ -314,9 +350,9 @@ for (const { host, as } of HOSTS) {
       "an answer that %s is recorded only once the notice's own row is in the conversation",
       async (answer, recorded) => {
         const machine = await machineOf(host)
-        const row = Promise.withResolvers<void>()
+        const row = gate()
         machine.rowsWait = row.promise
-        const { notices, relay } = await start(
+        const { notices, relay } = await startOnFakeClock(
           machine,
           directReplyStandIn(() => answer),
         )
@@ -328,6 +364,7 @@ for (const { host, as } of HOSTS) {
         expect(await machine.completions()).toEqual([])
 
         row.resolve()
+        await pass(2_000)
         await passUntil("the relay's done", () => answers().includes("done"))
         expect(await machine.completions()).toEqual([recorded])
         expect(notices()).toHaveLength(1)
@@ -337,15 +374,17 @@ for (const { host, as } of HOSTS) {
     test("a notice whose row a kill stopped is told by the next session", async () => {
       const machine = await machineOf(host)
       const standIn = directReplyStandIn(() => "refused", COMMAND)
-      machine.rowsWait = Promise.withResolvers<void>().promise
-      const killed = await start(machine, standIn)
+      machine.rowsWait = gate().promise
+      const killed = await startOnFakeClock(machine, standIn)
       killed.relay(COMMAND_POST)
       await passUntil("the notice", () => killed.notices().length > 0)
       await pass(MINUTE)
-      await passThrough("the process's end", killed.end())
+      const stopped = passThrough("the process's end", killed.end())
+      await pass(3_000)
+      await stopped
 
       machine.rowsWait = undefined
-      jest.useRealTimers()
+      await realClock()
       const next = await start(machine, standIn)
       const answers = next.relay(COMMAND_POST, 1, 2)
       await passUntil("the relay's done", () => answers().includes("done"))
@@ -357,27 +396,52 @@ for (const { host, as } of HOSTS) {
       const machine = await machineOf(host)
       const standIn = directReplyStandIn(() => "refused", COMMAND)
       let refusals = 0
-      machine.refusesCompletion = () => {
-        refusals += 1
-      }
       const killed = await start(machine, standIn)
+      killed.refuseCompletions(() => {
+        refusals += 1
+      })
       killed.relay(COMMAND_POST)
       await passUntil("the record's first try", () => refusals > 0)
       await passThrough("the process's end", killed.end())
+      await passUntil(
+        "the killed session's records to write again",
+        () => killed.writesAfterKill() > 0,
+      )
+      expect(await machine.completions()).toEqual([])
       expect(killed.notices()).toHaveLength(1)
       const tried = standIn.tries.length
 
-      machine.refusesCompletion = undefined
-      jest.useRealTimers()
       const next = await start(machine, standIn)
       const answers = next.relay(COMMAND_POST, 1, 2)
       await passUntil("the relay's done", () => answers().includes("done"))
-
-      expect(standIn.tries.length).toBeGreaterThan(tried)
+      await passUntil("the next session's try", () => standIn.tries.length > tried)
+      await until("the record of the refusal", async () =>
+        (await machine.completions()).includes("failed"),
+      )
       expect(next.notices()).toEqual([])
     })
   })
 }
+
+test.each(["Codex", "Claude Code"] as const)(
+  "a %s completion whose save waits on the records lock under the fake clock lets a second of it pass once the lock is free",
+  async (host) => {
+    const { machine, holdLockBefore, lockWaits } = await machineWithLockHolder(host)
+    const session = await startOnFakeClock(
+      machine,
+      directReplyStandIn(() => "stored"),
+    )
+    const lock = holdLockBefore("completion")
+    const answers = session.relay(SIDE_QUESTION)
+    await passThrough("the records lock to be held", lock.held)
+    await passUntil("the completion to wait for the records lock", () => lockWaits() > 0)
+    const passed = pass(1_000)
+    await passThrough("the records lock to be free", lock.release())
+    await passThrough("a second of the fake clock", passed)
+    await passUntil("the relay's done", () => answers().includes("done"))
+    expect(await machine.completions()).toEqual(["answered-side-question"])
+  },
+)
 
 test.each([
   { what: "side question", raw: SIDE_QUESTION, ranBefore: 1 },
@@ -387,8 +451,8 @@ test.each([
   async ({ raw, ranBefore }) => {
     const machine = await machineOf("Claude Code")
     const standIn = directReplyStandIn(() => "refused", COMMAND)
-    machine.rowsWait = Promise.withResolvers<void>().promise
-    const killed = await start(machine, standIn)
+    machine.rowsWait = gate().promise
+    const killed = await startOnFakeClock(machine, standIn)
     const answers = killed.relay(raw)
     await passUntil("the notice", () => killed.notices().length > 0)
     const [notice] = killed.notices()
@@ -403,10 +467,12 @@ test.each([
     expect(killed.notices()).toHaveLength(1)
     expect(answers()).not.toContain("done")
     expect(await machine.completions()).toEqual([])
-    await passThrough("the process's end", killed.end())
+    const stopped = passThrough("the process's end", killed.end())
+    await pass(3_000)
+    await stopped
 
     machine.rowsWait = undefined
-    jest.useRealTimers()
+    await realClock()
     const next = await start(machine, standIn)
     const again = next.relay(raw, 1, 2)
     await passUntil("the relay's done", () => again().includes("done"))
@@ -432,8 +498,8 @@ for (const linked of [true, false]) {
 test("the notice of a refused outcome waits at the bridge for the running turn as no person's message, and the outcome is recorded after it", async () => {
   const machine = await machineOf("Claude Code")
   const standIn = directReplyStandIn(() => "refused", COMMAND)
-  const openTurn = Promise.withResolvers<void>()
-  const { atBridge, notices, relay } = await start(machine, standIn, {
+  const openTurn = gate()
+  const { atBridge, notices, relay } = await startOnFakeClock(machine, standIn, {
     inPane: true,
     turnEnd: openTurn.promise,
   })
@@ -485,14 +551,13 @@ test("a pane that ends while the notice of a refused outcome waits at the bridge
   const standIn = directReplyStandIn(() => "refused", COMMAND)
   const ended = await start(machine, standIn, {
     inPane: true,
-    turnEnd: Promise.withResolvers<void>().promise,
+    turnEnd: gate().promise,
   })
   ended.relay(COMMAND_POST)
   await passUntil("the notice at the bridge", () => ended.atBridge.length > 0)
   await passThrough("the session's end", ended.end())
   expect(await machine.completions()).toEqual([])
 
-  jest.useRealTimers()
   const next = await start(machine, standIn, { inPane: true })
   const answers = next.relay(COMMAND_POST, 1, 2)
   await passUntil("the relay's done", () => answers().includes("done"))
@@ -503,8 +568,8 @@ test("a pane that ends while the notice of a refused outcome waits at the bridge
 test("a sign-in notice behind a turn that does not end, on the bridge, holds up no try, and the answer is stored once the sign-in is back", async () => {
   const machine = await machineOf("Claude Code")
   const standIn = directReplyStandIn(() => "not signed in")
-  const openTurn = Promise.withResolvers<void>()
-  const { notices, relay } = await start(machine, standIn, {
+  const openTurn = gate()
+  const { notices, relay } = await startOnFakeClock(machine, standIn, {
     inPane: true,
     turnEnd: openTurn.promise,
   })
@@ -517,6 +582,7 @@ test("a sign-in notice behind a turn that does not end, on the bridge, holds up 
   expect(standIn.tries.length).toBeGreaterThan(before)
 
   standIn.answers = () => "stored"
+  await pass(MINUTE)
   await passUntil("the relay's done", () => answers().includes("done"))
   expect(standIn.tries.at(-1)?.body).toBe(ANSWER)
   expect(await machine.completions()).toEqual(["answered-side-question"])
@@ -537,6 +603,7 @@ for (const unread of [1, 3]) {
 
     const answers = relay(SIDE_QUESTION)
     await passUntil("the relay's done", () => answers().includes("done"))
+    await fakeClock()
     await pass(MINUTE)
 
     expect(notices()).toEqual([{ as: "turn", text: expect.stringContaining(ANSWER) }])
@@ -548,7 +615,9 @@ for (const unread of [1, 3]) {
 test("a Codex session that ends while its transcript is unread gets no further try of the notice, and records nothing", async () => {
   const machine = await machineOf("Codex")
   const standIn = directReplyStandIn(() => "refused")
-  const { identity, notices, reads, relay } = await start(machine, standIn, { unread: 100 })
+  const { identity, notices, reads, relay } = await startOnFakeClock(machine, standIn, {
+    unread: 100,
+  })
 
   relay(SIDE_QUESTION)
   await turnsUntil("the first try of the notice", () => reads() > 0)
@@ -563,9 +632,9 @@ test("a Codex session that ends while its transcript is unread gets no further t
 test("a refused word that a command still runs brings no notice, and its refused outcome brings one", async () => {
   const body = "/compact keep the plan"
   const outcome = "Done: 42 entries."
-  const running = Promise.withResolvers<string>()
+  const running = gate("")
   const standIn = directReplyStandIn(() => "refused", body)
-  const { notices, ran, relay } = await start(await machineOf("Claude Code"), standIn, {
+  const { notices, ran, relay } = await startOnFakeClock(await machineOf("Claude Code"), standIn, {
     runCommand: () => running.promise,
   })
 
@@ -604,7 +673,7 @@ async function throughRouteWaits(
 describe("an answer that Dispatch did not store, in Claude Code without host records", () => {
   test("a side question's answer is told after the last try, once and with no turn, with the command of its card", async () => {
     const standIn = directReplyStandIn(() => "older build")
-    const { notices, relay } = await start(machineWithoutRecords(), standIn)
+    const { notices, relay } = await startOnFakeClock(machineWithoutRecords(), standIn)
 
     relay(SIDE_QUESTION)
     await throughRouteWaits(standIn, 1, () => expect(notices()).toEqual([]))
@@ -623,7 +692,7 @@ describe("an answer that Dispatch did not store, in Claude Code without host rec
 
   test("an answer to a post in the form of a message is told after Dispatch refused it, with the command of its card", async () => {
     const standIn = directReplyStandIn(() => "unknown post")
-    const { notices, relay } = await start(machineWithoutRecords(), standIn)
+    const { notices, relay } = await startOnFakeClock(machineWithoutRecords(), standIn)
     const raw = asMessageFrame(SIDE_QUESTION)
 
     relay(raw)
@@ -640,7 +709,7 @@ describe("an answer that Dispatch did not store, in Claude Code without host rec
 
   test("an answer that a later try stores brings no notice", async () => {
     const standIn = directReplyStandIn((attempt) => (attempt === 1 ? "unavailable" : "stored"))
-    const { notices, relay } = await start(machineWithoutRecords(), standIn)
+    const { notices, relay } = await startOnFakeClock(machineWithoutRecords(), standIn)
 
     relay(SIDE_QUESTION)
     await turnsUntil("the first try", () => standIn.tries.length === 1)
@@ -655,7 +724,7 @@ describe("an answer that Dispatch did not store, in Claude Code without host rec
   // If this test fails because it is brittle, delete it.
   test("an answer whose write landed is said to be stored perhaps, with the command that reads the conversation", async () => {
     const standIn = directReplyStandIn(() => "landed")
-    const { notices, relay } = await start(machineWithoutRecords(), standIn)
+    const { notices, relay } = await startOnFakeClock(machineWithoutRecords(), standIn)
 
     relay(SIDE_QUESTION)
     await turnsUntil("the notice", () => notices().length > 0)
@@ -672,7 +741,7 @@ describe("an answer that Dispatch did not store, in Claude Code without host rec
 
   test("a command's outcome is told with the command after the last try", async () => {
     const standIn = directReplyStandIn(() => "older build", COMMAND)
-    const { notices, relay } = await start(machineWithoutRecords(), standIn)
+    const { notices, relay } = await startOnFakeClock(machineWithoutRecords(), standIn)
 
     relay(COMMAND_POST)
     await throughRouteWaits(standIn, 1, () => expect(notices()).toEqual([]))
@@ -691,7 +760,7 @@ describe("an answer that Dispatch did not store, in Claude Code without host rec
   for (const [ending, end] of ENDINGS) {
     test(`a session that ${ending} before the last try is told nothing`, async () => {
       const standIn = directReplyStandIn(() => "older build")
-      const session = await start(machineWithoutRecords(), standIn)
+      const session = await startOnFakeClock(machineWithoutRecords(), standIn)
 
       session.relay(SIDE_QUESTION)
       await turnsUntil("the first try", () => standIn.tries.length === 1)
@@ -707,10 +776,14 @@ describe("an answer that Dispatch did not store, in Claude Code without host rec
   for (const linked of [true, false]) {
     test(`an idle pane with ${linked ? "a" : "no"} link to the mod gets the notice as a queued card, once`, async () => {
       const standIn = directReplyStandIn(() => "older build")
-      const { heldRows, notices, relay } = await start(machineWithoutRecords(), standIn, {
-        inPane: true,
-        linked,
-      })
+      const { heldRows, notices, relay } = await startOnFakeClock(
+        machineWithoutRecords(),
+        standIn,
+        {
+          inPane: true,
+          linked,
+        },
+      )
 
       relay(SIDE_QUESTION)
       await throughRouteWaits(standIn, 1, () => expect(notices()).toEqual([]))
@@ -724,8 +797,8 @@ describe("an answer that Dispatch did not store, in Claude Code without host rec
 
   test("a pane gets the notice of an answer lost during a turn once, when the bridge hands it over after the turn", async () => {
     const standIn = directReplyStandIn(() => "older build")
-    const running = Promise.withResolvers<void>()
-    const { heldRows, notices, relay } = await start(machineWithoutRecords(), standIn, {
+    const running = gate()
+    const { heldRows, notices, relay } = await startOnFakeClock(machineWithoutRecords(), standIn, {
       inPane: true,
       turnEnd: running.promise,
     })
@@ -746,9 +819,9 @@ describe("an answer that Dispatch did not store, in Claude Code without host rec
   test("a lost word that a command still runs brings no notice, and its lost outcome brings one", async () => {
     const body = "/compact keep the plan"
     const outcome = "Done: 42 entries."
-    const running = Promise.withResolvers<string>()
+    const running = gate("")
     const standIn = directReplyStandIn(() => "older build", body)
-    const { notices, ran, relay } = await start(machineWithoutRecords(), standIn, {
+    const { notices, ran, relay } = await startOnFakeClock(machineWithoutRecords(), standIn, {
       runCommand: () => running.promise,
     })
 

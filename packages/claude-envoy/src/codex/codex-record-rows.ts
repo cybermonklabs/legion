@@ -519,11 +519,20 @@ export function createCodexRecordRows(options: {
       value: { journalId: binding.journalId, incarnation: `codex-thread:${binding.sessionId}` },
     }),
     close: async (): Promise<void> => {
-      await inTurn(async () => {
+      const closing = await inTurn(async () => {
         closed = true
-        await Promise.allSettled([...held.values()].map(({ file }) => file.close()))
+        const closes = await Promise.allSettled([...held.values()].map(({ file }) => file.close()))
         held.clear()
+        return closes.flatMap((close) => (close.status === "rejected" ? [close.reason] : []))
       })
+      if (closing.kind !== "found") throw new Error(closing.reason)
+      const failures = closing.value
+      if (failures.length > 1)
+        throw new AggregateError(
+          failures,
+          `${failures.length} rollout files did not close: ${failures.map(messageFor).join("; ")}`,
+        )
+      if (failures.length === 1) throw failures[0]
     },
   }
 }

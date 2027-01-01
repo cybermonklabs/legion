@@ -5,10 +5,13 @@ import {
   directReplyStandIn,
 } from "@legion/envoy-client/test/direct-reply-stand-in"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { SESSION, useAnsweringSessions } from "./answering-session"
 import { personPostFrame } from "./dispatch-frames"
 
-const { machineOf, passUntil, start } = useAnsweringSessions()
+const { fakeClock, machineOf, pass, passUntil, start } = useAnsweringSessions()
+const passOnUntil = (what: string, done: () => boolean): Promise<void> =>
+  turnsUntil(what, done, { turn: () => pass(1_000) })
 
 const WORDS = "Ship it."
 const POST = personPostFrame({
@@ -63,6 +66,7 @@ for (const outage of [401, 503, "no answer"] as const) {
     test(`a managed Codex worker shows a person's words once after ${TRIES} deliveries while Dispatch gives ${outage} to ${answersReads ? "each take" : "every request"}`, async () => {
       const machine = await machineOf("Codex")
       const { standIn, state, takeKeys } = takingStandIn()
+      await fakeClock()
       const { relay, shown } = await start(machine, standIn, { managed: true })
 
       Object.assign(state, { outage, answersReads })
@@ -70,7 +74,7 @@ for (const outage of [401, 503, "no answer"] as const) {
       const counted: string[] = []
       for (let delivered = 1; delivered <= TRIES; delivered += 1) {
         const answers = relay(POST, 1, delivered)
-        await passUntil(`the relay's answer to delivery ${delivered}`, settledIn(answers))
+        await passOnUntil(`the relay's answer to delivery ${delivered}`, settledIn(answers))
         given.push(answers().at(-1) ?? "")
         counted.push(...answers().filter((answer) => answer === "refused:busy"))
       }
@@ -79,7 +83,7 @@ for (const outage of [401, 503, "no answer"] as const) {
 
       state.outage = undefined
       const answers = relay(POST, 1, TRIES + 1)
-      await passUntil("the words", () => shown.length > 0)
+      await passOnUntil("the words", () => shown.length > 0)
       expect(shown).toEqual([{ as: "turn", text: WORDS }])
       expect(answers()).not.toContain("nak")
       expect(new Set(takeKeys).size).toBe(1)

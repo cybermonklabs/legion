@@ -451,7 +451,13 @@ export function useScratchState(): TemporaryDirectoryMaker {
   return temporaryDirectories("claude-envoy-state")
 }
 
-export function storeCalls() {
+export interface StoreCalls {
+  readonly areOver: () => boolean
+  readonly during: <T>(call: Promise<T>) => Promise<T>
+  of<Records extends object>(records: Records): Records
+}
+
+export function storeCalls(): StoreCalls {
   let open = 0
   const during = async <T>(call: Promise<T>): Promise<T> => {
     open += 1
