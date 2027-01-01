@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/notice/schedule.go b/packages/envoy/internal/fanout/notice/schedule.go
 --- a/packages/envoy/internal/fanout/notice/schedule.go
 +++ b/packages/envoy/internal/fanout/notice/schedule.go
-@@ -142,7 +142,7 @@
+@@ -165,7 +165,7 @@
  
  func (s *schedule) passed(now time.Time, logSeq uint64, storedAt int64) {
  	s.place = logSeq

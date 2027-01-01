@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/notice/notice.go b/packages/envoy/internal/fanout/notice/notice.go
 --- a/packages/envoy/internal/fanout/notice/notice.go
 +++ b/packages/envoy/internal/fanout/notice/notice.go
-@@ -213,9 +213,6 @@
+@@ -277,9 +277,6 @@
  }
  
  func (n *Notices) isAbsent(ctx context.Context, service func() ReadService, session string) bool {
