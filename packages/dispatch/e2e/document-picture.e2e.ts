@@ -606,6 +606,7 @@ test("pending picture: the keyboard reaches Retry in the new issue page's docume
     .getByRole("button", { exact: true, name: "Retry" });
   await expect(retry).toBeVisible();
 
+  await page.keyboard.press("Control+m");
   await page.keyboard.press("Shift+Tab");
   await expect(retry).toBeFocused();
   await page.keyboard.press("Enter");
