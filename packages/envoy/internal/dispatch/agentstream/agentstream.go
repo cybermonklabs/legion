@@ -27,7 +27,7 @@ type Source interface {
 	History(ctx context.Context, sessionID, before string) (Frame, error)
 	Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error)
 	Watch(sessionID string) error
-	Disconnected() <-chan struct{}
+	Disconnected(sessionID string) <-chan struct{}
 }
 
 var ErrNoResponder = errors.New("agent stream: no responder on the session's control subject")
@@ -112,7 +112,7 @@ func NewNATS(conn *nats.Conn) *NATS {
 	return &NATS{conn: conn}
 }
 
-func (n *NATS) Disconnected() <-chan struct{} {
+func (n *NATS) Disconnected(string) <-chan struct{} {
 	return bus.CurrentLife(n.conn)
 }
 
