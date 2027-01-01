@@ -394,10 +394,7 @@ func ask[T any](ctx context.Context, r *Reader, request func(context.Context) (T
 	if deadline, ok := ctx.Deadline(); ok && r.dial != nil {
 		limit = min(limit, time.Until(deadline)/2)
 	}
-	answer, err := unanswered.Ask(ctx, limit, func(ctx context.Context) (T, error) {
-		value, _, err := bus.Bounded(ctx, nil, func() (T, error) { return request(ctx) })
-		return value, err
-	})
+	answer, err := unanswered.Ask(ctx, limit, request)
 	if r.dial == nil || !unanswered.Is(err) {
 		return answer, err
 	}
