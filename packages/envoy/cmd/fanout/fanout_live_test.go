@@ -40,6 +40,7 @@ func TestEveryCounterStandsAtZeroBeforeItsFirstEvent(t *testing.T) {
 		`envoy_fanout_openings_refused_total{login="fanout",reason="hub"}`,
 		`envoy_fanout_openings_refused_total{login="fanout-answer",reason="no_end"}`,
 		`envoy_fanout_hub_refused{login="fanout"}`,
+		`envoy_fanout_hub_unlisted{servers="log"}`,
 		`envoy_fanout_slice_untaken{partition="0"}`,
 		`envoy_fanout_partition_faults_total{partition="7",fault="place_lost"}`,
 	} {
