@@ -10,17 +10,6 @@
         }
       ]
     },
-    "delivery": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/DeliverySettingsInput"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Replaces the delivery timeline's settings. null removes them, so none are stored."
-    },
     "new_issue": {
       "anyOf": [
         {

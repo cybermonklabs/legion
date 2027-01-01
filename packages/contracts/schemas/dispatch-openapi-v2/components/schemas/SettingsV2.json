@@ -12,22 +12,10 @@
       ],
       "description": "What the secrets broker serves, or null when it does not answer. Each member is false on a Dispatch with no broker."
     },
-    "delivery": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/DeliverySettings"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "The delivery timeline's settings, or null when none are stored. For a caller who does not see every project last_error is one fixed sentence and last_event_at is null."
-    },
     "left_out": {
       "description": "The parts that the caller may not see, which the answer does not hold.",
       "items": {
         "enum": [
-          "delivery",
           "credential_broker",
           "push"
         ],

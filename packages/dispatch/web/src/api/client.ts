@@ -92,8 +92,6 @@ import type {
   CommentWithTrees,
   CreateArtifactInput,
   CredentialCapabilities,
-  DeliverySettings,
-  DeliverySettingsInput,
   DispatchEvent,
   DispatchUser,
   DuplicateCandidate,
@@ -2508,15 +2506,12 @@ export class DispatchApiClient {
     return this.read("/api/v2/settings", {});
   }
 
-  async getDeliverySettings(): Promise<DeliverySettings | null> {
-    return settingsPart(await this.getSettings(), "delivery");
+  getDeliverySettings() {
+    return this.read("/api/v2/settings/delivery", {});
   }
 
-  async putDeliverySettings(
-    delivery: DeliverySettingsInput,
-    bounds: WriteBounds
-  ): Promise<DeliverySettings | null> {
-    return settingsPart(await this.patch("/api/v2/settings", {}, { delivery }, bounds), "delivery");
+  putDeliverySettings(input: Body<"/api/v2/settings/delivery", "put">, bounds: WriteBounds) {
+    return this.put("/api/v2/settings/delivery", {}, input, bounds);
   }
 
   getLegionDaemon(project: string) {

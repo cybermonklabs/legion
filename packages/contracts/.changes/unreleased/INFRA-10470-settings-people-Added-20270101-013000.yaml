@@ -1,8 +1,7 @@
 kind: Added
 body: |-
   The OpenAPI document and the generated types hold `GET` and `PATCH /api/v2/settings`, `GET /api/v2/people` and
-  `PATCH /api/v2/people/{email}`. The body of `PUT /api/v2/settings/delivery` is now the schema
-  `PutDeliverySettingsInput`; `DeliverySettingsInput` is the same settings without `actor`.
+  `PATCH /api/v2/people/{email}`.
 time: 2027-01-01T01:30:00Z
 custom:
   Issue: INFRA-10470

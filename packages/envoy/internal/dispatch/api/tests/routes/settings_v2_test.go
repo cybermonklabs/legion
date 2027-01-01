@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -42,17 +41,6 @@ func settingsCallers(t *testing.T, rig *testserver.BrokerTokenRig) []testserver.
 	t.Helper()
 	return append(rig.AddressCallers(t, apitest.SightControl, apitest.SightRestricted, apitest.SightSeen),
 		rig.PersonCaller("a person off the private project", apitest.SightOutsider))
-}
-
-func seedDeliverySettings(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := delivery.PutSettings(t.Context(), database.Pool, delivery.DeliverySettings{
-		DeployRepo: "legion/arch", DeployWorkflowPath: ".github/workflows/deploy.yaml", ProductionJobNames: []string{"deploy"},
-		PRChecksWorkflowPath: ".github/workflows/ci.yaml", PopulationAuthors: []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "test"}); err != nil {
-		t.Fatalf("store the delivery settings: %v", err)
-	}
-	apitest.SeedExec(t, database, "record a reconcile's error", `update delivery_settings set last_event_at = now(), last_error = 'HIDDEN-1 failed' where singleton`)
 }
 
 func settingsRefusal(t *testing.T, response *httptest.ResponseRecorder) string {
@@ -80,7 +68,6 @@ func settingsOf(t *testing.T, what string, response *httptest.ResponseRecorder) 
 type oldSettingsRead struct{ part, path string }
 
 var oldSettingsReads = []oldSettingsRead{
-	{"delivery", "/api/v2/settings/delivery"},
 	{"new_issue", "/api/v2/settings/new-issue"},
 	{"text_model", "/api/v2/settings/text-model"},
 	{"credential_broker", "/api/v2/settings/credential-broker"},
@@ -138,7 +125,6 @@ func TestTheSettingsAnswerEachPartAsItsOldRouteDid(t *testing.T) {
 		}
 	}
 	t.Run("nothing stored", compare)
-	seedDeliverySettings(t, f.Rig.Database)
 	apitest.RequireTaken(t, "store the new-issue settings", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPut, "/api/v2/settings/new-issue",
 		map[string]any{"label": "intake", "session": apitest.SightHiddenSession}, apitest.SightControl), http.StatusOK)
 	t.Run("everything stored", compare)
@@ -187,29 +173,9 @@ type settingsChange struct {
 	old, patch         map[string]any
 }
 
-func deliveryBody(changes map[string]any) map[string]any {
-	body := map[string]any{
-		"deploy_repo": "legion/arch", "deploy_workflow_path": ".github/workflows/deploy.yaml",
-		"production_job_names": []string{" deploy "}, "pr_checks_workflow_path": ".github/workflows/ci.yaml",
-		"population_authors": []string{"octocat"}, "staging_e2e_job_name": " e2e ",
-	}
-	for name, value := range changes {
-		if value == nil {
-			delete(body, name)
-			continue
-		}
-		body[name] = value
-	}
-	return body
-}
-
 func settingsChanges() []settingsChange {
 	newIssue := func(name string, body map[string]any) settingsChange {
 		return settingsChange{name, http.MethodPut, "/api/v2/settings/new-issue", body, map[string]any{"new_issue": body}}
-	}
-	ofDelivery := func(name string, changes map[string]any) settingsChange {
-		body := deliveryBody(changes)
-		return settingsChange{name, http.MethodPut, "/api/v2/settings/delivery", body, map[string]any{"delivery": body}}
 	}
 	return []settingsChange{
 		newIssue("new-issue defaults", map[string]any{"label": " intake ", "session": "planner"}),
@@ -221,16 +187,6 @@ func settingsChanges() []settingsChange {
 		newIssue("new-issue defaults with a session that is none", map[string]any{"label": "", "session": "no session"}),
 		newIssue("new-issue defaults with a number for a label", map[string]any{"label": 1, "session": ""}),
 		{"new-issue defaults' removal", http.MethodDelete, "/api/v2/settings/new-issue", map[string]any{}, map[string]any{"new_issue": nil}},
-		ofDelivery("delivery", nil),
-		ofDelivery("delivery with no authors", map[string]any{"population_authors": []string{}}),
-		ofDelivery("delivery with no authors' member", map[string]any{"population_authors": nil}),
-		ofDelivery("delivery with no jobs", map[string]any{"production_job_names": []string{}}),
-		ofDelivery("delivery with a job named twice", map[string]any{"production_job_names": []string{"deploy", " deploy"}}),
-		ofDelivery("delivery with a blank workflow", map[string]any{"deploy_workflow_path": " "}),
-		ofDelivery("delivery with no repository", map[string]any{"deploy_repo": "arch"}),
-		ofDelivery("delivery with a repository that Dispatch cannot read", map[string]any{"deploy_repo": "legion/unknown"}),
-		ofDelivery("delivery with a workflow that does not exist", map[string]any{"pr_checks_workflow_path": "missing.yaml"}),
-		ofDelivery("delivery with text for its jobs", map[string]any{"production_job_names": "deploy"}),
 	}
 }
 
@@ -238,8 +194,7 @@ func storedSettings(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var stored string
 	if err := database.Pool.QueryRow(context.Background(), `
-		select coalesce((select (to_jsonb(s) - 'updated_at')::text from new_issue_settings s), 'none') || ' ' ||
-			coalesce((select (to_jsonb(s) - 'updated_at')::text from delivery_settings s), 'none')
+		select coalesce((select (to_jsonb(s) - 'updated_at')::text from new_issue_settings s), 'none')
 	`).Scan(&stored); err != nil {
 		t.Fatalf("read the stored settings: %v", err)
 	}
@@ -249,19 +204,13 @@ func storedSettings(t *testing.T, database *store.Store) string {
 func clearSettings(t *testing.T, database *store.Store) {
 	t.Helper()
 	apitest.SeedExec(t, database, "clear the new-issue settings", `delete from new_issue_settings`)
-	apitest.SeedExec(t, database, "clear the delivery settings", `delete from delivery_settings`)
 }
 
 func newSettingsWriteRig(t *testing.T) *testserver.SightFixture {
 	t.Helper()
-	fake := apitest.TwoSourceFake()
-	fake.Workflows = map[string]string{
-		".github/workflows/deploy.yaml": ".github/workflows/deploy.yaml",
-		".github/workflows/ci.yaml":     ".github/workflows/ci.yaml",
-	}
-	options := testserver.ArchitectureAppOptions(t, fake)
-	options.PushPublicKey, options.NewIssueLabel = settingsPushKey, "environment"
-	return testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, options), nil)
+	return testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+		PushPublicKey: settingsPushKey, NewIssueLabel: "environment",
+	}), nil)
 }
 
 func TestAPatchOfTheSettingsWritesAndRefusesAsTheOldWritesDid(t *testing.T) {
@@ -300,72 +249,58 @@ func TestAPatchOfTheSettingsWritesAndRefusesAsTheOldWritesDid(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"new-issue defaults", "new-issue defaults' removal", "delivery"} {
+	for _, name := range []string{"new-issue defaults", "new-issue defaults' removal"} {
 		if written[name] < 3 {
 			t.Errorf("%d callers wrote %s, want a person, another person and a settings token at least", written[name], name)
 		}
 	}
 }
 
-func TestANullInAPatchOfTheSettingsGivesThePartItsDefault(t *testing.T) {
+func TestANullInAPatchOfTheSettingsGivesNewIssueItsDefault(t *testing.T) {
 	t.Parallel()
 	f := newSettingsWriteRig(t)
-	database := f.Rig.Database
-	patch := func(body map[string]any) *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPatch, settingsPath, body, apitest.SightControl)
+	for _, step := range []struct {
+		name  string
+		value any
+		want  string
+	}{
+		{"set new_issue", map[string]any{"label": "intake", "session": ""}, `{"label":"intake","session":""}`},
+		{"set new_issue to null", nil, `{"label":"environment","session":""}`},
+		{"set new_issue to null again", nil, `{"label":"environment","session":""}`},
+	} {
+		parts, _ := settingsOf(t, step.name, apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPatch, settingsPath,
+			map[string]any{"new_issue": step.value}, apitest.SightControl))
+		if got := string(parts["new_issue"]); got != step.want {
+			t.Errorf("%s: new_issue is %s, want %s", step.name, got, step.want)
+		}
 	}
-	both := map[string]any{"new_issue": map[string]any{"label": "intake", "session": ""}, "delivery": deliveryBody(nil)}
-	parts, _ := settingsOf(t, "set both parts", patch(both))
-	if string(parts["new_issue"]) != `{"label":"intake","session":""}` || string(parts["delivery"]) == "null" {
-		t.Fatalf("after a write of both parts the settings are %s", parts)
-	}
-	apitest.SeedExec(t, database, "record the reconcile's progress", `insert into delivery_reconcile_progress (step, scope, through) values ('runs', 'legion/arch', now())`)
-	parts, _ = settingsOf(t, "set new_issue to null", patch(map[string]any{"new_issue": nil}))
-	if string(parts["new_issue"]) != `{"label":"environment","session":""}` || string(parts["delivery"]) == "null" {
-		t.Errorf("after new_issue null the settings are %s, want the environment's label beside the stored delivery", parts)
-	}
-	parts, _ = settingsOf(t, "set delivery to null", patch(map[string]any{"delivery": nil}))
-	if string(parts["delivery"]) != "null" {
-		t.Errorf("after delivery null the settings hold %s", parts["delivery"])
-	}
-	if left := apitest.CountRows(t, database, `select count(*) from delivery_reconcile_progress`); left != 0 {
-		t.Errorf("%d rows of the reconcile's progress are left of settings that are gone", left)
-	}
-	settingsOf(t, "set delivery to null again", patch(map[string]any{"delivery": nil}))
 }
 
-func TestAPatchOfTheSettingsWritesEveryPartOrNone(t *testing.T) {
+func TestAPatchOfTheSettingsThatNamesAnythingElseWritesNothing(t *testing.T) {
 	t.Parallel()
 	f := newSettingsWriteRig(t)
-	good := map[string]any{"new_issue": map[string]any{"label": "intake", "session": ""}, "delivery": deliveryBody(nil)}
-	with := func(name string, value any) map[string]any {
-		body := maps.Clone(good)
-		body[name] = value
-		return body
-	}
+	newIssue := map[string]any{"label": "intake", "session": ""}
+	beside := func(name string, value any) map[string]any { return map[string]any{"new_issue": newIssue, name: value} }
 	for _, refused := range []struct {
 		name string
 		body map[string]any
-		code string
 	}{
-		{"a label that no issue carries", map[string]any{"new_issue": map[string]any{"label": strings.Repeat("x", contracts.IssueLabelMax+1), "session": ""}, "delivery": good["delivery"]}, "INVALID_BODY"},
-		{"a workflow that does not exist", map[string]any{"new_issue": good["new_issue"], "delivery": deliveryBody(map[string]any{"deploy_workflow_path": "missing.yaml"})}, "DELIVERY_SETTINGS_INPUT"},
-		{"no part", map[string]any{}, "INVALID_BODY"},
-		{"both parts beside text_model", with("text_model", map[string]any{"model_configured": true}), "INVALID_BODY"},
-		{"both parts beside credential_broker", with("credential_broker", nil), "INVALID_BODY"},
-		{"both parts beside push", with("push", map[string]any{"public_key": "another"}), "INVALID_BODY"},
-		{"both parts beside left_out", with("left_out", []string{}), "INVALID_BODY"},
-		{"both parts beside new_issue in capitals", with("NEW_ISSUE", nil), "INVALID_BODY"},
-		{"new_issue beside delivery with its last error", with("delivery", deliveryBody(map[string]any{"last_error": "none"})), "INVALID_BODY"},
-		{"delivery beside new_issue with its writer", with("new_issue", map[string]any{"label": "intake", "session": "", "updated_by": "alice"}), "INVALID_BODY"},
-		{"a name that is no part", map[string]any{"text_model": map[string]any{"model_configured": true}}, "INVALID_BODY"},
-		{"a part's name in capitals", map[string]any{"NEW_ISSUE": nil}, "INVALID_BODY"},
+		{"a label that no issue carries", map[string]any{"new_issue": map[string]any{"label": strings.Repeat("x", contracts.IssueLabelMax+1), "session": ""}}},
+		{"no part", map[string]any{}},
+		{"new_issue beside text_model", beside("text_model", map[string]any{"model_configured": true})},
+		{"new_issue beside credential_broker", beside("credential_broker", nil)},
+		{"new_issue beside push", beside("push", map[string]any{"public_key": "another"})},
+		{"new_issue beside left_out", beside("left_out", []string{})},
+		{"new_issue beside itself in capitals", beside("NEW_ISSUE", nil)},
+		{"new_issue with its writer", map[string]any{"new_issue": map[string]any{"label": "intake", "session": "", "updated_by": "alice"}}},
+		{"a name that is no part", map[string]any{"text_model": map[string]any{"model_configured": true}}},
+		{"a part's name in capitals", map[string]any{"NEW_ISSUE": nil}},
 	} {
 		answer := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPatch, settingsPath, refused.body, apitest.SightControl)
-		if answer.Code != http.StatusBadRequest || settingsRefusal(t, answer) != refused.code {
-			t.Errorf("%s: %d %s, want 400 %s", refused.name, answer.Code, answer.Body, refused.code)
+		if answer.Code != http.StatusBadRequest || settingsRefusal(t, answer) != "INVALID_BODY" {
+			t.Errorf("%s: %d %s, want 400 INVALID_BODY", refused.name, answer.Code, answer.Body)
 		}
-		if stored := storedSettings(t, f.Rig.Database); stored != "none none" {
+		if stored := storedSettings(t, f.Rig.Database); stored != "none" {
 			t.Errorf("%s: a refused PATCH stored %s", refused.name, stored)
 		}
 	}

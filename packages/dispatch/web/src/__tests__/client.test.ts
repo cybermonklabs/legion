@@ -1523,7 +1523,6 @@ test("API client reads every live grant of the reader, page by page", async () =
 
 const SETTINGS: SettingsV2 = {
   credential_broker: { dispatch_sign_in: true, machine_code_page: false },
-  delivery: null,
   left_out: [],
   new_issue: { label: "intake", session: "planner" },
   push: { public_key: "a-public-key" },
@@ -1538,10 +1537,9 @@ test("API client reads each part of the settings from their one address", async 
     dispatch_sign_in: true,
     machine_code_page: false,
   });
-  expect(await client.getDeliverySettings()).toBeNull();
   expect(await client.getNewIssueSettings()).toEqual({ label: "intake", session: "planner" });
   expect(await client.getPushPublicKey()).toEqual({ public_key: "a-public-key" });
-  expect(stub.requests.map(({ path }) => path)).toEqual(Array(4).fill("/api/v2/settings"));
+  expect(stub.requests.map(({ path }) => path)).toEqual(Array(3).fill("/api/v2/settings"));
 });
 
 test("API client keeps the page that takes a machine's code while the broker does not answer", async () => {
@@ -1554,13 +1552,12 @@ test("API client keeps the page that takes a machine's code while the broker doe
 });
 
 test("API client refuses what an answer leaves out, and takes it for no empty value", async () => {
-  const { credential_broker: _broker, delivery: _delivery, push: _push, ...seen } = SETTINGS;
+  const { credential_broker: _broker, push: _push, ...seen } = SETTINGS;
   const page = { items: [], next: null, total: 0 };
-  const settings = { ...seen, left_out: ["delivery", "credential_broker", "push"] };
+  const settings = { ...seen, left_out: ["credential_broker", "push"] };
   const client = (answer: unknown) => createApiClient(stubFetch(() => Response.json(answer)).fetch);
 
   for (const read of [
-    () => client(settings).getDeliverySettings(),
     () => client(settings).getCredentialCapabilities(),
     () => client(settings).getPushPublicKey(),
     () => client({ ...page, left_out: ["member_kind"] }).listMembers(100),
@@ -1569,27 +1566,17 @@ test("API client refuses what an answer leaves out, and takes it for no empty va
   }
 });
 
-test("API client writes the delivery settings and a member's kind under the write's key", async () => {
-  const stored = { deploy_repo: "acme/widgets" };
-  const stub = stubFetch(({ path }) =>
-    Response.json(
-      path === "/api/v2/settings"
-        ? { ...SETTINGS, delivery: stored }
-        : { email: "bob@example.com", member_kind: "full", name: "Bob" }
-    )
+test("API client writes a member's kind under the write's key", async () => {
+  const stub = stubFetch(() =>
+    Response.json({ email: "bob@example.com", member_kind: "full", name: "Bob" })
   );
-  const client = createApiClient(stub.fetch);
-  const input = {
-    deploy_repo: "acme/widgets",
-    deploy_workflow_path: "deploy.yml",
-    population_authors: ["octocat"],
-    pr_checks_workflow_path: "checks.yml",
-    production_job_names: ["release"],
-  };
 
-  expect(await client.putDeliverySettings(input, { key: "delivery" })).toMatchObject(stored);
   expect(
-    await client.putMember("bob@example.com", { member_kind: "full" }, { key: "kind" })
+    await createApiClient(stub.fetch).putMember(
+      "bob@example.com",
+      { member_kind: "full" },
+      { key: "kind" }
+    )
   ).toEqual({ email: "bob@example.com", member_kind: "full" });
   expect(
     stub.requests.map(({ init, path }) => [
@@ -1598,10 +1585,7 @@ test("API client writes the delivery settings and a member's kind under the writ
       new Headers(init?.headers).get("Idempotency-Key"),
       JSON.parse(String(init?.body)),
     ])
-  ).toEqual([
-    ["PATCH", "/api/v2/settings", "delivery", { delivery: input }],
-    ["PATCH", "/api/v2/people/bob%40example.com", "kind", { member_kind: "full" }],
-  ]);
+  ).toEqual([["PATCH", "/api/v2/people/bob%40example.com", "kind", { member_kind: "full" }]]);
 });
 
 test("API client mints an agent token and sets its scopes on v2 under the write's key", async () => {
@@ -2215,9 +2199,6 @@ test(
 );
 test("API client reaches every remaining documented endpoint", async () => {
   const stub = stubFetch((request) => {
-    if (request.path === "/api/v2/settings") {
-      return Response.json(SETTINGS);
-    }
     if (
       request.path.startsWith("/api/v1/inbox") ||
       request.path.startsWith("/api/v1/issues/CORE-1/asks?")
@@ -2383,8 +2364,8 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/auth/whoami"],
     ["POST", "/auth/logout"],
     ["GET", "/api/github/rest/repos/acme/dispatch"],
-    ["GET", "/api/v2/settings"],
-    ["PATCH", "/api/v2/settings"],
+    ["GET", "/api/v2/settings/delivery"],
+    ["PUT", "/api/v2/settings/delivery"],
   ]);
 });
 

@@ -73,7 +73,6 @@ func TestASettingNamesAHiddenAgentWithoutItsOrigin(t *testing.T) {
 		"the Legion setting of v2": "/api/v2/projects/" + apitest.SightSeen + "/legion/daemon",
 		"the delivery settings v1": "/api/v1/settings/delivery",
 		"the delivery settings v2": "/api/v2/settings/delivery",
-		"every setting":            "/api/v2/settings",
 	}
 	for what, target := range reads {
 		require("while HIDDEN is private", what, apitest.SightControl, read(target), true, false)

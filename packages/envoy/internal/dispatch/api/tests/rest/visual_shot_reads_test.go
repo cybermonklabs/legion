@@ -232,6 +232,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v2/projects":                            "/api/v2/projects?include=default_assignee&limit=200&offset=0",
 		"/api/v2/projects/{key}/artifacts":            "/api/v2/projects/" + c.project + "/artifacts?issue=none&limit=200&offset=0",
 		"/api/v2/settings":                            "/api/v2/settings",
+		"/api/v2/settings/delivery":                   "/api/v2/settings/delivery",
 	}
 }
 

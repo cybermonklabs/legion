@@ -13,24 +13,17 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type settingsV2 struct {
-	NewIssue core.NewIssueSettings `json:"new_issue" description:"The label and session that the search bar files a person's unmatched words as. The session is empty for a caller who may not see it."`
-	*deliveryPart
+	NewIssue  core.NewIssueSettings      `json:"new_issue" description:"The label and session that the search bar files a person's unmatched words as. The session is empty for a caller who may not see it."`
 	TextModel apiaccess.TextModelSetting `json:"text_model"`
 	*brokerPart
 	Push    *platform.PushPublicKeyAnswer `json:"push,omitempty"`
-	LeftOut []string                      `json:"left_out" enum:"delivery,credential_broker,push" description:"The parts that the caller may not see, which the answer does not hold."`
-}
-
-type deliveryPart struct {
-	Delivery *delivery.DeliverySettings `json:"delivery" description:"The delivery timeline's settings, or null when none are stored. For a caller who does not see every project last_error is one fixed sentence and last_event_at is null."`
+	LeftOut []string                      `json:"left_out" enum:"credential_broker,push" description:"The parts that the caller may not see, which the answer does not hold."`
 }
 
 type brokerPart struct {
@@ -38,9 +31,8 @@ type brokerPart struct {
 }
 
 type patchSettingsInput struct {
-	NewIssue *issues.NewIssueInput              `json:"new_issue" description:"Replaces the stored label and session. null removes them, so the environment's defaults hold again."`
-	Delivery *apidelivery.DeliverySettingsInput `json:"delivery" description:"Replaces the delivery timeline's settings. null removes them, so none are stored."`
-	Actor    *model.Actor                       `json:"actor"`
+	NewIssue *issues.NewIssueInput `json:"new_issue" description:"Replaces the stored label and session. null removes them, so the environment's defaults hold again."`
+	Actor    *model.Actor          `json:"actor"`
 }
 
 func (s *Server) settingsSeenBy(r *http.Request) (settingsV2, error) {
@@ -49,19 +41,6 @@ func (s *Server) settingsSeenBy(r *http.Request) (settingsV2, error) {
 	var err error
 	if answer.NewIssue, err = issues.Of(s.Server).SeenNewIssue(r); err != nil {
 		return settingsV2{}, err
-	}
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil {
-		return settingsV2{}, err
-	}
-	if viewer.Restricted {
-		answer.LeftOut = append(answer.LeftOut, "delivery")
-	} else {
-		stored, err := apidelivery.Of(s.Server).SeenSettings(ctx)
-		if err != nil {
-			return settingsV2{}, err
-		}
-		answer.deliveryPart = &deliveryPart{stored}
 	}
 	var refused *apicode.Refused
 	if _, err := s.PersonOf(r); errors.As(err, &refused) {
@@ -88,14 +67,12 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-type settingsWrite func(tx pgx.Tx) error
-
 func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.RequireActor(w, r, core.V2Body[patchSettingsInput](r).Actor)
 	if !ok {
 		return
 	}
-	writes, err := s.settingsWrites(r, actor)
+	write, err := s.newIssueWrite(r, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -106,11 +83,9 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	for _, write := range writes {
-		if err := write(tx); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	if err := write(tx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -122,63 +97,39 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 func otherSettings(members map[string]json.RawMessage) []string {
 	var others []string
 	for name := range members {
-		if !slices.Contains([]string{"new_issue", "delivery", "actor"}, name) {
+		if name != "new_issue" && name != "actor" {
 			others = append(others, name)
 		}
 	}
-	for part, input := range map[string]any{"new_issue": issues.NewIssueInput{}, "delivery": apidelivery.DeliverySettingsInput{}} {
-		for _, name := range core.UndeclaredMembers(input, members[part]) {
-			others = append(others, part+"."+name)
-		}
+	for _, name := range core.UndeclaredMembers(issues.NewIssueInput{}, members["new_issue"]) {
+		others = append(others, "new_issue."+name)
 	}
 	slices.Sort(others)
 	return others
 }
 
-func (s *Server) settingsWrites(r *http.Request, actor model.Actor) ([]settingsWrite, error) {
+func (s *Server) newIssueWrite(r *http.Request, actor model.Actor) (func(pgx.Tx) error, error) {
 	ctx := r.Context()
 	decoded, _ := core.DecodedV2(r)
 	if others := otherSettings(decoded.Members); len(others) > 0 {
-		return nil, core.Errorf(apicode.InvalidBody, "a PATCH changes new_issue and delivery, and the body also names %s: nothing was changed", strings.Join(others, ", "))
+		return nil, core.Errorf(apicode.InvalidBody, "a PATCH changes new_issue alone, and the body also names %s: nothing was changed", strings.Join(others, ", "))
 	}
-	var writes []settingsWrite
-	if sent, named := decoded.Members["new_issue"]; named {
-		write := func(tx pgx.Tx) error { return issues.Of(s.Server).RemoveNewIssue(ctx, tx) }
-		if string(sent) != "null" {
-			set, err := issues.ReadNewIssue(sent)
-			if err != nil {
-				return nil, err
-			}
-			viewer, err := s.RequestViewer(ctx)
-			if err != nil {
-				return nil, err
-			}
-			write = func(tx pgx.Tx) error { return issues.Of(s.Server).StoreNewIssue(ctx, tx, set, actor, viewer) }
-		}
-		writes = append(writes, write)
+	sent, named := decoded.Members["new_issue"]
+	if !named {
+		return nil, core.Errorf(apicode.InvalidBody, "the body names no setting: send new_issue, and null to give it its default")
 	}
-	if sent, named := decoded.Members["delivery"]; named {
-		write := func(tx pgx.Tx) error { return delivery.RemoveSettings(ctx, tx) }
-		if string(sent) != "null" {
-			var input apidelivery.DeliverySettingsInput
-			if err := json.Unmarshal(sent, &input); err != nil {
-				return nil, core.InvalidJSONBody(err)
-			}
-			settings, err := apidelivery.Of(s.Server).CheckSettings(r, input)
-			if err != nil {
-				return nil, err
-			}
-			write = func(tx pgx.Tx) error {
-				_, err := delivery.PutSettingsIn(ctx, tx, settings, actor)
-				return err
-			}
-		}
-		writes = append(writes, write)
+	if string(sent) == "null" {
+		return func(tx pgx.Tx) error { return issues.Of(s.Server).RemoveNewIssue(ctx, tx) }, nil
 	}
-	if len(writes) == 0 {
-		return nil, core.Errorf(apicode.InvalidBody, "the body names no setting: send new_issue, delivery or both, and null for one to give it its default")
+	set, err := issues.ReadNewIssue(sent)
+	if err != nil {
+		return nil, err
 	}
-	return writes, nil
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return func(tx pgx.Tx) error { return issues.Of(s.Server).StoreNewIssue(ctx, tx, set, actor, viewer) }, nil
 }
 
 type settingsAgain struct {

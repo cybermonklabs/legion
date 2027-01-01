@@ -1,5 +1,15 @@
 {
   "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "deploy_repo": {
       "type": "string"
     },

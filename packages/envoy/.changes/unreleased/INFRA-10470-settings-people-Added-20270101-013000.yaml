@@ -1,9 +1,8 @@
 kind: Added
 body: |-
-  `GET /api/v2/settings` answers how a Dispatch is set up in one read: the new-issue defaults, the delivery settings,
+  `GET /api/v2/settings` answers how a Dispatch is set up in one read: the new-issue defaults,
   whether a text model is configured, what the secrets broker serves, and the public key of push notifications.
-  `PATCH /api/v2/settings` writes the new-issue defaults, the delivery settings or both in one transaction, and `null`
-  gives either its default.
+  `PATCH /api/v2/settings` writes the new-issue defaults, and `null` removes them.
   `GET /api/v2/people` lists everyone who has signed in, with each person's `member_kind` for an administrator, and
   `PATCH /api/v2/people/{email}` changes it. Each page of the list names the next one in `next`, so a reader gets each
   person once, also when others join or leave meanwhile. `limit=0` answers the number of people alone.

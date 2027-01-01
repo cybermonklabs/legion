@@ -56,7 +56,8 @@
     "/api/v2/priorities/{id}/acts",
     "/api/v2/projects",
     "/api/v2/projects/{key}/artifacts",
-    "/api/v2/settings"
+    "/api/v2/settings",
+    "/api/v2/settings/delivery"
   ],
   "live": ["events", "legion_issue", "measures", "pipeline", "timeline"],
   "auth": ["/auth/whoami"]
