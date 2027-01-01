@@ -1,14 +1,22 @@
 import { Field, Input } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useMemo } from "react";
 import { Link } from "react-router-dom";
 
-import { projectDocumentsQuery } from "../../api/queries";
+import {
+  documentPagesDisagree,
+  documentsIn,
+  projectDocumentHolding,
+  projectDocumentsQuery,
+} from "../../api/project-documents";
+import { refreshQueries } from "../../api/query-refresh";
 import type { ArtifactV2 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
+import { RowWindow, useWindowRow } from "../../components/RowWindow";
+import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -38,6 +46,7 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
   const size = document.latest_version_size;
   return (
     <li
+      {...useWindowRow()}
       aria-label={document.name}
       className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
     >
@@ -94,20 +103,44 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
 
 const DOCUMENTS_NOT_LOADED = "Could not load documents.";
 
+const DOCUMENT_ROW_PX = 64;
+
+const MORE_DOCUMENTS = {
+  loading: "Loading…",
+  more: "Load more documents",
+  refused: "Could not load more documents.",
+  retry: "Retry",
+};
+
 export function DocumentList({ project }: { project: string }): ReactNode {
   const upload = useArtifactUpload({ project }, { immediate: true });
-  const documents = useQuery(projectDocumentsQuery(project));
+  const queryClient = useQueryClient();
+  const query = projectDocumentsQuery(project);
+  const documents = useInfiniteQuery(query);
+  const pages = documents.data?.pages;
+  const rows = useMemo(() => documentsIn(pages ?? []), [pages]);
+
+  useEffect(() => {
+    if (pages === undefined || !documentPagesDisagree(pages)) return;
+    refreshQueries(queryClient, [
+      { exact: true, queryKey: projectDocumentsQuery(project).queryKey },
+    ]);
+  }, [pages, project, queryClient]);
 
   if (documents.isPending) {
     return <LoadingSkeleton label="Loading project documents" />;
   }
-  if (documents.data === undefined) {
+  if (pages === undefined) {
     return <p className={dangerText}>{DOCUMENTS_NOT_LOADED}</p>;
   }
+  const total = pages.at(-1)?.total ?? rows.length;
 
   return (
     <section aria-label="Project documents" className="space-y-4">
-      <CreateDocument documents={documents.data} owner={{ project }} />
+      <CreateDocument
+        check={(title) => projectDocumentHolding(project, title)}
+        owner={{ project }}
+      />
       <section className={`space-y-3 border-b py-3 ${borderDefault}`}>
         <Field label="Summary (optional)">
           <Input
@@ -133,21 +166,27 @@ export function DocumentList({ project }: { project: string }): ReactNode {
         </ArtifactDropZone>
         <ArtifactUploadStatus upload={upload} />
       </section>
-      {documents.isError ? (
+      {documents.isRefetchError ? (
         <QueryError
           message={DOCUMENTS_NOT_LOADED}
           onRetry={() => documents.refetch()}
           retrying={documents.isFetching}
         />
       ) : null}
-      {documents.data.length === 0 ? (
+      {rows.length === 0 ? (
         <EmptyState label="Project documents empty state" message="No documents yet." />
       ) : (
-        <ul>
-          {documents.data.map((document) => (
-            <DocumentRow document={document} key={document.id} />
-          ))}
-        </ul>
+        <RowWindow
+          after={queryContinuation(queryClient, query, String, documents, ONE_POPULATION)}
+          estimate={() => DOCUMENT_ROW_PX}
+          label={`${total} project documents`}
+          rowKey={({ id }) => id}
+          rows={rows}
+          total={total}
+          words={MORE_DOCUMENTS}
+        >
+          {(document) => <DocumentRow document={document} />}
+        </RowWindow>
       )}
     </section>
   );

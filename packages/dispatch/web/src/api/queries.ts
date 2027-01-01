@@ -861,12 +861,6 @@ export async function listAllProjectDocuments(
   return rows;
 }
 
-export const projectDocumentsQuery = (project: string) =>
-  queryOptions({
-    queryKey: ["project", project, "artifacts"],
-    queryFn: () => listAllProjectDocuments(project),
-  });
-
 export const legionDaemonQuery = (project: string) =>
   queryOptions({
     queryKey: ["legion-daemon", project],

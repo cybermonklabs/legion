@@ -17,7 +17,9 @@ import {
   patchIssue,
 } from "./api";
 import { barAction } from "./filters";
+import { sql } from "./psql";
 import { resetDatabase } from "./reset";
+import { expectMountedRows, WINDOW_VIEWPORT } from "./row-window";
 import { signIn } from "./users";
 
 test.beforeEach(async ({ context }) => {
@@ -175,4 +177,97 @@ test("a project refuses a title it already holds and takes one whose slug is a r
   await form.getByRole("button", { name: "Create" }).click();
   await expect(page).toHaveURL("/projects/CORE/documents/plan-md");
   expect((await getProjectArtifact("CORE", "plan-md")).name).toBe("Plan.md");
+});
+
+const DOCUMENT_PAGE_ROWS = 50;
+
+const DOCUMENT_ROW_FLOOR_PX = 40;
+
+const OVERSCAN = 12;
+
+const MOST_DOCUMENT_ROWS = Math.ceil(WINDOW_VIEWPORT.height / DOCUMENT_ROW_FLOOR_PX) + 2 * OVERSCAN;
+
+async function openEntries(
+  page: Page,
+  count: number
+): Promise<{ readonly loaded: string[]; readonly offsets: string[] }> {
+  await createProject({ key: "CORE", name: "Core" });
+  await sql(`
+    insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+    select null, 'CORE', 'entry-' || n, 'Entry ' || n, 'doc', '{"kind":"user","id":"alice"}',
+           timestamptz '2026-01-01 00:00:00Z' + make_interval(secs => n)
+      from generate_series(1, ${count}) n
+  `);
+  const loaded: string[] = [];
+  const offsets: string[] = [];
+  page.on("response", async (response) => {
+    const url = new URL(response.url());
+    if (url.pathname !== "/api/v2/projects/CORE/artifacts") return;
+    const offset = url.searchParams.get("offset");
+    if (offset === null || response.request().method() !== "GET") return;
+    offsets.push(offset);
+    const body = (await response.json()) as { items: { id: string }[] };
+    loaded.push(...body.items.map(({ id }) => id));
+  });
+  await page.setViewportSize(WINDOW_VIEWPORT);
+  await page.goto("/projects/CORE/documents");
+  await expect(page.getByRole("list", { name: `${count} project documents` })).toBeVisible();
+  return { loaded, offsets };
+}
+
+function scrollToEnd(page: Page): Promise<void> {
+  return page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+}
+
+// SLOW(>=2s): 1,000 project documents seeded in SQL and three pages scrolled through
+test("a project's Documents mounts one window of a thousand documents, and refuses a title held beyond the loaded ones", async ({
+  page,
+}) => {
+  const { loaded, offsets } = await openEntries(page, 1_000);
+  const rows = { key: "data-window-row", rows: '[aria-label="1000 project documents"] > li' };
+  await expect.poll(() => loaded.length).toBe(DOCUMENT_PAGE_ROWS);
+  await expectMountedRows(page, { ...rows, max: MOST_DOCUMENT_ROWS, order: loaded });
+  expect(offsets).toEqual(["0"]);
+
+  for (const pages of [2, 3]) {
+    await scrollToEnd(page);
+    await expect.poll(() => loaded.length).toBe(pages * DOCUMENT_PAGE_ROWS);
+    await expectMountedRows(page, { ...rows, max: MOST_DOCUMENT_ROWS, order: loaded });
+  }
+  expect(offsets).toEqual(["0", "50", "100"]);
+
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.getByRole("button", { name: "New document" }).click();
+  const form = newDocumentForm(page);
+  await form.getByRole("textbox", { name: "Title" }).fill("Entry 999");
+  await form.getByRole("button", { name: "Create" }).click();
+  await expect(form.getByRole("alert")).toHaveText(
+    "A document on this project already holds that title: Entry 999."
+  );
+});
+
+// SLOW(>=2s): a second page read, and then each loaded page read again
+test("a document deleted while the reader is in Documents hides no other document", async ({
+  page,
+}) => {
+  const { offsets } = await openEntries(page, 55);
+  await sql("delete from artifacts where project_key = 'CORE' and slug = 'entry-1'");
+  await scrollToEnd(page);
+  await expect(page.getByRole("list", { name: "54 project documents" })).toBeVisible();
+  await expect(page.getByRole("link", { exact: true, name: "Entry 51" })).toBeVisible();
+  expect(offsets).toEqual(["0", "50", "0", "50"]);
+});
+
+// SLOW(>=2s): a second page read, and a document made while the page is open
+test("a new document reaches the open Documents and leaves the focus where it was", async ({
+  page,
+}) => {
+  await openEntries(page, 55);
+  await scrollToEnd(page);
+  const last = page.getByRole("link", { exact: true, name: "Entry 55" });
+  await expect(last).toBeVisible();
+  await last.focus();
+  await createProjectDocument("CORE", { content: "# New\n\nWritten now.\n", name: "New" });
+  await expect(page.getByRole("list", { name: "56 project documents" })).toBeVisible();
+  await expect(last).toBeFocused();
 });
