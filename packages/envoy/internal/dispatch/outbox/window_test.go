@@ -364,7 +364,7 @@ func TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest(t *testing.T)
 	var attempts int
 	var nextAttempt *time.Time
 	if err := database.Pool.QueryRow(context.Background(),
-		`select attempt_count, next_attempt_at from events where id = $1`, second.ID).Scan(&attempts, &nextAttempt); err != nil {
+		`select attempt_count, next_attempt_at from event_delivery where id = $1`, second.ID).Scan(&attempts, &nextAttempt); err != nil {
 		t.Fatalf("read the unanswered event: %v", err)
 	}
 	if attempts != 0 || nextAttempt != nil {
@@ -717,7 +717,7 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 			})
 			var attempted int
 			if err := database.Pool.QueryRow(context.Background(),
-				`select count(*) from events where attempt_count <> 0`).Scan(&attempted); err != nil {
+				`select count(*) from event_delivery where attempt_count <> 0`).Scan(&attempted); err != nil {
 				t.Fatalf("count attempted events: %v", err)
 			}
 			if attempted != 0 {
@@ -760,7 +760,7 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 			if new.published_at is not null then raise exception 'the process died before the mark'; end if;
 			return new;
 		end $$;
-		create trigger refuse_mark before update on events for each row execute function refuse_mark();
+		create trigger refuse_mark before update on event_delivery_state for each row execute function refuse_mark();
 	`); err != nil {
 		t.Fatalf("make the mark fail: %v", err)
 	}
@@ -786,7 +786,7 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	`, publisherHold, dead, stagedAhead.Seconds()); err != nil {
 		t.Fatalf("leave the dead holder's row: %v", err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), `drop trigger refuse_mark on events`); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `drop trigger refuse_mark on event_delivery_state`); err != nil {
 		t.Fatalf("let the mark succeed: %v", err)
 	}
 	timers := clocktest.New(time.Time{})
@@ -826,7 +826,7 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 		return unpublishedCount(t, database) == 0 && publishedTotal(t, standbyRegistry) >= count
 	})
 	var firstPublished time.Time
-	if err := database.Pool.QueryRow(t.Context(), `select min(published_at) from events`).Scan(&firstPublished); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select min(published_at) from event_delivery`).Scan(&firstPublished); err != nil {
 		t.Fatalf("read the first publication: %v", err)
 	}
 	if firstPublished.Before(lapsedAt) {

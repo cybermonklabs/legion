@@ -5,10 +5,9 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { realClock } from "../../__tests__/fake-clock";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { lateEndings } from "../../__tests__/late-endings";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -469,28 +468,32 @@ test("Tab narrows the chip to the block, and the message names that block before
   }
 });
 
-test("a send the person stopped says it may have been sent, not that it could not be", async () => {
-  const user = userEvent.setup();
-  const bar = openBar(sessionClaim, "live");
-  try {
-    bar.createDirectPost.mockRejectedValue(
-      new NetworkError("/api/v2/agents/session-one/comments", new TypeError("Failed to fetch"))
-    );
-    await typeWords(user);
-    const row = await waitFor(() => screen.getByText(offerLabel));
-    jest.useFakeTimers();
-    await userOnFakeClock().click(row);
-    await stopTheLateWrite(bar.queryClient);
-    expect(screen.getByTestId("search-send-to-agent-said").textContent).toBe(
-      stoppedWriteNote(`your message to the agent on ${issueKey}`, "sent", {
-        anew: "Pressing Send this to the agent again sends it as a new message.",
-      })
-    );
-  } finally {
-    realClock();
-    bar.restore();
+test.each(lateEndings)(
+  "a send %s says it may have been sent, not that it could not be",
+  async (_ending, { end, stopped }) => {
+    const user = userEvent.setup();
+    const bar = openBar(sessionClaim, "live");
+    try {
+      bar.createDirectPost.mockRejectedValue(
+        new NetworkError("/api/v2/agents/session-one/comments", new TypeError("Failed to fetch"))
+      );
+      await typeWords(user);
+      const row = await waitFor(() => screen.getByText(offerLabel));
+      jest.useFakeTimers();
+      await userOnFakeClock().click(row);
+      await end(bar.queryClient, bar.createDirectPost);
+      expect(screen.getByTestId("search-send-to-agent-said").textContent).toBe(
+        stoppedWriteNote(`your message to the agent on ${issueKey}`, "sent", {
+          anew: "Pressing Send this to the agent again sends it as a new message.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      bar.restore();
+    }
   }
-});
+);
 
 const hitOption = optionId(oneHit().items?.[0] as SearchResult);
 

@@ -26,11 +26,13 @@ import { partyReferenceCandidates } from "../refs/party-references";
 import {
   keyExpired,
   retriesUnderItsKey,
-  SendAnewError,
   SendExpiredError,
   SendStoppedError,
   stoppedErrorFor,
+  stoppedNote,
   stoppedWriteNote,
+  type Unseen,
+  unseenUnderANewKey,
 } from "../writes/keyed-write";
 import { SAME_ADDRESS_SEND_WORDS, SEND_KIND_WORDS } from "../writes/write-words";
 import { type CarriedBlock, textareaValue } from "./block-spans";
@@ -269,6 +271,7 @@ export function movedSendNote(stopped: CarriedAddress): string {
   const { anew, made, what } = MOVED_SEND_WORDS;
   return stoppedWriteNote(`${what(kind.noun)}${addressWords(stopped, "to")}`, made(kind.made), {
     anew,
+    stopped: new SendStoppedError(),
   });
 }
 
@@ -278,8 +281,13 @@ export function sameAddressSendNote(request: SentRequest, refusal: Error): strin
   const { noun } = SEND_KIND_WORDS[kind];
   const place = request.owner.kind === "session" ? recovery.session : recovery.elsewhere;
   const spent = refusal instanceof SendExpiredError || keyExpired(request.sendKey, Date.now());
-  const resend = spent || refusal instanceof SendAnewError ? anew(noun) : underKey(noun);
+  const resend = spent || !retriesUnderItsKey(refusal) ? anew(noun) : underKey(noun);
   return `${spent ? `${expired} ` : ""}${resend} ${twice[kind]} ${recovery.before}${place}.`;
+}
+
+export function doubtedSendNote(refusal: Error, request: SentRequest): string | undefined {
+  const { made, what } = SEND_KIND_WORDS[sendKind(request)];
+  return stoppedNote({ error: refusal, method: sendMethod(request) }, what, made);
 }
 
 export class SendMovedError extends SendStoppedError {
@@ -301,6 +309,12 @@ export function unedited(refused: SentRequest, next: Omit<SentRequest, "sendKey"
     (refused.mentions ?? []).join("\n") === (next.mentions ?? []).join("\n") &&
     (next.kind !== "ask" || JSON.stringify(refused.ask) === JSON.stringify(next.ask))
   );
+}
+
+export interface RefusedRequest {
+  readonly refusal: Error;
+  readonly request: SentRequest;
+  readonly unseen: Unseen | undefined;
 }
 
 export function requestFor(
@@ -326,6 +340,15 @@ export function requestFor(
     };
   }
   return { ...next, sendKey: newSendKey() };
+}
+
+export function resentUnseen(
+  { refusal, request: refused, unseen }: RefusedRequest,
+  next: SentRequest
+): Unseen | undefined {
+  if (refusal instanceof SendMovedError) return undefined;
+  if (next.sendKey === refused.sendKey) return unseen;
+  return unedited(refused, next) ? unseenUnderANewKey(refusal) : undefined;
 }
 
 function anchorInputOf(
