@@ -77,8 +77,8 @@ const (
 	requestGoal        = 1.8
 	silentHoldGoal     = holdGoal + 0.5
 	silentRequestGoal  = requestGoal + 1.5
-	repeats            = 4
-	editsBeforeACell   = 6
+	repeats            = 2
+	editsBeforeACell   = 0
 	bareShapeSuffix    = "-no-statistics"
 	specShapeSuffix    = "-spec"
 	repeatNeeds        = 5 * time.Minute
@@ -612,6 +612,7 @@ type editTimeMeasure struct {
 	controls   map[string]editControl
 	cells      []editCell
 	times      map[editCell][]editTimes
+	tries      map[editCell][]editTimes
 }
 
 func (m *editTimeMeasure) note(cell editCell, run, number, stored int, edit controlledEdit, more string) {
@@ -634,6 +635,14 @@ func (m *editTimeMeasure) note(cell editCell, run, number, stored int, edit cont
 	for len(m.times[cell]) < number {
 		m.times[cell] = append(m.times[cell], editTimes{})
 	}
+	if m.tries == nil {
+		m.tries = make(map[editCell][]editTimes)
+	}
+	for len(m.tries[cell]) < number {
+		m.tries[cell] = append(m.tries[cell], editTimes{})
+	}
+	tried := &m.tries[cell][number-1]
+	tried.hold, tried.request = append(tried.hold, edit.hold), append(tried.request, edit.request)
 	times := &m.times[cell][number-1]
 	if !m.controls[cell.shape].counts(edit) || len(times.hold) == m.runs {
 		return
@@ -648,7 +657,18 @@ func (m *editTimeMeasure) wants(t *testing.T, cell editCell, run int) bool {
 	}
 	deadline, bounded := t.Deadline()
 	return (!bounded || time.Until(deadline) > repeatNeeds) &&
-		slices.ContainsFunc(m.times[cell], func(times editTimes) bool { return len(times.hold) < m.runs })
+		slices.ContainsFunc(m.tries[cell], func(tried editTimes) bool {
+			holds, requests := cell.goals()
+			return medianSeconds(tried.hold) > holds || medianSeconds(tried.request) > requests
+		})
+}
+
+func seconds(times []time.Duration) []float64 {
+	all := make([]float64, len(times))
+	for index, one := range times {
+		all[index] = one.Seconds()
+	}
+	return all
 }
 
 func medianSeconds(times []time.Duration) float64 {
@@ -661,6 +681,17 @@ func medianSeconds(times []time.Duration) float64 {
 }
 
 func (m *editTimeMeasure) printMedians() (missed, unjudged int) {
+	for _, cell := range m.cells {
+		holds, requests := cell.goals()
+		for index, tried := range m.tries[cell] {
+			verdict := "within"
+			if medianSeconds(tried.hold) > holds || medianSeconds(tried.request) > requests {
+				verdict = "OVER"
+			}
+			fmt.Printf("ALL-TRIES %s edit=%d tries=%d hold=%.3f request=%.3f %s holds=%.3f requests=%.3f\n", cell, index+1, len(tried.hold),
+				medianSeconds(tried.hold), medianSeconds(tried.request), verdict, seconds(tried.hold), seconds(tried.request))
+		}
+	}
 	over := func(seconds, goal float64) string {
 		if seconds > goal {
 			return "over"

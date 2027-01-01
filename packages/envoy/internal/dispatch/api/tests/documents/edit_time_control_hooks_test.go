@@ -51,6 +51,9 @@ func (c editControl) session(t *testing.T, database *store.Store) controlSession
 	}
 	session := controlSession{conn: conn, body: c.body}
 	session.write(t)
+	if _, err := conn.Exec(context.Background(), "vacuum (analyze)"); err != nil {
+		t.Fatalf("vacuum before the edits: %v", err)
+	}
 	if _, err := conn.Exec(context.Background(), "checkpoint"); err != nil {
 		t.Fatalf("write out what the rig prepared: %v", err)
 	}
