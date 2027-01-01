@@ -2055,7 +2055,11 @@ for (const control of REFUSED_ACTS) {
             change === "documents"
               ? screen.queryByLabelText("Document version 5")
               : screen.queryByText(moved.question);
-          await advancePastSecondPress();
+          if (control === "Approve" && change === "documents" && order === "both pending") {
+            await afterFrameAndTasks();
+          } else {
+            await advancePastSecondPress();
+          }
           await user.click(button());
           await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
           expect(sent()).toEqual([row.edited_at, landed ? MOVED_AT : row.edited_at]);
