@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -176,7 +177,7 @@ func TestASearchKeepsItsPageWhereItsCountRunsOutOfTime(t *testing.T) {
 					}
 
 					past := w.search(keywordsOnly, 2*endlessCountComments)
-					if past.Code != http.StatusServiceUnavailable || !strings.Contains(past.Body.String(), `"SEARCH_TIMEOUT"`) {
+					if code, _ := testserver.RefusalOf(t, past); past.Code != http.StatusServiceUnavailable || code != apicode.SearchTimeout.V1Name() {
 						t.Errorf("a page past the last hit answered %d %s beside a count that does not end, want 503 SEARCH_TIMEOUT", past.Code, past.Body.String())
 					}
 				})

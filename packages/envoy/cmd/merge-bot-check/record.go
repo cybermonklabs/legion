@@ -266,23 +266,36 @@ type recordPublication struct {
 }
 
 type goalRecord struct {
-	Actions            *stagingConfig   `json:"actions,omitempty"`
-	MainCacheWorkflow  string           `json:"main_cache_workflow,omitempty"`
-	MainCacheJob       string           `json:"main_cache_job,omitempty"`
-	BuildStep          string           `json:"build_step,omitempty"`
-	MainRecordWorkflow string           `json:"main_record_workflow,omitempty"`
-	Repo               string           `json:"repo"`
-	Branch             string           `json:"branch,omitempty"`
-	BotLogin           string           `json:"bot_login,omitempty"`
-	From               time.Time        `json:"from"`
-	Days               int              `json:"days"`
-	FirstGroupAt       time.Time        `json:"first_group_at"`
-	PullRequests       []pullRequest    `json:"pull_requests"`
-	Merged             []int            `json:"merged"`
-	MainHistory        *goalHistory     `json:"main_history"`
-	Groups             []groupRecord    `json:"groups"`
-	Runs               []workflowRun    `json:"runs"`
-	Stagings           []stagingRead    `json:"stagings"`
-	Journal            []goalJournalRow `json:"journal"`
-	Landed             []landedRecord   `json:"landed"`
+	Actions            *stagingConfig             `json:"actions,omitempty"`
+	MainCacheWorkflow  string                     `json:"main_cache_workflow,omitempty"`
+	MainCacheJob       string                     `json:"main_cache_job,omitempty"`
+	BuildStep          string                     `json:"build_step,omitempty"`
+	MainRecordWorkflow string                     `json:"main_record_workflow,omitempty"`
+	Repo               string                     `json:"repo"`
+	Branch             string                     `json:"branch,omitempty"`
+	BotLogin           string                     `json:"bot_login,omitempty"`
+	From               time.Time                  `json:"from"`
+	Days               int                        `json:"days"`
+	FirstGroupAt       time.Time                  `json:"first_group_at"`
+	FirstReadiness     map[int]goalFirstReadiness `json:"first_readiness"`
+	PullRequests       []pullRequest              `json:"pull_requests"`
+	Merged             []int                      `json:"merged"`
+	MainHistory        *goalHistory               `json:"main_history"`
+	Groups             []groupRecord              `json:"groups"`
+	Runs               []workflowRun              `json:"runs"`
+	Stagings           []stagingRead              `json:"stagings"`
+	Journal            []goalJournalRow           `json:"journal"`
+	Landed             []landedRecord             `json:"landed"`
+}
+
+type goalFirstReadiness struct {
+	FirstReadyAt       *time.Time `json:"first_ready_at"`
+	FirstReadyGroup    string     `json:"first_ready_group"`
+	Rank               *goalRank  `json:"rank"`
+	FirstUnknownAt     *time.Time `json:"first_unknown_at"`
+	FirstUnknownGroup  string     `json:"first_unknown_group"`
+	FirstUnknownReason string     `json:"first_unknown_reason"`
+	FirstRankAt        *time.Time `json:"first_rank_at"`
+	FirstRank          *goalRank  `json:"first_rank"`
+	HistoryIncomplete  bool       `json:"history_incomplete"`
 }

@@ -235,10 +235,10 @@ export function Page() {
           <Tab value="overview">Overview</Tab>
           <Tab value="notes">Notes</Tab>
         </TabList>
-        <TabPanel id="example-overview" value="overview">
+        <TabPanel id="example-overview" tabIndex={0} value="overview">
           Project overview
         </TabPanel>
-        <TabPanel id="example-notes" value="notes">
+        <TabPanel id="example-notes" tabIndex={0} value="notes">
           Notes for the next review
         </TabPanel>
       </Tabs>
