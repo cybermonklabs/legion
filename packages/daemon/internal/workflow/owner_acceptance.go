@@ -262,6 +262,8 @@ func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 		return fmt.Sprintf(" The daemon starts it again now. Where it fails at each start for a cause that stays, ask whether to park %s.", issue.Key)
 	case rootStartQueued:
 		return fmt.Sprintf(" A start of it is queued already. Where it fails at each start for a cause that stays, ask whether to park %s.", issue.Key)
+	case ownerRanOut:
+		return fmt.Sprintf(" It is the owner of %[1]s's acceptance, and the failure ran out its failure budget, so the daemon does not start it again. Ask a person whether to retry it or to park %[1]s.", issue.Key)
 	default:
 		return ""
 	}

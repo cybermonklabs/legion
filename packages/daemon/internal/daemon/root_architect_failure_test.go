@@ -70,6 +70,9 @@ const (
 	// endsPastTheLimit is every launch refused: persistingLaunches launches, and then the end of a launch refused
 	// past the limit.
 	endsPastTheLimit rootEnd = "every launch refused, the end of a launch refused past the limit"
+	// endsBudgetSpent is every launch refused, and no next architect: the first refused launch spends the launch
+	// budget, so the claim ends as a launch refused past the limit does and nothing starts it again.
+	endsBudgetSpent rootEnd = "every launch refused, no next architect: the first spent the launch budget"
 )
 
 const (
@@ -91,10 +94,13 @@ const (
 // failure. This holds wherever the root stands: outside its acceptance, in its acceptance while the root has a
 // hold, and in its acceptance with no hold, the one standing in which the daemon started a failed root architect
 // again before. The causes are a system prompt too large to launch, a GitHub token not minted within the hour, a
-// session name the claim does not hold, and a provider error that cannot clear. A launch refused past the limit
-// is the control in its acceptance with no hold; elsewhere INFRA-3570's architect retry owns it. A root whose task
-// was stopped gets no next architect wherever it stands. Each start after such a failure counts toward the launch
-// budget, so a failure that stays ends as a launch refused past the limit does, after persistingLaunches launches.
+// session name the claim does not hold, and a provider error that cannot clear. A root whose task was stopped gets
+// no next architect wherever it stands. Each start after such a failure counts toward the launch budget, so a
+// failure that stays ends as a launch refused past the limit does, after persistingLaunches launches. A launch
+// refused past the limit spends that budget, so a root architect whose launches are refused in its acceptance with
+// no hold gets no next architect either, though that standing is the one in which the daemon started any failed
+// owner again before: a start there would hand out the budget the refusals just spent, and again after each
+// refusal. Elsewhere INFRA-3570's architect retry owns such a failure.
 func TestARootArchitectThatFailsGetsANextArchitectWithItsFaultAndTheControllerNoCopy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -109,7 +115,8 @@ func TestARootArchitectThatFailsGetsANextArchitectWithItsFaultAndTheControllerNo
 			hold: &record.Hold{From: phase.Accepting, Reason: record.HoldEscalated}, how: failsPromptTooLarge},
 		{name: "token not minted, outside its acceptance, in implementing", phase: phase.Implementing, how: failsCredentialWait},
 		{name: "session conflict at the boot, outside its acceptance, in implementing", phase: phase.Implementing, how: failsSessionConflict},
-		{name: "control: launches refused past the limit, in its acceptance with no hold", phase: phase.Accepting, how: failsPastTheLimit},
+		{name: "launches refused past the limit, in its acceptance with no hold: the launch budget ends it", phase: phase.Accepting,
+			how: failsPastTheLimit, ends: endsBudgetSpent},
 		{name: "prompt too large, control: in its acceptance with no hold", phase: phase.Accepting, how: failsPromptTooLarge},
 		{name: "token not minted, control: in its acceptance with no hold", phase: phase.Accepting, how: failsCredentialWait},
 		{name: "prompt too large, its task stopped in implementing: no next architect", phase: phase.Held,
@@ -292,6 +299,9 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 	switch how {
 	case failsPastTheLimit:
 		rt.refusal = func() error { return errors.New(fault) }
+		if ends == endsBudgetSpent {
+			rt.refusals = math.MaxInt
+		}
 	case failsPromptTooLarge:
 		tooLarge := &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 4 << 20, Frame: 4<<20 + 512}
 		fault, marker = tooLarge.Error(), "system prompt is"
@@ -446,7 +456,7 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 	// hour reach the limit while the daemon keeps it, or once it has a worker-died notice of the architect. A
 	// restart of a failed claim keeps the times, and the notice outlives it.
 	refusedFirst := rt.refusals
-	if ends == endsPastTheLimit {
+	if ends == endsPastTheLimit || ends == endsBudgetSpent {
 		refusedFirst = 1
 	}
 	if !testwait.Holds(rootFailureBound, 50*time.Millisecond, func() bool {
@@ -513,7 +523,13 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 		}
 		noControllerCopy()
 		return
-	case endsPastTheLimit:
+	case endsPastTheLimit, endsBudgetSpent:
+		// A system prompt too large at every launch gets persistingLaunches launches; a launch refused past the limit
+		// at every launch gets one, which spends the launch budget.
+		wantRefused := persistingLaunches
+		if ends == endsBudgetSpent {
+			wantRefused = 1
+		}
 		// The rig keeps each start of the root due and passes the hour of each refused launch, so neither a queued
 		// start nor a launch held for its failures waits; once the claim ended, it does so for two seconds more.
 		passEverything := func() {
@@ -528,17 +544,17 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 			passEverything()
 		}
-		if refused, launched := rt.counts(); refused != persistingLaunches || launched != 0 {
-			t.Errorf("a system prompt too large at every launch: %s's architect was refused %d launches and launched %d times, "+
+		if refused, launched := rt.counts(); refused != wantRefused || launched != 0 {
+			t.Errorf("%s at every launch: %s's architect was refused %d launches and launched %d times, "+
 				"want exactly %d launches, all refused; %s's outbox holds the supervise rows %v",
-				key, refused, launched, persistingLaunches, key, outboxPayloads(t, pool, key, record.OutboxKindSupervise))
+				how, key, refused, launched, wantRefused, key, outboxPayloads(t, pool, key, record.OutboxKindSupervise))
 		}
 		if state, failure, cause := storedFailure(); state != string(supervise.StateFailed) ||
 			!strings.HasPrefix(failure, launchesRanOut+": ") || !strings.Contains(failure, fault) ||
 			cause != string(supervise.CauseLaunchRefused) {
-			t.Errorf("a system prompt too large at every launch: %s's architect's claim is stored %s with failure %q and cause %q, "+
+			t.Errorf("%s at every launch: %s's architect's claim is stored %s with failure %q and cause %q, "+
 				"want it ended as a launch refused past the limit: failed, its failure %q and then the refusal %q, its cause %s",
-				key, state, failure, cause, launchesRanOut+": ", fault, supervise.CauseLaunchRefused)
+				how, key, state, failure, cause, launchesRanOut+": ", fault, supervise.CauseLaunchRefused)
 		}
 		noControllerCopy()
 		return
