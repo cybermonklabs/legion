@@ -22,7 +22,6 @@ var _ = callerWriteRows.Add("callerWriteRows", map[string]CallerWrite{
 })
 
 var _ = callerRequestChanges.Add("callerRequestChanges", map[string]func(CallerRequest) CallerRequest{
-	"POST /api/v1/broadcasts": callerBroadcastPlaced,
 	"POST /api/v2/broadcasts": callerBroadcastPlaced,
 })
 

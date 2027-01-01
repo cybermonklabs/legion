@@ -24,6 +24,9 @@ if [ -f "$claude" ]; then
     change "$claude" 'const promptUuid = randomUUID()' "const promptUuid = $id ?? randomUUID()"
     change "$claude" 'const steeredUuid = randomUUID()' "const steeredUuid = $id ?? randomUUID()"
     change "$claude" 'sessionRead: subagentForm(' "$key: true, sessionRead: subagentForm("
+    # A stop drops the steered messages of the active turn. Before the first word of the model the turn is not active yet,
+    # and Claude Code would carry them out after the stop.
+    change "$claude" 'abandoned.push(turn.promptUuid);' 'abandoned.push(turn.promptUuid); for (const uuid of turn.steeredEchoes ?? []) { this.trackOrphanCommand(session, uuid, "pending"); abandoned.push(uuid); }'
     notice "$claude"
 elif [ -f "$codex" ]; then
     change "$codex" 'insertion?.clientUserMessageId,' "insertion?.clientUserMessageId ?? $id,"

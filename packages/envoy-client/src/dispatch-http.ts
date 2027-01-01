@@ -143,11 +143,13 @@ import {
   type AskFollower,
   type AskWriteV2,
   type CheckInReminderRecord,
+  type CheckInView,
   type CredentialPendingRow,
   type DeployInput,
   type DispatchLimitSet,
   type FinishedIssue,
   type IssueListItemV2,
+  type IssueReadV2,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -169,7 +171,6 @@ import {
   type ResolveAskStateInput,
   type SchemaRead,
   type SessionCheckInsView,
-  type SessionCheckInView,
   type StepTask,
   type VerifiedCloseRecord,
   type VerifiedCloseRequest,
@@ -306,6 +307,7 @@ export class DispatchServiceError extends Error {
   readonly dueAt: string | undefined;
   readonly now: string | undefined;
   readonly textRefusal: boolean;
+  readonly keptUnderKey: boolean;
   readonly hint: string | undefined;
 
   constructor(
@@ -316,6 +318,7 @@ export class DispatchServiceError extends Error {
       readonly [Member in keyof RefusalMembers]?: RefusalMembers[Member] | undefined;
     } & {
       readonly textRefusal?: boolean | undefined;
+      readonly keptUnderKey?: boolean | undefined;
     } = {},
     readonly retryAfterMs: number | null = null
   ) {
@@ -331,6 +334,7 @@ export class DispatchServiceError extends Error {
     this.dueAt = details.dueAt;
     this.now = details.now;
     this.textRefusal = details.textRefusal ?? false;
+    this.keptUnderKey = details.keptUnderKey ?? false;
     this.hint = details.hint;
   }
 }
@@ -873,8 +877,34 @@ export interface IssueReadOptions {
 export const LIST_KEPT_CHANGING =
   "The list kept changing while it was read. Run the command again.";
 
-export type SessionCheckIn = Readonly<SessionCheckInView>;
-export type SessionCheckIns = Readonly<SessionCheckInsView>;
+type CheckInFields = Pick<
+  CheckInView,
+  "id" | "thread_id" | "state" | "interval_hours" | "prompt" | "next_due_at"
+>;
+
+export type SessionCheckIn = Readonly<
+  CheckInFields & { issue_key: string; issue_open: boolean; now: string }
+>;
+export type SessionCheckIns = { readonly check_ins: readonly SessionCheckIn[] };
+
+function sessionCheckIn(
+  { id, thread_id, state, interval_hours, prompt, next_due_at }: CheckInFields,
+  issue_key: string,
+  issue_open: boolean,
+  now: string
+): SessionCheckIn {
+  return { id, issue_key, thread_id, state, issue_open, interval_hours, prompt, next_due_at, now };
+}
+
+export type IssueCheckIn = Readonly<CheckInView & { issue_key: string }>;
+export type IssueCheckInRead = { readonly check_in: IssueCheckIn | null };
+
+export class DispatchCheckInsUnsupportedError extends Error {
+  constructor() {
+    super("Dispatch does not give an issue's check-in");
+  }
+}
+
 export type CheckInReminder = Readonly<CheckInReminderRecord>;
 
 export type RecordReminderResult =
@@ -884,17 +914,6 @@ export type RecordReminderResult =
   | { readonly kind: "refused"; readonly code: string };
 
 const CHECK_IN_NOT_DUE = "CHECK_IN_NOT_DUE";
-
-// Each refusal says that this check-in takes no reminder until a person changes it; a caller that
-// tries again sooner gets the same answer.
-const CHECK_IN_RECORD_REFUSALS: ReadonlySet<string> = new Set([
-  "CHECK_IN_OTHER_SESSION",
-  "CHECK_IN_REMOVED",
-  "ISSUE_CLOSED",
-  "CHECK_IN_PAUSED",
-  "CHECK_IN_NOT_FOUND",
-  "ISSUE_NOT_FOUND",
-]);
 
 const ISSUE_EVENTS_PAGE_MAX = 200;
 
@@ -1269,13 +1288,14 @@ const WAIT_OUT_SEND_RESERVE_MS = 1_000;
 function refusalError(
   response: Response,
   refusal: DispatchRefusal,
-  message = refusal.error
+  message = refusal.error,
+  keptUnderKey = false
 ): DispatchServiceError {
   return new DispatchServiceError(
     refusal.code ?? `HTTP_${response.status}`,
     response.status,
     message,
-    { ...refusal, textRefusal: response.headers.has(TEXT_REFUSAL_HEADER) },
+    { ...refusal, textRefusal: response.headers.has(TEXT_REFUSAL_HEADER), keptUnderKey },
     retryAfterMs(response.headers) || null
   );
 }
@@ -2950,8 +2970,67 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(key), "coverage"]);
   }
 
+  async issueCheckIn(issue: string): Promise<IssueCheckInRead> {
+    let read: Pick<IssueReadV2, "key" | "check_in">;
+    try {
+      read = await this.#read(
+        ["api", "v2", "issues", await this.#resolveIssue(issue)],
+        { include: "check_in" },
+        { noRouteStands: true }
+      );
+    } catch (error) {
+      if (
+        answeredByOlderBuild(error) ||
+        queryKeyUnknown(error, "include") ||
+        (error instanceof DispatchServiceError &&
+          error.status === 400 &&
+          error.code === "INVALID_QUERY" &&
+          error.message.startsWith("include takes ") &&
+          error.message.includes('"check_in"'))
+      ) {
+        throw new DispatchCheckInsUnsupportedError();
+      }
+      throw error;
+    }
+    const { key, check_in: checkIn } = read;
+    if (checkIn === undefined) throw new DispatchCheckInsUnsupportedError();
+    return { check_in: checkIn === null ? null : { ...checkIn, issue_key: key } };
+  }
+
   async sessionCheckIns(session: string): Promise<SessionCheckIns> {
-    return this.#json("GET", ["api", "v2", "agents", session, "check-ins"]);
+    let rows: IssueListItemV2[];
+    try {
+      rows = await this.#everyRow<IssueListItemV2>(["api", "v2", "issues"], ({ key }) => key, {
+        check_in: session,
+        include: "check_in",
+      });
+    } catch (error) {
+      if (!queryKeyUnknown(error, "check_in")) throw error;
+      const listed: SessionCheckInsView = await this.#json("GET", [
+        "api",
+        "v2",
+        "agents",
+        session,
+        "check-ins",
+      ]);
+      return {
+        check_ins: listed.check_ins.map((checkIn) =>
+          sessionCheckIn(checkIn, checkIn.issue_key, checkIn.issue_open, listed.now)
+        ),
+      };
+    }
+    const checkIns: SessionCheckIn[] = [];
+    for (const { key, closed_at, check_in: checkIn } of rows) {
+      if (checkIn === undefined) {
+        throw new Error(
+          `Dispatch listed issue ${key} without the check_in that include=check_in asks for`
+        );
+      }
+      if (checkIn?.session_id === session) {
+        checkIns.push(sessionCheckIn(checkIn, key, closed_at === null, checkIn.now));
+      }
+    }
+    return { check_ins: checkIns };
   }
 
   async recordCheckInReminder(
@@ -2980,13 +3059,25 @@ export class DispatchClient {
       ) {
         return { kind: "answer_unavailable" };
       }
-      if (!(error instanceof DispatchServiceError) || !error.fromDispatch) throw error;
-      if (error.code === CHECK_IN_NOT_DUE && error.dueAt !== undefined && error.now !== undefined) {
-        return { kind: "not_due", due_at: error.dueAt, now: error.now };
+      if (error instanceof DispatchServiceError && error.fromDispatch) {
+        if (
+          error.code === CHECK_IN_NOT_DUE &&
+          error.dueAt !== undefined &&
+          error.now !== undefined
+        ) {
+          return { kind: "not_due", due_at: error.dueAt, now: error.now };
+        }
+        if (error.keptUnderKey) return { kind: "refused", code: error.code };
       }
-      if (CHECK_IN_RECORD_REFUSALS.has(error.code)) return { kind: "refused", code: error.code };
       throw error;
     }
+  }
+
+  async issueLegion(key: string): Promise<IssueReadV2> {
+    return this.#json("GET", ["api", "v2", "issues", await this.#resolveIssue(key)], undefined, {
+      include: "legion",
+      exclude: "artifacts",
+    });
   }
 
   async commentBlocks(id: string): Promise<ItemBlocks> {
@@ -3528,7 +3619,14 @@ export class DispatchClient {
     if (!answer.response.ok) {
       if (!stores && answer.echoed && answer.code === IDEMPOTENCY_KEY_COMMITTED)
         throw this.#missingWriteAnswer(method, url, answer.response, write, answer.text);
-      return this.#payloadOf<T>(method, url, answer, stores, write.refusals);
+      return this.#payloadOf<T>(
+        method,
+        url,
+        answer,
+        stores,
+        write.refusals,
+        stores && answer.echoed
+      );
     }
     if (NULL_BODY_STATUSES.has(answer.response.status) && !stores)
       return this.#payloadOf<T>(method, url, answer, stores);
@@ -4804,7 +4902,8 @@ export class DispatchClient {
     url: string,
     answer: { readonly response: Response; readonly text: string; readonly json: ParsedJson },
     writes: boolean,
-    refusals: readonly RefusalWording[] = []
+    refusals: readonly RefusalWording[] = [],
+    keptUnderKey = false
   ): T {
     const { response, text, json } = answer;
     const payload: unknown = json === undefined ? text : json.value;
@@ -4819,7 +4918,8 @@ export class DispatchClient {
             requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)
           );
         }
-        throw refusalError(response, inWords(refusal, refusals));
+        const worded = inWords(refusal, refusals);
+        throw refusalError(response, worded, worded.error, keptUnderKey);
       }
       throw this.#gatewayError(method, url, response, text, "Dispatch's error JSON", writes);
     }

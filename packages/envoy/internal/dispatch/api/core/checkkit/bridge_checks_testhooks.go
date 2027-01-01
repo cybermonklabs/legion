@@ -145,13 +145,9 @@ type HeadSubjectForTest = headSubject
 
 var KeepStandingResultsForTest = keepStandingResults
 
-var LineWordsCutForTest = LineWords.Cut
+var LineCutForTest = lineCut
 
-type LineWordsForTest = LineWords
-
-var LineWordsKeepThroughForTest = LineWords.KeepThrough
-
-func LineWordsPunctuationForTest(v *LineWords) *string { return &v.punctuation }
+var LineWordsThroughForTest = lineWordsThrough
 
 var LiveCheckBlocksForTest = LiveCheckBlocks
 
@@ -199,10 +195,6 @@ var PassAndFailCommitsForTest = PassAndFailCommits
 var PassStandsOfForTest = passStandsOf
 
 const PassStandsReasonRecordUndecidedForTest = PassStandsReasonRecordUndecided
-
-const PlainPunctuationForTest = PlainPunctuation
-
-var PlainWordForTest = plainWord
 
 const CommitPullReadConcurrencyForTest = commitPullReadConcurrency
 
