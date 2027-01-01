@@ -93,6 +93,7 @@ import {
   wordsOf,
 } from "./tree-lines";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
+import { useTreePoint } from "./tree-point";
 import { askAgain, commentAgain } from "./tree-remake";
 import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
@@ -260,9 +261,7 @@ function ReadersTree({
     () => treeMap(tree, maySettle, reader, askedBack),
     [askedBack, maySettle, reader, tree]
   );
-  const liveItem = lines.live === null ? undefined : itemOf.get(lines.live);
-  const here =
-    liveItem !== undefined ? (liveItem.parent ?? liveItem.id) : hereOf(tree, reader, maySettle);
+  const { here, marks } = useTreePoint(tree, itemOf, lines.live, reader, maySettle);
 
   const afterOwnScroll = useRef<() => void>(() => {});
   const focusRow = useCallback((id: string, scroll: boolean) => {
@@ -1429,7 +1428,7 @@ function ReadersTree({
                             <TreeLineItem
                               depth={item.depth}
                               hands={lineHands}
-                              here={here === item.id}
+                              here={marks.get(item.id)}
                               issueKey={issueKey}
                               key={item.id}
                               kinds={kindsReachable(
@@ -1467,7 +1466,7 @@ function ReadersTree({
                             editing={editing}
                             folded={folded.has(item.id)}
                             hands={hands}
-                            here={here === item.id}
+                            here={marks.get(item.id)}
                             issueKey={issueKey}
                             key={item.id}
                             maySettle={maySettle}
