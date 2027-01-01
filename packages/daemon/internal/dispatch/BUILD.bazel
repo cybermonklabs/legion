@@ -25,6 +25,7 @@ go_library(
         "replies.go",
         "report.go",
         "role_failures.go",
+        "state_read.go",
         "task_launch_end.go",
         "task_wait.go",
         "task_workflow.go",
@@ -50,6 +51,7 @@ go_library(
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/httpoutage",
         "//packages/envoy/tlsalert",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 
@@ -123,6 +125,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/roundtrip",
         "//packages/envoy/steprecord",

@@ -4,6 +4,7 @@ package legion
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 
@@ -11,9 +12,10 @@ import (
 )
 
 type intakeHooks struct {
-	takeOverHook func(body func())
-	callQueued   func(project string)
-	wakeHandled  func()
+	takeOverHook      func(body func())
+	callQueued        func(project string)
+	wakeHandled       func()
+	discoveryReadTime func() time.Time
 }
 
 func (h intakeHooks) runAfterTakeOver(body func()) {
@@ -34,6 +36,13 @@ func (h intakeHooks) afterWakeHandled() {
 	if h.wakeHandled != nil {
 		h.wakeHandled()
 	}
+}
+
+func (h intakeHooks) discoveryTime(now time.Time) time.Time {
+	if h.discoveryReadTime != nil {
+		return h.discoveryReadTime().UTC()
+	}
+	return now
 }
 
 // StepHooks holds a test's barrier in TransactionStep. AfterGate runs where a transaction passed,

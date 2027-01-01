@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "last_check_in_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "lease_checked_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "lease_until": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

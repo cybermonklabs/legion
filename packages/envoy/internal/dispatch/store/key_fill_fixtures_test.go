@@ -171,7 +171,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "search_text_versions_spec":
 		fixture.row = map[string]string{"id": `'KEYCASE-1'`, "event_seq": `2000000 + n`}
 
-	case "legion_event_cursors", "legion_settings":
+	case "legion_daemon_check_ins", "legion_event_cursors", "legion_settings", "legion_state_read_requests":
 		fixture.row = map[string]string{"project": keyFillProject}
 	case "legion_fences", "project_controllers", "project_rank_orders", "project_role_holder_marks":
 		fixture.row = map[string]string{"project_key": keyFillProject}

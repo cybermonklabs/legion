@@ -69,6 +69,7 @@ import { useBoardMoves } from "./board-moves";
 import { CollapsedColumn } from "./CollapsedColumn";
 import { flagField, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
+import { LegionBoardLease } from "./LegionBoardLease";
 import { usePriorityPick } from "./usePriorityPick";
 
 const boardCollisionDetection: CollisionDetection = (args) => {
@@ -816,6 +817,7 @@ export function IssueBoard({
       <p aria-label="Board announcements" aria-live="polite" className="sr-only" role="status">
         {announcement}
       </p>
+      <LegionBoardLease project={project} />
       {projection.empty ? (
         <EmptyState
           elementTiming="board-empty"

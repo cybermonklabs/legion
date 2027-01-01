@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -39,6 +40,17 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 		old     = 8 * 24 * time.Hour
 	)
 	implementing := func(r *rulesRig, key string) { r.observe(key, legion.FieldPhase, "implementing") }
+	untypedImplementing := func(discovered bool) func(*rulesRig, string) {
+		return func(r *rulesRig, key string) {
+			project, _, _ := strings.Cut(key, "-")
+			var discoveredAt *time.Time
+			if discovered {
+				discoveredAt = &r.now
+			}
+			r.exec(`insert into legion_event_cursors (project, state_url, discovered_at) values ($1, '', $2)`, project, discoveredAt)
+			r.exec(legionseed.One, project, key, legion.FieldPhase, `"implementing"`, r.now)
+		}
+	}
 	open := serialCloseRigs(t)
 	for i, tc := range []struct {
 		name, status                   string
@@ -88,6 +100,8 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 		{name: "Envoy unset closes nothing under R2", status: working, priority: "own", storedAge: old, envoyUnset: true},
 		{name: "Envoy unavailable closes nothing under R2", status: working, priority: "own", storedAge: old, claim: "session", sessionState: "unavailable"},
 		{name: "fork head stays", status: done, fork: true},
+		{name: "backlog issue of a discovered daemon implementing stays", status: backlog, entryAge: 61 * time.Minute, issueSetup: untypedImplementing(true)},
+		{name: "backlog issue with an undiscovered cursor closes", status: backlog, entryAge: 61 * time.Minute, issueSetup: untypedImplementing(false), closes: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := open(t)

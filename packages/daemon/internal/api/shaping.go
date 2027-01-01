@@ -309,6 +309,12 @@ func observedFor(state State, restore, strip int) ObservedState {
 	return observedOf(stateFor(state, restore, strip, nil))
 }
 
+// CurrentObservedState gives the observed response at the daemon's current contract.
+func CurrentObservedState(state State) ObservedState {
+	contract := DaemonAPIVersion()
+	return observedFor(state, contract, contract)
+}
+
 const narrowedTheState = "api: narrowed the state to the caller's plugin contract"
 
 const leftAClaimOut = "api: left a claim of a role outside Legion's six out of the state for the caller's plugin contract"

@@ -170,12 +170,13 @@ const refusesAnyBody = "PUT /api/v2/going-runs/{id}/reversal"
 
 const heldGroups = 4
 
+// TestALargeBodyWaitsForRoomOnEveryV2Route checks routes that buffer large bodies.
 // A route that takes no body reads one only for the key of its request, so it waits only under a key.
 func TestALargeBodyWaitsForRoomOnEveryV2Route(t *testing.T) {
 	t.Parallel()
 	reads := map[string]bool{}
 	for _, route := range apptest.ReadOnlyTable() {
-		reads[route.Method+" "+route.Pattern] = route.BodyLimit.Bytes >= 2*core.LargeBodyBytes &&
+		reads[route.Method+" "+route.Pattern] = !route.UnbufferedBody && route.BodyLimit.Bytes >= 2*core.LargeBodyBytes &&
 			(route.Body.Kind != requestkit.BodyNoneForTest || usecases.KeyedMethodForTest(route))
 	}
 	var waiting []string

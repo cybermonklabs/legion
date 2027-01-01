@@ -83,13 +83,11 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 		return LegionIssueResponse{}, err
 	}
 	var current legion.IssueCurrent
-	_, err = legion.GetSettings(ctx, tx, answer.Project)
-	switch {
-	case errors.Is(err, legion.ErrNoSettings):
-	case err != nil:
+	answer.Configured, err = legion.ProjectConfigured(ctx, tx, answer.Project)
+	if err != nil {
 		return LegionIssueResponse{}, err
-	default:
-		answer.Configured = true
+	}
+	if answer.Configured {
 		misses, err := CallerMissesProject(ctx, tx)
 		if err != nil {
 			return LegionIssueResponse{}, err

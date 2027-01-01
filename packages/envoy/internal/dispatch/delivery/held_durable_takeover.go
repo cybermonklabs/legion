@@ -53,6 +53,12 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 	if !read {
 		return
 	}
+	if d.subscribing != nil {
+		if err := d.subscribing(stream); err != nil {
+			d.failedStep("prepare the intake's subscription", err, nil)
+			return
+		}
+	}
 	plan := createStart(d.recorded.start, stream.LastSeq)
 	if found {
 		plan = takeOverStart(info, d.recorded.start, stream.LastSeq)

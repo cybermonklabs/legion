@@ -16,8 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -754,6 +756,74 @@ func TestTheLegionBoardOfAProjectWithNoDaemonIsRefused(t *testing.T) {
 	if refusal.Code != "LEGION_NOT_CONFIGURED" {
 		t.Fatalf("the refusal's code = %q, want LEGION_NOT_CONFIGURED", refusal.Code)
 	}
+}
+
+func TestLegionReadersRecognizeDiscoveredProjects(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewHubRig(t, nil)
+	handler, database := rig.Handler, rig.Database
+	const discovered, silent = "DISCOVERED", "SILENT"
+	apitest.SeedLegionProjects(t, handler, discovered, silent)
+	at := rig.Clock.Now().Truncate(time.Microsecond)
+	apitest.LegionExec(t, database, `
+		insert into legion_event_cursors (project, state_url, discovered_at)
+		values ($1, '', $3), ($2, '', null)`, discovered, silent, at)
+	issue := apitest.SeedLegionIssue(t, database, discovered, 1, "Discovered work", "a", nil, "")
+	silentIssue := apitest.SeedLegionIssue(t, database, silent, 1, "Silent project", "a", nil, "")
+	apitest.SeedLegionObservation(t, database, discovered, issue, legion.FieldPhase, `"implementing"`, at)
+	apitest.SeedLegionObservation(t, database, discovered, legion.AdmissionKey, legion.FieldAdmission, `{"cap":4}`, at)
+	apitest.SeedLegionRead(t, database, discovered, at, "")
+
+	t.Run("board", func(t *testing.T) {
+		board := testserver.LegionBoardOf(t, handler, discovered)
+		if got := legionColumnKeys(t, board, legion.ColumnImplementing); !slices.Equal(got, []string{issue}) {
+			t.Errorf("implementing cards = %v, want [%s]", got, issue)
+		}
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+silent+"/legion/board", nil, "alice"),
+			http.StatusNotFound, "LEGION_NOT_CONFIGURED")
+	})
+	t.Run("live board", func(t *testing.T) {
+		const login = "limited@example.com"
+		testserver.SeedMember(t, database, rig.Deps, login, "restricted", discovered)
+		conn := testserver.NewFakeLiveConn()
+		defer rig.Hub.Close(conn)
+		frame := testserver.SubscribeFrame("board", testserver.LegionView(discovered))
+		frame.Caller = model.BrowserActor(login)
+		rig.Hub.Subscribe(conn, frame)
+		var board core.LegionBoardResponseForTest
+		if body := conn.Snapshot(t, "board").Body; json.Unmarshal(body, &board) != nil {
+			t.Fatalf("decode live board: %s", body)
+		}
+		if got := legionColumnKeys(t, board, legion.ColumnImplementing); !slices.Equal(got, []string{issue}) {
+			t.Errorf("live implementing cards = %v, want [%s]", got, issue)
+		}
+	})
+	t.Run("issue", func(t *testing.T) {
+		answer := legionIssueOf(t, handler, issue)
+		if !answer.Configured || answer.State == nil || answer.State.Phase != legion.PhaseImplementing || answer.Read == nil || !answer.Read.OK {
+			t.Errorf("discovered issue has no implementing state or successful read: %+v", answer)
+		}
+		if answer := legionIssueOf(t, handler, silentIssue); answer.Configured || answer.State != nil || answer.Read != nil {
+			t.Errorf("silent issue reports a configured daemon or state: %+v", answer)
+		}
+	})
+	t.Run("admission", func(t *testing.T) {
+		response := apitest.WantStatus(t, "list admission blocks", apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/legion/admission-blocks", nil, "alice"), http.StatusOK)
+		answer := apitest.DecodeStrict[apilegion.LegionAdmissionBlocksResponseForTest](t, response)
+		if len(answer.Projects) != 1 || answer.Projects[0].Project != discovered {
+			t.Fatalf("admission list must contain only %s: %s", discovered, response.Body)
+		}
+		block := answer.Projects[0]
+		if block.Admission == nil || block.Admission.Cap == nil || *block.Admission.Cap != 4 || block.ObservedAt == nil || !block.ObservedAt.Equal(at) {
+			t.Errorf("admission block must have cap 4 observed at %s: %s", at, response.Body)
+		}
+	})
+	t.Run("legacy setting", func(t *testing.T) {
+		response := apitest.WantStatus(t, "read the legacy daemon setting", apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+discovered+"/legion/daemon", nil, "alice"), http.StatusOK)
+		if got := strings.TrimSpace(response.Body.String()); got != "null" {
+			t.Errorf("the legacy daemon setting = %s, want null", got)
+		}
+	})
 }
 
 // TestEachProjectsLegionBoardIsItsOwn: two projects, each with a daemon of its own, are answered

@@ -61,6 +61,7 @@ type workflowRuntime struct {
 	admission                                               *admit.Admission
 	handlers                                                []intake.Handler
 	dispatch                                                dispatch.Client
+	dispatchCheckIn                                         dispatchCheckInConfig
 	taskIssues                                              *taskIssueQueue
 	taskReady                                               chan struct{}
 	completeReport                                          api.ReportCompleter

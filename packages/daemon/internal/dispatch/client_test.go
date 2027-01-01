@@ -19,12 +19,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
+	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -32,6 +34,63 @@ import (
 )
 
 const dispatchToken = "dispatch-test-token"
+
+func TestDispatchStateReadRefusesRedirect(t *testing.T) {
+	t.Parallel()
+	var redirected atomic.Int32
+	target := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected.Add(1) }))
+	t.Cleanup(target.Close)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/foreign", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(server.Close)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPut, server.URL+"/api/v2/projects/ACME/legion/check-in", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if got := redirected.Swap(0); got != 1 {
+		t.Fatalf("the redirect-following control made %d requests to the second HTTPS listener, want one", got)
+	}
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, server.Client().Transport))
+	const id = "cce0b6dd-3fc0-465c-bb12-b45202b94b8e"
+	_, err = client.CheckIn(t.Context(), "ACME", 0, legion.CheckIn{})
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusTemporaryRedirect {
+		t.Fatalf("check-in returned %v, want HTTP 307", err)
+	}
+	err = client.UploadStateRead(t.Context(), "ACME", id, 0, []byte(`{}`))
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusTemporaryRedirect {
+		t.Fatalf("upload returned %v, want HTTP 307", err)
+	}
+	if got := redirected.Load(); got != 0 {
+		t.Fatalf("the second HTTPS listener received %d requests, want zero", got)
+	}
+}
+
+func TestDispatchStateReadRequiresHTTPS(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	t.Cleanup(server.Close)
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+	const id = "cce0b6dd-3fc0-465c-bb12-b45202b94b8e"
+	_, err := client.CheckIn(t.Context(), "ACME", 0, legion.CheckIn{})
+	if err == nil || !strings.Contains(err.Error(), "require an HTTPS") {
+		t.Fatalf("check-in over HTTP returned %v, want the HTTPS origin requirement", err)
+	}
+	err = client.UploadStateRead(t.Context(), "ACME", id, 0, []byte(`{}`))
+	if err == nil || !strings.Contains(err.Error(), "require an HTTPS") {
+		t.Fatalf("upload over HTTP returned %v, want the HTTPS origin requirement", err)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("the HTTP listener received %d requests, want zero", got)
+	}
+}
 
 func TestTaskTakeMarksEveryReturnAndKeepsItsBody(t *testing.T) {
 	const path = "/api/v2/issues/LEGION-208/tasks/default%2Fwork/take"
@@ -753,9 +812,51 @@ func TestTheRoutersNoRouteAnswerReadsTheSameInEitherForm(t *testing.T) {
 	}
 }
 
+func TestProjectReadRequiresAControllerRecord(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body string
+		want       bool
+	}{
+		{name: "no registered controller", body: `{"session":null,"status_session":null,"written_at":null,"revision":null}`, want: true},
+		{name: "registered controller", body: `{"session":"ses-controller","status_session":"ses-controller","written_at":"2026-12-31T00:00:00Z","revision":7}`, want: true},
+		{name: "null", body: `null`},
+		{name: "empty object", body: `{}`},
+		{name: "old setting for the right project", body: `{"project":"ACME","state_url":"https://daemon.example.test"}`},
+		{name: "missing field", body: `{"session":null,"status_session":null,"written_at":null}`},
+		{name: "invalid session", body: `{"session":42,"status_session":null,"written_at":null,"revision":null}`},
+		{name: "invalid status session", body: `{"session":null,"status_session":42,"written_at":null,"revision":null}`},
+		{name: "invalid timestamp", body: `{"session":null,"status_session":null,"written_at":"yesterday","revision":null}`},
+		{name: "invalid revision", body: `{"session":null,"status_session":null,"written_at":null,"revision":"7"}`},
+		{name: "negative revision", body: `{"session":null,"status_session":null,"written_at":null,"revision":-1}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.RequestURI() != "/api/v2/projects/ACME/controller" {
+					t.Errorf("project read = %s %s, want GET /api/v2/projects/ACME/controller", r.Method, r.URL.RequestURI())
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+			if err := client.CheckProjectRead(t.Context(), "ACME"); (err == nil) != tc.want {
+				t.Errorf("CheckProjectRead = %v, want visibility %t for %s", err, tc.want, tc.body)
+			}
+		})
+	}
+}
+
 func TestTheProjectReadKeepsTheCodeAndTheTextOfAProblem(t *testing.T) {
 	t.Parallel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.RequestURI() != "/api/v2/projects/ACME/controller" {
+			t.Errorf("project read = %s %s, want GET /api/v2/projects/ACME/controller", r.Method, r.URL.RequestURI())
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_not_found",`+

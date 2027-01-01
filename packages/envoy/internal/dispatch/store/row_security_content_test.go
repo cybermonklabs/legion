@@ -660,7 +660,7 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		"doc_ask_block_authors doc_checkpoints doc_closed_edit_sources doc_conditional_edit_queue doc_guarded_ranges doc_pending_authors doc_refused_clients doc_retired_clients doc_room_state doc_snapshots doc_updates",
 		"agreements asks ask_block_state ask_block_texts ask_blocks ask_followers ask_rewrites definitions user_ask_snooze user_threads word_questions item_person_mentions",
 		"projects project_access project_access_changes project_controllers project_privacy_acks project_privacy_preparations project_rank_orders project_role_holder_marks",
-		"legion_current legion_event_cursors legion_event_parts legion_fences legion_observations legion_reads legion_settings",
+		"legion_current legion_daemon_check_ins legion_event_cursors legion_event_parts legion_fences legion_observations legion_reads legion_settings legion_state_read_requests",
 		"design_gates design_gate_changes design_gate_publications",
 		"core_outage_items core_outage_effects user_issue_state",
 		"comments comment_acceptances comment_block_state comment_block_texts comment_block_texts_owed comment_blocks comment_fallback_copies comment_list_marks comment_mentions comment_parties_cursor comment_send_request_keys comment_thread_follows comment_watermarks messages moved_posts_copy message_block_state message_blocks message_send_request_keys broadcasts post_body_history write_suggestions",

@@ -11,8 +11,13 @@ import (
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
 	"GET /api/v2/projects/{key}/legion/fence": {Target: "/api/v2/projects/$project/legion/fence",
 		Statement: apitest.StatementOf(`\bselect\s+epoch,\s*raised_at,\s*raised_by\s+from\s+legion_fences\s+where\s+project_key\s*=\s*\$1\b`)},
+	"GET /api/v2/projects/{key}/legion/daemon-lease": {
+		Target:    "/api/v2/projects/$project/legion/daemon-lease",
+		Statement: apitest.StatementOf(`\bleft\s+join\s+legion_daemon_check_ins\s+l\s+on\s+l\.project\s*=\s*p\.key\b`),
+		Volatile:  []apitest.VolatileMember{{Path: "lease_checked_at", Reason: apitest.ReadTime}},
+	},
 	"GET /api/v2/legion/admission-blocks": {Target: "/api/v2/legion/admission-blocks",
-		Statement: apitest.StatementOf(`\bfrom\s+legion_settings\s+s\s+left\s+join\s+legion_current\b`)},
+		Statement: apitest.StatementOf(`\bselect\s+configured\.project,\s*c\.value,\s*c\.observed_at\b`)},
 	apitest.OutsideTaskGrantsReadRow: {
 		Target:       "/api/v2/projects/$outsideExecutor/outside-task-grants",
 		Statement:    apitest.StatementOf(`\bfrom\s+workflow_task_attempts\s+a\s+join\s+workflow_task_slots\s+t\b.*\bwhere\s+a\.team_project\s*=\s*\$1\b`),

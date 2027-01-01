@@ -5,7 +5,9 @@ package routes_test
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -26,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -134,12 +138,13 @@ func refuseFirstCommits(t *testing.T, tour *testserver.RouteTour, target string)
 }
 
 type firstCommitWrite struct {
-	name    string
-	as      testserver.TourCaller
-	session string
-	status  int
-	unkeyed bool
-	request func(t *testing.T, key string) *http.Request
+	name             string
+	as               testserver.TourCaller
+	session          string
+	status           int
+	unkeyed          bool
+	request          func(t *testing.T, key string) *http.Request
+	stateReadCommits int
 }
 
 func (write firstCommitWrite) Answers(code int) bool {
@@ -157,13 +162,16 @@ func requireFirstCommitRefused(t *testing.T, tour *testserver.RouteTour, write f
 	if write.unkeyed {
 		key = ""
 	}
-	send := func() (*httptest.ResponseRecorder, []string) {
+	send := func(beforeCommit store.BeforeCommit) (*httptest.ResponseRecorder, []string) {
 		quiet := func() {
 			testserver.AwaitQuietDatabase(t, tour.Database, true)
 			testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
 			testserver.AwaitQuietDatabase(t, tour.Database, true)
 		}
 		sending := write.request(t, key)
+		if beforeCommit != nil {
+			sending = sending.WithContext(store.WithBeforeRequestWriteCommit(sending.Context(), beforeCommit))
+		}
 		proof, carried := apitest.DpopProofOf(t, sending)
 		body, err := io.ReadAll(sending.Body)
 		if err != nil {
@@ -184,6 +192,29 @@ func requireFirstCommitRefused(t *testing.T, tour *testserver.RouteTour, write f
 			owners, apitest.SessionOwnerRows(t, tour.Database), proof, carried, tour.ExpectedTie(write.as.Token))
 	}
 
+	if write.stateReadCommits > 0 {
+		commits := 0
+		first, problems := send(func(context.Context, pgx.Tx) error {
+			commits++
+			return errors.New("refuse the state read's first writing transaction")
+		})
+		if first.Code != http.StatusInternalServerError || commits != 1 {
+			t.Fatalf("%s after the failed commit: answered %d %s after %d commits, want 500 after one", name, first.Code, first.Body.String(), commits)
+		}
+		for _, problem := range problems {
+			t.Errorf("%s with its first commit refused %s", name, problem)
+		}
+		commits = 0
+		retry, _ := send(func(context.Context, pgx.Tx) error {
+			commits++
+			return nil
+		})
+		if !write.Answers(retry.Code) || commits != write.stateReadCommits {
+			t.Fatalf("%s retried: answered %d %s after %d commits, want %d after %d", name, retry.Code, retry.Body.String(), commits, write.status, write.stateReadCommits)
+		}
+		return true
+	}
+
 	target := ""
 	if differs.WritesByPath != nil {
 		target = differs.WritesByPath(t, tour)
@@ -192,7 +223,7 @@ func requireFirstCommitRefused(t *testing.T, tour *testserver.RouteTour, write f
 		target = sending.Method + " " + sending.URL.Path
 	}
 	attempts := refuseFirstCommits(t, tour, target)
-	first, problems := send()
+	first, problems := send(nil)
 	ran := attempts()
 
 	refused := slices.ContainsFunc(ran, func(attempt core.WriteAttemptTraceForTest) bool { return attempt.CaseID != "" })
@@ -225,7 +256,7 @@ func requireFirstCommitRefused(t *testing.T, tour *testserver.RouteTour, write f
 		}
 	}
 
-	again, changed := send()
+	again, changed := send(nil)
 	if !write.Answers(again.Code) {
 		t.Fatalf("%s sent again, with no fault, answered %d %s, want %d", name, again.Code, again.Body.String(), write.status)
 	}
@@ -321,7 +352,8 @@ func requireFirstV2CommitsRefused(t *testing.T, part int) {
 		t.Run(step.NameMethod(), func(t *testing.T) {
 			tour, request := step.SetupMethod(t, tour)
 			if requireFirstCommitRefused(t, tour, firstCommitWrite{name: step.NameMethod(), as: request.As, status: step.Status, unkeyed: !usecases.KeyedMethodForTest(route),
-				request: func(t *testing.T, key string) *http.Request { return tour.Request(t, route, request, key) }}) {
+				stateReadCommits: stateReadTourWrites[step.Route()],
+				request:          func(t *testing.T, key string) *http.Request { return tour.Request(t, route, request, key) }}) {
 				refused[step.Route()]++
 			} else {
 				unrefused[step.Route()]++

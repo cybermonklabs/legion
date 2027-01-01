@@ -49,7 +49,7 @@ func (in *Intake) judgeCrowded(ctx context.Context, attempt *messageAttempt) (ou
 		return outcomeDone, fmt.Errorf("open the transaction of the Legion state events of %s: %w", project, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	stateURL, current, found, err := lockCursor(ctx, tx, project)
+	stateURL, current, found, err := lockCursor(ctx, tx, project, in.discoveryBus != nil)
 	attempt.cursor = current
 	finishes, dropped := current.finishesUnapplied(message, stateURL, attempt.seq)
 	switch {
@@ -59,6 +59,8 @@ func (in *Intake) judgeCrowded(ctx context.Context, attempt *messageAttempt) (ou
 		return outcomeDropped, nil
 	case current.releases(attempt.seq):
 		return endHold(ctx, tx, project, current, attempt.seq, message.StateID)
+	case current.hasStreamMessage(in.streamEpoch.Load(), attempt.seq) && !current.heldBy(attempt.seq):
+		return outcomeReplayCovered, nil
 	case finishes && !in.readsNow(project):
 		return outcomeForgotten, nil
 	}

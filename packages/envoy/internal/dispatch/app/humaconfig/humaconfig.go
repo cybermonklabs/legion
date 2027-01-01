@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -68,6 +69,22 @@ func encodeJSON(w io.Writer, v any) error { return json.NewEncoder(w).Encode(v) 
 // write fails. API logs that failure in place of the panic, as routing.WriteJSON does.
 func API(mux humago.Mux, config huma.Config) huma.API {
 	return oneFormat{API: humago.New(mux, config), config: config}
+}
+
+// RouteHandler serves a typed Huma binding inside an existing Dispatch route's policy chain.
+func RouteHandler(binding routing.Binding, request func(*http.Request) *routing.Request) http.HandlerFunc {
+	mux := http.NewServeMux()
+	layer := routing.Layer{
+		Chain: func(routing.OperationFacts) func(http.Handler) http.Handler {
+			return func(next http.Handler) http.Handler { return next }
+		},
+		Request: request,
+		Needs:   func(routing.OperationFacts) routing.HookNeeds { return routing.HookNeeds{} },
+	}
+	if err := routing.Compose(API(mux, New(routing.NewRegistry(nil))), layer, []routing.Binding{binding}); err != nil {
+		panic(err)
+	}
+	return mux.ServeHTTP
 }
 
 type oneFormat struct {

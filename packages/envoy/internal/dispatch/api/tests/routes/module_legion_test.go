@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -87,6 +89,14 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	},
 	"GET /api/v2/projects/{key}/plans": {
 		{Name: "a from that is not before its to", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
+	},
+	"PUT /api/v2/projects/{key}/legion/check-in": {
+		{Name: "a missing state identity", Change: refusalBody("stateId", ""), Code: apicode.InvalidInput},
+	},
+	"PUT /api/v2/projects/{key}/legion/state-reads/{request}": {
+		{Name: "a malformed request UUID", Change: refusalPath("request", "not-a-uuid"), Code: apicode.InvalidInput},
+		{Name: "a request UUID with no accepted read", Change: refusalPath("request", uuid.NewString()), Code: apicode.StateStale},
+		{Name: "a snapshot with compressed content coding", Change: refusalHeader("Content-Encoding", "gzip"), Code: apicode.JSONContentType},
 	},
 	"POST /api/v2/projects/{key}/legion-outages": {
 		{Name: "an action that is neither join nor end", Change: refusalBody("action", "pause"), Code: apicode.InvalidBody},

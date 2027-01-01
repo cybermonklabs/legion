@@ -195,9 +195,8 @@ func sameEntry(a, b *int64) bool {
 }
 
 func legionBusy(ctx context.Context, tx pgx.Tx, project, issue string, idle bool) (bool, error) {
-	if _, err := legion.GetSettings(ctx, tx, project); errors.Is(err, legion.ErrNoSettings) {
-		return false, nil
-	} else if err != nil {
+	configured, err := legion.ProjectConfigured(ctx, tx, project)
+	if err != nil || !configured {
 		return false, err
 	}
 	current, err := legion.ReadIssue(ctx, tx, project, issue)

@@ -79,7 +79,7 @@ func liveReadRefusal(err error) (code apicode.Code, message string, refused bool
 	var answered *apicode.Refused
 	switch {
 	case errors.Is(err, legion.ErrNoSettings):
-		return apicode.LegionNotConfigured, LegionNotConfigured(ApiV2), true
+		return apicode.LegionNotConfigured, LegionNotConfigured, true
 	case errors.As(err, &answered):
 		return answered.Code, answered.Message, true
 	}

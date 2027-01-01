@@ -103,7 +103,16 @@ const wholeReadLine = "legion intake: whole read"
 func (in *Intake) makeRead(ctx context.Context, attempt *messageAttempt, read owedRead) (outcome, error) {
 	// A read takes up to RequestTimeout: the message is still in hand.
 	in.inProgress(attempt.msg)
+	if in.discoveryBus != nil {
+		read.triggerSequence = attempt.seq
+		stop := in.keepReadingMessage(ctx, attempt.msg)
+		defer stop()
+	}
 	recorded, err := in.readWhole(ctx, read, &attempt.pending)
+	var early *readNotDue
+	if errors.As(err, &early) {
+		return outcomeAgain, nil
+	}
 	if err != nil {
 		return outcomeDone, err
 	}
@@ -137,7 +146,11 @@ type wholeRead struct {
 	at      time.Time
 	took    time.Duration
 	// failure is why the read is a failed one, nil for a good read.
-	failure error
+	failure     error
+	streamEpoch int64
+	daemonEpoch *int64
+	requestID   string
+	replay      *replayResult
 }
 
 // fetchWhole reads setting's daemon's state and judges it: a read the daemon did not answer, or
@@ -169,7 +182,11 @@ func fetchWhole(ctx context.Context, setting Settings, readers StateReaders, sta
 	}
 	call := time.Now()
 	state, bytes, err := New(setting.StateURL, options...).State(ctx)
-	read := &wholeRead{stateURL: setting.StateURL, bytes: bytes, started: started, at: now().UTC(), took: time.Since(call)}
+	return wholeFromState(setting, state, bytes, err, started, now().UTC(), time.Since(call))
+}
+
+func wholeFromState(setting Settings, state State, bytes int64, err error, started, at time.Time, took time.Duration) *wholeRead {
+	read := &wholeRead{stateURL: setting.StateURL, bytes: bytes, started: started, at: at, took: took}
 	if state.Daemon != nil {
 		read.stateSeq, read.schemaVersion = state.Daemon.StateSeq, state.Daemon.SchemaVersion
 		if state.Daemon.StateID != "" {
@@ -217,6 +234,7 @@ const StateTokenDirVariable = "DISPATCH_LEGION_STATE_TOKEN_DIR"
 type StateReaders struct {
 	TokenDir string
 	URLs     map[string]string
+	Discover bool
 }
 
 // boundTo is nil where urls binds setting's project's bearer to the URL setting names, and
@@ -303,12 +321,36 @@ func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeR
 	read := *pending
 	if read == nil || read.stateURL != owed.setting.StateURL {
 		started := in.clock.Now().UTC()
-		if err := writeReadStart(ctx, in.pool, owed.setting.Project, started); err != nil {
+		var epoch int64
+		var grantBy time.Time
+		if in.discoveryBus != nil {
+			var err error
+			epoch, started, grantBy, err = in.startDiscoveredRead(ctx, owed)
+			if err != nil || started.IsZero() {
+				return nil, err
+			}
+		} else if err := writeReadStart(ctx, in.pool, owed.setting.Project, started); err != nil {
 			return nil, err
 		}
 		in.reads(owed.setting.Project, &started)
 		defer in.reads(owed.setting.Project, nil)
-		read = fetchWhole(ctx, owed.setting, in.stateReaders, started, in.clock.Now, in.stateOptions...)
+		if epoch != 0 {
+			read = in.fetchDiscoveredWhole(ctx, owed.setting, started, grantBy)
+			read.streamEpoch = epoch
+		} else if in.discoveryBus != nil {
+			allowed, err := legacyFallbackWithoutRequest(ctx, in.pool, owed.setting.Project)
+			if err != nil || !allowed {
+				read = wholeFromState(owed.setting, State{}, 0, errors.Join(ErrStateReadExpired, err), started, in.clock.Now().UTC(), 0)
+			} else {
+				read = fetchWhole(ctx, owed.setting, in.stateReaders, started, in.clock.Now, in.stateOptions...)
+				read.observed = false
+				if read.failure == nil {
+					read.failure = errors.New("the Legion notifications stream could not be identified before the whole read")
+				}
+			}
+		} else {
+			read = fetchWhole(ctx, owed.setting, in.stateReaders, started, in.clock.Now, in.stateOptions...)
+		}
 		if err := ctx.Err(); err != nil {
 			// The read was cut short by the stop, not by the daemon: nothing is recorded but its
 			// start, written above, which the next read waits ReadRetryAfter after (row 7.6).
@@ -338,6 +380,19 @@ func (in *Intake) reads(project string, started *time.Time) {
 
 func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRead) (*wholeRead, error) {
 	project := owed.setting.Project
+	if read.streamEpoch != 0 && read.failure == nil {
+		result, err := in.replayBeforeWhole(ctx, project, read)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			read.failure, read.observed = fmt.Errorf("replay: %w", err), false
+		} else if result.deferSnapshot {
+			read.failure, read.observed = errors.New("a newer Legion message precedes retained changes the snapshot would cover"), false
+		} else {
+			read.replay = &result
+		}
+	}
 	recorded, written, err := recordWhole(ctx, in.pool, owed, read)
 	if err != nil && ctx.Err() == nil {
 		in.logger().Warn("legion intake: record a whole read; recording it as a failed read", "project", project, "reason", owed.reason, "error", err)
@@ -354,6 +409,9 @@ func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRea
 		return nil, err
 	}
 	in.logger().Info(wholeReadLine, wholeReadAttributes(owed, read, written)...)
+	if read.replay != nil && read.replay.leftFrom != 0 {
+		in.startLater(ctx, project, dueAfter(read.started, in.clock.Now()))
+	}
 	return read, nil
 }
 
@@ -365,6 +423,18 @@ func wholeReadAttributes(owed owedRead, read *wholeRead, written int64) []any {
 	attributes := []any{"project", owed.setting.Project, "reason", owed.reason, "reasons", strings.Join(owed.joined, ","),
 		"stateSeq", logValue(read.stateSeq), "stateId", logValue(read.stateID), "stateRun", logValue(read.stateRun),
 		"bytes", read.bytes, "duration", read.took, "started", read.started, "ok", read.failure == nil, "rows", written}
+	if read.daemonEpoch != nil {
+		attributes = append(attributes, "transport", "dispatch")
+	}
+	if read.requestID != "" {
+		attributes = append(attributes, "request", read.requestID)
+	}
+	if owed.triggerSequence > 0 {
+		attributes = append(attributes, "triggerStreamPosition", owed.triggerSequence)
+	}
+	if read.replay != nil {
+		attributes = append(attributes, "streamPosition", read.replay.streamSeq, "positionBy", read.replay.by)
+	}
 	if read.failure != nil {
 		attributes = append(attributes, "error", read.failure.Error())
 	}
@@ -402,7 +472,7 @@ func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *who
 		return false, 0, fmt.Errorf("open the transaction of the Legion state read of %s: %w", project, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	stateURL, current, found, err := lockCursor(ctx, tx, project)
+	stateURL, current, found, err := lockCursor(ctx, tx, project, read.streamEpoch != 0)
 	if err != nil || !found {
 		return false, 0, err
 	}
@@ -417,13 +487,36 @@ func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *who
 		}
 		return false, 0, nil
 	}
+	if read.failure == nil && read.daemonEpoch != nil {
+		if err := holdStateReadEpoch(ctx, tx, project, *read.daemonEpoch); err != nil {
+			return false, 0, err
+		}
+	}
 	if written, err = recordRead(ctx, tx, project, owed.reason, read); err != nil {
 		return false, 0, err
 	}
-	if err := writeCursor(ctx, tx, project, current.afterRead(owed, read)); err != nil {
+	next := current.afterRead(owed, read)
+	if read.failure == nil && read.replay != nil {
+		next.replayPosition = next.streamPosition(read.streamEpoch, read.replay.streamSeq)
+		next.replayFloor = nil
+		if read.daemonEpoch != nil && next.discoveredAt == nil {
+			next.discoveredAt = &read.at
+		}
+		if read.replay.leftFrom != 0 {
+			next.readReasons = with(next.readReasons, ReadReasonGap)
+		}
+	}
+	if err := writeCursor(ctx, tx, project, next); err != nil {
 		return false, 0, fmt.Errorf("set where the Legion events of %s stand: %w", project, err)
 	}
-	if read.failure == nil || !current.follows(stateURL) {
+	if read.failure == nil {
+		if _, err := tx.Exec(ctx, `
+			delete from legion_event_parts where project = $1 and
+				(state_id is distinct from $2 or ($3::text is not null and run is distinct from $3) or last_seq <= $4)
+		`, project, read.stateID, read.stateRun, read.stateSeq); err != nil {
+			return false, 0, fmt.Errorf("delete covered parts of Legion state events of %s: %w", project, err)
+		}
+	} else if !current.follows(stateURL) {
 		if _, err := tx.Exec(ctx, deleteEventPartsQuery, project); err != nil {
 			return false, 0, fmt.Errorf("delete the held state events of %s: %w", project, err)
 		}

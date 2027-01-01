@@ -18,11 +18,12 @@ const holdAtLeast = time.Second
 const stateMaxHolds = 10
 
 type owedRead struct {
-	setting Settings
-	reason  string
-	joined  []string
-	clears  []string
-	store   string
+	setting         Settings
+	reason          string
+	joined          []string
+	clears          []string
+	store           string
+	triggerSequence int64
 }
 
 func owe(ctx context.Context, db Execer, project string, answer readAnswer, seq int64) error {
@@ -70,6 +71,9 @@ type cursor struct {
 	previousStateURL  *string
 	foreignStateIDs   []string
 	releasedHolders   []int64
+	discoveredAt      *time.Time
+	replayPosition    *stateStreamPosition
+	replayFloor       *stateStreamPosition
 }
 
 const maxForeignStores = 8
@@ -161,7 +165,7 @@ func (c cursor) readFor(reason string, now time.Time, seq int64, made bool, flig
 }
 
 func (c cursor) follows(stateURL string) bool {
-	return c.exists && c.stateURL == stateURL
+	return c.exists && c.stateURL == stateURL && (stateURL != "" || c.stateID != nil)
 }
 
 func (c cursor) forgets(stateID string) bool {
@@ -172,6 +176,9 @@ func (c cursor) forgets(stateID string) bool {
 }
 
 func (c cursor) drops(message stateMessage, stateURL string) bool {
+	if stateURL == "" && c.stateID == nil {
+		return false
+	}
 	return c.forgets(message.StateID) && !(message.boots() && c.follows(stateURL) && c.stateID != nil)
 }
 
@@ -281,7 +288,8 @@ func emptyCursor() cursor {
 }
 
 const cursorColumns = `state_url, run, last_seq, read_reasons, last_read_started_at, read_holder, read_holds, state_id,
-	schema_version, previous_state_id, previous_state_url, foreign_state_ids, released_holders, skipped_state_ids, skipped_seqs`
+	schema_version, previous_state_id, previous_state_url, foreign_state_ids, released_holders, skipped_state_ids, skipped_seqs,
+	discovered_at, replay_position, replay_floor`
 
 const cursorQuery = "select " + cursorColumns + " from legion_event_cursors where project = $1"
 
@@ -291,7 +299,8 @@ func scanCursor(row pgx.Row) (cursor, error) {
 	current := cursor{exists: true}
 	err := row.Scan(&current.stateURL, &current.run, &current.lastSeq, &current.readReasons, &current.lastReadStartedAt,
 		&current.readHolder, &current.readHolds, &current.stateID, &current.schemaVersion, &current.previousStateID,
-		&current.previousStateURL, &current.foreignStateIDs, &current.releasedHolders, &current.skippedStateIDs, &current.skippedSeqs)
+		&current.previousStateURL, &current.foreignStateIDs, &current.releasedHolders, &current.skippedStateIDs, &current.skippedSeqs,
+		&current.discoveredAt, &current.replayPosition, &current.replayFloor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return emptyCursor(), nil
 	}
@@ -302,8 +311,8 @@ func writeCursor(ctx context.Context, tx pgx.Tx, project string, c cursor) error
 	_, err := tx.Exec(ctx, `
 		insert into legion_event_cursors (project, state_url, run, last_seq, read_reasons, last_read_started_at, read_holder,
 			read_holds, state_id, schema_version, previous_state_id, previous_state_url, foreign_state_ids, released_holders,
-			skipped_state_ids, skipped_seqs)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+			skipped_state_ids, skipped_seqs, discovered_at, replay_position, replay_floor)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 		on conflict (project) do update set
 			state_url = excluded.state_url, run = excluded.run, last_seq = excluded.last_seq,
 			read_reasons = excluded.read_reasons,
@@ -312,10 +321,11 @@ func writeCursor(ctx context.Context, tx pgx.Tx, project string, c cursor) error
 			schema_version = excluded.schema_version, previous_state_id = excluded.previous_state_id,
 			previous_state_url = excluded.previous_state_url, foreign_state_ids = excluded.foreign_state_ids,
 			released_holders = excluded.released_holders, skipped_state_ids = excluded.skipped_state_ids,
-			skipped_seqs = excluded.skipped_seqs
+			skipped_seqs = excluded.skipped_seqs, discovered_at = excluded.discovered_at,
+			replay_position = excluded.replay_position, replay_floor = excluded.replay_floor
 	`, project, c.stateURL, c.run, c.lastSeq, c.readReasons, c.lastReadStartedAt, c.readHolder, c.readHolds, c.stateID,
 		c.schemaVersion, c.previousStateID, c.previousStateURL, c.foreignStateIDs, c.releasedHolders, c.skippedStateIDs,
-		c.skippedSeqs)
+		c.skippedSeqs, c.discoveredAt, c.replayPosition, c.replayFloor)
 	return err
 }
 
@@ -360,8 +370,17 @@ const deleteEventPartsQuery = `delete from legion_event_parts where project = $1
 
 func resetCursor(ctx context.Context, tx pgx.Tx, project, before, stateURL string) error {
 	current, err := scanCursor(tx.QueryRow(ctx, lockedCursorQuery, project))
-	if err != nil || !current.exists || (before == stateURL && current.readHolder != nil) {
+	if err != nil || !current.exists {
 		return err
+	}
+	if before == stateURL || current.discoveredAt != nil {
+		if before != stateURL {
+			current.stateURL = stateURL
+		}
+		if !current.readOwed() && current.readHolder == nil {
+			current.readReasons = with(current.readReasons, ReadReasonStart)
+		}
+		return writeCursor(ctx, tx, project, current)
 	}
 	if err := writeCursor(ctx, tx, project, current.reset(stateURL)); err != nil {
 		return err
@@ -387,16 +406,29 @@ func (c cursor) reset(stateURL string) cursor {
 	return next
 }
 
-func readPosition(ctx context.Context, db store.Queryer, project string, locked bool) (stateURL string, current cursor, found bool, err error) {
+func readPosition(ctx context.Context, db store.Queryer, project string, locked, discover bool) (stateURL string, current cursor, found bool, err error) {
 	settingLock, query := "", cursorQuery
 	if locked {
 		settingLock, query = " for share", lockedCursorQuery
 	}
+	hasSetting := true
 	switch err := db.QueryRow(ctx, `select state_url from legion_settings where project = $1`+settingLock, project).Scan(&stateURL); {
 	case errors.Is(err, pgx.ErrNoRows):
-		return "", cursor{}, false, nil
+		if !discover {
+			return "", cursor{}, false, nil
+		}
+		hasSetting = false
 	case err != nil:
 		return "", cursor{}, false, fmt.Errorf("read the Legion setting of %s: %w", project, err)
+	}
+	if !hasSetting {
+		var checkedIn bool
+		if err := db.QueryRow(ctx, `select exists (select 1 from legion_daemon_check_ins where project = $1)`, project).Scan(&checkedIn); err != nil {
+			return "", cursor{}, false, fmt.Errorf("read the Legion check-in of %s: %w", project, err)
+		}
+		if !checkedIn {
+			return "", cursor{}, false, nil
+		}
 	}
 	current, err = scanCursor(db.QueryRow(ctx, query, project))
 	if err != nil {
@@ -406,28 +438,30 @@ func readPosition(ctx context.Context, db store.Queryer, project string, locked 
 }
 
 func (in *Intake) position(ctx context.Context, project string) (setting Settings, current cursor, found bool, err error) {
-	stateURL, current, found, err := readPosition(ctx, in.pool, project, false)
+	stateURL, current, found, err := readPosition(ctx, in.pool, project, false, in.discoveryBus != nil)
 	if err != nil || !found {
 		return Settings{}, cursor{}, false, err
 	}
 	return Settings{Project: project, StateURL: stateURL}, current, true, nil
 }
 
-func lockPosition(ctx context.Context, tx pgx.Tx, project string) (stateURL string, current cursor, found bool, err error) {
-	return readPosition(ctx, tx, project, true)
+func lockPosition(ctx context.Context, tx pgx.Tx, project string, discover bool) (stateURL string, current cursor, found bool, err error) {
+	return readPosition(ctx, tx, project, true, discover)
 }
 
-func lockCursor(ctx context.Context, tx pgx.Tx, project string) (stateURL string, current cursor, found bool, err error) {
-	stateURL, current, found, err = lockPosition(ctx, tx, project)
-	if err != nil || !found || current.exists {
+func lockCursor(ctx context.Context, tx pgx.Tx, project string, discover bool) (stateURL string, current cursor, found bool, err error) {
+	stateURL, current, found, err = lockPosition(ctx, tx, project, discover)
+	if err != nil || current.exists || !found {
 		return stateURL, current, found, err
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into legion_event_cursors (project, state_url) values ($1, '') on conflict (project) do nothing
+		insert into legion_event_cursors (project, state_url)
+		select key, '' from projects where key = $1 on conflict (project) do nothing
 	`, project); err != nil {
 		return "", cursor{}, false, fmt.Errorf("start where the Legion events of %s stand: %w", project, err)
 	}
-	return lockPosition(ctx, tx, project)
+	current, err = scanCursor(tx.QueryRow(ctx, lockedCursorQuery, project))
+	return stateURL, current, current.exists, err
 }
 
 func (c cursor) afterRead(owed owedRead, read *wholeRead) cursor {

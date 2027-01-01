@@ -58,7 +58,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A public project's board can hold a card of a private project: Dispatch sends the store no query about that card's issue, " +
 			"the lists hold no row of it, and the note of the configured state says so. " +
 			"A time that the store's answer leaves out is null, never 0. " +
-			"404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, " +
+			"404 LEGION_NOT_CONFIGURED until Dispatch discovers the daemon or has a saved address, 400 INVALID_PROJECT for a key that is not a project key, " +
 			"404 PROJECT_NOT_FOUND for a project that does not exist or that the caller does not see.",
 		Handler:  (&Server{Server: s}).getLegionBoard,
 		Refusals: []apicode.Refusal{pathProjectMalformedRefusal, core.ProjectMissingRefusal, legionUnconfiguredRefusal},

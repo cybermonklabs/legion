@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
@@ -532,6 +534,7 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 	r.t.Cleanup(client.Close)
 	intake := NewIntake(client, r.database.Pool, r.leases, r.wake, StateReaders{}, r.durableOptions...)
 	intake.clock = source
+	intake.discoveryReadTime = source.Now
 	// No hand-back of the test's own (intakeRun.handBackAfter) until set gives one.
 	intake.handBackAfter = nil
 	intake.wakeHandled = r.handledWake
@@ -1000,7 +1003,11 @@ func (l signalledLog) Write(p []byte) (int, error) {
 // acknowledges a message once its batch has committed, or once it was skipped or dropped.
 func (r *intakeRig) settled() {
 	r.t.Helper()
-	last := r.lastStreamSeq()
+	r.settledThrough(r.lastStreamSeq())
+}
+
+func (r *intakeRig) settledThrough(last uint64) {
+	r.t.Helper()
 	testwait.Until(r.t, fmt.Sprintf("the intake to acknowledge every message through stream sequence %d", last), func() (string, bool) {
 		info, err := r.consumerInfoOn(r.reading)
 		if err != nil {
@@ -2401,6 +2408,220 @@ func TestAFailedWholeReadIsTriedAgainAtTheNextMessageAndNoSooner(t *testing.T) {
 			}
 			rig.requireWholeReadLines("INFRA", ReadReasonStart, ReadReasonRetry)
 		})
+	}
+}
+
+func TestDiscoveryPublicationWithoutCheckInDoesNotCreateCursor(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	const project = "LINUX"
+	seedProject(t, rig.database, project)
+	rig.startWith(func(in *Intake) {
+		in.discoveryBus = rig.publisher
+		fillDiscoveryWakeSlots(t, in)
+	})
+	rig.publish(project, change(1, "LINUX-1", moved("phase", "planning")))
+	last := rig.storedSeq()
+	check := func() {
+		t.Helper()
+		var cursors, observations int
+		err := rig.database.Pool.QueryRow(t.Context(), `select
+			(select count(*) from legion_event_cursors where project = $1),
+			(select count(*) from legion_observations where project = $1)`, project).Scan(&cursors, &observations)
+		if err != nil || cursors != 0 || observations != 0 {
+			t.Fatalf("publication without check-in left %d cursors and %d observations, want neither (read error %v)",
+				cursors, observations, err)
+		}
+	}
+	testwait.Until(t, "the intake to acknowledge the publication without registering the project", func() (string, bool) {
+		check()
+		info, err := rig.consumerInfoOn(rig.reading)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%+v", info), info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0
+	})
+	rig.drained(project)
+	check()
+}
+
+func TestFirstCheckInRecordsAProjectWithoutADaemonSetting(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	seedProject(t, rig.database, "LINUX")
+	if _, err := GetSettings(t.Context(), rig.database.Pool, "LINUX"); !errors.Is(err, ErrNoSettings) {
+		t.Fatalf("daemon setting before publication = %v, want no setting", err)
+	}
+	rig.startWith(func(in *Intake) { in.discoveryBus = rig.publisher })
+	rig.publish("LINUX", change(1, "LINUX-1", moved("phase", "planning")))
+	rig.settledThrough(rig.storedSeq())
+	subscription := registerSnapshotDaemon(t, rig, "LINUX")
+	rig.wakeUp()
+	request := answerSnapshotRequest(t, rig, subscription, daemonState("LINUX", 1, planning("LINUX")))
+	rig.settledThrough(rig.storedSeq())
+	rig.drained("LINUX")
+
+	if phase := currentValues(t, rig.database, "LINUX")["LINUX-1/phase"]; phase != `"planning"` {
+		t.Fatalf("acknowledged state at stream sequence %d, stored phase = %q, want planning; intake log: %s",
+			rig.storedSeq(), phase, rig.logs.Lines("legion intake:"))
+	}
+	if _, err := GetSettings(t.Context(), rig.database.Pool, "LINUX"); !errors.Is(err, ErrNoSettings) {
+		t.Fatalf("daemon setting after publication = %v, want no setting", err)
+	}
+	lines := rig.awaitLogRecords(wholeReadLine, 1)
+	if lines[0]["request"] != request.ID || lines[0]["transport"] != "dispatch" || lines[0]["ok"] != true {
+		t.Fatalf("installed snapshot log has request %v, transport %v and ok %v; want request %s, Dispatch transport and success",
+			lines[0]["request"], lines[0]["transport"], lines[0]["ok"], request.ID)
+	}
+}
+
+func TestDiscoveryTakesOverAfterAnEarlierIntakeAcknowledgesTheOnlyMessage(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	seedProject(t, rig.database, "LINUX")
+	seedProject(t, rig.database, "SILENT")
+	rig.start()
+	rig.publish("LINUX", change(1, "LINUX-1", moved("phase", "planning")))
+	rig.settled()
+	if phase := currentValues(t, rig.database, "LINUX")["LINUX-1/phase"]; phase != "" {
+		t.Fatalf("control: the earlier intake stored %q for the addressless project", phase)
+	}
+	rig.stop()
+
+	subscription := registerSnapshotDaemon(t, rig, "LINUX")
+	rig.startWith(func(in *Intake) { in.discoveryBus = rig.publisher })
+	answerSnapshotRequest(t, rig, subscription, daemonState("LINUX", 1, planning("LINUX")))
+	rig.awaitWholeReads(1)
+	reads := readRecords(t, rig.database, "LINUX")
+	if len(reads) != 2 || reads[0].kind != "events" {
+		t.Fatalf("recorded reads = %+v, want the retained event followed by the starting read", reads)
+	}
+	requireWholeRead(t, reads[1], ReadReasonStart, true)
+	rig.drained("SILENT")
+	if phase := currentValues(t, rig.database, "LINUX")["LINUX-1/phase"]; phase != `"planning"` {
+		t.Fatalf("the discovery intake stored %q after takeover, want planning", phase)
+	}
+	if configured, err := ProjectConfigured(t.Context(), rig.database.Pool, "SILENT"); err != nil || configured {
+		t.Fatalf("silent project configured = %v, %v, want false", configured, err)
+	}
+}
+
+func TestDiscoveryReplaysMovesAcknowledgedWhileTheUploadIsHeld(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	const project = "LINUX"
+	seedProject(t, rig.database, project)
+	subscription := registerSnapshotDaemon(t, rig, project)
+	rig.startWith(func(in *Intake) { in.discoveryBus = rig.publisher })
+	rig.publish(project, change(1, "LINUX-1", moved("phase", "planning")))
+	request := receiveSnapshotRequest(t, rig, subscription)
+	pool, ctx := rig.database.Pool, testwait.Context(t)
+	if _, err := grantSnapshotRequest(t, rig, request, 0); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`"planning"`}
+	const moves = 40
+	for seq := 2; seq <= moves; seq++ {
+		phase := "planning"
+		if seq%2 == 0 {
+			phase = "testing"
+		}
+		rig.publish(project, change(seq, "LINUX-1", moved("phase", phase)))
+		want = append(want, strconv.Quote(phase))
+	}
+	last := rig.lastStreamSeq()
+	rig.waitFor(func() bool {
+		info := rig.consumerInfo()
+		// The one acknowledged lane contains only these moves. The held read keeps
+		// the normal project runner from acknowledging any of them.
+		return info.Delivered.Stream >= last && info.NumPending == 0 &&
+			moves-info.NumAckPending > stateMaxWaiting
+	}, func() string {
+		return fmt.Sprintf("the waiting cap did not acknowledge at least 17 moves: %+v", rig.consumerInfo())
+	})
+	if configured, err := ProjectConfigured(ctx, pool, project); err != nil || configured {
+		t.Fatalf("project configured with a reply still held = %v, %v", configured, err)
+	}
+	issues := strings.Replace(planning(project), `"planning"`, `"testing"`, 1)
+	uploadSnapshot(t, rig, request, daemonState(project, moves, issues))
+	rig.awaitWholeReads(1)
+	rig.drained(project)
+	if got := history(t, rig.database, project, "LINUX-1", FieldPhase); !slices.Equal(got, want) {
+		t.Fatalf("ordered phase history = %v, want %v", got, want)
+	}
+}
+
+type snapshotTestDaemon struct {
+	rig         *intakeRig
+	project     string
+	lastRequest string
+}
+
+func registerSnapshotDaemon(t *testing.T, rig *intakeRig, project string) *snapshotTestDaemon {
+	t.Helper()
+	seedProject(t, rig.database, project)
+	grant, err := CheckInDaemon(testwait.Context(t), rig.database.Pool, project, 0, snapshotCheckIn())
+	if err != nil || grant != nil {
+		t.Fatalf("register %s before its intake requests an upload: grant %+v, error %v", project, grant, err)
+	}
+	return &snapshotTestDaemon{rig: rig, project: project}
+}
+
+func snapshotCheckIn() legionwire.CheckIn {
+	return legionwire.CheckIn{Build: "intake-fixture", PodUID: "intake-fixture-pod", StateContract: 1,
+		StateID: rigStateID, StateRun: rigRun, StateSeq: 1}
+}
+
+func (d *snapshotTestDaemon) pending() (int, error) {
+	var count int
+	err := d.rig.database.Pool.QueryRow(testwait.Context(d.rig.t), `select count(*) from legion_state_read_requests where project = $1`, d.project).Scan(&count)
+	return count, err
+}
+
+func answerSnapshotRequest(t *testing.T, rig *intakeRig, daemon *snapshotTestDaemon, snapshot string) stateReadRequest {
+	t.Helper()
+	request := receiveSnapshotRequest(t, rig, daemon)
+	if _, err := grantSnapshotRequest(t, rig, request, 0); err != nil {
+		t.Fatalf("check in for a state upload: %v", err)
+	}
+	uploadSnapshot(t, rig, request, snapshot)
+	return request
+}
+
+func receiveSnapshotRequest(t *testing.T, rig *intakeRig, daemon *snapshotTestDaemon) stateReadRequest {
+	t.Helper()
+	request := stateReadRequest{Project: daemon.project}
+	testwait.Until(t, "an ungranted snapshot request for "+daemon.project, func() (string, bool) {
+		err := rig.database.Pool.QueryRow(testwait.Context(t), `select r.request_id, r.grant_by - interval '45 seconds'
+			from legion_state_read_requests r join duty_lease_generations g on r.lease = g.name and r.generation = g.generation
+			where r.project = $1 and r.request_id::text <> $2 and r.epoch is null`, daemon.project, daemon.lastRequest).
+			Scan(&request.ID, &request.RequestedAt)
+		return fmt.Sprintf("request %+v, error %v, intake log: %s", request, err, rig.logs.Lines("legion intake:")), err == nil
+	})
+	daemon.lastRequest = request.ID
+	return request
+}
+
+func grantSnapshotRequest(t *testing.T, rig *intakeRig, request stateReadRequest, epoch int64) (time.Time, error) {
+	t.Helper()
+	grant, err := CheckInDaemon(testwait.Context(t), rig.database.Pool, request.Project, epoch, snapshotCheckIn())
+	if err != nil {
+		return time.Time{}, err
+	}
+	if grant == nil || grant.RequestID != request.ID {
+		return time.Time{}, fmt.Errorf("check-in for request %s returned %+v", request.ID, grant)
+	}
+	return grant.UploadBy, nil
+}
+
+func uploadSnapshot(t *testing.T, rig *intakeRig, request stateReadRequest, snapshot string) {
+	t.Helper()
+	ctx, pool := testwait.Context(t), rig.database.Pool
+	if _, err := BeginStateUpload(ctx, pool, request.Project, request.ID, 0); err != nil {
+		t.Fatalf("reserve the state upload: %v", err)
+	}
+	if err := CompleteStateUpload(ctx, pool, request.Project, request.ID, 0, []byte(snapshot)); err != nil {
+		t.Fatalf("complete the state upload: %v", err)
 	}
 }
 

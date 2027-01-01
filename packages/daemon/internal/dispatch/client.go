@@ -1056,19 +1056,29 @@ func (c *HTTPClient) Whoami(ctx context.Context) (Caller, error) {
 	return caller, nil
 }
 
-// CheckProjectRead verifies project visibility without relying on the issue list.
-// The route returns null when no daemon setting exists. A proxy's successful response
-// or a redirect does not prove access.
+// CheckProjectRead verifies visibility using the project's controller record.
+// Dispatch returns all four fields even before a controller is registered.
 func (c *HTTPClient) CheckProjectRead(ctx context.Context, project string) error {
-	path := "/api/v2/projects/" + url.PathEscape(project) + "/legion/daemon"
-	var setting *struct {
-		Project string `json:"project"`
-	}
-	if _, err := c.exchange(ctx, c.readBack, http.MethodGet, path, "", nil, &setting); err != nil {
+	path := "/api/v2/projects/" + url.PathEscape(project) + "/controller"
+	payload, _, err := c.callWithHeaders(ctx, c.readBack, http.MethodGet, path, "", nil, true, nil)
+	if err != nil {
 		return err
 	}
-	if setting != nil && setting.Project != project {
-		return fmt.Errorf("Dispatch GET %s: setting names a different project", path)
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		return failedRead(path, "the response does not match the expected JSON", fmt.Errorf("decode Dispatch GET %s response: %w", path, err))
+	}
+	for _, name := range []string{"session", "status_session", "written_at", "revision"} {
+		if _, present := fields[name]; !present {
+			return InvalidRead(path, "invalid project controller record: missing "+name)
+		}
+	}
+	var record legion.ProjectControllerRecord
+	if err := c.decode(payload, &record); err != nil {
+		return InvalidRead(path, "invalid project controller record: a field has the wrong type or format")
+	}
+	if record.Revision != nil && *record.Revision < 0 {
+		return InvalidRead(path, "invalid project controller record: negative revision")
 	}
 	return nil
 }

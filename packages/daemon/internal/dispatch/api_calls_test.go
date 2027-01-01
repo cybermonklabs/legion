@@ -215,9 +215,9 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.CheckProjectRead(ctx, callProject)
 		},
-		answer:   map[string]any{"project": callProject},
+		answer:   map[string]any{"session": nil, "status_session": nil, "written_at": nil, "revision": nil},
 		refusals: []string{dispatch.ProjectNotFound},
-		routes:   []string{"GET /api/v2/projects/{key}/legion/daemon"},
+		routes:   []string{"GET /api/v2/projects/{key}/controller"},
 	},
 	"DocumentVersion": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {

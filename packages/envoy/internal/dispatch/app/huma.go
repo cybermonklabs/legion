@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func init() { humaconfig.SetErrors(routing.ErrorOf) }
-
 type registeringMux struct {
 	api.RouteMux
 	http.Handler

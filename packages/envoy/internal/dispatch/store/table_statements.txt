@@ -248,12 +248,14 @@ kept_delivery_expiries delivery | each copy of a comment or message that Envoy k
 key_fill_control setting | whether the filling that key_fills follows is paused, and how fast it may go
 key_fills duty | how far each table is in getting the project of each of its rows
 legion_current view | the present value of a daemon's state for an issue | from legion_observations
+legion_daemon_check_ins observation | the latest authenticated daemon check-in and the end of its lease for each project | nearest check_ins: it schedules reminders for agents in issue threads, while each daemon renews a lease for its project
 legion_event_cursors duty | how far Dispatch has read a daemon's events
 legion_event_parts observation | the parts of a daemon's message that wait here for its last part
 legion_fences setting | the lowest epoch at which a daemon may still write for a project, and who raised it when
 legion_observations observation | each change of a value of a daemon's state, for an issue or for the whole project, with the time at which it was seen
 legion_reads event | each reading of a daemon's state, and how it ended
 legion_settings setting | where the daemon of a project publishes its state
+legion_state_read_requests duty | the outstanding snapshot request for each project, its upload deadline and the snapshot awaiting application | nearest legion_event_cursors: its replay cursor must survive after a snapshot request is cleared
 machine_login_revocations duty | the people who lost their access while a sign-in of theirs on a machine may last; no build ends such a sign-in | until no running build writes it, then INFRA-10507 deletes it
 meaning_vectors view | the meaning numbers of each text in the form that the search reads, divided by project | from embeddings, issues, artifacts, comments, messages, asks
 meaning_vectors_fill duty | how far the first filling of the meaning search is | until that filling is done in every database, then INFRA-10507 deletes it

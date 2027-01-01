@@ -124,7 +124,7 @@ type heldDurable struct {
 	resumeAt    uint64
 	refusedAt   time.Time
 	onFallback  bool
-	subscribing func()
+	subscribing func(bus.NotificationStreamState) error
 	bound       func()
 	bindEvery   time.Duration
 	clock       intakeClock
@@ -199,6 +199,12 @@ func (d *heldDurable) run(ctx context.Context) {
 		if d.hold != nil {
 			lost = d.hold.Lost()
 		}
+		var rebind <-chan struct{}
+		if d.fencedHold && d.subject != "" {
+			d.mu.Lock()
+			rebind = d.delivering.rebind
+			d.mu.Unlock()
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -218,6 +224,8 @@ func (d *heldDurable) run(ctx context.Context) {
 			d.check(ctx)
 			checks.Next()
 			d.tuning.runAfterCheck()
+		case <-rebind:
+			d.unbind()
 		case <-lost:
 			d.letGoOfLostHold()
 		}
@@ -380,6 +388,10 @@ func (d *heldDurable) check(ctx context.Context) {
 		d.tuning.log.Warn(durableDeliversElsewhere, "name", d.name)
 		d.tuning.metrics.noFloorAge(d.name)
 	}
+	d.unbind()
+}
+
+func (d *heldDurable) unbind() {
 	d.stopDeliveringWithin(intakeHoldRenew)
 	d.subject = ""
 }

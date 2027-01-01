@@ -38,7 +38,7 @@ func readHeldV2Rows() heldV2Rows {
 		if route.Version != core.ApiV2ForTest || !route.Columns || route.AtSecondAddress() || testserver.MadeUp(route) {
 			continue
 		}
-		if core.ApiRouteV2BoundForTest(route) {
+		if testserver.Toured(route) {
 			held.rows[route.Method+" "+route.Pattern] = route
 		} else {
 			held.stepless = append(held.stepless, route)
@@ -227,11 +227,13 @@ func holdStep(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTe
 			t.Errorf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 		}
 	})
-	t.Run("an undeclared query key", func(t *testing.T) {
-		request := setup
-		request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
-		sendHeld(t, tour, route, request)
-	})
+	if core.ApiRouteV2BoundForTest(route) {
+		t.Run("an undeclared query key", func(t *testing.T) {
+			request := setup
+			request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
+			sendHeld(t, tour, route, request)
+		})
+	}
 	for _, missing := range step.Missing {
 		t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
 			refuseHeld(t, tour, route, missing.Naming(t, tour, route, setup), missing.Code)

@@ -970,6 +970,9 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	if p.Caller.Kind == routing.CallerBrowserSignIn || p.CreatesCredential || len(p.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
+	if p.Caller.Kind == routing.CallerProjectDaemon {
+		codes = append(codes, apicode.ActorKind)
+	}
 	gated := len(requestkit.CallerRuleScopes(p.Caller)) > 0 || len(p.Authorities) > 0
 	if facts.List != nil {
 		codes = append(codes, apicode.InvalidLimit)
@@ -1033,6 +1036,8 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	case routing.BodyUpload:
 		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy,
 			apicode.InvalidBody, apicode.CapExceededTooLarge)
+	case routing.BodyBytes:
+		codes = append(codes, apicode.RequestBodiesBusy)
 	}
 	switch facts.Body {
 	case routing.BodyStateUnion:
@@ -1242,6 +1247,9 @@ func (e *openAPIEmitter) requestBody(shape core.RouteShape, name string, writesC
 			return nil, fmt.Errorf("%s names both a request type and OpaqueRequest", name)
 		}
 		body.WithDescription(shape.OpaqueRequest)
+		if !shape.OptionalRequest {
+			body.WithRequired(true)
+		}
 		body.Content["application/json"] = openapi31.MediaType{
 			Schema: map[string]any{"type": "object", "additionalProperties": map[string]any{}},
 		}

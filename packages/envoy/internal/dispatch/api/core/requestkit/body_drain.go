@@ -37,9 +37,8 @@ func ExpectsContinue(r *http.Request) bool {
 
 var drainKeptHeaders = [...]string{"Deprecation", "Link", "Vary", "X-Content-Type-Options", core.TokenExpiresHeader}
 
-// DrainBeforeAnswer reads the rest of a request's body before its answer begins, and answers for the
-// handler where the body was refused. The refusal ends the context that the handler has, which stops
-// each write of the request. The answer takes the request as it came, whose own context goes on.
+// DrainBeforeAnswer accounts for the bytes that handlers read and drains the rest for buffered
+// routes. A body refusal ends the handler's context and answers on the request's original context.
 func (s *Server) DrainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	form := route.RefusalFormForAPI()
 	limit, tooLarge := s.bodyBoundOf(&route)
@@ -47,6 +46,10 @@ func (s *Server) DrainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 		if r.Body == nil || r.Body == http.NoBody {
 			handler(w, r)
 			return
+		}
+		if route.UnbufferedBody && r.ProtoMajor == 1 {
+			w.Header().Set("Connection", "close")
+			defer func() { _ = http.NewResponseController(w).SetReadDeadline(time.Now()) }()
 		}
 		ctx, staleEpoch := core.WithStaleEpochAnswered(r.Context())
 		ctx, end := context.WithCancelCause(ctx)
@@ -62,6 +65,7 @@ func (s *Server) DrainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			leave:      func() {},
 			giveBack:   s.LargeBodies.GiveBack,
 			end:        end,
+			unbuffered: route.UnbufferedBody,
 		}
 		defer body.release()
 		r.Body = body
@@ -127,28 +131,28 @@ type drainedBody struct {
 	ended    bool
 	failed   bool
 
-	uncounted bool
+	uncounted  bool
+	unbuffered bool
 }
 
 // Read counts a large body by all of its bytes, also those that a keyed body or a form's file has on
-// disk until its handler reads them, since the handler must not be refused for them so late. Each part
-// of a counted body has a minute to arrive, or a client that stops sending would keep what it sent
-// counted. A body that ends in an error waits for room too, since a form that is whole is used however
-// its body ends.
+// disk until its handler reads them. Buffered routes set a per-read deadline and wait for room even
+// on a read error, since a whole form may be usable. Unbuffered routes own their read deadlines
+// and wait for room only at a successful end.
 func (b *drainedBody) Read(p []byte) (int, error) {
 	if b.refusal != nil {
 		return 0, core.RefusedBodyError{Refusal: b.refusal}
 	}
 	ended := b.ended || b.failed
 	lift := func() {}
-	if b.kept > 0 && !ended {
+	if !b.unbuffered && b.kept > 0 && !ended {
 		lift = b.readFor()
 	}
 	n, err := b.receive(p)
 	switch {
 	case errors.Is(err, io.EOF):
 		lift()
-	case b.kept > 0 && errors.Is(err, os.ErrDeadlineExceeded):
+	case !b.unbuffered && b.kept > 0 && errors.Is(err, os.ErrDeadlineExceeded):
 		return b.refuse(b.stopped(b.read))
 	}
 	if b.read > core.LargeBodyBytes && !b.uncounted {
@@ -156,7 +160,7 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 			return b.refuse(refusal)
 		}
 		b.kept = b.read
-		if err != nil && !ended && b.read <= b.limit {
+		if err != nil && !ended && b.read <= b.limit && (!b.unbuffered || errors.Is(err, io.EOF)) {
 			leave, refusal := b.enter(b.read)
 			if refusal != nil {
 				return b.refuse(refusal)
@@ -297,7 +301,7 @@ func (w *drainingWriter) begin(status int) {
 	w.begun = true
 	body := w.body
 	var err error
-	unread := !body.ended && !body.failed && body.read <= body.limit && (!w.askedContinue || body.touched)
+	unread := !body.unbuffered && !body.ended && !body.failed && body.read <= body.limit && (!w.askedContinue || body.touched)
 	if unread {
 		lift := body.readFor()
 		_, err = io.CopyN(io.Discard, drainedRest{body}, body.limit-body.read+1)
@@ -307,7 +311,7 @@ func (w *drainingWriter) begin(status int) {
 	}
 	switch {
 	case body.refusal != nil:
-		w.replace(func() { w.refuse(body.refusal) }, body.failed)
+		w.replace(func() { w.refuse(body.refusal) }, body.failed || body.unbuffered && w.req.ProtoMajor == 1)
 	case body.failed:
 		w.ResponseWriter.Header().Set("Connection", "close")
 	case unread && err == nil && !bodyBoundKeepsStatus(status) && !w.staleEpoch.Load():

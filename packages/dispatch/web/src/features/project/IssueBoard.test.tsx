@@ -29,7 +29,7 @@ import {
   showColumnEnd,
 } from "../../__tests__/board-reads";
 import { stubFailedCopy } from "../../__tests__/clipboard";
-import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import {
@@ -56,7 +56,12 @@ import { eventRefreshTargets } from "../../api/event-refresh";
 import { boardMoveMutationKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import { backgroundRead, readingAs } from "../../api/read-purpose";
+import {
+  backgroundBudget,
+  backgroundRead,
+  limitBackgroundReads,
+  readingAs,
+} from "../../api/read-purpose";
 import { pressLive, pressOfWrite } from "../../components/focus-place";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap } from "../../hooks/keymap";
@@ -186,6 +191,157 @@ function renderBoard(
     },
   };
 }
+
+const leasePath = "/api/v2/projects/CORE/legion/daemon-lease";
+const firstCheckIn = Date.parse("2026-10-03T01:30:00Z");
+const stamp = (millis: number) => new Date(millis).toISOString();
+const daemonStatus = () => screen.getByRole("status", { name: "Legion daemon" });
+
+test("daemon lease on the open board expires during network loss and renews", async () => {
+  jest.useFakeTimers();
+  const start = new Date("2030-01-01T00:00:00Z");
+  jest.setSystemTime(start);
+  const monotonic = spyOn(performance, "now").mockImplementation(
+    () => Date.now() - start.getTime()
+  );
+  let last: number | undefined;
+  let disconnected = false;
+  let failedReads = 0;
+  answerRequests(
+    http.get(leasePath, () => {
+      if (disconnected) {
+        failedReads += 1;
+        return Response.error();
+      }
+      return Response.json(
+        last === undefined
+          ? {}
+          : {
+              last_check_in_at: stamp(last),
+              lease_until: stamp(last + 90_000),
+              lease_checked_at: stamp(firstCheckIn + Date.now() - start.getTime()),
+            }
+      );
+    })
+  );
+  const board = renderBoard();
+  try {
+    await jump(0);
+    const card = screen.getByRole("link", { name: /Plan the work/i });
+    expect(screen.queryByRole("status", { name: "Legion daemon" })).toBeNull();
+    last = firstCheckIn + 25_000;
+    await jump(30_000);
+    expect(daemonStatus()).toHaveTextContent("Legion daemon online");
+    expect(daemonStatus().querySelector("time")).toHaveAttribute("datetime", stamp(last));
+
+    disconnected = true;
+    for (const duration of [30_000, 30_000, 24_000]) await jump(duration);
+    expect(failedReads).toBeGreaterThan(0);
+    expect(daemonStatus()).toHaveTextContent("Legion daemon online");
+    await jump(1_000);
+    expect(daemonStatus()).toHaveTextContent("Legion daemon offline");
+    expect(daemonStatus().querySelector("time")).toHaveAttribute("datetime", stamp(last));
+    expect(card).toBeVisible();
+
+    last = firstCheckIn + 116_000;
+    disconnected = false;
+    await jump(30_000);
+    expect(daemonStatus()).toHaveTextContent("Legion daemon online");
+    expect(daemonStatus().querySelector("time")).toHaveAttribute("datetime", stamp(last));
+    expect(card).toBeVisible();
+  } finally {
+    board.cleanup();
+    monotonic.mockRestore();
+    realClock();
+  }
+});
+
+test("daemon lease for a later viewer expires on time after a delayed response", async () => {
+  jest.useFakeTimers();
+  const start = new Date("2030-01-01T00:00:00Z");
+  jest.setSystemTime(start);
+  const monotonic = spyOn(performance, "now").mockImplementation(
+    () => Date.now() - start.getTime()
+  );
+  let disconnected = false;
+  answerRequests(
+    http.get(leasePath, async () => {
+      if (disconnected) return Response.error();
+      const answer = Response.json({
+        last_check_in_at: stamp(firstCheckIn),
+        lease_until: stamp(firstCheckIn + 90_000),
+        lease_checked_at: stamp(firstCheckIn + 80_000),
+      });
+      const { promise, resolve } = Promise.withResolvers<Response>();
+      setTimeout(() => resolve(answer), 3_000);
+      return promise;
+    })
+  );
+  const board = renderBoard({}, undefined, []);
+  try {
+    await jump(0);
+    expect(screen.queryByRole("status", { name: "Legion daemon" })).toBeNull();
+    await jump(3_000);
+    expect(daemonStatus()).toHaveTextContent("Legion daemon online");
+    expect(daemonStatus().querySelector("time")).toHaveAttribute("datetime", stamp(firstCheckIn));
+    disconnected = true;
+    await jump(6_000);
+    expect(daemonStatus()).toHaveTextContent("Legion daemon online");
+    await jump(1_000);
+    expect(daemonStatus()).toHaveTextContent("Legion daemon offline");
+    expect(daemonStatus().querySelector("time")).toHaveAttribute("datetime", stamp(firstCheckIn));
+  } finally {
+    board.cleanup();
+    monotonic.mockRestore();
+    realClock();
+  }
+});
+
+test("daemon lease stays online for the time left after a budgeted refresh starts", async () => {
+  jest.useFakeTimers();
+  const start = new Date("2030-01-01T00:00:00Z");
+  jest.setSystemTime(start);
+  const monotonic = spyOn(performance, "now").mockImplementation(
+    () => Date.now() - start.getTime()
+  );
+  const priorBudget = backgroundBudget();
+  let reads = 0;
+  const granted = Promise.withResolvers<number>();
+  answerRequests(
+    http.get(leasePath, () => {
+      reads += 1;
+      if (reads === 1) return Response.json({});
+      return Response.json({
+        last_check_in_at: stamp(firstCheckIn),
+        lease_until: stamp(firstCheckIn + 90_000),
+        lease_checked_at: stamp(firstCheckIn + 80_000),
+      });
+    })
+  );
+  const board = renderBoard({}, undefined, []);
+  try {
+    await jump(0);
+    expect(reads).toBe(1);
+    limitBackgroundReads({ claim: () => granted.promise });
+    await jump(30_000);
+    await jump(10_000);
+    expect(reads).toBe(1);
+    granted.resolve(1);
+    await jump(0);
+    expect(reads).toBe(2);
+    expect(daemonStatus()).toHaveTextContent("Legion daemon online");
+    await jump(9_000);
+    expect(daemonStatus()).toHaveTextContent("Legion daemon online");
+    await jump(1_000);
+    expect(daemonStatus()).toHaveTextContent("Legion daemon offline");
+  } finally {
+    limitBackgroundReads(priorBudget);
+    granted.resolve(1);
+    board.cleanup();
+    monotonic.mockRestore();
+    realClock();
+  }
+});
 
 const eventTime = "2026-09-13T01:00:00Z";
 const person = { kind: "user", id: "bob" } as const;

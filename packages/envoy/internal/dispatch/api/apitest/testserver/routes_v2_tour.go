@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -191,8 +192,24 @@ func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request
 }
 
 func (tour *RouteTour) Serve(sending *http.Request) *httptest.ResponseRecorder {
+	return RecordRouteResponse(tour.Handler, sending)
+}
+
+type inMemoryStateReadResponse struct {
+	*httptest.ResponseRecorder
+}
+
+func (inMemoryStateReadResponse) SetReadDeadline(time.Time) error { return nil }
+
+// RecordRouteResponse serves a fixture request whose body is already available in memory.
+func RecordRouteResponse(handler http.Handler, sending *http.Request) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	tour.Handler.ServeHTTP(response, sending)
+	var writer http.ResponseWriter = response
+	if sending.Method == http.MethodPut && strings.HasPrefix(sending.URL.Path, "/api/v2/projects/") &&
+		strings.Contains(sending.URL.Path, "/legion/state-reads/") {
+		writer = inMemoryStateReadResponse{response}
+	}
+	handler.ServeHTTP(writer, sending)
 	return response
 }
 
@@ -201,10 +218,11 @@ func (tour *RouteTour) StepRoute(t *testing.T, step TourStep) core.ApiRouteForTe
 	return tour.requireRoute(t, step.Route())
 }
 
-// Toured says that the route tour walks the route: a bound one of version 2, but for the second address
-// of a row, which the walk of tests/routes/second_addresses_test.go holds to the first.
+// Toured says that the route tour walks a v2 route that uses the decoder or reads its body directly.
+// The second-address walk covers alternate addresses of the same row.
 func Toured(route core.ApiRouteForTest) bool {
-	return core.ApiRouteV2BoundForTest(route) && !route.AtSecondAddress() && !MadeUp(route)
+	toured := core.ApiRouteV2BoundForTest(route) || route.Version == core.ApiV2ForTest && route.Columns && route.UnbufferedBody
+	return toured && !route.AtSecondAddress() && !MadeUp(route)
 }
 
 func DeclaredQueryKeys(route core.ApiRouteForTest) []string {

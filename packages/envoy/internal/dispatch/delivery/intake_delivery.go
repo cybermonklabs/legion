@@ -32,6 +32,7 @@ type intakeDelivery struct {
 	subject   string
 	handling  context.Context
 	abandon   context.CancelFunc
+	rebind    chan struct{}
 	clock     intakeClock
 	stopping  atomic.Bool
 	stopped   sync.Once
@@ -54,10 +55,11 @@ type intakeDelivery struct {
 }
 
 type intakeMessage struct {
-	msg      *natsgo.Msg
-	envelope *contracts.Envelope
-	key      string
-	work     func(context.Context)
+	msg        *natsgo.Msg
+	envelope   *contracts.Envelope
+	key        string
+	receivedAt time.Time
+	work       func(context.Context)
 }
 
 func (d *heldDurable) subscribeWith(handling context.Context, abandon context.CancelFunc, deliverSubject string) (*natsgo.Subscription, error) {
@@ -65,6 +67,9 @@ func (d *heldDurable) subscribeWith(handling context.Context, abandon context.Ca
 		nats: d.nats, key: d.key, hold: d.hold, holdClock: d.holdClock, settled: d.settled, subject: deliverSubject,
 		handling: handling, abandon: abandon, clock: d.clock, sealedSignal: make(chan struct{}), tuning: d.tuning, missed: d.missed,
 		durable: d.name,
+	}
+	if d.fencedHold {
+		delivery.rebind = make(chan struct{})
 	}
 	delivery.keys = newKeyedRunner(func(message intakeMessage) {
 		if message.work != nil {
@@ -74,9 +79,6 @@ func (d *heldDurable) subscribeWith(handling context.Context, abandon context.Ca
 		d.handle(delivery, message)
 	})
 	wanted := d.config(d.tuning)
-	if d.subscribing != nil {
-		d.subscribing()
-	}
 	sub, err := subscribeDurable(d.nats, wanted, deliverSubject, delivery.receive)
 	if err != nil {
 		abandon()
@@ -367,7 +369,7 @@ func (d *intakeDelivery) receive(msg *natsgo.Msg) {
 		d.acknowledge(msg, eventline.AckAck)
 		return
 	}
-	if !d.keys.run(key, intakeMessage{msg: msg, envelope: envelope, key: key}) {
+	if !d.keys.run(key, intakeMessage{msg: msg, envelope: envelope, key: key, receivedAt: time.Now()}) {
 		d.giveBack(msg)
 	}
 }
