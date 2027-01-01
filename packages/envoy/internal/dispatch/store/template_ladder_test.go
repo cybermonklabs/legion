@@ -67,7 +67,7 @@ func TestTheLadderRecordsABaselineItNeverRuns(t *testing.T) {
 	t.Parallel()
 	set := failingBaselineSet(t)
 	if err := openEmptyTestStore(t).migrate(context.Background(), set); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
-		t.Fatalf("control: the runner on an empty version table answered %v, want the baseline's division by zero (SQLSTATE 22012), so a ladder that ran it would fail", err)
+		t.Fatalf("control: the runner on an empty version table answered %v, want the baseline's division by zero (SQLSTATE %s), so a ladder that ran it would fail", err, pgerrcode.DivisionByZero)
 	}
 	baseline := pgmigrate.Checksum(set["migrations/0003_baseline.up.sql"].Data)
 	admin := adminDatabaseURL(t)
@@ -126,5 +126,38 @@ func TestTheLadderUsesABaselineInsteadOfAnOlderRung(t *testing.T) {
 			t.Errorf("the rung through 4 records version %d as %s sha256:%s, applied %s, want %s, applied %s, as a rung built file by file records it",
 				row.Version, deref(row.Name), deref(row.Checksum), deref(row.Applied), want, migrations[i].AppliedChecksum())
 		}
+	}
+}
+
+func TestAStepForwardAppliesOnlyTheMigrationsThatADatabaseLacks(t *testing.T) {
+	t.Parallel()
+	set := maps.Clone(ladderTestSet)
+	set["migrations/0003_notes.up.sql"] = &fstest.MapFile{Data: []byte("create table notes (id int primary key)")}
+	migrations, err := pgmigrate.Load(set, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := openEmptyTestStore(t)
+	forward := func() (applied []int) {
+		t.Helper()
+		applyAboveWith(t, database, migrations, 0, 3, func(s *Store, ctx context.Context, all []pgmigrate.Migration, migration pgmigrate.Migration) error {
+			applied = append(applied, migration.Version)
+			return s.applyMigration(ctx, all, migration)
+		})
+		return applied
+	}
+	if got := forward(); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Fatalf("an empty database got the migrations %v, want [1 2 3]", got)
+	}
+	execFixture(t, t.Context(), database, "take migration 2 back", "drop table parts; delete from schema_migrations where version = 2")
+	if got := forward(); !slices.Equal(got, []int{2}) {
+		t.Errorf("a database without migration 2 got the migrations %v, want [2]", got)
+	}
+	var transactions int
+	if err := database.Pool.QueryRow(t.Context(), "select count(distinct xmin::text) from schema_migrations").Scan(&transactions); err != nil {
+		t.Fatal(err)
+	}
+	if transactions != 3 {
+		t.Errorf("%d transactions recorded the 3 migrations, want one for each", transactions)
 	}
 }

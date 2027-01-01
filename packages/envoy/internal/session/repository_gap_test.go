@@ -256,15 +256,15 @@ func TestARenewalLeavesAnEntryWrittenSinceItsRead(t *testing.T) {
 		t.Fatalf("mark %s: %v", sessionID, err)
 	}
 	before, beforeRevision := read()
-	if err := edge.RenewWithin(ctx, sessionID, ours, nil); err != nil {
-		t.Fatalf("renew %s: %v", sessionID, err)
+	if renewedAt, err := edge.RenewWithin(ctx, sessionID, ours, nil); err != nil || renewedAt == 0 {
+		t.Fatalf("renew %s: renewed at %d, %v, want it renewed", sessionID, renewedAt, err)
 	}
 	if renewed, revision := read(); revision <= beforeRevision || renewed.Title != "edge-a's" || renewed.RepositoryGap != "a-mark" || renewed.UpdatedAt < before.UpdatedAt {
 		t.Fatalf("after a renewal no write raced %s's entry is %+v at revision %d, want edge-a's, its mark, past revision %d", sessionID, renewed, revision, beforeRevision)
 	}
 
 	var asked []SessionEntry
-	err := edge.RenewWithin(ctx, sessionID, func(entry SessionEntry) bool {
+	renewedAt, err := edge.RenewWithin(ctx, sessionID, func(entry SessionEntry) bool {
 		asked = append(asked, entry)
 		if len(asked) == 1 {
 			if _, _, err := other.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-b", Title: "edge-b's", Projects: []string{"PRIV"}}, nil); err != nil {
@@ -273,13 +273,25 @@ func TestARenewalLeavesAnEntryWrittenSinceItsRead(t *testing.T) {
 		}
 		return ours(entry)
 	}, nil)
-	if err != nil {
-		t.Fatalf("renew %s while the other listener registers it: %v", sessionID, err)
+	if err != nil || renewedAt != 0 {
+		t.Fatalf("renew %s while the other listener registers it: renewed at %d, %v, want nothing renewed and no error", sessionID, renewedAt, err)
 	}
 	if got, _ := read(); got.MachineID != "edge-b" || got.Title != "edge-b's" {
 		t.Fatalf("after the renewal %s's entry is %+v: the other listener's registration, written after the renewal's read, is overwritten with the entry it read", sessionID, got)
 	}
 	if len(asked) != 2 || asked[1].MachineID != "edge-b" {
 		t.Fatalf("the renewal asked its check of %d entries (%+v), want two: the entry it first read, then the other listener's, read again after its write lost", len(asked), asked)
+	}
+
+	asks := 0
+	renewedAt, err = edge.RenewWithin(ctx, sessionID, func(SessionEntry) bool {
+		asks++
+		if err := other.Delete(ctx, sessionID); err != nil {
+			t.Errorf("delete %s at the other listener: %v", sessionID, err)
+		}
+		return true
+	}, nil)
+	if err != nil || renewedAt != 0 || asks != 1 {
+		t.Fatalf("renew %s while the other listener deletes it: renewed at %d after %d asks, %v; want nothing renewed after the one ask whose write lost", sessionID, renewedAt, asks, err)
 	}
 }

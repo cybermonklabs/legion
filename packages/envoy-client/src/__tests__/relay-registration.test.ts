@@ -500,6 +500,7 @@ describe("one registration", () => {
         noRelay: (_error, relayMissing) => reported.push(["noRelay", relayMissing]),
         refused: () => reported.push(["refused"]),
         accepted: () => reported.push(["accepted"]),
+        sessionChanged: () => reported.push(["sessionChanged"]),
       },
       send: (topics) => {
         sent.push(topics);
@@ -670,6 +671,7 @@ describe("a relay socket", () => {
             driving: false,
             selfSubscribed: true,
             plugin: { name: "test", version: "0.0.0" },
+            transcriptSources: { kind: "none" },
             delivery: request,
           }),
         answered: () => undefined,

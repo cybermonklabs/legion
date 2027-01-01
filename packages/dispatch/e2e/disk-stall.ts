@@ -1,5 +1,14 @@
 import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -9,6 +18,8 @@ import { sql } from "./psql";
 const execFileAsync = promisify(execFile);
 
 export const diskStallVariable = "DISPATCH_E2E_PG_STALL_DIR";
+
+const stallLibraryVariable = "DISPATCH_E2E_PG_STALL_LIBRARY";
 
 const library = "fsync-stall.so";
 const source = fileURLToPath(new URL("./fsync-stall.c", import.meta.url));
@@ -38,8 +49,9 @@ export function stallEnvironment(dir: string) {
 }
 
 export async function buildStallLibrary(dir: string): Promise<void> {
+  const staged = `${library}.part`;
   const others = existsSync(dir)
-    ? readdirSync(dir).filter((name) => name !== library && name !== "stalled")
+    ? readdirSync(dir).filter((name) => ![library, staged, "stalled"].includes(name))
     : [];
   if (others.length > 0) {
     throw new Error(
@@ -53,13 +65,31 @@ export async function buildStallLibrary(dir: string): Promise<void> {
   chmodSync(dir, 0o755);
   rmSync(stallEnvironment(dir).PG_STALL_FILE, { force: true });
   const built = join(dir, library);
-  try {
-    await execFileAsync(process.env.CC || "cc", ["-shared", "-fPIC", "-O2", "-o", built, source]);
-  } catch (error) {
-    throw new Error(
-      `The Dispatch e2e harness cannot start: ${diskStallVariable} is set, and building ${source} ` +
-        `into ${built} with cc failed: ${error instanceof Error ? error.message : String(error)}`
-    );
+  const prebuilt = (process.env[stallLibraryVariable] ?? "").trim();
+  if (prebuilt !== "") {
+    const staging = join(dir, staged);
+    try {
+      rmSync(staging, { force: true });
+      copyFileSync(prebuilt, staging);
+      renameSync(staging, built);
+    } catch (error) {
+      rmSync(staging, { force: true });
+      throw new Error(
+        `The Dispatch e2e harness cannot start: ${diskStallVariable} is set, and copying ` +
+          `${stallLibraryVariable}=${prebuilt} to ${built} failed: ` +
+          `${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  } else {
+    rmSync(built, { force: true });
+    try {
+      await execFileAsync(process.env.CC || "cc", ["-shared", "-fPIC", "-O2", "-o", built, source]);
+    } catch (error) {
+      throw new Error(
+        `The Dispatch e2e harness cannot start: ${diskStallVariable} is set, and building ${source} ` +
+          `into ${built} with cc failed: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
   }
   chmodSync(built, 0o755);
 }

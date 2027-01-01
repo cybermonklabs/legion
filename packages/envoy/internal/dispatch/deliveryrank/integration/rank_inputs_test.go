@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -164,12 +165,12 @@ func walkStatuses(t *testing.T, db *store.Store) {
 	for _, step := range []struct {
 		status string
 		moves  bool
-	}{{"in_progress", false}, {"needs_review", false}, {"done", true}, {"todo", true}} {
-		before, beforeRevisions := readRankInputs(t, tx, "REV", []string{"REV-1", "REV-2", "REV-4"})
+	}{{"in_progress", true}, {"needs_review", false}, {"done", true}, {"todo", true}} {
+		before, beforeRevisions := readRankInputs(t, tx, "REV", []string{"REV-1", "REV-2", "REV-4", "REV-5"})
 		if _, err := tx.Exec(ctx, `update issues set status = $1 where key = 'REV-2'`, step.status); err != nil {
 			t.Fatalf("set REV-2 %s: %v", step.status, err)
 		}
-		after, afterRevisions := readRankInputs(t, tx, "REV", []string{"REV-1", "REV-2", "REV-4"})
+		after, afterRevisions := readRankInputs(t, tx, "REV", []string{"REV-1", "REV-2", "REV-4", "REV-5"})
 		moved, advanced := !reflect.DeepEqual(before, after), advancedKeys(beforeRevisions, afterRevisions)
 		if step.moves && (!moved || !slices.Equal(advanced, []string{"issue REV-2"})) {
 			t.Errorf("REV-2 to %s: inputs moved %t, the revisions of %v advanced; want both, the revision of issue REV-2 alone",
@@ -198,7 +199,7 @@ func readRankInputs(t *testing.T, tx pgx.Tx, project string, starting []string) 
 		t.Fatalf("load: %v", err)
 	}
 	inputs := rankInputs{answer: deliveryrank.BuildAnswer(project, nil, starting, nil, nil, loaded)}
-	inputs.answer.ReadSet, inputs.answer.Revisions = deliveryrank.ReadSet{}, nil
+	inputs.answer.ReadSet, inputs.answer.Revisions = issues.RankReadSet{}, nil
 	inputs.ranks, err = deliveryrank.LoadEach(ctx, tx, starting, func(string, bool) bool { return true })
 	if err != nil {
 		t.Fatalf("load each: %v", err)

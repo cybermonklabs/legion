@@ -197,6 +197,7 @@ fi
 
 [ -n "$evidence" ] || evidence=$(mktemp -d "${TMPDIR:-/tmp}/nats-callout-sessions-evidence.XXXXXX")
 mkdir -p "$evidence/answers"
+secrets=
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/nats-callout-sessions.XXXXXX")
 work=$scratch
 private_logs=$work/private-logs
@@ -269,6 +270,7 @@ teardown() {
   case $scratch in
     "${TMPDIR:-/tmp}"/nats-callout-sessions.*) rm -rf -- "$scratch" ;;
   esac
+  rm -rf -- ${secrets:+"$secrets"}
   case ${claude_tmp:-} in
     /tmp/ncs-claude.*) rm -rf -- "$claude_tmp" ;;
   esac
@@ -322,13 +324,14 @@ fi
 
 if [ "$hosts" = real ]; then
   mkdir -p "$work/bin" "$work/real" "$work/bun-cache" "$private_logs"
-  (umask 077 && tr -d '[:space:]' <"$model_key_file" >"$work/model-key")
-  [ -s "$work/model-key" ] || refuse "LEGION_E2E_MODEL_KEY_FILE ($model_key_file) holds no key"
-  model_key_preflight "$model_base_url" "$work/model-key" "$work/model-header" \
+  secrets=$(mktemp -d -p /dev/shm nats-callout-sessions.XXXXXX) || refuse "could not make a private directory in /dev/shm for the model keys"
+  (umask 077 && tr -d '[:space:]' <"$model_key_file" >"$secrets/model-key")
+  [ -s "$secrets/model-key" ] || refuse "LEGION_E2E_MODEL_KEY_FILE ($model_key_file) holds no key"
+  model_key_preflight "$model_base_url" "$secrets/model-key" "$secrets/model-header" \
     "LEGION_E2E_MODEL_KEY_FILE ($model_key_file)"
-  (umask 077 && tr -d '[:space:]' <"$codex_key_file" >"$work/codex-model-key")
-  [ -s "$work/codex-model-key" ] || refuse "LEGION_E2E_CODEX_KEY_FILE ($codex_key_file) holds no key"
-  responses_key_preflight "$codex_base_url" "$work/codex-model-key" "$work/codex-model-header" \
+  (umask 077 && tr -d '[:space:]' <"$codex_key_file" >"$secrets/codex-model-key")
+  [ -s "$secrets/codex-model-key" ] || refuse "LEGION_E2E_CODEX_KEY_FILE ($codex_key_file) holds no key"
+  responses_key_preflight "$codex_base_url" "$secrets/codex-model-key" "$secrets/codex-model-header" \
     "LEGION_E2E_CODEX_KEY_FILE ($codex_key_file)" "$codex_model"
   (cd "$root/packages/daemon" && go build -o "$work/bin/legion" ./cmd/legion) >"$private_logs/build-legion.log" 2>&1 ||
     refuse "legion did not build; see $evidence/client-logs/build-legion.log"
@@ -408,6 +411,10 @@ register_session() {
   rm -rf -- "$sent"
   [ "$code" = 200 ] || [ "$code" = 201 ] || [ "$code" = 204 ] ||
     refuse "registering the pod for $session answered $code: $(head -c 300 "$evidence/answers/register-$session.json")"
+}
+live_registration() {
+  printf 'Authorization: Bearer %s' "$ENVOY_TOKEN" |
+    curl -fs --max-time 5 -o /dev/null -H @- "$ENVOY_URL/v1/registry/$1"
 }
 [ -z "$omp_session" ] || register_session "$omp_session"
 register_session "$claude_session"
@@ -519,10 +526,10 @@ else
   exec {omp_fd}<>"$omp_home/stdin"
   scenario_fds+=("$omp_fd")
   (close_held_fifos && isolated PATH="$PATH" HOME="$omp_home/home" TMPDIR="$omp_home/tmp" OMP_SESSION_STORAGE=file \
-    ANTHROPIC_BASE_URL="$model_base_url" ANTHROPIC_API_KEY="$(<"$work/model-key")" \
+    ANTHROPIC_BASE_URL="$model_base_url" ANTHROPIC_API_KEY="$(<"$secrets/model-key")" \
     ENVOY_HEARTBEAT_MS="$heartbeat_ms" "${broker_env[@]}" "${omp_auth[@]}" -- \
     setsid "$omp_bin" --mode rpc --no-ui --model "$model_id" --thinking off --cwd "$omp_home/cwd" \
-    --session-dir "$omp_home/sessions" --no-extensions --no-skills --no-rules --no-tools --no-lsp \
+    --session-dir "$omp_home/sessions" --no-extensions --no-skills --no-rules --tools= --no-lsp \
     --no-title -e "$pi_plugin") <"$omp_home/stdin" >"$omp_home/rpc.log" 2>"$omp_home/stderr.log" &
   scenario_pids+=($!)
   printf '%s\n' '{"type":"get_state","id":"ncs-state"}' >&"$omp_fd"
@@ -564,7 +571,7 @@ else
     CLAUDE_CONFIG_DIR="$claude_home/config" \
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 CLAUDE_CODE_DISABLE_CRON=1 \
     LEGION_ROLE=implementer LEGION_ISSUE=NCS-1 ENVOY_HEARTBEAT_MS="$heartbeat_ms" \
-    ANTHROPIC_BASE_URL="$model_base_url" ANTHROPIC_API_KEY="$(<"$work/model-key")" "${broker_env[@]}" -- \
+    ANTHROPIC_BASE_URL="$model_base_url" ANTHROPIC_API_KEY="$(<"$secrets/model-key")" "${broker_env[@]}" -- \
     setsid "$work/bin/legion" claude-bridge -- "$claude_bin" -p --input-format stream-json \
     --output-format stream-json --verbose --replay-user-messages --permission-mode bypassPermissions \
     --strict-mcp-config --mcp-config "$claude_home/config/mcp.json" "${plugin_dirs[@]}" \
@@ -572,8 +579,7 @@ else
     <"$claude_home/stdin" >"$claude_home/rpc.log" 2>"$claude_home/stderr.log" &
   scenario_pids+=($!)
   jq -cn '{type: "prompt", id: "ncs-first", message: "Reply with the one word: ready."}' >&"$claude_fd"
-  claude_registered() { printf 'Authorization: Bearer %s' "$ENVOY_TOKEN" | curl -fs --max-time 5 -o /dev/null -H @- "$ENVOY_URL/v1/registry/$claude_session"; }
-  wait_for 240 claude_registered ||
+  wait_for 240 live_registration "$claude_session" ||
     note "Claude Code's channel server has not registered $claude_session: $(tail -n 3 "$claude_home/stderr.log")"
   note "Claude Code session $claude_session"
 fi
@@ -602,6 +608,9 @@ hub_connections() {
 admitted_as() {
   local listed
   listed=$(hub_connections "$1") && [ "$listed" != '[]' ]
+}
+session_ready() {
+  admitted_as "$1" && live_registration "$1"
 }
 declare -A wss_looks=() wss_missed=()
 dials_wss() {
@@ -699,14 +708,31 @@ send_to() {
 
 message_each() {
   local step=$1 label session marker code floor sequence acked
+  local -A unready=()
   [ "$hosts" = real ] || send omp '{"op":"heartbeat"}'
+  if [[ $step = receives || $step = receives-after-switch ]]; then
+    for label in omp claude "${codex_labels[@]}"; do
+      wait_for 60 session_ready "$(session_of "$label")" || unready[$label]=1
+    done
+  fi
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
+    if [ -n "${unready[$label]:-}" ]; then
+      if admitted_as "$session"; then
+        failed "$step ($label)" "session/$session admitted, but not registered with the listener within 60 s"
+      else
+        failed "$step ($label)" "not admitted: the hub lists no connection admitted as session/$session$(codex_manifest_gap "$label")"
+      fi
+      look_at_dial "$label" "$session" "$step"
+      continue
+    fi
     marker="nats-callout-sessions $step $label $run"
     floor=$(delivered_through "$session")
     code=$(send_to "$session" "$marker" "$step-$label-send")
     acked=false
-    wait_for 45 acked_past "$session" "$floor" >/dev/null && acked=true
+    if [[ $code == 2* ]] && wait_for 45 acked_past "$session" "$floor" >/dev/null; then
+      acked=true
+    fi
     look_at_dial "$label" "$session" "$step"
     consumer "$session" >"$evidence/answers/$step-$label-consumer.json" || true
     if [ "$acked" = true ]; then
@@ -721,7 +747,7 @@ message_each() {
     elif received "$label" "$marker"; then
       failed "$step ($label)" "not acked: the host shows the message, but s-$session acked nothing past stream sequence $floor within 45 s"
     elif admitted_as "$session"; then
-      failed "$step ($label)" "admitted as session/$session, but the message (send answered $code) did not arrive within 45 s"
+      failed "$step ($label)" "admitted as session/$session, but the message (send answered $code) did not arrive"
     else
       failed "$step ($label)" "not admitted: the hub lists no connection admitted as session/$session (send answered $code)$(codex_manifest_gap "$label")"
     fi
@@ -778,9 +804,9 @@ message_each_while_away() {
     marker="nats-callout-sessions $step $label $run"
     code=${codes[$label]}
     if [ "${away[$label]}" = unread ]; then
-      failed "$step ($label)" "the hub's list of connections could not be read when the message was sent"
+      failed "$step ($label)" "the hub's list of connections could not be read when the message was sent (send answered $code)"
     elif [ "${away[$label]}" != '[]' ]; then
-      failed "$step ($label)" "the hub listed a connection admitted as session/$session when the message was sent"
+      failed "$step ($label)" "the hub listed a connection admitted as session/$session when the message was sent (send answered $code)"
     elif [[ $code != 2* ]]; then
       failed "$step ($label)" "the send answered $code while the session was away"
     elif ! wait_for 60 acked_past "$session" "${floors[$label]}" >/dev/null; then
@@ -810,9 +836,6 @@ renewed_since() {
     jq -en --argjson now "$now" --argjson before "$2" '[$now[].cid] - [$before[].cid] | length > 0' >/dev/null
 }
 
-for label in omp claude "${codex_labels[@]}"; do
-  wait_for 60 admitted_as "$(session_of "$label")" || true
-done
 message_each receives
 
 if [ "$packed" = true ]; then
@@ -856,9 +879,6 @@ if [ "$hosts" = plugins ]; then
     codex_session[$label]=$(cat /proc/sys/kernel/random/uuid)
     register_session "${codex_session[$label]}"
     send "$label" "$(jq -cn --arg s "${codex_session[$label]}" '{op: "new", session: $s}')"
-  done
-  for label in omp claude "${codex_labels[@]}"; do
-    wait_for 60 admitted_as "$(session_of "$label")" || true
   done
   message_each receives-after-switch
   for label in "${over_wss[@]}"; do

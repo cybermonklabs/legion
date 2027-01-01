@@ -2,13 +2,9 @@ package reviewer
 
 import (
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -94,6 +90,54 @@ func TestEachBreakOfWhatARewriteKeepsIsNotApplied(t *testing.T) {
 	read.Options[0].ID, read.Options[1].ID = "b-2", "b-3"
 	if got := Preserve(Record{Text: read}, "", kept); got != nil {
 		t.Errorf("a rewrite of an ask whose options carry ids: %v", got)
+	}
+}
+
+// The address of a badge's link often begins its picture's address, so the longer address does not
+// stand for the link.
+func TestARewriteKeepsALinkWhoseAddressBeginsAnotherInTheText(t *testing.T) {
+	const (
+		link    = "https://ci.test/workflows/ci.yml"
+		picture = "![ci](" + link + "/badge.svg)"
+		badge   = "[" + picture + "](" + link + ")"
+	)
+	for name, test := range map[string]struct {
+		was, now string
+		kept     bool
+	}{
+		"the picture without its link":            {was: "The run is red " + badge + ".", now: "The run fails " + picture + "."},
+		"a text link beside a longer address":     {was: "See [the run](" + link + ") and " + link + "/logs.", now: "See the run and " + link + "/logs."},
+		"an address without its last underscore":  {was: "See [the build](https://ci.test/build_) first.", now: "See [the build](https://ci.test/build) now."},
+		"a text link beside its address, more":    {was: "See [the open](https://ci.test/jobs?state=open) and [all](https://ci.test/jobs?state=open,closed) jobs.", now: "See the open and [all](https://ci.test/jobs?state=open,closed) jobs."},
+		"the picture with its link":               {was: "The run is red " + badge + ".", now: "The run fails " + badge + ".", kept: true},
+		"a longer address, then the link":         {was: "See [the run](" + link + ").", now: "See " + link + "/logs, then " + link + ".", kept: true},
+		"a bare link in bold":                     {was: "The run is red: " + link, now: "The run fails: **" + link + "**", kept: true},
+		"a bare link before a question mark":      {was: "Ship [the run](" + link + ")?", now: "Ship " + link + "?", kept: true},
+		"a bare link before a colon":              {was: "The run is red at " + link + ".", now: "See " + link + ": the run fails.", kept: true},
+		"a bare link before a comma":              {was: "The run is red at " + link + ".", now: "See " + link + ", the run fails.", kept: true},
+		"an address with round brackets, bare":    {was: "See [the article](https://example.org/wiki/Proof_(mathematics)) first.", now: "See https://example.org/wiki/Proof_(mathematics) now.", kept: true},
+		"an address with square brackets, <bare>": {was: "See [the runs](https://ci.test/runs?state[]=open) first.", now: "See <https://ci.test/runs?state[]=open> now.", kept: true},
+		"a bare link in italics":                  {was: "The run is red: " + link, now: "The run fails: _" + link + "_", kept: true},
+		"a bare link struck through":              {was: "The run is red: " + link, now: "The run fails: ~~" + link + "~~", kept: true},
+		"a bare host with its slash":              {was: "See [CI](https://ci.test) first.", now: "See https://ci.test/ now.", kept: true},
+		"a text link beside its address, _2":      {was: "See [one](" + link + ") and [two](" + link + "_2).", now: "See one and [two](" + link + "_2)."},
+		"a text link beside its address, /-/jobs": {was: "See [one](" + link + ") and [two](" + link + "/-/jobs).", now: "See one and [two](" + link + "/-/jobs)."},
+		"a text link beside its address, /?a=1":   {was: "See [one](" + link + ") and [two](" + link + "/?a=1).", now: "See one and [two](" + link + "/?a=1)."},
+		"a text link beside its address, /#top":   {was: "See [one](" + link + ") and [two](" + link + "/#top).", now: "See one and [two](" + link + "/#top)."},
+		"a text link beside its address, !more":   {was: "See [one](" + link + ") and [two](" + link + "!more).", now: "See one and [two](" + link + "!more)."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			question := func(body string) Text { return Text{Kind: KindAsk, Body: body} }
+			option := func(description string) Text {
+				return Text{Kind: KindAsk, Body: "Ship?", Options: []model.AskOption{{Label: "Hold", Description: description}}}
+			}
+			for place, textOf := range map[string]func(string) Text{"question": question, "option": option} {
+				got := Preserve(Record{Text: textOf(test.was)}, "", textOf(test.now))
+				if (got == nil) != test.kept || (got != nil && got.Rule != KeepLinks) {
+					t.Errorf("in the %s: Preserve = %+v, want the rewrite applied: %t, and refused only for %s", place, got, test.kept, KeepLinks)
+				}
+			}
+		})
 	}
 }
 
@@ -413,48 +457,31 @@ func TestARewriteKeepsAFenceLineBehindAByteOrderMark(t *testing.T) {
 	}
 }
 
-// Each rule of what a rewrite keeps has a sentence of its own, which a person who gave a Rewrite
-// instructions reads when the rule stops it. The rules are read from preserve.go, so a rule added
-// without a sentence fails here.
-func TestEachRuleOfWhatARewriteKeepsHasItsOwnSentence(t *testing.T) {
-	file, err := parser.ParseFile(token.NewFileSet(), "preserve.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rules []Keep
-	for _, decl := range file.Decls {
-		group, ok := decl.(*ast.GenDecl)
-		if !ok || group.Tok != token.CONST {
-			continue
-		}
-		for _, spec := range group.Specs {
-			value := spec.(*ast.ValueSpec)
-			if named, ok := value.Type.(*ast.Ident); !ok || named.Name != "Keep" {
+// A rule with no sentence of its own leaves Told with Preserve's reason alone and the prompt of the
+// rewrite with an empty line.
+func TestEachRuleARewriteKeepsHasItsOwnSentenceAndAnUnknownRuleHasNone(t *testing.T) {
+	ruleOf := map[string]Keep{}
+	rules := map[Keep]bool{}
+	for _, kind := range Kinds {
+		for _, rule := range keptRules(kind) {
+			if rules[rule] {
 				continue
 			}
-			for _, literal := range value.Values {
-				unquoted, err := strconv.Unquote(literal.(*ast.BasicLit).Value)
-				if err != nil {
-					t.Fatal(err)
-				}
-				rules = append(rules, Keep(unquoted))
+			rules[rule] = true
+			sentence := rule.Sentence()
+			if sentence == "" || !unicode.IsUpper([]rune(sentence)[0]) || !strings.HasSuffix(sentence, ".") {
+				t.Errorf("%s: sentence %q, want one that starts with a capital and ends with a full stop", rule, sentence)
 			}
+			if other, ok := ruleOf[sentence]; ok {
+				t.Errorf("%s and %s share the sentence %q", rule, other, sentence)
+			}
+			ruleOf[sentence] = rule
 		}
 	}
 	if len(rules) == 0 {
-		t.Fatal("preserve.go declares no rule of type Keep: the test read nothing")
+		t.Fatal("no kind of text has a rule of what a rewrite keeps, so the test read no sentence")
 	}
-	seen := map[string]Keep{}
-	for _, rule := range rules {
-		sentence := rule.Sentence()
-		if sentence == "" || !unicode.IsUpper([]rune(sentence)[0]) || !strings.HasSuffix(sentence, ".") {
-			t.Errorf("%s: sentence %q, want one sentence", rule, sentence)
-		}
-		if other, ok := seen[sentence]; ok {
-			t.Errorf("%s and %s share the sentence %q", rule, other, sentence)
-		}
-		seen[sentence] = rule
-	}
+	t.Logf("read the sentence of each of %d rules", len(rules))
 	if got := Keep("no_such_rule").Sentence(); got != "" {
 		t.Errorf("a rule preserve.go does not declare: sentence %q, want none", got)
 	}

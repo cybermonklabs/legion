@@ -449,7 +449,7 @@ func (r *doneByChecksRig) controllerRequest(issue string) int {
 	if err != nil {
 		t.Fatalf("authenticate the test's controller publisher: %v", err)
 	}
-	daemon := daemonDispatchClient(cfg, transport, "", quietLogger())
+	daemon := daemonDispatchClient(cfg, transport, "")
 	binding, err := daemon.PutProjectController(t.Context(), r.cfg.Project, dispatch.ProjectControllerPublication{
 		StatusSession: &session, Revision: 1,
 	})
@@ -526,7 +526,7 @@ func changeStarted(r *doneByChecksRig, issue string, sent int) {
 	t := r.t
 	t.Helper()
 	planner := r.worker(claim.RolePlanner)
-	if task := r.taskOf(planner); strings.Contains(task.Message, "legion working-copy --branch ") {
+	if task := r.taskOf(planner); strings.Contains(task.Message, "working-copy --branch ") {
 		t.Fatalf("the first task of %s offers branch preparation: %q", planner.token, task.Message)
 	}
 	after, _ := r.standIn.requestsSince(sent)
@@ -567,40 +567,6 @@ func endedOnTheOwnersWithdrawal(r *doneByChecksRig, issue string) {
 	})
 	if ended := r.storedWait(issue).Ended; ended == nil || ended.Generation != 2 || ended.PullRequest != 0 {
 		t.Fatalf("%s's stored wait after the withdrawal names the end %+v, want change 2 ended with no pull request", issue, ended)
-	}
-}
-
-func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.ProductionCheck) {
-	t := r.t
-	t.Helper()
-	passed := r.awaitResultFact(r.record("pass", r.standIn.commitOnMain(doneByChecksLaterCommit)))
-	r.awaitCloseRead(issue, "the pass of the check after the merge", passed, func(read doneByChecksRead) error {
-		if block, held := read.check(doneByChecksCheck); !held || block.PassStands.Answer != dispatch.PassStandsYes {
-			return fmt.Errorf("%s answers %+v, want yes", doneByChecksCheck, block.PassStands)
-		}
-		return nil
-	})
-	r.awaitIssue(issue, "each check passing before the new production check's pass", func(got api.Issue) error {
-		if got.Phase == phase.Done {
-			return fmt.Errorf("it closed at generation %d before its new production check's pass", got.Generation)
-		}
-		if production := productionOf(got); got.Phase != phase.Verifying || production == nil || production.State != record.ProductionOpen || production.Generation != 2 {
-			return fmt.Errorf("it stands in %s with its production term %+v, want verifying with generation 2's check open", got.Phase, production)
-		}
-		return nil
-	})
-	if check := readProductionCheck(t, r.st.Pool(), r.records, issue); !check.Open() || check.Generation != 2 || check.MergeSHA != doneByChecksMergeCommit ||
-		check.OpenedAt.Equal(first.OpenedAt) {
-		t.Fatalf("%s's production check after the change's end is %+v, want generation 2's own open at %s in place of generation 1's", issue, check, doneByChecksMergeCommit)
-	}
-	tester := r.worker(claim.RoleTester)
-	opened, lookID, _ := r.lookOf(tester, 1, stepRecordsWait)
-	reported := r.reportLook(tester, opened, 1, lookID, "pass", nil)
-	tester.endTurn()
-	r.awaitCloseReadApplied(issue, "the new production check's pass", reported, passesAt(doneByChecksBeforeCheck, stepRecordsHead))
-	r.awaitIssue(issue, "the new production check's pass", inPhase(phase.Done))
-	if row := r.issueRow(issue); row.ClosedOnChecksAt == nil {
-		t.Fatalf("%s closed with no closed_on_checks_at", issue)
 	}
 }
 

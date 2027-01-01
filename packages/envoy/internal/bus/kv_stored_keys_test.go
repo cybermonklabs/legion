@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -96,10 +94,11 @@ func TestHeldEntriesLeavesOutAKeyWhoseNewestMessageIsAMarker(t *testing.T) {
 		t.Fatalf("StoredKeys = %v, %v; want [deleted held purged], the markers' keys listed", listed, err)
 	}
 
-	state, entries, err := kv.HeldEntries(ctx, ">")
+	held, err := kv.HeldEntries(ctx, ">")
 	if err != nil {
 		t.Fatalf("HeldEntries: %v", err)
 	}
+	state, entries := held.State, held.Entries
 	if state.Name != want.Name || state.LastSeq != want.LastSeq {
 		t.Errorf("HeldEntries read stream %s through %d, want %s through its last sequence %d", state.Name, state.LastSeq, want.Name, want.LastSeq)
 	}
@@ -112,285 +111,6 @@ func TestHeldEntriesLeavesOutAKeyWhoseNewestMessageIsAMarker(t *testing.T) {
 		t.Fatalf("HeldEntries = %v, want held alone, a put at revision %d of \"value\"", got, revision)
 	}
 }
-
-func TestHeldEntriesReadsNoKeyFromTheLeaderThatItsWatchDeliveredAsTheListSawIt(t *testing.T) {
-	t.Parallel()
-	const bucket = "kv_held_entries_watched"
-	_, kv := leaderReadBucket(t, bucket)
-	ctx := testwait.Context(t)
-	held := []string{"held.a", "held.b", "held.c"}
-	revisions := make(map[string]uint64, len(held))
-	for _, key := range append([]string{"deleted.a", "deleted.b", "purged"}, held...) {
-		revision, err := kv.Put(key, []byte(key))
-		if err != nil {
-			t.Fatalf("put %s: %v", key, err)
-		}
-		revisions[key] = revision
-	}
-	for _, key := range []string{"deleted.a", "deleted.b"} {
-		if err := kv.Delete(key); err != nil {
-			t.Fatalf("delete %s: %v", key, err)
-		}
-	}
-	if err := kv.Purge("purged"); err != nil {
-		t.Fatalf("purge purged: %v", err)
-	}
-	conn := kv.Conn()
-	leaderReads, err := conn.SubscribeSync(jsAPI("STREAM.MSG.GET", "KV_"+bucket))
-	if err != nil {
-		t.Fatalf("subscribe to the stream message gets: %v", err)
-	}
-	t.Cleanup(func() { _ = leaderReads.Unsubscribe() })
-
-	_, entries, err := kv.HeldEntries(ctx, ">")
-	if err != nil {
-		t.Fatalf("HeldEntries: %v", err)
-	}
-	if read := testnats.LeaderReadsBefore(t, conn, leaderReads, bucket); len(read) != 0 {
-		t.Errorf("HeldEntries sent %d stream message gets, of the keys %v; want none, since its watch delivered every key", len(read), read)
-	}
-	var got, want []string
-	for _, entry := range entries {
-		got = append(got, fmt.Sprintf("%s@%d=%s (%v)", entry.Key(), entry.Revision(), entry.Value(), entry.Operation()))
-	}
-	for _, key := range held {
-		want = append(want, fmt.Sprintf("%s@%d=%s (%v)", key, revisions[key], key, nats.KeyValuePut))
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("HeldEntries = %v, want %v: each key holding a value, a put at the revision it was put at, and no marker's key", got, want)
-	}
-}
-
-func TestHeldEntriesListsAKeyDeletedAndWrittenAgainDuringTheRead(t *testing.T) {
-	t.Parallel()
-	const bucket = "kv_held_entries_deleted_and_written_again"
-	const steady, flapping, again = "steady", "flapping", "again"
-	_, kv := leaderReadBucket(t, bucket)
-	ctx := testwait.Context(t)
-	steadyRevision, err := kv.Put(steady, []byte(steady))
-	if err != nil {
-		t.Fatalf("put %s: %v", steady, err)
-	}
-	if _, err := kv.Put(flapping, []byte(flapping)); err != nil {
-		t.Fatalf("put %s: %v", flapping, err)
-	}
-	handle := NewKeyValue(kv.Legacy(), deleteThenRewrite{KeyValue: kv.WatchHandle(), kv: kv, key: flapping, value: again, t: t}, kv.Streams())
-
-	_, entries, err := handle.HeldEntries(ctx, ">")
-	if err != nil {
-		t.Fatalf("HeldEntries: %v", err)
-	}
-	held, err := kv.Get(flapping)
-	if err != nil {
-		t.Fatalf("read %s after HeldEntries: %v", flapping, err)
-	}
-	var got []string
-	for _, entry := range entries {
-		got = append(got, fmt.Sprintf("%s@%d=%s (%v)", entry.Key(), entry.Revision(), entry.Value(), entry.Operation()))
-	}
-	want := []string{
-		fmt.Sprintf("%s@%d=%s (%v)", flapping, held.Revision(), again, nats.KeyValuePut),
-		fmt.Sprintf("%s@%d=%s (%v)", steady, steadyRevision, steady, nats.KeyValuePut),
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("HeldEntries = %v, want %v: both keys, %s with the put that wrote it again during the read, which the bucket holds at revision %d after HeldEntries returned",
-			got, want, flapping, held.Revision())
-	}
-	for _, entry := range entries {
-		stored, err := kv.Get(entry.Key())
-		if err != nil {
-			t.Fatalf("read %s: %v", entry.Key(), err)
-		}
-		if got, want := entry.Created().UnixMicro(), stored.Created().UnixMicro(); got != want {
-			t.Errorf("HeldEntries says %s was stored at %d, want %d in microseconds, whether its watch or the leader answered it", entry.Key(), got, want)
-		}
-	}
-}
-
-type deleteThenRewrite struct {
-	jetstream.KeyValue
-	kv    KeyValue
-	key   string
-	value string
-	t     *testing.T
-}
-
-func (k deleteThenRewrite) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	if err := k.kv.Delete(k.key); err != nil {
-		k.t.Errorf("delete %s: %v", k.key, err)
-	}
-	watcher, err := k.KeyValue.Watch(ctx, keys, opts...)
-	if err != nil {
-		return nil, err
-	}
-	updates := make(chan jetstream.KeyValueEntry)
-	go func() {
-		defer close(updates)
-		initial := true
-		for entry := range watcher.Updates() {
-			if entry == nil && initial {
-				initial = false
-				if _, err := k.kv.Put(k.key, []byte(k.value)); err != nil {
-					k.t.Errorf("put %s again: %v", k.key, err)
-				}
-			}
-			updates <- entry
-		}
-	}()
-	return &forwardedWatcher{KeyWatcher: watcher, updates: updates}, nil
-}
-
-type forwardedWatcher struct {
-	jetstream.KeyWatcher
-	updates chan jetstream.KeyValueEntry
-}
-
-func (w *forwardedWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
-
-func TestHeldEntriesReadsOnlyTheKeysItsWatchLeftOutOrGaveAsAMarkerAfterTheList(t *testing.T) {
-	t.Parallel()
-	errRead := errors.New("the leader did not answer")
-	put := func(key string, revision uint64) watchedEntry {
-		return watchedEntry{key: key, value: "w-" + key, revision: revision, op: jetstream.KeyValuePut}
-	}
-	for _, row := range []struct {
-		name    string
-		listed  []string
-		through uint64
-		watched []watchedEntry
-		reads   map[string]error
-		want    []string
-		wantErr error
-		read    []string
-	}{
-		{
-			name:    "a put the watch delivered is taken without a read",
-			listed:  []string{"a"},
-			through: 10,
-			watched: []watchedEntry{put("a", 3)},
-			want:    []string{"a@3=w-a"},
-		},
-		{
-			name:    "a delete and a purge marker the watch delivered are left out without a read",
-			listed:  []string{"deleted", "purged"},
-			through: 10,
-			watched: []watchedEntry{{key: "deleted", revision: 4, op: jetstream.KeyValueDelete}, {key: "purged", revision: 5, op: jetstream.KeyValuePurge}},
-		},
-		{
-			name:    "a listed key the watch did not deliver is read, a put answered and a key not found left out",
-			listed:  []string{"read", "gone"},
-			through: 10,
-			reads:   map[string]error{"read": nil, "gone": nats.ErrKeyNotFound},
-			want:    []string{"read@100=r-read"},
-			read:    []string{"read", "gone"},
-		},
-		{
-			name:    "another error of a read ends the read with that error",
-			listed:  []string{"a", "broken", "after"},
-			through: 10,
-			watched: []watchedEntry{put("a", 3)},
-			reads:   map[string]error{"broken": errRead, "after": nil},
-			wantErr: errRead,
-			read:    []string{"broken"},
-		},
-		{
-			name:    "the answer keeps the list's order, whichever way each key was answered",
-			listed:  []string{"d", "b", "c", "a"},
-			through: 10,
-			watched: []watchedEntry{put("a", 7), put("c", 8)},
-			reads:   map[string]error{"b": nil, "d": nil},
-			want:    []string{"d@100=r-d", "b@100=r-b", "c@8=w-c", "a@7=w-a"},
-			read:    []string{"d", "b"},
-		},
-		{
-			name:    "a key the watch delivered that the list does not name is not answered",
-			listed:  []string{"a"},
-			through: 10,
-			watched: []watchedEntry{put("a", 3), put("later", 9)},
-			want:    []string{"a@3=w-a"},
-		},
-		{
-			name:    "a marker written after the list is read once: a put answered",
-			listed:  []string{"steady", "flapping"},
-			through: 10,
-			watched: []watchedEntry{put("steady", 3), {key: "flapping", revision: 11, op: jetstream.KeyValueDelete}},
-			reads:   map[string]error{"flapping": nil},
-			want:    []string{"steady@3=w-steady", "flapping@100=r-flapping"},
-			read:    []string{"flapping"},
-		},
-		{
-			name:    "a marker written after the list whose key the leader finds gone is left out",
-			listed:  []string{"deleted", "purged"},
-			through: 10,
-			watched: []watchedEntry{{key: "deleted", revision: 11, op: jetstream.KeyValueDelete}, {key: "purged", revision: 12, op: jetstream.KeyValuePurge}},
-			reads:   map[string]error{"deleted": nats.ErrKeyNotFound, "purged": nats.ErrKeyNotFound},
-			read:    []string{"deleted", "purged"},
-		},
-		{
-			name:    "a marker at the list's sequence is left out with no read",
-			listed:  []string{"deleted"},
-			through: 10,
-			watched: []watchedEntry{{key: "deleted", revision: 10, op: jetstream.KeyValueDelete}},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			watched := make(map[string]jetstream.KeyValueEntry, len(row.watched))
-			for _, entry := range row.watched {
-				watched[entry.key] = entry
-			}
-			var read []string
-			entries, err := heldInListOrder(row.listed, row.through, watched, func(key string) (nats.KeyValueEntry, error) {
-				read = append(read, key)
-				failed, scripted := row.reads[key]
-				if !scripted {
-					return nil, fmt.Errorf("no read of %s is scripted", key)
-				}
-				if failed != nil {
-					return nil, failed
-				}
-				return leaderEntry{key: key, value: []byte("r-" + key), revision: 100, op: nats.KeyValuePut}, nil
-			})
-			if !slices.Equal(read, row.read) {
-				t.Errorf("heldInListOrder read %v, want %v: only the listed keys the watch left out or delivered as a marker written after the list", read, row.read)
-			}
-			if row.wantErr != nil {
-				if !errors.Is(err, row.wantErr) || entries != nil {
-					t.Fatalf("heldInListOrder = %v, %v; want no entries and %v", entries, err, row.wantErr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("heldInListOrder: %v", err)
-			}
-			var got []string
-			for _, entry := range entries {
-				if entry.Operation() != nats.KeyValuePut {
-					t.Errorf("heldInListOrder answered %s as %v, want a put", entry.Key(), entry.Operation())
-				}
-				got = append(got, fmt.Sprintf("%s@%d=%s", entry.Key(), entry.Revision(), entry.Value()))
-			}
-			if !slices.Equal(got, row.want) {
-				t.Fatalf("heldInListOrder = %v, want %v", got, row.want)
-			}
-		})
-	}
-}
-
-type watchedEntry struct {
-	key      string
-	value    string
-	revision uint64
-	op       jetstream.KeyValueOp
-}
-
-func (e watchedEntry) Bucket() string                  { return "held" }
-func (e watchedEntry) Key() string                     { return e.key }
-func (e watchedEntry) Value() []byte                   { return []byte(e.value) }
-func (e watchedEntry) Revision() uint64                { return e.revision }
-func (e watchedEntry) Created() time.Time              { return time.Time{} }
-func (e watchedEntry) Delta() uint64                   { return 0 }
-func (e watchedEntry) Operation() jetstream.KeyValueOp { return e.op }
 
 // A bucket of more keys than one STREAM.INFO answer holds, 100,000 (JSMaxSubjectDetails), is
 // listed whole by a real server, and not only when it holds still. The known-session bucket is

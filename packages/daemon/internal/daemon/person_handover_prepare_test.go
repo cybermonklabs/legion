@@ -469,9 +469,9 @@ var refusedReads = []struct {
 	waits   bool
 }{
 	{name: "400 INVALID_QUERY", readErr: &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_QUERY",
-		Message: "after cannot be combined with before or order=desc"}},
-	{name: "404 no route", readErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND",
-		Message: "no route for GET /api/v1/issues/" + leftOutRoot + "/events"}},
+		Message: "sort takes one of seq, each ascending, or descending after a -"}},
+	{name: "404 no route", readErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE",
+		Message: "no route for GET /api/v2/issues/" + leftOutRoot + "/events"}},
 	{name: "404 issue not found", readErr: &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound,
 		Message: "no issue " + leftOutRoot}},
 	{name: "401 UNAUTHORIZED", readErr: &dispatch.Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED",
@@ -590,8 +590,8 @@ var heldLogs = []heldLog{
 		Message: "the stored payload of an ask event cannot be read"}, cause: "the stored payload of an ask event cannot be read"},
 	{name: "a comment whose payload does not decode", log: []json.RawMessage{heldEvent(8, "comment.created", `{"ask_id":7}`)},
 		outcome: heldDecided},
-	{name: "404 no route", readErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND",
-		Message: "no route for GET /api/v1/issues/" + heldTodo + "/events"}, outcome: heldFailed},
+	{name: "404 no route", readErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE",
+		Message: "no route for GET /api/v2/issues/" + heldTodo + "/events"}, outcome: heldFailed},
 	{name: "no answer", readErr: &dispatch.TransientError{Err: errors.New("dial tcp 10.0.0.7:443: connect: connection refused")},
 		outcome: heldFailed},
 }

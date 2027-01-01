@@ -1,8 +1,8 @@
 package telemetry_test
 
 import (
-	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -21,8 +21,18 @@ import (
 
 var sharedStore telemetrytest.SharedStore
 
+// TestMain stops the readers the timeline parts kept (telemetrytest.Store.KeepReader) after the
+// tests have run, so that no Redpanda Connect outlives the binary. A reader that will not stop
+// fails the run, as it does in the ordinary cleanup.
 func TestMain(m *testing.M) {
-	os.Exit(testwait.Run(m))
+	code := testwait.Run(m)
+	if err := telemetrytest.StopKeptReaders(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
 }
 
 func migratedStore(t *testing.T) *telemetrytest.Store {
@@ -36,7 +46,7 @@ func migratedStore(t *testing.T) *telemetrytest.Store {
 func migratedStoreNoReader(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.Migrate(t.Context(), store.Client(telemetrytest.Schema), func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }); err != nil {
+	if _, err := telemetry.Migrate(t.Context(), store.Client(telemetrytest.Schema), telemetrytest.Unlocked); err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}
 	store.GrantReaders(t)
@@ -53,7 +63,7 @@ func migratedStoreWith(t *testing.T, options telemetrytest.Options) *telemetryte
 
 func migrateThrough(t *testing.T, store *telemetrytest.Store, version int) []int {
 	t.Helper()
-	applied, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), version+1)
+	applied, err := telemetrytest.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), version+1)
 	if err != nil {
 		t.Fatalf("apply the migrations through %d: %v", version, err)
 	}

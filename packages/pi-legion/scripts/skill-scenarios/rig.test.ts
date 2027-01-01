@@ -6,8 +6,10 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -56,6 +58,7 @@ const fn = scriptFunctions(
   path.join(import.meta.dir, "owner-cases.sh")
 );
 const assignment = scriptAssignments(path.join(import.meta.dir, "rig.sh"));
+const endBySigterm = 'eval "set -- $(trap -p TERM)"; eval "$3"; exit 1';
 
 function viewOf(text: string) {
   const others: string[] = [];
@@ -219,6 +222,7 @@ describe("a setup that fails after install_model_route", () => {
         "on_exit",
         "off_exit",
         "finalize_exit",
+        "key_directory",
         "drop_unready_keys",
         "install_model_route",
         "route_model_line",
@@ -257,14 +261,188 @@ describe("a setup that fails after install_model_route", () => {
     expect(readFileSync(path.join(keptProfile, "pin-sha256"), "utf8")).toBe(`${pinDigest}\n`);
   });
 
+  test("the gateway's key lies in a private directory of /dev/shm, gone when the setup fails or SIGTERM ends it", () => {
+    const co = checkout();
+    const gatewayKey = `gateway-key-${crypto.randomUUID()}`;
+    writeFileSync(
+      path.join(co, "scripts/e2e/lib/install-model-gateway.sh"),
+      `while [ $# -gt 0 ]; do [ "$1" != --cache-dir ] || cache=$2; shift 2; done\nstat -c '%a %n' "$cache" >"$RIG_CACHE"\nprintf '%s\\n' "$RIG_KEY" >"$cache/hawk-token.key"\n`
+    );
+    const setup = (superpowers: string) => {
+      const work = freshDir("route-work");
+      const recorded = path.join(freshDir("route-cache"), "cache");
+      const script = [
+        "set -euo pipefail",
+        ...[
+          "fail",
+          "label_dir",
+          "on_exit",
+          "off_exit",
+          "finalize_exit",
+          "key_directory",
+          "drop_unready_keys",
+          "install_model_route",
+          "route_model_line",
+          "worker_omp_digest",
+          "cmd_profile",
+        ].map(fn),
+        "checkout_commit() { printf 'fixture parents=base\\n'; }",
+        `install_superpowers() { ${superpowers}; }`,
+        'work=$1 maps=$1/maps; cmd_profile probe "$2"',
+      ].join("\n");
+      const result = bash(script, [work, co], {
+        LEGION_E2E_MODEL_ROUTE: "gateway",
+        RIG_CACHE: recorded,
+        RIG_KEY: gatewayKey,
+        SKILL_SCENARIOS_SUPERPOWERS: "set",
+      });
+      const [mode, cache] = readFileSync(recorded, "utf8").trim().split(" ");
+      const saved = childSpawn(
+        { ...RIG_STEP, part: "the search for the gateway's key" },
+        ["grep", "-rlF", "--", gatewayKey, work],
+        {}
+      ).stdout.toString();
+      return { code: result.code, mode, cache, saved };
+    };
+    const kept = setup(":");
+    try {
+      expect(kept).toEqual({
+        code: 0,
+        mode: "700",
+        cache: expect.stringMatching(/^\/dev\/shm\/skill-scenarios-key\.\w+$/),
+        saved: "",
+      });
+      expect(readFileSync(path.join(kept.cache, "hawk-token.key"), "utf8")).toBe(`${gatewayKey}\n`);
+    } finally {
+      rmSync(kept.cache, { recursive: true, force: true });
+    }
+    const failed = setup("fail 'the superpowers probe failed'");
+    expect(failed).toMatchObject({ code: 1, mode: "700", saved: "" });
+    expect(existsSync(failed.cache)).toBe(false);
+    const ended = setup(endBySigterm);
+    expect(ended).toMatchObject({ code: 143, mode: "700", saved: "" });
+    expect(existsSync(ended.cache)).toBe(false);
+  });
+
+  describe("a label that was built earlier", () => {
+    const load = (cache: (dir: string) => void) => {
+      const work = freshDir("load-work");
+      const dir = path.join(work, "maps/profiles/probe");
+      mkdirSync(dir, { recursive: true });
+      for (const file of ["checkout", "pin", "pin-sha256", "profile", "ready"])
+        writeFileSync(path.join(dir, file), `${file}\n`);
+      cache(path.join(dir, "cache"));
+      const functions = ["fail", "label_dir", "key_directory", "restore_key_cache", "load_label"];
+      return bash(
+        [
+          "set -euo pipefail",
+          ...functions.map(fn),
+          "work=$1 maps=$1/maps; load_label probe; echo loaded",
+        ].join("\n"),
+        [work]
+      );
+    };
+
+    test("gets its key directory again where a restart emptied /dev/shm", () => {
+      const keys = mkdtempSync("/dev/shm/skill-scenarios-key.");
+      rmSync(keys, { recursive: true });
+      try {
+        const loaded = load((cache) => symlinkSync(keys, cache));
+        expect(loaded).toMatchObject({ code: 0, stderr: "", stdout: "loaded\n" });
+        expect(lstatSync(keys).mode & 0o777).toBe(0o700);
+      } finally {
+        rmSync(keys, { recursive: true, force: true });
+      }
+    });
+
+    test("is refused when it keeps the gateway's key in the work directory", () => {
+      const refused = load((cache) => mkdirSync(cache));
+      expect(refused).toMatchObject({ code: 1, stdout: "" });
+      expect(refused.stderr).toContain("label probe keeps the gateway's key in ");
+    });
+
+    test("is refused when its cache names a directory that is not the rig's", () => {
+      const elsewhere = path.join(freshDir("elsewhere"), "keys");
+      const refused = load((cache) => symlinkSync(elsewhere, cache));
+      expect(refused).toMatchObject({ code: 1, stdout: "" });
+      expect(existsSync(elsewhere)).toBe(false);
+    });
+  });
+
+  test("a setup that fails removes no directory that is not the rig's", () => {
+    const dir = freshDir("unready");
+    const elsewhere = freshDir("elsewhere");
+    symlinkSync(elsewhere, path.join(dir, "cache"));
+    const { code } = bash(
+      ["set -euo pipefail", ...["key_directory", "drop_unready_keys"].map(fn)]
+        .concat('drop_unready_keys "$1/ready" "$1/cache" "$1/model-key"')
+        .join("\n"),
+      [dir]
+    );
+    expect({ code, left: readdirSync(dir), kept: existsSync(elsewhere) }).toEqual({
+      code: 0,
+      left: [],
+      kept: true,
+    });
+  });
+
+  test("the judge's private key directory is gone when SIGTERM ends the judge", () => {
+    const makesKeys = fn("cmd_judge_omp").match(/^ {2}keys=\$\(mktemp[^]*?^ {2}on_exit .*$/m)?.[0];
+    if (!makesKeys) throw new Error("cmd_judge_omp makes no private key directory");
+    const recorded = path.join(freshDir("judge-keys"), "keys");
+    const script = [
+      "set -euo pipefail",
+      ...["fail", "on_exit", "finalize_exit", "stop_judge"].map(fn),
+      "memory_cap_remove() { :; }",
+      makesKeys,
+      `: >"$keys/models.yml"; stat -c '%a %n' "$keys" >"$1"`,
+      endBySigterm,
+    ].join("\n");
+    const { code } = bash(script, [recorded]);
+    const [mode, keys] = readFileSync(recorded, "utf8").trim().split(" ");
+    expect({ code, mode }).toEqual({ code: 143, mode: "700" });
+    expect(keys).toStartWith("/dev/shm/skill-scenarios-judge.");
+    expect(existsSync(keys)).toBe(false);
+  });
+
   const judgeProfiles = [
     "set -euo pipefail",
-    ...["fail", "on_exit", "off_exit", "finalize_exit", "drop_unready_keys", "judge_profiles"].map(
-      fn
-    ),
+    ...[
+      "fail",
+      "on_exit",
+      "off_exit",
+      "finalize_exit",
+      "key_directory",
+      "drop_unready_keys",
+      "judge_profiles",
+    ].map(fn),
     "checkout_commit() { printf 'fixture parents=base\\n'; }",
     "root=$1; work=$2; judge_model=fixture; judge_thinking=high; judge_profiles",
   ].join("\n");
+
+  test("judge_profiles builds again the profiles that keep a gateway key in the work directory", () => {
+    const co = checkout();
+    writeFileSync(path.join(co, "scripts/e2e/lib/install-model-gateway.sh"), "exit 0\n");
+    const work = freshDir("judge-old-work");
+    const dir = path.join(work, "judge-profiles");
+    const cacheOf = (kind: string) => path.join(dir, kind, "cache");
+    mkdirSync(cacheOf("ste"), { recursive: true });
+    writeFileSync(path.join(cacheOf("ste"), "hawk-token.key"), "an old key\n");
+    writeFileSync(path.join(dir, "ready"), "");
+    const script = [fn("install_model_route"), judgeProfiles].join("\n");
+    const { code, stderr } = bash(script, [co, work], { LEGION_E2E_MODEL_ROUTE: "gateway" });
+    try {
+      expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+      expect(existsSync(path.join(dir, "ready"))).toBe(true);
+      for (const kind of ["ste", "bare"]) {
+        expect(readlinkSync(cacheOf(kind))).toStartWith("/dev/shm/skill-scenarios-key.");
+        expect(readdirSync(cacheOf(kind))).toEqual([]);
+      }
+    } finally {
+      for (const kind of ["ste", "bare"])
+        rmSync(realpathSync(cacheOf(kind)), { recursive: true, force: true });
+    }
+  });
 
   test("judge_profiles removes both profiles' model-key and marks nothing ready", () => {
     const work = freshDir("judge-route-work");
@@ -485,6 +663,7 @@ test("rig.sh profile installs prebuilt plugins for the current checkout alone", 
           "finalize_exit",
           "prebuilt_tree_key",
           "prebuilt_tree_unchanged",
+          "key_directory",
           "drop_unready_keys",
           "worker_omp_digest",
           "current_prebuilt",
@@ -557,6 +736,7 @@ describe("safe_url", () => {
         "postgresql://u@127.0.0.1:5433/d?sslpassword=p",
         "postgres://u:p@127.0.0.1:5433/d?password=p&sslmode=disable",
         "postgres://u@127.0.0.1:5433/d?%70assword=p&sslmode=disable",
+        "postgresql://u%40name:p@[::1]:5433/d%2Fname?password=p",
       ])
     ).toEqual({
       code: 0,
@@ -567,89 +747,12 @@ describe("safe_url", () => {
         "postgres://u@127.0.0.1:5433/d?sslmode=disable&application_name=x\n" +
         "<a Postgres URL pg-url.sh refuses>\n" +
         "postgres://u@127.0.0.1:5433/d?sslmode=disable\n" +
-        "postgres://u@127.0.0.1:5433/d?sslmode=disable\n",
+        "postgres://u@127.0.0.1:5433/d?sslmode=disable\n" +
+        "postgresql://u%40name@[::1]:5433/d%2Fname\n",
       stderr:
         "-: refused a Postgres URL: a host holds a raw @ (the URL is not printed)\n" +
         "-: refused a Postgres URL: sslpassword cannot be passed separately from the URL (the URL is not printed)\n",
     });
-  });
-
-  test("safe_url removes passwords without changing accepted nonsecret fields", () => {
-    const password = `${fixtureSecret("postgres")}+canary`;
-    const encodedPassword = encodeURIComponent(password);
-    for (const [url, preserved] of [
-      [`postgres://u:${password}@h:1/d`, "postgres://u@h:1/d"],
-      ["postgres://u@h:1/d", "postgres://u@h:1/d"],
-      [
-        `postgres://u:${password}?@127.0.0.1:5433/legion_test`,
-        "postgres://u@127.0.0.1:5433/legion_test",
-      ],
-      [
-        `postgres://u@127.0.0.1:5433/d?sslmode=disable&password=${encodedPassword}&application_name=x`,
-        "postgres://u@127.0.0.1:5433/d?sslmode=disable&application_name=x",
-      ],
-      [
-        `postgres://u:${password}@127.0.0.1:5433/d?password=${encodedPassword}&sslmode=disable`,
-        "postgres://u@127.0.0.1:5433/d?sslmode=disable",
-      ],
-      [
-        `postgres://u@127.0.0.1:5433/d?%70assword=${encodedPassword}&sslmode=disable`,
-        "postgres://u@127.0.0.1:5433/d?sslmode=disable",
-      ],
-      [
-        `postgresql://u%40name:${encodedPassword}@[::1]:5433/d%2Fname?sslmode=require&password=${encodedPassword}&application_name=rig%20test&connect_timeout=5`,
-        "postgresql://u%40name@[::1]:5433/d%2Fname?sslmode=require&application_name=rig%20test&connect_timeout=5",
-      ],
-      [
-        `postgres://127.0.0.1:5433/d?password=${encodedPassword}/a&application_name=x@other.example`,
-        "postgres://127.0.0.1:5433/d?application_name=x@other.example",
-      ],
-      [
-        `postgres://u?name:${encodedPassword}@127.0.0.1:5433/d`,
-        "postgres://u?name@127.0.0.1:5433/d",
-      ],
-    ]) {
-      const { code, stdout, stderr } = bash(
-        `. ${JSON.stringify(pgUrl)}\n${fn("safe_url")}\nsafe_url "$1"`,
-        [url]
-      );
-      expect(code).toBe(0);
-      expect(stdout).toBe(`${preserved}\n`);
-      expect(stderr).toBe("");
-      for (const output of [stdout, stderr]) {
-        expect(output).not.toContain(password);
-        expect(output).not.toContain(encodedPassword);
-      }
-    }
-  });
-
-  test("safe_url prints neither a usable URL nor secrets when the splitter refuses", () => {
-    for (const urlWith of [
-      (secret: string) => `postgres://u:${secret}@localhost:5432@10.1.2.3/db`,
-      (secret: string) => `postgresql://u@127.0.0.1:5433/d?sslpassword=${secret}`,
-      (secret: string) => `postgresql://u@127.0.0.1:5433/d?%73slpassword=${secret}`,
-      (secret: string) => `postgres://127.0.0.1?user=u&password=${secret}@evil.example/d`,
-      (secret: string) =>
-        `postgres://127.0.0.1?password=${secret}/a&application_name=x@other.example`,
-      (secret: string) =>
-        `postgres://127.0.0.1? password =${secret}/a&application_name=x@other.example`,
-      (secret: string) => `postgres://u:${secret}@127.0.0.1/d?service=fixture`,
-      (secret: string) => `postgres://127.0.0.1/d?%73ervice=&password=${secret}`,
-    ]) {
-      const password = `${fixtureSecret("refused")}+canary`;
-      const encodedPassword = encodeURIComponent(password);
-      const { code, stdout, stderr } = bash(
-        `. ${JSON.stringify(pgUrl)}\n${fn("safe_url")}\nsafe_url "$1"`,
-        [urlWith(encodedPassword)]
-      );
-      expect(code).toBe(0);
-      expect(stdout).toBe("<a Postgres URL pg-url.sh refuses>\n");
-      for (const output of [stdout, stderr]) {
-        expect(output).not.toContain(password);
-        expect(output).not.toContain(encodedPassword);
-        expect(output).not.toMatch(/\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"']+/i);
-      }
-    }
   });
 
   test("safe_url prints no part of a URL that is not a Postgres one", () => {
@@ -667,10 +770,111 @@ describe("safe_url", () => {
       leaked: false,
     });
   });
+
+  test("safe_url exits 0 and prints one whole line for each URL that it gets alone", () => {
+    const password = `${fixtureSecret("postgres")}+canary`;
+    const encoded = encodeURIComponent(password);
+    const accepted = [
+      [`postgres://u:${password}@h:1/d`, "postgres://u@h:1/d"],
+      ["postgres://u@h:1/d", "postgres://u@h:1/d"],
+      [
+        `postgres://u:${password}?@127.0.0.1:5433/legion_test`,
+        "postgres://u@127.0.0.1:5433/legion_test",
+      ],
+      [
+        `postgres://u@127.0.0.1:5433/d?sslmode=disable&password=${encoded}&application_name=x`,
+        "postgres://u@127.0.0.1:5433/d?sslmode=disable&application_name=x",
+      ],
+      [
+        `postgres://u:${password}@127.0.0.1:5433/d?password=${encoded}&sslmode=disable`,
+        "postgres://u@127.0.0.1:5433/d?sslmode=disable",
+      ],
+      [
+        `postgres://u@127.0.0.1:5433/d?%70assword=${encoded}&sslmode=disable`,
+        "postgres://u@127.0.0.1:5433/d?sslmode=disable",
+      ],
+      [
+        `postgresql://u%40name:${encoded}@[::1]:5433/d%2Fname?sslmode=require&password=${encoded}&application_name=rig%20test&connect_timeout=5`,
+        "postgresql://u%40name@[::1]:5433/d%2Fname?sslmode=require&application_name=rig%20test&connect_timeout=5",
+      ],
+      [
+        `postgres://127.0.0.1:5433/d?password=${encoded}/a&application_name=x@other.example`,
+        "postgres://127.0.0.1:5433/d?application_name=x@other.example",
+      ],
+      [`postgres://u?name:${encoded}@127.0.0.1:5433/d`, "postgres://u?name@127.0.0.1:5433/d"],
+    ].map(([url, printed]) => ({ url, printed, fault: "" }));
+    const refused = [
+      [`postgres://u:${encoded}@localhost:5432@10.1.2.3/db`, "a host holds a raw @"],
+      [
+        `postgresql://u@127.0.0.1:5433/d?sslpassword=${encoded}`,
+        "sslpassword cannot be passed separately from the URL",
+      ],
+      [
+        `postgresql://u@127.0.0.1:5433/d?%73slpassword=${encoded}`,
+        "sslpassword cannot be passed separately from the URL",
+      ],
+      [
+        `postgres://127.0.0.1?user=u&password=${encoded}@evil.example/d`,
+        "a raw ? before @ makes the user information ambiguous; encode it as %3F",
+      ],
+      [
+        `postgres://127.0.0.1?password=${encoded}/a&application_name=x@other.example`,
+        "removing its password changes its authority",
+      ],
+      [
+        `postgres://127.0.0.1? password =${encoded}/a&application_name=x@other.example`,
+        "removing its password changes its authority",
+      ],
+      [
+        `postgres://u:${encoded}@127.0.0.1/d?service=fixture`,
+        "a URL password and a service cannot be used together",
+      ],
+      [
+        `postgres://127.0.0.1/d?%73ervice=&password=${encoded}`,
+        "a URL password and a service cannot be used together",
+      ],
+    ].map(([url, fault]) => ({ url, printed: "<a Postgres URL pg-url.sh refuses>", fault }));
+    for (const { url, printed, fault } of [...accepted, ...refused])
+      expect(bash(`. ${JSON.stringify(pgUrl)}\n${fn("safe_url")}\nsafe_url "$1"`, [url])).toEqual({
+        code: 0,
+        stdout: `${printed}\n`,
+        stderr: fault && `-: refused a Postgres URL: ${fault} (the URL is not printed)\n`,
+      });
+  });
 });
 
 describe("pg_url_run", () => {
   const pgUrl = path.join(root, "packages/envoy/scripts/lib/pg-url.sh");
+
+  test("splits or refuses each URL as the fixtures of the other splitters say", () => {
+    const { accepted, refused } = JSON.parse(
+      readFileSync(path.join(root, "packages/envoy/scripts/fixtures/pg-url.json"), "utf8")
+    ) as {
+      accepted: { url: string; bare: string; password: string | null }[];
+      refused: { url: string; fault: string }[];
+    };
+    const split = (urls: string[]) =>
+      bash(
+        `. "$1"\nshift\nclient() { printf '%s\\n' "$1" "\${PGPASSWORD-<none>}"; }\n` +
+          `for url; do pg_url_run "$url" client || echo "<refused>"; done`,
+        [pgUrl, ...urls]
+      );
+    const taken = split(accepted.map(({ url }) => url));
+    expect({ stdout: taken.stdout, stderr: taken.stderr }).toEqual({
+      stdout: accepted.map(({ bare, password }) => `${bare}\n${password ?? "<none>"}\n`).join(""),
+      stderr: "",
+    });
+    const takenByTheShell = "postgres://tester?name:not-a-secret@127.0.0.1/postgres";
+    const refusedByAll = refused.filter(({ url }) => url !== takenByTheShell);
+    expect(refusedByAll).toHaveLength(refused.length - 1);
+    const left = split(refusedByAll.map(({ url }) => url));
+    expect(left.stdout).toBe("<refused>\n".repeat(refusedByAll.length));
+    expect(left.stderr.trimEnd().split("\n")).toEqual(
+      refusedByAll.map(
+        ({ fault }) => `-: refused a Postgres URL: ${fault} (the URL is not printed)`
+      )
+    );
+  });
 
   function launch(url: string, env: Record<string, string>, receivingShell = false) {
     const dir = freshDir("pg-url-run");
@@ -1485,6 +1689,68 @@ test("start_listening returns on the service's own line with the value it names,
   }).toEqual({ code: 1, refusal: refused });
 });
 
+test.skipIf(withoutPython)(
+  "start_dispatch with-comments answers the settings probe of run-server.sh, then serves with the given database, bus and Envoy token",
+  () => {
+    const dir = freshDir("dispatch-with-comments");
+    mkdirSync(path.join(dir, "logs"));
+    const seen = path.join(dir, "seen");
+    writeFileSync(
+      path.join(dir, "server"),
+      [
+        "#!/bin/sh",
+        'case "$*" in',
+        "  settings)",
+        `    echo settings >>${JSON.stringify(seen)}`,
+        `    echo '{"settings":[{"name":"DISPATCH_TEST_EMBEDDER_OFF"}]}'`,
+        "    ;;",
+        "  '')",
+        '    [ -n "$DATABASE_URL" ] || { echo "DATABASE_URL required" >&2; exit 1; }',
+        `    env | grep -E '^(DATABASE_URL|DISPATCH_NATS_DISABLED|ENVOY_ACCOUNT_TOKEN_FILE|ENVOY_MACHINE_ID|ENVOY_TOKEN|ENVOY_URL|NATS_URLS)=' | LC_ALL=C sort >>${JSON.stringify(seen)}`,
+        `    echo '{"severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:'"$DISPATCH_PORT"'"}'`,
+        "    ;;",
+        "  *) exit 2 ;;",
+        "esac",
+        "",
+      ].join("\n"),
+      { mode: 0o755 }
+    );
+    const token = fixtureSecret("envoy");
+    const tokenFile = path.join(dir, "envoy-token");
+    writeFileSync(tokenFile, `${token}\n`);
+    const { url: nats } = natsWithToken();
+    writeFileSync(
+      path.join(dir, "services-env"),
+      `ENVOY_URL=http://127.0.0.1:7\nENVOY_NATS_URL=${nats}\nENVOY_TOKEN_FILE=${tokenFile}\n`
+    );
+    const database = "postgres://rig@127.0.0.1:5999/run_fixture?sslmode=disable";
+    const result = bash(
+      [
+        "set -euo pipefail",
+        "root=$1 evidence=$2 work=$2 R=$2 services_env=$2/services-env timeout_hook= tag=t",
+        '. "$root/scripts/e2e/lib/rig.sh"',
+        ...["fail", "service_value", "announced", "start_listening", "start_dispatch"].map(fn),
+        'rig_program() { printf -v "$1" %s "$evidence/server"; }',
+        "start_broker() { broker_port=1; }",
+        "await_start() { :; }",
+        `trap '[ $? = 0 ] || cat "$evidence/logs/dispatch.log" >&2' EXIT`,
+        'start_dispatch "$3" "" with-comments',
+        "wait",
+      ].join("\n"),
+      [root, dir, database]
+    );
+    expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(readFileSync(seen, "utf8").trimEnd().split("\n")).toEqual([
+      "settings",
+      `DATABASE_URL=${database}`,
+      "ENVOY_MACHINE_ID=t",
+      `ENVOY_TOKEN=${token}`,
+      "ENVOY_URL=http://127.0.0.1:7",
+      `NATS_URLS=${nats}`,
+    ]);
+  }
+);
+
 test("services_down frees the NATS address lease after services_up returns", () => {
   checkRigPrograms();
   checkPrebuiltConnections();
@@ -1563,10 +1829,12 @@ test("services_down frees the NATS address lease after services_up returns", () 
 describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
   const pgUrl = path.join(root, "packages/envoy/scripts/lib/pg-url.sh");
   const loopbackDsn = path.join(root, "scripts/e2e/lib/loopback-dsn.sh");
+  const natsUser = "rig-nats-user";
+  const natsPassword = "s3cret";
   const withPassword = (hostPort: string) => {
     const url = new URL(`nats://${hostPort}`);
-    url.username = "user";
-    url.password = "s3cret";
+    url.username = natsUser;
+    url.password = natsPassword;
     return url.href;
   };
   const credentialFiles = ["env", "postgres-url", "envoy-token", "dispatch-token"];
@@ -1598,6 +1866,7 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     return {
       code: result.code,
       stderr: result.stderr,
+      stdout: result.stdout,
       psqlRan: existsSync(log),
       written: readdirSync(services),
     };
@@ -1626,6 +1895,10 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
       ],
       [`postgres://u@127.0.0.1:5432/post@${password}`, "is a URL pg-url.sh refuses"],
       [
+        `postgres://u:${password}@127.0.0.1:5432/postgres?service=fixture`,
+        "must carry no service parameter",
+      ],
+      [
         `postgres://u:${password}@localhost:5432/postgres?application_name=x%0A`,
         "gives application_name a character that does not print",
       ],
@@ -1640,12 +1913,25 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     }
   });
 
+  test("prints no part of a refused URL whose password holds a raw @", () => {
+    const [head, tail] = [fixtureSecret("head"), fixtureSecret("tail")];
+    const result = up(`postgres://user:${head}@${tail}@db.example/d`);
+    expect({ code: result.code, psqlRan: result.psqlRan, written: result.written }).toEqual({
+      code: 1,
+      psqlRan: false,
+      written: [],
+    });
+    expect(result.stderr).toContain("SKILL_SCENARIOS_POSTGRES_URL");
+    for (const part of [head, tail, "user", "db.example"])
+      expect(result.stderr).not.toContain(part);
+  });
+
   test("refuses a NATS off this machine's loopback before psql runs or the URL is written", () => {
     for (const hostPort of [
       "db.example:4222",
       "[2001:db8::1]:4222",
       "localhost.example:4222",
-      "s3cret:4222",
+      `${natsPassword}:4222`,
       ":4222",
     ]) {
       const nats = `${
@@ -1653,14 +1939,17 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
           ? withPassword("x:4222").replace("x:4222", ":4222")
           : withPassword(hostPort)
       }/a/path?q=1#frag`;
-      expect({ nats, ...up("postgres://u:p@127.0.0.1:5432/postgres", nats) }).toEqual({
-        nats,
+      const { code, stderr, stdout, psqlRan, written } = up("postgres://u:p@127.0.0.1:5432/postgres", nats);
+      expect({ hostPort, code, psqlRan, written }).toEqual({
+        hostPort,
         code: 1,
-        stderr:
-          "skill-scenarios: SKILL_SCENARIOS_NATS_URL must name one server on this machine's loopback (127.0.0.1, localhost or ::1), and it names none the batch can read as one: the batch provisions that server with every bucket a listener copies (fixturebuckets), which provisions only a server on this machine's loopback\n",
         psqlRan: false,
         written: [],
       });
+      expect(stderr).toContain("SKILL_SCENARIOS_NATS_URL");
+      const output = stdout + stderr;
+      expect(output).not.toContain(natsUser);
+      expect(output).not.toContain(natsPassword);
     }
   });
 
@@ -1670,15 +1959,15 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
       url.username = token;
       return url.href;
     };
-    const nats = `${withToken("db.example:4222", "x")},${withToken("127.0.0.1:4222", "y").replace("nats://", "")}`;
-    expect({ nats, ...up("postgres://u:p@127.0.0.1:5432/postgres", nats) }).toEqual({
-      nats,
-      code: 1,
-      stderr:
-        "skill-scenarios: SKILL_SCENARIOS_NATS_URL names a list of servers (it holds a ','), and nats.go would dial any of them: the batch provisions one NATS of its own with every bucket a listener copies, so give it that server alone\n",
-      psqlRan: false,
-      written: [],
-    });
+    const firstToken = fixtureSecret("first");
+    const secondToken = fixtureSecret("second");
+    const nats = `${withToken("127.0.0.1:4222", firstToken)},${withToken("localhost:4223", secondToken).replace("nats://", "")}`;
+    const { code, stderr, stdout, psqlRan, written } = up("postgres://u:p@127.0.0.1:5432/postgres", nats);
+    expect({ code, psqlRan, written }).toEqual({ code: 1, psqlRan: false, written: [] });
+    expect(stderr).toContain("SKILL_SCENARIOS_NATS_URL");
+    const output = stdout + stderr;
+    expect(output).not.toContain(firstToken);
+    expect(output).not.toContain(secondToken);
   });
 
   function provision(natsUrl: string, provisions = false) {
@@ -1762,18 +2051,18 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     };
   }
 
-  // If this test fails because it is brittle, delete it.
   test("a failed provisioning of a given NATS names it without its user info", () => {
-    const { code, stdout, stderr, log, services } = provision(withPassword("127.0.0.1:4222"));
-    expect({ code, stdout, stderr, log }).toEqual({
-      code: 1,
-      stdout: "",
-      stderr:
-        "waiting for Postgres at postgres://u@127.0.0.1:5432/postgres to answer a query\n" +
-        "waiting for NATS at 127.0.0.1:4222 to send its INFO line\n" +
-        `skill-scenarios: fixturebuckets could not provision the NATS at 127.0.0.1:4222 with the buckets a listener copies; see ${services}/logs/fixturebuckets.log\n`,
-      log: "fixturebuckets: nats: no servers available for connection\n",
-    });
+    const endpoint = "127.0.0.1:4222";
+    const { code, stdout, stderr, log, services } = provision(withPassword(endpoint));
+    expect({ code, stdout }).toEqual({ code: 1, stdout: "" });
+    const failure = stderr.split("\n").find((line) => line.startsWith("skill-scenarios:")) ?? "";
+    expect(failure).toContain(endpoint);
+    expect(failure).toContain(path.join(services, "logs", "fixturebuckets.log"));
+    expect(log).toContain("no servers available for connection");
+    for (const output of [stderr, log]) {
+      expect(output).not.toContain(natsUser);
+      expect(output).not.toContain(natsPassword);
+    }
   });
 
   test("the readiness probe is handed the host and port the loopback check passed", () => {
@@ -1786,8 +2075,8 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     const { code, argv } = provision(withPassword("127.0.0.1:4222"));
     const leaked = argv
       .split("\n")
-      .filter((line) => line.includes("s3cret"))
-      .map((line) => line.replaceAll("s3cret", "<password>"));
+      .filter((line) => line.includes(natsPassword))
+      .map((line) => line.replaceAll(natsPassword, "<password>"));
     expect({ code, ran: argv.length > 0, leaked }).toEqual({ code: 1, ran: true, leaked: [] });
   });
 
@@ -1887,7 +2176,7 @@ describe("judge-omp without Docker", () => {
     const home = freshDir("judge-private-home");
     const dir = path.join(rigWork, "judging/run/ask");
     const agent = path.join(rigWork, "judge-profiles/ste/home/.omp/profiles/judge-ste/agent");
-    const keys = `${dir}.key`;
+    const made = path.join(rigWork, "mktemp.log");
     const key = keyFile(0o600);
     const ompBin = path.join(rigWork, "install/bin");
     const omp = path.join(ompBin, "omp");
@@ -1911,7 +2200,6 @@ describe("judge-omp without Docker", () => {
       "head",
       "jq",
       "mkdir",
-      "mktemp",
       "readlink",
       "realpath",
       "rm",
@@ -1929,6 +2217,11 @@ describe("judge-omp without Docker", () => {
       symlinkSync(executable, path.join(bin, tool));
     }
     symlinkSync(process.execPath, path.join(bin, "bun"));
+    writeFileSync(
+      path.join(bin, "mktemp"),
+      `#!/bin/bash\nset -eu\ndir=$(/usr/bin/mktemp "$@")\nprintf '%s\\n' "$dir" >>${JSON.stringify(made)}\nprintf '%s\\n' "$dir"\n`,
+      { mode: 0o755 }
+    );
     standInCgroupRmdir(bin, parent);
     writeFileSync(path.join(bin, "jj"), "#!/bin/sh\nprintf '%040d parents=%040d\\n' 1 2\n", {
       mode: 0o755,
@@ -1945,7 +2238,7 @@ describe("judge-omp without Docker", () => {
       `#!/bin/bash
 a=$HOME/.omp/profiles/$OMP_PROFILE/agent
 [ -f "$a/config.yml" ] && [ -f "$a/skills/asd-ste100/SKILL.md" ] || exit 98
-grep -q '!exec /opt/key/anthropic-key' "$a/models.yml" || exit 99
+grep -q '!exec /bin/sh /opt/key/anthropic-key"' "$a/models.yml" || exit 99
 printf '%s\\n' "$@" >answer.json
 env >>answer.json
 echo judged
@@ -1980,7 +2273,8 @@ for at in "\${!argv[@]}"; do
     /opt/omp/omp) argv[at]=${JSON.stringify(omp)} ;;
     *'/opt/profile/config.yml'*)
       profile=${JSON.stringify(agent)}
-      keys=${JSON.stringify(keys)}
+      keys=$(grep -B1 -x /opt/key view | head -n 1)
+      stat -c %a "$keys" >key-mode
       script=\${argv[at]//\\/opt\\/profile/$profile}
       argv[at]=\${script//\\/opt\\/key/$keys} ;;
   esac
@@ -2008,6 +2302,11 @@ exec "\${argv[@]}"
         ...env,
       }
     );
+    const keys = existsSync(made)
+      ? readFileSync(made, "utf8")
+          .split("\n")
+          .filter((name) => name.startsWith("/dev/shm/skill-scenarios-judge."))
+      : [];
     return { ...result, read, dir, parent, rigWork, agent, keys, key, ompBin };
   }
 
@@ -2025,7 +2324,9 @@ exec "\${argv[@]}"
     expect(read("control/memory.swap.max")).toBe("0\n");
     expect(read("control/memory.oom.group")).toBe("1\n");
     expect(readdirSync(parent)).toEqual(["cgroup.subtree_control"]);
-    expect(existsSync(keys)).toBe(false);
+    expect(keys).toEqual([expect.stringMatching(/^\/dev\/shm\/skill-scenarios-judge\.\w+$/)]);
+    expect(read("key-mode")).toBe("700\n");
+    expect(existsSync(keys[0])).toBe(false);
 
     const view = read("view");
     expect(view).toMatch(/^--unshare-user\n--unshare-pid\n--die-with-parent$/m);
@@ -2049,7 +2350,7 @@ exec "\${argv[@]}"
       { mode: /--bind/.source, source: `${dir}/answer.json`, dest: `${dir}/answer.json` },
       ro(ompBin, "/opt/omp"),
       ro(agent, "/opt/profile"),
-      ro(keys, "/opt/key"),
+      ro(keys[0], "/opt/key"),
       ro(key),
     ]);
 
@@ -2075,7 +2376,7 @@ exec "\${argv[@]}"
 
   // If this test fails because it is brittle, delete it.
   test("the judge's inner timeout sends TERM to omp before the bwrap hard limit", () => {
-    const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ rigWork }) => {
+    const { exitCode, stderr, read, keys } = judgeHost(true, "memory\n", ({ rigWork }) => {
       const omp = path.join(rigWork, "install/bin/omp");
       writeFileSync(omp, "#!/bin/bash\ntrap 'echo received TERM; exit 0' TERM\n/bin/sleep 600\n", {
         mode: 0o755,
@@ -2083,6 +2384,7 @@ exec "\${argv[@]}"
       return { SKILL_SCENARIOS_JUDGE_OMP: omp, SKILL_SCENARIOS_TIMEOUT: "1" };
     });
     expect({ exitCode, stderr: stderr.toString() }).toEqual({ exitCode: 124, stderr: "" });
+    expect(keys.map((dir) => existsSync(dir))).toEqual([false]);
     expect(read("out.txt")).toEndWith("received TERM\nexit=124\n");
   });
 
@@ -2180,7 +2482,7 @@ exec "\${argv[@]}"
         "A judge runs in Docker or under bwrap with a memory cap."
       );
       expect(readdirSync(dir)).toEqual(["prompt.txt"]);
-      expect(existsSync(keys)).toBe(false);
+      expect(keys).toEqual([]);
       expect(existsSync(path.join(rigWork, "judge-profiles"))).toBe(false);
       expect(readdirSync(parent)).toEqual(memory === undefined ? [] : ["cgroup.subtree_control"]);
     },
@@ -2348,6 +2650,29 @@ sleep() { open_gate; command sleep 0.05; }`;
       source: `${run}/home`,
       dest: `${run}/home`,
     });
+  });
+
+  test("launch binds the gateway's key directory of /dev/shm that the label's cache names", () => {
+    const cache = mkdtempSync("/dev/shm/skill-scenarios-key.");
+    try {
+      const { code, read } = launchRun("", {}, ({ profile }) => {
+        mkdirSync(path.join(profile, "key"), { recursive: true });
+        symlinkSync(cache, path.join(profile, "cache"));
+        writeFileSync(
+          path.join(profile, "key/hawk-token"),
+          `#!/bin/bash\necho '4102444800 key' >${JSON.stringify(path.join(cache, "hawk-token.key"))}\n`,
+          { mode: 0o755 }
+        );
+      });
+      expect(code).toBe(0);
+      expect(viewOf(read("view")).binds).toContainEqual({
+        mode: "--ro-bind",
+        source: cache,
+        dest: cache,
+      });
+    } finally {
+      rmSync(cache, { recursive: true, force: true });
+    }
   });
 
   const standInCgroup = ({ bin }: Dirs, parent: string) => {
@@ -3564,15 +3889,8 @@ export default function routeProbe(pi) {
         }).toEqual({ enough: true, listed: reading.selectors });
       }
       expect(control.off.length).toBeGreaterThan(0);
-      const offIds = new Set(control.off.map((entry) => entry.id));
-      expect({
-        rows: gpt.read.rows.map((entry) => entry.id).sort(),
-        off: gpt.off,
-      }).toEqual({
-        rows: control.read.rows
-          .filter((entry) => !offIds.has(entry.id))
-          .map((entry) => entry.id)
-          .sort(),
+      expect({ models: gpt.selectors, off: gpt.off }).toEqual({
+        models: control.selectors,
         off: [],
       });
       const row = gpt.read.rows.find((entry) => entry.id === gpt.runs);

@@ -398,7 +398,31 @@ var footnoteReferenceReadings = map[string]linearReading{
 	"references that match their definitions up to case/ParseRendering":      {1168, countedReading{past: 4197.015655577299, most: 4189.929794520548, scanMost: 30.644798801369863, pastMost: 16788.062622309197, bytesPastMost: 25449.21722113503, targetC: 15.5, bytesTargetC: 15.5}},
 }
 
-// TestBareURLShapesParseAndRenderLinearly counts a read and its render as one operation.
+// TestParseIsLinearInLinkTitlesAndFootnoteLabels guards against a walk over a paragraph's lines
+// for each piece of a link or label that is read from it. A title has a piece on each of its lines.
+func TestParseIsLinearInLinkTitlesAndFootnoteLabels(t *testing.T) {
+	runLinearRow(t)
+}
+
+func linkTitleShapes() []countedShape {
+	return withLinearReadings([]countedShape{
+		parseGrowthShape("one title over many lines", "ParseRendering", "line",
+			func(n int) string { return `[a](/u "` + strings.Repeat("a\n", n-1) + `a")` }, false),
+		parseGrowthShape("a titled link on each line", "ParseRendering", "line",
+			func(n int) string { return strings.Repeat("[a](/u \"a\")\n", n) }, false),
+		parseGrowthShape("a footnote reference on each line", "ParseRendering", "line",
+			func(n int) string { return strings.Repeat("a[^1]\n", n) + "\n[^1]: a\n" }, false),
+	}, linkTitleReadings)
+}
+
+var linkTitleReadings = map[string]linearReading{
+	"a footnote reference on each line/ParseRendering": {2048, countedReading{past: 1351.4285714285713, most: 1351.329833984375, scanMost: 6.00439453125, pastMost: 5405.714285714285, bytesPastMost: 8976.504464285714, targetC: 0.5, bytesTargetC: 0.5}},
+	"a titled link on each line/ParseRendering":        {2048, countedReading{past: 1887.4285714285713, most: 1887.2921142578125, scanMost: 12, pastMost: 7549.714285714285, bytesPastMost: 9614.058035714286, targetC: 0.5, bytesTargetC: 0.5}},
+	"one title over many lines/ParseRendering":         {2048, countedReading{past: 452.42857142857144, most: 452.37921142578125, scanMost: 2.00439453125, pastMost: 1809.7142857142858, bytesPastMost: 4511.879464285715, targetC: 0.5, bytesTargetC: 0.5}},
+}
+
+// TestBareURLShapesParseAndRenderLinearly counts a read and its render as one operation, and a
+// repeated host whose underscore ends it as a render alone.
 // The tokenizer reads markdown and the transform reads decoded text. A line can try an
 // address after whitespace, punctuation, an escape, a character reference or a letter outside
 // ASCII, and refuse it only at the domain, its `@` or its previous character. Nothing scanned
@@ -428,6 +452,8 @@ func bareURLShapes() []countedShape {
 	} {
 		shapes = append(shapes, readAndRenderShape(html.opener+"…"+html.closer, "", html.opener, html.closer))
 	}
+	shapes = append(shapes, renderGrowthShape("https://a_b.c_.d.e/ and a blank", "repeat",
+		func(n int) string { return strings.Repeat("https://a_b.c_.d.e/", n) + " " }, ""))
 	shapes = append(shapes, readAndRenderShape("unreadableRun before repeated lorem ipsum", unreadableRun, "lorem ipsum ", ""))
 	return withLinearReadings(shapes, bareURLReadings)
 }
@@ -455,6 +481,7 @@ var bareURLReadings = map[string]linearReading{
 	"\\*https://-a/ParseRendering+Render":                             {20, countedReading{past: 2706, most: 3091.8, scanMost: 24.25, pastMost: 2981.731564086914, bytesPastMost: 365.00260267857146, targetC: 1.7020466918945312, bytesTargetC: 0.341486328125}},
 	"_www.a/ParseRendering+Render":                                    {42, countedReading{past: 5082, most: 5622.238095238095, scanMost: 40.26190476190476, pastMost: 5608.981412460328, bytesPastMost: 3255.171540579826, targetC: 1.5960652923583984, bytesTargetC: 0.903929931640625}},
 	"http\\://-a./ParseRendering+Render":                              {40, countedReading{past: 2074, most: 2295.375, scanMost: 21.125, pastMost: 2462.226240112305, bytesPastMost: 508.00103250558044, targetC: 1.1982291361490889, bytesTargetC: 0.36786072794596364}},
+	"https://a_b.c_.d.e/ and a blank/Render":                          {32, countedReading{past: 6856, most: 7124.65625, scanMost: 41.3125, pastMost: 9318.4, bytesPastMost: 3792.1571428571, targetC: 9.5, bytesTargetC: 9.5}},
 	"unreadableRun before repeated lorem ipsum/ParseRendering+Render": {160, countedReading{past: 165728, most: 197302.975, scanMost: 886.58125, pastMost: 184368.56322265626, bytesPastMost: 13575.803339285714, targetC: 14.383150634765625, bytesTargetC: 7.2700673828125}},
 	"www./ParseRendering+Render":                                      {64, countedReading{past: 420, most: 562.015625, scanMost: 8.078125, pastMost: 466.09274765624997, bytesPastMost: 193.59205357142858, targetC: 0.08891347927517361, bytesTargetC: 0.046702745225694446}},
 	"www\\./ParseRendering+Render":                                    {50, countedReading{past: 1008, most: 1215.24, scanMost: 14.14, pastMost: 1115.3319282531738, bytesPastMost: 213.4150451660156, targetC: 0.2650171067979601, bytesTargetC: 0.07504179212782118}},

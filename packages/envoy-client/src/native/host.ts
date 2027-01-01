@@ -3,7 +3,15 @@ import type {
   AgentInputRefusalCase,
   RoleMailCopy,
   RoleRefuseRequest,
+  SessionTopicGap,
 } from "@legion/contracts/envoy-native";
+import type { SessionGap, SessionNews, TopicChange } from "./session-news";
+import type { SessionItem as Item, SessionMailNotice } from "./session-state";
+
+export type { SessionMailOptions } from "./follows";
+export type { ProjectRecord } from "./project-record";
+export type { ListAt, SessionGap, SessionNews, SessionWord, TopicChange } from "./session-news";
+export type { SessionMailNotice } from "./session-state";
 
 export type RefusalReason = RoleRefuseRequest["reason"];
 
@@ -13,26 +21,30 @@ interface CopyItem {
   readonly envelope: Envelope;
 }
 
+interface UnreadableItem {
+  readonly kind: "unreadable";
+  readonly mail: RoleMailCopy;
+}
+
 interface GapItem {
   readonly kind: "gap";
   readonly at: number;
 }
 
-export type RoleItem = CopyItem | GapItem;
+export type RoleItem = CopyItem | UnreadableItem | GapItem;
 
-type GapWord = "handled" | "handled-before" | "not-now";
-export type RoleWord = GapWord | "never" | { readonly never: AgentInputRefusalCase };
+export type GapWord = "handled" | "handled-before" | "not-now";
+export type HostWord = GapWord | "never" | { readonly never: AgentInputRefusalCase };
 
 export type HoldNotice =
   | { readonly kind: "held" }
-  | { readonly kind: "pending" }
+  | { readonly kind: "pending"; readonly holder?: string }
   | { readonly kind: "lost"; readonly holder?: string }
   | { readonly kind: "not-allowed" };
 
 export type RoleNotice =
   | HoldNotice
   | { readonly kind: "newer"; readonly mail: RoleMailCopy; readonly format: number }
-  | { readonly kind: "unreadable"; readonly copy: string }
   | { readonly kind: "silent"; readonly since: number }
   | { readonly kind: "answers" };
 
@@ -42,7 +54,12 @@ export interface RoleName {
 }
 
 export type RoleGiven = { readonly role: RoleName } & (
-  | (CopyItem & { readonly answer: (word: RoleWord) => void })
+  | (CopyItem & { readonly answer: (word: HostWord) => void })
+  | {
+      readonly kind: "unreadable";
+      readonly copy: string;
+      readonly answer: (word: GapWord) => void;
+    }
   | (GapItem & { readonly answer: (word: GapWord) => void })
 );
 
@@ -53,8 +70,43 @@ export type SessionNotice =
   | { readonly kind: "presence-unfit"; readonly field: string }
   | { readonly kind: "no-rights" };
 
-export interface RoleHost {
-  give(given: RoleGiven): void | Promise<void>;
+export interface MailHost<Given = RoleGiven> {
+  give(given: Given): void | Promise<void>;
   tell(role: RoleName, notice: RoleNotice): void;
   tellSession(notice: SessionNotice): void;
+}
+
+export type LeftOut = SessionTopicGap;
+
+export type SessionItem =
+  | Exclude<Item, { readonly kind: "gap" }>
+  | { readonly kind: "gap"; readonly gap: SessionGap };
+
+export type SessionGiven =
+  | (Extract<SessionItem, { readonly kind: "message" }> & {
+      readonly answer: (word: HostWord) => void;
+    })
+  | (Exclude<SessionItem, { readonly kind: "message" }> & {
+      readonly answer: (word: GapWord) => void;
+    });
+
+export interface SessionMailHost extends MailHost<RoleGiven | SessionGiven> {
+  tellSession(notice: SessionMailNotice): void;
+  save(news: SessionNews): Promise<void>;
+  wholeList(): Promise<readonly TopicChange[] | "not-known">;
+}
+
+export interface MailStatus {
+  readonly number: { readonly seq: bigint; readonly log_seq: bigint; readonly log_id: string };
+  readonly reach: bigint;
+  readonly answered?: { readonly seq: bigint; readonly log_seq: bigint; readonly log_id: string };
+  readonly movedAt?: number;
+  readonly oldestOpen?: number;
+  readonly handledAbove: number;
+  readonly live: number;
+  readonly page: number;
+  readonly dropped: number;
+  readonly reads: Readonly<Record<string, number>>;
+  readonly listConfirmedAt?: number;
+  readonly nothingMissingAt: ReadonlyMap<string, number>;
 }

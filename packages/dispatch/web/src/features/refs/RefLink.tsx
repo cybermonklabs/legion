@@ -23,6 +23,7 @@ import {
   buildDispatchReference,
   type DispatchReferenceRoute,
   issueOfRoute,
+  namedWithoutPage,
   nodeRouteFromHref,
   referenceHref,
   referenceRouteFromHref,
@@ -34,6 +35,7 @@ import {
   SearchHighlightClassName,
 } from "./search-highlight";
 import { readTextReferences, type TextReference, type TextReferenceFacts } from "./text-references";
+import type { HoldsTreeRow } from "./tree-row-words";
 
 export interface WordStretch {
   readonly start: number;
@@ -53,10 +55,11 @@ export interface ReferenceAnchor {
   readonly reads: ReferenceReading;
   readonly address: boolean;
   readonly marked: readonly WordStretch[];
+  readonly holdsPicture: boolean;
   readonly wordsKept: boolean;
 }
 
-export const pictureThumbnailClassName = `not-prose inline-block h-10 w-10 shrink-0 rounded border object-cover align-middle ${borderDefault}`;
+export const pictureThumbnailClassName = `not-prose inline-block h-10 w-10 shrink-0 rounded-md border object-cover align-middle ${borderDefault}`;
 
 export interface ReferenceLinking {
   readonly facts: TextReferenceFacts;
@@ -66,6 +69,7 @@ export interface ReferenceLinking {
 export function RefLink({
   address,
   anchor,
+  holdsPicture = false,
   marked = NO_STRETCHES,
   reads,
   route,
@@ -74,6 +78,7 @@ export function RefLink({
 }: {
   address: boolean;
   anchor?: HTMLElement;
+  holdsPicture?: boolean;
   marked?: readonly WordStretch[];
   reads: ReferenceReading;
   route: DispatchReferenceRoute;
@@ -85,7 +90,7 @@ export function RefLink({
   const { known, missing, picture, status, title } = target;
   const documentBlock = isDocumentBlock(route);
   const label = useReferenceLabel(
-    reads === "words" && !documentBlock ? undefined : route,
+    holdsPicture || (reads === "words" && !documentBlock) ? undefined : route,
     target,
     address
   );
@@ -104,6 +109,7 @@ export function RefLink({
   const wordedMarked = useContext(WordedLinksMarked);
   const issueKey = issueOfRoute(route);
   const issue: IssueMark | undefined =
+    holdsPicture ||
     issueKey === undefined ||
     missing ||
     title === undefined ||
@@ -123,7 +129,7 @@ export function RefLink({
         : issueKey !== undefined
           ? (issue?.key ?? text)
           : (label.text ?? text);
-  const endsInEllipsis = (drawnText ?? text).endsWith("…");
+  const endsInEllipsis = !holdsPicture && (drawnText ?? text).endsWith("…");
   useLayoutEffect(() => {
     if (anchor === undefined || !endsInEllipsis) return;
     return () => showReferenceEllipsis(anchor, false);
@@ -150,6 +156,7 @@ export function RefLink({
     anchor.setAttribute("aria-label", issueLabel);
     return () => anchor.removeAttribute("aria-label");
   }, [anchor, issueLabel]);
+  if (holdsPicture) return null;
   return (
     <>
       {held || picture === undefined || picture === failedPicture ? null : (
@@ -286,10 +293,6 @@ function linkPassReads(node: Node, root: Node): boolean {
     current = current.parentNode;
   }
   return true;
-}
-
-function namedWithoutPage(route: DispatchReferenceRoute): boolean {
-  return route.kind === "person";
 }
 
 function linksReference(reference: TextReference, cited: ReadonlySet<string>): boolean {
@@ -530,7 +533,10 @@ function portalHost(
   return { host: opening, wordsKept: true };
 }
 
-export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
+export function collectReferenceAnchors(
+  root: HTMLElement,
+  holdsTreeRow?: HoldsTreeRow
+): ReferenceAnchor[] {
   const appOrigins = dispatchOrigins();
   const targets: ReferenceAnchor[] = [];
   const anchors = Array.from(
@@ -560,21 +566,39 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       }
       continue;
     }
-    const reads = referenceReading({
-      address: href,
-      party: isPartyRoute(route),
-      words: bare === null ? text : undefined,
-      wordsFormatting: formatting[position],
-    });
+    const holdsPicture = anchor.querySelector("img, [data-dispatch-picture]") !== null;
+    const reads = holdsPicture
+      ? "words"
+      : referenceReading({
+          address: href,
+          party: isPartyRoute(route),
+          words: bare === null ? text : undefined,
+          wordsFormatting: formatting[position],
+        });
     const reference = buildDispatchReference(route);
     const marked = markedStretches(anchor);
     const path = referenceHref(route);
-    if (path === undefined && (reads === "words" || !namedWithoutPage(route))) {
+    const inTree =
+      (route.kind === "requirement" || route.kind === "check") &&
+      holdsTreeRow?.(reference) === true;
+    if (path === undefined && !inTree && (reads === "words" || !namedWithoutPage(route))) {
       anchor.replaceWith(...anchor.childNodes);
       continue;
     }
     let link: HTMLElement = anchor;
-    if (path === undefined) {
+    if (path === undefined && inTree) {
+      anchor.removeAttribute("href");
+      anchor.setAttribute("data-dispatch-ref", reference);
+      anchor.setAttribute("role", "link");
+      anchor.setAttribute("tabindex", "0");
+      anchor.classList.add("cursor-pointer");
+      anchor.addEventListener("keydown", (event: KeyboardEvent) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.stopPropagation();
+        anchor.click();
+      });
+    } else if (path === undefined) {
       link = document.createElement("span");
       link.append(...anchor.childNodes);
       anchor.replaceWith(link);
@@ -582,11 +606,14 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       anchor.setAttribute("href", path);
       anchor.setAttribute("data-dispatch-ref", reference);
     }
-    const { host, wordsKept } = portalHost(link, reads === "words");
+    const { host, wordsKept } = holdsPicture
+      ? { host: link, wordsKept: true }
+      : portalHost(link, reads === "words");
     targets.push({
       address: bare === null || bare === "address",
       anchor: link,
       host,
+      holdsPicture,
       key: `${reference}:${targets.length}`,
       marked,
       reads,

@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	envoyclock "github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -23,6 +24,7 @@ const (
 
 const (
 	reaperAgeWarning     = "session reaper could not settle the session bucket's maximum age"
+	reaperStreamWarning  = "session reaper could not read the notification stream's state"
 	reaperDeleteWarning  = "session reaper kept a record it could not delete"
 	reaperDeletedWarning = "session reaper deleted the record of a session that reached the gone horizon with no clean stop"
 )
@@ -82,7 +84,10 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 	if len(candidates) == 0 {
 		return 0
 	}
-	stream, read := reaper.streamState(ctx)
+	stream, err := reaper.streamState(ctx)
+	if err != nil {
+		r.logger().Warn(reaperStreamWarning, slog.String("error", err.Error()))
+	}
 	readsEnd := reaper.clock.Now().Add(reapStoredReadBudget)
 	reaped := 0
 	for _, candidate := range candidates {
@@ -102,8 +107,8 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 		reaped++
 		reaper.deleteConsumer(ctx, candidate.sessionID)
 		stored, bounded := 0, true
-		if read {
-			stored, bounded = reaper.storedAfterLastSeen(ctx, judged.sessionID, judged.lastSeen, stream, readsEnd)
+		if stream != nil {
+			stored, bounded = reaper.storedAfterLastSeen(ctx, judged.sessionID, judged.lastSeen, *stream, readsEnd)
 		}
 		reaper.Reaped.Inc()
 		reaper.StoredAfterLastSeen.Add(int64(stored))
@@ -154,6 +159,8 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 		}
 	}
 	revision := judged.revision
+	read, readAnswered, readErr := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.ReadFromLeader(ctx, candidate.sessionID) })
+	registration := readAnswered && readErr == nil && r.endsRegistration(candidate.sessionID, read, revision)
 	r.mu.Lock()
 	r.beginOwnDeleteLocked(candidate.sessionID)
 	r.mu.Unlock()
@@ -173,11 +180,15 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 	r.mu.Lock()
 	r.cache.Evict(r.watcher, epoch, candidate.sessionID, revision+1)
 	r.unlockAndNotify()
+	if registration {
+		eventline.NewSessionEnd(candidate.sessionID, eventline.SessionEndReaped).Write()
+	}
 	return judged, true, nil
 }
 
 func (r *SessionRegistry) judgeGone(ctx context.Context, kv bus.KeyValue, sessionID string) (revision uint64, lastSeen int64, err error) {
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
+	eventline.APIError("SessionRegistry.judgeGone", "DIRECT.GET", err)
 	if !answered {
 		return 0, 0, fmt.Errorf("read session %s's record before deleting it: %w", sessionID, err)
 	}
@@ -204,19 +215,20 @@ func (reaper SessionReaper) deleteConsumer(ctx context.Context, sessionID string
 	reaper.DeleteConsumer(ctx, sessionID)
 }
 
-func (reaper SessionReaper) streamState(ctx context.Context) (state nats.StreamState, read bool) {
+func (reaper SessionReaper) streamState(ctx context.Context) (*nats.StreamState, error) {
 	if reaper.Client == nil {
-		return nats.StreamState{}, false
+		return nil, nil
 	}
 	js := reaper.Client.JS()
 	if js == nil {
-		return nats.StreamState{}, false
+		return nil, errors.New("the client has no JetStream context")
 	}
 	info, err := js.StreamInfo(bus.Stream, nats.Context(ctx))
+	eventline.APIError("SessionReaper.streamState", "STREAM.INFO", err)
 	if err != nil {
-		return nats.StreamState{}, false
+		return nil, err
 	}
-	return info.State, true
+	return &info.State, nil
 }
 
 func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID string, lastSeen int64, stream nats.StreamState, readsEnd time.Time) (count int, bounded bool) {

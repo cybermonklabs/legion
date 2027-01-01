@@ -1,0 +1,14 @@
+# nats-hub-proofs-that-stay-are-a-warning: Pulumi writes the StatefulSet after a hook that failed.
+# package: ./infra/gcp/
+# must fail: TestAccountGateCompareRegistersAHookThatEndsAnUpdate
+--- a/packages/envoy/infra/gcp/clusteredhub_proofs.go
++++ b/packages/envoy/infra/gcp/clusteredhub_proofs.go
+@@ -23,7 +23,7 @@
+ 			return fmt.Errorf("the kubeconfig of %s is not known, so the proofs of its accounts cannot be taken away", name)
+ 		}
+ 		return accountgate.Withdraw(ctx.Context(), text, namespace, clock.Real())
+-	}, nil)
++	}, &pulumi.ResourceHookOptions{IgnoreErrors: true})
+ 	if err != nil {
+ 		return nil, err
+ 	}

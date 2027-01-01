@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -22,7 +21,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -167,7 +165,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	}
 	defer database.Close(ctx)
 
-	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, EarlierBuild: true, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	previous.waitHealthy(t)
 	baseCommit := announcedBaseCommit(t, ctx, database)
 	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"RMV","name":"The removal"}`, http.StatusCreated)
@@ -321,7 +319,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	t.Run("a version's own text is the stored bytes a person approved", func(t *testing.T) {
 		for _, document := range []approvedDocument{one, two} {
 			var stored string
-			if err := database.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1::uuid and number = $2`, document.id, document.version).Scan(&stored); err != nil {
+			if err := database.QueryRow(ctx, `select case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end from artifact_versions where artifact_id = $1::uuid and number = $2`, document.id, document.version).Scan(&stored); err != nil {
 				t.Fatalf("read %s's version %d: %v", document.name, document.version, err)
 			}
 			var version struct {
@@ -455,6 +453,9 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	answerAsk(t, current, fourthAsk, "Ship", "Ship it now.")
 	settledDocument(t, ctx, current, database, fourth)
 	fourthAnswered, fourthText := latestMarkdown(t, current, fourth)
+	if held := askNodeHolds(t, ctx, database, fourthAsk); held[graphstore.TupleAnswerState].ToID != asks.StateAnswered {
+		t.Errorf("the node of the fourth document's ask, which this build wrote, holds %v once a person answered it, want the answer_state %q", held, asks.StateAnswered)
+	}
 	requireKeptForm(t, ctx, database, "the fourth document's version "+strconv.Itoa(fourthAnswered), fourthText, keptBlock{"fourth-ask", fourthAsk, ""})
 	if request := approvalRequestOf(t, current, fourthRequest); fourthAnswered == fourthNamed || !request.waitsOnThePersonAt(fourthAnswered) {
 		t.Errorf("the version an answer wrote moved the approval request to its agent: the fourth document's request reads %s, the answer's version %d, the version requested %d", request, fourthAnswered, fourthNamed)
@@ -548,44 +549,6 @@ func requireSuperseded(t *testing.T, ctx context.Context, p *dispatchProcess, da
 	settledDocument(t, ctx, p, database, document.id)
 }
 
-func requireBlockInStepWithRow(t *testing.T, ctx context.Context, database *pgx.Conn, markdown, blockID, rowDocument, copied string) {
-	t.Helper()
-	var askID, state string
-	var answer []byte
-	if err := database.QueryRow(ctx, `select id::text, state, answer from asks where block_artifact_id = $1::uuid and block_id = $2`,
-		rowDocument, blockID).Scan(&askID, &state, &answer); err != nil {
-		t.Fatalf("read the ask row of the block %s: %v", blockID, err)
-	}
-	want := map[string]any{"state": state}
-	if state == "answered" && answer != nil {
-		var row struct {
-			User     string    `json:"user"`
-			Selected []string  `json:"selected"`
-			Text     *string   `json:"text"`
-			At       time.Time `json:"at"`
-		}
-		if err := json.Unmarshal(answer, &row); err != nil {
-			t.Fatalf("decode the answer of the block %s's ask: %v: %s", blockID, err, answer)
-		}
-		want["answered_by"], want["answered_at"], want["selected"] = row.User, asks.AnsweredAtValue(row.At), row.Selected
-		if row.Text != nil {
-			want["answer"] = *row.Text
-		}
-	}
-	if copied != "" {
-		want["copied_from"], want["copied_from_document"] = askID, copied
-	}
-	block := storedAskBlock(t, markdown, blockID)
-	for _, name := range []string{"state", "answered_by", "answered_at", "selected", "answer", "invalid", "copied_from", "copied_from_document"} {
-		wanted, isWanted := want[name]
-		got, held := block.Attrs.Block[name]
-		if held != isWanted || (isWanted && mustJSON(t, got) != mustJSON(t, wanted)) {
-			t.Errorf("while both builds serve the block %s holds %s=%s (held %t), want %s (held %t), as its asks row holds it",
-				blockID, name, mustJSON(t, got), held, mustJSON(t, wanted), isWanted)
-		}
-	}
-}
-
 const lonelyAsk = ":::ask{#lonely urgency=\"med\" multiple=\"false\"}\nIs it lonely?\n\n- Yes: It is.\n- No: It is not.\n:::\n"
 
 func copyingDocument(name string) string {
@@ -612,18 +575,25 @@ var serverOwnedAskAttributes = []string{"state", "answered_by", "answered_at", "
 
 func requireKeptForm(t *testing.T, ctx context.Context, database *pgx.Conn, what, markdown string, kept keptBlock) string {
 	t.Helper()
-	held := askNodeHolds(t, ctx, database, kept.ask)
-	state := held[graphstore.TupleAnswerState].ToID
-	if state == "" {
-		t.Errorf("%s: the node of ask %s holds no answer_state, so no form of the block %s can be read from it: %v", what, kept.ask, kept.block, held)
+	var state, answeredBy, answeredAt string
+	var onNode bool
+	if err := database.QueryRow(ctx, `select state, coalesce(answer->>'user', ''), coalesce(answer->>'at', ''), node_kind is not null from asks where id = $1::uuid`,
+		kept.ask).Scan(&state, &answeredBy, &answeredAt, &onNode); err != nil {
+		t.Fatalf("%s: read the ask %s: %v", what, kept.ask, err)
+	}
+	if onNode {
+		held := askNodeHolds(t, ctx, database, kept.ask)
+		state, answeredBy, answeredAt = held[graphstore.TupleAnswerState].ToID, strings.TrimSpace(held[graphstore.TupleAnsweredBy].ToID), held[graphstore.TupleAnsweredAt].ToID
+		if state == "" {
+			t.Errorf("%s: the node of ask %s holds no answer_state, so no form of the block %s can be read from it: %v", what, kept.ask, kept.block, held)
+		}
 	}
 	want := map[string]string{}
 	if state != "" && state != asks.StateOpen {
 		want["state"] = state
 	}
 	if state == asks.StateAnswered {
-		want["answered_by"] = strings.TrimSpace(held[graphstore.TupleAnsweredBy].ToID)
-		want["answered_at"] = held[graphstore.TupleAnsweredAt].ToID
+		want["answered_by"], want["answered_at"] = answeredBy, answeredAt
 	}
 	if kept.copied != "" {
 		want["copied_from"], want["copied_from_document"] = kept.ask, kept.copied
@@ -637,8 +607,8 @@ func requireKeptForm(t *testing.T, ctx context.Context, database *pgx.Conn, what
 		same := isHeld == isWanted && (!isWanted || value == wanted || name == "answered_at" && sameInstant(value, wanted))
 		if !same {
 			differs = true
-			t.Errorf("%s: the block %s holds %s=%s (held %t), want %q (held %t): the form R5 keeps, from the node of ask %s, which holds %q",
-				what, kept.block, name, mustJSON(t, got), isHeld, wanted, isWanted, kept.ask, state)
+			t.Errorf("%s: the block %s holds %s=%s (held %t), want %q (held %t): the form R5 keeps, from ask %s (on a node: %t), which is %q",
+				what, kept.block, name, mustJSON(t, got), isHeld, wanted, isWanted, kept.ask, onNode, state)
 		}
 	}
 	if differs {
@@ -802,14 +772,7 @@ func (o cliOutcome) String() string {
 
 func runCurrentCLI(t *testing.T, server *dispatchProcess, home string, args ...string) cliOutcome {
 	t.Helper()
-	entry, err := filepath.Abs(filepath.Join("..", "..", "..", "envoy-client", "bin", "dispatch.ts"))
-	if err != nil {
-		t.Fatalf("resolve this head's CLI: %v", err)
-	}
-	bun, err := hosttool.Path("bun")
-	if err != nil {
-		t.Fatal(err)
-	}
+	bun, entry := e2eDispatchCLI(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bun, append([]string{entry}, args...)...)
@@ -825,7 +788,7 @@ func runCurrentCLI(t *testing.T, server *dispatchProcess, home string, args ...s
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err = cmd.Run()
+	err := cmd.Run()
 	run := cliOutcome{stdout: stdout.String(), stderr: stderr.String()}
 	var exit *exec.ExitError
 	switch {

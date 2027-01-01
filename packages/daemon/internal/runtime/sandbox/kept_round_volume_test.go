@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -253,7 +254,7 @@ func TestScopedCodexMovedStreamWaitsForTheDestinationCacheBeforeDisplacement(t *
 				t.Fatal("the live Codex pod did not start with a scoped retained volume")
 			}
 			g.eventually("the original pod's launcher to report the accepted Start", func() bool {
-				state, connected := g.r.launchers.state(spec.Claim, old.Sandbox.PodUID)
+				state, connected := g.r.launchers.State(spec.Claim, old.Sandbox.PodUID)
 				return connected && state.Child != nil && state.Child.Generation == old.Sandbox.Generation
 			})
 			claimName := IssueClaimName(spec.Claim)
@@ -311,7 +312,7 @@ func TestScopedCodexMovedStreamWaitsForTheDestinationCacheBeforeDisplacement(t *
 			if obs, err := restarted.Probe(g.ctx, old); err != nil || obs.Kind != runtime.StaleAddress || !strings.Contains(obs.Detail, wantMoved.String()) {
 				t.Fatalf("the original role does not have the expected moved stream: %+v, %v, want %s", obs, err, wantMoved)
 			}
-			if _, connected := restarted.launchers.state(spec.Claim, old.Sandbox.PodUID); connected {
+			if _, connected := restarted.launchers.State(spec.Claim, old.Sandbox.PodUID); connected {
 				t.Fatal("the old launcher unexpectedly reached the restarted runtime's changed stream")
 			}
 			cacheErr := restarted.CheckIssueRepositoryCache(g.ctx, spec.Issue, to)
@@ -367,7 +368,7 @@ func TestScopedCodexMovedStreamWaitsForTheDestinationCacheBeforeDisplacement(t *
 				t.Fatalf("the replacement launcher dials %q, want the new stream %q", got, movedStreamURL)
 			}
 			g.eventually("the new pod's launcher to report the accepted Start on the moved stream", func() bool {
-				state, connected := restarted.launchers.state(spec.Claim, next.Sandbox.PodUID)
+				state, connected := restarted.launchers.State(spec.Claim, next.Sandbox.PodUID)
 				return connected && state.Child != nil && state.Child.Generation == spec.Generation
 			})
 			start := lastStart(t, g, spec.Claim)
@@ -448,7 +449,7 @@ func TestCarriedScopedCodexIssueWaitsForTheDestinationCacheBeforeRelabel(t *test
 				t.Fatalf("release the role in its old tree: %v", err)
 			}
 			g.eventually("the old pod's launcher to report that its role stopped", func() bool {
-				state, connected := g.r.launchers.state(spec.Claim, old.Sandbox.PodUID)
+				state, connected := g.r.launchers.State(spec.Claim, old.Sandbox.PodUID)
 				return connected && state.Child == nil && state.LastExit != nil && state.LastExit.Generation == first.Generation
 			})
 			g.store.mu.Lock()
@@ -503,7 +504,7 @@ func TestCarriedScopedCodexIssueWaitsForTheDestinationCacheBeforeRelabel(t *test
 			}
 			assertRetained(next.Sandbox.PodUID, spec.Tree, to)
 			g.eventually("the new tree's launcher to accept the resumed generation", func() bool {
-				state, connected := g.r.launchers.state(spec.Claim, next.Sandbox.PodUID)
+				state, connected := g.r.launchers.State(spec.Claim, next.Sandbox.PodUID)
 				return connected && state.Child != nil && state.Child.Generation == spec.Generation
 			})
 		})
@@ -542,12 +543,15 @@ func TestScopedCodexResumeUsesThePhysicalCheckoutForRepositoryAliases(t *testing
 	from := ghrepo.MustParse("sjawhar/legion-smoke")
 	renamed := ghrepo.MustParse("sjawhar/legion-renamed")
 	for _, tc := range []struct {
-		name    string
-		to      ghrepo.Repository
-		renames ghrepo.Renames
+		name        string
+		to, current ghrepo.Repository
+		renames     ghrepo.Renames
+		named       string
 	}{
-		{name: "case_only", to: ghrepo.MustParse("sjawhar/LEGION-Smoke")},
-		{name: "configured_rename", to: renamed, renames: ghrepo.MustRenames(ghrepo.MustRename(from.String(), renamed.String()))},
+		{name: "case_only", to: ghrepo.MustParse("sjawhar/LEGION-Smoke"), named: "sjawhar/legion-smoke"},
+		{name: "configured_rename", to: renamed, renames: ghrepo.MustRenames(ghrepo.MustRename(from.String(), renamed.String())), named: "sjawhar/legion-renamed"},
+		{name: "record_kept_on_the_old_name", to: from, current: renamed, renames: ghrepo.MustRenames(ghrepo.MustRename(from.String(), renamed.String())),
+			named: "sjawhar/legion-renamed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -568,7 +572,7 @@ func TestScopedCodexResumeUsesThePhysicalCheckoutForRepositoryAliases(t *testing
 				return false, nil
 			}
 			spec = nextGeneration(spec, 2)
-			spec.Repository = tc.to
+			spec.Repository, spec.CurrentRepository = tc.to, tc.current
 			spec.ResumeSessionID = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
 			spec.ResumeSessionFile = filepath.Join("/legion/scratch/state/implementer/codex", string(spec.Claim), "1/sessions/rollout-2026-01-01T12-00-00-"+spec.ResumeSessionID+".jsonl")
 			g.clearActions()
@@ -586,7 +590,7 @@ func TestScopedCodexResumeUsesThePhysicalCheckoutForRepositoryAliases(t *testing
 			if start.Generation != spec.Generation {
 				t.Fatalf("the last Start is for generation %d, want the resumed generation %d", start.Generation, spec.Generation)
 			}
-			want, err := WorkspaceDir(from, spec.Issue)
+			want, err := rolestart.WorkspaceDir(from, spec.Issue)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -598,6 +602,11 @@ func TestScopedCodexResumeUsesThePhysicalCheckoutForRepositoryAliases(t *testing
 			}
 			if got, err := g.r.PodRepository(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &resumed}); err != nil || got != from.String() {
 				t.Errorf("the retained pod's repository = %q, %v, want the physical checkout of %s", got, err, from)
+			}
+			attributes := startEnv(start)[runtime.SpendAttributesVariable]
+			if got, named := detectedAttributes(t, attributes)[runtime.SpendRepositoryAttribute]; !named || got != tc.named {
+				t.Errorf("the alias launch's %s = %q names %s %q (named: %t), want the repository's current name %s, not the pod's checkout of %s",
+					runtime.SpendAttributesVariable, attributes, runtime.SpendRepositoryAttribute, got, named, tc.named, from)
 			}
 		})
 	}

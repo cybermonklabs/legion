@@ -1,3 +1,4 @@
+import { Checkbox } from "@legion/design/ui";
 import type { ColumnDef, FilterFn, RowData } from "@tanstack/react-table";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
@@ -12,7 +13,7 @@ import { TruncatedText } from "../../components/TruncatedText";
 import type { LayoutColumns } from "../../components/table-layout";
 import { issueNumber, issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
-import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   linkHoverText,
   linkText,
@@ -49,6 +50,7 @@ declare module "@tanstack/react-table" {
     text?: boolean;
     numeric?: boolean;
     wrap?: boolean;
+    fillsByTouch?: boolean;
     value?: [TData, TValue];
   }
 }
@@ -66,6 +68,9 @@ function QueuePlace({ place }: { readonly place: number | undefined }): ReactNod
 const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
   matchesFilters(row.original, [{ id, value }]);
 
+const BOX_CELL =
+  "flex any-pointer-coarse:h-11 any-pointer-coarse:items-center any-pointer-coarse:justify-center";
+
 const renderings = (
   userState: UserState | undefined,
   onMark: (key: string) => void,
@@ -73,25 +78,29 @@ const renderings = (
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
-      <input
-        aria-label="Select every row on this page"
-        checked={table.getIsAllPageRowsSelected()}
-        className={checkboxAccent}
-        onChange={table.getToggleAllPageRowsSelectedHandler()}
-        type="checkbox"
-      />
+      <span className={`${BOX_CELL} min-w-0 flex-1`}>
+        <Checkbox
+          checked={table.getIsAllPageRowsSelected()}
+          label="Select every row on this page"
+          labelHidden
+          onCheckedChange={(checked) => table.toggleAllPageRowsSelected(checked)}
+          pressSquare
+        />
+      </span>
     ),
     cell: ({ row }) => (
-      <input
-        aria-label={`Select ${row.original.issue.key}`}
-        checked={row.getIsSelected()}
-        className={checkboxAccent}
-        onChange={(event) => {
-          if (event.target.checked) onMark(row.id);
-          row.toggleSelected(event.target.checked);
-        }}
-        type="checkbox"
-      />
+      <span className={BOX_CELL}>
+        <Checkbox
+          checked={row.getIsSelected()}
+          label={`Select ${row.original.issue.key}`}
+          labelHidden
+          onCheckedChange={(checked) => {
+            if (checked) onMark(row.id);
+            row.toggleSelected(checked);
+          }}
+          pressSquare
+        />
+      </span>
     ),
     enableHiding: false,
   },
@@ -415,7 +424,7 @@ export function issueTableLayout(
     },
     ...(fitted.length === 0 ? {} : { fits: Object.fromEntries(fitted) }),
     ...(yielding.length === 0 ? {} : { yields: Object.fromEntries(yielding) }),
-    ...(wrapped.length === 0 ? {} : { wrappedHeaders: wrapped }),
+    ...(wrapped.length === 0 ? {} : { wholeHeaders: wrapped }),
     ...(pins === undefined || registryPins === undefined
       ? {}
       : { pins: { ...registryPins, wide: { ...registryPins.wide, columns: pins } } }),
@@ -466,7 +475,8 @@ export function useIssueTableColumns(
           ...(picks?.order === undefined ? {} : { order: picks.order }),
           ...(picks?.show === undefined ? {} : { show: picks.show }),
           ...(picks?.always === undefined ? {} : { always: picks.always }),
-          ...(layout.wrappedHeaders?.includes(column.id) === true ? { wrap: true } : {}),
+          ...(layout.wholeHeaders?.includes(column.id) === true ? { wrap: true } : {}),
+          ...(column.id === "select" ? { fillsByTouch: true } : {}),
         },
       };
     });

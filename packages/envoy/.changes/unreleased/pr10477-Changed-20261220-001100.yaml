@@ -1,0 +1,49 @@
+kind: Changed
+body: |-
+  One blank rule holds for every file setting: each `File` row, in its `_FILE` form and its bare
+  form, and each setting whose name ends in `_FILE`. Any of them set to nothing but whitespace now
+  refuses startup, `<NAME> is set but empty`, whether or not the mode in use reads it:
+  `NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_SERVICE_TOKEN_FILE`, `ENVOY_ACCOUNT_TOKEN_FILE`,
+  `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`, `DISPATCH_AZURE_EMBED_KEY_FILE`,
+  `DISPATCH_AZURE_EMBED_KEY`, `DISPATCH_AZURE_FEDERATED_TOKEN_FILE`, `DISPATCH_BROKER_CA_FILE`,
+  `DISPATCH_COMMAND_BAR_MODEL_KEY_FILE`, `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE`,
+  `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD`, `DISPATCH_CLICKHOUSE_READ_USER_FILE`,
+  `DISPATCH_CLICKHOUSE_READ_USER`, `DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE`,
+  `DISPATCH_CLICKHOUSE_READ_PASSWORD`, `DISPATCH_DECISION_MODEL_TOKEN_FILE`,
+  `DISPATCH_PUSH_VAPID_KEY_FILE`, `DISPATCH_PUSH_VAPID_KEY` and
+  `DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE`. `dispatchd-test` alone holds two of its own settings to
+  the rule, `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE` and `DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE`.
+  Leave a setting out of the environment to leave it unset;
+  `deploy/compose/dispatch.compose.yml` no longer hands Dispatch an empty `ENVOY_ACCOUNT_TOKEN_FILE`.
+  Dispatch reads `NATS_NKEY_SEED_FILE` once, at start, and hands the seed to each of its NATS
+  connections, so a seed file rewritten after start changes nothing for the running process.
+
+  Every integer setting (the ports, `DISPATCH_LISTEN_FD`, the App ids, the tokens-per-minute quotas,
+  the room and connection caps, `ENVOY_NATS_REPLICAS` and the others `envoy-dispatch settings`
+  lists as numbers) is decimal digits alone within its bounds, with whitespace at either end
+  trimmed and an empty value unset, except `DISPATCH_LISTEN_FD` and the eight `DISPATCH_POOL_SIZE_*`
+  settings, which refuse an empty or whitespace-only value (`DISPATCH_LISTEN_FD is set but empty`).
+  An empty `DISPATCH_LISTEN_FD` from a failed socket hand-over therefore never falls back to
+  binding a port. A sign (`+5`), a point, an exponent, a hexadecimal prefix or any other character that is not a digit refuses startup, `NAME="<value>" (expected …)`. The same rule
+  reads the numbers inside `DISPATCH_MERGE_WINDOW_QUEUE_CAPS`, `DISPATCH_MERGE_BOT_GROUP_SIZES` and
+  `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`. `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` is an integer setting
+  of its own, from 1 to 2147483647, and any other value refuses startup in that one form, where the
+  refusal named both approval check settings. `DISPATCH_APP_ID` is read, by the same rule (including
+  trimming whitespace and reading a whitespace-only value as unset), only where
+  `DISPATCH_APP_CLIENT_ID` is set, as before: where `app.json` names the App, a value left in
+  `DISPATCH_APP_ID` is not read and refuses no start.
+
+  A fault of `envoy.json` is still refused naming its key as the file writes it, and several
+  unrecognized keys of one section are now listed in the file's order. Its invalid-JSON error names
+  a bad escape in a string (`"\x"`, `"\u12"`) at its backslash, where it named the escape's last
+  byte, and a non-ASCII byte outside a string (a UTF-8 byte order mark, or `é` as a value) at
+  its first byte: a file that starts with a byte order mark reads `line 1, column 1`, where it read
+  `column 3`.
+
+  `redeliver-webhooks` with no GitHub App credentials ends with an error that says so. It stopped on a
+  nil pointer.
+
+  To go back, revert the merge of #10477.
+time: 2026-12-20T00:11:00Z
+custom:
+    Issue: pr10477

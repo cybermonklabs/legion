@@ -1,4 +1,12 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import {
+  Button,
+  Checkbox,
+  Chip,
+  CLEARANCE_FOR_32,
+  CopyWordsButton,
+  TextButton,
+} from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -25,7 +33,6 @@ import type {
   MessageWithTrees,
 } from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
-import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
@@ -38,11 +45,13 @@ import {
   useFocusPlace,
   type WritePress,
 } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick, heldPress } from "../../components/held-press";
+import { KeptSelection } from "../../components/KeptSelection";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
+import { PageHeader } from "../../components/PageHeader";
 import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
@@ -51,7 +60,7 @@ import { useNestedPanels } from "../../components/useNestedPanels";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
-import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -60,21 +69,18 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedHoverToSecondary,
+  pressClearanceAroundMore,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
-import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
+import { capabilitiesForTarget, deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import {
-  capabilitiesForTarget,
   RoleTarget,
+  TargetedMessage,
   TargetedMessageCard,
 } from "../conversation/TargetedMessageCard";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
@@ -122,7 +128,13 @@ import { compositionDelivery, useBroadcastComposition } from "./broadcast-compos
 import { composedBroadcast } from "./broadcast-plan";
 import { EndedAgentsWithReplies } from "./EndedAgentsWithReplies";
 import { agentReplyTo } from "./exchange-delivery";
-import { AGENT_ROW_SELECTOR, foldToggleOf, leaveAgentComposer, useAgentsKeymap } from "./keyboard";
+import {
+  AGENT_LIST_SELECTOR,
+  AGENT_ROW_SELECTOR,
+  foldToggleOf,
+  leaveAgentComposer,
+  useAgentsKeymap,
+} from "./keyboard";
 import { useAgentPinWrite, usePinnedAgents } from "./pins";
 import { matchingSelection, selectionSummary, toggleMatching } from "./selection";
 import { BroadcastFoot } from "./ui/BroadcastFoot";
@@ -194,27 +206,6 @@ function AgentExchangeReply({
     <ReplyTurn
       at={reply.created_at}
       author={reply.author}
-      body={
-        <QuotableText
-          onQuote={
-            onQuoteReply === undefined || postDeletion(reply) !== null
-              ? undefined
-              : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
-          }
-        >
-          <div className={textPrimaryOnCanvas}>
-            <PostBody
-              taskComments={WHOLE_TEXT}
-              deleted={postDeletion(reply)}
-              markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
-              surface="agents-row-reply"
-              tree={reply.body_tree}
-              wholeText
-            />
-          </div>
-        </QuotableText>
-      }
       delivery={
         (reply.deliveries ?? []).length === 0
           ? undefined
@@ -242,7 +233,8 @@ function AgentExchangeReply({
                 "message",
                 parent.id,
                 parent.issue_key,
-                parent.question_document
+                parent.question_document,
+                parent.author.kind
               ),
               ...(parent.issue_key === null
                 ? {}
@@ -253,7 +245,33 @@ function AgentExchangeReply({
       }
       replyDisabled={replyDisabled}
       turnID={`message:${reply.id}`}
-    />
+    >
+      <QuotableText
+        onQuote={
+          onQuoteReply === undefined || postDeletion(reply) !== null
+            ? undefined
+            : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
+        }
+      >
+        <div className={textPrimaryOnCanvas}>
+          <PostBody
+            taskComments={WHOLE_TEXT}
+            deleted={postDeletion(reply)}
+            markdown={reply.body}
+            source={textSourceOf(
+              "message",
+              reply.id,
+              reply.issue_key,
+              reply.question_document,
+              reply.author.kind
+            )}
+            surface="agents-row-reply"
+            tree={reply.body_tree}
+            wholeText
+          />
+        </div>
+      </QuotableText>
+    </ReplyTurn>
   );
 }
 
@@ -270,78 +288,74 @@ function AgentTargetedMessage({
   const replies = read.replies ?? [];
   const answer = replies.find((reply) => reply.author.kind === "session");
   return (
-    <TargetedMessageCard
-      answeredBy={answer?.author}
-      body={
-        <>
-          <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${textSecondaryOnCanvas}`}>
-            <AgentName actor={read.message.author} className="font-semibold" inline />
-            <RoleTarget target={read.message.target} />
-            <span>
-              <Timestamp at={read.message.created_at} />
-              <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
-            </span>
-          </p>
-          <QuotableText
-            onQuote={
-              onQuoteReply === undefined || postDeletion(read.message) !== null
-                ? undefined
-                : (blocks) => onQuoteReply(agentReplyTo(agent, read, read.message), blocks)
-            }
-          >
-            <div className={textPrimaryOnCanvas}>
-              <PostBody
-                taskComments={WHOLE_TEXT}
-                deleted={postDeletion(read.message)}
-                markdown={read.message.body}
-                source={textSourceOf(
-                  "message",
-                  read.message.id,
-                  read.message.issue_key,
-                  read.message.question_document
-                )}
-                surface="agents-row-message"
-                tree={read.message.body_tree}
-                wholeText
-              />
-            </div>
-          </QuotableText>
-        </>
-      }
-      capabilities={{ judged: capabilitiesForTarget(read.message.target, liveAgents) }}
-      deleted={postDeletion(read.message)}
-      deliveries={deliveryAttempts(
-        read.message.deliveries ?? [],
-        rowTarget(agent),
-        read.message.target
+    <TargetedMessageCard turnID={`message:${read.message.id}`}>
+      <TargetedMessage
+        answeredBy={answer?.author}
+        capabilities={{ judged: capabilitiesForTarget(read.message.target, liveAgents) }}
+        deleted={postDeletion(read.message)}
+        deliveries={deliveryAttempts(
+          read.message.deliveries ?? [],
+          rowTarget(agent),
+          read.message.target
+        )}
+        onReply={() => onReply(agentReplyTo(agent, read, read.message))}
+        onRetry={retry.mutate}
+        replyDisabled={replyDisabled}
+        retrying={retry.isPending}
+        targetName={rowTarget(agent)}
+      >
+        <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${textSecondaryOnCanvas}`}>
+          <AgentName actor={read.message.author} className="font-semibold" inline />
+          <RoleTarget target={read.message.target} />
+          <span>
+            <Timestamp at={read.message.created_at} />
+            <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
+          </span>
+        </p>
+        <QuotableText
+          onQuote={
+            onQuoteReply === undefined || postDeletion(read.message) !== null
+              ? undefined
+              : (blocks) => onQuoteReply(agentReplyTo(agent, read, read.message), blocks)
+          }
+        >
+          <div className={textPrimaryOnCanvas}>
+            <PostBody
+              taskComments={WHOLE_TEXT}
+              deleted={postDeletion(read.message)}
+              markdown={read.message.body}
+              source={textSourceOf(
+                "message",
+                read.message.id,
+                read.message.issue_key,
+                read.message.question_document,
+                read.message.author.kind
+              )}
+              surface="agents-row-message"
+              tree={read.message.body_tree}
+              wholeText
+            />
+          </div>
+        </QuotableText>
+      </TargetedMessage>
+      {replies.length === 0 ? null : (
+        <ThreadReplies>
+          {replies.map((reply) => (
+            <AgentExchangeReply
+              agent={agent}
+              holdThroughRead={holdThroughRead}
+              key={reply.id}
+              liveAgents={liveAgents}
+              onQuoteReply={onQuoteReply}
+              onReply={onReply}
+              read={read}
+              reply={reply}
+              replyDisabled={replyDisabled}
+            />
+          ))}
+        </ThreadReplies>
       )}
-      header={null}
-      onReply={() => onReply(agentReplyTo(agent, read, read.message))}
-      onRetry={retry.mutate}
-      replyDisabled={replyDisabled}
-      retrying={retry.isPending}
-      targetName={rowTarget(agent)}
-      thread={
-        replies.length === 0 ? null : (
-          <ThreadReplies>
-            {replies.map((reply) => (
-              <AgentExchangeReply
-                agent={agent}
-                holdThroughRead={holdThroughRead}
-                key={reply.id}
-                liveAgents={liveAgents}
-                onQuoteReply={onQuoteReply}
-                onReply={onReply}
-                read={read}
-                reply={reply}
-                replyDisabled={replyDisabled}
-              />
-            ))}
-          </ThreadReplies>
-        )
-      }
-      turnID={`message:${read.message.id}`}
-    />
+    </TargetedMessageCard>
   );
 }
 
@@ -473,37 +487,39 @@ function AgentMessageList({
       )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {clearedBefore === undefined || unread.length === all.length ? null : (
-          <p className={`flex flex-wrap items-center gap-x-1 text-sm ${textMutedOnCanvas}`}>
+          <p
+            className={`flex flex-wrap items-center gap-x-1 text-sm xl:any-pointer-coarse:min-h-11 ${textMutedOnCanvas}`}
+          >
             <span>
               Cleared <Timestamp at={clearedBefore} />
             </span>
             <span aria-hidden>·</span>
-            <button
+            <Button
               aria-pressed={showCleared}
-              className={`inline-flex min-h-11 items-center underline-offset-2 hover:underline md:min-h-8 ${textMutedHoverToSecondary}`}
               onClick={() => setShowCleared((open) => !open)}
-              type="button"
+              variant="link"
             >
               {showCleared ? "Hide again" : "Show anyway"}
-            </button>
+            </Button>
           </p>
         )}
-        {/* Held while its write is out (`heldPress`), not disabled: the button keeps the focus
-            the reader's press left on it, and a press of it then sends nothing. */}
         {visible.length === 0 ? null : (
-          <button
-            className={`ml-auto inline-flex min-h-11 items-center text-sm md:min-h-8 ${textMutedHoverToSecondary}`}
-            {...heldPress(clear.isPending, () =>
-              clear.mutate(
-                visible
-                  .map(exchangeActivityAt)
-                  .reduce((latest, at) => (compareTimestamps(at, latest) > 0 ? at : latest))
-              )
-            )}
-            type="button"
-          >
-            Clear conversation
-          </button>
+          <div className="ml-auto flex items-center xl:any-pointer-coarse:min-h-11">
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                clear.mutate(
+                  visible
+                    .map(exchangeActivityAt)
+                    .reduce((latest, at) => (compareTimestamps(at, latest) > 0 ? at : latest))
+                );
+              }}
+              pending={clear.isPending}
+              variant="ghost"
+            >
+              Clear conversation
+            </Button>
+          </div>
         )}
       </div>
     </div>
@@ -558,7 +574,7 @@ function lastPathSegment(dir: string): string {
  *  sentence, so it keeps its line box (`dispatch-inline-link`, `styles.css`) rather than taking
  *  the 44 px touch floor below 1280 px where a pointer of the device is coarse. The floor would
  *  make every row on a phone a line taller. The link's padding reaches the hit size instead. */
-const machineLink = `dispatch-inline-link rounded underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+const machineLink = `dispatch-inline-link rounded max-md:any-pointer-coarse:pt-1! underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 /**
  * One session's row. Its groups, in this order: Who (the select box, the name that opens the row,
@@ -672,55 +688,67 @@ function AgentRow({
       hidden={hidden}
       tabIndex={-1}
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
-        <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2">
-          <input
-            aria-label={`Select ${label} for broadcast`}
-            checked={selected}
-            className={`size-4 shrink-0 ${checkboxAccent}`}
-            data-agent-select=""
-            onChange={(event) => onSelect(event.target.checked)}
-            type="checkbox"
-          />
+      <div
+        // biome-ignore lint/plugin/literal-style: the row keeps the 6 px over and under its line that it has with a mouse; the added class only sets its lines apart by touch.
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 ${CLEARANCE_FOR_32}`}
+      >
+        <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
+          <span className="flex shrink-0 items-center max-md:any-pointer-coarse:me-2 max-md:any-pointer-coarse:h-[min(44px,2.75rem)]">
+            <Checkbox
+              checked={selected}
+              data-agent-select=""
+              label={`Select ${label} for broadcast`}
+              labelHidden
+              onCheckedChange={(checked) => onSelect(checked)}
+              pressSquare
+            />
+          </span>
           {/* The row's toggle keeps the name; `AgentName` draws the running state before it and
               the live link after it, outside the heading, so the heading's text is the name
               alone. `contents` keeps each of them a flex item of the group, as the heading is.
               The name takes what it needs up to a ceiling, so a long one shortens rather than
               squeezing the directory beside it to nothing. */}
           <AgentName
-            className="contents"
-            control={(name) => (
-              <h2
-                className={`min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
-              >
-                <button
-                  aria-controls={detailsId}
-                  aria-expanded={expanded}
-                  className={`flex min-h-11 w-full items-center gap-1 text-left md:min-h-8 ${textPrimaryOnCanvas}`}
-                  data-agent-toggle=""
-                  onClick={() => onExpand(!expanded)}
-                  title={label}
-                  type="button"
-                >
-                  <TruncatedText>{name}</TruncatedText>
-                  <span className={`shrink-0 ${disclosureButtonText}`}>
-                    <ChevronIcon expanded={expanded} />
-                  </span>
-                </button>
-              </h2>
-            )}
+            className="contents max-md:any-pointer-coarse:*:ml-0"
             kind="control"
             sessionId={agent.session_id}
             storedTitle={agent.title}
-          />
-          <span className="flex items-center gap-x-2">
-            <CopyButton value={agent.session_id} what="session ID">
-              ID
-            </CopyButton>
+          >
+            {(name) => (
+              <h2
+                className={`flex min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
+              >
+                <TextButton
+                  aria-controls={detailsId}
+                  aria-expanded={expanded}
+                  data-agent-toggle=""
+                  onClick={() => onExpand(!expanded)}
+                  title={label}
+                  tone="inherit"
+                  wrap
+                >
+                  <span className="flex min-h-11 items-center gap-1 md:min-h-8">
+                    <TruncatedText>{name}</TruncatedText>
+                    <span className={`shrink-0 ${disclosureButtonText}`}>
+                      <ChevronIcon expanded={expanded} />
+                    </span>
+                  </span>
+                </TextButton>
+              </h2>
+            )}
+          </AgentName>
+          <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 max-md:any-pointer-coarse:gap-x-0 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-2">
+            <CopyWordsButton
+              label={`Copy session ID ${agent.session_id}`}
+              text={agent.session_id}
+              words="ID"
+            />
             {agent.title.trim() === "" ? null : (
-              <CopyButton value={agent.title} what="session title">
-                title
-              </CopyButton>
+              <CopyWordsButton
+                label={`Copy session title ${agent.title}`}
+                text={agent.title}
+                words="title"
+              />
             )}
           </span>
         </span>
@@ -744,7 +772,7 @@ function AgentRow({
         </span>
         {(agent.roles ?? []).length === 0 ? null : (
           <CappedGroup
-            className="flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full"
+            className={`flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full ${pressClearanceAroundMore}`}
             label="roles"
             name="roles"
             onOpenChange={onRolesOpen}
@@ -777,18 +805,19 @@ function AgentRow({
           {unreadReplies === 0 ? null : (
             // Opening the conversation is what reads it, so the badge opens it. It is held while
             // the row is open, where its press, which only opens the row, does nothing.
-            <button
-              // The pill's own words first, so the name contains the visible text and a voice
+            <Chip
+              // The chip's own words first, so the name contains the visible text and a voice
               // user can press what they read (WCAG 2.5.3, axe's
               // `label-content-name-mismatch`); the session's name says whose replies they are.
               aria-label={`${unreadRepliesLabel(unreadReplies)} from ${label}`}
-              className="inline-flex min-h-11 items-center rounded-full md:min-h-8"
+              aria-description={
+                expanded ? "This conversation is open." : `Replies from ${label} you have not read`
+              }
               {...heldPress(expanded, () => onExpand(true))}
+              label={unreadRepliesLabel(unreadReplies)}
+              size="page"
               title={`Replies from ${label} you have not read`}
-              type="button"
-            >
-              <LabelPill selected>{unreadRepliesLabel(unreadReplies)}</LabelPill>
-            </button>
+            />
           )}
           {needsYou === 0 ? null : (
             <AskCountPill
@@ -1036,6 +1065,7 @@ function AgentFilterBar({
     <ControlRow
       chips={chosen}
       className="mb-3"
+      keyScope="agents"
       search={{
         "data-testid": "agents-filter-search",
         label: "Search agents",
@@ -1119,48 +1149,41 @@ function SelectionHeader({
 }): ReactNode {
   const selection = matchingSelection(listed, matching, selected, current);
   const { state } = selection;
-  const checkbox = useRef<HTMLInputElement>(null);
   const header = useRef<HTMLDivElement>(null);
   const countId = useId();
-  // `indeterminate` is a DOM property with no attribute, so React cannot render it.
-  useLayoutEffect(() => {
-    if (checkbox.current !== null) checkbox.current.indeterminate = state === "some";
-  }, [state]);
   const noteFocus = useFocusPlace(
     () => header.current,
     () => null
   );
   return (
-    // Reserve 44 px for Clear selection on touch below 1280 px so selecting a row does not
-    // move the list. With a mouse alone, the header stays 32 px from 768 px.
+    // Reserve 44 px on touch: Clear selection does not move the list when a row is selected, and
+    // the press square of the box stays clear of the search field. With a mouse alone, the header
+    // stays 32 px from 768 px.
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own.
     <div
-      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 touch-floor:min-h-11"
+      // biome-ignore lint/plugin/literal-style: 13 px is a row's edge of 1 px and its padding of 12 px, so this box stands right above the boxes of the rows
+      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 any-pointer-coarse:min-h-11"
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={header}
     >
-      <input
+      <Checkbox
         aria-describedby={countId}
-        aria-label="Select all matching agents"
         checked={state === "all"}
-        className={`size-4 shrink-0 ${checkboxAccent}`}
         disabled={matching.length === 0}
-        onChange={onToggle}
-        ref={checkbox}
-        type="checkbox"
+        indeterminate={state === "some"}
+        label="Select all matching agents"
+        labelHidden
+        onCheckedChange={() => onToggle()}
+        pressSquare
       />
       <span className={`min-w-0 flex-1 text-xs ${textMutedOnCanvas}`} id={countId}>
         {selectionSummary(selection)}
       </span>
       {selected.size === 0 ? null : (
-        <button
-          className={`min-h-11 shrink-0 rounded-lg border px-2 text-xs font-medium md:min-h-7 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-          onClick={onClear}
-          type="button"
-        >
+        <Button onClick={onClear} variant="secondary-compact">
           Clear selection
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -1848,10 +1871,7 @@ export function AgentsPage(): ReactNode {
       }
       ref={listRef}
     >
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <h1 className={`text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
-          Agents
-        </h1>
+      <PageHeader title="Agents">
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
           <span>Live Envoy sessions and their Dispatch activity.</span>
           <Link className={`${linkText} ${linkHoverText}`} to="/agents/broadcasts">
@@ -1861,7 +1881,7 @@ export function AgentsPage(): ReactNode {
             Machines
           </Link>
         </p>
-      </header>
+      </PageHeader>
       {refilling ? (
         <AgentListRefilling className={`mb-3 text-sm ${textSecondaryOnCanvas}`} />
       ) : isError ? (
@@ -1911,7 +1931,9 @@ export function AgentsPage(): ReactNode {
               }
             />
           ) : null}
-          <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
+          <KeptSelection within={AGENT_LIST_SELECTOR}>
+            <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
+          </KeptSelection>
         </>
       )}
       {/* The sends sit outside the composer and outside the list, so a send's row outlives both:

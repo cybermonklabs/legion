@@ -27,8 +27,9 @@ var (
 
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
 // {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
-// version a Define body names (POST /api/v2/definitions's version) that its document does not
-// have, which the version routes answer the same way.
+// version a Define body names (POST /api/v2/definitions's version), or the query of GET
+// /api/v2/artifacts/{id}/spec-form names, that its document does not have, which the version routes
+// answer the same way.
 var (
 	//carry:part issues_conditions.go
 	//carry:part projects_conditions.go
@@ -72,6 +73,10 @@ var (
 	// RequestKeyMalformed is the {key} of GET /api/v2/request-keys/{key}/received that is no
 	// Idempotency-Key: not 1 to IdempotencyKeyMax letters, digits, '.', '_', ':' or '-'.
 	RequestKeyMalformed = Condition{"request key malformed"}
+	// InvocationKeyMalformed is an invocation id or queried step_key outside the logical key grammar.
+	InvocationKeyMalformed = Condition{"invocation id or step key malformed"}
+	// InvocationQueryTooLarge is an invocation read naming more step_key values than its query bound.
+	InvocationQueryTooLarge = Condition{"invocation step query past its bound"}
 )
 
 // The conditions of a request's headers.
@@ -257,10 +262,9 @@ var (
 	PathUnknown = Condition{"path unknown"}
 	// QueryKeyUndeclared is a query key the route does not declare.
 	QueryKeyUndeclared = Condition{"query key undeclared"}
-	// AsOfUnreadable is an as_of the gate cannot read, one sent more than once, or a cut later than
-	// the database's present time (asOfGate), on the one /api/v2 row that answers as_of, GET
-	// /api/v2/me/inbox (dispatch://INFRA-1152/artifact/plan-md, decision 18).
-	AsOfUnreadable = Condition{"as_of unreadable"}
+	// FormNotServedAtACut is a parameter or a value of one that a read of the present answers and
+	// the row does not answer at a past time (apiform.RefuseFormAtCut).
+	FormNotServedAtACut = Condition{"form not served at a cut"}
 	// QueryOwnersConflict is a query that names two owners, an issue and a document, where the
 	// route reads one (GET /api/v2/me/inbox's issue and artifact).
 	QueryOwnersConflict = Condition{"query owners conflict"}
@@ -280,6 +284,29 @@ var (
 //carry:part graph_conditions.go
 //carry:part delivery_conditions.go
 //carry:part legion_conditions.go
+)
+
+// The conditions of the lists of issues' continuations (GET /api/v2/issues and GET
+// /api/v2/projects/{key}/issues).
+var (
+	// OffsetBesideContinuation is a query that holds the key offset, whatever its value, beside
+	// page_token or beside continuation=true.
+	OffsetBesideContinuation = Condition{"offset beside a continuation"}
+	// PageTokenUnreadable is a page_token that does not decode or whose version is not this
+	// server's, that names no continuation, or whose continuation is of another expiry, another
+	// route or another project path, or a place that is not above 0 and below the list's total.
+	PageTokenUnreadable = Condition{"page token unreadable"}
+	// ContinuationExpired is a page_token whose expiry, or whose continuation's expires_at, is at
+	// or before the database's now(), whose continuation names a project the caller does not see
+	// now, or whose continuation keeps an issue the caller may no longer read.
+	ContinuationExpired = Condition{"continuation expired"}
+	// ContinuationOfAnotherCaller is a page_token whose continuation another key owner made
+	// (requestKeyLogin).
+	ContinuationOfAnotherCaller = Condition{"continuation of another caller"}
+	// ContinuationOfOtherFilters is a page_token whose continuation's filter digest is not the
+	// request's: another filter value, another option moved or include, or one key's values in
+	// another order.
+	ContinuationOfOtherFilters = Condition{"continuation of other filters"}
 )
 
 // The conditions of what the caller's credential covers.

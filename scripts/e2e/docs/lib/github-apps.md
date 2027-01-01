@@ -83,7 +83,7 @@ A call naming both routes is refused before it writes anything.
 `--key-dir DIR` resolves the key here:
 this call runs `LEGION_E2E_REVIEW_APP_KEY_COMMAND` once, on the driver, in the caller's own environment, into `DIR/review/key.pem` (0600, in a directory of mode 0700, through `app_token_mint_key`), before a line of the block is written, so a key command that fails leaves no block behind either, and the implement App's `token_command` still runs `agent-secrets`.
 `DIR` must be a path the caller's cleanup removes unconditionally, on every exit, since the App's private key is in it:
-not the evidence directory, and not a workspace a failing run keeps for debugging — the rule [`lib/install-key-file-model-route.sh`](./install-key-file-model-route.md#libinstall-key-file-model-routesh)'s own `--key-dir` states for the model key, and the reason is the same.
+a directory in `/dev/shm`, not the evidence directory, and not a workspace a failing run keeps for debugging — the rule [`lib/install-key-file-model-route.sh`](./install-key-file-model-route.md#libinstall-key-file-model-routesh)'s own `--key-dir` states for the model key, and the reason is the same.
 `--proxy OWNER/REPO` is the proxy route, for a run whose secrets broker serves no review App, as a Legion issue pod's serves none, which [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) takes where no review App key command is given:
 every role acts as the implement App, whose inputs alone the last `require_app_inputs` must have read.
 That App's `token_command` is `app_proxy_token_command`'s: for the account `OWNER`, which `LEGION_GITHUB_OWNER` names in any case or leaves empty for every installation, it runs a nested `agent-secrets GITHUB_WRITE --target OWNER/REPO --ttl <lifetime>` run, or `GITHUB_READ` under `LEGION_GITHUB_READ_ONLY`, and prints `{"installations":{"OWNER":{"installation_id":1,"token":<that run's placeholder>,"expires_at":<end>}}}`, and for any other account `{"installations":{}}`, asking the broker nothing.
@@ -98,17 +98,17 @@ A placeholder works only through the airlock proxy of a run that holds it, its o
 It refuses, writing nothing, a role the last `require_app_inputs` did not read, and the block it writes names commands, never a token and never a key.
 A call that writes both roles as one App, on the proxy route or after a `require_app_inputs` that read one id for both roles, writes the implement App alone and sets `one_app_for_both_roles: true`, the daemon's setting that gives a review role the block leaves out that App (`stage3.go`, `readGitHubApps`), and resolves no review key.
 
-On the key route, [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) writes `$work/app-key/review/key.pem` with mode 0600 in a directory of mode 0700, and `$work` is a `mktemp -d` under `$TMPDIR` when set, or `/tmp` otherwise.
+On the key route, [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) writes `$secrets/app-key/review/key.pem` with mode 0600 in a directory of mode 0700, and `$secrets` is a `mktemp -d` in `/dev/shm`.
 Owner-only there is the operator's own uid, so every process of that uid can read the key, the proof's agent panes included:
 a pane runs as the operator, and an agent's own bash can `cat` that file.
 The proof's `EXIT` trap removes the key directory first and unconditionally, before anything slower in the teardown can hang, and `app_key_left`, which the trap calls at its end, is what holds it to that:
 the lib's own check that the directory the removal was to take is gone, failing the run when it is still there — `FAIL cleanup: the review App's private key remains in <dir>` on stderr.
 A private key never expires, so a run that leaves one behind leaves a usable credential on the driver whatever else its teardown did, and fails itself for it.
-A run killed outright — `SIGKILL`, a crashed host — runs no trap at all, so the key stays where it was written until a person removes it:
+A run killed outright — `SIGKILL`, a crashed host — runs no trap at all, so the key stays where it was written until a person removes it or the machine restarts:
 nothing later in that run removes it, that check never runs, and no run after it removes it either, since [`lib/leftovers.sh`](./leftovers.md#libleftoverssh) refuses an earlier driver's leftovers by naming what is still running and removes no directory.
-An operator whose run died that way removes that run's `$work` themselves, the path the run prints when it keeps one.
+An operator whose run died that way removes that run's directory in `/dev/shm` themselves: its name starts with the run's, `legion-e2ecc.` for this one.
 The model key command under `$work/model-gateway-key` has had that same lifetime and that same reach all along ([`lib/install-key-file-model-route.sh`](./install-key-file-model-route.md#libinstall-key-file-model-routesh)):
-it bakes in `--key-file`'s resolved path, so anyone who can run it reads that key, it sits in the same `$work` under the same uid, and the trap of each proof that installs that route removes it first and unconditionally, just above the key directory.
+it bakes in `--key-file`'s resolved path, so anyone who can run it reads that key, it sits in the run's `$work` under the same uid, and the trap of each proof that installs that route removes it first and unconditionally, just above the key directory.
 This is the same exposure an operator already takes for the model key, written here for the App key too.
 
 The key passes from its command's `sh` child to a temporary file of the same directory, and `mv` renames it over the file, so a reader sees the whole old file or the whole new one;
@@ -148,13 +148,13 @@ A token GitHub does not take, an answer naming another id, or an App without its
 Two roles on one App are refused, as the daemon refuses them at boot, unless the block sets `one_app_for_both_roles: true`, under which a review role the block leaves out is the implement App, proved against the review role's permission.
 Where `github_apps_proxy` is set, `lib/app-logins.ts` runs inside an `agent-secrets GITHUB_WRITE --target <that repository> --ttl 1h` run, since the placeholder each `token_command` prints works only through such a run's proxy, which Bun's `fetch` reaches by the run's `HTTPS_PROXY` and trust variables.
 The implement App's `token_command` releases that token, and the review App's `private_key_command` prints the PEM that signs an RS256 App JWT, under which `GET /app/installations` names an installation and `POST /app/installations/<id>/access_tokens` mints its token with only `metadata: read`.
-A broker that serves no github-app secret under the name the implement role gave refuses that role's token command outright (`UNKNOWN_SECRET`, `no agent secret has this name`), the one failure of this check whose fix is an input and not GitHub.
+A broker that serves no github-app secret under the name the implement role gave refuses that role's token command outright (`UNKNOWN_SECRET`, `does not serve a secret by this name to this session`), the one failure of this check whose fix is an input and not GitHub.
 `lib/app-logins.ts` reads that refusal out of the run it already makes, asking the broker nothing of its own, since a probe of a human-tier secret would raise a person's approval card, and names the role and the input to set in place of its reason for that one failure:
 `LEGION_E2E_IMPLEMENT_APP_SECRET` for the implement role, and for a review role, which a hand-written `github_apps.yaml` can still give a `token_command`, the key command `LEGION_E2E_REVIEW_APP_KEY_COMMAND` and the `private_key_command` that reads it, since that App asks the broker for nothing.
 It reads the whole of the command's stderr, so a refusal the client prints under a line of its own is named the same way, and `agent-secrets`' own lines reach the run's output as they are written, redacted of every token form before anything sees one.
 The key that command prints, and the App JWT it signs, stay in `lib/app-logins.ts`'s own memory: neither is printed, written to a file, or handed to another process.
 No key enters the script's shell or an argv:
-it passes from the command's stdout to an owner-only file under `$work/app-key`, and the command the block carries reads that file.
+it passes from the command's stdout to an owner-only file under `$secrets/app-key`, and the command the block carries reads that file.
 A run refuses before its first write anywhere:
 the Claude Code backend proof checks both Apps (`read_app_logins`).
 The checks run in the C locale whatever the caller's, so a UTF-8 locale does not admit fullwidth digits or accented letters.

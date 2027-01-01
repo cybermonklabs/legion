@@ -127,6 +127,7 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 			return child{
 				argv:  []string{"bash", check.path, req.Remote, req.URL},
 				dir:   req.Dir,
+				env:   check.env(),
 				stdin: strings.NewReader(lines.String()),
 			}
 		}); err != nil {

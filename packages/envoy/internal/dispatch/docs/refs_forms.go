@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,9 +28,16 @@ type RefsFormsTick struct {
 
 func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
 	duties := newFormsDuty()
-	runReconcileAfterEachPass(ctx, s.logger, leases, RefsFormsLease, BlockIndexReconcileInterval, interval, func(ctx context.Context) time.Duration {
+	runReconcileAfterEachPass(ctx, s.logger, leases, RefsFormsLease, s.formsDutyIdleWait(), interval, func(ctx context.Context) time.Duration {
 		return s.refsFormsTick(ctx, duties)
 	})
+}
+
+// formsDutyIdleWait is the forms duty's wait after a pass that left no batch full, and after a
+// pass that could not run: BlockIndexReconcileInterval, unless a test set Service.formsDutyIdle.
+// Production leaves that field zero.
+func (s *Service) formsDutyIdleWait() time.Duration {
+	return cmp.Or(s.formsDutyIdle, BlockIndexReconcileInterval)
 }
 
 type formsDrain struct {
@@ -106,7 +114,7 @@ func newFormsDuty() *formsDuty {
 
 // refsFormsTick runs the forms drains followed by the one-source step.
 func (s *Service) refsFormsTick(ctx context.Context, duties *formsDuty) time.Duration {
-	wait := BlockIndexReconcileInterval
+	wait := s.formsDutyIdleWait()
 	for _, drain := range duties.drains {
 		if drain.done {
 			continue
@@ -115,7 +123,7 @@ func (s *Service) refsFormsTick(ctx context.Context, duties *formsDuty) time.Dur
 			wait = blockIndexStep
 		}
 		if ctx.Err() != nil {
-			return BlockIndexReconcileInterval
+			return s.formsDutyIdleWait()
 		}
 	}
 	if s.oneSourcePass(ctx, duties.one, oneSourceTickBudget, clock.Real()) {
@@ -188,15 +196,10 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain, budget 
 	return tick.Full, spent
 }
 
-func (s *Service) ReconcileRefsForms(ctx context.Context, queue refs.OwedQueue, after refs.Owed, liveAhead formsLiveAhead) (RefsFormsTick, error) {
-	tick, _, err := s.reconcileRefsForms(ctx, queue, after, liveAhead, 0, clock.Real())
-	return tick, err
-}
-
-// reconcileRefsForms is ReconcileRefsForms bounded by budget as well as by its batches: once the
+// reconcileRefsForms takes queue from after, bounded by budget as well as by its batches: once the
 // rows it has taken have run for budget on clk, timed from the pass's start, it ends after the row
 // it is on, reports itself full and leaves its cursor there, so the next pass, which comes after
-// blockIndexStep, takes the rows after it. A zero budget bounds nothing (ReconcileRefsForms).
+// blockIndexStep, takes the rows after it. A zero budget bounds nothing.
 //
 // Why a time and not a count. A row's cost is that of the text it indexes again, a document's its
 // whole markdown and blocks, and a count that keeps one queue's passes short holds another's long;
@@ -224,7 +227,7 @@ rows:
 	for index, source := range owed {
 		switch source.Kind {
 		case "comment", "ask", "message":
-			indexed, err := refs.ReindexOwed(ctx, s.store.Pool, source, s.origins)
+			indexed, err := s.reindexOwed(ctx, source)
 			switch {
 			case ctx.Err() != nil:
 				return tick, elapsed(), ctx.Err()
@@ -354,7 +357,7 @@ func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, docu
 		}
 		return formsDocumentGone, nil
 	}
-	if err := oweDocumentIndex(ctx, s.store.Pool, source.ID, s.markingRule); err != nil {
+	if owes, err := s.oweListedDocumentIndex(ctx, source); err != nil || !owes {
 		return formsDocumentUnindexed, err
 	}
 	cold := s.srv.GetDoc(document.id) == nil
@@ -371,6 +374,22 @@ func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, docu
 		return formsDocumentIndexed, nil
 	}
 	return formsDocumentUnindexed, nil
+}
+
+func (s *Service) oweListedDocumentIndex(ctx context.Context, source refs.Owed) (bool, error) {
+	tx, err := s.store.Pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	if err := oweDocumentIndex(ctx, tx, source.ID, s.markingRule); err != nil {
+		return false, err
+	}
+	owes, err := refs.StillOwed(ctx, tx, source)
+	if err != nil || !owes {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
 }
 
 var latestDocumentVersionRead = `

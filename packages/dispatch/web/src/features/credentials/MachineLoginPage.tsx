@@ -1,14 +1,14 @@
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
-import { Button } from "@legion/design/ui";
+import { Button, Field, Input } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
 
-import { api, apiErrorMessage } from "../../api/client";
-import type { DecisionResponse, RecordResponse, StateResponse } from "../../api/types";
-import { armHeldClick } from "../../components/held-press";
+import { api, apiErrorMessage, credentialDenialRequest } from "../../api/client";
+import type { DecisionResponse, RecordResponse } from "../../api/types";
+import { armHeldClick, refusedFor } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { dangerText, inputClasses, textPrimaryOnCanvas } from "../../theme/shell-classes";
+import { dangerText, pressClearance, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import {
   BOX_SIGN_IN_APPROVE,
   signInScopeStartsTicked,
@@ -84,20 +84,25 @@ function BoxApproveDecision({ state }: { state: RecordResponse["state"] }): Reac
   return <p className={`text-sm font-medium ${textPrimaryOnCanvas}`}>{message}</p>;
 }
 
-interface ApprovalPress {
+interface DecisionPress {
   readonly recordId: string;
   readonly code: string;
+}
+
+interface ApprovalPress extends DecisionPress {
   readonly scopes: readonly string[] | null;
 }
 
 export function MachineLoginPage(): ReactNode {
   const [code, setCode] = useState("");
+  const lookupErrorId = useId();
   const queryClient = useQueryClient();
   const [ticked, setTicked] = useState<readonly string[]>([]);
   const submitGuard = useSubmitGuard();
 
   const lookup = useKeyedWrite<RecordResponse, string>({
     inline: true,
+    stored: false,
     label: () => "Lookup of a machine login code",
     onSettled: () => submitGuard.release(),
     onSuccess: (lookedUp) =>
@@ -120,6 +125,7 @@ export function MachineLoginPage(): ReactNode {
         bounds
       ),
     inline: true,
+    stored: false,
     label: () => "Approval of a machine login",
     onSettled: () => submitGuard.release(),
     onSuccess: (decided, press) => {
@@ -148,24 +154,34 @@ export function MachineLoginPage(): ReactNode {
             : ticked.filter((scope) => askedScopes.includes(scope)),
       }),
   };
-  const deny = useKeyedWrite<StateResponse>({
-    method: "POST",
-    write: (_variables, bounds) =>
-      api.denyCredentialRecord(record?.record_id ?? "", { code: lookedUpCode }, bounds),
+  const deny = useKeyedWrite<RecordResponse, DecisionPress>({
+    request: (press) => credentialDenialRequest(press.recordId, { code: press.code }),
+    target: () => undefined,
+    write: (press, bounds) =>
+      api.denyCredentialRecord(press.recordId, { code: press.code }, bounds),
     inline: true,
+    stored: false,
     label: () => "Denial of a machine login",
     onSettled: () => submitGuard.release(),
-    onSuccess: (decided) => {
+    onSuccess: (decided, press) => {
       if (!boxApprove) {
         void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
       }
-      if (decided === null) lookup.mutate(lookedUpCode);
+      if (decided === null) lookup.mutate(press.code);
     },
   });
+  const denial = {
+    error: deny.error,
+    isError: deny.isError,
+    isPending: deny.isPending,
+    mutate: () => deny.mutate({ code: lookedUpCode, recordId: record?.record_id ?? "" }),
+  };
 
   useDocumentTitle("Machine login · Dispatch");
 
   const emptyCode = code.trim() === "";
+  const refusal =
+    !lookup.isPending && emptyCode ? "Enter the code shown on the machine." : undefined;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (lookup.isPending || emptyCode) return;
@@ -196,14 +212,13 @@ export function MachineLoginPage(): ReactNode {
   return (
     <section className="space-y-6">
       <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>Enter machine login code</h1>
-      <form className="flex flex-wrap items-end gap-3" onSubmit={submit}>
-        <div className="flex flex-col gap-1">
-          <label className={`text-sm font-medium ${textMutedOnCanvas}`} htmlFor="machine-code">
-            Code shown on the machine
-          </label>
-          <input
-            className={`rounded-lg border px-3 py-2 font-mono ${inputClasses(false)} ${textPrimaryOnCanvas}`}
-            id="machine-code"
+      <form className={`flex flex-wrap items-end gap-3 ${pressClearance}`} onSubmit={submit}>
+        <Field
+          label="Code shown on the machine"
+          {...(lookup.isError ? { describedBy: lookupErrorId } : {})}
+        >
+          <Input
+            mono
             onChange={(event) => {
               const cleaned = event.target.value
                 .toUpperCase()
@@ -214,22 +229,19 @@ export function MachineLoginPage(): ReactNode {
             placeholder="XXXX-XXXX"
             value={code}
           />
-        </div>
+        </Field>
         <Button
           onClick={armHeldClick}
           pending={lookup.isPending}
-          refused={
-            !lookup.isPending && emptyCode ? "Enter the code shown on the machine." : undefined
-          }
+          {...refusedFor(refusal)}
           type="submit"
           variant="primary"
         >
           {lookup.isPending ? "Looking up…" : "Look up"}
         </Button>
       </form>
-      {}
       {lookup.isError ? (
-        <p className={dangerText}>
+        <p className={dangerText} id={lookupErrorId}>
           {lookup.error instanceof SendStoppedError
             ? stoppedWriteNote("the lookup of that code", "made", {
                 anew: "Look up sends the code in the field as a new lookup.",
@@ -265,7 +277,7 @@ export function MachineLoginPage(): ReactNode {
           ) : view.record.state === "pending" ? (
             <CredentialDecisionButtons
               approve={view.record.service === null ? approval : undefined}
-              deny={deny}
+              deny={denial}
               submitGuard={submitGuard}
             />
           ) : null}

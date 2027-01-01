@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
 
 go_library(
     name = "bustest",
@@ -7,9 +9,14 @@ go_library(
         "client.go",
         "exact_absence.go",
         "fixture.go",
+        "fixture_nohooks.go",
+        "fixture_testhooks.go",
+        "forged_privacy_answer.go",
         "legacy.go",
         "narrow.go",
+        "no_batches.go",
         "provision.go",
+        "stream_info.go",
         "unreadable.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/bus/bustest",
@@ -24,5 +31,18 @@ go_library(
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "bustest_test",
+    size = "small",
+    srcs = ["fixture_test.go"],
+    embed = [":bustest"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

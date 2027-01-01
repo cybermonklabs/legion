@@ -147,6 +147,20 @@ func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 	if err := st.RecordTaskSession(ctx, reserved, "some-other-session"); !errors.Is(err, ErrTaskCustodyChanged) {
 		t.Fatalf("a different session replaced the existing launch session: %v", err)
 	}
+	read, found, err := st.AttemptLaunch(ctx, key.Issue, key.Attempt, key.Launch)
+	if err != nil || !found || read.TaskLaunch != key || read.BindingID != reserved.BindingID || read.Claim != worker.Token || read.Session != worker.Session {
+		t.Fatalf("the launch of the attempt = %+v, %v, %v, want the reserved one with its session", read, found, err)
+	}
+	for name, other := range map[string]claim.TaskLaunch{
+		"another issue":          {Issue: "LEGION-210", Attempt: key.Attempt, Launch: 1},
+		"another attempt":        {Issue: key.Issue, Attempt: uuid.NewString(), Launch: 1},
+		"another launch":         {Issue: key.Issue, Attempt: key.Attempt, Launch: 2},
+		"no attempt that is one": {Issue: key.Issue, Attempt: "run-1", Launch: 1},
+	} {
+		if read, found, err := st.AttemptLaunch(ctx, other.Issue, other.Attempt, other.Launch); err != nil || found {
+			t.Fatalf("%s: the launch = %+v, %v, %v, want none and no error", name, read, found, err)
+		}
+	}
 	again, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker.Token)
 	if err != nil || again.BindingID != reserved.BindingID || again.Session != worker.Session {
 		t.Fatalf("lost confirmation recovered %+v, %v, want the exact launch %s and session %s", again, err, reserved.BindingID, worker.Session)
@@ -299,6 +313,74 @@ func TestOutsideTaskLaunchKeepsSourceAndExecutingTeamSeparate(t *testing.T) {
 	var count int
 	if err := st.Pool().QueryRow(ctx, `select count(*) from issues where key = $1`, "SOURCE-11").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("source admission records = %d, error = %v", count, err)
+	}
+}
+
+func TestClearingAnUnstartedTaskProcessNamesItsExactLaunch(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	seedTaskCustodyIssue(t, st)
+	worker := tmuxClaim("legion-LEGION-209-implementer")
+	worker.State, worker.Locator = supervise.StateLaunching, nil
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	bind := func(task string) SavedTaskLaunch {
+		t.Helper()
+		take, err := st.ReserveTaskTake(ctx, worker.Issue, task, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempt := uuid.NewString()
+		if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+			t.Fatal(err)
+		}
+		key := claim.TaskLaunch{Issue: worker.Issue, Task: task, Attempt: attempt, Launch: 1}
+		saved, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.BindTaskProcess(ctx, saved, worker.Generation); err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+	cut := bind("work")
+	other := bind("another-task")
+	if err := st.ClearUnstartedTaskProcess(ctx, cut, worker.Generation+1); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Errorf("the clear of a generation this launch never ran = %v, want ErrTaskCustodyChanged", err)
+	}
+	stale := cut
+	stale.BindingID = uuid.NewString()
+	if err := st.ClearUnstartedTaskProcess(ctx, stale, worker.Generation); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Errorf("the clear of another binding of the launch = %v, want ErrTaskCustodyChanged", err)
+	}
+	if bound, err := st.ReadTaskLaunch(ctx, cut.TaskLaunch, cut.TeamRun); err != nil || bound.ProcessGeneration != worker.Generation {
+		t.Fatalf("the clears naming another generation or binding left the launch at process generation %d, %v, want %d", bound.ProcessGeneration, err, worker.Generation)
+	}
+	if err := st.ClearUnstartedTaskProcess(ctx, cut, worker.Generation); err != nil {
+		t.Fatalf("clear the exact unstarted launch: %v", err)
+	}
+	cleared, err := st.ReadTaskLaunch(ctx, cut.TaskLaunch, cut.TeamRun)
+	if err != nil || cleared.ProcessGeneration != 0 {
+		t.Fatalf("the cut launch reads process generation %d, %v, want 0", cleared.ProcessGeneration, err)
+	}
+	kept, err := st.ReadTaskLaunch(ctx, other.TaskLaunch, other.TeamRun)
+	if err != nil || kept.ProcessGeneration != worker.Generation {
+		t.Fatalf("the clear of one launch left the other at process generation %d, %v, want %d", kept.ProcessGeneration, err, worker.Generation)
+	}
+	if err := st.ClearUnstartedTaskProcess(ctx, cut, worker.Generation); err != nil {
+		t.Fatalf("a repeat of the exact clear = %v, want the cleared launch answered again", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `update task_agent_launches set session = 'ses-imported' where binding_id = $1::uuid`, other.BindingID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ClearUnstartedTaskProcess(ctx, other, worker.Generation); err != nil {
+		t.Fatalf("clear a launch that an import recorded with its session: %v", err)
+	}
+	if imported, err := st.ReadTaskLaunch(ctx, other.TaskLaunch, other.TeamRun); err != nil || imported.ProcessGeneration != 0 || imported.Session != "ses-imported" {
+		t.Fatalf("the cleared launch with a session reads process generation %d and session %q, %v, want 0 and its session kept", imported.ProcessGeneration, imported.Session, err)
 	}
 }
 

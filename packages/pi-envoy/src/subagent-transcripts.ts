@@ -1,10 +1,12 @@
 import path from "node:path";
+import type { TranscriptSources } from "@legion/contracts";
 import type { AgentStreamHistorySource } from "@legion/pi-shared/agent-stream";
 import { LoopSlice } from "@legion/pi-shared/loop-slice";
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
 import { markHousekeeping, type TimerHousekeeping } from "./housekeeping";
 import { transcriptHistoryStart } from "./transcript-branch";
 import { fields, keptBranchProjection } from "./transcript-messages";
+import { newSubagentSigns, noteSubagentLine, type SubagentSigns } from "./transcript-sources";
 
 const KEPT_RECORDS = 4;
 const WINDOW_BYTES = 8 * 1024 * 1024;
@@ -17,7 +19,13 @@ type SessionStore = {
   readonly storage: () => HostSessionStorage | undefined;
   readonly timerContext?: () => TimerHousekeeping | undefined;
   readonly sessionFile: () => string | undefined;
+  readonly sources: (signs: SubagentSigns) => Promise<() => TranscriptSources>;
 };
+
+interface RecordRead {
+  readonly messages: readonly unknown[];
+  readonly signs: SubagentSigns;
+}
 
 const NO_ORIGIN = () => undefined;
 
@@ -52,14 +60,15 @@ class SessionRecord {
   #leaf: string | null = null;
   #lastSelf: string | null = null;
   #projection = keptBranchProjection(() => undefined);
-  #reading: Promise<readonly unknown[] | undefined> = Promise.resolve(undefined);
+  #signs = newSubagentSigns();
+  #reading: Promise<RecordRead | undefined> = Promise.resolve(undefined);
 
   constructor(key: string, store: SessionStore) {
     this.#key = key;
     this.#store = store;
   }
 
-  messages(): Promise<readonly unknown[] | undefined> {
+  read(): Promise<RecordRead | undefined> {
     this.#reading = this.#reading.then(
       () => this.#readNew(),
       () => this.#readNew()
@@ -67,7 +76,7 @@ class SessionRecord {
     return this.#reading;
   }
 
-  async #readNew(): Promise<readonly unknown[] | undefined> {
+  async #readNew(): Promise<RecordRead | undefined> {
     const storage = this.#store.storage();
     if (storage === undefined) return undefined;
     for (const key of this.#places()) {
@@ -88,7 +97,7 @@ class SessionRecord {
     return new Set([this.#key, path.join(folder, path.basename(this.#key))]);
   }
 
-  async #readAt(storage: HostSessionStorage, key: string): Promise<readonly unknown[]> {
+  async #readAt(storage: HostSessionStorage, key: string): Promise<RecordRead> {
     const slice = new LoopSlice();
     let window = WINDOW_BYTES;
     let restarts = 0;
@@ -127,7 +136,8 @@ class SessionRecord {
         if (slice.spent) await slice.next();
       }
     }
-    return this.#projection.messages(branch, start, NO_ORIGIN);
+    const messages = this.#projection.messages(branch, start, NO_ORIGIN);
+    return { messages, signs: this.#signs };
   }
 
   #restart(): void {
@@ -138,6 +148,7 @@ class SessionRecord {
     this.#leaf = null;
     this.#lastSelf = null;
     this.#projection = keptBranchProjection(() => undefined);
+    this.#signs = newSubagentSigns();
   }
 
   async #take(text: string, slice: LoopSlice): Promise<void> {
@@ -150,8 +161,9 @@ class SessionRecord {
       try {
         entry = fields(JSON.parse(line));
       } catch {
-        continue;
+        entry = undefined;
       }
+      noteSubagentLine(this.#signs, line, entry);
       const id = entry?.id;
       if (entry === undefined || entry.type === "session" || typeof id !== "string") continue;
       this.#byId.set(id, entry);
@@ -193,10 +205,13 @@ export class SubagentTranscripts {
   source(key: string): AgentStreamHistorySource<unknown> {
     return {
       read: async () => {
-        const messages = await this.#record(key).messages();
-        return messages === undefined
-          ? undefined
-          : { messages, withMessageBodies: (use) => use(async (message) => message) };
+        const read = await this.#record(key).read();
+        if (read === undefined) return undefined;
+        return {
+          messages: read.messages,
+          transcriptSources: await this.#store.sources(read.signs),
+          withMessageBodies: (use) => use(async (message) => message),
+        };
       },
     };
   }

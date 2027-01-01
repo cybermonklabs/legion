@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import type { InboxRow } from "../../api/types";
 import { ShortRowFrame } from "../../components/list/InboxRowFrame";
+import { UrgencyBadge } from "../../components/list/urgency";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { declineRefusal } from "../ask-body/DeclineControl";
 import { useDeclineOut, useHeldDecline } from "../ask-body/decline-write";
@@ -28,6 +29,7 @@ import {
   shortRowMark,
   shortRowMarks,
 } from "./ThreadShortRow";
+import { UnreadDot } from "./ThreadTitle";
 import { AskHandOnWritesContext } from "./useAskHandOn";
 import { AskSnoozeContext, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
@@ -36,7 +38,7 @@ export function AskShortRow({
   age,
   ask,
   group: groupKey,
-  marked,
+  marked = false,
   onMark,
   onRelease,
   onSelect,
@@ -45,13 +47,19 @@ export function AskShortRow({
   row,
   section,
   selected,
+  unread = false,
   viewer,
-}: InboxRowProps &
+  withinIssue,
+}: Omit<InboxRowProps, "marked" | "onMark"> &
+  Partial<Pick<InboxRowProps, "marked" | "onMark">> &
   ShortRowProps & {
     age: string | undefined;
     ask: InboxRow;
+    unread?: boolean;
     viewer: string;
+    withinIssue?: string;
   }): ReactNode {
+  const inIssue = withinIssue !== undefined && ask.issue_key === withinIssue;
   const { name, reads, questionTitle } = useControlName(ask, ordinal);
   const snoozes = useInboxWrites(AskSnoozeContext);
   const snooze = useAskSnooze(ask.id);
@@ -132,6 +140,7 @@ export function AskShortRow({
       age="compact"
       ageWords={age}
       {...shortRowMarks(row)}
+      context={!inIssue}
       group={groupKey}
       onRelease={onRelease}
       onSelect={onSelect}
@@ -146,22 +155,42 @@ export function AskShortRow({
             return (
               <>
                 {reads}
-                <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} pressSquare />
+                {onMark === undefined ? null : (
+                  <MarkCheckbox
+                    id={ask.id}
+                    marked={marked}
+                    name={name}
+                    onMark={onMark}
+                    pressLabel
+                  />
+                )}
               </>
             );
+          case "end":
+            return inIssue ? (
+              <>
+                {shortRowMark(row, "approval")}
+                <UrgencyBadge urgency={shortRowMarks(row).urgency} />
+              </>
+            ) : null;
           case "owner":
             return <InboxOwnerLink ask={ask} rowOwner sizedByKey />;
           case "text":
             return phone ? question : null;
           case "title":
-            return phone ? (
-              <AgentName
-                actor={ask.author}
-                className="min-w-0 grow truncate text-sm font-semibold"
-                kind="static"
-              />
-            ) : (
-              <span className="min-w-0 grow truncate text-sm">{question}</span>
+            return (
+              <>
+                {phone ? (
+                  <AgentName
+                    actor={ask.author}
+                    className="min-w-0 grow truncate text-sm font-semibold"
+                    kind="static"
+                  />
+                ) : (
+                  <span className="min-w-0 grow truncate text-sm">{question}</span>
+                )}
+                {unread ? <UnreadDot /> : null}
+              </>
             );
           default:
             return shortRowMark(row, part);
