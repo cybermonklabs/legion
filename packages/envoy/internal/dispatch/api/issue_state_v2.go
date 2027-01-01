@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -53,23 +54,35 @@ func (s *server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	change, reason, err := parseIssueState(input)
+	change, err := core.ParseStatusChange(core.StatusChangeInput{
+		Status: input.State, IncludeChildren: input.IncludeChildren, UnlinkChildren: input.UnlinkChildren,
+		IncludeParent: input.IncludeParent, DryRun: input.DryRun, ExpectedSeq: input.ExpectedSeq,
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	run := &issueStateRun{
-		server: s, key: r.PathValue("key"), change: change, reason: reason, writer: writer,
-		callerName:  statusChangeCallerName(writer.Actor),
+	run := issueStateRun{
+		server: s, key: r.PathValue("key"), change: change, writer: writer,
+		callerName:  apiissues.StatusChangeCallerName(writer.Actor),
 		outliving:   core.OutlivingTheClient(r),
 		adviceRoute: core.RouteName(r.Context()),
+		facts:       core.IssueGitHubFacts{},
 	}
-	answer, err := run.write(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.writeStatusChangeAnswer(w, r, answer)
+	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		attempt := run
+		var err error
+		if attempt.reason, err = checkedIssueStateReason(input.Reason); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		answer, err := attempt.write(r.Context())
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		(&apiissues.Server{Server: s.Server}).WriteStatusChangeAnswer(w, r, answer)
+	})
 }
 
 func issueStateActor(sent *issues.Actor) *model.Actor {
@@ -92,25 +105,18 @@ func issueStateActor(sent *issues.Actor) *model.Actor {
 	return &actor
 }
 
-func parseIssueState(input issues.StateInput) (core.StatusChange, *string, error) {
-	change, err := core.ParseStatusChange(core.StatusChangeInput{
-		Status: input.State, IncludeChildren: input.IncludeChildren, UnlinkChildren: input.UnlinkChildren,
-		IncludeParent: input.IncludeParent, DryRun: input.DryRun, ExpectedSeq: input.ExpectedSeq,
-	})
-	if err != nil {
-		return core.StatusChange{}, nil, err
+func checkedIssueStateReason(sent *string) (*string, error) {
+	if sent == nil {
+		return nil, nil
 	}
-	if input.Reason == nil {
-		return change, nil, nil
-	}
-	note := core.CreateMessageInput{Body: *input.Reason}
+	note := core.CreateMessageInput{Body: *sent}
 	if _, err := core.ValidateCreateMessage(&note); err != nil {
-		return core.StatusChange{}, nil, err
+		return nil, err
 	}
 	if length := text.Units16(note.Body); length > contracts.DispatchEventBodyMax {
-		return core.StatusChange{}, nil, apiform.CapExceeded("reason", length, contracts.DispatchEventBodyMax)
+		return nil, apiform.CapExceeded("reason", length, contracts.DispatchEventBodyMax)
 	}
-	return change, &note.Body, nil
+	return &note.Body, nil
 }
 
 type issueStateRun struct {
@@ -122,6 +128,7 @@ type issueStateRun struct {
 	callerName  string
 	outliving   context.Context
 	adviceRoute string
+	facts       core.IssueGitHubFacts
 }
 
 type issueStateCheck struct {
@@ -152,6 +159,15 @@ type issueStateDiscovery struct {
 	checksChanged bool
 }
 
+type issueStateTreesMissedError struct {
+	trees  []string
+	needed int
+}
+
+func (e *issueStateTreesMissedError) Error() string {
+	return "the state write changes issue trees that it does not hold: " + strings.Join(e.trees, ", ")
+}
+
 func (run *issueStateRun) planContended() error {
 	return core.Errorf(apicode.ParentContended,
 		"the issues that the state write of %s changes moved at every attempt, and nothing was written; read the issue and retry", run.key)
@@ -163,20 +179,29 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		reading:  run.change.Status == "done",
 		failures: make(map[string]int), deadline: make(map[string]time.Time), checks: make(map[string]issueStateCheck),
 	}
-	contentions, lookups, stale := 0, 0, false
+	rounds, contentions, lookups, stale := 0, 0, 0, false
 	for {
 		answer, discovery, err := run.attempt(ctx, preparation)
 		if err == nil && discovery == nil {
 			return answer, nil
 		}
 		var failed *docs.ClosePreparationError
+		var missed *issueStateTreesMissedError
 		switch {
+		case docs.IsTransactionSchemaChanged(err):
+			return core.StatusChangeAnswer{}, err
 		case errors.As(err, &failed):
 			document := failed.Snapshot.DocumentID()
 			preparation.failures[document]++
 			if errors.Is(err, docs.ErrDocumentTooLarge) || preparation.failures[document] >= issueStateSettleAttempts || !run.server.Clock().Now().Before(preparation.deadline[preparation.issue]) {
 				preparation.deferred = append(preparation.deferred, failed.Snapshot)
 			} else if err := run.server.Clock().Sleep(ctx, min(issueStateSettleRetryPause, preparation.deadline[preparation.issue].Sub(run.server.Clock().Now()))); err != nil {
+				return core.StatusChangeAnswer{}, err
+			}
+			continue
+		case errors.As(err, &missed):
+			rounds++
+			if err := run.server.RefuseMissedTrees(ctx, rounds, missed.trees, missed.needed); err != nil {
 				return core.StatusChangeAnswer{}, err
 			}
 			continue
@@ -187,6 +212,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 			}
 			continue
 		case errors.Is(err, core.ErrStaleCloseChecks):
+			clear(run.facts)
 			preparation.checks, preparation.reading, stale = make(map[string]issueStateCheck), true, true
 		case err != nil && preparation.reading:
 			preparation.reading = false
@@ -205,7 +231,10 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		lookups, stale = lookups+1, false
 		for _, key := range discovery.keys {
 			projection := discovery.projections[key]
-			read, err := run.server.ReadProjectedCloseChecks(ctx, key, nil, run.change.DryRun, projection)
+			if preparation.checks[key].read != nil {
+				delete(run.facts, key)
+			}
+			read, err := run.server.ReadProjectedCloseChecks(run.facts.Under(ctx, key), key, nil, run.change.DryRun, projection)
 			if err != nil {
 				return core.StatusChangeAnswer{}, err
 			}
@@ -216,7 +245,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 }
 
 type issueStatePlan struct {
-	plan     statusChangePlan
+	plan     apiissues.StatusChangePlan
 	joined   *core.IssueWriteTransaction
 	noOp     bool
 	message  *core.StoredMessagePlan
@@ -242,6 +271,7 @@ func (run *issueStateRun) attempt(
 		return core.StatusChangeAnswer{}, nil, err
 	}
 	defer tx.Rollback(ctx)
+	tx = docs.FenceTransactionSchema(ctx, tx)
 	if !run.change.DryRun {
 		if err := preparation.lockDeploys(ctx, tx); err != nil {
 			return core.StatusChangeAnswer{}, nil, err
@@ -254,10 +284,10 @@ func (run *issueStateRun) attempt(
 		return core.StatusChangeAnswer{}, discovery, err
 	}
 	if planned.noOp {
-		return core.StatusChangeAnswer{Issue: planned.plan.named, Changed: []core.StatusChangeEntry{}}, nil, nil
+		return core.StatusChangeAnswer{Issue: planned.plan.Named, Changed: []core.StatusChangeEntry{}}, nil, nil
 	}
 	if run.change.DryRun {
-		return planned.plan.dryRunAnswer(), nil, nil
+		return planned.plan.DryRunAnswer(), nil, nil
 	}
 	answer, err := run.apply(ctx, documentCtx, tx, ledger, planned)
 	if err != nil {
@@ -279,25 +309,31 @@ func (run *issueStateRun) plan(
 	if err != nil {
 		return nil, nil, err
 	}
-	trees, err := run.lockDependencies(ctx, tx, preparation, read)
+	trees, read, err := run.lockDependencies(ctx, tx, preparation, read)
 	if err != nil {
 		return nil, nil, err
-	}
-	if trees != nil {
-		if read, err = core.ReadStatusChange(ctx, tx, run.key, change); err != nil {
-			return nil, nil, issueStateReadError(run.key, err)
-		}
 	}
 	held, _, err := issueStateLockKeys(ctx, tx, read.Steps(change))
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := lockIssueWriteOwners(ctx, tx, held); err != nil {
+	if err := apiissues.LockIssueWriteOwners(ctx, tx, held); err != nil {
 		return nil, nil, err
 	}
 	again, err := core.ReadStatusChange(ctx, tx, run.key, change)
 	if err != nil {
 		return nil, nil, issueStateReadError(run.key, err)
+	}
+	write, err := run.dependencyTrees(ctx, tx, preparation, again)
+	if err != nil {
+		return nil, nil, err
+	}
+	missed, needed, err := trees.Missing(ctx, write)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(missed) != 0 {
+		return nil, nil, &issueStateTreesMissedError{missed, needed}
 	}
 	keys, chains, err := issueStateLockKeys(ctx, tx, again.Steps(change))
 	if err != nil {
@@ -308,25 +344,11 @@ func (run *issueStateRun) plan(
 			return nil, nil, core.ErrIssueStatePlanMoved
 		}
 	}
-	needed, err := run.dependencyTrees(ctx, tx, preparation, again)
+	named, err := (&apiissues.Server{Server: s.Server}).LoadStatusChangeIssue(ctx, tx, run.key, change, run.writer, nil)
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(needed.Exclusive) != 0 {
-		if trees == nil {
-			return nil, nil, core.ErrIssueStatePlanMoved
-		}
-		if held, err := trees.Covers(ctx, needed); err != nil {
-			return nil, nil, err
-		} else if !held {
-			return nil, nil, core.ErrIssueStatePlanMoved
-		}
-	}
-	named, err := s.loadStatusChangeIssue(ctx, tx, run.key, change, run.writer, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	steps, writes, err := visibleStatusChangeSteps(ctx, tx, run.writer, again, again.Steps(change))
+	steps, writes, err := apiissues.VisibleStatusChangeSteps(ctx, tx, run.writer, again, again.Steps(change))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -345,18 +367,18 @@ func (run *issueStateRun) plan(
 			return nil, nil, err
 		}
 		if setter != nil && setter.SameAs(run.writer.Actor) {
-			return &issueStatePlan{plan: statusChangePlan{named: named}, noOp: true}, nil, nil
+			return &issueStatePlan{plan: apiissues.StatusChangePlan{Named: named}, noOp: true}, nil, nil
 		}
 	}
 	if named.ClosedAt != nil && change.Status == "done" {
 		return nil, nil, core.Errorf(apicode.IssueClosed, "issue is closed")
 	}
-	plan, err := s.judgeStatusChangePlan(ctx, tx, named, change, run.writer, steps, writes, nil)
+	plan, err := (&apiissues.Server{Server: s.Server}).JudgeStatusChangePlan(ctx, tx, named, change, run.writer, steps, writes, nil)
 	if err != nil {
 		return nil, nil, err
 	}
-	if plan.conflict != nil {
-		return nil, nil, plan.conflict
+	if plan.Conflict != nil {
+		return nil, nil, plan.Conflict
 	}
 	joined := &core.IssueWriteTransaction{
 		Server: s.Server,
@@ -422,7 +444,7 @@ func (run *issueStateRun) dependencyTrees(
 	if run.change.DryRun || preparation.reading {
 		return treelocks.Write{}, nil
 	}
-	steps, _, err := visibleStatusChangeSteps(ctx, tx, run.writer, read, read.Steps(run.change))
+	steps, _, err := apiissues.VisibleStatusChangeSteps(ctx, tx, run.writer, read, read.Steps(run.change))
 	if err != nil {
 		return treelocks.Write{}, err
 	}
@@ -459,16 +481,25 @@ func (run *issueStateRun) readProvenSessions(
 
 func (run *issueStateRun) lockDependencies(
 	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, read core.StatusChangeRead,
-) (*treelocks.Trees, error) {
+) (*treelocks.Trees, core.StatusChangeRead, error) {
 	write, err := run.dependencyTrees(ctx, tx, preparation, read)
 	if err != nil || len(write.Exclusive) == 0 {
-		return nil, err
+		return treelocks.NoTrees(tx), read, err
 	}
-	return run.server.LockDependencyWrite(ctx, tx, write, apicode.CapExceeded)
+	write.Again = func(ctx context.Context, tx pgx.Tx) (treelocks.Write, error) {
+		again, err := core.ReadStatusChange(ctx, tx, run.key, run.change)
+		if err != nil {
+			return treelocks.Write{}, issueStateReadError(run.key, err)
+		}
+		read = again
+		return run.dependencyTrees(ctx, tx, preparation, again)
+	}
+	trees, err := run.server.LockDependencyWrite(ctx, tx, write, apicode.CapExceeded)
+	return trees, read, err
 }
 
 func issueStateLockKeys(ctx context.Context, tx pgx.Tx, steps []core.StatusChangeStep) ([]string, map[string][]string, error) {
-	keys := issueWriteLocks(steps)
+	keys := apiissues.IssueWriteLocks(steps)
 	chains := make(map[string][]string, len(steps))
 	var blockers []string
 	for _, step := range steps {
@@ -559,13 +590,13 @@ func (run *issueStateRun) apply(
 	s := run.server
 	var applies []core.PreparedIssueWrite
 	opened := core.OpenedIssueWrite{Tx: tx, Ledger: ledger, DocumentCtx: documentCtx}
-	adapter := &statusChangeRun{
-		server: s, key: run.key, writer: run.writer, change: run.change, callerName: run.callerName,
-		outliving: run.outliving, adviceRoute: run.adviceRoute, closeReads: make(map[string]*core.CloseCheckRead),
+	adapter := &apiissues.StatusChangeRun{
+		Server: s.Server, Key: run.key, Writer: run.writer, Change: run.change, CallerName: run.callerName,
+		Outliving: run.outliving, AdviceRoute: run.adviceRoute, CloseReads: make(map[string]*core.CloseCheckRead),
 	}
-	for _, step := range planned.plan.steps {
-		adapter.closeReads[step.Key] = planned.checks[step.Key].read
-		call := adapter.call(step, nil, nil)
+	for _, step := range planned.plan.Steps {
+		adapter.CloseReads[step.Key] = planned.checks[step.Key].read
+		call := adapter.Call(step, nil, nil)
 		read, err := core.ReadIssueWrite(ctx, tx, call)
 		if err != nil {
 			return core.StatusChangeAnswer{}, err
@@ -582,7 +613,7 @@ func (run *issueStateRun) apply(
 			if step.StatusAfter != nil {
 				move.From, move.To = step.StatusBefore, *step.StatusAfter
 			}
-			adapter.moved = append(adapter.moved, move)
+			adapter.Moved = append(adapter.Moved, move)
 		}
 	}
 	ranks, err := s.LockRankOrders(ctx, tx, planned.joined.RankSeeds, run.writer.Actor)
@@ -598,7 +629,7 @@ func (run *issueStateRun) apply(
 			return core.StatusChangeAnswer{}, err
 		}
 	}
-	if body := adapter.namedComment(); body != "" {
+	if body := adapter.NamedComment(); body != "" {
 		var err error
 		planned.summary, err = s.PrepareIssueComment(documentCtx, tx, core.IssueOwner(run.key), core.ParentStatusRuleActor, body)
 		if err != nil {
@@ -654,7 +685,7 @@ func (run *issueStateRun) apply(
 	if err := s.QueueRankOrderChanges(ctx, tx, ledger, run.writer.Actor, ranks, &planned.appended); err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
-	planned.answer = core.StatusChangeAnswer{Issue: planned.plan.named, Changed: []core.StatusChangeEntry{}}
+	planned.answer = core.StatusChangeAnswer{Issue: planned.plan.Named, Changed: []core.StatusChangeEntry{}}
 	for _, written := range planned.results {
 		planned.answer.Changed = append(planned.answer.Changed, core.AnsweredStatusChangeEntry(written.Issue, written.PreviousLastSeq))
 		planned.answer.Changed = written.ReopenedAbove.AppendEntries(ctx, planned.answer.Changed, run.writer.CallerProject, nil)
@@ -674,7 +705,7 @@ func (run *issueStateRun) apply(
 	}); err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
-	if err := ledger.CommitReading(ctx, s.GoingIssueCommit(ctx, "field", planned.plan.named, run.key, http.StatusOK)); err != nil {
+	if err := ledger.CommitReading(ctx, s.GoingIssueCommit(ctx, "field", planned.plan.Named, run.key, http.StatusOK)); err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
 	return planned.answer, nil

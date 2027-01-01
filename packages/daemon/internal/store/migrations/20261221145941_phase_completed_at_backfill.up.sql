@@ -36,8 +36,8 @@
 -- (core/workflow/step.go:185, written by corerun/workflowcore/save.go:146), as was every one the
 -- release that added the column took (0026's commit 05a3f120 stamps the workflow's e.now()). No
 -- Legion release lacks 0026: the first, legion-v9.0.0, holds it, and a rollback runs back only to a
--- release, running the way back of each migration that release does not hold
--- (docs/kubernetes/the-ways-back-a-rollback-runs.md:24-25), so no release that writes no time ever
+-- release, running the way back of each migration that release does not hold,
+-- so no release that writes no time ever
 -- runs on a database 0026 ran on. So the row's completion was on the row when 0026 ran, before every
 -- real completion. Every start of a step clears its role's row first
 -- (workflow/engine_phase_start.go:134, tasks.go:194, plan_stop.go:547, join.go:456,

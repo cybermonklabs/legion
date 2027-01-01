@@ -29,10 +29,10 @@ type gatedKeeper struct {
 	release chan struct{}
 }
 
-func (k *gatedKeeper) KeepPersonAnswer(ctx context.Context, person, kind string, held *bool, asOf time.Time, until *time.Time, count int64) error {
+func (k *gatedKeeper) KeepPersonAnswer(ctx context.Context, person, kind string, held *bool, asOf time.Time, until *time.Time) error {
 	close(k.began[person])
 	<-k.release
-	return k.Store.KeepPersonAnswer(context.WithoutCancel(ctx), person, kind, held, asOf, until, count)
+	return k.Store.KeepPersonAnswer(context.WithoutCancel(ctx), person, kind, held, asOf, until)
 }
 
 func TestASignInWaitsForTheStoreOnlyWhereDispatchTakesSomethingAway(t *testing.T) {

@@ -14,7 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -50,7 +51,7 @@ func newMentionFixture(t *testing.T) mentionFixture {
 }
 
 func (f mentionFixture) issuePath(collection string) string {
-	return "/api/v1/issues/" + f.issue + "/" + collection
+	return "/api/v2/issues/" + f.issue + "/" + collection
 }
 
 func (f mentionFixture) Request(t *testing.T, login, method, path string, input any, status int) *httptest.ResponseRecorder {
@@ -69,7 +70,7 @@ func (f mentionFixture) Comment(t *testing.T, login string, input map[string]any
 
 func (f mentionFixture) Ask(t *testing.T, question string) *httptest.ResponseRecorder {
 	t.Helper()
-	return f.Request(t, mentionAlice, http.MethodPost, f.issuePath("asks"), map[string]any{
+	return f.Request(t, mentionAlice, http.MethodPost, "/api/v1/issues/"+f.issue+"/asks", map[string]any{
 		"question": question, "asked_of": apitest.MentionBob,
 	}, http.StatusCreated)
 }
@@ -140,7 +141,7 @@ func mentionInboxThread(t *testing.T, page inbox.Page, thread string) displaymod
 		t.Fatalf("inbox.Read threads = %+v, want only %s", page.Threads, thread)
 	}
 	stored := page.Threads[0]
-	row, answered, err := api.ScanMyReplyRowForTest(t.Context(), stored.Row, apitest.TestOrigins)
+	row, answered, err := apiMoveInbox.ScanMyReplyRowForTest(t.Context(), stored.Row, apitest.TestOrigins)
 	if err != nil {
 		t.Fatalf("read inbox.Read's row for %s: %v", thread, err)
 	}
@@ -148,11 +149,11 @@ func mentionInboxThread(t *testing.T, page inbox.Page, thread string) displaymod
 		t.Fatalf("inbox.Read for %s: answer flag = %v, answer record held = %v", thread, answered, stored.Answer.Held())
 	}
 	if answered {
-		ask, err := api.ScanMyReplyAnswerForTest(stored.Answer)
+		ask, err := apiMoveInbox.ScanMyReplyAnswerForTest(stored.Answer)
 		if err != nil {
 			t.Fatalf("read inbox.Read's answer for %s: %v", thread, err)
 		}
-		api.AnswerReplyForTest(&row.Reply, ask, apitest.TestOrigins)
+		apiMoveInbox.AnswerReplyForTest(&row.Reply, ask, apitest.TestOrigins)
 	}
 	return row
 }
@@ -647,8 +648,8 @@ func TestARevokedPersonCannotReadTheirMentionedThread(t *testing.T) {
 		v1 := apitest.GetMyReplies(t, handler, login, "?state=unread&limit=1")
 		v2 := f.v2Threads(t, login, "unread")
 		page := f.inbox(t, login, inbox.StateUnread)
-		wire := apitest.DecodeBody[api.MeInboxForTest](t, f.Request(t, login, http.MethodGet, "/api/v2/me/inbox?state=unread", nil, http.StatusOK))
-		counts := apitest.DecodeBody[api.MeInboxForTest](t, f.Request(t, login, http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, http.StatusOK))
+		wire := apitest.DecodeBody[apiMoveInbox.MeInboxForTest](t, f.Request(t, login, http.MethodGet, "/api/v2/me/inbox?state=unread", nil, http.StatusOK))
+		counts := apitest.DecodeBody[apiMoveInbox.MeInboxForTest](t, f.Request(t, login, http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, http.StatusOK))
 		for _, view := range []struct {
 			name string
 			size int
@@ -721,7 +722,7 @@ func TestASessionCanMentionItsPerson(t *testing.T) {
 		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
 	}
 	issue := apitest.DecodeBody[model.Issue](t, created)
-	response := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", token,
+	response := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", token,
 		map[string]any{"body": "Ready for " + aliceLink}))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("session comment returned %d: %s", response.Code, response.Body.String())

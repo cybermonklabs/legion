@@ -4,6 +4,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerAskDeclines } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Ask, AskRead, InboxRow } from "../../api/types";
@@ -20,6 +21,8 @@ import {
   shortRow,
   widenToReadingPane,
 } from "./inbox-page-fixture";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -188,7 +191,7 @@ test("a decline refused after its row left keeps its refusal and note for the as
   try {
     await refusedAfterRowLeft(user, list, client);
     shown.unmount();
-    shown = renderPlainInbox("/", { client });
+    shown = renderInbox("/", { client });
     list.back();
     await settle(client);
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
@@ -355,7 +358,7 @@ test("on a card outside any Inbox, as the issue page draws it, Retry in Pending 
   try {
     await refusedAfterRowLeft(user, list, client);
     shown.unmount();
-    shown = renderPlainInbox("/", {
+    shown = renderInbox("/", {
       beside: (
         <>
           <PendingWritesIndicator />

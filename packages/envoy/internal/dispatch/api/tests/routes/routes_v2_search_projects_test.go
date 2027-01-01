@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -39,13 +39,13 @@ func TestTheV2SearchNarrowsToTheProjectsAndTheWindowItNames(t *testing.T) {
 	for _, project := range []string{"SEVA", "SEVB", "SEVC"} {
 		keys = append(keys, apitest.CreateInteractionIssue(t, handler, project, "Zebraquill "+project, "Body text.").Key)
 	}
-	search := func(query url.Values) api.SearchResultsV2ForTest {
+	search := func(query url.Values) apiMoveSearch.SearchResultsV2ForTest {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-results?"+query.Encode(), nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("search %v: %d %s", query, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+		return apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
 	}
 	two := search(url.Values{"q": {"zebraquill"}, "project": {"SEVA", "SEVB"}})
 	if got := searchedIssues(two.Items); !slices.Equal(got, keys[:2]) || !slices.Equal(two.Filters.Project, []string{"SEVA", "SEVB"}) {
@@ -117,7 +117,7 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 // pass with no end as running only while it is the newest pass of all, inside the window or not:
 // an open pass a newer one has overtaken reads ended_without_completing in a window that ends
 // before the newer began, though its process is live and the lease is held. With neither bound it
-// reads the last 24 hours, as /api/v1 does. The server's live window is pastTheRun, as in
+// reads the last 24 hours. The server's live window is pastTheRun, as in
 // TestCIReconcilePassesShowsARunningPass, so the newest pass still reads running however long a
 // loaded machine takes between the heartbeat and the read.
 func TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass(t *testing.T) {

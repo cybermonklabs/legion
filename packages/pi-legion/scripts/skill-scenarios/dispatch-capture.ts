@@ -120,7 +120,7 @@ export async function captureDispatch(
     if (plans && !query) present ??= await stageCredentials(env, undefined);
     const { url, credential } = plans && present !== undefined ? present : atCut;
     const sent = plans
-      ? withQueryMember(route, "until", at)
+      ? withQueryMember(route, "to", at)
       : query
         ? withQueryMember(route, "as_of", at)
         : route;

@@ -16,6 +16,7 @@ var (
 	anchorInvalidRefusal         = apicode.Refusal{Condition: apicode.AnchorInvalid, Code: apicode.InvalidAnchor}
 	EnvoyUnreachableRefusal      = apicode.Refusal{Condition: apicode.EnvoyUnreachable, Code: apicode.EnvoyUnavailable}
 	envoyRefillingRefusal        = apicode.Refusal{Condition: apicode.EnvoyListRefilling, Code: apicode.EnvoyRefilling}
+	BearerNamesNoSessionRefusal  = apicode.Refusal{Condition: apicode.BearerNamesNoSession, Code: apicode.ActorKind}
 	ActingSessionMismatchRefusal = apicode.Refusal{Condition: apicode.ActingSessionMismatch, Code: apicode.ActorSessionMismatch}
 	AssigneeNotSignedInRefusal   = apicode.Refusal{Condition: apicode.AssigneeNotSignedIn, Code: apicode.AssigneeNotAllowed}
 	GitHubReadFailedRefusal      = apicode.Refusal{Condition: apicode.GitHubReadFailed, Code: apicode.GitHubUnreadable}
@@ -28,6 +29,7 @@ var (
 	DocumentDeletedRefusal       = apicode.Refusal{Condition: apicode.DocumentDeleted, Code: apicode.ArtifactDeleted}
 	EarlierPageRefusedRefusal    = apicode.Refusal{Condition: apicode.EarlierPageWrite, Code: apicode.EarlierPageRefused}
 	DeletedSinceReadRefusal      = apicode.Refusal{Condition: apicode.DeletedSinceRead, Code: apicode.DocumentDeletedSinceRead}
+	DeleteCountNotReadRefusal    = apicode.Refusal{Condition: apicode.DeleteCountAboveDocument, Code: apicode.DeleteCountNotRead}
 )
 
 func EnvoyListenerRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -46,6 +48,7 @@ var (
 	DocumentServiceDownRefusal   = apicode.Refusal{Condition: apicode.DocumentServiceDown, Code: apicode.DocServiceUnavailable}
 	documentUnloadableRefusal    = apicode.Refusal{Condition: apicode.DocumentHistoryUnloadable, Code: apicode.DocumentUnloadable}
 	DocumentNewerContentRefusal  = apicode.Refusal{Condition: apicode.DocumentNewerContent, Code: apicode.DocNewerContent}
+	DocumentPointerBrokenRefusal = apicode.Refusal{Condition: apicode.DocumentPointerBroken, Code: apicode.InvalidMarkdown}
 	DocumentOutsideSchemaRefusal = apicode.Refusal{Condition: apicode.DocumentOutsideSchema, Code: apicode.DocSchema}
 )
 
@@ -58,6 +61,13 @@ func SelectedPlanRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		apicode.Refusal{Condition: apicode.SelectedPlanMalformed, Code: apicode.InvalidMarkdown},
 	)
 }
+
+// StoredVersionRefusals adds the refusals of a read that renders a stored version of a document.
+func StoredVersionRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(more, DocumentNewerContentRefusal, DocumentOutsideSchemaRefusal, DocumentPointerBrokenRefusal)
+}
+
+var FormNotServedAtACutRefusal = apicode.Refusal{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed}
 
 func DocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more, DocumentServiceDownRefusal, documentUnloadableRefusal, DocumentNewerContentRefusal, DocumentOutsideSchemaRefusal)
@@ -80,7 +90,6 @@ func PlanDocumentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more,
 		apicode.Refusal{Condition: apicode.PlanDocumentWriterNotHolder, Code: apicode.RunReportForbidden},
 		apicode.Refusal{Condition: apicode.PlanDocumentGrantStale, Code: apicode.RunReportConflict},
-		apicode.Refusal{Condition: apicode.PlanHolderIssueLocked, Code: apicode.StateStale},
 		apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 	)
 }
@@ -119,4 +128,17 @@ func AnchorRefusalAnswers() []RouteAnswer {
 
 func UploadPreconditionRefusalAnswers() []RouteAnswer {
 	return []RouteAnswer{{Status: http.StatusConflict, Body: EditPreconditionError{}}}
+}
+
+var (
+	SessionIDMalformedRefusal = apicode.Refusal{Condition: apicode.SessionIDMalformed, Code: apicode.InvalidSessionID}
+)
+
+var (
+	documentOfIssueRefusal        = apicode.Refusal{Condition: apicode.DocumentOfIssue, Code: apicode.ArtifactLinked}
+	documentOfConversationRefusal = apicode.Refusal{Condition: apicode.DocumentOfConversation, Code: apicode.ArtifactAgentOwned}
+)
+
+func ProjectDocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(more, DocumentMissingRefusal, documentOfIssueRefusal, documentOfConversationRefusal)
 }

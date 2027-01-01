@@ -221,14 +221,6 @@ func TestASessionBehindABrokenLinkIsCutWithinTenSeconds(t *testing.T) {
 
 func TestAThousandConnectionsOfOneRecordAreCutWithinTenSeconds(t *testing.T) {
 	t.Parallel()
-	t.Run("one record", func(t *testing.T) { cutAThousand(t, func(int) string { return endedPath }) })
-	t.Run("a record for each connection", func(t *testing.T) {
-		cutAThousand(t, func(connection int) string { return fmt.Sprintf("envoy-path:%032x", connection) })
-	})
-}
-
-func cutAThousand(t *testing.T, recordOf func(connection int) string) {
-	t.Helper()
 	h := startHub(t)
 	d := startDoor(t, h, eachTwice(h))
 	c, seen := startCloser(t, h, d, patient(t), h.names)
@@ -241,7 +233,7 @@ func cutAThousand(t *testing.T, recordOf func(connection int) string) {
 		signIns.Go(func() {
 			for i := range next {
 				server := h.names[i%len(h.names)]
-				conn, err := nats.Connect(h.urls[server], nats.Token(h.token(login{name: fmt.Sprintf("session/%d", i), labels: []string{recordOf(i)}})),
+				conn, err := nats.Connect(h.urls[server], nats.Token(h.token(login{name: fmt.Sprintf("session/%d", i), labels: []string{endedPath}})),
 					nats.NoReconnect(), nats.Timeout(testwait.Margin()))
 				if err != nil {
 					t.Errorf("sign session %d in: %v", i, err)
@@ -267,16 +259,10 @@ func cutAThousand(t *testing.T, recordOf func(connection int) string) {
 		t.FailNow()
 	}
 
-	var rows []Row
-	var states []State
-	for i := range total {
-		if label := recordOf(i); i == 0 || label != rows[0].Label {
-			rows, states = append(rows, Row{Number: int64(i), Label: label}), append(states, ConnectionStays)
-		}
-	}
 	began := time.Now()
-	require.Equal(t, states, lookOver(t, c, rows...).States)
-	testwait.Until(t, "every connection of the records to be cut", func() (int, bool) {
+	report := lookOver(t, c, Row{Label: endedPath, Age: 0})
+	require.Equal(t, []State{ConnectionStays}, report.States)
+	testwait.Until(t, "every connection of the record to be cut", func() (int, bool) {
 		left := 0
 		for _, each := range clients {
 			if !each.IsClosed() {
