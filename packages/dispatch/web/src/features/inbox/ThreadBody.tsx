@@ -151,10 +151,11 @@ export interface ThreadTurn {
   readonly note?: TurnNote;
 }
 
+type DrawActs = (turn: ThreadTurn) => ReactNode;
 type DrawSuggestion = (comment: CommentWithTrees) => ReactNode;
 
 export interface TurnActions {
-  readonly acts: (turn: ThreadTurn) => ReactNode;
+  readonly acts: DrawActs;
   readonly suggestion: DrawSuggestion;
 }
 

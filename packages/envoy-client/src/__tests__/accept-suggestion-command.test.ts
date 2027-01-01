@@ -15,10 +15,8 @@ async function acceptAnswered(answer: Record<string, unknown>): Promise<string> 
     host: "omp",
     sessionId: "session-1",
     config: {
-      enabled: true,
       url: "http://dispatch.test",
       credential: bearerCredential("secret"),
-      error: null,
     },
     env: {},
     exec: async (file) => {
