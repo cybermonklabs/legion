@@ -25,11 +25,15 @@ type AdmissionJudgement struct {
 func JudgeAdmission(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
 	slots []record.Slot, cap int, now time.Time,
 ) (AdmissionJudgement, error) {
-	return JudgeAdmissionUnder(ctx, tx, store, project, steps, record.SlotRule{}, slots, cap, now)
+	return JudgeAdmissionUnder(ctx, tx, store, project, steps, record.SlotRule{}, slots, cap, now, nil)
 }
 
+// ChildWaits removes from the facts the waits on open children that admission does not judge, as
+// admit.Admission.SuppressImplicitChildWaits does. A nil ChildWaits keeps every wait the facts read.
+type ChildWaits func(context.Context, *record.LineFacts, []record.Issue)
+
 func JudgeAdmissionUnder(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	rule record.SlotRule, slots []record.Slot, cap int, now time.Time,
+	rule record.SlotRule, slots []record.Slot, cap int, now time.Time, childWaits ChildWaits,
 ) (AdmissionJudgement, error) {
 	issues, err := store.LiveIssues(ctx, tx, project)
 	if err != nil {
@@ -38,6 +42,9 @@ func JudgeAdmissionUnder(ctx context.Context, tx pgx.Tx, store record.Store, pro
 	facts, err := record.ReadLineFactsUnder(ctx, tx, store, project, issues, steps, rule)
 	if err != nil {
 		return AdmissionJudgement{}, fmt.Errorf("judge the admission of %s: %w", project, err)
+	}
+	if childWaits != nil {
+		childWaits(ctx, &facts, issues)
 	}
 	own := record.OwnSlots(issues, slots)
 	rows, facts, line, dropped, err := judgeLine(ctx, tx, store, project, issues, own, facts, nil, now, nil, true)
