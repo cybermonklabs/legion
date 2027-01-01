@@ -522,7 +522,7 @@ export function IssueHistory({
   ];
   const saysFailure = logFailed || nextPageFailed;
   const failed = saysFailure ? (
-    <div ref={failure}>
+    <div ref={failure} {...listFocus}>
       <DetailsErrorLine
         error={log.error}
         failure={pageFailure?.failure ?? log.errorUpdateCount}
@@ -628,7 +628,7 @@ export function IssueHistory({
       ) : null}
       {nextPageFailed ? failed : null}
       {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
-        <div className="flex self-start">
+        <div className="flex self-start" {...listFocus}>
           <Button
             onClick={(event) => {
               const control = event.currentTarget;

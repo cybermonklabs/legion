@@ -5026,3 +5026,60 @@ test("after the connection is lost, an entry that the read again does not bring 
     restore();
   }
 });
+
+test("after the connection is lost with the focus on Show more, the focus moves to the history's heading and stays there after the read", async () => {
+  const { answer, drawn, gap, restore } = await drawnPastFirstPage();
+  try {
+    const more = screen.getByRole("button", { name: SHOW_MORE });
+    act(() => more.focus());
+    expect(more).toHaveFocus();
+    gap.lost = true;
+    pastTheRefetchInterval();
+    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
+    const heading = within(screen.getByTestId("issue-history")).getByRole("heading", {
+      name: CONTROL_LABELS.history,
+    });
+    expect(document.activeElement, "the focus fell to the page with Show more").toBe(heading);
+
+    await act(async () => answer());
+    await waitFor(() => expect(screen.queryByText(ANSWER_LINES.loading_history)).toBeNull());
+    expect(document.activeElement).toBe(heading);
+  } finally {
+    drawn.unmount();
+    restore();
+  }
+});
+
+test("after the connection is lost with the focus on the Retry of a page that failed, the focus moves to the history's heading and stays there after the read", async () => {
+  const again = Promise.withResolvers<void>();
+  const gap = { lost: false };
+  const { restore } = stubHistoryReads(async (_key, options) => {
+    if (options?.before !== undefined) throw new Error("the log's older page is down");
+    if (gap.lost) await again.promise;
+    return pageOf(25, 600);
+  });
+  const drawn = drawHistory(undefined);
+  try {
+    await waitFor(() => expect(drawnEntries()).toHaveLength(PAGE_SIZE));
+    await userEvent.click(screen.getByRole("button", { name: SHOW_MORE }));
+    const history = screen.getByTestId("issue-history");
+    const retry = await within(history).findByRole("button", { name: CONTROL_LABELS.retry });
+    act(() => retry.focus());
+    expect(retry).toHaveFocus();
+    gap.lost = true;
+    pastTheRefetchInterval();
+    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
+    const heading = within(history).getByRole("heading", { name: CONTROL_LABELS.history });
+    expect(document.activeElement, "the focus fell to the page with Retry").toBe(heading);
+
+    await act(async () => again.resolve());
+    await waitFor(() => expect(screen.queryByText(ANSWER_LINES.loading_history)).toBeNull());
+    expect(document.activeElement).toBe(heading);
+  } finally {
+    again.resolve();
+    drawn.unmount();
+    restore();
+  }
+});
