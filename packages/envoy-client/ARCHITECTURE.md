@@ -140,14 +140,14 @@ This package has no `AGENTS.md`.
   A pending mode update retains the last known list, since removing a capability from presence makes the library refuse queued mail in that mode.
   While a session has no path, a tool that needs one names the reason of the last failed trade (`noPathYet`).
 
-- A signed-in session of the released Oh My Pi or Claude Code plugin without a server for the native path runs no controller: it starts its relay itself (`relayAlone` in `src/host/transport-path.ts`).
+- A signed-in session of a released plugin (Oh My Pi, Claude Code or Codex) without a server for the native path runs no controller: it starts its relay itself (`relayAlone` in `src/host/transport-path.ts`).
   A list that the session leaves out counts as no server (`nativeListLeftOut` in `src/envoy-settings.ts`).
   It names only the relay in its token request, and its listener, NATS and Dispatch clients share that one trade.
   Where the answer names native all the same, it starts no relay, tells its agent that once with the reason, and asks again after 30 seconds.
   A connection that stands goes on, and nothing is told while its token lives.
   An answer with the problem `try_again` is a token that the hub refuses, so the session trades once more without a word on paths, once for each such answer, and its relay takes that token.
   It does not where its own record says that it was on native (`wasNative`), or after the hub has refused that second token while it was alive: then it waits for an answer that names its path.
-  A session without a broker sign-in, one whose token comes from a file, and a session of Codex name no path.
+  A session without a broker sign-in, one whose token comes from a file, and a Codex session that Legion starts name no path.
 
 - The released plugins pass the native library to their sessions as `releasedNative` (`src/host/native-build.ts`).
   Its modules load at the first step on the native path, so a session on the relay loads none of them but the clock.
