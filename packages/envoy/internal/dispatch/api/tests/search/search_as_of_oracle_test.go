@@ -5,7 +5,7 @@
 // responses: the TestASearchAtACutKeepsMainsWindowsAndAnswers cases hold each meaning arm's walk, every
 // stage after it, every routed page and each arm's reads to main's by the rules of the walk's
 // acceptance (search_as_of_walk_rules_test.go), and
-// The TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail cases hold each arm's walk and its reads to
+// the TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail cases hold each arm's walk and its reads to
 // main's. Rule 6 holds the blocks each arm reads under the head's statement at a cut to the blocks
 // the same arm reads under main's statement of the same search at the same cut, both measured in
 // the same run (cutReadsCostProblems). It holds the fixtures each test adds, and the reads of each
