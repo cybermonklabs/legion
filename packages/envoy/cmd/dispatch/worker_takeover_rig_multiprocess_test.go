@@ -48,6 +48,22 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+const outboxPublisherHold = "dispatch-outbox"
+
+func workerHoldIs(t *testing.T, database *store.Store, name, holder string) bool {
+	t.Helper()
+	if holder == "" {
+		t.Fatalf("no holder identity for %s", name)
+	}
+	var held bool
+	if err := database.Pool.QueryRow(testwait.Context(t), `
+		select exists (select from duty_holds where name = $1 and holder::text = $2 and expires_at > now())
+	`, name, holder).Scan(&held); err != nil {
+		t.Fatalf("read hold %s: %v", name, err)
+	}
+	return held
+}
+
 //nolint:paralleltest // the case cap measures the takeover, without a wait for Dispatch process slots.
 func TestAWorkerTakesOverThePullRequestIntakeWithoutGitHub(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
@@ -79,9 +95,7 @@ func TestAWorkerTakesOverThePullRequestIntakeWithoutGitHub(t *testing.T) {
 		return ran, ran
 	})
 
-	c.signal(t, syscall.SIGSTOP)
-	t.Cleanup(func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) })
-	waitFrozen(t, c, 5*time.Second)
+	frozenAt := rig.freeze(c)
 	publishMergedPullRequests(t, js, "pull-takeover", pullTakeoverNumber, 1, 0)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, next_attempt_at)
@@ -96,9 +110,10 @@ func TestAWorkerTakesOverThePullRequestIntakeWithoutGitHub(t *testing.T) {
 		info := rig.consumer(durable)
 		return info, info.NumPending+uint64(info.NumAckPending) > 0
 	})
-	if rig.sqlBool(pullTakeoverDone) || !workerHoldIs(t, database, holdName, before.hold.holder) {
-		t.Fatal("C did not leave a pending pull event under its live hold")
+	if rig.sqlBool(pullTakeoverDone) {
+		t.Fatal("C stored the pull request of the event that it has to leave pending")
 	}
+	rig.renewInPlaceOfC(frozenAt, map[string]string{holdName: before.hold.holder})
 	c.signal(t, syscall.SIGKILL)
 	c.WaitExit(t, "SIGKILL")
 
@@ -179,6 +194,10 @@ func TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne(t *testing.T) {
 	}
 }
 
+const shortestWorkerHold = 6 * time.Second
+
+const unpacedWALBytesPerSecond = int64(1) << 40
+
 func requireMergeWindowOff(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	started := p.startedJobs(t)
@@ -244,9 +263,7 @@ func (r *workerTakeoverRig) wakeAfterPass(p *dispatchProcess, row workerTakeover
 		return countLease(p, leaseRan, row.name) > 0
 	})
 	before := countLease(p, leaseRan, row.name)
-	if row.wake == events.EventsChannel {
-		commitUnownedEvent(testwait.Context(r.t), r.t, r.database)
-	} else if _, err := r.database.Pool.Exec(testwait.Context(r.t), `select pg_notify($1, '')`, row.wake); err != nil {
+	if _, err := r.database.Pool.Exec(testwait.Context(r.t), `select pg_notify($1, '')`, row.wake); err != nil {
 		r.t.Fatalf("wake %s: %v", row.name, err)
 	}
 	testwait.Eventually(r.t, row.name+" pass after the wake", func() bool {
@@ -286,6 +303,46 @@ func requireWorkerOutboxTakeover(t *testing.T, database *store.Store, d *dispatc
 		return !at.Before(killed.Truncate(time.Millisecond)) && !at.After(deadline) &&
 			holder != previous && workerHoldIs(t, database, outboxPublisherHold, holder)
 	})
+}
+
+func (r *workerTakeoverRig) freeze(p *dispatchProcess) time.Time {
+	r.t.Helper()
+	var at time.Time
+	if err := r.database.Pool.QueryRow(testwait.Context(r.t), `select clock_timestamp()`).Scan(&at); err != nil {
+		r.t.Fatalf("read the database's time before the freeze: %v", err)
+	}
+	p.signal(r.t, syscall.SIGSTOP)
+	r.t.Cleanup(func() { _ = p.Cmd.Process.Signal(syscall.SIGCONT) })
+	waitFrozen(r.t, p, 5*time.Second)
+	return at
+}
+
+func (r *workerTakeoverRig) renewInPlaceOfC(frozenAt time.Time, held map[string]string) {
+	r.t.Helper()
+	lost := maps.Clone(held)
+	var names, holders []string
+	for name, holder := range held {
+		names, holders = append(names, name), append(holders, holder)
+	}
+	rows, err := r.database.Pool.Query(testwait.Context(r.t), `
+		update duty_holds h set expires_at = greatest(h.expires_at, now() + make_interval(secs => $4))
+		from unnest($1::text[], $2::text[]) as c (name, holder)
+		where h.name = c.name and h.holder::text = c.holder and h.expires_at > $3
+		returning h.name
+	`, names, holders, frozenAt, shortestWorkerHold.Seconds())
+	if err != nil {
+		r.t.Fatalf("renew C's holds: %v", err)
+	}
+	renewed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		r.t.Fatalf("renew C's holds: %v", err)
+	}
+	for _, name := range renewed {
+		delete(lost, name)
+	}
+	if len(lost) != 0 {
+		r.t.Fatalf("C did not hold these when it was frozen, or another process has taken them since (name and C's holder): %v", lost)
+	}
 }
 
 func (r *workerTakeoverRig) requireHoldsAfterKill(d *dispatchProcess, killed time.Time) {
@@ -382,6 +439,7 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	r.exec(tx, `insert into legion_settings (project, state_url, created_by) values ('TAKE', $1, '{"kind":"user","id":"alice"}')`, legion.URL)
 	r.exec(tx, `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
 	r.exec(tx, `update anchor_artifact_spelling_fill set done = false, started_at = null`)
+	r.exec(tx, `update key_fill_control set duty = 1, wal_bytes_per_second = $1`, unpacedWALBytesPerSecond)
 	r.exec(tx, `insert into check_states_owed (issue_key) values ('TAKE-1')`)
 	r.exec(tx, `insert into text_tree_rebuild (version, through, done) values ($1, now(), false)
 		on conflict (version) do update set through = excluded.through, done = false`, pmdoc.DisplayTreeVersion)

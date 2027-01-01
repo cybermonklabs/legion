@@ -3,10 +3,8 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,71 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
-
-func (r workerAloneRig) forRow(t *testing.T, wait time.Duration) workerAloneRig {
-	r.t = t
-	r.ctx, r.cancel = context.WithTimeout(testwait.Context(t), wait+30*time.Second)
-	return r
-}
-
-func (r *workerAloneRig) waitFor(what string, holds func() bool) {
-	r.t.Helper()
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		if holds() {
-			return
-		}
-		select {
-		case <-r.ctx.Done():
-			r.t.Fatalf("waiting for %s: %v", what, r.ctx.Err())
-		case <-r.p.Exited:
-			r.t.Fatalf("worker exited while waiting for %s: %v", what, r.p.Cmd.ProcessState)
-		case <-tick.C:
-		}
-	}
-}
-
-func (r *workerAloneRig) exec(query string, args ...any) {
-	r.t.Helper()
-	if _, err := r.db.Pool.Exec(r.ctx, query, args...); err != nil {
-		r.t.Fatalf("seed worker input: %v\n%s", err, query)
-	}
-}
-
-func (r *workerAloneRig) scan(query string, args []any, dest ...any) {
-	r.t.Helper()
-	if err := r.db.Pool.QueryRow(r.ctx, query, args...).Scan(dest...); err != nil {
-		r.t.Fatalf("read worker fixture or result: %v\n%s", err, query)
-	}
-}
-
-func (r *workerAloneRig) sqlBool(query string, args ...any) bool {
-	r.t.Helper()
-	var held bool
-	r.scan(query, args, &held)
-	return held
-}
-
-func (r *workerAloneRig) waitSQL(query string, args ...any) {
-	r.t.Helper()
-	r.waitFor(query, func() bool { return r.sqlBool(query, args...) })
-}
-
-func workerAloneSQL(query string) func(*workerAloneRig) {
-	return func(r *workerAloneRig) { r.waitSQL(query) }
-}
-
-const workerAloneActor = `'{"kind":"user","id":"alice"}'`
-
-func (r *workerAloneRig) seedIssues() {
-	textversionstest.SeedIssue(r.t, r.db)
-	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
-		textversionstest.InsertIssue(r.t, tx, 2, "Uncounted tasks", "- [x] a\n- [ ] b")
-		textversionstest.InsertIssue(r.t, tx, 3, "Open ask to withdraw")
-	})
-	r.exec(`insert into comments (issue_key, author, body) values ('ACME-1', ` + workerAloneActor + `, 'Term statistics input zqxpl.')`)
-}
 
 func (r *workerAloneRig) seedKeywordFill() {
 	writeKeywordFillComments(r.t, r.db, 2)
@@ -450,42 +383,6 @@ func (r *workerAloneRig) checkRegistry() {
 	r.waitFor("one pruned registry row", func() bool {
 		return r.p.loggedLine(logLine("dispatch: pruned server processes gone without deregistering", "rows", "1"))
 	})
-}
-
-func (r *workerAloneRig) seedResume() {
-	var message string
-	r.scan(`with message as (
-		insert into messages (issue_key, author, body, target)
-		values ('ACME-1', `+workerAloneActor+`, 'Owed to a session before the worker starts.', 'session:' || $1)
-		returning id, author
-	)
-	insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-	select id, 1, 'steer', $1, 'pending', author from message returning message_id::text`,
-		[]any{resumeSession.SessionID}, &message)
-	backDatePendingAttempts(r.t, r.db)
-	r.owed = messageDelivery("the worker's owed delivery", message+":steer")
-	r.scan(`with comment as (
-		insert into comments (issue_key, author, body)
-		values ('ACME-1', `+workerAloneActor+`, 'A mention its comment no longer holds.')
-		returning id
-	)
-	insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
-	select id, 'session:' || $1, 1, 'steer', $1, 'pending', now() - interval '10 minutes', now() - interval '10 minutes'
-	from comment returning comment_id::text`, []any{resumeSession.SessionID}, &r.unsendable)
-}
-
-func (r *workerAloneRig) checkResume() {
-	r.waitSQL(`select exists (select from message_deliveries where message_id = $1 and attempt = 1 and state = 'sent')`,
-		strings.TrimSuffix(r.owed.key, ":steer"))
-	requireDeliveredOnce(r.t, &dispatchPair{database: r.db, a: r.p, b: r.p}, r.listener, 0, r.owed)
-	r.waitSQL(`select exists (select from comment_deliveries where comment_id = $1::uuid and attempt = 1
-		and state = 'failed' and error = 'not sent: the comment no longer mentions this target')`, r.unsendable)
-	var receipts int
-	r.scan(`select count(*) from events where type = 'comment.delivery' and payload->>'comment_id' = $1`,
-		[]any{r.unsendable}, &receipts)
-	if receipts != 1 {
-		r.t.Errorf("the settled attempt of comment %s has %d receipts, want one", r.unsendable, receipts)
-	}
 }
 
 func (r *workerAloneRig) seedCoverage() {

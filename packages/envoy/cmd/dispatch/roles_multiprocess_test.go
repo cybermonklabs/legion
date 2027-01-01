@@ -34,10 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -56,7 +53,11 @@ import (
 
 //carry:part roles_boot_multiprocess_test.go
 
+//carry:part worker_takeover_rig_multiprocess_test.go
+
 //carry:part roles_serving_multiprocess_test.go
+
+//carry:part worker_takeover_rig_multiprocess_test.go
 
 //carry:part worker_fills_multiprocess_test.go
 
@@ -150,8 +151,6 @@ var workerTakeovers = []workerTakeover{
 	{name: "delivery-intake-" + envoybustest.DispatchLegionStateDurable, fenced: true, durable: envoybustest.DispatchLegionStateDurable,
 		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
 	{name: "check-states:", doneSQL: `select not exists (select from check_states_owed where issue_key in ('TAKE-2', 'TAKE-5'))`},
-	{name: legionfacts.Lease, wake: events.EventsChannel,
-		doneSQL: `select position >= (select id from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `') from issue_facts_cursor where name = 'events'`},
 	{name: "suggestion-outcomes", doneSQL: `select not exists (select from request_keys where idempotency_key = 'takeover-expired') and not exists (select from dpop_proofs where jti = 'takeover-expired')`},
 	{name: conversations.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
@@ -199,6 +198,13 @@ func TestEveryLeaseAndHoldOfTheWorkerHasATakeoverRow(t *testing.T) {
 
 const resumingSettleDelay = 500 * time.Millisecond
 
+//carry:part worker_takeover_rig_multiprocess_test.go
+
+// TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne freezes C before the work that it has to leave
+// undone is committed, and kills it once that work is in place. A frozen process renews no hold, so the
+// test renews C's in its place just before the kill. D then meets what a worker killed at its work
+// leaves, however long the steps between the two signals take.
+//
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	dispatchSlots.reserve(t, 3)
@@ -307,9 +313,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	})
 
 	seed := rig.stageOwedWork()
-	c.signal(t, syscall.SIGSTOP)
-	t.Cleanup(func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) })
-	waitFrozen(t, c, 5*time.Second)
+	frozenAt := rig.freeze(c)
 	rig.cancelStagedWaiters(testwait.Context(t), seed, c, takeoverWorkerC)
 	if err := seed.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the work C leaves behind: %v", err)
@@ -322,6 +326,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
 	revision := rig.requestVerify()
 	rig.publishIntakes()
+	held := make(map[string]string)
 	for _, row := range workerTakeovers {
 		switch {
 		case row.fill != "":
@@ -334,25 +339,23 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				return info, info.NumPending+uint64(info.NumAckPending) > 0
 			})
 			before := rig.bindings[row.durable]
-			if !workerHoldIs(t, database, row.name, before.hold.holder) || info.Config.DeliverSubject != before.subject {
-				t.Fatalf("%s: C no longer holds the durable with a pending message: %+v", row.name, info)
+			if info.Config.DeliverSubject != before.subject {
+				t.Fatalf("%s: the durable with a pending message is no longer bound to C's subject: %+v", row.name, info)
 			}
+			held[row.name] = before.hold.holder
 		case row.pull != "":
-			info := testwait.Until(t, row.name+"'s durable to count an undelivered message", func() (*natsgo.ConsumerInfo, bool) {
+			testwait.Until(t, row.name+"'s durable to count an undelivered message", func() (*natsgo.ConsumerInfo, bool) {
 				info := rig.ciCopyConsumer()
 				return info, info.NumPending > 0
 			})
-			if !workerHoldIs(t, database, row.name, rig.pulls[row.pull].holder) {
-				t.Fatalf("%s: C no longer holds the durable with an undelivered message: %+v", row.name, info)
-			}
+			held[row.name] = rig.pulls[row.pull].holder
 		case row.name == outboxPublisherHold:
-			if !workerHoldIs(t, database, row.name, rig.outboxC) {
-				t.Fatal("C lost the outbox hold before SIGKILL")
-			}
+			held[row.name] = rig.outboxC
 		case row.name == takeoverPushHold:
-			if !workerHoldIs(t, database, row.name, rig.pushC) || !rig.sqlBool(duePushOwed) || len(push.Requests()) != 0 {
-				t.Fatalf("%s: C no longer holds its live hold over the due unsent delivery, or a push was sent before SIGKILL", row.name)
+			if !rig.sqlBool(duePushOwed) || len(push.Requests()) != 0 {
+				t.Fatalf("%s: no due delivery is left unsent, or a push was sent before SIGKILL", row.name)
 			}
+			held[row.name] = rig.pushC
 		}
 		if row.doneSQL != "" && rig.sqlBool(row.doneSQL) {
 			t.Fatalf("%s: its work was already done before SIGKILL", row.name)
@@ -364,6 +367,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	if rig.verified(revision) || len(webhook.Requests()) != 0 {
 		t.Fatal("the verify or redelivery work was already done before SIGKILL")
 	}
+	rig.renewInPlaceOfC(frozenAt, held)
 
 	d := startTaggedRole(t, database, takeoverWorkerD, "worker", options)
 	killed := c.signal(t, syscall.SIGKILL)
@@ -602,7 +606,6 @@ var workerAloneWork = []workerAloneRow{
 		"TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart",
 		"TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes",
 	}},
-	{job: jobLegionFacts, wait: 2 * time.Second, seed: (*workerAloneRig).seedFacts, check: (*workerAloneRig).checkFacts},
 	{job: jobDeliveryChangesAge, check: (*workerAloneRig).checkDeliveryChangesAge},
 	{job: jobMaintenanceSweep, wait: 2 * time.Second, seed: (*workerAloneRig).seedMaintenance, check: workerAloneSQL(`select
 		not exists (select from request_keys where idempotency_key = 'worker-alone-expired')
@@ -738,7 +741,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 		defer r.cancel()
 		row.check(&r)
 	}
-	usesEventGap := func(job jobID) bool { return job == jobSuggestionOutcomeSweep || job == jobLegionFacts }
+	usesEventGap := func(job jobID) bool { return job == jobSuggestionOutcomeSweep }
 	t.Run("startup and live work", func(t *testing.T) {
 		for _, row := range workerAloneWork {
 			if row.job == jobGitHubReadsCopy || usesEventGap(row.job) {
@@ -790,10 +793,8 @@ type workerAloneRig struct {
 
 	settlement, compaction, excerpt, editNotice, blockIndex, refsForms string
 	compactionHead                                                     int64
-	facts                                                              legiontest.Fixture
 	lowTx                                                              pgx.Tx
 	low, high                                                          int64
-	highAt                                                             time.Time
 	outboxIDs                                                          []int64
 	subs                                                               []*natsgo.Subscription
 	redelivery                                                         int64
@@ -801,6 +802,8 @@ type workerAloneRig struct {
 	unsendable                                                         string
 	keptAsk                                                            string
 }
+
+//carry:part worker_alone_rig_multiprocess_test.go
 
 //carry:part worker_alone_documents_multiprocess_test.go
 
@@ -819,6 +822,8 @@ type workerAloneRig struct {
 //carry:part worker_alone_deliveries_multiprocess_test.go
 
 //carry:part roles_rooms_multiprocess_test.go
+
+//carry:part roles_serving_multiprocess_test.go
 
 //carry:part role_sweeps_multiprocess_test.go
 

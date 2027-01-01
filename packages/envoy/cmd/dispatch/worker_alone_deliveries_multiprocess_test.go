@@ -30,8 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	dispatchgithubtest "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -184,6 +184,42 @@ func (r *workerAloneRig) seedMergeWindowJournal() {
 		values ('ACME-1', 'result', 'alone', now() - interval '2 days')`)
 }
 
+func (r *workerAloneRig) seedResume() {
+	var message string
+	r.scan(`with message as (
+		insert into messages (issue_key, author, body, target)
+		values ('ACME-1', `+workerAloneActor+`, 'Owed to a session before the worker starts.', 'session:' || $1)
+		returning id, author
+	)
+	insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+	select id, 1, 'steer', $1, 'pending', author from message returning message_id::text`,
+		[]any{resumeSession.SessionID}, &message)
+	backDatePendingAttempts(r.t, r.db)
+	r.owed = messageDelivery("the worker's owed delivery", message+":steer")
+	r.scan(`with comment as (
+		insert into comments (issue_key, author, body)
+		values ('ACME-1', `+workerAloneActor+`, 'A mention its comment no longer holds.')
+		returning id
+	)
+	insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
+	select id, 'session:' || $1, 1, 'steer', $1, 'pending', now() - interval '10 minutes', now() - interval '10 minutes'
+	from comment returning comment_id::text`, []any{resumeSession.SessionID}, &r.unsendable)
+}
+
+func (r *workerAloneRig) checkResume() {
+	r.waitSQL(`select exists (select from message_deliveries where message_id = $1 and attempt = 1 and state = 'sent')`,
+		strings.TrimSuffix(r.owed.key, ":steer"))
+	requireDeliveredOnce(r.t, &dispatchPair{database: r.db, a: r.p, b: r.p}, r.listener, 0, r.owed)
+	r.waitSQL(`select exists (select from comment_deliveries where comment_id = $1::uuid and attempt = 1
+		and state = 'failed' and error = 'not sent: the comment no longer mentions this target')`, r.unsendable)
+	var receipts int
+	r.scan(`select count(*) from events where type = 'comment.delivery' and payload->>'comment_id' = $1`,
+		[]any{r.unsendable}, &receipts)
+	if receipts != 1 {
+		r.t.Errorf("the settled attempt of comment %s has %d receipts, want one", r.unsendable, receipts)
+	}
+}
+
 func backDatePendingAttempts(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, table := range []string{"message_deliveries", "comment_deliveries"} {
@@ -261,15 +297,7 @@ func (r *workerAloneRig) seedSuggestion() {
 		values ('issue', 'ACME-5', 'session', 'worker-alone', 'related', 0, 'issue', 'ACME-6', 'ACME-6', now() - interval '2 minutes')`)
 }
 
-func (r *workerAloneRig) seedFacts() {
-	r.facts = legiontest.Seed(r.t, r.db.Pool, legiontest.Spec{Trees: 3})
-	if len(r.facts.PhaseWork) == 0 {
-		r.t.Fatal("the Legion fixture has no issues with phase work")
-	}
-}
-
 func (r *workerAloneRig) openEventGap() {
-	r.scan(`select clock_timestamp()`, nil, &r.highAt)
 	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
 	defer cancel()
 	var err error
@@ -313,19 +341,18 @@ func (r *workerAloneRig) openEventGap() {
 }
 
 const workerAloneCursorSQL = `select coalesce((select event_id from suggestion_outcome_cursor), 0),
-	coalesce((select position from issue_facts_cursor where name = 'events'), 0),
 	exists (select from write_suggestions where actor_id = 'sweep-witness' and swept)`
 
 func (r *workerAloneRig) checkHeldCursors() {
-	r.waitFor("both worker jobs to pass while the lower event is still open", func() bool {
-		var suggestions, facts int64
+	r.waitFor("the suggestion outcome sweep to pass while the lower event is still open", func() bool {
+		var suggestions int64
 		var suggestionsRan bool
-		r.scan(workerAloneCursorSQL, nil, &suggestions, &facts, &suggestionsRan)
-		if suggestions >= r.low || facts >= r.low {
-			r.t.Fatalf("cursors passed uncommitted event %d (later event %d is committed): suggestion=%d Legion facts=%d",
-				r.low, r.high, suggestions, facts)
+		r.scan(workerAloneCursorSQL, nil, &suggestions, &suggestionsRan)
+		if suggestions >= r.low {
+			r.t.Fatalf("the suggestion cursor passed uncommitted event %d (later event %d is committed): suggestion=%d",
+				r.low, r.high, suggestions)
 		}
-		return suggestionsRan && r.factsPassedSince(r.highAt)
+		return suggestionsRan
 	})
 	var higherVisible, lowerVisible bool
 	var outcome string
@@ -338,32 +365,10 @@ func (r *workerAloneRig) checkHeldCursors() {
 	}
 }
 
-func (r *workerAloneRig) factsPassedSince(since time.Time) bool {
-	for _, line := range r.p.linesMatching(logLine("dispatch: Legion facts pass", "failed", "false")) {
-		raw, _ := line.Field("started")
-		started, err := time.Parse(time.RFC3339Nano, raw)
-		if err != nil {
-			r.t.Fatalf("the Legion facts pass line %q has no started time (%q): %v", line.Raw, raw, err)
-		}
-		if started.After(since) {
-			return true
-		}
-	}
-	return false
-}
-
 func (r *workerAloneRig) checkSuggestion() {
 	r.waitSQL(`select event_id >= $1 from suggestion_outcome_cursor`, r.high)
 	r.waitSQL(`select exists (select from write_suggestions where source_issue_key = 'ACME-5' and suggested_id = 'ACME-6'
 		and outcome = 'acted_on' and outcome_detail = 'the suggested issue was updated directly')`)
-}
-
-func (r *workerAloneRig) checkFacts() {
-	r.waitSQL(`select coalesce((select position >= $1 from issue_facts_cursor where name = 'events'), false)`, r.high)
-	r.waitSQL(`select
-		(select count(*) from issue_facts where project_key = $1 and issue_key = any($2::text[])) = cardinality($2::text[])
-		and exists (select from issue_facts_computed where project_key = $1 and computed_build = $3)`,
-		r.facts.Project, r.facts.PhaseWork, workerAloneBuild)
 }
 
 func (r *workerAloneRig) checkDeliveryChangesAge() {
@@ -375,8 +380,7 @@ func (r *workerAloneRig) checkDeliveryChangesAge() {
 const workerAloneBuild = "a10ea10ea10ea10ea10ea10ea10ea10ea10ea10e"
 
 func (r *workerAloneRig) seedGitHubReads() {
-	r.exec(`insert into github_read_attempts (read, at, succeeded, cause)
-		values ('architecture_import', now() - interval '1 minute', false, 'the worker-alone stored failure')`)
+	dispatchgithubtest.SeedFailedRead(r.t, r.db.Pool, githubreads.ArchitectureImport, time.Minute, "the worker-alone stored failure")
 }
 
 func (r *workerAloneRig) checkGitHubReads() {

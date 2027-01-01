@@ -72,10 +72,7 @@
     },
     "revision": 1,
     "state": "resolved",
-    "thread_logins": [
-      "bob@example.com",
-      "alice@example.com"
-    ],
+    "thread_logins": ["bob@example.com", "alice@example.com"],
     "urgency": "med"
   }
 }

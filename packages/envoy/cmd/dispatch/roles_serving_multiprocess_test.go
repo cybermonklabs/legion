@@ -24,12 +24,12 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -238,8 +238,6 @@ func roleSocketUpgrade(t *testing.T, p *dispatchProcess, path string, session *h
 	}
 }
 
-const outboxPublisherHold = "dispatch-outbox"
-
 //nolint:paralleltest // it holds each poll of A and B to its client's 5 s timeout, a wall-clock bound that the package's parallel tests could break by slowing each connection A or B opens on the shared Postgres.
 func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	dispatchSlots.reserve(t, 4)
@@ -407,16 +405,73 @@ func splitRoleRead(ctx context.Context, client *http.Client, target string) erro
 	return err
 }
 
-func workerHoldIs(t *testing.T, database *store.Store, name, holder string) bool {
-	t.Helper()
-	if holder == "" {
-		t.Fatalf("no holder identity for %s", name)
+//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
+func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *testing.T) {
+	dispatchSlots.reserve(t, 1)
+	database := storetest.Open(t)
+	a := startTaggedRole(t, database, "key-commit-a", "api,rooms", dispatchOptions{})
+	a.waitHealthy(t)
+	roleProcessID(t, a)
+	a.createProject(t, "KEYMARK", "Keyed commit")
+
+	ctx := testwait.Context(t)
+	if _, err := database.Pool.Exec(ctx, `
+		create function refuse_keyed_issue_commit() returns trigger language plpgsql as $$
+		begin
+			if not exists (
+				select from request_keys where idempotency_key = 'roles-commit' and committed_at is not null
+			) then
+				raise exception 'keyed issue reached commit before the mark' using errcode = 'RK001';
+			end if;
+			raise exception 'refused keyed issue at commit after the mark' using errcode = 'RK002';
+		end $$;
+		create constraint trigger refuse_keyed_issue_commit after insert on issues
+			deferrable initially deferred for each row when (new.title = 'Commit with its key')
+			execute function refuse_keyed_issue_commit();
+	`); err != nil {
+		t.Fatalf("install the deferred commit refusal: %v", err)
 	}
-	var held bool
-	if err := database.Pool.QueryRow(testwait.Context(t), `
-		select exists (select from duty_holds where name = $1 and holder::text = $2 and expires_at > now())
-	`, name, holder).Scan(&held); err != nil {
-		t.Fatalf("read hold %s: %v", name, err)
+	post := func() httpAnswer {
+		t.Helper()
+		return a.requestInBackground(http.MethodPost, "/api/v1/issues",
+			`{"project":"KEYMARK","title":"Commit with its key","spec":"The keyed write.","force":true}`,
+			asKeyed(dispatchTestLogin, "roles-commit")).await(t, "the keyed issue write on A", a)
 	}
-	return held
+	if first := post(); first.status != http.StatusInternalServerError {
+		t.Fatalf("A answered %v, want a 500 from the deferred constraint", first)
+	}
+	a.awaitLoggedLine(t, logLine("dispatch: API handler failed").at("ERROR"))
+	if !a.loggedLine(logLineStarting("").at("ERROR").where("SQLSTATE RK002", func(line dispatchlog.Line) bool {
+		return slices.Contains(sqlStateFields(line), "RK002")
+	})) {
+		t.Fatalf("A's 500 is not the trigger's refusal after the key's mark (RK002); RK001 is its refusal before the mark, and no SQLSTATE is another failure:\n%s", a.Output.String())
+	}
+	requireRows := func(wantIssues, wantKeys, wantMarks int) {
+		t.Helper()
+		var issues, keys, marks int
+		if err := database.Pool.QueryRow(ctx, `
+			select (select count(*) from issues where project_key = 'KEYMARK' and title = 'Commit with its key'),
+			       count(*), count(committed_at)
+			from request_keys where login = $1 and idempotency_key = 'roles-commit'
+		`, dispatchTestLogin).Scan(&issues, &keys, &marks); err != nil {
+			t.Fatalf("read the issue and its key: %v", err)
+		}
+		if issues != wantIssues || keys != wantKeys || marks != wantMarks {
+			t.Fatalf("store holds %d issues, %d key rows, %d committed marks; want %d, %d, %d",
+				issues, keys, marks, wantIssues, wantKeys, wantMarks)
+		}
+	}
+	requireRows(0, 0, 0)
+	if _, err := database.Pool.Exec(ctx, `drop trigger refuse_keyed_issue_commit on issues`); err != nil {
+		t.Fatalf("drop the deferred commit refusal: %v", err)
+	}
+	created := post()
+	if created.status != http.StatusCreated || created.header.Get(contracts.IdempotencyReplayedHeader) != "" {
+		t.Fatalf("repeat after dropping the trigger answered %v, want a fresh 201", created)
+	}
+	if replay := post(); replay.status != http.StatusCreated ||
+		replay.header.Get(contracts.IdempotencyReplayedHeader) != "?1" || !bytes.Equal(replay.body, created.body) {
+		t.Fatalf("repeat after the successful commit answered %v, want the same 201 replayed", replay)
+	}
+	requireRows(1, 1, 1)
 }

@@ -9,6 +9,7 @@
     "packages/envoy/cmd/dispatch/roles_serving_multiprocess_test.go",
     "packages/envoy/cmd/dispatch/worker_alone_deliveries_multiprocess_test.go",
     "packages/envoy/cmd/dispatch/worker_alone_documents_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/worker_alone_rig_multiprocess_test.go",
     "packages/envoy/cmd/dispatch/worker_fills_multiprocess_test.go",
     "packages/envoy/cmd/dispatch/worker_takeover_rig_multiprocess_test.go"
   ],
@@ -23,6 +24,7 @@
     "packages/envoy/cmd/dispatch/roles_serving_multiprocess_test.go",
     "packages/envoy/cmd/dispatch/worker_alone_deliveries_multiprocess_test.go",
     "packages/envoy/cmd/dispatch/worker_alone_documents_multiprocess_test.go",
+    "packages/envoy/cmd/dispatch/worker_alone_rig_multiprocess_test.go",
     "packages/envoy/cmd/dispatch/worker_fills_multiprocess_test.go",
     "packages/envoy/cmd/dispatch/worker_takeover_rig_multiprocess_test.go"
   ]
