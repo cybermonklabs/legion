@@ -118,6 +118,10 @@ func ParentSeen(ctx context.Context, parent *string) bool {
 	return parent == nil || IssueKeySeen(ctx)(*parent)
 }
 
+// IssuesVisibleTo says of each issue that keys names whether it exists, the caller of the request sees it and
+// their token reaches it. A write whose body names issues calls it with its own transaction as q, and with the
+// caller that Server.CallerProject answers. What the caller sees was read earlier in the request: where nobody
+// has read it, as on a route of SightOwn or SightDeployment, IssuesVisibleTo returns an error.
 func IssuesVisibleTo(ctx context.Context, q Queryer, caller ProjectTie, keys []string) (map[string]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil
