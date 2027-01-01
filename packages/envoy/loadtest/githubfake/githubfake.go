@@ -51,6 +51,7 @@ import (
 	"io"
 	"maps"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -197,6 +198,7 @@ type Fake struct {
 	graphQLPricing GraphQLPricing
 	repositories   map[string]int
 	commits        map[string]int
+	commitAnswers  []CommitAnswer
 }
 
 type budgets map[string]*budget
@@ -373,6 +375,10 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.requests[matched.class][token]++
 	if app != "" {
 		f.apps[app]++
+	}
+	if answer.status == http.StatusOK && (matched.sample == CommitPulls || matched.sample == CommitCompare) {
+		from, _, _ := net.SplitHostPort(r.RemoteAddr)
+		f.commitAnswers = append(f.commitAnswers, CommitAnswer{At: time.Now().UTC(), From: from, Kind: matched.sample})
 	}
 	f.logRequestLocked(r.RemoteAddr, matched.class, params, answer.status, token)
 	f.mu.Unlock()
@@ -571,7 +577,23 @@ type Counts struct {
 	Unhandled      int                           `json:"unhandled"`
 	Installations  map[string]InstallationCounts `json:"installations"`
 	GraphQLPricing *GraphQLPricing               `json:"graphql_pricing,omitempty"`
+	CommitAnswers  []CommitAnswer                `json:"commit_answers"`
 }
+
+// CommitAnswer is one answer 200 about a commit: its pull requests (CommitPulls) or its comparison with
+// another (CommitCompare). Several callers of one server ask each, and a request does not say which, so
+// the judge finds the caller in the server's log by the time and the address.
+type CommitAnswer struct {
+	At   time.Time `json:"at"`
+	From string    `json:"from"`
+	Kind string    `json:"kind"`
+}
+
+// The kinds of a CommitAnswer.
+const (
+	CommitPulls   = commitPullsClass
+	CommitCompare = compareClass
+)
 
 // InstallationCounts is one installation's two counters.
 type InstallationCounts struct {
@@ -603,6 +625,7 @@ func (f *Fake) Counts() Counts {
 	counts := Counts{
 		Started: f.started, Requests: make(map[string]map[string]int, len(f.requests)), Unhandled: f.unhandled,
 		Installations: make(map[string]InstallationCounts, len(f.installations)), Apps: maps.Clone(f.apps),
+		CommitAnswers: append([]CommitAnswer{}, f.commitAnswers...),
 		GraphQLPricing: &GraphQLPricing{
 			TableSHA256: f.graphQLPricing.TableSHA256, Formula: f.graphQLPricing.Formula,
 			Priced: maps.Clone(f.graphQLPricing.Priced), Unpriced: maps.Clone(f.graphQLPricing.Unpriced),

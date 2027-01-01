@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/gosource"
+	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
 func TestJudgeInputReadsRequestLinesFromPodLogs(t *testing.T) {
@@ -340,6 +341,85 @@ func TestEachReaderOfAPodLogReadsItsMembersWholeAndRefusesACutOne(t *testing.T) 
 			if !errors.Is(got.err, io.ErrUnexpectedEOF) || !strings.Contains(got.err.Error(), log) {
 				t.Errorf("of a log cut at %s, %s gave the error %v, want one that names the log and its unexpected end", name, reader, got.err)
 			}
+		}
+	}
+}
+
+// Several of Dispatch's callers ask GitHub the same of a commit, so only a call that a pod's log gives to the
+// results reads, and that the fake answered to that pod at that moment, has a cause. The server's counter says
+// how many there were: what the logs lack stands apart.
+func TestTheResultsReadsCallsToGitHubAreSplitByTheirCause(t *testing.T) {
+	t.Parallel()
+	const pod, podB = "10.0.0.1", "10.0.0.2"
+	at := func(minute int) time.Time { return winStart.Add(time.Duration(minute) * time.Minute) }
+	attempts := 0
+	call := func(began time.Time, caller string, status int) []string {
+		attempts++
+		line := func(at time.Time, rest string) string {
+			stamp := at.Format(time.RFC3339Nano)
+			return fmt.Sprintf(`{"time":%q,"level":"INFO","msg":"github_native_cost_receipt","instance":"I1","at":%q,"attempt":%d,%s}`, stamp, stamp, attempts, rest)
+		}
+		return []string{line(began, fmt.Sprintf(`"kind":"attempt","caller":%q,"credential":"installation","api":"rest"`, caller)),
+			line(began.Add(800*time.Millisecond), fmt.Sprintf(`"kind":"answer","status":%d,"amount":1`, status))}
+	}
+	dir := stepWithPodLines(t, map[string][]string{
+		"final-metrics-pod.log": slices.Concat(call(at(-1), "results", 200), call(at(5), "results", 200), call(at(7), "results", 200),
+			call(at(8), "results", 304), call(at(9), "results", 404)),
+		"final-metrics-pod-b.log": slices.Concat(call(at(6), "results", 200), call(at(7), "api", 200), call(at(10), "merge_window", 200)),
+	})
+	answered := func(minute int, from, kind string) githubfake.CommitAnswer {
+		return githubfake.CommitAnswer{At: at(minute).Add(700 * time.Microsecond), From: from, Kind: kind}
+	}
+	writeJudgeStepJSON(t, dir, githubFakeFile, githubFakeWindow{From: &githubfake.Counts{}, To: &githubfake.Counts{CommitAnswers: []githubfake.CommitAnswer{
+		answered(-1, pod, githubfake.CommitPulls), answered(5, pod, githubfake.CommitPulls), answered(6, podB, githubfake.CommitCompare),
+		answered(7, podB, githubfake.CommitPulls), answered(10, podB, githubfake.CommitCompare)}}})
+	atStart, atEnd := map[string]float64{}, map[string]float64{}
+	httpObs(atStart, "GET", resultsV1, "2xx", slices.Repeat([]float64{0.1}, 100)...)
+	httpObs(atEnd, "GET", resultsV1, "2xx", slices.Repeat([]float64{0.1}, 200)...)
+	githubRequests(atStart, githubResultsCaller, 0)
+	githubRequests(atEnd, githubResultsCaller, 4)
+	for caller, n := range map[string]float64{githubResultsCaller: 1, "api": 6} {
+		refused := metricKey(githubRequestsMetric, map[string]string{"installation": "app-1", "resource": "none", "caller": caller, "status_class": "4xx"})
+		atStart[refused], atEnd[refused] = 0, n
+	}
+	var processes bytes.Buffer
+	for _, p := range []judgeProcessRecord{
+		{Address: pod + ":8080", Pod: "pod", Scrapes: []processScrape{{At: winStart, Series: atStart}, {At: winStart.Add(judgeScrapeInterval), Series: atEnd}}},
+		{Address: podB + ":8080", Pod: "pod-b", Scrapes: []processScrape{{At: winStart, Series: map[string]float64{}}, {At: winStart.Add(judgeScrapeInterval), Series: map[string]float64{}}}},
+	} {
+		if err := json.NewEncoder(&processes).Encode(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, judgeProcessesFile), processes.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if j := readAssembledInput(t, dir); j.GitHubFake == nil || j.GitHubFake.To.CommitAnswers != nil {
+		t.Errorf("judge-input.json holds the fake's counts %+v, want them without the list that the split is made of", j.GitHubFake)
+	}
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	measures := runJudgeMeasures(in)
+	for id, want := range map[string]float64{measureResultsPerRead: 0.05, measureResultsGitHubCommit: 1, measureResultsGitHubDeploy: 1, measureResultsGitHubOther: 1,
+		measureResultsGitHubRefused: 1, measureResultsGitHubUnread: 1} {
+		if m := measureByID(t, measures, id); m.Value == nil || *m.Value != want || m.Gated || m.Limit != nil || m.State != measurePass {
+			t.Errorf("%s is %+v, want the reading %g with no limit", id, m, want)
+		}
+	}
+	if m := measureByID(t, measures, measureResultsGitHubRefused); !strings.Contains(m.Reason, "7 of every caller") {
+		t.Errorf("the calls answered 4xx are %+v, want those of every caller beside them", m)
+	}
+
+	writeJudgeStepJSON(t, dir, githubFakeFile, map[string]any{"from": map[string]any{}, "to": map[string]any{}})
+	readAssembledInput(t, dir)
+	if in, _, err = readJudgeInput(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{measureResultsGitHubCommit, measureResultsGitHubDeploy, measureResultsGitHubOther} {
+		if m := measureByID(t, runJudgeMeasures(in), id); m.State != measureUnmeasured || m.Value != nil || m.Gated {
+			t.Errorf("%s of a fake that lists no answer is %+v, want it unmeasured and ungated", id, m)
 		}
 	}
 }
