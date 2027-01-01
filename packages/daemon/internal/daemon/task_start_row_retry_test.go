@@ -530,37 +530,48 @@ func TestADeadTestersStartRowWhoseLaunchThePacingHoldsStartsOnce(t *testing.T) {
 // handed-back start live in the machine's memory, so the restart drops them: the restored tester is launching over its
 // ended process, and nothing makes its launch. Boot relaunch takes it neither as an unfinished launch (the claim
 // records a process) nor as a recorded death (no death is charged). The restored machine's boot timer looks at the
-// ended process. The row must stay open until that look, and its next run must ask for the start again. The row runs
-// before that timer here. The launch that the restart dropped made no process, and the end of the process it launched
-// over was counted when it was recorded, so no look at that process and no registration deadline of that launch may
-// count the end again: the tester's launch failures and deaths stay as the death left them, and no death is charged.
-// In some cases the first look after the restart gets no answer. The rig's registration deadline comes one boot timeout
-// after that look, so an uncertain first look leaves the tester launching over its ended process at the launch's
-// registration deadline (round-7 tester, F-B). With a slower boot timer, the deadline comes later, and a second look
-// finds the process gone first: the row, which runs between the two looks, must still wait at that run, or the second
-// look queues the tester with no start asked, and the start is lost (round-7 review L-C). The controls are the same rows
-// with no restart. The test fails while the row's run after the restart finishes the row before the machine decides
-// the dropped launch, or while a look or the deadline after the restart charges the recorded end again (which then
-// holds the start for the hour its failed launches fill).
+// ended process. The row must stay open until a look gets an answer, or until the launch's registration deadline, and
+// its next run must ask for the start again. The row runs before that timer here. The launch that the restart dropped
+// made no process, and the end of the process it launched over was counted when it was recorded, so no look at that
+// process and no registration deadline of that launch may count the end again: the tester's launch failures, deaths
+// and failed launch times stay as the row's retry left them, and no death is charged (round-7 review L-A).
+// In some cases the first look after the restart gets no answer. In the rig's timeouts the registration deadline comes
+// one boot timeout after that look, so an uncertain first look leaves the tester launching over its ended process at
+// the launch's registration deadline (round-7 tester, F-B). Other cases run at production timing: the boot timeout is
+// a minute, the registration deadline comes three boot timeouts after the restart (the daemon's default
+// worker_boot_registration_deadline_intervals), and each step passes only the earliest timer, with the row's run
+// before it, as the outbox runs a waiting row at most 64 seconds apart. There a second look, or the deadline, comes
+// after the row's next run: the row must still wait at that run, or the second look queues the tester with no start
+// asked, and the start is lost (round-7 review L-C, tester F-C). The controls are the same rows with no restart, and a
+// restart whose first look finds the process gone. The test fails while the row's run after the restart finishes the
+// row before a look gets an answer or the deadline comes, or while a look or the deadline after the restart counts the
+// recorded end again (which then holds the start for the hour its failed launches fill).
 func TestADeadTestersStartRowWhosePacedLaunchADaemonRestartDropsStartsOnce(t *testing.T) {
 	t.Parallel()
-	uncertain := &fake.ProbeResult{Kind: runtime.Uncertain, Detail: "the pod does not answer"}
+	uncertain := fake.ProbeResult{Kind: runtime.Uncertain, Detail: "the pod does not answer"}
+	noAnswer := fake.ProbeResult{Err: fmt.Errorf("the runtime is not reachable")}
+	gone := fake.ProbeResult{Kind: runtime.Gone}
 	for _, tc := range []struct {
-		name      string
-		byCommand bool
-		restart   bool
-		firstLook *fake.ProbeResult
-		slowBoot  bool
+		name       string
+		byCommand  bool
+		restart    bool
+		looks      []fake.ProbeResult
+		production bool
 	}{
 		{name: "the daemon restarts while the pacing holds the launch", byCommand: true, restart: true},
 		{name: "the row carries its task, and the daemon restarts while the pacing holds the launch", restart: true},
 		{name: "the daemon restarts while the pacing holds the launch, and the first look after it is uncertain", byCommand: true, restart: true,
-			firstLook: uncertain},
-		{name: "the daemon restarts while the pacing holds the launch, the runtime gives no answer at the first look, and a second look comes " +
-			"before the deadline", byCommand: true, restart: true, firstLook: &fake.ProbeResult{Err: fmt.Errorf("the runtime is not reachable")},
-			slowBoot: true},
-		{name: "the daemon restarts while the pacing holds the launch, the first look is uncertain, and a second look comes before the deadline",
-			byCommand: true, restart: true, firstLook: uncertain, slowBoot: true},
+			looks: []fake.ProbeResult{uncertain}},
+		{name: "at production timing, the runtime gives no answer at the first look after the restart, and the second finds the process gone",
+			byCommand: true, restart: true, looks: []fake.ProbeResult{noAnswer, gone}, production: true},
+		{name: "at production timing, the first look after the restart is uncertain, and the second finds the process gone", byCommand: true,
+			restart: true, looks: []fake.ProbeResult{uncertain, gone}, production: true},
+		{name: "at production timing, the looks after the restart are uncertain until the registration deadline", byCommand: true, restart: true,
+			looks: []fake.ProbeResult{uncertain, uncertain, uncertain}, production: true},
+		{name: "at production timing, the row carries its task, the first look after the restart is uncertain, and the second finds the " +
+			"process gone", restart: true, looks: []fake.ProbeResult{uncertain, gone}, production: true},
+		{name: "control: at production timing, the first look after the restart finds the process gone", byCommand: true, restart: true,
+			looks: []fake.ProbeResult{gone}, production: true},
 		{name: "control: no restart", byCommand: true},
 		{name: "control: the row carries its task, no restart"},
 	} {
@@ -576,10 +587,7 @@ func TestADeadTestersStartRowWhosePacedLaunchADaemonRestartDropsStartsOnce(t *te
 			token := rig.token
 			asks.restored = func(deps *supervise.Deps) {
 				deps.TaskByCommand = func(c supervise.Claim) bool { return tc.byCommand && c.Token == token }
-				if tc.slowBoot {
-					// The first look comes a minute after the restart, the second a minute later, and the registration
-					// deadline a minute after that: each step passes the timers due within two minutes, so the row runs
-					// between the two looks.
+				if tc.production {
 					deps.Timeouts.Boot, deps.Timeouts.RegistrationIntervals = time.Minute, 3
 				}
 			}
@@ -627,8 +635,8 @@ func TestADeadTestersStartRowWhosePacedLaunchADaemonRestartDropsStartsOnce(t *te
 			}
 			if tc.restart {
 				restartTester(t, rig, asks)
-				if tc.firstLook != nil {
-					rig.rt.ScriptProbeOf(token, *tc.firstLook)
+				if len(tc.looks) > 0 {
+					rig.rt.ScriptProbeOf(token, tc.looks...)
 				}
 				restored := rig.claim()
 				if restored.State != supervise.StateLaunching || restored.ProcessEndedAt().IsZero() || rig.machine.View().WakeWaiting != nil ||
@@ -640,18 +648,30 @@ func TestADeadTestersStartRowWhosePacedLaunchADaemonRestartDropsStartsOnce(t *te
 				}
 			}
 			booted := false
-			failures, deaths, charged := down.Budgets.LaunchFailures, down.Budgets.Deaths, false
-			for step := 1; step <= 12; step++ {
+			// The row's retry resets the tester's budgets and keeps the times of its failed launches, so each count after it
+			// is measured from the claim that the retry left.
+			failures, deaths, times, charged := held.Budgets.LaunchFailures, held.Budgets.Deaths, len(held.LaunchFailureTimes), false
+			steps := 12
+			if tc.production {
+				steps = 16
+			}
+			for step := 1; step <= steps; step++ {
 				// The row runs first at each step: after the restart it runs before the restored machine's timers fire.
 				if startRowState(t, rig, row.ID) != "" {
 					runStartRow(t, rig, row)
 				}
-				fired := passTimersDueWithin(t, rig, 2*time.Minute)
+				var fired int
+				if tc.production {
+					fired = passTheEarliestTimer(t, rig)
+				} else {
+					fired = passTimersDueWithin(t, rig, 2*time.Minute)
+				}
 				if _, errs := asks.answerFailing(rig, fmt.Sprintf("step %d", step)); len(errs) > 0 {
 					t.Logf("step %d: the answers: %v", step, errs)
 				}
 				c := rig.claim()
-				failures, deaths, charged = max(failures, c.Budgets.LaunchFailures), max(deaths, c.Budgets.Deaths), charged || c.DeathCharged
+				failures, deaths = max(failures, c.Budgets.LaunchFailures), max(deaths, c.Budgets.Deaths)
+				times, charged = max(times, len(c.LaunchFailureTimes)), charged || c.DeathCharged
 				if !booted && c.Locator != nil && c.ProcessEndedAt().IsZero() {
 					rig.boot()
 					booted = true
@@ -668,11 +688,11 @@ func TestADeadTestersStartRowWhosePacedLaunchADaemonRestartDropsStartsOnce(t *te
 					"launch, a running process, the row finished and, for a by-command row, its words queued once\n%s", tc.byCommand, tc.restart,
 					rig.starts()-before, c.State, c.Locator, left, words, asks.log())
 			}
-			if failures != down.Budgets.LaunchFailures || deaths != down.Budgets.Deaths || charged {
-				t.Fatalf("after the death the tester was charged up to %d launch failures (%d after the death) and %d deaths (%d after the death), "+
-					"and a death was charged at some step: %t; want nothing charged after the death: the launch that the restart dropped made no "+
-					"process, and the end was counted when it was recorded\n%s", failures, down.Budgets.LaunchFailures, deaths, down.Budgets.Deaths,
-					charged, asks.log())
+			if failures != held.Budgets.LaunchFailures || deaths != held.Budgets.Deaths || times != len(held.LaunchFailureTimes) || charged {
+				t.Fatalf("after the row's retry the tester was charged up to %d launch failures (%d after the retry) and %d deaths (%d after the "+
+					"retry), had up to %d failed launch times (%d after the retry), and a death was charged at some step: %t; want nothing "+
+					"charged: the launch that the restart dropped made no process, and the end was counted when it was recorded\n%s", failures,
+					held.Budgets.LaunchFailures, deaths, held.Budgets.Deaths, times, len(held.LaunchFailureTimes), charged, asks.log())
 			}
 		})
 	}
@@ -697,4 +717,31 @@ func passTimersDueWithin(t *testing.T, rig *readyWorkerRig, window time.Duration
 	}
 	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
 	return len(dues)
+}
+
+// passTheEarliestTimer passes only the earliest armed timer of the rig's clock, with any due within the same second, and
+// returns how many it passed once the tester's machine has made the decisions they started.
+func passTheEarliestTimer(t *testing.T, rig *readyWorkerRig) int {
+	t.Helper()
+	clock := rig.sup.deps.Clock.(*hourClock)
+	var first time.Time
+	clock.mu.Lock()
+	for _, timer := range clock.timers {
+		if !timer.stopped && (first.IsZero() || timer.due.Before(first)) {
+			first = timer.due
+		}
+	}
+	passed := 0
+	for _, timer := range clock.timers {
+		if !timer.stopped && !first.IsZero() && !timer.due.Before(first) && timer.due.Before(first.Add(time.Second)) {
+			passed++
+		}
+	}
+	clock.mu.Unlock()
+	if first.IsZero() {
+		return 0
+	}
+	clock.passTheHold(first)
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
+	return passed
 }
