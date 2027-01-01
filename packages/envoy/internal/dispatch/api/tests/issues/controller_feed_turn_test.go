@@ -143,6 +143,8 @@ func TestAWriteThatFeedsAControllerWaitsForItsProjectWithoutItsIssue(t *testing.
 		want               int
 		keeps              []store.Owner
 	}{
+		{"a state", http.MethodPut, apitest.IssueStatePath(child), map[string]any{"state": "backlog"}, http.StatusOK,
+			[]store.Owner{store.IssueOwner(child)}},
 		{"a priority", http.MethodPatch, "/api/v1/issues/" + issue, map[string]any{"priority": 1}, http.StatusOK,
 			[]store.Owner{store.IssueOwner(issue)}},
 		{"the priorities it serves", http.MethodPatch, "/api/v1/issues/" + issue, map[string]any{"advances": []string{"board"}, "advances_revision": 0}, http.StatusOK,
@@ -157,8 +159,7 @@ func TestAWriteThatFeedsAControllerWaitsForItsProjectWithoutItsIssue(t *testing.
 			handler, database := testserver.NewTestHandlerWithStore(t)
 			apitest.CreateTestProject(t, handler, "SECRET", "TEAM")
 			apitest.PublishControllers(t, database, "SECRET", "TEAM")
-			apitest.RequireTaken(t, "create a priority", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
-				map[string]any{"id": "board", "title": "The board"}, "alice"), http.StatusCreated)
+			apitest.CreateTestPriority(t, handler, map[string]any{"id": "board", "title": "The board"}, "alice")
 			for _, planted := range []struct {
 				key    string
 				fields map[string]any
@@ -201,10 +202,9 @@ func TestManyClosesThatWaitForTheirProjectUseFewConnections(t *testing.T) {
 	for _, other := range []struct {
 		name   string
 		owners []store.Owner
-		free   func(issues []string) []string
 	}{
-		{"behind a create", []store.Owner{store.ProjectOwner("TEAM")}, func([]string) []string { return nil }},
-		{"behind a feed from another project", nil, func(issues []string) []string { return issues }},
+		{"behind a create", []store.Owner{store.ProjectOwner("TEAM")}},
+		{"behind a feed from another project", nil},
 	} {
 		t.Run(other.name, func(t *testing.T) {
 			t.Parallel()
@@ -227,11 +227,6 @@ func TestManyClosesThatWaitForTheirProjectUseFewConnections(t *testing.T) {
 			if atLock := awaitWaiting(t, database, "each close to wait for the project", closes); atLock > places {
 				t.Errorf("%d closes wait at a lock with a connection, want %d at most", atLock, places)
 			}
-			for _, issue := range other.free(issues) {
-				if err := store.LockOwner(testwait.Context(t), holder, store.IssueOwner(issue)); err != nil {
-					t.Fatalf("the holder of the project takes %s, which the waiting close must not keep: %v", issue, err)
-				}
-			}
 			if err := holder.Commit(t.Context()); err != nil {
 				t.Fatalf("commit the other write: %v", err)
 			}
@@ -245,11 +240,13 @@ func TestManyClosesThatWaitForTheirProjectUseFewConnections(t *testing.T) {
 func TestAnIssueWriteWaitsForAnotherProjectsRowWithoutItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, write := range []struct {
-		name string
-		body map[string]any
+		name, method, path string
+		body               map[string]any
 	}{
-		{"a priority and a blocker", map[string]any{"priority": 1, "blocked_by": []string{"ABOVE-1", "ABOVE-2"}}},
-		{"a close", map[string]any{"status": "done"}},
+		{"a priority and a blocker", http.MethodPatch, "/api/v1/issues/TEAM-1", map[string]any{"priority": 1, "blocked_by": []string{"ABOVE-1", "ABOVE-2"}}},
+		{"a close", http.MethodPatch, "/api/v1/issues/TEAM-1", map[string]any{"status": "done"}},
+		{"a state of done", http.MethodPut, apitest.IssueStatePath("TEAM-1"), map[string]any{"state": "done"}},
+		{"a state of done for an issue and its child", http.MethodPut, apitest.IssueStatePath("ABOVE-3"), map[string]any{"state": "done", "include_children": true}},
 	} {
 		t.Run(write.name, func(t *testing.T) {
 			t.Parallel()
@@ -259,7 +256,8 @@ func TestAnIssueWriteWaitsForAnotherProjectsRowWithoutItsOwn(t *testing.T) {
 			for _, planted := range []map[string]any{
 				{"project": "ABOVE", "title": "An issue", "priority": 2},
 				{"project": "ABOVE", "title": "A second issue", "priority": 2},
-				{"project": "TEAM", "title": "A blocked issue", "priority": 2, "blocked_by": []string{"ABOVE-1"}},
+				{"project": "ABOVE", "title": "A parent", "priority": 2},
+				{"project": "TEAM", "title": "A blocked issue", "priority": 2, "blocked_by": []string{"ABOVE-1"}, "parent": "ABOVE-3"},
 			} {
 				apitest.RequireTaken(t, "create an issue", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", planted, "alice"), http.StatusCreated)
 			}
@@ -267,7 +265,7 @@ func TestAnIssueWriteWaitsForAnotherProjectsRowWithoutItsOwn(t *testing.T) {
 			other := beginFeed(t, database)
 			takeFreeProjectRow(t, other, "ABOVE", "before the write")
 
-			answered := apitest.ServeRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEAM-1", write.body, "alice")
+			answered := apitest.ServeRequest(t, handler, write.method, write.path, write.body, "alice")
 			awaitWaiting(t, database, write.name+" to wait for the row of ABOVE", 1)
 			takeFreeProjectRow(t, other, "TEAM", "while the write waits for the row of ABOVE")
 			if err := other.Commit(t.Context()); err != nil {

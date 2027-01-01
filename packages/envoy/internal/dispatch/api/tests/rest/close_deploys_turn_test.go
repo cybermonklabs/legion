@@ -91,7 +91,10 @@ func TestClosesThatWaitForOneRepositorysDeploysHoldAtMostEightConnections(t *tes
 	done := map[string]any{"status": "done"}
 	waiting := process.sendAll(t, turnRequests(len(rig.keys), func(i int) turnRequest {
 		key := rig.keys[i]
-		return turnPatch(key, "the PATCH that closes "+key, done)
+		if i%2 == 0 {
+			return turnPatch(key, "the PATCH that closes "+key, done)
+		}
+		return turnState(key, "the state write that closes "+key, done)
 	}))
 	count := process.awaitPlaces(t, "each close to wait somewhere", waiting...)
 	if count.AtLock > turnPlaces || count.ForConnection != 0 || count.AtLock+count.InMemory != len(waiting) {
