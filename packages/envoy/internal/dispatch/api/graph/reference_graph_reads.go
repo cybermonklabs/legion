@@ -21,7 +21,7 @@ func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]core.BlockTr
 			edge, read := &edges[index], &reads[index]
 			*read = GraphEdgeRead{
 				Kind: edge.Kind, DependencyKind: edge.DependencyKind, Direction: edge.Direction, Node: edge.Node,
-				Block: edge.Block, CreatedAt: edge.CreatedAt, SourceSeq: edge.SourceSeq,
+				Block: edge.Block, CreatedAt: edge.CreatedAt, SourceSeq: edge.SourceSeq, at: edge.At,
 			}
 			if edge.Excerpt == nil {
 				continue
@@ -70,6 +70,7 @@ type GraphEdgeRead struct {
 	Excerpt        *graphkit.GraphExcerptRead `json:"excerpt,omitempty"`
 	CreatedAt      time.Time                  `json:"created_at"`
 	SourceSeq      *int64                     `json:"source_seq"`
+	at             *model.GraphNode
 }
 
 type GraphReferencesRead struct {

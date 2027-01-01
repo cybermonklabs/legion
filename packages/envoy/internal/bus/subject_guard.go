@@ -252,7 +252,7 @@ func (r *subjectReads) listed(ctx context.Context) (bool, error) {
 			return false, fmt.Errorf("bus: read stream %s's index of %s: %w", r.stream, r.subject, err)
 		}
 		if r.api.Indexed != nil {
-			r.api.Indexed(StreamInfo{ID: info.Config.Metadata[StreamIDMetadataKey], Config: info.Config, State: info.State})
+			r.api.Indexed(info.StreamInfo())
 		}
 		return len(info.State.Subjects) > 0, nil
 	}
