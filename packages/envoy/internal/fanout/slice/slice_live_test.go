@@ -267,6 +267,7 @@ func TestAnUnreadableNewestCopyHoldsItsSessionAlone(t *testing.T) {
 
 func TestASessionWhoseNewestCopyEndedGetsItsNextOne(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	session := rig.name(0)
 	rig.list(session)
 	first := rig.runner(rig.take("first"), rig.copiesEndAtOnce)
@@ -392,6 +393,7 @@ func TestANumberThatTheWriterDidNotTakeIsToldAgain(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newRig(t)
+			rig.begun()
 			session := rig.name(0)
 			rig.list(session)
 			first := rig.runner(rig.take("first"), nil)

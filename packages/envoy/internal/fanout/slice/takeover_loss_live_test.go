@@ -135,7 +135,7 @@ func TestANewOwnerComparesEachNumberThatItsStoresName(t *testing.T) {
 				return look.NewLog(leader, leader, look.Config{Loss: stores.Log.Now.Loss, SignPause: 20 * time.Millisecond})
 			}
 			note, _ := rig.notedBefore(rig.goesOn(rig.takingWith(d)))
-			if note.Seq != c.want.Seq || note.StoredAt != c.want.StoredAt {
+			if note.Seq != c.want.Seq || note.StoredAt != millis(c.want.StoredAt) {
 				t.Errorf("%s names message %d, stored at %d, and the new owner went on with the note %+v", c.name, c.want.Seq, c.want.StoredAt, note)
 			}
 			if n := reads.between(below, placed); n != 0 {
@@ -224,7 +224,7 @@ func TestANewOwnerThatWaitsAtANoteComparesTheCopiesThatLand(t *testing.T) {
 	rig.servedOnce(1)
 	lost := rig.mail(rig.foreign(), "the lost one")
 	rig.putPlace(rig.placeAt(lost))
-	rig.otherSign(rig.slice+1, native.FanoutSign{Store: rig.logID, Seq: lost + 1, PublicationDigest: messageID, StoredAt: time.Now().UnixNano()})
+	rig.otherSign(rig.slice+1, native.FanoutSign{Store: rig.logID, Seq: lost + 1, PublicationDigest: messageID, StoredAt: uint64(time.Now().UnixMilli())})
 	d := rig.takeover("new")
 	signs := &countedSigns{Kept: d.Kept}
 	d.Kept = signs
@@ -233,7 +233,7 @@ func TestANewOwnerThatWaitsAtANoteComparesTheCopiesThatLand(t *testing.T) {
 	old := time.Now().Add(-time.Hour)
 	rig.namedAs(rig.name(0), lost, old)
 	enough := signs.reads.Load() + 5*native.FanoutSlices
-	if note, _ := rig.notedBefore(func() bool { return signs.reads.Load() >= enough }); note.Seq != lost || note.StoredAt != old.UnixNano() {
+	if note, _ := rig.notedBefore(func() bool { return signs.reads.Load() >= enough }); note.Seq != lost || note.StoredAt != millis(old.UnixNano()) {
 		t.Fatalf("a former owner's copy landed while a note stood and names an older lost message %d, and the waiting owner noted %+v", lost, note)
 	}
 }
@@ -300,7 +300,7 @@ func TestANewOwnerLooksAtTheLastNumberThatTheLossValueProved(t *testing.T) {
 			drawn(c.at)
 			placeUnder(c.logID, c.place)
 			note, _ := rig.notedBefore(rig.goesOn(rig.taking("new")))
-			if c.sign != (note.Seq == limit && note.Store == present && note.StoredAt == old.UnixNano()) {
+			if c.sign != (note.Seq == limit && note.Store == present && note.StoredAt == millis(old.UnixNano())) {
 				t.Fatalf("another message than the one of %s stands at the limit %d: %t, and the new owner went on with the note %+v", c.at, limit, c.sign, note)
 			}
 		})
@@ -316,7 +316,7 @@ func TestANewOwnerLooksAtTheLastNumberThatTheLossValueProved(t *testing.T) {
 		log.leads("b", settled, nil)
 		log.begin(start)
 		note, _ := rig.notedBefore(func() bool { return rig.place().LogSeq >= high })
-		if note.Seq != limit || note.StoredAt != old.UnixNano() {
+		if note.Seq != limit || note.StoredAt != millis(old.UnixNano()) {
 			t.Fatalf("the running slice passed the limit %d, whose message another one replaced under the next lead: the note is %+v", limit, note)
 		}
 	})
@@ -366,7 +366,7 @@ func TestALostLogKeyGoesByTheMessageThatThePlacesName(t *testing.T) {
 		throughAt time.Time
 	}{
 		{"the_same_message", streamBefore, stands, rig.storedAt(bus.Stream, stands), true, lossBefore, stands, rig.storedAt(bus.Stream, stands)},
-		{"the_same_message_under_the_first_value", "", stands, rig.storedAt(bus.Stream, stands), true, "", 0, time.Time{}},
+		{"the_same_message_under_the_first_value", "", stands, rig.storedAt(bus.Stream, stands), true, "", stands, rig.storedAt(bus.Stream, stands)},
 		{"ended_by_its_age", streamBefore, aged, time.Now().Add(-73 * time.Hour), true, lossBefore, 0, time.Time{}},
 		{"another_message", streamBefore, stands, old, false, kept, 0, time.Time{}},
 		{"no_message", streamBefore, stands + 10, old, false, kept, 0, time.Time{}},
@@ -376,7 +376,11 @@ func TestALostLogKeyGoesByTheMessageThatThePlacesName(t *testing.T) {
 			comesFrom(c.stream)
 			rig.forget(key)
 			place := native.FanoutPlace{LogID: logID, LogSeq: c.seq, LogAt: c.at.UnixNano(), MailboxID: rig.mailboxID, MailboxSeq: rig.lastOf(native.MailboxStream), Began: &native.FanoutBegan{LogID: logID}}
-			rig.putPlaceOf(rig.slice+1, place)
+			other := place
+			if c.seq == stands {
+				other.LookSum, other.LookSeq, other.LookAt = rig.stretchOf(own.LogSeq, stands, nil), own.LogSeq, own.LogAt
+			}
+			rig.putPlaceOf(rig.slice+1, other)
 			if c.seq > own.LogSeq {
 				place = own
 			}

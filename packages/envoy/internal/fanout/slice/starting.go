@@ -1,6 +1,7 @@
 package slice
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -29,7 +30,6 @@ type starting struct {
 	asked  bool
 	marked bool
 	noted  bool
-	gap    *native.FanoutGap
 }
 
 func (st *starting) moved() bool { return st.list.Origin.From.LogID != "" }
@@ -123,10 +123,39 @@ func (c *core) markMove(s *session, st *starting, first uint64) {
 	if !known {
 		start = 0
 	}
-	if (!known || start+1 < first) && !s.servedIn(st.list.Entry.Change) {
-		st.gap = &native.FanoutGap{Reason: native.FanoutGapBeforeFirstCopy, LastLostLogSeq: first - 1, Since: look.NewJudge().RowLostSince(c.now())}
+	at := max(min(start+1, st.list.Entry.Seq), first)
+	if (!known || start+1 < first) && !s.servedIn(st.list.Entry.Change) && c.tellBeforeMark(s, st, at, first-1) {
+		return
 	}
-	c.markStart(s, st, max(min(start+1, st.list.Entry.Seq), first), nil)
+	c.markStart(s, st, at, nil)
+}
+
+// tellBeforeMark says whether a moved session still has to be told that mail from before its start has ended. The
+// mark waits for the answer: a mark that stands says that everything below it is settled.
+func (c *core) tellBeforeMark(s *session, st *starting, at, last uint64) bool {
+	gap := native.FanoutGap{Reason: native.FanoutGapBeforeFirstCopy, LastLostLogSeq: last, Since: look.NewJudge().RowLostSince(c.now())}
+	change := st.list.Entry.Change
+	if s.proof.tells(gap, change) {
+		return false
+	}
+	o := c.ownGap(s, st.list, gap, route.Message{LogID: c.logID, Seq: at}, nil)
+	if o == nil {
+		return false
+	}
+	o.byID = true
+	o.answered = func() { c.markStart(s, st, at, nil) }
+	o.refuse = func() {
+		s.open = slices.DeleteFunc(s.open, func(other *openCopy) bool { return other == o })
+		c.ask(s, look.Asked{Since: gap.Since}, last, nil)
+		c.markStart(s, st, at, nil)
+	}
+	first := 0
+	if s.sent != nil {
+		first = 1
+	}
+	s.open = slices.Insert(s.open, first, o)
+	c.send(s)
+	return true
 }
 
 func (c *core) markStart(s *session, st *starting, from uint64, counts *native.FanoutNewSession) {
@@ -137,6 +166,12 @@ func (c *core) markStart(s *session, st *starting, from uint64, counts *native.F
 	}
 	if from == entry.Seq {
 		mark.LogAt = entry.StoredAt
+	}
+	if s.behind != nil {
+		mark.OwesSince = s.behind.mark.OwesSince
+	}
+	if s.stood != nil {
+		mark.OwesSince = min(cmp.Or(mark.OwesSince, s.stood.asked.Since), s.stood.asked.Since)
 	}
 	if _, err := mark.Encode(); err != nil {
 		slog.ErrorContext(c.ctx, "fanout: a session's start cannot be marked and holds its slice's place",
@@ -166,6 +201,9 @@ func (c *core) startWaits(s *session) bool {
 			c.noteStart(s, st)
 		}
 		return true
+	case s.stood != nil:
+		b.untold = true
+		return true
 	case b.mark.NewSession == nil:
 		return b.mark.Reason == native.FanoutBehindMailWaited && b.mark.ListLogSeq > c.applied && s.row.FromChange != b.mark.Change
 	case b.compared:
@@ -188,9 +226,6 @@ func (c *core) noteStart(s *session, st *starting) {
 		return
 	}
 	s.row.FromChange, s.row.FromListLogSeq = st.list.Entry.Change, st.list.Entry.Seq
-	if st.gap != nil {
-		c.gapAtStart(s, *st.gap)
-	}
 	c.rowOwed(s, due{then: func() { c.endStart(s) }})
 	c.send(s)
 }
@@ -204,6 +239,7 @@ func (c *core) gapAtStart(s *session, gap native.FanoutGap) {
 	if o == nil {
 		return
 	}
+	o.byID = true
 	at := 0
 	if s.sent != nil {
 		at = 1

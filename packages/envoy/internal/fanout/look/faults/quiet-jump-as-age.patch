@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/look/judge.go b/packages/envoy/internal/fanout/look/judge.go
 --- a/packages/envoy/internal/fanout/look/judge.go
 +++ b/packages/envoy/internal/fanout/look/judge.go
-@@ -176,8 +176,6 @@
+@@ -179,8 +179,6 @@
  	}
  	switch {
  	case log.First <= place.Seq+1:

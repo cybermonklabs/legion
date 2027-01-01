@@ -31,6 +31,7 @@ func (r *rig) originOf(copy storedCopy) string {
 
 func TestASubagentsMailGoesToTheEndOfItsParentsChain(t *testing.T) {
 	rig := newRig(t)
+	rig.begun()
 	running, ended, replaced, successor := rig.name(0), rig.name(1), rig.name(2), rig.name(3)
 	for _, session := range []string{running, ended, replaced, successor} {
 		rig.list(session)

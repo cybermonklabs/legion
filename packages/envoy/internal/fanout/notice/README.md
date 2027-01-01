@@ -15,6 +15,9 @@ It logs nothing: `Slice.Failed` gets each failure.
 - A session is absent only if its newest presence is over 300 seconds old and the record of the presences' writer proves that a presence would be there.
 - That record proves it only if it is at most 90 seconds old and its writer has gone on without a break for 300 seconds; without that proof, or after a failed read, nobody is woken.
 - An absence gives one wake, and a look that does not find the session absent ends the absence.
+- A public project's wake is two messages with ids of their own: first on `notifications.legion.wake`, which every release of Legion's daemon reads, then on the project's own lane.
+- A private project's wake goes to its private lane alone, and the wake of a session without a project to `notifications.legion.wake` alone.
+- Where one lane refuses, only that one is tried again, and the wake is done once each lane has accepted it.
 - A takeover starts with no memory of the wakes sent, so it can wake a session a second time for one absence.
 - A copy for a replaced session is daemon input, which wakes neither that session nor its successor.
 - When another session replaces one, the slice calls `NothingWaits` for the replaced one and `Copied` or `TakeUp` for the last one of the chain if inherited mail is unread.

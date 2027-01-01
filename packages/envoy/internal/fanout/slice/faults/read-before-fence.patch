@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/internal/fanout/slice/takeover.go
 --- a/packages/envoy/internal/fanout/slice/takeover.go
 +++ b/packages/envoy/internal/fanout/slice/takeover.go
-@@ -76,11 +76,8 @@
+@@ -77,11 +77,8 @@
  // slice's place, waits, and goes on by itself. It returns ErrStoreChanged where a store changes meanwhile.
  func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
  	cfg = cfg.withDefaults()
@@ -15,7 +15,7 @@ diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/i
  	if start.entries, err = newEntries(d.Mailboxes, cfg.Slice); err != nil {
  		return Start{}, err
  	}
-@@ -101,6 +98,9 @@
+@@ -102,6 +99,9 @@
  	if err := start.readKept(ctx, cfg, d); err != nil {
  		return Start{}, err
  	}

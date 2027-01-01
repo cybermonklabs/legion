@@ -3,11 +3,10 @@ package slice
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -75,11 +74,13 @@ func noteSign(ctx context.Context, signs Signs, slice int, sign native.FanoutSig
 }
 
 type lookedAt struct {
-	signs bool
-	err   error
-	sign  *native.FanoutSign
-	found look.Compared
-	read  *reads
+	signs  bool
+	err    error
+	sign   *native.FanoutSign
+	found  look.Compared
+	read   *reads
+	second *secondRead
+	began  moment
 }
 
 func (c *core) watch() {
@@ -87,31 +88,39 @@ func (c *core) watch() {
 		return
 	}
 	c.watching = true
-	p, at := c.front.place(), c.front.m
-	stood, placed, noted := c.placedMessage, c.placedAt(), c.noted
+	c.readAgesAgain()
+	began := c.clock()
+	p, at := c.front.place(c.stretch.start.Seq), c.front.m
+	stood, placed, noted := c.placedMessage, c.placed, c.noted
+	var wrong *native.FanoutPlace
+	if c.stretch.wrong {
+		wrong = &c.stretch.found
+	}
 	c.workers.Add(1)
 	go func() {
 		defer c.workers.Done()
 		ctx, cancel := context.WithTimeout(c.ctx, lookTimeout)
 		defer cancel()
-		found := c.lookAgain(ctx, placed, stood)
+		found := c.lookAgain(ctx, placed, stood, readMessage{Known: look.Known{LogID: p.LogID, Seq: p.LogSeq, StoredAt: p.LogAt}, m: at}, wrong)
 		c.r.queue.put(func() {
-			found.signs = found.signs || c.noting || c.noted != noted
+			found.signs, found.began = found.signs || c.noting || c.noted != noted, began
 			c.watchEnds(p, at, found)
 		})
 	}()
 }
 
-func (c *core) placedAt() look.Place {
-	return look.Place{Known: look.Known{LogID: c.logID, Seq: c.placed.LogSeq, StoredAt: c.placed.LogAt}, EmptyAt: c.placed.EmptyAt}
+func (c *core) placedAt() look.Place { return placeOf(c.placed) }
+
+func placeOf(p native.FanoutPlace) look.Place {
+	return look.Place{Known: look.Known{LogID: p.LogID, Seq: p.LogSeq, StoredAt: p.LogAt}, EmptyAt: p.EmptyAt}
 }
 
-func (c *core) lookAgain(ctx context.Context, placed look.Place, stood *route.Message) lookedAt {
+func (c *core) lookAgain(ctx context.Context, placed native.FanoutPlace, stood *route.Message, own readMessage, wrong *native.FanoutPlace) lookedAt {
 	stands, err := signStands(ctx, c.d.State, c.stores)
 	if err != nil || stands {
 		return lookedAt{signs: stands, err: err}
 	}
-	at, err := c.d.Look.Place(ctx, placed)
+	at, err := c.d.Look.Place(ctx, placeOf(placed))
 	switch {
 	case err != nil:
 		return lookedAt{err: err}
@@ -121,10 +130,23 @@ func (c *core) lookAgain(ctx context.Context, placed look.Place, stood *route.Me
 		return lookedAt{sign: signOfPlace(placed, at.Store, stood)}
 	}
 	var read *reads
+	var second *secondRead
+	var unread error
 	found, err := c.d.Look.Compare(ctx, func(lead look.Lead) []look.Known {
+		second, unread = nil, nil
+		if wrong != nil && !lead.Young {
+			again, err := c.readAgain(ctx, *wrong)
+			second, unread = &again, err
+		}
 		read = c.readSoFar(ctx)
-		return read.due(lead)
+		due := read.due(lead)
+		if own.m != nil && !slices.Contains(due, own.Known) {
+			read.of[own.Known] = own
+			due = append(due, own.Known)
+		}
+		return due
 	})
+	err = errors.Join(err, unread)
 	switch {
 	case err != nil:
 		return lookedAt{err: err}
@@ -133,7 +155,7 @@ func (c *core) lookAgain(ctx context.Context, placed look.Place, stood *route.Me
 	case found.Verdict == look.Sign:
 		return lookedAt{sign: read.of[found.Known].sign()}
 	}
-	return lookedAt{found: found, read: read}
+	return lookedAt{found: found, read: read, second: second}
 }
 
 func (c *core) watchEnds(p native.FanoutPlace, at *route.Message, found lookedAt) {
@@ -152,10 +174,22 @@ func (c *core) watchEnds(p native.FanoutPlace, at *route.Message, found lookedAt
 	default:
 		c.unlooked = false
 		if c.signed != found.signs {
+			if c.signed {
+				c.ages = nil
+			}
 			c.signed = found.signs
 			slog.WarnContext(c.ctx, "fanout: the notes of a loss sign changed", "slice", c.cfg.Slice, "stands", found.signs)
 		}
 		if !c.signed {
+			if found.second != nil {
+				c.stretchRead(*found.second)
+			}
+			c.led = found.found.Lead.Leadership == c.goodLead
+			if !found.found.Lead.Young {
+				c.led, c.goodLead, c.lookedAt = true, found.found.Lead.Leadership, found.began
+				c.stretch.raise(ownStart(p, at, found.read))
+			}
+			p = c.stretch.place(p)
 			c.looked, c.lookedMessage = &p, at
 			c.reads.foundRight(found.found.Lead, found.read)
 			c.readToTheEnd(found.found.Store.Last)
@@ -208,7 +242,7 @@ func (c *core) causes() {
 	switch {
 	case c.signed:
 		cause = native.FanoutStopSignNote
-	case c.holed || c.unlooked || len(c.short) > 0:
+	case c.holed || c.unlooked || c.retrying || len(c.short) > 0:
 		cause = native.FanoutStopLossLook
 	}
 	if cause != c.stopCause {
@@ -239,11 +273,15 @@ func (c *core) judgeHole(h *logread.Hole) {
 		c.later(func() { c.judgeHole(h) })
 		return
 	}
-	at, stood := look.Place{Known: c.lastRead.Known}, c.lastRead.m
+	known, stood := c.lastRead.Known, c.lastRead.m
+	at := native.FanoutPlace{LogID: known.LogID, LogSeq: known.Seq, LogAt: known.StoredAt}
 	switch h.First - 1 {
 	case c.placed.LogSeq:
-		at, stood = c.placedAt(), c.placedMessage
+		at, stood = c.placed, c.placedMessage
 	case c.lastRead.Seq:
+	case c.stretch.start.Seq:
+		start := c.stretch.start
+		at, stood = native.FanoutPlace{LogID: start.LogID, LogSeq: start.Seq, LogAt: start.StoredAt}, nil
 	default:
 		c.later(func() { c.judgeHole(h) })
 		return
@@ -257,7 +295,7 @@ func (c *core) judgeHole(h *logread.Hole) {
 			c.r.queue.put(func() { c.readOn(h.First) })
 			return
 		}
-		found, err := c.d.Look.Place(ctx, at)
+		found, err := c.d.Look.Place(ctx, placeOf(at))
 		c.r.queue.put(func() {
 			switch {
 			case err == nil && found.Verdict == look.Uncounted:
@@ -276,13 +314,7 @@ func (c *core) judgeHole(h *logread.Hole) {
 }
 
 func (c *core) passHole(unread look.Range) {
-	passed := make(map[string]StoredList)
-	for name, s := range c.sessions {
-		if list, ok := s.listAt(c.applied); ok {
-			passed[name] = list
-		}
-	}
-	c.tellStoodStill(unread, passed)
+	c.tellStoodStill(unread)
 	c.readOn(unread.Last + 1)
 }
 
@@ -312,13 +344,13 @@ func (c *core) lost(name string, turn uint64) {
 		return
 	}
 	mark := look.Known{LogID: s.behind.mark.LogID, Seq: s.behind.mark.LogSeq}
-	placed, stood := c.placedAt(), c.placedMessage
+	placed, stood := c.placed, c.placedMessage
 	c.workers.Add(1)
 	go func() {
 		defer c.workers.Done()
 		ctx, cancel := context.WithTimeout(c.ctx, lookTimeout)
 		defer cancel()
-		found, err := c.d.Look.Mark(ctx, mark, placed)
+		found, err := c.d.Look.Mark(ctx, mark, placeOf(placed))
 		c.r.queue.put(func() {
 			switch {
 			case !s.owes(turn):
@@ -348,22 +380,22 @@ func (c *core) markAged(s *session, unread look.Range) {
 			}
 		})
 	}
+	if b.mark.NewSession == nil || s.servedIn(b.mark.Change) {
+		c.ask(s, b.owedSince(), unread.Last, goOn)
+		return
+	}
 	list, ok := s.listAt(max(c.applied, unread.Last))
 	if !ok {
 		goOn()
 		return
 	}
-	reason := native.FanoutGapStoodStill
-	if b.mark.NewSession != nil && !s.servedIn(b.mark.Change) {
-		reason = native.FanoutGapBeforeFirstCopy
-	}
-	gap := native.FanoutGap{Reason: reason, LastLostLogSeq: unread.Last, Since: look.NewJudge().RowLostSince(c.now())}
+	gap := native.FanoutGap{Reason: native.FanoutGapBeforeFirstCopy, LastLostLogSeq: unread.Last, Since: look.NewJudge().RowLostSince(c.now())}
 	o := c.ownGap(s, list, gap, route.Message{LogID: c.logID, Seq: unread.Last + 1}, nil)
 	if o == nil {
 		goOn()
 		return
 	}
-	o.own = false
+	o.own, o.byID = false, true
 	o.owed = &owing{of: b, left: 1, done: func(err error) {
 		if err == nil {
 			goOn()
@@ -374,8 +406,38 @@ func (c *core) markAged(s *session, unread look.Range) {
 	c.send(s)
 }
 
+// mayStop says whether a waiting slice can write its place, which makes the place look young: only while everything
+// that the place names is right, and nobody is owed a gap for its age or for another one's.
+func (s *Start) mayStop(ctx context.Context, cfg Config, d Takeover) (bool, error) {
+	ages, err := readAges(ctx, d.Kept, clockNow())
+	if err != nil {
+		return false, err
+	}
+	now := ages.began.wall
+	if _, asks := look.Unchecked(ages.written, now); asks || now.Sub(ages.written[cfg.Slice]) > look.LookHolds {
+		return false, nil
+	}
+	id, _ := look.ParseIdentity(s.Place.LogID)
+	judge, start := d.Look(Stores{Log: Store{Ancestry: look.Ancestry{Now: id}}}), lookStart(s.Place)
+	for _, place := range []look.Place{placeOf(s.Place), {Known: start}} {
+		if at, err := judge.Place(ctx, place); err != nil || at.Verdict != look.NoLoss {
+			return false, err
+		}
+	}
+	next, err := messageAt(ctx, d, start.Seq+1)
+	return err == nil && (next.Seq == 0 || now.Sub(time.Unix(0, next.StoredAt)) <= look.LookHolds), err
+}
+
 func (s *Start) await(ctx context.Context, cfg Config, d Takeover, cause string) error {
-	if s.placed && (s.Place.Stopped == nil || s.Place.Stopped.Cause != cause) {
+	says := s.Place.Stopped != nil && s.Place.Stopped.Cause == cause
+	may := false
+	if s.placed && !says {
+		var err error
+		if may, err = s.mayStop(ctx, cfg, d); err != nil {
+			slog.WarnContext(ctx, "fanout: whether a waiting slice can say why it stands is not known", "slice", cfg.Slice, "cause", cause, "error", err)
+		}
+	}
+	if may {
 		place := s.Place
 		place.Stopped = &native.FanoutStop{Cause: cause, Since: time.Now().UnixNano()}
 		if place.Began == nil {
@@ -388,7 +450,7 @@ func (s *Start) await(ctx context.Context, cfg Config, d Takeover, cause string)
 		case answer.Outcome == state.Refused:
 			return ErrClaimLost
 		case err == nil && answer.Outcome == state.Stored:
-			s.Place.Stopped = place.Stopped
+			s.Place.Stopped, s.written = place.Stopped, time.Now()
 		default:
 			slog.WarnContext(ctx, "fanout: a waiting slice cannot say why it stands", "slice", cfg.Slice, "cause", cause, "error", err)
 		}
@@ -474,35 +536,44 @@ func (s *Start) lookAtStart(ctx context.Context, cfg Config, d Takeover, judge L
 	return sign, err
 }
 
-func signOfPlace(at look.Place, log look.Bounds, m *route.Message) *native.FanoutSign {
-	known := at.Known
+func signOfPlace(p native.FanoutPlace, log look.Bounds, m *route.Message) *native.FanoutSign {
+	known := placeOf(p).Known
 	if known.Seq == 0 {
-		known.Seq, known.StoredAt = 1, cmp.Or(at.EmptyAt, log.At.UnixNano())
+		return signAt(look.Known{LogID: p.LogID, Seq: 1, StoredAt: cmp.Or(p.EmptyAt, log.At.UnixNano())}, "")
 	}
-	return signAt(known, "", m)
-}
-
-func signAt(known look.Known, write string, m *route.Message) *native.FanoutSign {
-	sign := &native.FanoutSign{Store: known.LogID, Seq: known.Seq, WriteID: write, StoredAt: known.StoredAt}
-	if write == "" {
-		sign.PublicationDigest = digestAt(known, m)
+	sign := signAt(known, digestOf(known, m))
+	if sign.PublicationDigest == "" && p.LookSum != "" {
+		sign.LookSum, sign.LookSeq, sign.LookAt = p.LookSum, p.LookSeq, millis(p.LookAt)
 	}
 	return sign
 }
 
-func digestAt(known look.Known, m *route.Message) string {
-	if m != nil && m.Seq == known.Seq {
-		var msgID string
-		if ids := m.Header[native.HeaderNatsMsgID]; len(ids) > 0 {
-			msgID = ids[0]
-		}
-		publication, _ := native.SourcePublicationID(msgID, known.LogID, known.Seq)
-		if digest, err := native.ComputePublicationDigest(native.StatedSender(m.Data), publication, m.Subject); err == nil {
-			return digest.String()
-		}
+func signAt(known look.Known, digest string) *native.FanoutSign {
+	return &native.FanoutSign{Store: known.LogID, Seq: known.Seq, PublicationDigest: digest, StoredAt: millis(known.StoredAt)}
+}
+
+func signOfList(known look.Known, write string) *native.FanoutSign {
+	sign := signAt(known, "")
+	sign.WriteID = write
+	return sign
+}
+
+func millis(at int64) uint64 { return uint64(at / 1e6) }
+
+func digestOf(known look.Known, m *route.Message) string {
+	if m == nil || m.Seq != known.Seq {
+		return ""
 	}
-	position := sha256.Sum256([]byte(native.PositionPublicationID(known.LogID, known.Seq).Text))
-	return hex.EncodeToString(position[:])
+	var msgID string
+	if ids := m.Header[native.HeaderNatsMsgID]; len(ids) > 0 {
+		msgID = ids[0]
+	}
+	publication, _ := native.SourcePublicationID(msgID, known.LogID, known.Seq)
+	digest, err := native.ComputePublicationDigest(native.StatedSender(m.Data), publication, m.Subject)
+	if err != nil {
+		return ""
+	}
+	return digest.String()
 }
 
 func bucketID(ctx context.Context, d Takeover) (string, error) {

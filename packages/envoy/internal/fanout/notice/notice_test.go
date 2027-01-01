@@ -31,6 +31,8 @@ type rig struct {
 	presence  map[string]time.Time
 	projects  map[string]string
 	refusing  bool
+	refuses   string
+	sent      []string
 	events    []string
 	messageID []string
 }
@@ -59,10 +61,11 @@ func (r *rig) Newest(_ context.Context, session string) (time.Time, error) {
 }
 
 func (r *rig) Project(session string) (string, bool, error) {
-	if project := r.projects[session]; project != "" {
-		return project, false, nil
+	project, isNamed := r.projects[session]
+	if !isNamed {
+		project = "INFRA"
 	}
-	return "INFRA", false, nil
+	return project, project == "SECRET", nil
 }
 
 func (r *rig) WakeOwed(Copy) {}
@@ -80,7 +83,8 @@ func (r *rig) Failed(error) {}
 
 func (r *rig) PublishMsg(_ context.Context, msg *nats.Msg, _ ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
 	r.messageID = append(r.messageID, msg.Header.Get(jetstream.MsgIDHeader))
-	if r.refusing {
+	r.sent = append(r.sent, msg.Subject)
+	if r.refusing || msg.Subject == r.refuses {
 		return nil, jetstream.ErrNoStreamResponse
 	}
 	return &jetstream.PubAck{}, nil
@@ -150,6 +154,7 @@ func TestAnUnreadCopyWakesItsSessionOnceForEachAbsence(t *testing.T) {
 
 func TestARefusedWakeIsSentAgainUnderItsIDUntilItIsAccepted(t *testing.T) {
 	r := newRig(time.Time{})
+	r.projects["ses_a"] = "SECRET"
 	r.copyAt(0, 7)
 	r.refusing = true
 	r.steps[80*time.Second] = func() { r.refusing = false }
@@ -166,6 +171,7 @@ func TestARefusedWakeIsSentAgainUnderItsIDUntilItIsAccepted(t *testing.T) {
 
 func TestAWakeIsDoneWhenNothingWaitsAnyMore(t *testing.T) {
 	r := newRig(time.Time{})
+	r.projects["ses_a"] = "SECRET"
 	r.copyAt(0, 7)
 	r.refusing = true
 	r.steps[62*time.Second] = func() { r.NothingWaits("ses_a") }
@@ -301,6 +307,41 @@ func TestTheLooksAtManySessionsShareOneTimerAndABoundedNumberOfReads(t *testing.
 	}
 }
 
+func TestAWakeGoesToTheLanesOfItsProjectAndAgainOnlyToTheOneThatRefused(t *testing.T) {
+	const shared, project, private = "notifications.legion.wake", "notifications.legion.infra.wake", "private.SECRET.notifications.legion.wake"
+	for name, c := range map[string]struct {
+		project, refuses string
+		want             []string
+	}{
+		"public":                            {"INFRA", "", []string{shared, project}},
+		"public-shared-lane-refused-once":   {"INFRA", shared, []string{shared, project, shared}},
+		"public-projects-lane-refused-once": {"INFRA", project, []string{shared, project, project}},
+		"private":                           {"SECRET", "", []string{private}},
+		"no-project":                        {"", "", []string{shared}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(time.Time{})
+			r.projects["ses_a"], r.refuses = c.project, c.refuses
+			r.copyAt(0, 7)
+			r.steps[62*time.Second] = func() { r.refuses = "" }
+			r.run(2 * time.Minute)
+			if !slices.Equal(r.sent, c.want) {
+				t.Fatalf("sent on %q, want %q", r.sent, c.want)
+			}
+			ids := map[string]string{}
+			for i, lane := range r.sent {
+				if before, isAgain := ids[lane]; isAgain && before != r.messageID[i] {
+					t.Errorf("the second try on %s has the id %s, want %s again", lane, r.messageID[i], before)
+				}
+				ids[lane] = r.messageID[i]
+			}
+			if len(ids) == 2 && ids[shared] == ids[project] {
+				t.Errorf("both lanes' messages have the id %s, so the log drops the second", ids[shared])
+			}
+		})
+	}
+}
+
 func TestAProjectThatHasNoLaneKeepsTheWakeOwed(t *testing.T) {
 	r := newRig(time.Time{})
 	r.copyAt(0, 7)
@@ -309,7 +350,7 @@ func TestAProjectThatHasNoLaneKeepsTheWakeOwed(t *testing.T) {
 	if events, want := r.run(10*time.Minute), []string{"wake done ses_a at 1m10s"}; !slices.Equal(events, want) {
 		t.Fatalf("%q, want %q", events, want)
 	}
-	if len(r.messageID) != 1 || !strings.HasPrefix(r.messageID[0], "legion.wake.fanout.ses_a.") {
-		t.Fatalf("messages %q, want the one wake once the project has a lane", r.messageID)
+	if len(r.messageID) != 2 || !strings.HasPrefix(r.messageID[0], "legion.wake.fanout.ses_a.") {
+		t.Fatalf("messages %q, want the one wake on its two lanes once the project has one", r.messageID)
 	}
 }
