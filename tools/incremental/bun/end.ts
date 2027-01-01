@@ -3,6 +3,7 @@
 // the memory of the process, so the recorder does not see that this file used it too.
 import { afterAll } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
+import { isAsGiven } from "./hear";
 import { BETWEEN, RUN, type Run, type Told } from "./told";
 
 const run: Run | undefined = Reflect.get(globalThis, RUN);
@@ -14,7 +15,7 @@ if (run) {
       for (let at = marks.indexOf(1); at >= 0; at = marks.indexOf(1, at + 1)) functions.push(at);
       ran.push([module, functions]);
     });
-    const said: Told = { modules: Object.keys(require.cache), ran, places: run.places };
+    const said: Told = { modules: Object.keys(require.cache), ran, places: run.places.has("all") || !isAsGiven() ? "all" : [...run.places], asks: [...run.asks.values()] };
     if (run.mark) {
       existsSync(`${run.mark}/end/${run.unit}`);
       existsSync(`${run.mark}/begin/${BETWEEN}`);

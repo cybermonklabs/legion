@@ -5,12 +5,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import { type ModuleFacts, readModule, withMarks } from "./module-facts";
-import { MARKS_GLOBAL } from "./told";
+import { MARKS_GLOBAL, type Places } from "./told";
 import { WhatCounts } from "./what-counts";
 
 type Files = Record<string, string>;
 /** The functions that ran in each module that was loaded, and whether code took a piece of the program's own text. */
-type Ran = { ran: Map<string, string[]>; places: boolean };
+type Ran = { ran: Map<string, string[]>; places: Places };
 // Most cases start Bun twice.
 setDefaultTimeout(60_000);
 let scratch = "";
@@ -20,7 +20,7 @@ beforeAll(() => {
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 function factsOf(files: Files): Map<string, ModuleFacts> {
-  return new Map(Object.entries(files).flatMap(([path, source]) => (path.startsWith("node_modules/") ? [] : [[path, readModule(path, source)]])));
+  return new Map(Object.entries(files).flatMap(([path, source]) => (path.startsWith("node_modules/") || !/\.[jt]sx?$/.test(path) ? [] : [[path, readModule(path, source)]])));
 }
 
 function keyOf(files: Files, { ran, places }: Ran, entries = ["main.ts"]): string {
@@ -44,19 +44,19 @@ function run(files: Files, isMarked = true, entries = ["main.ts"]): Ran & { said
   });
   writeFileSync(
     join(at, "begin.ts"),
-    `import { hearTexts } from ${JSON.stringify(join(import.meta.dir, "hear.ts"))};
-     let places = false;
-     if (${isMarked}) hearTexts(() => { places = true; });
+    `import { hearTexts, isAsGiven } from ${JSON.stringify(join(import.meta.dir, "hear.ts"))};
+     const places = new Set();
+     if (${isMarked}) hearTexts((of) => { for (const one of [of].flat()) places.add(one); });
      globalThis.${MARKS_GLOBAL} = Array.from({ length: ${paths.length} }, () => []);
-     process.on("exit", () => console.log("\\n@" + JSON.stringify({ places, loaded: Object.keys(require.cache), ran: globalThis.${MARKS_GLOBAL}.map((of) => Object.keys(of).map(Number)) })));`
+     process.on("exit", () => console.log("\\n@" + JSON.stringify({ places: places.has("all") || !isAsGiven() ? "all" : [...places], loaded: Object.keys(require.cache), ran: globalThis.${MARKS_GLOBAL}.map((of) => Object.keys(of).map(Number)) })));`
   );
   const got = Bun.spawnSync([process.execPath, ...["begin.ts", ...entries.slice(0, -1)].flatMap((one) => ["--preload", `./${one}`]), entries.at(-1)!], { cwd: at, env: { PATH: process.env.PATH ?? "" } });
   const text = `${got.stdout}`;
   const split = text.lastIndexOf("\n@");
-  const { places, loaded, ran: marks }: { places: boolean; loaded: string[]; ran: number[][] } = JSON.parse(text.slice(split + 2));
+  const { places, loaded, ran: marks }: { places: Places; loaded: string[]; ran: number[][] } = JSON.parse(text.slice(split + 2));
   return {
     said: `${got.exitCode} ${text.slice(0, split)}`.replaceAll(at, ""),
-    places,
+    places: places === "all" ? places : places.map((path) => path.slice(at.length + 1)),
     ran: new Map(paths.flatMap((path, i) => (loaded.includes(join(at, path)) && facts.has(path) ? [[path, marks[i]!.map((id) => facts.get(path)!.functions[id]!.name)]] : []))),
   };
 }
@@ -307,6 +307,14 @@ const BODY: Edit[] = [["boom.ts", "a + 1", "a + 2"]];
 const TEXTS: Record<string, [files: Files, edits: Edit[]]> = {
   "a line above an error whose stack is read": [spoken("boom().stack", ""), LINE],
   "a line above an error whose stack is read by a name in brackets": [spoken('boom()["stack"]', ""), LINE],
+  "a line above an error in a module with brackets and spaces in its name": [
+    { "main.ts": 'import { boom } from "./a (b) c";\nconsole.log(boom().stack);\n', "a (b) c.ts": spoken("", "")["boom.ts"]! },
+    [["a (b) c.ts", "// A comment.", "// A comment\n// of two lines."]],
+  ],
+  "a line above an error whose stack the program writes itself": [
+    { ...spoken("boom().stack", 'import "./form";\n'), "form.ts": "Error.prepareStackTrace = (_, calls) => calls.map((call) => call.getLineNumber()).join();\n" },
+    LINE,
+  ],
   "a line above an error whose stack is taken apart": [spoken("at(boom())", "function at(error: Error) {\n  const { stack } = error;\n  return stack;\n}\n"), LINE],
   "a line above an error whose stack is a parameter": [spoken("at(boom())", "function at({ message, stack: where }: Error) {\n  return message + where;\n}\n"), LINE],
   "a line above an error that Bun shows": [spoken("Bun.inspect(boom())", ""), LINE],
@@ -331,6 +339,22 @@ const TEXTS: Record<string, [files: Files, edits: Edit[]]> = {
   "a method of a class whose text is taken": [spoken("Kind.toString()", ""), [["boom.ts", "this.size + by", "this.size - by"]]],
 };
 const MOMENTS: Record<string, [files: Files, edits: Edit[]]> = {
+  "a comment that says the text is for Bun as it stands": [
+    { "main.ts": 'import { one } from "./one";\nconsole.log(one);\n', "one.ts": "// A comment.\nexport const one: number = 1;\n" },
+    [["one.ts", "// A comment.", "// @bun"]],
+  ],
+  "a comment that says the text is CommonJS for Bun": [
+    { "main.ts": 'import { one } from "./one";\nconsole.log(one);\n', "one.js": "// A comment.\nexport const one = 1;\n" },
+    [["one.js", "// A comment.", "// @bun @bun-cjs"]],
+  ],
+  "the first export of a module that was CommonJS": [
+    { "main.ts": 'import "./one";\n', "one.js": "console.log(typeof module);\n" },
+    [["one.js", "console", "export {};\nconsole"]],
+  ],
+  "a comment far before a call, by which Bun leaves it out": [
+    { "main.ts": `const say = () => console.log("said");\n/* A comment. */ /* ${"long ".repeat(80)} */ say();\nexport {};\n` },
+    [["main.ts", "/* A comment. */", "/* @__PURE__ */"]],
+  ],
   "a module that an import() loads, where other code can take anything": [
     {
       "main.ts": `import { createRequire } from "node:module";
@@ -378,6 +402,54 @@ export {};
     [["taker.ts", "export", 'import "./changer";\nexport']],
   ],
 };
+// Statements that look as if they did nothing when their module loads, though nobody uses what they declare.
+const silent = (before: string, after: string, rest: Files = {}): [Files, Edit[]] => [{ "main.ts": `${before}console.log("main");\nexport {};\n`, ...rest }, [["main.ts", before, after]]];
+const TELLS = "class {\n  constructor(list: unknown) {\n    console.log(JSON.stringify(list));\n  }\n}";
+const SILENT: Record<string, [files: Files, edits: Edit[]]> = {
+  "a list that is no list of pairs": silent("const spare = new Map([]);\n", "const spare = new Map([1]);\n"),
+  "a list with a hole where a pair has to be": silent("const spare = new Map([]);\n", "const spare = new Map([,]);\n"),
+  "a key that a WeakMap does not take": silent("const spare = new WeakMap([]);\n", "const spare = new WeakMap([[1, 2]]);\n"),
+  "a value that a WeakSet does not take": silent("const spare = new WeakSet([]);\n", "const spare = new WeakSet([1]);\n"),
+  "a number that an operator does not take": silent("const spare = +1;\n", "const spare = +1n;\n"),
+  "what an imported class with the name of a collection gets": silent('import { Map } from "./own";\nconst spare = new Map([[1, 2]]);\n', 'import { Map } from "./own";\nconst spare = new Map([[1, 3]]);\n', {
+    "own.ts": `export const Map = ${TELLS};\n`,
+  }),
+  "a variable in a block that hides a collection": silent("const spare = new Set([]);\n", "const spare = new Set([]);\nif (spare) {\n  var Set = Array;\n}\n"),
+  "what a collection gets that another module put in the place of the engine's": silent('import "./other";\nconst spare = new Map([[1, 2]]);\n', 'import "./other";\nconst spare = new Map([[1, 3]]);\n', {
+    "other.ts": `Object.assign(globalThis, { Map: ${TELLS} });\n`,
+  }),
+  "what a collection gets that stood there for a while": silent('import "./other";\nconst spare = new Map([[1, 2]]);\nimport "./back";\n', 'import "./other";\nconst spare = new Map([[1, 3]]);\nimport "./back";\n', {
+    "other.ts": `const { Map: own } = globalThis;\nglobalThis.Map = ${TELLS} as never;\nqueueMicrotask(() => {\n  globalThis.Map = own;\n});\n`,
+    "back.ts": "export {};\n",
+  }),
+  "what a changed method of a collection gets": silent('import "./other";\nconst spare = new Set([1]);\n', 'import "./other";\nconst spare = new Set([2]);\n', {
+    "other.ts": "Set.prototype.add = function (one) {\n  console.log(one);\n  return this;\n};\n",
+  }),
+  "a comment by which Bun leaves out a call": silent('console.log("one");\n', '/* @__PURE__ */ console.log("one");\n'),
+  "a comment in a function by which Bun leaves out a call": [
+    { "main.ts": 'function one() {\n  console.log("one");\n}\none();\nexport {};\n' },
+    [["main.ts", "  console", "  // #__PURE__\n  console"]],
+  ],
+  "a name that is `__proto__`": [
+    { "main.ts": 'import { __proto__ as it } from "./names";\nconsole.log(it);\n', "names.ts": "const one = 1;\nconst two = 2;\nconsole.log(typeof two);\nexport { one as __proto__ };\n" },
+    [["names.ts", "one as", "two as"]],
+  ],
+  "the value at the end of many re-exports": [
+    {
+      "main.ts": 'import { far } from "./far0";\nconsole.log(far);\n',
+      ...Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`far${i}.ts`, `export { far } from "./far${i + 1}";\n`])),
+      "far40.ts": "export const far = 1;\n",
+    },
+    [["far40.ts", "far = 1", "far = 2"]],
+  ],
+  "a decorator of a parameter": [
+    {
+      "tsconfig.json": '{ "compilerOptions": { "experimentalDecorators": true } }',
+      "main.ts": 'const log = (word: string) => {\n  console.log(word);\n  return () => {};\n};\nclass Spare {\n  one(@log("one") given: number) {\n    return given;\n  }\n}\nconsole.log("main");\nexport {};\n',
+    },
+    [["main.ts", '@log("one")', '@log("two")']],
+  ],
+};
 // Where Bun shows an error it quotes lines of the program, with the marks in them.
 test.each(Object.entries(TEXTS).filter(([name]) => !name.endsWith("Bun shows")))("marks do not show in a program that says %s", (_, [files]) => {
   const columns = /:\d+\)?$/gm;
@@ -389,7 +461,7 @@ test.each([
 ])("%s does not make every byte count", (_, say) => {
   const files = spoken(say, "");
   const { said, ...ran } = run(files);
-  expect(ran.places).toBe(false);
+  expect(ran.places).toEqual([]);
   const after = edited(files, LINE);
   expect(keyOf(after, ran)).toBe(keyOf(files, ran));
 });
@@ -428,7 +500,7 @@ test("one name that comes over two ways from one module is no doubt", () => {
   const after = edited(files, [["second.ts", "", "export const spare = 1;\n"]]);
   expect(keyOf(after, ran)).toBe(keyOf(files, ran));
 });
-test.each(Object.entries({ ...NAMES, ...ELSEWHERE, ...UNUSED, ...TEXTS, ...MOMENTS }))("the key changes after an edit of %s", (_, [before, edits]) => {
+test.each(Object.entries({ ...NAMES, ...ELSEWHERE, ...UNUSED, ...TEXTS, ...MOMENTS, ...SILENT }))("the key changes after an edit of %s", (_, [before, edits]) => {
   const { said, ...ran } = run(before);
   const after = edited(before, edits);
   expect(run(after).said).not.toBe(said);
@@ -449,6 +521,16 @@ test("the functions that ran are the ones that ran", () => {
     "effects.ts": [],
     "note.ts": ["/note~0"],
   });
+});
+
+test("a stack makes only those modules count by every byte that stand on it", () => {
+  const files = spoken("boom().stack, spare(1)", 'import { other } from "./other";\nother();\n');
+  files["other.ts"] = "// A comment.\nexport function other() {\n  return 1;\n}\n";
+  const ran = run(files);
+  expect(ran.places.length, `${ran.places}`).toBe(2);
+  const key = keyOf(files, ran);
+  expect(keyOf(edited(files, [["other.ts", "// A comment.", "// A comment\n// of two lines."]]), ran)).toBe(key);
+  expect(keyOf(edited(files, LINE), ran)).not.toBe(key);
 });
 
 const PRELOADED: Files = {
@@ -498,6 +580,6 @@ test("where a package leads counts for code that uses it", () => {
     "node_modules/pack/index.js": 'export const name = "pack";\n',
   };
   const ran = run(before);
-  const key = (leads: string) => new WhatCounts(factsOf(before), () => null, () => leads).key(["main.ts"], ran.ran, false).key;
+  const key = (leads: string) => new WhatCounts(factsOf(before), () => null, () => leads).key(["main.ts"], ran.ran, []).key;
   expect(key("node_modules/pack/index.js")).not.toBe(key("web/node_modules/pack/index.js"));
 });

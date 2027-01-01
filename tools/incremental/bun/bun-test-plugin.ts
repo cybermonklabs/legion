@@ -121,6 +121,19 @@ function testFiles(): string[] {
   return [...new Set(found)].sort();
 }
 
+/** What a test file asked for by names that no text shows, with no path that only this checkout has. */
+function asksOf(asks: Told["asks"]): Used["asks"] {
+  const found = new Map<string, [string, string]>();
+  for (const [path, asked] of asks) {
+    const dir = path.endsWith("/");
+    const from = below(path);
+    const whole = asked.startsWith("file://") ? Bun.fileURLToPath(asked.replace(/[?#].*$/s, "")) : asked;
+    const name = whole.startsWith(`${ROOT}/`) ? `./${relative(dir ? path : dirname(path), whole)}` : whole;
+    if (!project.shows(from, name)) found.set(`${from}\0${name}`, [from, name]);
+  }
+  return [...found].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, one]) => one);
+}
+
 const pack = (value: unknown) => deflateRawSync(JSON.stringify(value)).toString("base64url");
 const unpack = (text: string) => JSON.parse(inflateRawSync(Buffer.from(text, "base64url")).toString());
 
@@ -344,7 +357,7 @@ async function run(id: number, units: string[]) {
     const ran = new Map((said?.ran ?? []).map(([module, functions]) => [marked[module]!.path, functions.map((at) => marked[module]!.facts.functions[at]!.name)]));
     for (const path of ran.keys()) loaded.add(join(ROOT, path));
     const own = [...loaded].map(below).filter(isModule).sort();
-    const used: Used = { ran: own.map((path) => [path, ran.get(path) ?? null]), places: said?.places ?? false };
+    const used: Used = { ran: own.map((path) => [path, ran.get(path) ?? null]), places: typeof said?.places === "object" ? said.places.map(below).filter((path) => ran.has(path)).sort() : "all", asks: asksOf(said?.asks ?? []) };
     // The marks tell what of a module counts. Of everything else, the content does.
     const files = new Set([...loaded].filter((path) => !ran.has(below(path))).concat(settingsAbove(loaded), SETTINGS));
     return { unit, said, cases: results.get(unit), files, used };

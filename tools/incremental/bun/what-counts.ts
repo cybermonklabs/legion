@@ -7,6 +7,7 @@
 // shows counts whole: nothing here says what was taken from it. Where code took a piece of the program's own text, a stack or a function
 // as text, every byte of the modules that were loaded counts.
 import { type ModuleFacts, PLACES, type Target } from "./module-facts";
+import type { Places } from "./told";
 
 /** The module that a name in an import leads to from a module; null where it is none of the project's own. */
 export type LeadsTo = (from: string, specifier: string) => string | null;
@@ -74,7 +75,7 @@ export class WhatCounts {
   }
 
   /** What counts for a test file: `entries` are loaded in this order, and `ran` has each module that was loaded, and its functions that ran. */
-  #count(entries: string[], ran: Map<string, string[]>, places: boolean): Counted {
+  #count(entries: string[], ran: Map<string, string[]>, places: Places): Counted {
     const counted = new Set<number>();
     const open: number[] = [];
     const count = (part: number) => {
@@ -126,7 +127,7 @@ export class WhatCounts {
         for (const next of this.#edgesOf(part)) count(next);
         if (module < 0) continue;
         for (const mention of mentions) {
-          if (mention === PLACES) places = true;
+          if (mention === PLACES) places = "all";
           else if (mention === EVERYTHING) isAnyTaken = true;
           else if (mention.startsWith("import(")) {
             const to = this.#leadsTo(this.#paths[module]!, mention.slice(7, -1));
@@ -153,13 +154,17 @@ export class WhatCounts {
         follow();
       }
     }
-    if (places) for (const module of loaded) count(this.#other(`every byte ${this.#paths[module]} ${this.#facts[module]!.text}`));
+    for (const module of loaded) {
+      const { isCommon, takenAs } = this.#facts[module]!;
+      if (isCommon || takenAs.length) count(this.#other(`taken as ${this.#paths[module]} ${JSON.stringify([isCommon, takenAs])}`));
+      if (places === "all" || places.includes(this.#paths[module]!)) count(this.#other(`every byte ${this.#paths[module]} ${this.#facts[module]!.text}`));
+    }
     return { order, parts: counted, isAnyTaken };
   }
 
-  /** The key of a test file: it changes where something that counts for it does. `places` says that code took a piece of the program's text.
+  /** The key of a test file: it changes where something that counts for it does. `places` says of which modules code took a piece of the text.
    *  `isAnyTaken` says that code which counts makes the name of a module in the run. */
-  key(entries: string[], ran: Map<string, string[]>, places: boolean): { key: string; isAnyTaken: boolean } {
+  key(entries: string[], ran: Map<string, string[]>, places: Places): { key: string; isAnyTaken: boolean } {
     const { order, parts: counted, isAnyTaken } = this.#count(entries, ran, places);
     const hash = new Bun.CryptoHasher("sha256");
     hash.update(`${entries.join("\n")}\n\n`);
@@ -178,7 +183,7 @@ export class WhatCounts {
   }
 
   /** The same for a person: each part that counts, and its digest. */
-  list(entries: string[], ran: Map<string, string[]>, places: boolean): Map<string, string> {
+  list(entries: string[], ran: Map<string, string[]>, places: Places): Map<string, string> {
     const { order, parts } = this.#count(entries, ran, places);
     const found = new Map([["the order in which modules are loaded", [...order].join(" ")]]);
     for (const part of parts) {
@@ -339,35 +344,38 @@ export class WhatCounts {
     return Object.hasOwn(imports, name) ? this.#exported(module, imports[name]!) : [];
   }
 
-  #exported(from: number, { from: specifier, name }: Target, depth = 0): number[] {
+  /** `way` has the names of modules that led here. */
+  #exported(from: number, { from: specifier, name }: Target, way: string[] = []): number[] {
     const module = this.#own(from, specifier);
     if (module === null) return [this.#other(`of ${this.#outOf(from, specifier)}: ${name}`)];
-    if (depth > 30) return [this.#other(`deep ${name}`)];
-    if (name === "*") return this.#everyName(module, depth);
+    const step = `${this.#paths[module]} ${name}`;
+    if (way.includes(step)) return [this.#other(`back to ${step}`)];
+    way = [...way, step];
+    if (name === "*") return this.#everyName(module, way);
     const { exports, stars } = this.#facts[module]!;
-    if (Object.hasOwn(exports, name)) return this.#given(module, name, depth);
+    if (Object.hasOwn(exports, name)) return this.#given(module, name, way);
     const found = stars.flatMap((star) => {
       const to = name === "default" ? null : this.#own(module, star);
-      return to !== null && this.#originsOf(to, name).size ? this.#exported(module, { from: star, name }, depth + 1) : [];
+      return to !== null && this.#originsOf(to, name).size ? this.#exported(module, { from: star, name }, way) : [];
     });
     return found.length ? [...new Set(found)] : [this.#other(`missing ${this.#paths[module]} ${name}`)];
   }
 
   /** What a module gives to one that takes it whole: each name and what it leads to. */
-  #everyName(module: number, depth = 0): number[] {
+  #everyName(module: number, way: string[] = []): number[] {
     const { exports, stars } = this.#facts[module]!;
-    const names = Object.keys(exports).sort().map((name) => ({ name, to: this.#given(module, name, depth) }));
+    const names = Object.keys(exports).sort().map((name) => ({ name, to: this.#given(module, name, way) }));
     const said = names.map(({ name, to }) => `${name}=${to.map((part) => this.#nameOf(part)).join("+")}`);
     return [
       this.#other(`names ${this.#paths[module]} ${said.join()}`),
       ...names.flatMap(({ to }) => to),
-      ...stars.flatMap((star) => this.#exported(module, { from: star, name: "*" }, depth + 1)),
+      ...stars.flatMap((star) => this.#exported(module, { from: star, name: "*" }, way)),
     ];
   }
 
-  #given(module: number, name: string, depth: number): number[] {
+  #given(module: number, name: string, way: string[]): number[] {
     const given = this.#facts[module]!.exports[name]!;
-    return "from" in given ? this.#exported(module, given, depth + 1) : this.#named(module, given.local);
+    return "from" in given ? this.#exported(module, given, way) : this.#named(module, given.local);
   }
 
   #edgesOf(part: number): number[] {

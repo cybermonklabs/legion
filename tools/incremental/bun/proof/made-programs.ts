@@ -10,10 +10,10 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { hearTexts } from "../hear";
+import { hearAsks, hearTexts } from "../hear";
 import { type ModuleFacts, readModule, withMarks } from "../module-facts";
 import { Project } from "../project";
-import { MARKS_GLOBAL } from "../told";
+import { MARKS_GLOBAL, type Places } from "../told";
 import { WhatCounts } from "../what-counts";
 
 type Kind = "value" | "variable" | "object" | "function" | "async" | "generator" | "class" | "enum" | "map" | "nothing";
@@ -318,6 +318,7 @@ function textOf(module: Module): string {
 }
 
 const EDITS = [
+  "a comment that lets Bun leave out a call", "a list that does not fit",
   "a literal", "a name for another name", "a definition anew", "a definition of another kind", "two items change places", "an item goes", "a new item", "two imports change places", "another name from the same module",
   "the same name from another module", "two exports change places", "a re-export leads elsewhere", "another order of imports", "one more module is loaded", "a name is hidden", "an export goes", "a comment and a type", "a name is put into an object",
 ];
@@ -419,6 +420,18 @@ function edit(r: Chance, modules: Program): string | null {
         one.text = next;
         return true;
       }
+      case "a comment that lets Bun leave out a call": {
+        const next = one && inText(one.text, /(?<![.\w])(?:log|call|num|new \w+|[a-j])\(/g, (was) => `/* @__PURE__ */ ${was}`);
+        if (!next) return false;
+        one.text = next;
+        return true;
+      }
+      case "a list that does not fit": {
+        const next = one && inText(one.text, /new Map\(\[/g, (was) => `${was}${r.of(["1, ", "[], ", ", ", "{}, ", '"s1", '])}`);
+        if (!next) return false;
+        one.text = next;
+        return true;
+      }
       case "an export goes":
         if (!module.exports.length) return false;
         module.exports.splice(r.below(module.exports.length), 1);
@@ -486,10 +499,18 @@ Object.assign(globalThis, {
   call: (value: unknown, given: unknown) => (typeof value === "function" && !/^[A-Z]/.test(value.name) ? Reflect.apply(value, { k: 1 }, [given]) : value),
 });
 
-let places = false;
+let places: Places = [];
 hearTexts(() => {
-  places = true;
+  places = "all";
 });
+/** The directory of the program that runs, its modules, and by which names it asked for some where no text shows it. */
+let running: { at: string; paths: string[]; asks: [string, string][] } = { at: "", paths: [], asks: [] };
+hearAsks(
+  (module) => join(running.at, running.paths[module]!),
+  (from, name) => {
+    if (from.startsWith(`${running.at}/`)) running.asks.push([from.slice(running.at.length + 1), name]);
+  },
+);
 
 process.on("unhandledRejection", (error) => void said.push(`rejected: ${show(error)}`));
 
@@ -506,7 +527,7 @@ Bun.plugin({
     });
   },
 });
-type Ran = { text: string; ran: Map<string, string[]>; places: boolean };
+type Ran = { text: string; ran: Map<string, string[]>; places: Places; asks: [string, string][] };
 /** The modules that are loaded, one after the other: in a third of the programs one or two others come before the first module, as preloads do. */
 function entriesOf(seed: number, modules: Program): string[] {
   const r = new Chance(seed * 7 + 3);
@@ -535,7 +556,8 @@ async function run(modules: Program, entries: string[], facts: Map<string, Modul
   const at = layOut(modules, files, (module, i) => (facts ? withMarks(textOf(module), facts.get(module.path)!, i) : textOf(module)));
   said.length = 0;
   ticks = 0;
-  places = false;
+  places = [];
+  running = { at, paths: modules.map(({ path }) => path), asks: [] };
   asked.clear();
   try {
     for (const entry of entries) await import(join(at, entry));
@@ -556,22 +578,22 @@ async function run(modules: Program, entries: string[], facts: Map<string, Modul
   }
   for (const path of Object.keys(require.cache)) if (path.startsWith(`${at}/`)) delete require.cache[path];
   rmSync(at, { recursive: true, force: true });
-  return { text, ran, places };
+  return { text, ran, places, asks: running.asks };
 }
 
 const factsOf = (modules: Program) => new Map(modules.map((module) => [module.path, readModule(module.path, textOf(module))]));
-const keyOf = (entries: string[], facts: Map<string, ModuleFacts>, { ran, places }: { ran: Map<string, string[]>; places: boolean }) =>
+const keyOf = (entries: string[], facts: Map<string, ModuleFacts>, { ran, places }: { ran: Map<string, string[]>; places: Places }) =>
   new WhatCounts(facts, (_, name) => (name.startsWith("./") && facts.has(name.slice(2)) ? name.slice(2) : null), () => "elsewhere").key(entries, ran, places).key;
 /** The control that leaves out what other code mentions. */
 const bare = (facts: Map<string, ModuleFacts>) =>
   new Map([...facts].map(([path, one]) => [path, { ...one, functions: one.functions.map((part) => ({ ...part, mentions: [] })), statements: one.statements.map((part) => ({ ...part, mentions: [] })) }]));
 
 /** The key as the plug-in makes it from what stands in a directory. The control takes it that imports lead where they led before. */
-function keyOfFiles(modules: Program, entries: string[], files: Files | undefined, { ran, places }: Ran): { key: string; control: string } {
+function keyOfFiles(modules: Program, entries: string[], files: Files | undefined, { ran, places, asks }: Ran): { key: string; control: string } {
   const at = layOut(modules, files);
   const project = new Project(at, entries.slice(0, -1), null);
   project.look(["m0.ts"]);
-  const { answer } = project.key("m0.ts", { ran: [...ran].sort(([a], [b]) => (a < b ? -1 : 1)), places });
+  const { answer } = project.key("m0.ts", { ran: [...ran].sort(([a], [b]) => (a < b ? -1 : 1)), places, asks });
   const facts = new Map(modules.filter(({ path }) => existsSync(join(at, path))).map(({ path }) => [path, readModule(path, readFileSync(join(at, path), "utf8"))]));
   const control = new WhatCounts(facts, (_, name) => (/^\.\/m\d$/.test(name) ? `${name.slice(2)}.ts` : null), () => "elsewhere").key(entries, ran, places).key;
   rmSync(at, { recursive: true, force: true });

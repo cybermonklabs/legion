@@ -243,6 +243,10 @@ const TESTS: Record<string, string> = {
   import: asks("await import(`../src/far/${name}`)"),
   require: asks("require(`../src/far/${name}`)"),
   resolve: asks("Bun.resolveSync(`./${name}`, `${import.meta.dir}/../src/far`)"),
+  meta: asks("import.meta.resolveSync(`../src/far/${name}`)"),
+  created: asks("createRequire(`${import.meta.dir}/../src/far/x.js`)(`./${name}`)").replace("const name", 'import { createRequire } from "node:module";\nconst name'),
+  whole: asks("await import(`${import.meta.dir}/../src/far/${name}.ts?${Math.random()}`)"),
+  nowhere: asks("await import(`../nowhere/${name}`)"),
   list: `${imports}import { readdirSync } from "node:fs";\ntest("is", () => expect(readdirSync(\`\${import.meta.dir}/../src/far\`)).toEqual(["there.ts"]));\n`,
   glob: `${imports}test("is", async () => expect(await Array.fromAsync(new Bun.Glob("*").scan(\`\${import.meta.dir}/../src/far\`))).toEqual(["there.ts"]));\n`,
 };
@@ -291,7 +295,11 @@ const COME_AND_GO: Record<string, { to: Edit["to"]; fails: string[] }> = {
   "settings that others take over": { to: { "app/base.json": '{"compilerOptions":{"paths":{"@/*":["./src/far/*"],"~/*":["./src/second/*"]}}}', ...FAR }, fails: ["alias", "list", "glob"] },
   "a nearer package": { to: { "app/node_modules/pkg/index.js": 'exports.is = "nearer";' }, fails: ["pkg", "useful"] },
   "a package beside the module that asks for it": { to: { "app/src/node_modules/pkg/index.js": 'exports.is = "nearest";' }, fails: ["useful"] },
-  "a module that was missing": { to: { "app/src/far/later.ts": is("later") }, fails: ["import", "require", "resolve", "list", "glob"] },
+  "a module that was missing": {
+    to: { "app/src/far/later.ts": is("later") },
+    fails: ["import", "require", "resolve", "meta", "created", "whole", "list", "glob"],
+  },
+  "a module that was missing, in a directory that was missing": { to: { "app/nowhere/later.ts": is("later") }, fails: ["nowhere"] },
   "another ending beside a module that only the run shows": { to: { "app/src/hidden.tsx": is("other") }, fails: ["hidden"] },
   "a module at the first of two places": { to: { "app/src/first/both.ts": is("first") }, fails: ["both"] },
   "a first index in a folder": { to: { "app/src/empty/index.ts": is("index") }, fails: ["tries"] },

@@ -2,7 +2,7 @@
 import { existsSync, type Stats, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { FACTS_VERSION, type ModuleFacts, readModule, withMarks } from "./module-facts";
-import type { Marked } from "./told";
+import type { Marked, Places } from "./told";
 import { WhatCounts } from "./what-counts";
 
 /** A question that the engine answers. */
@@ -17,7 +17,7 @@ export const SETTINGS_OF_IMPORTS = ["package.json", "tsconfig.json", "jsconfig.j
 const HIDDEN_NAMES = /"(?:jsxFactory|jsxFragmentFactory|emitDecoratorMetadata)"/;
 
 /** What a test file used of the modules: each that it loaded, with the functions that ran, or null where it had no marks. */
-export type Used = { ran: [path: string, functions: string[] | null][]; places: boolean };
+export type Used = { ran: [path: string, functions: string[] | null][]; places: Places; asks: [from: string, name: string][] };
 /** What is left to say of a module that counts by all of its text. */
 const WHOLE = { functions: [], statements: [], imports: {}, exports: {}, stars: [], marks: [] };
 
@@ -158,41 +158,55 @@ export class Project {
     const key = placeOf(from, name);
     const known = this.#places.get(key);
     if (known !== undefined) return known;
-    let to: string | null = null;
-    let found = "nowhere";
-    try {
-      found = Bun.resolveSync(name, join(this.#root, dirname(from)));
-    } catch {}
-    if (found.startsWith(`${this.#root}/`)) {
-      found = found.slice(this.#root.length + 1);
-      if (!found.split("/").includes("node_modules")) to = found;
-    }
+    const found = this.#find(from, name);
+    const isOwn = found.startsWith("./") && !found.split("/").includes("node_modules");
+    const to = isOwn ? found.slice(2) : null;
     if (to === null) this.#outside.set(key, found);
     this.#places.set(key, to);
     return to;
   };
 
+  /** Where Bun finds what a name asks for: `./` and the path from the root where it is below it. */
+  #find(from: string, name: string): string {
+    try {
+      const found = Bun.resolveSync(name, resolve(this.#root, from.endsWith("/") ? from : dirname(from)));
+      return found.startsWith(`${this.#root}/`) ? `.${found.slice(this.#root.length)}` : found;
+    } catch {
+      // `import("./a.ts?1")` loads `a.ts`, and a module that is missing now can come.
+      const at = name.indexOf("?");
+      return at > 0 ? this.#find(from, name.slice(0, at)) : "nowhere";
+    }
+  }
+
   /** Where a name leads that leads to no module of the project. A file or a package that is new can lead it elsewhere though no module changed.
    *  Bun keeps where it found a module for the next test file of the process, so the recorder sees it look only for the first one. */
   #leadsOut = (from: string, name: string): string => this.leadsTo(from, name) ?? this.#outside.get(placeOf(from, name))!;
+
+  /** Whether the text of a module shows that it asks for this name. */
+  shows(path: string, name: string): boolean {
+    const module = this.#modules.get(path);
+    return !!module && namesIn(module.facts).includes(name);
+  }
 
   has(path: string): boolean {
     return this.#modules.has(path);
   }
 
   /** What counts for a test file, as one text. It rests on the project alone, but where the run loaded modules that no import shows. */
-  key(unit: string, { ran, places }: Used): { answer: string; isOfProject: boolean } {
+  key(unit: string, { ran, places, asks }: Used): { answer: string; isOfProject: boolean } {
     this.#whole ??= new WhatCounts(new Map([...this.#modules].map(([path, { facts }]) => [path, facts])), this.leadsTo, this.#leadsOut);
     // Nobody saw which functions of a module without marks ran, or whether its code read a stack.
     const named = new Map(ran.map(([path, names]) => [path, names ?? this.#modules.get(path)?.facts.functions.map(({ name }) => name) ?? []]));
     const reads = ran.some(([path, names]) => names === null && this.#modules.get(path)?.facts.readsStack);
-    const { key, isAnyTaken } = this.#whole.key([...this.#preloads, unit], named, places || reads);
+    const { key, isAnyTaken } = this.#whole.key([...this.#preloads, unit], named, reads ? "all" : places);
     const hash = new Bun.CryptoHasher("sha256").update(key);
     // Code that makes a name in the run can ask for any file, also for one that is not there yet.
     if (isAnyTaken) hash.update(`\n${this.#around?.last}`);
+    // Of these names no module tells, so the engine has to ask each time where they lead.
+    for (const [from, name] of asks) hash.update(`\n${from} ${name} ${this.#find(from, name)}`);
     const hidden = this.#hiddenAmong(ran.map(([path]) => path).filter((path) => !this.#modules.has(path)));
     if (hidden) hash.update(`\n${hidden.digest()}`);
-    return { answer: hash.digest("hex"), isOfProject: !hidden };
+    return { answer: hash.digest("hex"), isOfProject: !hidden && !asks.length };
   }
 
   /** What these modules are and load, each by its whole text: no import shows them, as where code makes their names in the run. */
@@ -228,7 +242,10 @@ export class Project {
         if (dir === ".") break;
       }
     };
-    for (const path of this.#modules.keys()) climb(dirname(path));
+    for (const path of this.#modules.keys()) {
+      dirs.add(dirname(path));
+      climb(dirname(path));
+    }
     for (const [key, to] of this.#places) {
       const [from = ".", name = ""] = key.split("\0");
       if (name.startsWith(".")) dirs.add(dirname(join(from, name)));
