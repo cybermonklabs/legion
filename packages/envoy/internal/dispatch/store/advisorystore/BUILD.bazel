@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "batch.go",
         "batch_keys.go",
-        "lifted_prepare_testhooks.go",
         "lockwait.go",
         "order.go",
         "recorder.go",

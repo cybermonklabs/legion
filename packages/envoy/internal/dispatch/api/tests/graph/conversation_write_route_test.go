@@ -21,9 +21,9 @@ type conversationAbility struct{ read, write, settle bool }
 func TestTheConversationReadSaysWhoMayWriteAsTheWriteItselfAnswers(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
-	rig := testserver.NewCapabilityServingRig(t, testserver.TestServerOptions{
-		Store: storetest.OpenFilled(t, testserver.CapabilityFixture(t)), Oidc: issuer.Verifier(t),
-	}, true, apitest.ServeDelegationForTest)
+	rig := testserver.NewWriteServingRig(t, testserver.TestServerOptions{
+		Store: storetest.OpenFilled(t, testserver.WriteFixture(t)), Oidc: issuer.Verifier(t),
+	}, apitest.ServeDelegationForTest)
 	classes := testserver.CredentialClasses(t, issuer, asof.CutAt(apitest.DatabaseClock(t, rig.Database).Add(-time.Hour)), rig)
 	send := func(class apitest.CredentialClass, method, path string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
@@ -37,7 +37,7 @@ func TestTheConversationReadSaysWhoMayWriteAsTheWriteItselfAnswers(t *testing.T)
 		t.Helper()
 		return send(class, http.MethodPost, "/api/v2/issues/"+issue+"/node-operations", map[string]any{"ops": []map[string]any{op}})
 	}
-	open, private, closed := apitest.CapabilityOwnP0, apitest.CapabilityPrivateIssue, apitest.CapabilityPriorityTwo
+	open, private, closed := apitest.WriteIssueOwnP0, apitest.WriteIssuePrivate, apitest.WriteIssuePriorityTwo
 	sources := map[string]string{}
 	proposals := map[string]map[string]nodeOperationAnswer{}
 	for _, issue := range []string{open, private, closed} {
