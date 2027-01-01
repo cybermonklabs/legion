@@ -21,16 +21,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (r *outbox) readOutstandingDeliveryChecks(ctx context.Context, issue string, trigger record.OutstandingDeliveryCheckRead) error {
+func (r *outbox) readVerificationCloseState(ctx context.Context, issue, result string) (dispatch.CloseState, error) {
 	client, ok := r.dispatch.(interface {
 		ReadVerificationCloseState(context.Context, string, string) (dispatch.CloseState, error)
 	})
 	if !ok {
-		return errors.New("Dispatch client cannot read verification deliveries")
+		return dispatch.CloseState{}, errors.New("Dispatch client cannot read verification deliveries")
 	}
-	state, err := client.ReadVerificationCloseState(ctx, issue, trigger.Result)
+	state, err := client.ReadVerificationCloseState(ctx, issue, result)
 	if err != nil {
-		return fmt.Errorf("read outstanding Verification checks of %s: %w", issue, err)
+		return dispatch.CloseState{}, fmt.Errorf("read outstanding Verification checks of %s: %w", issue, err)
+	}
+	return state, nil
+}
+
+func (r *outbox) readOutstandingDeliveryChecks(ctx context.Context, issue string, trigger record.OutstandingDeliveryCheckRead) error {
+	state, err := r.readVerificationCloseState(ctx, issue, trigger.Result)
+	if err != nil {
+		return err
 	}
 	if state.Issue != issue || state.State != "open" {
 		return nil
@@ -66,6 +74,19 @@ func (r *outbox) readOutstandingDeliveryChecks(ctx context.Context, issue string
 	return nil
 }
 
+func (r *outbox) verificationNoticeCurrent(ctx context.Context, issue, reason string) (bool, error) {
+	state, err := r.readVerificationCloseState(ctx, issue, "")
+	if err != nil {
+		return false, err
+	}
+	if state.Issue != issue || state.State != "open" || state.Verification == nil || reason == "" {
+		return false, nil
+	}
+	return slices.ContainsFunc(state.Verification.Deliveries, func(delivery dispatch.CloseVerificationDelivery) bool {
+		return outstandingDeliveryNoticeReason(delivery) == reason
+	}), nil
+}
+
 func (w *workflowRuntime) tellOutstandingDeliveryChecks(ctx context.Context, state dispatch.CloseState, repository string, pullRequest int, mergeCommit string) error {
 	delivery := dispatch.CloseVerificationDelivery{Repository: repository, PullRequest: pullRequest, MergeCommit: mergeCommit}
 	for _, blocker := range state.Blockers {
@@ -81,20 +102,33 @@ func (w *workflowRuntime) tellOutstandingDeliveryChecks(ctx context.Context, sta
 	return queueOutstandingDeliveryChecks(ctx, w.pool, w.records, state, delivery, w.clockNow(), w.wakeOutbox)
 }
 
+func outstandingDeliveryNoticeReason(delivery dispatch.CloseVerificationDelivery) string {
+	if delivery.Repository == "" || delivery.MergeCommit == "" || len(delivery.Checks) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(delivery.Checks))
+	for _, check := range delivery.Checks {
+		names = append(names, check.Check)
+	}
+	slices.Sort(names)
+	pull := delivery.Repository
+	if delivery.PullRequest > 0 {
+		pull = fmt.Sprintf("%s#%d", pull, delivery.PullRequest)
+	}
+	return fmt.Sprintf("%s at %s still needs a passing result for %s.", pull, delivery.MergeCommit, strings.Join(slices.Compact(names), ", "))
+}
+
 func queueOutstandingDeliveryChecks(ctx context.Context, pool *store.Pool, records record.Store, state dispatch.CloseState,
 	delivery dispatch.CloseVerificationDelivery, now time.Time, wake func(string, record.OutboxKind),
 ) error {
-	if state.State != "open" || delivery.Repository == "" || delivery.MergeCommit == "" || len(delivery.Checks) == 0 {
+	reason := outstandingDeliveryNoticeReason(delivery)
+	if state.State != "open" || reason == "" {
 		return nil
 	}
-	names := make([]string, 0, len(delivery.Checks))
 	keys := make([]string, 0, len(delivery.Checks))
 	for _, check := range delivery.Checks {
-		names = append(names, check.Check)
 		keys = append(keys, check.Check+"\x00"+check.ResultID)
 	}
-	slices.Sort(names)
-	names = slices.Compact(names)
 	slices.Sort(keys)
 	const kind = record.ProductionVerificationEndedNotice
 	source := fmt.Sprintf("%s/%s/%s/%d/%s", kind, state.Issue, strings.ToLower(delivery.Repository), delivery.PullRequest, delivery.MergeCommit)
@@ -105,12 +139,7 @@ func queueOutstandingDeliveryChecks(ctx context.Context, pool *store.Pool, recor
 		if err != nil || !fresh {
 			return err
 		}
-		pull := delivery.Repository
-		if delivery.PullRequest > 0 {
-			pull = fmt.Sprintf("%s#%d", pull, delivery.PullRequest)
-		}
-		notice := record.Notice{Kind: kind, Role: claim.RoleArchitect,
-			Reason: fmt.Sprintf("%s at %s still needs a passing result for %s.", pull, delivery.MergeCommit, strings.Join(names, ", "))}
+		notice := record.Notice{Kind: kind, Role: claim.RoleArchitect, Reason: reason}
 		row, err := record.NewOutboxRow(state.Issue, notice, now)
 		if err != nil {
 			return err

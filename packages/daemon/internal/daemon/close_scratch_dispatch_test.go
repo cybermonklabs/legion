@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -374,7 +375,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 		return fmt.Sprintf("%s#%d at %s still needs a passing result for %s.", repo, pull, commit, check)
 	}
 	var after uint64
-	await := func(label string, expected ...string) {
+	receive := func(label string) []string {
 		t.Helper()
 		r := runner()
 		for range 2 {
@@ -383,7 +384,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 			}
 		}
 		barrier := "after " + label
-		if sent, err := publisher.Publish(ctx, notify.RoleTopicPrefix+string(token), barrier, nil, "check-notice-"+label); err != nil || sent.Holder != session {
+		if sent, err := publisher.Publish(ctx, notify.RoleTopicPrefix+string(token), barrier, nil, "check-notice-"+label); err != nil || sent.Holder != session || sent.Epoch != epoch {
 			t.Fatalf("send barrier to %s: %+v, %v", session, sent, err)
 		}
 		request, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{
@@ -416,13 +417,18 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 			t.Fatalf("%s's mailbox did not contain the barrier after %s", session, label)
 		}
 		after = page.Next
+		t.Logf("%s after %s received %d notices %q", session, label, len(reasons), reasons)
+		return reasons
+	}
+	await := func(label string, expected ...string) {
+		t.Helper()
+		reasons := receive(label)
 		if !slices.Equal(reasons, expected) {
 			close, err := client.ReadVerificationCloseState(ctx, issue, "")
 			_, results := signed.provenAs(session, http.MethodGet, "/api/v2/issues/"+issue+"/checks", nil)
 			t.Fatalf("%s's mailbox after %s has %d notices %q, want %d notices %q. Dispatch's deliveries: %+v (%v). Results: %s",
 				session, label, len(reasons), reasons, len(expected), expected, close.Verification, err, results)
 		}
-		t.Logf("%s after %s received %d notices %q", session, label, len(reasons), reasons)
 	}
 
 	retained("boot-without-required-checks", 42, merge, 1)
@@ -590,6 +596,18 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 		}
 		return count
 	}
+	withdrawAttribution := func(pull int) {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, board.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		tag, err := conn.Exec(ctx, `update pull_request_heads set issue_key = null where issue_key = $1 and number = $2`, issue, pull)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("withdraw %s#%d's attribution: %v, %v", repo, pull, tag, err)
+		}
+	}
 	withdrawFinalized := func(label string, pull int, merge string, otherDeliveries bool) {
 		t.Helper()
 		hint := finalized(pull, merge)
@@ -608,15 +626,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 				t.Logf("%s: another event for the same merge left one pending read", label)
 			}
 		}
-		conn, err := pgx.Connect(ctx, board.database)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close(ctx)
-		tag, err := conn.Exec(ctx, `update pull_request_heads set issue_key = null where issue_key = $1 and number = $2`, issue, pull)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("withdraw %s#%d's attribution: %v, %v", repo, pull, tag, err)
-		}
+		withdrawAttribution(pull)
 		state, err := client.ReadVerificationCloseState(ctx, issue, "")
 		if err != nil || state.State != "open" || (state.Verification != nil) != otherDeliveries {
 			t.Fatalf("%s: expected open issue with other deliveries = %t, got %+v, %v", label, otherDeliveries, state, err)
@@ -635,9 +645,156 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	withdrawFinalized("attribution-withdrawn-with-other-deliveries", 45, fourthMerge, true)
 	setMergeVisible(false, 42, 43)
 	withdrawFinalized("attribution-withdrawn-with-no-other-deliveries", 44, thirdMerge, false)
+
+	runVerificationRead := func() {
+		t.Helper()
+		r := runner()
+		reads, err := r.listDue(ctx, issue, []record.OutboxKind{record.OutboxKindOutstandingDeliveryCheckRead}, r.now())
+		if err != nil || len(reads) != 1 {
+			t.Fatalf("before staging the notice: %d reads, want 1, %v", len(reads), err)
+		}
+		if err := r.runRow(ctx, reads[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queueNotice := func(pull int, merged string) (intake.IssueHint, record.OutboxRow) {
+		t.Helper()
+		hint := finalized(pull, merged)
+		applyFinalized(hint)
+		runVerificationRead()
+		r := runner()
+		notices, err := r.listDue(ctx, issue, []record.OutboxKind{record.OutboxKindNotice}, r.now())
+		if err != nil || len(notices) != 1 {
+			t.Fatalf("before publication for pull %d: %d notices, want 1, %v", pull, len(notices), err)
+		}
+		payload, err := record.DecodeOutboxPayload(notices[0])
+		notice, ok := payload.(record.Notice)
+		if err != nil || !ok || notice.Kind != record.ProductionVerificationEndedNotice || notice.Reason != reason(pull, merged, second) {
+			t.Fatalf("queued notice for pull %d: %+v, %v", pull, payload, err)
+		}
+		t.Logf("notice row %d queued before publishing the checks of %s#%d", notices[0].ID, repo, pull)
+		return hint, notices[0]
+	}
+	checkNoticeFinished := func(row record.OutboxRow) {
+		t.Helper()
+		var queued bool
+		if err := pool.QueryRow(ctx, `select exists(select from outbox where id = $1)`, row.ID).Scan(&queued); err != nil || queued {
+			t.Errorf("notice row %d should have finished: still queued %t, %v", row.ID, queued, err)
+		}
+	}
+	_, withdrawnNotice := queueNotice(42, merge)
+	withdrawAttribution(42)
+	if state, err := client.ReadVerificationCloseState(ctx, issue, ""); err != nil || state.State != "open" || state.Verification != nil {
+		t.Fatalf("Dispatch should show no deliveries after withdrawing the queued delivery: %+v, %v", state, err)
+	}
+	if notices := receive("queued-notice-after-delivery-withdrawn"); len(notices) != 0 {
+		t.Errorf("the withdrawn delivery's queued list was published: %q", notices)
+	}
+	checkNoticeFinished(withdrawnNotice)
+	_, passedNotice := queueNotice(43, laterMerge)
+	recordResult(second, "pass", github.commitOnMain(fmt.Sprintf("%040x", 1050)))
+	state, err := client.ReadVerificationCloseState(ctx, issue, "")
+	if err != nil || state.State != "open" || state.Verification == nil || len(state.Verification.Deliveries) != 1 ||
+		state.Verification.Deliveries[0].PullRequest != 43 || len(state.Verification.Deliveries[0].Checks) != 0 {
+		t.Fatalf("Dispatch should show the queued delivery with no missing checks: %+v, verification %+v, %v", state, state.Verification, err)
+	}
+	if notices := receive("queued-notice-after-last-check-passed"); len(notices) != 0 {
+		t.Errorf("the passing delivery's queued list was published: %q", notices)
+	}
+	checkNoticeFinished(passedNotice)
+
+	source := fmt.Sprintf("%s/%s/%s/%d/%s", record.ProductionVerificationEndedNotice, issue, repo, 43, laterMerge)
+	marks := func() int {
+		t.Helper()
+		var count int
+		if err := pool.QueryRow(ctx, `select count(*) from processed_events where source = $1`, source).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	before := marks()
+	recordResult(second, "fail", github.commitOnMain(fmt.Sprintf("%040x", 1051)))
+	owed, notice := queueNotice(43, laterMerge)
+	if count := marks(); count != before+1 {
+		t.Fatalf("queuing notice row %d added %d marks, want one", notice.ID, count-before)
+	}
+	t.Logf("queuing notice row %d wrote a new delivery mark before publication", notice.ID)
+	release, err := native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{
+		HeldRole: native.HeldRole{Role: string(token), Project: project, HolderEpoch: epoch}, Mode: native.RoleReleaseModeRelease,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := native.DecodeRoleEndAnswer(mail.calls(t, session, native.RoleCallVerbRelease, release)); err != nil || answer.Result != native.RoleEndResultDone {
+		t.Fatalf("end the original architect's role: %+v, %v", answer, err)
+	}
+	if err := presence.End(ctx, mail.admin, session, "process-1"); err != nil {
+		t.Fatalf("end the original architect's presence: %v", err)
+	}
+	sup, _ = newOutboxSupervisor(t, "legion", t.TempDir())
+	probe := &verificationNoticePublisher{Roles: publisher}
+	withoutArchitect := runner()
+	withoutArchitect.notices = probe
+	if err := withoutArchitect.runRow(ctx, notice); err != nil {
+		t.Fatal(err)
+	}
+	if probe.calls != 1 || !errors.Is(probe.err, notify.ErrNoHolder) {
+		t.Fatalf("the real Envoy publication returned %v in %d attempts, want one no-holder refusal", probe.err, probe.calls)
+	}
+	t.Logf("real Envoy refused notice row %d with no holder: %v", notice.ID, probe.err)
+	var attempts int
+	if err := pool.QueryRow(ctx, `select attempts from outbox where id = $1`, notice.ID).Scan(&attempts); err != nil || attempts != 1 {
+		t.Errorf("the marked notice row %d after the real no-holder refusal has attempts %d, %v, want the same row waiting", notice.ID, attempts, err)
+	}
+	apply(intake.DaemonBooted{Boot: 6}, "boot-after-no-architect")
+	applyFinalized(owed)
+	applyFinalized(finalized(43, laterMerge))
+	runVerificationRead()
+	if count := pendingFinalizations(43); count != 0 {
+		t.Fatalf("after the repeated delivery read, %d finalized reads remain, want none", count)
+	}
+	var pending []int64
+	if err := pool.QueryRow(ctx, `select coalesce(array_agg(id order by id), '{}') from outbox where issue = $1 and kind = $2`,
+		issue, record.OutboxKindNotice).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(pending, []int64{notice.ID}) || marks() != before+1 {
+		t.Errorf("after restart, replay and another read, pending notices %v with %d new marks, want just original row %d and one new mark",
+			pending, marks()-before, notice.ID)
+	} else {
+		t.Logf("after restart, replay and another read, only marked notice row %d still waits for a holder", notice.ID)
+	}
+	oldSession, oldEpoch := session, epoch
+	session, epoch = mail.claims(t, string(token))
+	if session == oldSession || epoch == oldEpoch {
+		t.Fatalf("successor claim is %s at epoch %d, want a new session and epoch after %s at %d", session, epoch, oldSession, oldEpoch)
+	}
+	architectClaimOn(t, sup, issue, supervise.StateWorking, session)
+	if err := client.PutRoleHolders(ctx, issue, []dispatch.RoleHolder{{Role: string(claim.RoleArchitect), Session: session, Claim: string(token)}}); err != nil {
+		t.Fatalf("publish the successor architect's role: %v", err)
+	}
+	outboxClockAdvance += 2 * time.Minute
+	await("successor-architect-received-owed-notice", reason(43, laterMerge, second))
+	checkNoticeFinished(notice)
+	apply(intake.DaemonBooted{Boot: 7}, "boot-after-successor-architect")
+	applyFinalized(owed)
+	await("replayed-after-successor-architect")
 	if state, err := client.ReadCloseState(ctx, issue); err != nil || state.State != "open" || state.Request != nil {
 		t.Fatalf("the architect's notices must arrive before a close request: %+v, %v", state, err)
 	}
+}
+
+type verificationNoticePublisher struct {
+	notify.Roles
+	calls int
+	err   error
+}
+
+func (p *verificationNoticePublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	p.calls++
+	published, err := p.Roles.Publish(ctx, topic, message, payload, key)
+	p.err = err
+	return published, err
 }
 
 func TestTheDaemonsCloseRequestIsAskedAgainOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
