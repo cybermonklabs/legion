@@ -3290,11 +3290,15 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 	delete(m.repositoryGaps, sessionID)
 }
 
+func readByNoSession(subject string) bool {
+	return strings.HasPrefix(subject, native.SessionListPrefix) || strings.HasPrefix(subject, native.DeadLetterPrefix)
+}
+
 func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, rules frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
 	if refusal := checked.Refusal(); refusal != "" {
 		return frameDrops(refusal), roleFrameResult{}
 	}
-	if strings.HasPrefix(msg.Subject, native.SessionListPrefix) {
+	if readByNoSession(msg.Subject) {
 		return frameDrops(withheldSessionList), roleFrameResult{}
 	}
 	formOf, underForm := formSession(msg.Subject)
