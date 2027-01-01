@@ -96,6 +96,9 @@ _OMP_PARTS = {
         "interrupts": "an RPC abort",
         "lifecycle": "a (card that (arrives while the session starts|lands during a run)|card sent while a prompt is set up)",
     },
+    "extensions/live-stop-omp.test.ts": {
+        "host": "a real host Stop",
+    },
     "extensions/session-surface-context-omp.test.ts": {
         "turn": "a (turn publishes its frame as it starts|replay after the turn carries)",
     },
