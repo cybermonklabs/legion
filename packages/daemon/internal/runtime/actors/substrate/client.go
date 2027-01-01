@@ -8,6 +8,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"time"
 
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 )
@@ -44,7 +45,9 @@ func (s State) String() string {
 // UpdateActor takes it as its precondition. Template is the name of the actor's template, in the
 // actor's atespace. ActivationUID names the actor's current activation: it is set while the actor
 // runs, and empty once the actor is SUSPENDED or CRASHED. Placement is where that activation runs,
-// from the same answer. Volumes are the names of the
+// from the same answer. Updated is the actor's metadata.update_time: Agent Substrate's own time of
+// the write that the answer shows, which for a running actor is the write that set its activation
+// running. Volumes are the names of the
 // ExternalVolumes that back the template's external volumes; Agent Substrate names them at the
 // actor's first resume, also one that finds no worker.
 type Actor struct {
@@ -54,16 +57,22 @@ type Actor struct {
 	State         State
 	ActivationUID string
 	Placement     Placement
+	Updated       time.Time
 	Volumes       []string
 }
 
 // Placement is the worker that Agent Substrate assigned the actor's current activation to:
-// status.worker_assignment's worker pod, by namespace, name and Kubernetes UID, and the node that
-// hosts it. It is empty while the actor has no worker. The owner records it from a ResumeActor
+// status.worker_assignment's worker pod, by namespace, name and Kubernetes UID, the node that
+// hosts it, the name of its Worker resource, and the epoch of the worker process that the
+// activation runs under. It is empty while the actor has no worker. The owner records it from a ResumeActor
 // answer, before it lets the actor run, so that after a crash it can confirm that this exact
 // worker stopped (the INFRA-9380 spec's Recovery): a read after the crash would find the
 // assignment released while the old execution may still run.
-type Placement struct{ Namespace, Pod, PodUID, Node string }
+type Placement struct {
+	Namespace, Pod, PodUID, Node string
+	Worker                       string
+	Epoch                        int64
+}
 
 // RuleKind is the protocol of one egress rule.
 type RuleKind int

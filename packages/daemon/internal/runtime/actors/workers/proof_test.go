@@ -60,10 +60,12 @@ func recordedWorker() actors.Worker {
 	}
 }
 
-// Stopped confirms only the kubelet's report that each container of the recorded pod ended, on the
-// recorded node while it was Ready after the ends, or Compute Engine's report that the recorded
-// instance is stopped or deleted. A missing pod, a pod or node of another UID, a running container,
-// a heartbeat from before the end, a running instance and a refused read confirm nothing.
+// Stopped confirms only the kubelet's report that each container of the recorded pod ended, read
+// from the pod or, once the pod object is gone, from the end the record holds, on the recorded node
+// while it was Ready after the ends, or Compute Engine's report that the recorded instance is
+// stopped or deleted. A missing pod with no recorded end, a pod or node of another UID, a running
+// container, a heartbeat from before the end, a running instance and a refused read confirm
+// nothing.
 func TestStoppedConfirmsOnlyTheKubeletOrComputeEndOfTheRecordedWorker(t *testing.T) {
 	t.Parallel()
 	running := instanceTable{"proj-a/us-central1-b/gke-node-a": {ID: 4242, Status: "RUNNING"}}
@@ -81,6 +83,14 @@ func TestStoppedConfirmsOnlyTheKubeletOrComputeEndOfTheRecordedWorker(t *testing
 		{name: "the pod holds no container status", objects: []runtime.Object{workerPod("pod-uid"), workerNode("node-uid", corev1.ConditionTrue, after)}, table: running},
 		{name: "the pod is missing", objects: []runtime.Object{workerNode("node-uid", corev1.ConditionTrue, after)}, table: running},
 		{name: "a pod of another UID", objects: []runtime.Object{workerPod("other-uid", true), workerNode("node-uid", corev1.ConditionTrue, after)}, table: running},
+		{name: "the pod is missing and the record holds its end", objects: []runtime.Object{workerNode("node-uid", corev1.ConditionTrue, after)}, table: running,
+			edit: func(w *actors.Worker) { w.Finished = finishedAt }, want: actors.StopKubelet},
+		{name: "a pod of another UID holds the name and the record holds the end", objects: []runtime.Object{workerPod("other-uid", false), workerNode("node-uid", corev1.ConditionTrue, after)}, table: running,
+			edit: func(w *actors.Worker) { w.Finished = finishedAt }, want: actors.StopKubelet},
+		{name: "the recorded end is after the node's heartbeat", objects: []runtime.Object{workerNode("node-uid", corev1.ConditionTrue, after)}, table: running,
+			edit: func(w *actors.Worker) { w.Finished = after.Add(time.Second) }},
+		{name: "the recorded end and a node of another UID", objects: []runtime.Object{workerNode("other-uid", corev1.ConditionTrue, after)}, table: running,
+			edit: func(w *actors.Worker) { w.Finished = finishedAt }},
 		{name: "the node's heartbeat is from before the end", objects: []runtime.Object{workerPod("pod-uid", true), workerNode("node-uid", corev1.ConditionTrue, finishedAt.Add(-time.Second))}, table: running},
 		{name: "the node is not Ready", objects: []runtime.Object{workerPod("pod-uid", true), workerNode("node-uid", corev1.ConditionUnknown, after)}, table: running},
 		{name: "a node of another UID", objects: []runtime.Object{workerPod("pod-uid", true), workerNode("other-uid", corev1.ConditionTrue, after)}, table: running},

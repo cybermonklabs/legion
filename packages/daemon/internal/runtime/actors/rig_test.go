@@ -171,6 +171,7 @@ type rig struct {
 	calls       []string
 	pid1        map[string]*shimwire.Writer
 	holdStop    chan struct{}
+	holdRevert  map[string]chan struct{}
 	refuseStart atomic.Bool
 }
 
@@ -218,6 +219,16 @@ func (c spyClient) SuspendActor(ctx context.Context, ref substrate.Ref) (substra
 
 func (c spyClient) RevertActor(ctx context.Context, ref substrate.Ref) (substrate.Actor, error) {
 	c.g.called("RevertActor")
+	c.g.mu.Lock()
+	hold := c.g.holdRevert[ref.UID]
+	c.g.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return substrate.Actor{}, ctx.Err()
+		}
+	}
 	return c.Client.RevertActor(ctx, ref)
 }
 
@@ -290,7 +301,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		launched: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
-		boots: boots, pid1: map[string]*shimwire.Writer{},
+		boots: boots, pid1: map[string]*shimwire.Writer{}, holdRevert: map[string]chan struct{}{},
 	}
 	g.owners.addIssue(testIssue, testTree)
 	g.owners.addIssue(otherIssue, "LEGION-209")
@@ -307,7 +318,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 			DaemonURL: "https://" + streamHost, EnvoyURL: "https://envoy.legion.example", NATSURLs: []string{"wss://nats.legion.example:443"},
 			DispatchURL: "https://dispatch.legion.example",
 		},
-		StopGrace: testStopGrace, Alerts: g.alerts, ProbeInterval: 50 * time.Millisecond, ProvisionBound: time.Minute,
+		StopGrace: testStopGrace, Alerts: g.alerts, ProbeInterval: 50 * time.Millisecond, ProvisionBound: time.Minute, RecoveryRetry: 50 * time.Millisecond,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	for _, opt := range opts {
@@ -317,6 +328,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(g.r.recoveries.close)
 	g.resolve = g.r.LauncherResolver()
 	return g
 }

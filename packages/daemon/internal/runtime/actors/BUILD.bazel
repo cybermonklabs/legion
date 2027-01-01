@@ -8,6 +8,7 @@ go_library(
     srcs = [
         "cleanup.go",
         "drain.go",
+        "losses.go",
         "names.go",
         "optional.go",
         "owners.go",

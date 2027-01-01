@@ -79,8 +79,10 @@ func (p Proof) Locate(ctx context.Context, activation string, placement substrat
 }
 
 // Stopped names what confirms that the worker stopped. StopKubelet: the pod with the worker's pod
-// UID has each of its containers terminated, and the node with the worker's node UID is Ready with
-// a heartbeat after the last container finished, so its kubelet was alive to report the ends.
+// UID has each of its containers terminated, or, once that pod object is gone, the worker's
+// Finished records when a watch event's pod object showed its last container finished; and the
+// node with the worker's node UID is Ready with a heartbeat after that finish, so its kubelet was
+// alive to report the ends.
 // StopCompute: Compute Engine holds no instance of the worker's name, or holds one with another id,
 // or holds that id TERMINATED or STOPPED. A missing pod, a node that is gone, a refused read or a
 // timeout confirms nothing: Stopped is then empty, with the error of any read that failed.
@@ -101,15 +103,14 @@ func (p Proof) kubeletStopped(ctx context.Context, worker actors.Worker) (bool, 
 		return false, nil
 	}
 	pod, err := p.Kube.CoreV1().Pods(worker.Namespace).Get(ctx, worker.Pod, metav1.GetOptions{})
+	finished, ok := worker.Finished, !worker.Finished.IsZero()
 	switch {
 	case apierrors.IsNotFound(err):
-		return false, nil
 	case err != nil:
 		return false, fmt.Errorf("read worker pod %s/%s: %w", worker.Namespace, worker.Pod, err)
-	case string(pod.UID) != worker.PodUID:
-		return false, nil
+	case string(pod.UID) == worker.PodUID:
+		finished, ok = Terminated(pod)
 	}
-	finished, ok := Terminated(pod)
 	if !ok {
 		return false, nil
 	}

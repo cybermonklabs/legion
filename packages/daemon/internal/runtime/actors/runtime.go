@@ -86,6 +86,10 @@ type Options struct {
 	// LinkGrace is how long the close of an actor's PID 1 link waits for a new link before the
 	// owner starts the actor's recovery; launchBound when zero.
 	LinkGrace time.Duration
+	// RecoveryRetry is the first wait before the owner tries a recovery step again that left the
+	// recovery recorded, such as a stop it could not yet confirm; each later wait doubles, up to five
+	// minutes. Five seconds when zero.
+	RecoveryRetry time.Duration
 	// ProvisionBound overrides provisionBound, for tests.
 	ProvisionBound time.Duration
 	Log            *slog.Logger
@@ -113,6 +117,7 @@ type Runtime struct {
 	rescue         *Rescue
 	stopProof      StopProof
 	linkGrace      time.Duration
+	recoveryRetry  time.Duration
 	provisionBound time.Duration
 	log            *slog.Logger
 	now            func() time.Time
@@ -132,6 +137,7 @@ type Runtime struct {
 	observer *observer
 
 	failingSince map[string]failingStarts
+	recoveries   *recoveries
 }
 
 type launchedSession struct {
@@ -172,8 +178,8 @@ func New(opts Options) (*Runtime, error) {
 		start: opts.Start, stopGrace: opts.StopGrace,
 		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
 		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, rescue: opts.Rescue, log: opts.Log, now: opts.Now,
-		stopProof: opts.StopProof, linkGrace: opts.LinkGrace, failingSince: map[string]failingStarts{},
-		links: launcherconn.NewLinks(),
+		stopProof: opts.StopProof, linkGrace: opts.LinkGrace, recoveryRetry: opts.RecoveryRetry, failingSince: map[string]failingStarts{},
+		links: launcherconn.NewLinks(), recoveries: newRecoveries(),
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
 		orphans: map[claim.Token]time.Time{}, known: map[string]Owner{},
 	}
@@ -188,6 +194,9 @@ func New(opts Options) (*Runtime, error) {
 	}
 	if r.provisionBound <= 0 {
 		r.provisionBound = provisionBound
+	}
+	if r.recoveryRetry <= 0 {
+		r.recoveryRetry = recoveryRetryFirst
 	}
 	if r.log == nil {
 		r.log = slog.Default()

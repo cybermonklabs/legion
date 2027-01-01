@@ -77,18 +77,43 @@ func (o *recoveryOwners) put(uid string, sleep Sleep, change func(*Recovery)) {
 }
 
 type stopProofSpy struct {
-	mu      sync.Mutex
-	stopped StopSource
+	mu        sync.Mutex
+	stopped   StopSource
+	finished  time.Time
+	heartbeat bool
+	reads     int
 }
 
 func (p *stopProofSpy) Locate(_ context.Context, activation string, placement substrate.Placement) (Worker, error) {
-	return Worker{Activation: activation, Placement: placement, Instance: "instance-of-" + placement.Node, InstanceID: 7}, nil
+	return Worker{Activation: activation, Placement: placement, NodeUID: "uid-of-" + placement.Node, Instance: "instance-of-" + placement.Node, InstanceID: 7}, nil
 }
 
-func (p *stopProofSpy) Stopped(context.Context, Worker) (StopSource, error) {
+func (p *stopProofSpy) Stopped(_ context.Context, worker Worker) (StopSource, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.reads++
+	if p.heartbeat && !p.finished.IsZero() && worker.Finished.Equal(p.finished) {
+		return StopKubelet, nil
+	}
 	return p.stopped, nil
+}
+
+func (p *stopProofSpy) readCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.reads
+}
+
+func (p *stopProofSpy) kubeletAfter(finished time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.finished = finished
+}
+
+func (p *stopProofSpy) beat() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.heartbeat = true
 }
 
 func (p *stopProofSpy) confirm(source StopSource) {
@@ -219,21 +244,24 @@ func lastRestart(t *testing.T, rec Recovery) Restart {
 	return rec.Restarts[len(rec.Restarts)-1]
 }
 
+// The owner reverts a crashed actor only once its old worker is confirmed stopped: crash events,
+// worker losses and wakes before that send no RevertActor and raise the stop alert. Once the stop
+// can be confirmed, the owner's own retry reads it with no later event, and the actor starts cold on
+// its twin template with the restart recorded.
 func TestACrashedActorIsRevertedOnlyAfterItsOldWorkerIsConfirmedStopped(t *testing.T) {
 	g, owners, proof := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	worker := owners.recoveryOf(actor.UID).Worker
-	if _, err := g.ate.Crash(&ateapi.ObjectRef{Atespace: actor.Atespace, Name: actor.Name}, actor.UID); err != nil {
-		t.Fatal(err)
-	}
+	crashAt(t, g, actor)
 	for range 3 {
-		if err := g.r.ActorCrashed(g.ctx, actor.UID, "the worker stopped", time.Now()); !errors.Is(err, ErrStopUnconfirmed) {
-			t.Fatalf("a crash with no confirmed stop answered %v, not ErrStopUnconfirmed", err)
+		if err := g.r.ActorCrashed(g.ctx, actor.UID, "the worker stopped", time.Now()); err != nil {
+			t.Fatal(err)
 		}
-		if err := g.r.WorkerGone(g.ctx, worker.PodUID, worker.Node); err != nil {
+		if err := g.r.WorkerGone(g.ctx, WorkerLoss{PodUID: worker.PodUID}); err != nil {
 			t.Fatal(err)
 		}
 		_ = g.r.WakeIssue(g.ctx, testIssue)
+		untilTrue(t, "the recovery's steps", g.r.recoveries.idle)
 	}
 	if calls := slices.DeleteFunc(g.callLog(), func(call string) bool { return call != "RevertActor" }); len(calls) != 0 {
 		t.Fatalf("%d RevertActor calls went out before the old worker was confirmed stopped", len(calls))
@@ -244,14 +272,9 @@ func TestACrashedActorIsRevertedOnlyAfterItsOldWorkerIsConfirmedStopped(t *testi
 	if phase := owners.sleepOf(actor.UID).Phase; phase != PhaseConfirming {
 		t.Fatalf("the actor's transition is in phase %q, not %q", phase, PhaseConfirming)
 	}
-	proof.confirm(StopCompute)
 	from := len(g.callLog())
-	if err := g.r.ActorCrashed(g.ctx, actor.UID, "the worker stopped", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := lifecycleCalls(g, from), []string{"RevertActor", "UpdateActor " + issueColdTemplate, "ResumeActor"}; !slices.Equal(got, want) {
-		t.Fatalf("the recovery called %q, want %q", got, want)
-	}
+	proof.confirm(StopCompute)
+	untilRecovered(t, g, owners, actor, from)
 	rec := owners.recoveryOf(actor.UID)
 	if restart := lastRestart(t, rec); restart.Cause != CauseCrashed || !restart.Cold {
 		t.Fatalf("the restart record is %+v, want a cold restart caused by %q", restart, CauseCrashed)
@@ -259,10 +282,176 @@ func TestACrashedActorIsRevertedOnlyAfterItsOldWorkerIsConfirmedStopped(t *testi
 	if rec.Worker.Template != issueColdTemplate || rec.Worker.Activation == worker.Activation {
 		t.Fatalf("the recorded worker %+v is not a new activation of %s", rec.Worker, issueColdTemplate)
 	}
-	if sleep := owners.sleepOf(actor.UID); sleep.Suspended || sleep.Transition != "" {
-		t.Fatalf("the record still holds a transition after the recovery: %+v", sleep)
-	}
 	untilBoots(t, g, 2)
+}
+
+// A worker loss records the end that the event's pod object showed, as progress of the kubelet's
+// proof, and the owner reads the stop again with backoff. Once the node's heartbeat follows that
+// end, the kubelet's proof, which needs the recorded end since the pod object is gone, confirms the
+// stop with no later event, and the actor starts cold.
+func TestAWorkerLossRecordsThePodsEndAndTheStopIsReadAgainWithNoEvent(t *testing.T) {
+	g, owners, proof := newRecoveryRig(t)
+	actor := spawnTester(t, g, owners)
+	worker := owners.recoveryOf(actor.UID).Worker
+	crashAt(t, g, actor)
+	finished := time.Date(2027, 1, 1, 21, 0, 0, 0, time.UTC)
+	proof.kubeletAfter(finished)
+	if err := g.r.WorkerGone(g.ctx, WorkerLoss{PodUID: worker.PodUID, Finished: finished}); err != nil {
+		t.Fatal(err)
+	}
+	untilTrue(t, "the pod's end recorded with the recovery", func() bool {
+		return owners.recoveryOf(actor.UID).Worker.Finished.Equal(finished) && owners.sleepOf(actor.UID).Phase == PhaseConfirming
+	})
+	reads := proof.readCount()
+	untilTrue(t, "two more reads of the stop with no event", func() bool { return proof.readCount() >= reads+2 })
+	from := len(g.callLog())
+	if calls := slices.DeleteFunc(g.callLog(), func(call string) bool { return call != "RevertActor" }); len(calls) != 0 {
+		t.Fatalf("%d RevertActor calls went out before the node's heartbeat followed the pod's end", len(calls))
+	}
+	proof.beat()
+	untilRecovered(t, g, owners, actor, from)
+	if restart := lastRestart(t, owners.recoveryOf(actor.UID)); restart.Cause != CauseWorkerGone || !restart.Cold {
+		t.Fatalf("the restart record is %+v, want a cold restart caused by %q", restart, CauseWorkerGone)
+	}
+}
+
+// The owner places a crash event by Agent Substrate's own clock. An event written at the recorded
+// worker's Started, the time of the write that set the activation running, is of that activation,
+// though it came before the daemon read the answer, and starts its recovery. An event that comes
+// while the record holds a cold resume is held, since the activation that resume starts is not yet
+// recorded. A node deletion of the recorded node's name and another UID is of another node, and
+// starts no recovery.
+func TestACrashIsPlacedByAgentSubstratesClockAndANodeByItsUID(t *testing.T) {
+	g, owners, _ := newRecoveryRig(t)
+	actor := spawnTester(t, g, owners)
+	worker := owners.recoveryOf(actor.UID).Worker
+	if worker.Started.IsZero() || worker.NodeUID == "" {
+		t.Fatalf("the spawn recorded no start or node UID for the worker of its activation: %+v", worker)
+	}
+	if err := g.r.WorkerGone(g.ctx, WorkerLoss{Node: worker.Node, NodeUID: "uid-of-an-earlier-node"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if sleep := owners.sleepOf(actor.UID); sleep.Transition != "" {
+		t.Fatalf("the deletion of another node of the same name recorded the transition %+v", sleep)
+	}
+	resuming := Sleep{Transition: newTransition("cold", CauseCrashed, actor.UID, time.Now()), Phase: PhaseColdResuming}
+	owners.put(actor.UID, resuming, func(*Recovery) {})
+	if err := g.r.ActorCrashed(g.ctx, actor.UID, "a crash during a resume", worker.Started); !errors.Is(err, ErrCrashHeld) {
+		t.Fatalf("a crash event during a cold resume answered %v, not ErrCrashHeld", err)
+	}
+	if sleep := owners.sleepOf(actor.UID); sleep != resuming {
+		t.Fatalf("a held crash event changed the record to %+v", sleep)
+	}
+	owners.put(actor.UID, Sleep{}, func(*Recovery) {})
+	if err := g.r.ActorCrashed(g.ctx, actor.UID, "the activation crashed", worker.Started); err != nil {
+		t.Fatal(err)
+	}
+	if sleep := owners.sleepOf(actor.UID); sleep.Phase != PhaseConfirming {
+		t.Fatalf("a crash event written at the activation's start recorded %+v, not its recovery", sleep)
+	}
+}
+
+// A recovery whose lifecycle call is held holds up no other actor. While the first actor's
+// RevertActor is held, with its lock, a node loss that names both actors' node starts the second
+// actor cold, and the first finishes once its call is answered.
+func TestARecoveryHeldOnOneActorHoldsUpNoOtherActor(t *testing.T) {
+	g, owners, proof := newRecoveryRig(t)
+	proof.confirm(StopCompute)
+	first := spawnTester(t, g, owners)
+	if _, err := g.r.Spawn(g.ctx, g.spec(otherIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	second := g.owner(otherIssue)
+	untilBoots(t, g, 2)
+	const shared = "uid-of-the-shared-node"
+	for _, actor := range []Owner{first, second} {
+		owners.put(actor.UID, Sleep{}, func(rec *Recovery) { rec.Worker.NodeUID = shared })
+		crashAt(t, g, actor)
+	}
+	release := make(chan struct{})
+	g.mu.Lock()
+	g.holdRevert[first.UID] = release
+	g.mu.Unlock()
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			close(release)
+		}
+	})
+	if err := g.r.ActorCrashed(g.ctx, first.UID, "the node went", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	untilTrue(t, "the first actor's RevertActor, held", func() bool { return slices.Contains(g.callLog(), "RevertActor") })
+	gone := make(chan error, 1)
+	go func() { gone <- g.r.WorkerGone(g.ctx, WorkerLoss{Node: "shared", NodeUID: shared}) }()
+	untilTrue(t, "the second actor's cold start while the first is held", func() bool {
+		return owners.recoveryOf(second.UID).Worker.Template == issueColdTemplate && owners.sleepOf(second.UID).Transition == ""
+	})
+	if err := <-gone; err != nil {
+		t.Fatal(err)
+	}
+	if template := owners.recoveryOf(first.UID).Worker.Template; template == issueColdTemplate {
+		t.Fatal("the first actor started cold while its RevertActor was held")
+	}
+	released = true
+	close(release)
+	untilTrue(t, "the first actor's cold start once its call is answered", func() bool {
+		return owners.recoveryOf(first.UID).Worker.Template == issueColdTemplate && owners.sleepOf(first.UID).Transition == ""
+	})
+}
+
+// At the daemon's start the sweep takes the loss of a recorded worker that its look finds gone, as
+// a watch event does, and a look that finds the worker present starts nothing.
+func TestTheBootSweepTakesTheLossOfAWorkerThatWentWhileNoDaemonWatched(t *testing.T) {
+	g, owners, proof := newRecoveryRig(t)
+	actor := spawnTester(t, g, owners)
+	worker := owners.recoveryOf(actor.UID).Worker
+	var looked []string
+	present := func(w Worker) (WorkerLoss, bool) {
+		looked = append(looked, w.PodUID)
+		return WorkerLoss{}, false
+	}
+	if err := g.r.SweepWorkers(g.ctx, present); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(looked, []string{worker.PodUID}) {
+		t.Fatalf("the sweep looked at the workers %q, want the recorded %q", looked, worker.PodUID)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if sleep := owners.sleepOf(actor.UID); sleep.Transition != "" {
+		t.Fatalf("a sweep that found the worker present recorded %+v", sleep)
+	}
+	crashAt(t, g, actor)
+	gone := func(w Worker) (WorkerLoss, bool) { return WorkerLoss{PodUID: w.PodUID}, w.PodUID == worker.PodUID }
+	if err := g.r.SweepWorkers(g.ctx, gone); err != nil {
+		t.Fatal(err)
+	}
+	untilTrue(t, "the recovery the sweep recorded", func() bool { return owners.sleepOf(actor.UID).Phase == PhaseConfirming })
+	from := len(g.callLog())
+	proof.confirm(StopCompute)
+	untilRecovered(t, g, owners, actor, from)
+	if restart := lastRestart(t, owners.recoveryOf(actor.UID)); restart.Cause != CauseWorkerGone {
+		t.Fatalf("the restart record is %+v, want one caused by %q", restart, CauseWorkerGone)
+	}
+}
+
+func crashAt(t *testing.T, g *rig, actor Owner) {
+	t.Helper()
+	if _, err := g.ate.Crash(&ateapi.ObjectRef{Atespace: actor.Atespace, Name: actor.Name}, actor.UID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func untilRecovered(t *testing.T, g *rig, owners *recoveryOwners, actor Owner, from int) {
+	t.Helper()
+	want := []string{"RevertActor", "UpdateActor " + issueColdTemplate, "ResumeActor"}
+	untilTrue(t, "the cold start", func() bool {
+		return len(lifecycleCalls(g, from)) >= len(want) && owners.sleepOf(actor.UID).Transition == ""
+	})
+	if got := lifecycleCalls(g, from); !slices.Equal(got, want) {
+		t.Fatalf("the recovery called %q, want %q", got, want)
+	}
 }
 
 func TestASuspendWhoseSaveIsNotConfirmedResumesColdOnTheTwinTemplate(t *testing.T) {
@@ -410,17 +599,22 @@ func TestAReleasedTemplateMovesASuspendedActorToTheCurrentTemplate(t *testing.T)
 	untilBoots(t, g, 2)
 }
 
+// A crash event written a moment before the recorded activation's start, or with no time, names
+// an earlier activation and starts no recovery; nor does the loss of a sleeping actor's old worker,
+// or a crash event after its save.
 func TestAStaleCrashOrTheLossOfASleepingActorsWorkerStartsNoRecovery(t *testing.T) {
 	g, owners, proof := newRecoveryRig(t)
 	proof.confirm(StopCompute)
 	actor := spawnTester(t, g, owners)
 	worker := owners.recoveryOf(actor.UID).Worker
-	if worker.Since.IsZero() {
-		t.Fatalf("the spawn recorded no time for the worker of its activation: %+v", worker)
+	if worker.Started.IsZero() {
+		t.Fatalf("the spawn recorded no start for the worker of its activation: %+v", worker)
 	}
 	from := len(g.callLog())
-	if err := g.r.ActorCrashed(g.ctx, actor.UID, "an earlier activation", worker.Since.Add(-time.Minute)); err != nil {
-		t.Fatal(err)
+	for _, at := range []time.Time{worker.Started.Add(-time.Nanosecond), {}} {
+		if err := g.r.ActorCrashed(g.ctx, actor.UID, "an earlier activation", at); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if calls := lifecycleCalls(g, from); len(calls) != 0 {
 		t.Fatalf("a crash event from before the recorded activation called %q", calls)
@@ -430,9 +624,10 @@ func TestAStaleCrashOrTheLossOfASleepingActorsWorkerStartsNoRecovery(t *testing.
 	}
 	suspendAsleep(t, g, owners, actor, true)
 	from = len(g.callLog())
-	if err := g.r.WorkerGone(g.ctx, worker.PodUID, worker.Node); err != nil {
+	if err := g.r.WorkerGone(g.ctx, WorkerLoss{PodUID: worker.PodUID, NodeUID: worker.NodeUID}); err != nil {
 		t.Fatal(err)
 	}
+	time.Sleep(300 * time.Millisecond)
 	if err := g.r.ActorCrashed(g.ctx, actor.UID, "a crash after the save", time.Now()); err != nil {
 		t.Fatal(err)
 	}

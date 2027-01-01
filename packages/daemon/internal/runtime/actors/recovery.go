@@ -53,11 +53,14 @@ const maxRestarts = 200
 const failedStartsAlertAfter = 15 * time.Minute
 
 // Worker is the worker that the owner let the actor's activation run on, as it recorded it from the
-// ResumeActor answer: the activation, the template it ran under, its worker pod and node, the node's
-// UID and Compute Engine instance, which StopProof.Locate completes, and when the owner recorded it.
-// After a crash the owner confirms that this exact worker stopped. It never takes a worker from a
-// later read: after a node loss Agent Substrate releases the assignment while the old execution may
-// still run. A crash event from before Since is of an earlier activation, and starts no recovery.
+// ResumeActor answer: the activation, the template it ran under, its placement, the node's UID and
+// Compute Engine instance, which StopProof.Locate completes, and Started, the answer's Updated:
+// Agent Substrate's own time of the write that set the activation running. Finished is when the
+// kubelet reported the last container of the recorded pod finished, as a worker cluster event
+// showed it. After a crash the owner confirms that this exact worker stopped. It never takes a
+// worker from a later read: after a node loss Agent Substrate releases the assignment while the old
+// execution may still run. A crash event that Agent Substrate wrote before Started is of an earlier
+// activation, and starts no recovery.
 type Worker struct {
 	Activation string `json:"activation,omitempty"`
 	Template   string `json:"template,omitempty"`
@@ -67,7 +70,8 @@ type Worker struct {
 	Zone       string    `json:"zone,omitempty"`
 	Instance   string    `json:"instance,omitempty"`
 	InstanceID uint64    `json:"instanceId,omitempty"`
-	Since      time.Time `json:"since,omitzero"`
+	Started    time.Time `json:"started,omitzero"`
+	Finished   time.Time `json:"finished,omitzero"`
 }
 
 // Restart is one restart that the owner recorded: of the actor (Role empty), warm or cold, or of
@@ -133,7 +137,7 @@ type StopProof interface {
 }
 
 // ErrStopUnconfirmed: the owner could not confirm that the actor's recorded worker stopped, so the
-// actor stays stopped, with an alert, until a later event confirms it.
+// actor stays stopped, with an alert, and the owner reads the worker's stop again with backoff.
 var ErrStopUnconfirmed = errors.New("the owner cannot confirm that the actor's old worker stopped, so the actor stays stopped")
 
 // ErrNoColdTemplate: a cold start needs the twin template, which the runtime.actors block names
@@ -232,7 +236,7 @@ func refOf(owner Owner) substrate.Ref {
 }
 
 func (r *Runtime) workerOf(ctx context.Context, owner Owner, actor substrate.Actor) Worker {
-	worker := Worker{Activation: actor.ActivationUID, Template: actor.Template, Placement: actor.Placement, Since: r.now()}
+	worker := Worker{Activation: actor.ActivationUID, Template: actor.Template, Placement: actor.Placement, Started: actor.Updated}
 	if r.stopProof == nil || actor.Placement.PodUID == "" {
 		return worker
 	}
@@ -242,7 +246,7 @@ func (r *Runtime) workerOf(ctx context.Context, owner Owner, actor substrate.Act
 			"actor", owner.Name, "activation", actor.ActivationUID, "pod", actor.Placement.Pod, "node", actor.Placement.Node, "error", err)
 		return worker
 	}
-	located.Activation, located.Template, located.Placement, located.Since = actor.ActivationUID, actor.Template, actor.Placement, worker.Since
+	located.Activation, located.Template, located.Placement, located.Started = actor.ActivationUID, actor.Template, actor.Placement, worker.Started
 	return located
 }
 
@@ -441,102 +445,8 @@ func (r *Runtime) MoveReleased(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// ActorCrashed takes Agent Substrate's ate.actor.crashed event of the actor uid, written at at (zero
-// when the event names no time), from the route of actor events: the owner starts the actor's
-// recovery. An event for an actor recorded asleep, or from before the recorded worker's Since, is of
-// an earlier activation and starts none. An actor event never ends a transition that the owner
-// started; a recovery waits for the confirmation that the recorded worker stopped.
-func (r *Runtime) ActorCrashed(ctx context.Context, uid, reason string, at time.Time) error {
-	owner, ok, err := r.owners.ByUID(ctx, uid)
-	if err != nil || !ok || owner.Deleting() {
-		return err
-	}
-	defer r.lock(owner.Key)()
-	if records, ok := r.recoveryRecords(); ok {
-		_, sleep, rec, err := records.Recovery(ctx, uid)
-		if err != nil {
-			return fmt.Errorf("read the record of the crashed actor %s: %w", owner.Name, err)
-		}
-		if asleep(sleep) || !at.IsZero() && at.Before(rec.Worker.Since) {
-			r.log.Info("actor runtime: a crash event names an actor that sleeps, or an earlier activation of it; it starts no recovery",
-				"actor", owner.Name, "uid", uid, "crashed", at, "since", rec.Worker.Since, "suspended", sleep.Suspended)
-			return nil
-		}
-	}
-	r.log.Warn("actor runtime: Agent Substrate reports an actor crashed", "actor", owner.Name, "uid", uid, "reason", reason, "crashed", at)
-	return r.recoverLocked(ctx, owner, CauseCrashed)
-}
-
 func asleep(sleep Sleep) bool {
 	return sleep.Suspended && sleep.Transition == ""
-}
-
-// WorkerGone takes a Kubernetes watch event that the worker pod podUID ended or was deleted, or that
-// the node was deleted: each actor whose recorded worker it names starts its recovery, or checks
-// again for the stop of its old worker when its recovery waits for that. An actor recorded asleep
-// is skipped: no activation of it runs on that worker.
-func (r *Runtime) WorkerGone(ctx context.Context, podUID, node string) error {
-	records, ok := r.recoveryRecords()
-	if !ok || podUID == "" && node == "" {
-		return nil
-	}
-	owners, err := r.owners.List(ctx)
-	if err != nil {
-		return err
-	}
-	names := func(worker Worker) bool {
-		return podUID != "" && worker.PodUID == podUID || node != "" && worker.Node == node
-	}
-	var errs []error
-	for _, listed := range owners {
-		if listed.UID == "" || listed.Deleting() {
-			continue
-		}
-		_, sleep, rec, err := records.Recovery(ctx, listed.UID)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if asleep(sleep) || !names(rec.Worker) {
-			continue
-		}
-		func() {
-			defer r.lock(listed.Key)()
-			owner, sleep, rec, err := records.Recovery(ctx, listed.UID)
-			switch {
-			case err != nil:
-				errs = append(errs, err)
-				return
-			case asleep(sleep) || !names(rec.Worker):
-				return
-			}
-			if err := r.recoverLocked(ctx, owner, CauseWorkerGone); err != nil && !errors.Is(err, ErrStopUnconfirmed) {
-				errs = append(errs, err)
-			}
-		}()
-	}
-	return errors.Join(errs...)
-}
-
-func (r *Runtime) recoverLocked(ctx context.Context, owner Owner, cause RestartCause) error {
-	records, ok := r.recoveryRecords()
-	if !ok {
-		r.alert(ctx, "actor-recovery-unrecorded", owner.Key, "actor-recovery-unrecorded/"+owner.UID,
-			fmt.Sprintf("Actor %s needs recovery (%s), and the owner store records none: it stays stopped.", owner.Name, cause))
-		return fmt.Errorf("recover actor %s: the owner store records no recovery", owner.Name)
-	}
-	owner, sleep, rec, err := records.Recovery(ctx, owner.UID)
-	if err != nil {
-		return fmt.Errorf("read the record of actor %s: %w", owner.Name, err)
-	}
-	if sleep.Phase != PhaseConfirming {
-		sleep = Sleep{Suspended: sleep.Suspended, Transition: newTransition("recover", cause, owner.UID, r.now()), Phase: PhaseConfirming, Deadline: sleep.Deadline}
-		if err := r.writeRecovery(ctx, records, &owner, sleep, rec); err != nil {
-			return err
-		}
-	}
-	_, err = r.confirm(ctx, records, owner, sleep, rec)
-	return err
 }
 
 func (r *Runtime) stopSource(ctx context.Context, owner Owner, rec Recovery) StopSource {
@@ -560,7 +470,7 @@ func (r *Runtime) confirm(ctx context.Context, records RecoveryRecords, owner Ow
 	source := r.stopSource(ctx, owner, rec)
 	if source == "" {
 		r.alert(ctx, "actor-stop-unconfirmed", owner.Key, "actor-stop-unconfirmed/"+sleep.Transition,
-			fmt.Sprintf("Actor %s needs recovery (%s), and the owner cannot confirm that its old worker (pod %s on node %s, instance %s) stopped: it stays stopped until a worker or node event confirms it.",
+			fmt.Sprintf("Actor %s needs recovery (%s), and the owner cannot confirm that its old worker (pod %s on node %s, instance %s) stopped: it stays stopped, and the owner reads the worker's stop again with backoff.",
 				owner.Name, cause, rec.Worker.Pod, rec.Worker.Node, rec.Worker.Instance))
 		return substrate.Actor{}, fmt.Errorf("recover actor %s: %w", owner.Name, ErrStopUnconfirmed)
 	}

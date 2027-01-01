@@ -327,7 +327,13 @@ func toActor(a *ateapi.Actor) (Actor, error) {
 		ActivationUID: st.GetWorkerAssignment().GetActorActivationUid(),
 	}
 	if w := st.GetWorkerAssignment(); w != nil {
-		actor.Placement = Placement{Namespace: w.GetWorkerNamespace(), Pod: w.GetWorkerPod(), PodUID: w.GetWorkerPodUid(), Node: w.GetNodeName()}
+		actor.Placement = Placement{
+			Namespace: w.GetWorkerNamespace(), Pod: w.GetWorkerPod(), PodUID: w.GetWorkerPodUid(), Node: w.GetNodeName(),
+			Worker: w.GetWorker().GetName(), Epoch: w.GetWorkerEpoch(),
+		}
+	}
+	if m.GetUpdateTime() != nil {
+		actor.Updated = m.GetUpdateTime().AsTime()
 	}
 	for _, v := range st.GetExternalVolumes() {
 		if name := v.GetExternalVolume().GetName(); name != "" {
