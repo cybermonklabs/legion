@@ -39,6 +39,7 @@ export const TIMELINE_WORDS = {
     day === undefined ? status : `${status} ${day}`,
   child_tasks: (count: number) => `${count} tasks`,
   child_tasks_all: "Tasks:",
+  child_runs_failed: "The runs of the issues under it could not be read.",
   child_times_failed: "The times of the issues under it could not be read.",
   children_counts: (finished: number, started: number, notStarted: number) =>
     `All issues under it: ${[

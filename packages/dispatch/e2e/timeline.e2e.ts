@@ -342,7 +342,6 @@ test("the timeline draws each task's runs, sent-back sign, done ring, pull reque
     const read = await openTimeline(page, key);
     expect(outputsOf(read, "t2")).toEqual([41, 42]);
     expect(await marks(page, "t1")).toEqual([
-      TIMELINE_WORDS.no_step,
       ran("Implement 3h", -30, -27),
       ran("Test 1h", -27, -26, "sent back"),
       ran("Implement 2h", -26, -24),
@@ -1248,6 +1247,7 @@ test("a moving child issue is a row with its title, its time in its status and a
       ["in_progress", null],
     ]);
     expect(children[1]?.spans).toEqual([]);
+    expect(children[0]?.runs, "the started child's runs were read and it has none").toEqual([]);
     const moving = row(page, `#${child.key}`);
     await expect(moving).toHaveAttribute("data-timeline-child", child.key);
     await expect(moving.locator("a[data-timeline-issue]")).toHaveText("Build a part");

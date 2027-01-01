@@ -583,6 +583,9 @@ function TimelineChart({
       : [TIMELINE_WORDS.children_long(longChildren, groups.moving.length, STATUS_LIMIT / DAY)]),
     ...(omittedChildren > 0 ? [TIMELINE_WORDS.children_omitted(omittedChildren)] : []),
     ...(children.some((child) => child.spans === null) ? [TIMELINE_WORDS.child_times_failed] : []),
+    ...(children.length > 0 && read.folded_agent_spans === null
+      ? [TIMELINE_WORDS.child_runs_failed]
+      : []),
   ].join(" ");
   const columnsEnd = Math.min(axis.to, now);
   const columns =

@@ -647,7 +647,6 @@ test("a closed issue's timeline ends at its closing, forecasts nothing, keeps it
       "No step running",
       `Review 1h, started ${when(-55)}, ended ${when(-54)}, sent back`,
       `Implement 5h, started ${when(-53)}`,
-      "No step running",
       `Merge 2h, started ${when(-50)}`,
     ]);
     expect(rowOf(view, "b").querySelector("[data-timeline-hours]")?.textContent).toBe(
@@ -2163,10 +2162,15 @@ test("a task whose only runs are planning has not started, and a quiet task says
       `[aria-label="${TIMELINE_WORDS.no_step}"]`
     );
     const implement = rowOf(view, "b").querySelector<HTMLElement>('[aria-label^="Implement"]');
-    expect([line?.style.left, implement?.parentElement?.style.left]).toEqual([
-      implement?.parentElement?.style.left,
-      expect.stringMatching(/%$/),
-    ]);
+    const shape = implement?.parentElement?.style;
+    expect(shape?.left).toMatch(/%$/);
+    expect(
+      Math.abs(
+        percentOf(line?.style.left ?? "") -
+          percentOf(shape?.left ?? "") -
+          percentOf(shape?.width ?? "")
+      )
+    ).toBeLessThan(1e-6);
   } finally {
     view.unmount();
   }
@@ -2849,12 +2853,14 @@ test("a moving child issue is a row with its title as a link, its status with it
       {
         child_issues: [
           childIssue("INFRA-3571", "testing", {
+            runs: [],
             spans: [statusSpan("in_progress", -60, -30), statusSpan("testing", -20, null)],
             tasks: 2,
             title: "Parser proofs",
           }),
           childIssue("INFRA-3573", "in_progress", { tasks: 1 }),
           childIssue("INFRA-3572", "needs_review", {
+            runs: [],
             spans: [statusSpan("needs_review", -300, null)],
           }),
         ],
@@ -3191,7 +3197,9 @@ test("the axis starts at the first child span when it is earlier than every own 
   const user = userEvent.setup();
   const view = renderTimeline(
     timelineRead([timelineTask("a", { runs: [timelineRun("implement", -2, -1)] })], {
-      child_issues: [childIssue("A-1", "testing", { spans: [statusSpan("testing", -300, null)] })],
+      child_issues: [
+        childIssue("A-1", "testing", { runs: [], spans: [statusSpan("testing", -300, null)] }),
+      ],
     })
   );
   try {
@@ -3327,6 +3335,7 @@ test("a started child's quiet line begins at its first status span, not where it
     timelineRead([timelineTask("a", { runs: [timelineRun("implement", -10, -9)] })], {
       child_issues: [
         childIssue("A-1", "testing", {
+          runs: [],
           spans: [statusSpan("in_progress", -10, -6), statusSpan("testing", -6, null)],
         }),
       ],
@@ -3359,6 +3368,64 @@ test("while a task with no estimate runs in the only slot, the finish line says 
     expect(view.container.querySelector("[data-timeline-finish]")?.textContent).toBe(
       "No expected finish: a task with no estimate is running, and one task runs at once."
     );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("when the children's runs were not read, a started child draws no quiet line and the counts say so; when they were read and are none, it draws one", () => {
+  const spans = [statusSpan("in_progress", -48, null)];
+  const drawn = (runs: [] | null) => {
+    const view = renderTimeline(
+      timelineRead([], {
+        child_issues: [childIssue("A-1", "in_progress", { runs, spans })],
+        folded_agent_spans: runs,
+        signs_incomplete: runs === null ? true : undefined,
+      })
+    );
+    try {
+      return [
+        rowOf(view, "#A-1").querySelectorAll(`[aria-label="${TIMELINE_WORDS.no_step}"]`).length,
+        view.container
+          .querySelector("[data-timeline-counts]")
+          ?.textContent?.includes(TIMELINE_WORDS.child_runs_failed),
+      ];
+    } finally {
+      view.unmount();
+    }
+  };
+  expect([drawn(null), drawn([])]).toEqual([
+    [0, true],
+    [1, false],
+  ]);
+});
+
+test("the quiet line marks only the time no step ran: none under a run that runs to now, and one mark for each gap between runs", () => {
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("a", { runs: [timelineRun("implement", -5, null)] }),
+      timelineTask("b", {
+        runs: [timelineRun("implement", -10, -8), timelineRun("test", -3, null)],
+      }),
+    ])
+  );
+  try {
+    const marks = (key: string) => [
+      ...rowOf(view, key).querySelectorAll<HTMLElement>(`[aria-label="${TIMELINE_WORDS.no_step}"]`),
+    ];
+    expect(marks("a")).toHaveLength(0);
+    const gaps = marks("b");
+    expect(gaps).toHaveLength(1);
+    const place = (mark: HTMLElement | null | undefined) => {
+      const style = mark?.style.left ? mark.style : mark?.parentElement?.style;
+      const left = percentOf(style?.left ?? "");
+      return [left, left + percentOf(style?.width ?? "")];
+    };
+    const implement = rowOf(view, "b").querySelector<HTMLElement>('[aria-label^="Implement"]');
+    const test = rowOf(view, "b").querySelector<HTMLElement>('[aria-label^="Test"]');
+    const [gapFrom, gapTo] = place(gaps[0]);
+    expect(Math.abs((gapFrom ?? 0) - (place(implement)[1] ?? 0))).toBeLessThan(1e-6);
+    expect(Math.abs((gapTo ?? 0) - (place(test)[0] ?? 0))).toBeLessThan(1e-6);
   } finally {
     view.unmount();
   }

@@ -58,6 +58,18 @@ export function runOpen(run: TimelineRun): boolean {
   return run.result === null && run.ended_at === null && instant(run.started_at) !== undefined;
 }
 
+export function uncovered(span: Span, spans: readonly Span[]): readonly Span[] {
+  const gaps: Span[] = [];
+  let reached = span.from;
+  for (const { from, to } of [...spans].sort((one, other) => one.from - other.from)) {
+    if (from > reached) gaps.push({ from: reached, to: Math.min(from, span.to) });
+    reached = Math.max(reached, to);
+    if (reached >= span.to) break;
+  }
+  if (reached < span.to) gaps.push({ from: reached, to: span.to });
+  return gaps.filter((gap) => gap.to > gap.from);
+}
+
 function unionLength(spans: readonly Span[]): number {
   let total = 0;
   let reached = Number.NEGATIVE_INFINITY;

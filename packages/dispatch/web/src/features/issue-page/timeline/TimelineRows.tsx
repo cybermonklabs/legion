@@ -62,6 +62,7 @@ import {
   type TimelineRole,
   taskState,
   type Undated,
+  uncovered,
   type Waits,
 } from "./timeline-arithmetic";
 import {
@@ -769,14 +770,23 @@ export function taskParts({
   const firstWork =
     worked.length === 0 ? undefined : Math.min(...worked.map(({ span }) => span.from));
   const idle =
-    started !== undefined
-      ? { from: Math.min(started, firstWork ?? started), to: now }
-      : firstWork === undefined
-        ? undefined
-        : {
-            from: firstWork,
-            to: state !== "done" ? now : Math.max(...worked.map(({ span }) => span.to)),
-          };
+    child?.runs === null
+      ? undefined
+      : started !== undefined
+        ? { from: Math.min(started, firstWork ?? started), to: now }
+        : firstWork === undefined
+          ? undefined
+          : {
+              from: firstWork,
+              to: state !== "done" ? now : Math.max(...worked.map(({ span }) => span.to)),
+            };
+  const gaps =
+    idle === undefined
+      ? []
+      : uncovered(
+          idle,
+          worked.map(({ span }) => span)
+        );
   const quiet = frame.cut !== undefined && !changed;
   const childLines = childTasks.map((one) => {
     const waitsFor = (needsOf?.get(one.key) ?? []).flatMap(
@@ -924,13 +934,14 @@ export function taskParts({
     );
   const track = (
     <span className="absolute inset-0 block" data-timeline-track="">
-      {idle === undefined ? null : (
+      {gaps.map((gap) => (
         <Mark
           className={`top-[18.5px] h-px max-[761px]:top-[8.5px] ${QUIET_LINE_LOOK}`}
+          key={gap.from}
           name={TIMELINE_WORDS.no_step}
-          style={spanStyle(axis, idle)}
+          style={spanStyle(axis, gap)}
         />
-      )}
+      ))}
       {runs.map(({ run, span }, index) => {
         const failed = run.result === "failed" && sendsBack(run);
         const id = `${run.role} ${run.attempt} ${run.session_id} ${span.from}`;
