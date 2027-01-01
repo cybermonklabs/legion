@@ -121,7 +121,7 @@ func (n *taskwayNotices) bringForward(token claim.Token, wait time.Duration, of 
 		}
 		held.gap = taskNoticeFirstRepeat
 		next := soon
-		if earliest := held.sentAt.Add(taskNoticePace); next.Before(earliest) {
+		if earliest := held.sentAt; next.Before(earliest) {
 			next = earliest
 		}
 		if next.Before(held.nextAt) {
