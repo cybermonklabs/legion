@@ -103,13 +103,13 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 				slog.Info("dispatch: agent conversation relay off: it needs NATS")
 			}
 		} else {
-			source, closeConnections, err := state.openAgentStream(natsClient)
+			source, closeConnections, setsUp, err := state.openAgentStream(natsClient)
 			if err != nil {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
 			}
 			clients = append(clients, natsExitClient{"agent-stream", closeConnections})
-			views, closeViews, err := agentViews(boot, state.envoyConfig.Envoy.NatsURLs, state.env, cmp.Or(state.natsLog, slog.Default()))
+			views, closeViews, err := agentViews(boot, state.envoyConfig.Envoy.NatsURLs, setsUp, state.env, cmp.Or(state.natsLog, slog.Default()))
 			if err != nil {
 				slog.Error("dispatch: connect the views of agents", "error", err)
 				state.exitBoot()
@@ -153,26 +153,28 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 	return closeNATS
 }
 
-func (state *startupState) openAgentStream(publisher *bus.Client) (source agentstream.Source, closeConnections func(), err error) {
+// openAgentStream opens the plugins' stream on each set of NATS servers. up tells, for each set in the order
+// of agentViews, whether the stream's connection reaches the set's servers.
+func (state *startupState) openAgentStream(publisher *bus.Client) (source agentstream.Source, closeConnections func(), up []func() bool, err error) {
 	conn, err := dialAgentStream("dispatch-agent-stream", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsLogger(), state.natsTries.After(publisher))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	first := agentstream.NewNATS(conn)
 	if len(state.boot.NativeNATSURLs) == 0 {
-		return first, conn.Close, nil
+		return first, conn.Close, []func() bool{conn.IsConnected}, nil
 	}
 	native, err := dialAgentStream("dispatch-agent-stream-native", state.boot.NativeNATSURLs, state.env.lookup, state.boot.NATSCredential, state.natsTries.First())
 	if err != nil {
 		conn.Close()
-		return nil, nil, fmt.Errorf("%s: %w", config.NativeNATSURLsVariable, err)
+		return nil, nil, nil, fmt.Errorf("%s: %w", config.NativeNATSURLsVariable, err)
 	}
 	return agentstream.NewPair(clock.Real(), first, agentstream.NewNATS(native)), func() {
 		var closing sync.WaitGroup
 		closing.Go(conn.Close)
 		closing.Go(native.Close)
 		closing.Wait()
-	}, nil
+	}, []func() bool{conn.IsConnected, native.IsConnected}, nil
 }
 
 type outboxDial struct {
@@ -231,8 +233,10 @@ func (state *startupState) connectNATS(name string, extra ...bus.ConnectOption) 
 
 // agentViews dials the agents that people look at, on the set of NATS servers at urls and on the set that native
 // agents connect to, when there is one: an agent serves its relay on the set that its own connection reaches, so
-// a view asks each set, as the plugins' stream does. closeViews closes the connections of both.
-func agentViews(boot bootConfig, urls []string, env settingValues, log *slog.Logger) (dial acpview.Dial, closeViews func(), err error) {
+// a view asks each set, as the plugins' stream does. With two sets, up tells for each set whether the plugins'
+// stream reaches it, and a set that it does not reach is not dialled (acpview.WhileUp). closeViews closes the
+// connections of both.
+func agentViews(boot bootConfig, urls []string, up []func() bool, env settingValues, log *slog.Logger) (dial acpview.Dial, closeViews func(), err error) {
 	first, err := dispatchViews("dispatch-views", boot, urls, env, log)
 	if err != nil {
 		return nil, nil, err
@@ -240,12 +244,16 @@ func agentViews(boot bootConfig, urls []string, env settingValues, log *slog.Log
 	if len(boot.NativeNATSURLs) == 0 {
 		return first.Dial, first.Close, nil
 	}
+	if len(up) != 2 {
+		first.Close()
+		return nil, nil, fmt.Errorf("the plugins' stream tells of %d sets of NATS servers, want 2", len(up))
+	}
 	native, err := dispatchViews("dispatch-views-native", boot, boot.NativeNATSURLs, env, log)
 	if err != nil {
 		first.Close()
 		return nil, nil, fmt.Errorf("%s: %w", config.NativeNATSURLsVariable, err)
 	}
-	return acpview.OnEachSet(first.Dial, native.Dial), func() {
+	return acpview.OnEachSet(acpview.WhileUp(up[0], first.Dial), acpview.WhileUp(up[1], native.Dial)), func() {
 		var closing sync.WaitGroup
 		closing.Go(first.Close)
 		closing.Go(native.Close)

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -99,7 +101,8 @@ func TestALoginWithoutTheRightsOfTheRelayFindsNobody(t *testing.T) {
 
 // TestAViewReachesAnAgentOnEitherSetOfServers: beside the first set of NATS servers, Dispatch has the set that
 // native agents connect to. A view reaches an agent that serves its relay on either set, and one on the set
-// that is up while the other is down. An agent that neither set serves is one that nobody serves.
+// that is up while the other is down. An agent that neither set serves is one that nobody serves; while one
+// set is down, the view says so at once, as the plugins' stream does, and does not wait for that set.
 func TestAViewReachesAnAgentOnEitherSetOfServers(t *testing.T) {
 	t.Parallel()
 	const onFirst, onNative, nowhere = "3b1f8b52-5a7e-4f0e-8f4f-0b6c5d1f2a91", "3b1f8b52-5a7e-4f0e-8f4f-0b6c5d1f2a92", "3b1f8b52-5a7e-4f0e-8f4f-0b6c5d1f2a93"
@@ -114,7 +117,8 @@ func TestAViewReachesAnAgentOnEitherSetOfServers(t *testing.T) {
 	if !slices.Equal(boot.NativeNATSURLs, []string{native.URL()}) {
 		t.Fatalf("the set of native agents is %q, want %q", boot.NativeNATSURLs, native.URL())
 	}
-	dial, closeViews, err := agentViews(boot, []string{first.URL()}, env, slog.New(slog.DiscardHandler))
+	streams := []*natsgo.Conn{testnats.Connect(t, first.AdminURL), testnats.Connect(t, native.AdminURL)}
+	dial, closeViews, err := agentViews(boot, []string{first.URL()}, []func() bool{streams[0].IsConnected, streams[1].IsConnected}, env, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,5 +149,9 @@ func TestAViewReachesAnAgentOnEitherSetOfServers(t *testing.T) {
 		t.Errorf("a view of an agent that neither set serves answered %v, want %v", err, agentstream.ErrNoResponder)
 	}
 	first.Stop(t)
+	testwait.Eventually(t, "the plugins' stream loses the first set", func() bool { return !streams[0].IsConnected() })
 	opens("a view of the agent on the set of native agents opens while the first set is down", onNative)
+	if _, err := views(testnats.Context(t), nowhere); !errors.Is(err, natsgo.ErrDisconnected) {
+		t.Errorf("a view of an agent that the set of native agents does not serve, while the first set is down, answered %v, want %v", err, natsgo.ErrDisconnected)
+	}
 }
