@@ -2294,7 +2294,8 @@ func readChanges(before *pmdoc.RenderedDocument, written renderedTree) pmdoc.Tex
 	if before == nil || written.runs == nil {
 		return pmdoc.TextReading{}
 	}
-	return before.ReadChanges(written.tree, written.markdown, written.layout, written.runs)
+	after := &pmdoc.RenderedDocument{Tree: written.tree, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout}
+	return before.ReadChanges(after, written.runs)
 }
 
 func (w *batchWrite) judgeStored(beforeValid bool, previous string, written renderedTree) ([]pmdoc.StoredMisread, error) {
