@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -375,7 +376,7 @@ func TestEachRefusalOfAWriteIsTheFencesOnceItRefusedATransaction(t *testing.T) {
 	t.Parallel()
 	first := &legion.StaleEpochError{Project: "FENCEA", Epoch: 1, Fence: 2}
 	overtaken := func() context.Context {
-		ctx := core.WithFencedWrite(context.Background(), "FENCEA", 1)
+		ctx := apilegion.WithFencedWrite(context.Background(), "FENCEA", 1)
 		core.KeepFenceRefusal(context.WithoutCancel(ctx), first)
 		var later sync.WaitGroup
 		for range 2 {
@@ -420,14 +421,14 @@ func TestEachRefusalOfAWriteIsTheFencesOnceItRefusedATransaction(t *testing.T) {
 		{"the fence refused a transaction", overtaken, true},
 		{"the fence refused one before the outcome stood", func() context.Context { return core.WithFenceRefusalSoFar(overtaken()) }, true},
 		{"the fence refused a record that follows the outcome", func() context.Context {
-			ctx := core.WithFencedWrite(context.Background(), "FENCEA", 1)
+			ctx := apilegion.WithFencedWrite(context.Background(), "FENCEA", 1)
 			decided := core.WithFenceRefusalSoFar(ctx)
 			core.KeepFenceRefusal(ctx, first)
 			return decided
 		}, false},
 		{"the credential ended after the fence refused a transaction", func() context.Context { return endedAfter(overtaken()) }, false},
 		{"the credential ended before the outcome stood", func() context.Context { return core.WithFenceRefusalSoFar(endedAfter(overtaken())) }, false},
-		{"the fence let each transaction through", func() context.Context { return core.WithFencedWrite(context.Background(), "FENCEA", 1) }, false},
+		{"the fence let each transaction through", func() context.Context { return apilegion.WithFencedWrite(context.Background(), "FENCEA", 1) }, false},
 		{"no fence let it through", func() context.Context { return unfenced }, false},
 	} {
 		for _, writer := range writers {
@@ -478,7 +479,7 @@ func TestAnEndedCredentialsRefusalStandsOverTheFences(t *testing.T) {
 		} {
 			t.Run(writer.name+", "+late.name, func(t *testing.T) {
 				t.Parallel()
-				ctx := core.WithFencedWrite(context.Background(), "FENCEA", 1)
+				ctx := apilegion.WithFencedWrite(context.Background(), "FENCEA", 1)
 				core.KeepFenceRefusal(ctx, &legion.StaleEpochError{Project: "FENCEA", Epoch: 1, Fence: 2})
 				recorder := httptest.NewRecorder()
 				refusal := core.RefuseWrite(ctx, &core.WriteCredential{Header: recorder.Header()}, late.refusal)

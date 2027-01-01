@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
-import { closeUnderDialogs } from "../../components/panel-nesting";
+import { closeUnderDialogs, EnclosingPanel } from "../../components/panel-nesting";
 import { KeptPanel } from "./KeptPanel";
 import { KeymapProvider } from "./KeymapProvider";
 import { DIALOG_SCOPE, useKeymap } from "./keymap";
@@ -233,6 +233,47 @@ test("opening a package dialog closes an open panel anchored outside it", async 
   view.unmount();
   panel.remove();
   anchor.remove();
+});
+
+test("opening a package dialog from inside a panel keeps that panel and its inner list open, and closes a panel beside it", async () => {
+  const panel = document.createElement("div");
+  const list = document.createElement("div");
+  const beside = document.createElement("div");
+  const anchor = document.createElement("button");
+  document.body.append(panel, list, beside, anchor);
+  const inner = new Set<HTMLElement>([list]);
+  const closed: string[] = [];
+  const stops = [
+    closeUnderDialogs(panel, { current: anchor }, inner, () => closed.push("panel")),
+    closeUnderDialogs(list, { current: anchor }, new Set(), () => closed.push("list")),
+    closeUnderDialogs(beside, { current: anchor }, new Set(), () => closed.push("beside")),
+  ];
+  const hold = (held: HTMLElement) => {
+    inner.add(held);
+    return () => {
+      inner.delete(held);
+    };
+  };
+  const view = render(
+    <KeymapProvider>
+      <EnclosingPanel.Provider value={hold}>
+        <Page />
+      </EnclosingPanel.Provider>
+    </KeymapProvider>
+  );
+  try {
+    const user = await openRename(view);
+    expect(closed).toEqual(["beside"]);
+    expect([...inner]).toEqual([list, view.getByRole("dialog", { name: "Rename" })]);
+    await user.keyboard("{Escape}");
+    await act(afterFrameAndTasks);
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect([...inner]).toEqual([list]);
+  } finally {
+    view.unmount();
+    for (const stop of stops) stop();
+    for (const element of [panel, list, beside, anchor]) element.remove();
+  }
 });
 
 function BackKey({ onBack }: { onBack: () => void }) {

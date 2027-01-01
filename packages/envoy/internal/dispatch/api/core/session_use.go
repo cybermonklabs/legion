@@ -65,7 +65,7 @@ func namedSessionUse(caller model.Actor, session string) store.SessionUse {
 	return use
 }
 
-func (s *Server) writeAsSession(r *http.Request, caller model.Actor, session string, supplied *model.Actor) error {
+func (s *Server) WriteAsSession(r *http.Request, caller model.Actor, session string, supplied *model.Actor) error {
 	NoteActorSession(r, session, supplied)
 	return s.recordNamedSession(r.Context(), caller, session)
 }
@@ -157,7 +157,7 @@ func missedRecordReason(err error) string {
 	switch {
 	case state.Is(pgerrcode.LockNotAvailable, pgerrcode.DeadlockDetected):
 		return "lock"
-	case state.Is(pgerrcode.QueryCanceled, "25P04"), errors.Is(err, context.DeadlineExceeded):
+	case state.Is(pgerrcode.QueryCanceled, store.TransactionTimeout), errors.Is(err, context.DeadlineExceeded):
 		return "time"
 	}
 	return "error"

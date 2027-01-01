@@ -113,7 +113,9 @@ function closeAcme4(patch = mock(() => {})): StatusMove & { patch: typeof patch 
   return { key: "ACME-4", patch, refusable: true, status: "done" };
 }
 
-const pendingStatus = () => screen.getByLabelText("Pending status");
+const pendingStatus = () => screen.getByRole("status", { name: "Pending status" });
+const pendingStatusBehind = () =>
+  screen.getByRole("status", { hidden: true, name: "Pending status" });
 const question = () => screen.getByRole("dialog", { name: "Move ACME-4 to Done?" });
 const choice = (name: string) => within(question()).getByRole("button", { name });
 
@@ -194,7 +196,7 @@ test("checking: the dry run answers 409 PARENT_STATUS_CONFLICT, and the dialog l
       "dry run of done with include_children",
       "dry run of done with unlink_children",
     ]);
-    expect(pendingStatus()).toHaveTextContent("done");
+    expect(pendingStatusBehind()).toHaveTextContent("done");
     expect(move.patch).not.toHaveBeenCalled();
   } finally {
     surface.unmount();
@@ -856,7 +858,7 @@ test("idle: a PATCH answered 409 PARENT_STATUS_CONFLICT opens the question as a 
     expect(within(question()).getByText("ACME-5")).toBeInTheDocument();
     expect(choice("Move them with it")).not.toHaveAttribute("aria-disabled");
     expect(choice("Move them with it")).toBeEnabled();
-    expect(pendingStatus()).toHaveTextContent("done");
+    expect(pendingStatusBehind()).toHaveTextContent("done");
     expect(requests(statusChanges)).toEqual([
       "dry run of done with include_children",
       "dry run of done with unlink_children",
@@ -913,7 +915,7 @@ test("asking: a second move while the question is open does nothing", async () =
       "dry run of done with unlink_children",
     ]);
     expect(second.patch).not.toHaveBeenCalled();
-    expect(pendingStatus()).toHaveTextContent("done");
+    expect(pendingStatusBehind()).toHaveTextContent("done");
   } finally {
     surface.unmount();
   }

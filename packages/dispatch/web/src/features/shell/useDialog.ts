@@ -25,7 +25,11 @@ import {
   focusOnPressLandingFrom,
   returnFromPlaceOf,
 } from "../../components/focus-place";
-import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
+import {
+  dialogOwnsFocus,
+  EnclosingPanel,
+  tellPanelsDialogOpens,
+} from "../../components/panel-nesting";
 import { PanelShown } from "./KeptPanel";
 import {
   DIALOG_SCOPE,
@@ -491,6 +495,7 @@ export function usePackageDialog({
 }: PackageDialogOptions): PackageDialogHandle {
   const away = !useContext(PanelShown);
   const shown = open && !away;
+  const enclosing = useContext(EnclosingPanel);
   const [popup, setPopup] = useState<HTMLElement | null>(null);
   const container = shown ? popup : null;
   const containerRef = useRef(container);
@@ -498,6 +503,10 @@ export function usePackageDialog({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useKeymap(DIALOG_SCOPE, shown ? [closeKey(containerRef, onCloseRef)] : []);
+  useLayoutEffect(
+    () => (container === null ? undefined : enclosing?.(container)),
+    [container, enclosing]
+  );
   useDialogFocus({ away, containerRef, initialFocusRef, open, restoreFocusTo, shown: container });
 
   return {
