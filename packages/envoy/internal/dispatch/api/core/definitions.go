@@ -312,7 +312,9 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 // question stays owed; gone where the listener knows no registration of the writer session, and
 // controller where the writer session holds a controller role, each of which settles it unsent as
 // this release's forward path does, under Rule; unproven where the listener took it and the writer
-// session's roles after the send show, or could not show, that it holds no controller role; and owed
+// session's roles after the send show, or could not show, that it holds no controller role, which
+// keeps it listed in each later run until a run proves it delivered, controller or gone, or its
+// intent day ends, and where an earlier run left it so and the roles cannot be read; and owed
 // where the send failed otherwise, or where the definition names no answer route, and the question
 // stays owed. Error is that send's failure. Route is the route on which the earlier release takes the
 // answer: the comment route of the definition's document, or of the ask's issue where the ask has no
@@ -357,10 +359,22 @@ const ForwardPathGoneRule = "internal/dispatch/api/core/definitions.go:300 settl
 // ResumeSideQuestion settles that send unsent (internal/dispatch/api/core/definitions.go:300).
 const ForwardPathControllerRule = "internal/dispatch/api/core/definitions.go:300 settles unsent a send the guarded route refused 409 because the recipient holds a controller role (cmd/listener/api.go:982-989)"
 
+const carriedUnproven = `(side_question_sent_at is not null and side_question_claimed_at is null)`
+
 func carriedSideQuestion(claimBound string) string {
 	return `agent_answer is null and side_question_writer is not null
 		and created_at + ` + sideQuestionIntentDay + ` > now()
-		and (` + strings.ReplaceAll(SideQuestionClaimable, "$3::interval", claimBound) + ` or ` + sideQuestionSettledByAnOlderRelease + `)`
+		and (` + strings.ReplaceAll(SideQuestionClaimable, "$3::interval", claimBound) + ` or ` + sideQuestionSettledByAnOlderRelease + ` or ` + carriedUnproven + `)`
+}
+
+func (s *Server) leaveSideQuestionUnproven(claim SideQuestionClaim) error {
+	ctx, cancel := context.WithTimeout(s.PostContext(), dispatchenvoy.CallWindow)
+	defer cancel()
+	_, err := s.Deps.Store.Pool.Exec(ctx, `
+		update definitions set side_question_claimed_at = null, side_question_sent_at = coalesce(side_question_sent_at, now()),
+			side_question_writer = writer, side_question_text = agent_question
+		where id = $1::uuid and side_question_claimed_at = $2`, claim.id, claim.at)
+	return err
 }
 
 // CarryOwedSideQuestions sends, after a way back to an earlier release, each side question this
@@ -374,7 +388,10 @@ func carriedSideQuestion(claimBound string) string {
 // writer session's roles from that listener, and sends nothing to a session that holds a controller
 // role; it settles that question unsent, as this release's guarded route and ResumeSideQuestion do.
 // It reads the roles again after the send, since the earlier release's send route has no guard, and
-// answers unproven where that read shows or cannot rule out a controller role. A send the listener
+// answers unproven where that read shows or cannot rule out a controller role. An unproven question
+// keeps its copy and the time of the send that stored it, so that each later run lists it again and
+// proves it as a new question, until its intent day ends; while the roles cannot be read before the
+// send, a run sends nothing and answers unproven again. A send the listener
 // delivered settles the question as this release's forward path does, which clears the copy, and
 // logs the definition, the recipient session and the answer. A send the listener kept logs the same
 // and leaves the question owed with its copy, so that each later run lists it again until a send of
@@ -409,28 +426,29 @@ func (s *Server) CarryOwedSideQuestions(ctx context.Context) ([]CarriedSideQuest
 func (s *Server) carrySideQuestion(ctx context.Context, id string) (CarriedSideQuestion, error) {
 	claim := SideQuestionClaim{id: id}
 	var route answerRoute
+	var unproven bool
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		update definitions set question_owed = false, side_question_claimed_at = clock_timestamp(),
 			writer = side_question_writer, agent_question = side_question_text
 		where id = $1::uuid and `+carriedSideQuestion("$2::interval")+`
 		returning coalesce(writer, ''), coalesce(agent_question, ''), side_question_claimed_at,
 			coalesce(artifact_id::text, (select a.artifact_id::text from asks a where a.id = definitions.ask_id), ''),
-			coalesce((select a.issue_key from asks a where a.id = definitions.ask_id), '')`,
-		id, IntervalOf(SideQuestionClaimBound)).Scan(&claim.writer, &claim.question, &claim.at, &route.artifact, &route.issue)
+			coalesce((select a.issue_key from asks a where a.id = definitions.ask_id), ''), side_question_sent_at is not null`,
+		id, IntervalOf(SideQuestionClaimBound)).Scan(&claim.writer, &claim.question, &claim.at, &route.artifact, &route.issue, &unproven)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CarriedSideQuestion{}, nil
 	}
 	if err != nil {
 		return CarriedSideQuestion{}, fmt.Errorf("claim definition %s's side question: %w", id, err)
 	}
-	carried, err := s.carryClaimedSideQuestion(ctx, claim, route)
+	carried, err := s.carryClaimedSideQuestion(ctx, claim, route, unproven)
 	if err != nil {
 		return carried, fmt.Errorf("settle definition %s's side question after its send: %w", id, err)
 	}
 	return carried, nil
 }
 
-func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestionClaim, route answerRoute) (CarriedSideQuestion, error) {
+func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestionClaim, route answerRoute, unproven bool) (CarriedSideQuestion, error) {
 	carried := CarriedSideQuestion{Definition: claim.id, Session: claim.writer, Route: route.String()}
 	if carried.Route == "" {
 		carried.Answer, carried.Error = "owed", "no answer route: the definition names no document, and its ask names neither a document nor an issue"
@@ -444,6 +462,12 @@ func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestio
 		slog.Warn("dispatch: send a definition's side question", "definition", claim.id, "session", claim.writer,
 			"route", "earlier release", "error", carried.Error)
 		return carried, s.SettleSideQuestion(claim, false)
+	}
+	if err != nil && unproven {
+		carried.Answer, carried.Error = "unproven", "an earlier run's send stored it, and the recipient's roles cannot be read: "+err.Error()
+		slog.Warn("dispatch: a carried side question's recipient may hold a controller role", "definition", claim.id,
+			"session", claim.writer, "error", carried.Error)
+		return carried, s.leaveSideQuestionUnproven(claim)
 	}
 	var sent dispatchenvoy.SendResult
 	if err == nil {
@@ -479,8 +503,11 @@ func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestio
 		slog.Warn("dispatch: a carried side question's recipient may hold a controller role", "definition", claim.id,
 			"session", carried.Session, "error", carried.Error)
 	}
-	if sent.Kept {
+	switch {
+	case sent.Kept:
 		return carried, s.leaveSideQuestionOwed(claim)
+	case carried.Answer == "unproven":
+		return carried, s.leaveSideQuestionUnproven(claim)
 	}
 	return carried, s.SettleSideQuestion(claim, true)
 }

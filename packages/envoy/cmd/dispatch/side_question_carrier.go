@@ -28,7 +28,8 @@ question: delivered; kept (the listener kept the copy, which is no receipt; the 
 and the next run lists it again); gone (the listener knows no registration of the writer session)
 or controller (the writer session holds a controller role), each settled unsent as this release's
 forward path settles it, with that rule's file and line; unproven (the listener took it, and the
-roles read after the send show or cannot rule out a controller role); or owed (any other failed
+roles read after the send show or cannot rule out a controller role; the next run lists it again
+until a run proves it delivered, controller or gone, or its intent day ends); or owed (any other failed
 send, whatever the earlier release's listener answered, or no answer route; the question stays
 owed). A line "definition <id>: answer route: <route>" follows each question that has a route. Any
 other unsent settle is counted as unsent. Exit 0: every question it found was delivered, gone or
