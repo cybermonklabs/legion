@@ -122,6 +122,64 @@ func TestAWalkReadsItsVersionTableWholeAsOftenWhateverItsLength(t *testing.T) {
 	}
 }
 
+type lentPrepares struct {
+	statements, prepares atomic.Int64
+}
+
+func (l *lentPrepares) TraceQueryStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	if lentRaw(conn) {
+		l.statements.Add(1)
+	}
+	return ctx
+}
+
+func (*lentPrepares) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (*lentPrepares) TracePrepareStart(ctx context.Context, _ *pgx.Conn, _ pgx.TracePrepareStartData) context.Context {
+	return ctx
+}
+
+func (l *lentPrepares) TracePrepareEnd(_ context.Context, conn *pgx.Conn, data pgx.TracePrepareEndData) {
+	if !data.AlreadyPrepared && lentRaw(conn) {
+		l.prepares.Add(1)
+	}
+}
+
+// TestAWalkPreparesAsManyStatementsWhateverItsLength checks that the runner prepares no statement for an
+// ordinary migration on the connection it holds for that migration, where each step's reset has emptied
+// pgx's statement cache: a walk of five ordinary migrations, two of which first lock the table they alter,
+// prepares as many statements on the runner's connections as a walk of one.
+func TestAWalkPreparesAsManyStatementsWhateverItsLength(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	five := fstest.MapFS{
+		"migrations/0001_a.up.sql":      {Data: []byte("create table a (id int)")},
+		"migrations/0002_b.up.sql":      {Data: []byte("create table b (id int)")},
+		"migrations/0003_a_note.up.sql": {Data: []byte("alter table a add column note text")},
+		"migrations/0004_c.up.sql":      {Data: []byte("create table c (id int)")},
+		"migrations/0005_b_note.up.sql": {Data: []byte("alter table b add column note text")},
+	}
+	one := fstest.MapFS{"migrations/0001_a.up.sql": five["migrations/0001_a.up.sql"]}
+	statements, prepares := map[int]int64{}, map[int]int64{}
+	for _, set := range []fstest.MapFS{one, five} {
+		counted := &lentPrepares{}
+		store := openIsolatedStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = counted })
+		if err := store.migrate(ctx, set); err != nil {
+			t.Fatalf("migrate the set of %d: %v", len(set), err)
+		}
+		if got := recordedVersionCount(t, store); got != len(set) {
+			t.Fatalf("schema_migrations holds %d rows after the set of %d", got, len(set))
+		}
+		statements[len(set)], prepares[len(set)] = counted.statements.Load(), counted.prepares.Load()
+	}
+	if statements[5] <= statements[1] {
+		t.Fatalf("the walk of five sent %d statements on the runner's connections, the walk of one %d: the tracer does not see the runner's statements, so the counts prove nothing", statements[5], statements[1])
+	}
+	if prepares[5] != prepares[1] {
+		t.Errorf("the walk of five migrations prepared %d statements on the runner's connections, the walk of one %d; want as many", prepares[5], prepares[1])
+	}
+}
+
 func recordedVersionCount(t *testing.T, store *Store) int {
 	t.Helper()
 	var rows int

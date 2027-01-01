@@ -2991,47 +2991,90 @@ func TestALockingPinsItsStatementTimeoutExactlyOrRefusesIt(t *testing.T) {
 			if _, err := tx.Exec(ctx, "set local statement_timeout = '7s'"); err != nil {
 				t.Fatal(err)
 			}
-			readback := &statementPinReadback{Tx: tx}
-			pinErr := Locking{StatementTimeout: row.timeout}.Pin(ctx, readback)
-			if pinErr != nil {
-				if err := tx.QueryRow(ctx, statementTimeoutSetting).Scan(&readback.statementTimeout); err != nil {
-					t.Fatalf("read the statement_timeout after Pin returned %v: %v", pinErr, err)
-				}
+			pinErr := Locking{StatementTimeout: row.timeout}.Pin(ctx, tx)
+			var statementTimeout string
+			if err := tx.QueryRow(ctx, statementTimeoutSetting).Scan(&statementTimeout); err != nil {
+				t.Fatalf("read the statement_timeout after Pin returned %v: %v", pinErr, err)
 			}
 			refusal := "its StatementTimeout is " + row.timeout.String() + ": Postgres takes statement_timeout"
 			if row.refused != (pinErr != nil) || (pinErr != nil && (!errors.Is(pinErr, errUnpinnableTimeout) || !strings.Contains(pinErr.Error(), refusal))) {
 				t.Errorf("Pin under a StatementTimeout of %v returned %v, want refused %v, by the refusal %q", row.timeout, pinErr, row.refused, refusal)
 			}
-			if readback.statementTimeout != row.want {
-				t.Errorf("after Pin under a StatementTimeout of %v, statement_timeout is %q, want %q", row.timeout, readback.statementTimeout, row.want)
+			if statementTimeout != row.want {
+				t.Errorf("after Pin under a StatementTimeout of %v, statement_timeout is %q, want %q", row.timeout, statementTimeout, row.want)
 			}
 		})
 	}
 }
 
-type statementPinReadback struct {
-	pgx.Tx
-	statementTimeout string
+// TestAPinIsOneStatementThatPreparesNothing checks that Pin and PinSession each send the reset of
+// session_authorization, role and search_path and their settings as one statement, prepared by
+// nothing, so a pin costs one round trip, and that the settings that one statement sends hold after it.
+func TestAPinIsOneStatementThatPreparesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	config, err := pgx.ParseConfig(testpg.URL(t))
+	if err != nil {
+		t.Fatalf("parse the test database's URL: %v", err)
+	}
+	trips := &pinTrips{}
+	config.Tracer = trips
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	locking := Locking{Timeout: 3 * time.Second, StatementTimeout: 4 * time.Second}
+	for _, pin := range []struct {
+		name    string
+		local   bool
+		pin     func(pgx.Tx) error
+		setting string
+		want    string
+	}{
+		{name: "PinSession", pin: func(pgx.Tx) error { return locking.PinSession(ctx, conn) }, setting: "lock_timeout", want: "3s"},
+		{name: "Pin", local: true, pin: func(tx pgx.Tx) error { return locking.Pin(ctx, tx) }, setting: "statement_timeout", want: "4s"},
+	} {
+		var tx pgx.Tx
+		if pin.local {
+			if tx, err = conn.Begin(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		*trips = pinTrips{}
+		if err := pin.pin(tx); err != nil {
+			t.Fatalf("%s: %v", pin.name, err)
+		}
+		if sent := *trips; sent.statements != 1 || sent.prepares != 0 {
+			t.Errorf("%s sent %d statements and %d prepares; want one statement and no prepare", pin.name, sent.statements, sent.prepares)
+		}
+		var got, conforming string
+		if err := conn.QueryRow(ctx, "select current_setting($1), current_setting('standard_conforming_strings')", pin.setting).Scan(&got, &conforming); err != nil {
+			t.Fatalf("read %s after %s: %v", pin.setting, pin.name, err)
+		}
+		if got != pin.want || conforming != "on" {
+			t.Errorf("after %s, %s is %q and standard_conforming_strings %q; want %q and on", pin.name, pin.setting, got, conforming, pin.want)
+		}
+		if tx != nil {
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 }
 
-func (r *statementPinReadback) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	for i := 0; i < len(args); i += 2 {
-		if args[i] != "statement_timeout" {
-			continue
-		}
-		rows, err := r.Tx.Query(ctx, sql, args...)
-		if err != nil {
-			return pgconn.CommandTag{}, err
-		}
-		values := make([]string, len(args)/2)
-		dest := make([]any, len(values))
-		for j := range values {
-			dest[j] = &values[j]
-		}
-		return pgx.ForEachRow(rows, dest, func() error {
-			r.statementTimeout = values[i/2]
-			return nil
-		})
-	}
-	return r.Tx.Exec(ctx, sql, args...)
+type pinTrips struct{ statements, prepares int }
+
+func (p *pinTrips) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	p.statements++
+	return ctx
 }
+
+func (*pinTrips) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (p *pinTrips) TracePrepareStart(ctx context.Context, _ *pgx.Conn, _ pgx.TracePrepareStartData) context.Context {
+	p.prepares++
+	return ctx
+}
+
+func (*pinTrips) TracePrepareEnd(context.Context, *pgx.Conn, pgx.TracePrepareEndData) {}
