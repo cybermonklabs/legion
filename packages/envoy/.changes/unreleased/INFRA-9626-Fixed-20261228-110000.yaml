@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Dispatch with its `ci-backfill` command, Envoy's listener and the intake receiver connect to NATS
+  Dispatch with its `ci-backfill` command and Envoy's listener connect to NATS
   again at once when the server ends their login, which the auth service does after at most 15
   minutes. Before, each waited a second first, and published and received nothing in that time.
   Against a server that keeps refusing them, the waits grow to at most 2 seconds.

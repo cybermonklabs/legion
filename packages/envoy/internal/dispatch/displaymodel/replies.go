@@ -22,3 +22,9 @@ type ShapedComment struct {
 	ReplyBlock *ReplyBlockRead `json:"reply_block"`
 	model.NamedDocument
 }
+
+// EditedComment is the answer to an edit of a comment's words.
+type EditedComment struct {
+	ShapedComment
+	WordsRevision string `json:"words_revision" description:"The revision of the comment's words, for the words_revision of the next edit."`
+}

@@ -36,7 +36,6 @@ readonly agent_prefix=priorities-production probe_route="$route"
 
 work_dir
 trap 'rm -rf "$work"' EXIT
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 probe_first_answer() {
   jq -e '(.work_under_no_priority.count | type) == "number" and (.priority_work_parked.count | type) == "number"' \
@@ -63,7 +62,7 @@ if [[ -n "${WINDOW_START:-}" ]]; then
 else
   [[ -z "${FLEET_SINCE:-}" ]] || epoch FLEET_SINCE
 
-  fetch "$work/healthz" "$base/healthz"
+  fetch "$work/healthz" "$base/healthz" </dev/null
   fleet_commit "$code"
   readonly fleet
   carries "$fleet"

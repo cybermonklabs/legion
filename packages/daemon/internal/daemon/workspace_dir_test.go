@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -22,7 +23,7 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", Phase: phase.Implementing}
 	repo := ghrepo.MustParse("sjawhar/legion")
 	stateDir := t.TempDir()
-	pod, err := sandbox.WorkspaceDir(repo, issue.Key)
+	pod, err := rolestart.WorkspaceDir(repo, issue.Key)
 	if err != nil {
 		t.Fatal(err)
 	}

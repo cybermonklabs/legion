@@ -4,4 +4,4 @@ package core
 
 type deliveryTestHooks struct{}
 
-func (*deliveryTestHooks) beforeTreeStore() (hold func()) { return func() {} }
+func (*deliveryTestHooks) BeforeTreeStoreForAPI() (hold func()) { return func() {} }

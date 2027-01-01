@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
@@ -61,7 +62,7 @@ func (r *edgeRules) repository(subject string) {
 		subject = r.canonical(subject)
 	}
 	rule := session.ExpiryAccessRule{ReadRepository: true}
-	owner, name, named, err := eventRepository(subject, r.scope.text.Data)
+	owner, name, named, err := copyrules.EventRepository(subject, r.scope.text.Data)
 	switch {
 	case err != nil:
 		rule.Reason = frameUnread(err).reason

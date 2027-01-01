@@ -362,6 +362,29 @@ func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 	s.afterSettleVersionWrite = hook
 }
 
+// AfterCommitFailedForTest sets the hook a failed document commit runs after releasing its room state.
+func (s *Service) AfterCommitFailedForTest(hook func(room string)) {
+	s.afterCommitFailed = hook
+}
+
+// BeforeFailedEvictionForTest sets the hook a failed room runs before its eviction starts.
+func (s *Service) BeforeFailedEvictionForTest(hook func(room string)) {
+	s.beforeFailedEviction = hook
+}
+
+// LimitRoomItemsForTest makes limit the items a document may hold, so that a settlement that has
+// something to write into a room finds the document full. Set it while no settlement runs.
+func (s *Service) LimitRoomItemsForTest(limit int) { s.roomItemLimit = limit }
+
+// BeforeSettleStartForTest sets the hook every settlement runs as it starts, before it compares
+// the room's generation and before it takes any lock (beforeSettleStart). A test holds a
+// settlement there until the room's own append has landed, which that settlement's lock would
+// otherwise hold back. It is set before the service settles anything, since a settlement reads it
+// unlocked.
+func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
+	s.beforeSettleStart = hook
+}
+
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
 // (resumeOwedSettlements): it arms the settlement of at most settlementResumeBatch documents whose
 // pending-settlement row is at least age old, those no pass has tried first, as

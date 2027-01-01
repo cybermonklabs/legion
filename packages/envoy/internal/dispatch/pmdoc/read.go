@@ -40,14 +40,16 @@ func viewTextReader(view *crdt.ApplyView) textReader {
 }
 
 type inexactNodes struct {
-	comparesAttrs bool
+	// unshared is set where nobody else writes the fragment during the read. Only then are its nodes
+	// compared with their elements: a text's length is read without the document's lock.
+	unshared bool
 
 	found int
 	nodes map[*Node]bool
 }
 
 func ReadUnshared(frag *crdt.YXmlFragment) (ValidDocument, error) {
-	inexact := &inexactNodes{comparesAttrs: true}
+	inexact := &inexactNodes{unshared: true}
 	readText := func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 		return readUnsharedText(text, copyAttrs, inexact)
 	}
@@ -130,7 +132,7 @@ func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyA
 			if err != nil {
 				return nil, err
 			}
-			if len(nodes) == 0 || len(out) > 0 && out[len(out)-1].Type == "text" {
+			if inexact.unshared && !isEmptyText(c) && (len(nodes) == 0 || len(out) > 0 && out[len(out)-1].Type == "text") {
 				inexact.found++
 			}
 			out = append(out, nodes...)
@@ -150,7 +152,7 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 	served := active.Load()
 	if typ, typed := served.types[e.NodeName]; typed {
 		n.Attrs.Block = served.withWrittenDefaults(typ, n.Attrs.Block)
-		if inexact.comparesAttrs && !equalYElementAttrs(e.GetAttributeValues(), n) {
+		if inexact.unshared && !equalYElementAttrs(e.GetAttributeValues(), n) {
 			inexact.found++
 		}
 	}

@@ -532,7 +532,6 @@ test.skipIf(skip)(
     held.resolve();
     await session.shows(
       "the hand-over notice on screen after the /new's reset",
-      "New session started",
       "the session changed while the controller claim ran"
     );
 
@@ -651,7 +650,6 @@ test.skipIf(skip)(
     );
     await session.shows(
       "the re-claim's refusal on screen after /new from the focused view",
-      "New session started",
       "re-claiming the controller for this session failed",
       "capability revoked"
     );

@@ -1,0 +1,16 @@
+# nats-forms-first-writing-counts-as-a-repeat: the copy of a list that was never renewed gives a first number, so a program's list does not end whole_wanted.
+# package: ./internal/catchup/forms/
+# must fail: TestAnEntryIsTheSameFromTheLogAndFromTheCopy
+--- a/packages/envoy/internal/catchup/forms/list.go
++++ b/packages/envoy/internal/catchup/forms/list.go
+@@ -28,9 +28,7 @@
+ 	}
+ 	entry := stated(list)
+ 	entry.LogID, entry.Number, entry.WriteID, entry.Count = logID, stored.Seq, stored.Write, stored.Count
+-	if stored.FirstSeq != stored.Seq {
+-		entry.FirstNumber = stored.FirstSeq
+-	}
++	entry.FirstNumber = stored.FirstSeq
+ 	return &entry, nil
+ }
+ 

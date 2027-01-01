@@ -26,6 +26,28 @@ const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key =
 
 const issueDocumentRooms = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) order by a.id`
 
+// ClaimIssueDocuments claims each document that WriteIssueAskStates can change, in the opening of the
+// write (store.ClaimDocument).
+func ClaimIssueDocuments(ctx context.Context, tx pgx.Tx, issueKey string) error {
+	documents, err := documentsOfIssue(ctx, tx, issueKey)
+	if err != nil {
+		return err
+	}
+	return store.ClaimDocument(tx, store.IssueOwner(issueKey), documents...)
+}
+
+func documentsOfIssue(ctx context.Context, tx pgx.Tx, issueKey string) ([]string, error) {
+	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
+	if err != nil {
+		return nil, fmt.Errorf("list the issue's documents: %w", err)
+	}
+	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list the issue's documents: %w", err)
+	}
+	return documents, nil
+}
+
 type lifecycleWriteContextKey struct{}
 
 func withLifecycleWrite(ctx context.Context) context.Context {
@@ -47,13 +69,9 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	}
 	// kept for one release: stored-ask-state
 	given := asksByID(asks)
-	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
+	documents, err := documentsOfIssue(ctx, tx, issueKey)
 	if err != nil {
-		return fmt.Errorf("list the issue's documents: %w", err)
-	}
-	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("list the issue's documents: %w", err)
+		return err
 	}
 	ctx = withLifecycleWrite(withOwnerVerified(ctx))
 	owner := artifactOwner{IssueKey: &issueKey}
@@ -337,7 +355,7 @@ const dropSettledClosedEditSources = `
 		and not exists (select from doc_settlements_pending p where p.artifact_id = kept.artifact_id)`
 
 func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIssueVersion) error {
-	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, false, latest.mover, nil, true); err != nil {
+	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, latest.mover, nil, true); err != nil {
 		return err
 	}
 	if err := refuseSecondCarry(ctx, tx, latest.artifactID); err != nil {
