@@ -238,6 +238,15 @@ kind_sandbox_load_image() {
   note "the node's containerd holds $1: $kind_sandbox_captured bytes"
 }
 
+kind_sandbox_await_image() {
+  local node=$1 image=$2
+  for _ in $(seq 1 30); do
+    if kind_sandbox_deadline 10 docker exec "$node" crictl inspecti "$image" >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
 kind_sandbox_internal_kubeconfig() {
   kind_sandbox_deadline 60 "$kind_bin" get kubeconfig --internal --name "$kind_cluster" >"$1"
 }

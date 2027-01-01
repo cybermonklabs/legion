@@ -449,10 +449,10 @@ go_module_seed(
     ],
     module = "packages/envoy",
     deps = [
-        "//packages/envoy/cmd/dispatch:dispatch_test",
-        "//packages/envoy/cmd/listener:listener_test",
-        "//packages/envoy/consumernames:consumernames_test",
-        "//packages/envoy/internal/bus:bus_test",
+        "//packages/envoy/cmd/dispatch:dispatch_test_shard_1",
+        "//packages/envoy/cmd/listener:listener_test_shard_1",
+        "//packages/envoy/consumernames:consumernames_test_shard_1",
+        "//packages/envoy/internal/bus:bus_test_shard_1",
         "//packages/envoy/internal/dispatch/legion:legion_test",
     ],
 )
@@ -612,7 +612,7 @@ tool_harness_test(
 go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
-    deps = ["//packages/envoy/consumernames:consumernames_test"],
+    deps = ["//packages/envoy/consumernames:consumernames_test_shard_1"],
 )
 
 # keep
@@ -620,8 +620,8 @@ go_srcs(
     name = "forced_order_linked_go_srcs",
     testonly = True,
     deps = [
-        "//packages/envoy/consumernames:consumernames_test",
-        "//packages/envoy/internal/bus:bus_test",
+        "//packages/envoy/consumernames:consumernames_test_shard_1",
+        "//packages/envoy/internal/bus:bus_test_shard_1",
     ],
 )
 
@@ -630,8 +630,8 @@ go_srcs(
     name = "forced_order_dispatch_go_srcs",
     testonly = True,
     deps = [
-        "//packages/envoy/cmd/dispatch:dispatch_test",
-        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/cmd/dispatch:dispatch_test_shard_1",
+        "//packages/envoy/cmd/listener:listener_test_shard_1",
         "//packages/envoy/internal/dispatch/legion:legion_test",
     ],
 )
@@ -704,7 +704,7 @@ go_module_seed(
     ],
     module = "packages/envoy",
     deps = [
-        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/cmd/listener:listener_test_shard_1",
         "//packages/envoy/internal/lastseqfault:lastseqfault_test",
     ],
 )
@@ -795,7 +795,7 @@ go_srcs(
 go_srcs(
     name = "lastseqfault_listener_go_srcs",
     testonly = True,
-    deps = ["//packages/envoy/cmd/listener:listener_test"],
+    deps = ["//packages/envoy/cmd/listener:listener_test_shard_1"],
 )
 
 # keep
@@ -979,7 +979,7 @@ dispatch_release_build(
 
 dispatch_release_build(
     name = "dispatch_recipient_order_previous",
-    commit = "5833500d6183c3209b558f925f2b78cc74a2d744",
+    commit = "175e90fbc9c371544dd8a0ee3032ca1a0b3d7705",
     recipe = dispatch_release_recipe("dispatch_recipient_order_previous_source"),
     source = "@dispatch_recipient_order_previous_source//:release",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],

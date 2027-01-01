@@ -93,10 +93,11 @@ func TestLiveReadersOfAMonitoringPortThatFailsAreRefused(t *testing.T) {
 		}
 		return servers
 	}
+	const most = 64 << 20
 	refuse := func(out http.ResponseWriter) { http.Error(out, "example-reason", http.StatusServiceUnavailable) }
 	cut := func(http.ResponseWriter) { panic(http.ErrAbortHandler) }
 	endless := func(out http.ResponseWriter) {
-		_, err := out.Write(make([]byte, natscensus.StoresAnswerBound+1))
+		_, err := out.Write(make([]byte, most+1))
 		if err != nil && !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
 			t.Error(err)
 		}
@@ -121,9 +122,18 @@ func TestLiveReadersOfAMonitoringPortThatFailsAreRefused(t *testing.T) {
 		require.Equal(t, []natscensus.JSZ{{Server: "n-1", Data: []byte("n-1")}, {Server: "n-10", Data: []byte("n-10")}}, answers, name)
 	}
 
+	answers, err := natscensus.ReadMonitoredStores(testwait.Context(t), ports(map[question]func(http.ResponseWriter){stores: func(out http.ResponseWriter) {
+		if _, err := out.Write(make([]byte, most)); err != nil {
+			t.Error(err)
+		}
+	}})[1:2], 0)
+	require.NoError(t, err)
+	require.Len(t, answers, 1)
+	require.Len(t, answers[0].Data, most)
+
 	servers := ports(nil)
 	servers[1].URL = ""
-	_, err := natscensus.ReadMonitoredStores(testwait.Context(t), servers, 0)
+	_, err = natscensus.ReadMonitoredStores(testwait.Context(t), servers, 0)
 	requireSilent(t, err, "n-2")
 
 	hold := make(chan struct{})

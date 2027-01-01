@@ -367,7 +367,7 @@ func passAtHead(d rigDispatch, issue, head string, passes []string) error {
 	}
 	for _, check := range named {
 		if err := d.call(http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
-			"actor": map[string]string{"kind": "session", "id": rigChecksSession}, "check": check.BlockID, "role": "tester",
+			"actor": map[string]string{"kind": "session", "id": rigChecksSession}, "check": check.BlockID,
 			"verdict": "pass", "commit": head, "surface": check.Surface, "run": check.Run, "negative_control": check.NegativeControl,
 			"observed": "the world's pass at its head",
 		}, nil, http.StatusCreated); err != nil {

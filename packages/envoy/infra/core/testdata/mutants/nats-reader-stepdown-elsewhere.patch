@@ -3,12 +3,13 @@
 # must fail: TestEachReaderAccountReadsItsStoreAccountOnly/mailboxes
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -416,7 +416,7 @@
- 		})
- 		for _, account := range storeAccounts {
- 			reads := natsgrant.JSRead().Publish
--			if account == JetStreamAccount {
-+			if account == JetStreamAccount || account == storeAccounts[1] {
- 				reads = append(reads, stepDowns...)
+@@ -423,6 +423,9 @@
+ 			if account == JetStreamAccount {
+ 				reads = append(reads, StepDownCalls(b.at(account).JetStream.Streams)...)
  			}
++			if account == storeAccounts[1] {
++				reads = append(reads, natsgrant.StepDown().Publish...)
++			}
  			for _, read := range reads {
+ 				b.service(account, ReaderAccount(account), read, readResponse)
+ 			}

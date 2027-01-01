@@ -31,13 +31,13 @@ type SessionPosition struct {
 	query SessionListQuery
 }
 
-// Position refuses a read whose after does not go with its order or its offset.
-func (query SessionListQuery) Position() (SessionPosition, error) {
+// Position refuses with the code conflict a read whose after does not go with its order or its offset.
+func (query SessionListQuery) Position(conflict apicode.Code) (SessionPosition, error) {
 	if query.After != nil && query.Sort != (routing.QuerySort{Field: "session_id"}) {
-		return SessionPosition{}, Errorf(apicode.InvalidQuery, "after reads the order of sort=session_id alone: send sort=session_id beside it")
+		return SessionPosition{}, Errorf(conflict, "after reads the order of sort=session_id alone: send sort=session_id beside it")
 	}
 	if query.After != nil && query.Offset > 0 {
-		return SessionPosition{}, Errorf(apicode.InvalidQuery, "after and offset each say where the page starts: send one of them")
+		return SessionPosition{}, Errorf(conflict, "after and offset each say where the page starts: send one of them")
 	}
 	return SessionPosition{query}, nil
 }
