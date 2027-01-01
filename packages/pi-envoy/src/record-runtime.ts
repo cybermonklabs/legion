@@ -1,6 +1,7 @@
 import {
   createRecordRuntime,
   noticeIdentity,
+  provenRecords,
   type RecordRuntime,
   type RecordRuntimeOptions,
 } from "@legion/envoy-client/host/record-runtime";
@@ -43,11 +44,13 @@ export function createEntryRuntime({
 }: EntryRuntimeOptions): EntryRuntime {
   let release: (() => void) | undefined;
   let isClosed = false;
-  const records = createEntryRecords(host, manager, {
-    slice,
-    yielded: () => release?.(),
-    stopped: () => isClosed,
-  });
+  const records = provenRecords(
+    createEntryRecords(host, manager, {
+      slice,
+      yielded: () => release?.(),
+      stopped: () => isClosed,
+    })
+  );
   let isEmptyTopicTold = false;
   const emptyTopicLeftOut = (): void => {
     if (isEmptyTopicTold) return;
