@@ -1333,11 +1333,14 @@ func TestAnActorHelloNamingARoleOrAlsoPoolIsRefused(t *testing.T) {
 }
 
 // An actor's adoption carries no launcher token and may carry no provision file, and only a
-// controller actor's may name no repository; a pod's adoption keeps every rule it had. The controls
-// are the issue actor's and the controller actor's adoptions, which Validate takes.
+// controller actor's may name no repository; only an actor's names a cipher token route, an https
+// origin; a pod's adoption keeps every rule it had. The controls are the issue actor's adoption with
+// and without its cipher route and the controller actor's, which Validate takes.
 func TestAnActorsAdoptionValidatesByTheActorRules(t *testing.T) {
 	t.Parallel()
-	for _, adopt := range []LauncherAdopt{actorAdopt(), controllerActorAdopt()} {
+	withCipher := actorAdopt()
+	withCipher.CipherTokenURL = "https://cipher-token.legion.example:8443"
+	for _, adopt := range []LauncherAdopt{actorAdopt(), controllerActorAdopt(), withCipher} {
 		if err := adopt.Validate(); err != nil {
 			t.Fatalf("control: %+v = %v", adopt, err)
 		}
@@ -1356,6 +1359,9 @@ func TestAnActorsAdoptionValidatesByTheActorRules(t *testing.T) {
 		"a bare controller with a provision argv": {controllerActorAdopt, func(f *LauncherAdopt) { f.InitArgv = []string{"legion"} }, "still names a defaultBranch or an initArgv"},
 		"an actor with a relative workspace":      {controllerActorAdopt, func(f *LauncherAdopt) { f.Workspace = "legion" }, "workspace"},
 		"a pod's adoption with no provision file": {validAdopt, func(f *LauncherAdopt) { f.Provision = nil }, "no provision file"},
+		"a pod's adoption naming a cipher route":  {validAdopt, func(f *LauncherAdopt) { f.CipherTokenURL = "https://cipher-token.legion.example" }, "only an actor's adoption names"},
+		"a cipher route over http":                {actorAdopt, func(f *LauncherAdopt) { f.CipherTokenURL = "http://cipher-token.legion.example" }, "is not an https origin"},
+		"a cipher route with its path":            {actorAdopt, func(f *LauncherAdopt) { f.CipherTokenURL = "https://cipher-token.legion.example/v1/actor-token" }, "is not an https origin"},
 		"a pod's role with no launcher token":     {validAdopt, func(f *LauncherAdopt) { f.Roles["tester"] = LauncherAdoptRole{} }, "carries no launcherToken"},
 		"a pod's controller with no repo": {validAdopt, func(f *LauncherAdopt) {
 			f.Repo, f.Roles = "", map[string]LauncherAdoptRole{"controller": {LauncherToken: "l"}}

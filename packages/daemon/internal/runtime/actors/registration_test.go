@@ -203,3 +203,25 @@ func TestTheOperatorsVariablesReachEachRolesStartInItsActor(t *testing.T) {
 		}
 	}
 }
+
+// Each adoption of an actor names the cipher token route of the actors block, from which the
+// actor's launcher keeps the actor token for Cipher's audience where each role's login reads a
+// pod's projected token.
+func TestAnActorsAdoptionNamesTheCipherTokenRoute(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	adoptions := testwait.Until(t, "the adoption of "+owner.Name, func() ([]shimwire.LauncherAdopt, bool) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return slices.Clone(g.adoptions[owner.UID]), len(g.adoptions[owner.UID]) > 0
+	})
+	for _, adoption := range adoptions {
+		if adoption.CipherTokenURL != "https://cipher-token.legion.example" {
+			t.Errorf("the adoption %s names the cipher token route %q, want the block's https://cipher-token.legion.example", adoption.ID, adoption.CipherTokenURL)
+		}
+	}
+}

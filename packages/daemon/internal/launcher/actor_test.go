@@ -713,3 +713,97 @@ func TestAnActorsAgentStartMustKeepItsRolesStateHome(t *testing.T) {
 		}
 	}
 }
+
+// stepClock answers each After with a channel the test fires, so a loop that waits on it runs one
+// step for each value the test sends.
+type stepClock struct {
+	steps chan chan time.Time
+	done  <-chan struct{}
+}
+
+func (c *stepClock) Now() time.Time { return time.Now() }
+
+func (c *stepClock) After(time.Duration) <-chan time.Time {
+	step := make(chan time.Time, 1)
+	select {
+	case c.steps <- step:
+	case <-c.done:
+	}
+	return step
+}
+
+// An actor's first adoption that names a cipher token route makes its launcher fetch the actor
+// token for Cipher's audience and write it where each role's login reads a pod's projected token,
+// before it makes the roles' files, so each slot gets its broker key directory as in a pod that
+// projects the token; at a later check past the token's renewal, a fresh token replaces it there.
+// An adoption whose route answers no token is refused and writes nothing. Control: an adoption that
+// names no route writes no token and makes no broker key directory, as in a pod that projects none.
+func TestAnActorsLauncherKeepsTheCipherTokenWhereEachRolesLoginReadsIt(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	route := newTokenRoute(t, func(n int, w http.ResponseWriter, _ *http.Request) {
+		// Each token's renewal is already past, so the next check fetches a fresh one.
+		now := time.Now()
+		_, _ = io.WriteString(w, testActorToken(now.Add(-600*time.Second), now.Add(60*time.Second), n)+"\n")
+	})
+	refusing := newTokenRoute(t, func(_ int, w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "no token for this actor", http.StatusForbidden)
+	})
+	adoption := func(origin string) shimwire.LauncherAdopt {
+		return shimwire.LauncherAdopt{ID: "adopt-1", Issue: "ACME", Workspace: "/legion/tree", Actor: true, CipherTokenURL: origin,
+			Roles: map[string]shimwire.LauncherAdoptRole{"controller": {}}}
+	}
+	link := func(caFile string) (*poolLink, *stepClock) {
+		cfg := Config{RolesDir: t.TempDir(), Actor: true, ActorTokenCAFile: caFile}
+		p := newActorLink(cfg, &pidGuard{})
+		clk := &stepClock{steps: make(chan chan time.Time), done: ctx.Done()}
+		p.clock = clk
+		return p, clk
+	}
+	read := func(cfg Config) (string, error) {
+		body, err := os.ReadFile(podTokenFileOf(cfg))
+		return strings.TrimSpace(string(body)), err
+	}
+	keyDir := func(cfg Config) bool {
+		info, err := os.Stat(brokerKeysForSlot(cfg.RolesDir, "controller"))
+		return err == nil && info.IsDir()
+	}
+
+	plain, _ := link(route.caFile)
+	if answer := plain.adopt(ctx, adoption("")); !answer.OK {
+		t.Fatalf("control: an adoption with no cipher route = %+v, want OK", answer)
+	}
+	if _, err := read(plain.cfg); !errors.Is(err, os.ErrNotExist) || keyDir(plain.cfg) {
+		t.Fatalf("control: an adoption with no cipher route left a token (%v) or a broker key directory (%t)", err, keyDir(plain.cfg))
+	}
+
+	refused, _ := link(refusing.caFile)
+	if answer := refused.adopt(ctx, adoption(refusing.server.URL)); answer.OK || !strings.Contains(answer.Error, "the actor token for Cipher") {
+		t.Fatalf("an adoption whose cipher route answers no token = %+v, want a refusal naming the Cipher token", answer)
+	}
+	if _, err := read(refused.cfg); !errors.Is(err, os.ErrNotExist) || keyDir(refused.cfg) {
+		t.Fatalf("a refused adoption left a token (%v) or a broker key directory (%t)", err, keyDir(refused.cfg))
+	}
+
+	p, clk := link(route.caFile)
+	if answer := p.adopt(ctx, adoption(route.server.URL)); !answer.OK {
+		t.Fatalf("an adoption with a cipher route = %+v, want OK", answer)
+	}
+	if want := filepath.Join(p.cfg.RolesDir, CipherTokenDirName, AgentSecretsTokenFile); podTokenFileOf(p.cfg) != want {
+		t.Fatalf("an actor's login reads %s, want the launcher's cipher token %s", podTokenFileOf(p.cfg), want)
+	}
+	token, err := read(p.cfg)
+	if err != nil || tokenFetch(t, token) != 1 {
+		t.Fatalf("the token where each role's login reads it = %q, %v; want the route's first", token, err)
+	}
+	if !keyDir(p.cfg) {
+		t.Fatal("the controller's slot has no broker key directory: its login has nowhere to keep its key")
+	}
+	step := testwait.Receive[chan time.Time](t, "the cipher token's next check", clk.steps)
+	step <- time.Now()
+	testwait.Eventually(t, "the fresh cipher token to replace the first", func() bool {
+		token, err := read(p.cfg)
+		return err == nil && tokenFetch(t, token) == 2
+	})
+}

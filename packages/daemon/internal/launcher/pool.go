@@ -36,12 +36,19 @@ const PoolFlag = "pool"
 // says hello with; StoreTokenDirName is the store-token volume, which the vws sidecar mounts too
 // and where the launcher writes the git cache's token and CA at adoption; and
 // WorkspaceInitTempDirName is the memory volume the workspace provision the launcher runs at
-// adoption takes as its temporary directory.
+// adoption takes as its temporary directory. In an actor, CipherTokenDirName holds the actor token
+// for Cipher's audience (AgentSecretsTokenFile), which the actor's launcher keeps fresh there from
+// the cipher token route its adoption names, in place of a pod's projected token.
 const (
 	PoolTokenDirName         = ".pool"
 	StoreTokenDirName        = ".store-token"
 	WorkspaceInitTempDirName = ".workspace-init-tmp"
+	CipherTokenDirName       = ".cipher-token"
 )
+
+// cipherTokenCheck is how often the actor's launcher reads the cipher token again: a read before the
+// token's renewal answers the token it holds, and one after it fetches a fresh token and writes it.
+const cipherTokenCheck = time.Minute
 
 // adoptedFileMode is the mode of every file an adoption writes: its owner's, the launcher's user,
 // which every role and workspace-init run as, and root, which the vws sidecar runs as, reads it.
@@ -82,6 +89,9 @@ type poolLink struct {
 	tokens   func(ctx context.Context, fresh bool) (string, error)
 	connects int
 	roles    []string
+	// cipher is the source of the actor token for Cipher's audience, from the cipher token route
+	// the first adoption named; nil until then, and in a warm pod.
+	cipher *actorTokenSource
 
 	linkMu      sync.Mutex
 	writer      *shimwire.Writer
@@ -302,10 +312,15 @@ func (p *poolLink) adopt(ctx context.Context, f shimwire.LauncherAdopt) shimwire
 		return refuse(fmt.Errorf("launcher: the adoption names the roles %s, and this pod runs %s; nothing was written",
 			strings.Join(named, ", "), strings.Join(served, ", ")))
 	}
+	if p.actor && p.cipher == nil && f.CipherTokenURL != "" {
+		if err := p.startCipherToken(ctx, f.CipherTokenURL); err != nil {
+			return refuse(err)
+		}
+	}
 	if p.actor && p.roles == nil {
 		slots := p.cfg
 		slots.Roles = named
-		if err := prepareRoleFiles(slots, AgentSecretsTokenDir+"/"+AgentSecretsTokenFile); err != nil {
+		if err := prepareRoleFiles(slots, podTokenFileOf(p.cfg)); err != nil {
 			return refuse(err)
 		}
 	}
@@ -325,6 +340,61 @@ func (p *poolLink) adopt(ctx context.Context, f shimwire.LauncherAdopt) shimwire
 		p.provisioned = true
 	}
 	return shimwire.LauncherAdoptResult{ID: f.ID, Issue: p.issue, OK: true}
+}
+
+// startCipherToken fetches the actor token for Cipher's audience from origin, the cipher token
+// route, writes it where each role's login reads a pod's projected token (podTokenFileOf), and keeps
+// it fresh there until ctx ends, as the kubelet keeps a pod's projected token fresh. The first write
+// comes before any role's files are made, so each slot gets its broker key directory
+// (prepareRoleFiles), as in a pod that projects the token.
+func (p *poolLink) startCipherToken(ctx context.Context, origin string) error {
+	source, err := newActorTokenSource(origin, p.cfg.ActorTokenCAFile, time.Now)
+	if err != nil {
+		return err
+	}
+	token, err := source.get(ctx, false)
+	if err != nil {
+		return fmt.Errorf("launcher: the actor token for Cipher: %w", err)
+	}
+	file := podTokenFileOf(p.cfg)
+	if err := writeAdopted(p.cfg.RolesDir, CipherTokenDirName+"/"+AgentSecretsTokenFile, token); err != nil {
+		return fmt.Errorf("launcher: write the actor token for Cipher to %s: %w", file, err)
+	}
+	p.cipher = source
+	go p.keepCipherToken(ctx, source, token)
+	return nil
+}
+
+// keepCipherToken writes each fresh actor token for Cipher's audience over the last one until ctx
+// ends. A fetch or a write that fails leaves the last token in place and is tried again at the next
+// check.
+func (p *poolLink) keepCipherToken(ctx context.Context, source *actorTokenSource, written string) {
+	clk := p.clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-clk.After(cipherTokenCheck):
+		}
+		token, err := source.get(ctx, false)
+		if err != nil {
+			if ctx.Err() == nil {
+				p.logf("launcher: the actor token for Cipher: %v; the roles keep the last token until the next check", err)
+			}
+			continue
+		}
+		if token == written {
+			continue
+		}
+		if err := writeAdopted(p.cfg.RolesDir, CipherTokenDirName+"/"+AgentSecretsTokenFile, token); err != nil {
+			p.logf("launcher: write the actor token for Cipher: %v; the roles keep the last token until the next check", err)
+			continue
+		}
+		written = token
+	}
 }
 
 // markReady closes ready once an adoption's provision has succeeded (adopt), and does nothing
