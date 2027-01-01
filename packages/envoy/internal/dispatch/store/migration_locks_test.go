@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -37,6 +38,16 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
+	embeddedByName := make(map[string]pgmigrate.Migration, len(allMigrations))
+	for _, m := range allMigrations {
+		embeddedByName[m.Name] = m
+	}
+	for _, name := range lockForms {
+		if _, embedded := embeddedByName[name]; !embedded && !pgmigratetest.CoveredAndGone(allMigrations, name) {
+			t.Errorf("testdata/lock_form_migrations.txt names %s, which is no migration", name)
+		}
+	}
+
 	// A deployed database records every file that the newest baseline covers, so only the others are still to run.
 	// allMigrations is in version order, so pending keeps that order.
 	recorded := map[int]bool{}
