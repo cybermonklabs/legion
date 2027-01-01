@@ -14,7 +14,7 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { api } from "../../api/client";
 import { lastReadContext } from "../../api/query-client";
-import { backgroundRead, readingAs, sameRead } from "../../api/read-purpose";
+import { backgroundRead, promote, readingAs, sameRead } from "../../api/read-purpose";
 import { referencedByRowKey } from "./referenced-by-keys";
 import { drawnKinds } from "./referenced-by-kinds";
 import { referencedByOwners } from "./referenced-by-owners";
@@ -78,6 +78,7 @@ export const referencedByPagesQuery = (reference: string, surface: ReferencedByS
       owner.countAfter(sent, readCountAfter(client, reference, surface, sent));
       return { ...(await page), sent };
     },
+    meta: { readsBeside: 1 },
     queryKey: ["referenced-by", reference, surface] as const,
   });
 
@@ -478,7 +479,12 @@ export class ReferencedByReads implements ReferencedByRead {
       : undefined;
     const reach = window + REFERENCED_BY_PAGE_ROWS;
     if (pages !== undefined && again === undefined && !stopsShort(pages, reach)) resolve(true);
-    else this.#asks.add({ again, pressed: true, resolve, window: reach });
+    else {
+      this.#asks.add({ again, pressed: true, resolve, window: reach });
+      const query = this.#client.getQueryCache().get(this.hashes[0]);
+      if (query !== undefined && query.state.fetchStatus !== "idle")
+        promote(lastReadContext(query));
+    }
     void this.#run();
   }
 

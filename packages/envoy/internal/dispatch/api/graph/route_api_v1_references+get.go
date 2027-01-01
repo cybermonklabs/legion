@@ -37,15 +37,16 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"block in block. Include part_of in kind to see membership edges. A reply to a block or part appears " +
 		"once, under that block or part. A #b-<id> reference returns a block node with its full current text. " +
 		"A pin #b-<id>@v<N> selects a document version, a comment revision or an ask part revision. pin " +
-		"contains version, ref, text and state (unchanged, changed or removed). A removed pin has " +
-		"removed_version and returns no edges. A ?to= address of a document whose moved_to reaches a lens " +
+		"contains version, ref, text and state (unchanged, changed, removed or saved). A saved pin names " +
+		"prose in the saved reading tree with no live block identity. A removed pin has removed_version " +
+		"and returns no edges. A ?to= address of a document whose moved_to reaches a lens " +
 		"that stands - the pre-mortem conversion moves the address of the document it retires to the lens " +
 		"it writes in its place - names that lens as node, and the edges listed beside it are the " +
 		"document's citations; a lens the caller may not see leaves the address answering as it would " +
 		"with no move. An invalid reference returns 400 INVALID_REFERENCE. A message " +
 		"block cannot have a version pin and returns the same error if it has one. An invalid since returns " +
 		"400 INVALID_SINCE. Dispatch returns 404 for a missing node, an unpinned block that does not exist " +
-		"now or a document block ID longer than " + strconv.Itoa(text.MaxBlockIDBytes) + " UTF-8 bytes. An absent or unindexed document version, a " +
+		"now or a document block ID longer than " + strconv.Itoa(text.MaxBlockIDBytes) + " UTF-8 bytes. An absent document version, an unindexed version for a live block ID, a " +
 		"revision past the current revision, or a pin that did not contain the block also returns 404. The " +
 		"error calls an ask block a part. " +
 		"?dependency_kind=build or runtime selects the depends_on edges of that kind alone; " +

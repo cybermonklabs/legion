@@ -132,6 +132,30 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
 
+- What a request is for: each request carries one of the words `initial`, `interactive`, `background` and `write`, which `api/read-purpose.ts` gives it.
+  A read is `background` when the page starts it by itself, as for an event, a poll or the window's focus.
+  Only code that runs before the first `await` of a read still knows what the read started as.
+  A function that reads again after an `await` or in a timer therefore takes `sameRead()` before its first `await`, and makes each later read through it.
+  Without that, the later pages of a background read count as a person's, in the server's access log and in the budget of the next item.
+  Code that reads without an act of the person starts its read in `readingAs(backgroundRead(), ...)`.
+
+- Background reads: `api/background-budget.ts`, one budget for all tabs of a browser, because each tab reads again what an event changes.
+  Without it, one browser could send thousands of reads in a minute.
+  The budget gives 30 starts at once and then one each 750 ms, so that all tabs together start at most 120 background reads in any 60 seconds.
+  What a person does is not counted and never waits: a first load, a press, a write, and a view that opens and asks for a read.
+  The refresh scheduler (`api/query-refresh.ts`) takes a start before it begins a read.
+  A read that waits there is only owed: it blocks no button, and the person's own read of the same thing pays it.
+  Each background request that the scheduler did not count takes a start of its own in `api/client.ts`.
+  When a person asks for a read that waits there, its wait ends, also where the read shares a request with others (`promote` in `api/read-purpose.ts`).
+  A person who reaches the end of a list during the list's own refresh, or presses the button there, ends the wait of that refresh too, because the next page follows it (`pagingHeld` in `components/row-paging.ts`).
+  A view that only draws what the page holds, as an agent's name does, asks for no read and ends no wait.
+  The budget is one record in IndexedDB, and where the browser has Web Locks, the tabs take turns at it.
+  The tab that has the turn looks again at what it owes at least each 750 ms, so a read that an event names goes before a long list that still waits.
+  A hidden tab takes no start and gives up its turn.
+  The question who is signed in is therefore a person's read when another tab reports another person, when another tab closes in the middle of a sign-out, and when the server closes the live socket because the sign-in ended.
+  If it waited, a hidden tab would keep the former person's page, or hold back its person's writes.
+  A tab that IndexedDB refuses keeps a budget of its own, so several such tabs can pass the limit together.
+
 - A document's text after a rebuild: a rebuild from the latest saved version saves no new version, so it publishes no event; each place that draws a document reads its text again on a window focus after a failed read (`useTextAgainOnFocus` in `features/doc/live-text.ts`), and the document's other reads follow once the place has text.
   A page that the server closed reads the text with a request that starts after the close, since a read that was out can hold the answer from before the rebuild.
 
@@ -175,6 +199,7 @@ Each concern goes through one module (paths under `web/src/`):
   Such a list mounts each row above its last mounted one until that row is measured, so a row that mounts above the screen later takes the space that it had, and the rows on the screen move with the page alone.
   The Board keeps its cards' heights while it is closed, so Back draws each card at its old place; a card that has changed since is measured again.
   Two columns can show one card in two versions while the column that it left has not read again, so each version has its own height.
+  A project's Documents tab keeps its rows' heights in the same way, although it is one list: Back then finds its place, and a page that loads while the person scrolls moves no row on the screen.
 
 - The reader's own scroll: `features/doc/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`features/shell/ViewportAnchor.tsx`) is outside it.
 
@@ -240,7 +265,7 @@ Each concern goes through one module (paths under `web/src/`):
   The stored text keeps its address: a drawn link carries it in `data-dispatch-href`, which a quote, a copy and a click read.
   A handler that follows links in place leaves each link for which `downloadsFile` is true to `LinkClickHost` (`features/refs/link-open.ts`), which reads the file's id and downloads the file.
 
-- The control that reads a list's next page: when the last page takes it away with the focus on it, the focus goes to the first row of that page, else to the row before it, else to the list's section (`features/activity/ActivityTab.tsx`).
+- The control that reads a list's next page: when the last page takes it away with the focus on it, the focus goes to the first row of that page, else to the row before it, else to the list's section (`hooks/useNextPageFocus.ts`, for an issue's Activity and a project's Documents).
 
 - Words selected in a list whose rows move: `components/KeptSelection.tsx`, around the Agents page's list and the Conversation's turns, so a row that moves takes no words from the reader's selection; words whose row is folded now, or with other words between their ends, are not selected again, nor are any once the focus has moved.
 
