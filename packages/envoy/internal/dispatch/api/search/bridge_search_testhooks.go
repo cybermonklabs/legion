@@ -76,8 +76,6 @@ const SearchIndexesBuiltLineForTest = searchIndexesBuiltLine
 
 const SearchAuthorMaxForTest = searchAuthorMax
 
-type SearchFiltersV2ForTest = searchFiltersV2
-
 const SearchItemsDrainedForTest = searchItemsDrained
 
 var SearchItemsWorkerForTest = searchItemsWorker
@@ -94,10 +92,7 @@ const SearchRecordFailuresMetricForTest = searchRecordFailuresMetric
 
 var SweepSearchRecordsForTest = SweepSearchRecords
 
-const (
-	SearchDegradedMetricForTest     = searchDegradedMetric
-	SearchPipelineVersionHexForTest = searchPipelineVersionHex
-)
+const SearchDegradedMetricForTest = searchDegradedMetric
 
 type SearchRecordReadForTest = searchRecordRead
 
@@ -109,8 +104,6 @@ var (
 
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-var SearchTermItemsSQLForTest = searchTermItemsSQL
 
 const SearchTermModeFullForTest = SearchTermModeFull
 
