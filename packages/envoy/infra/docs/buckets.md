@@ -236,11 +236,13 @@ Missing required buckets affect startup, writes, and health checks.
 
 ## First deployment, replacement and restore
 
-- **A first deployment with `aws:WebhookListener` or a `gcp:ClusteredNatsHub` without `privateProjects`:** configure the
+- **A first deployment with `aws:WebhookListener` or a `gcp:ClusteredNatsHub` that allows the static
+  bucket operator:** configure the
   [bucket operator for the Pulumi update](../README.md#start-the-message-server-listener-and-dispatch-in-one-update).
   The update runs `envoy-infra buckets create` and waits for it to succeed before starting the listener.
-- **A first deployment with `privateProjects`:** once NATS is ready, run `envoy-infra buckets create`
-  with an operator credential that the hub admits. Follow the [cutover procedure](#until-the-cutover-create---break-glass)
+- **A private-project or held hub:** omit the static bucket job. Once NATS is ready, run
+  `envoy-infra buckets create` with an operator credential that the hub admits. Follow the
+  [cutover procedure](#until-the-cutover-create---break-glass)
   if the hub does not yet admit an operator identity. Start the listener after the buckets exist.
 - **Other first deployments:** run `envoy-infra buckets create` once the NATS server is up, with
   `--replicas` or `ENVOY_NATS_REPLICAS` set to the deployment's count.
