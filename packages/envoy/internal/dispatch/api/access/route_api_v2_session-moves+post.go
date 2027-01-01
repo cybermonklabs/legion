@@ -5,12 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/session-moves", Caller: core.CallerRule{Kind: core.CallerBoxSessionForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOwnForAPI,
+		Sight:      core.SightOwnForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerManagesSessionMoves},
 		Description: "Reserve the move of this session's own id onto the Sandbox a move staged for it, so the session watch " +
 			"records that id on the Sandbox and the pod runs under it: asks, claims, subscriptions and messages stay with the id. " +
 			"Only the session's own box sign-in token, which the secrets broker minted from its box's Google identity, may " +

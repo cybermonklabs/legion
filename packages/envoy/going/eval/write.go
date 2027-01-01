@@ -246,7 +246,7 @@ func (w *seedWriter) writeIssues(ctx context.Context) error {
 			}
 			for _, holder := range issue.RoleHolders {
 				if _, err := w.tx.Exec(ctx, `
-					insert into issue_role_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
+					insert into issue_role_session_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
 				`, issue.Key, holder.Role, holder.Session, issue.CreatedAt); err != nil {
 					return fmt.Errorf("the %s of issue %s: %w", holder.Role, issue.Key, err)
 				}
@@ -545,8 +545,12 @@ func (w *seedWriter) writeEvent(ctx context.Context, where owner, kind, actor, p
 	}
 	w.seqs[key]++
 	_, err := w.tx.Exec(ctx, `
-		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, created_at)
-		values ($1, $2, $3, $4, $5::jsonb, $6::jsonb, false, $7, $7)
+		with written as (
+			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
+			values ($1, $2, $3, $4, $5::jsonb, $6::jsonb, false, $7)
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written
 	`, where.issue, where.artifact, w.seqs[key], kind, actor, payload, at)
 	return err
 }

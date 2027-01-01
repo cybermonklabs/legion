@@ -11,8 +11,9 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/app-installation", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
-		Read:  s.DeclaredRead("GET /api/v1/github/app-installation/{owner}/{repo}"),
+		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}, Pattern: "/repositories/{owner}/{repo}"},
+		Sight:    core.SightOpenOnlyForAPI,
+		Read:     s.DeclaredRead("GET /api/v1/github/app-installation/{owner}/{repo}"),
 		Description: "Whether Dispatch's GitHub App, which GitHub sends the repository's webhook events through, is " +
 			"installed on the repository, read from GitHub on every call: installed, false when GitHub answers 404, " +
 			"for a repository no mapping names too. 400 INVALID_REPOSITORY, before GitHub is asked anything, when " +
