@@ -72,3 +72,26 @@ func TestTheChoiceOfAWriteHoldsNoneAndTheTextOfADocumentAtTheirMeasuredPlace(t *
 			len(names), mostMeasured, measured)
 	}
 }
+
+func TestAReviewIsOfferedAsThePersonsOwnVerdictAndAMessageAsWhatAsksAnotherToReview(t *testing.T) {
+	t.Parallel()
+	source := &orderSource{}
+	if _, err := changeplan.ChooseOperations(t.Context(), source, changeplan.Request{Words: "ask the architect to review it", Issue: "DEMO-3", Project: "DEMO"}, realCatalogue(t)); err != nil {
+		t.Fatal(err)
+	}
+	if len(source.asked) == 0 || source.asked[0]["route"].Criteria == nil {
+		t.Fatalf("the chooser asked %v; want the choice of a write first", source.asked)
+	}
+	var options map[string]string
+	if err := json.Unmarshal(source.asked[0]["route"].Criteria, &options); err != nil {
+		t.Fatal(err)
+	}
+	for name, first := range map[string]string{
+		"POST /api/v2/artifacts/{id}/reviews": "Give your own verdict on a document (approve it, or ask for changes). ",
+		"POST /api/v2/issues/{key}/messages":  "Ask or tell an agent session something, such as to review, test or look again. ",
+	} {
+		if !strings.HasPrefix(options[name], first) {
+			t.Errorf("the option %s reads %q; want it to begin %q", name, options[name], first)
+		}
+	}
+}

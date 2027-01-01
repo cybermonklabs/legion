@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -29,6 +30,8 @@ func applyCoverageSettings(bootConfig) {}
 func documentTestHooks(bootConfig, *docs.Deps) {}
 
 func appTestHooks(bootConfig, *routes.AppContextOptions) {}
+
+func testHookAgentNow(settingValues) func() time.Time { return nil }
 
 func testHookModels(*routes.AppContextOptions, writingSettings, *modelpace.Pacer) error { return nil }
 

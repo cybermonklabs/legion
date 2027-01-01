@@ -2,9 +2,11 @@ package changeplan
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -77,3 +79,29 @@ func QuestionsForTest(catalogue goingapi.Catalogue, operation goingapi.Operation
 }
 
 const CannotFillForTest = cannotFill
+
+type asking struct {
+	scripted
+	asked map[string]string
+}
+
+func (a asking) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	for id, question := range questions {
+		a.asked[id] = string(question.Criteria)
+	}
+	return a.scripted.Decide(ctx, state, questions)
+}
+
+func CriteriaForTest(t *testing.T, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request, reads, choices map[string]string, written string) map[string]string {
+	t.Helper()
+	issues := map[string]Issue{request.Issue: {Key: request.Issue, Project: request.Project}}
+	for _, key := range issueKeys(request.Words) {
+		issues[key] = Issue{Key: key, Project: request.Project}
+	}
+	source := asking{scripted: scripted{reads: reads, choices: choices, titles: written, issues: issues}, asked: map[string]string{}}
+	var asked askError
+	if _, _, err := fillOperations(t.Context(), source, catalogue, operation, request); err != nil && !errors.As(err, &asked) {
+		t.Fatal(err)
+	}
+	return source.asked
+}

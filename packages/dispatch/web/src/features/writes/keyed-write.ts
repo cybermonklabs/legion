@@ -282,8 +282,25 @@ function pause(
   return promise;
 }
 
+const SIGN_IN_UNAVAILABLE = "SIGNIN_UNAVAILABLE";
+
+export class SignInEndedError extends Error {
+  constructor(cause: unknown) {
+    super("The sign-in ended before Dispatch saved the write.", { cause });
+    this.name = "SignInEndedError";
+  }
+}
+
+function endsSignIn(error: unknown): boolean {
+  return (
+    isUnauthorized(error) ||
+    (error instanceof ApiError && error.status === 503 && error.code === SIGN_IN_UNAVAILABLE)
+  );
+}
+
 export interface KeyedWriteOptions {
   readonly carried: WriteMethod | null;
+  readonly signInEnds?: boolean;
   readonly failed?: () => void;
   readonly goneIsDone?: boolean;
   readonly leftOpen?: (unseen: Unseen) => void;
@@ -364,6 +381,9 @@ export async function writeUnderKey<T>(
         }
         if (isNotOfferedYet(error) && unseen !== undefined) {
           throw endingOf(stoppedErrorFor(first ?? underKey), unseen);
+        }
+        if (options.signInEnds === true && endsSignIn(error)) {
+          throw endingOf(new SignInEndedError(error), unseen);
         }
         const gone = goneIsDone && error instanceof ApiError && error.status === 404;
         if (gone && unseen !== undefined && first?.method === "DELETE" && !goesUnderKey(first)) {
