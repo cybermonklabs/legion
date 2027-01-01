@@ -46,10 +46,11 @@ const (
 	hiddenUndecoded    = "ses_priv_undecoded"
 	hiddenAgentAlone   = "ses_priv_agent_alone"
 	hiddenShownAgent   = "ses_priv_shown_agent"
+	hiddenOnNewPath    = "ses_priv_new_path"
 	shownHiddenAgent   = "ses_infra_hidden_agent"
 )
 
-var hiddenTargets = []string{hiddenRunning, hiddenRunningAgent, hiddenUnresponsive, hiddenStopped, hiddenStoppedAgent, hiddenUnrecorded, hiddenUndecoded, hiddenAgentAlone, hiddenShownAgent, shownHiddenAgent}
+var hiddenTargets = []string{hiddenRunning, hiddenRunningAgent, hiddenUnresponsive, hiddenStopped, hiddenStoppedAgent, hiddenUnrecorded, hiddenUndecoded, hiddenAgentAlone, hiddenShownAgent, hiddenOnNewPath, shownHiddenAgent}
 
 type hiddenTargetRig struct {
 	*privateRig
@@ -111,6 +112,8 @@ func newHiddenTargetRig(t *testing.T) *hiddenTargetRig {
 		_, undecoded := rig.deps.known.Get(hiddenUndecoded)
 		return unresponsive == session.Unresponsive && stopped == session.Gone && recorded && record.ScopeRecorded() && !undecoded
 	})
+	rig.readsListEntries(t)
+	rig.putListEntry(t, hiddenOnNewPath, "PRIV", nil)
 	h.outsider, h.insider = rig.namedToken(privIntruder, "INFRA"), rig.personToken(privIntruder, "INFRA", "PRIV")
 	requireStatus(t, rig.subscribe(t, h.outsider, privIntruder), http.StatusOK, "the INFRA session's registration")
 	rig.makePrivate(t, "PRIV")

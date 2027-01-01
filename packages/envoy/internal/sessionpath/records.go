@@ -24,8 +24,9 @@ const (
 	elsewhereLimit = 24 * time.Hour
 )
 
-// Answer is what the listener goes by for one act. Unread says that Side comes from the proof that the
-// session never moved, and not from a record. NoPlace says that the last move ended on the old side and
+// Answer is what the listener goes by for one act. Moved says that the session's record is open or holds a
+// change, so a session that the record does not know, or whose move changed nothing, has it not set. Unread
+// says that Side comes from the proof that the session never moved, and not from a record. NoPlace says that the last move ended on the old side and
 // that nobody knows the session's place. Back is the stay that the session has come back to, and it has a
 // place of its own. Delete says that the session's open record permits the delete
 // of the old consumer. HandedOver says that it permits that delete or that the last move ended on the new
@@ -34,6 +35,7 @@ const (
 // Lack says what is missing where Side is NotKnown.
 type Answer struct {
 	Side       Side
+	Moved      bool
 	Unread     bool
 	NoPlace    bool
 	Back       Return
@@ -208,6 +210,7 @@ func (r *Records) answer(sessionID string, told *Told, read Read) Answer {
 	}
 	return Answer{
 		Side:       side,
+		Moved:      read.Found == Recorded && !read.noChange(),
 		Lack:       lack,
 		Unread:     side == Old && read.Found != NoRecord && read.Found != Recorded,
 		NoPlace:    side == Old && read.Found == Recorded && !read.Kept && read.Back == Return{},
