@@ -354,6 +354,16 @@ type afterEachQuery struct {
 
 type afterEachQueryKey struct{}
 
+// meterExplain tells whether sql is one of the meter's EXPLAINs of a statement's custom form: its plan-only EXPLAIN,
+// which fills the plan cache, or one of its measured runs, an EXPLAIN ANALYZE.
+func meterExplain(sql string) (plan, run bool) {
+	if !strings.HasPrefix(sql, "explain ") || !strings.HasSuffix(sql, "_custom") {
+		return false, false
+	}
+	run = strings.HasPrefix(sql, "explain (analyze")
+	return !run, run
+}
+
 func (a afterEachQuery) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	return context.WithValue(a.Meter.TraceQueryStart(ctx, conn, data), afterEachQueryKey{}, data.SQL)
 }
@@ -382,11 +392,11 @@ func TestTheClaimsIndexCheckMeasuresAgainARunThatAVacuumMadePlanAgain(t *testing
 	meter := pgplan.New(t, "claims")
 	vacuumed, measuredRuns := false, 0
 	st := meteredStore(t, dsn, afterEachQuery{Meter: meter, after: func(ctx context.Context, _ *pgx.Conn, sql string) {
-		custom := strings.HasPrefix(sql, "explain ") && strings.HasSuffix(sql, "_custom")
+		plan, run := meterExplain(sql)
 		switch {
-		case custom && strings.HasPrefix(sql, "explain (analyze"):
+		case run:
 			measuredRuns++
-		case custom && !vacuumed:
+		case plan && !vacuumed:
 			vacuumed = true
 			other, err := pgxpool.New(ctx, dsn)
 			if err != nil {
@@ -416,28 +426,31 @@ func TestTheClaimsIndexCheckMeasuresAgainARunThatAVacuumMadePlanAgain(t *testing
 	}
 }
 
-// measureAfterAPlanDrop sends a statement that reads claims through send, on a fresh copy of template, and returns the
-// meter's measurement of its custom form with the number of measured runs that the meter sent for that form. With
-// drop, the connection drops its cached plans right after the meter's plan-only EXPLAIN of the custom form, so that
-// PostgreSQL plans the statement again in the first measured run.
-func measureAfterAPlanDrop(t *testing.T, template string, drop bool, send func(ctx context.Context, tx pgx.Tx) error) (pgplan.Measurement, int) {
+// measureAfterAPlanDrop sends queueLeftIssues, on a fresh copy of template, and returns the meter's measurement of its
+// custom form with the number of measured runs that the meter sent for that form. With drop, the connection drops its
+// cached plans right after the meter's plan-only EXPLAIN of the custom form, so that PostgreSQL plans the statement
+// again in the first measured run.
+func measureAfterAPlanDrop(t *testing.T, template string, drop bool) (pgplan.Measurement, int) {
 	t.Helper()
 	ctx := context.Background()
 	meter := pgplan.New(t, "claims")
 	dropped, measuredRuns := false, 0
 	st := meteredStore(t, pgplan.Copy(t, template), afterEachQuery{Meter: meter, after: func(ctx context.Context, conn *pgx.Conn, sql string) {
-		custom := strings.HasPrefix(sql, "explain ") && strings.HasSuffix(sql, "_custom")
+		plan, run := meterExplain(sql)
 		switch {
-		case custom && strings.HasPrefix(sql, "explain (analyze"):
+		case run:
 			measuredRuns++
-		case custom && drop && !dropped:
+		case plan && drop && !dropped:
 			dropped = true
 			if _, err := conn.Exec(ctx, "discard plans", pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Errorf("discard plans: %v", err)
 			}
 		}
 	}})
-	if err := Transact(ctx, st.pool, send); err != nil {
+	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, queueLeftIssues, "legion", []string{"done"}, "legion")
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if drop && !dropped {
@@ -483,12 +496,8 @@ alter table outbox set (autovacuum_enabled = false)`)
 	}
 	pgplan.Seal(t, sealer, "claims")
 	sealer.Close()
-	queue := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, queueLeftIssues, "legion", []string{"done"}, "legion")
-		return err
-	}
-	reused, reusedRuns := measureAfterAPlanDrop(t, template, false, queue)
-	again, againRuns := measureAfterAPlanDrop(t, template, true, queue)
+	reused, reusedRuns := measureAfterAPlanDrop(t, template, false)
+	again, againRuns := measureAfterAPlanDrop(t, template, true)
 	if reusedRuns != 1 || againRuns != 2 {
 		t.Fatalf("the meter sent %d measured runs of the custom form with the plan that it cached, and %d after a drop of that plan; want 1, then 2: one that PostgreSQL planned again, then one of the plan that it cached",
 			reusedRuns, againRuns)
