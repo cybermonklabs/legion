@@ -736,6 +736,48 @@ test("a repository of a long name is whole in Details at every width @phone", as
   });
 });
 
+
+async function sdbPointProbe(page: Page, control: Locator, across: number, away: number, what: string) {
+  await control.scrollIntoViewIfNeeded();
+  const box = await control.boundingBox();
+  if (box === null) return;
+  const point = { x: box.x + box.width * across, y: box.y + box.height / 2 + away };
+  const seen = await page.evaluate(({ point }) => {
+    const describe = (el: Element | null) => {
+      if (el === null) return null;
+      const r = el.getBoundingClientRect();
+      const before = getComputedStyle(el, "::before");
+      return {
+        tag: el.tagName,
+        cls: (el.getAttribute("class") ?? "").slice(0, 160),
+        label: el.getAttribute("aria-label"),
+        href: el.getAttribute("href"),
+        row: el.getAttribute("data-details-row"),
+        text: (el.textContent ?? "").trim().slice(0, 60),
+        box: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
+        before:
+          before.content === "none" || before.content === ""
+            ? null
+            : { pos: before.position, w: before.width, h: before.height, top: before.top, left: before.left, transform: before.transform },
+      };
+    };
+    const hit = document.elementFromPoint(point.x, point.y);
+    const chain: unknown[] = [];
+    for (let el: Element | null = hit; el !== null && chain.length < 10; el = el.parentElement) {
+      chain.push(describe(el));
+      if (el.matches("section")) break;
+    }
+    const rows: unknown[] = [];
+    for (const row of document.querySelectorAll('section#issue-property-group-code > dl > div, section#issue-property-group-code dl > div')) {
+      rows.push(describe(row));
+    }
+    const links = [...document.querySelectorAll('section#issue-property-group-code a[href]')].map(describe);
+    const input = document.activeElement;
+    return { point, hit: describe(hit), closestA: hit?.closest("a")?.getAttribute("href") ?? null, chain, rows, links, active: describe(input) };
+  }, { point });
+  console.log(`SDB-B ${what} ${JSON.stringify(seen)}`);
+}
+
 for (const width of [390, 1366]) {
   // SLOW(>=2s): Details' seed and a load of the issue on a touch screen
   test(`on a touch screen ${width} px wide a group's heading, the due date and the repository in Details take a press over 44 px`, async ({
@@ -792,6 +834,7 @@ for (const width of [390, 1366]) {
         ["repository", repositoryWords, repository],
       ] as const) {
         for (const away of [-21, 21]) {
+          await sdbPointProbe(page, words, 0.5, away, `${width} ${what} words ${away}`);
           await tap(words, 0.5, away);
           await expect(
             box,
@@ -804,6 +847,12 @@ for (const width of [390, 1366]) {
       await repositoryWords.tap();
       await expect(repository).toBeFocused();
       for (const away of [-21, 21]) {
+        await sdbPointProbe(page, repository, 0.5, away, `${width} repository box ${away}`);
+        await page.evaluate(() => {
+          window.addEventListener("click", (e) => console.log("SDB-CLICK " + (e.target as Element).tagName + " " + ((e.target as Element).closest("a")?.getAttribute("href") ?? "")), { capture: true, once: true });
+        });
+        page.on("console", (m) => { if (m.text().startsWith("SDB-CLICK")) console.log(m.text()); });
+        page.on("framenavigated", (f) => { if (f === page.mainFrame()) console.log("SDB-NAV " + f.url()); });
         await tap(repository, 0.5, away);
         await nextFrames(page);
         await expect(
