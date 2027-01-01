@@ -28,6 +28,15 @@ var hostile = []string{
 	"@alice and @role:reviewer", "dispatch://ACME-1/tasks/default/impl-a", "ACME-1 and ACME-2/spec", "[[wiki]]", "$$x^2$$",
 	"    indented code", "\tindented with a tab", "term\n: definition", "a\\\nb", "*", "_", "`", "~", "[", "]", "(", ")",
 	"!", "<", ">", "&", "#", "|", ":", "\"", "'", "%", "%20", "1.", "-1", "+", "=", "<br>", "</p>", "<x a='1'>",
+	"[PR 12](https://example.com/o/r/pull/12)", "see [the plan](dispatch://ACME-1/documents/plan).", "([a](https://example.com/a))",
+	"x[a](https://example.com/b)", "[a](https://example.com/c)y", "[a](https://example.com/d)[b](https://example.com/d)",
+	"[](https://example.com/e)", "[ ](https://example.com/f)", "[ a ](https://example.com/f)", "[a](ftp://example.com/g)",
+	"[a](https://example.com/h i)", "[a](https://example.com/(j))", "[a](https://example.com/?k=1&amp;l=2)",
+	"[a](https://example.com/?k=1&l=2)", "[a](dispatch://ACME-1/tasks/default/impl-a)", "[https://example.com/m](https://example.com/m)",
+	"[www.example.com](http://www.example.com)", "[mail a@example.com](https://example.com/n)", "[a *b* `c` \\ <d>](https://example.com/p)",
+	"![a](https://example.com/q)", "https://example.com/r [a](https://example.com/r)", "[a](https://example.com/s)https://example.com/s",
+	"[a](https://example.com/s) https://example.com/s", "[a](HTTPS://example.com/t)", "[a](https://example.com/u \"title\")",
+	"[a](<https://example.com/v>)", "[a](https://example.com/w)!", "[a](https://example.com/x_y_*z*)", "[[a](https://example.com/z)]",
 }
 
 var taskIDs = []string{"impl-a", "IMPL-A", "review", "a b", "ü-task", "a/b", "%", "x:y", "(x)", "-", "", "t_1", "🚀"}
@@ -112,7 +121,9 @@ func shownLines(report checkinreport.Report, names map[string]string) []string {
 		return text
 	}
 	name := func(id string) string { return or(checkinreport.Field(names[id]), id) }
-	lines := []string{or(report.Overall, "-"), "Finished: " + or(report.Finished, "nothing new"), "Doing: " + or(report.Doing, "nothing")}
+	words := checkinreport.Words
+	lines := []string{or(words(report.Overall), "-"), "Finished: " + or(words(report.Finished), "nothing new"),
+		"Doing: " + or(words(report.Doing), "nothing")}
 	if len(report.Blocked) == 0 {
 		lines = append(lines, "Blocked: nothing")
 	} else {
@@ -121,16 +132,16 @@ func shownLines(report checkinreport.Report, names map[string]string) []string {
 	for _, b := range report.Blocked {
 		switch _, task := names[b.What]; {
 		case b.What == "":
-			lines = append(lines, b.Cause)
+			lines = append(lines, words(b.Cause))
 		case task:
-			lines = append(lines, name(b.What)+": "+or(b.Cause, "-"))
+			lines = append(lines, name(b.What)+": "+or(words(b.Cause), "-"))
 		default:
-			lines = append(lines, b.What+": "+or(b.Cause, "-"))
+			lines = append(lines, b.What+": "+or(words(b.Cause), "-"))
 		}
 	}
-	lines = append(lines, "From you: "+or(report.FromYou, "nothing"))
+	lines = append(lines, "From you: "+or(words(report.FromYou), "nothing"))
 	for _, task := range report.Tasks {
-		lines = append(lines, name(task.Task)+": "+task.Line)
+		lines = append(lines, name(task.Task)+": "+words(task.Line))
 	}
 	return lines
 }
@@ -163,6 +174,14 @@ func requirePlain(t *testing.T, doc *pmdoc.Node, text string, report checkinrepo
 	if got, want := linesOf(doc), shownLines(report, names); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the text\n%s\nshows\n%q\nnot\n%q", text, got, want)
 	}
+	fields := []string{report.Overall, report.Finished, report.Doing, report.FromYou}
+	for _, b := range report.Blocked {
+		fields = append(fields, b.Cause)
+	}
+	for _, task := range report.Tasks {
+		fields = append(fields, task.Line)
+	}
+	written := strings.Join(fields, "\n")
 	strongs, taskLinks := 0, 0
 	var walk func(*pmdoc.Node)
 	walk = func(n *pmdoc.Node) {
@@ -182,7 +201,8 @@ func requirePlain(t *testing.T, doc *pmdoc.Node, text string, report checkinrepo
 					href, _ := attrs.Href.Get()
 					if strings.HasPrefix(href, "dispatch://ACME-1/tasks/default/") {
 						task = href
-					} else if !strings.Contains(href, child.Text) {
+					} else if href != child.Text && href != "http://"+child.Text && href != "mailto:"+child.Text &&
+						!strings.Contains(written, "["+child.Text+"]("+href+")") {
 						t.Fatalf("a field of %#v links %q to %q in\n%s", report, child.Text, href, text)
 					}
 				default:
@@ -330,6 +350,8 @@ func TestParseRefusesATextThatTextDidNotWrite(t *testing.T) {
 		"On time.\n\n**Finished:** x **and** y\n\n**Doing:** y\n\n**Blocked:** nothing\n\n**From you:** z",
 		"**On time.**\n\n**Finished:** x\n\n**Doing:** y\n\n**Blocked:** nothing\n\n**From you:** z",
 		"On time.\n\n**Finished:** x\n\n**Doing:** y\n\n**Blocked:** nothing\n\n**From you:** z\n\n# More",
+		"On time.\n\n**Finished:** [a](ftp://example.com)\n\n**Doing:** y\n\n**Blocked:** nothing\n\n**From you:** z",
+		"On time.\n\n**Finished:** [a](https://example.com/(b))\n\n**Doing:** y\n\n**Blocked:** nothing\n\n**From you:** z",
 	} {
 		if got, err := checkinreport.Parse(text); !errors.Is(err, checkinreport.ErrNotAReport) {
 			t.Errorf("Parse(%q) = %#v, %v; want ErrNotAReport", text, got, err)
@@ -387,5 +409,63 @@ func TestEmptySaysWhatTheFormPrototypeCallsEmpty(t *testing.T) {
 		if got := checkinreport.Empty(text); got != want {
 			t.Errorf("Empty(%q) = %v, want %v", text, got, want)
 		}
+	}
+}
+
+func TestALinkThatStandsAloneIsALinkAndEveryOtherStaysText(t *testing.T) {
+	t.Parallel()
+	type linked struct{ words, href string }
+	for field, want := range map[string][]linked{
+		"[PR 12](https://example.com/o/r/pull/12) merged":           {{"PR 12", "https://example.com/o/r/pull/12"}},
+		"see ([the plan](dispatch://ACME-1/documents/plan)).":       {{"the plan", "dispatch://ACME-1/documents/plan"}},
+		"[a](https://example.com/?k=1&l=2) and [b](http://e.com)!":  {{"a", "https://example.com/?k=1&l=2"}, {"b", "http://e.com"}},
+		"x[a](https://example.com/b)":                               nil,
+		"[a](https://example.com/c)y":                               nil,
+		"[](https://example.com/e) [ ](https://example.com/f)":      nil,
+		"[a](ftp://example.com/g) [a](HTTPS://example.com/g)":       nil,
+		"[a](https://example.com/(j)) [a](https://example.com/h\\)": nil,
+		"[a](https://example.com/?k=1&amp;l=2)":                     nil,
+		"[a](dispatch://ACME-1/tasks/default/impl-a)":               nil,
+		"![a](https://example.com/q) [a](<https://example.com/q>)":  nil,
+		"[a](https://example.com/u \"title\")":                      nil,
+	} {
+		text := checkinreport.Text("ACME-1", checkinreport.Report{Overall: "On time.", Finished: field}, nil)
+		doc, err := pmdoc.Parse(text)
+		if err != nil {
+			t.Fatalf("parse %s: %v", text, err)
+		}
+		var got []linked
+		var walk func(*pmdoc.Node)
+		walk = func(n *pmdoc.Node) {
+			for _, mark := range n.Marks {
+				attrs, _ := mark.Attrs.Core.(pmdoc.LinkAttrs)
+				if href, _ := attrs.Href.Get(); mark.Type == "link" && href != n.Text {
+					got = append(got, linked{n.Text, href})
+				}
+			}
+			for _, child := range n.Children {
+				walk(child)
+			}
+		}
+		walk(doc)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%q writes\n%s\nwith the links %q, want %q", field, text, got, want)
+		}
+	}
+}
+
+func TestWordsIsALineWithoutItsLinks(t *testing.T) {
+	t.Parallel()
+	line := "On time: [PR 12](https://example.com/p/12) merged,\n x[b](https://example.com/b) not."
+	if got, want := checkinreport.Words(line), "On time: PR 12 merged, x[b](https://example.com/b) not."; got != want {
+		t.Fatalf("Words(%q) = %q, want %q", line, got, want)
+	}
+	report := checkinreport.Report{Overall: line}
+	doc, err := pmdoc.Parse(checkinreport.Text("ACME-1", report, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shown := linesOf(doc)[0]; shown != checkinreport.Words(line) {
+		t.Fatalf("the page shows %q, Words says %q", shown, checkinreport.Words(line))
 	}
 }

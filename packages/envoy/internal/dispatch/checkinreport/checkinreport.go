@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -19,7 +20,7 @@ import (
 
 // Report is what an agent session reports at a check-in.
 type Report struct {
-	Overall  string     `json:"overall" description:"Does the work meet the deadline: on time, late or stuck, by how much, and the main reason."`
+	Overall  string     `json:"overall" description:"Does the work meet the deadline: on time, late or stuck, by how much, and the main reason. Its words alone must make sense, since the Inbox shows this line without its links."`
 	Finished string     `json:"finished" description:"What the person can now use or see that is new since the last check-in."`
 	Doing    string     `json:"doing" description:"What is being made now, and the session's own next step."`
 	Blocked  []Blocked  `json:"blocked" nullable:"false" description:"Each thing that stands still until a person or a system outside the team acts."`
@@ -166,6 +167,69 @@ func or(text, shown string) string {
 	return text
 }
 
+var (
+	linkForm   = regexp.MustCompile(`\[([^\[\]]*)\]\(((?:https?|dispatch)://[^\s()<>"'\\\[\]]+)\)`)
+	entityForm = regexp.MustCompile(`&#?[0-9A-Za-z]+;`)
+)
+
+type link struct {
+	start, end  int
+	words, href string
+}
+
+func links(text string) []link {
+	var found []link
+	for _, at := range linkForm.FindAllStringSubmatchIndex(text, -1) {
+		l := link{start: at[0], end: at[1], words: text[at[2]:at[3]], href: text[at[4]:at[5]]}
+		if strings.HasPrefix(l.href, "dispatch://") && strings.Contains(l.href, taskAddress) || strings.TrimSpace(l.words) == "" ||
+			entityForm.MatchString(l.href) || autolinked(l.words, l.href) || !alone(text, l.start, l.end) {
+			continue
+		}
+		found = append(found, l)
+	}
+	return found
+}
+
+func alone(text string, start, end int) bool {
+	// The page reads an address or a link that touches a link into one with it.
+	before, _ := strings.CutSuffix(text[:start], "(")
+	if before != "" && !strings.HasSuffix(before, " ") {
+		return false
+	}
+	return end == len(text) || strings.ContainsRune(" .,;:!?)", rune(text[end]))
+}
+
+func autolinked(words, href string) bool {
+	return href == words || href == "mailto:"+words || href == "http://"+words
+}
+
+// Words is what the page shows of a field: its text after Field, with each link (see Text) as its
+// words alone. A place that shows no links, such as the Inbox's row of an overall line, shows it.
+func Words(text string) string {
+	text = Field(text)
+	var b strings.Builder
+	at := 0
+	for _, l := range links(text) {
+		b.WriteString(text[at:l.start])
+		b.WriteString(l.words)
+		at = l.end
+	}
+	b.WriteString(text[at:])
+	return b.String()
+}
+
+func escapeLinked(text string) string {
+	var b strings.Builder
+	at := 0
+	for _, l := range links(text) {
+		b.WriteString(escape(text[at:l.start]))
+		b.WriteString("[" + escape(l.words) + "](" + l.href + ")")
+		at = l.end
+	}
+	b.WriteString(escape(text[at:]))
+	return b.String()
+}
+
 func escape(text string) string {
 	var b strings.Builder
 	digits := true
@@ -207,7 +271,9 @@ func isAlphanumeric(c byte) bool {
 // Text writes the comment of report r on issue issueKey, after Clean: the overall line, then
 // Finished, Doing, Blocked with a list of its items, From you, and a list with a line for each task
 // that starts with the link to its task. names gives the name a task's link shows, where it knows
-// the task; a blocked item whose What is a task it knows starts with that task's link too.
+// the task; a blocked item whose What is a task it knows starts with that task's link too. A link
+// [words](address) in a field, with an http, https or dispatch address, is a link in the comment
+// where it stands alone (Words); any other text shows as it was written.
 func Text(issueKey string, r Report, names map[string]string) string {
 	r = Clean(r)
 	taskLink := func(id string) string {
@@ -218,10 +284,10 @@ func Text(issueKey string, r Report, names map[string]string) string {
 		return "[" + escape(name) + "](" + TaskLink(issueKey, id) + ")"
 	}
 	labelled := func(label, value string) string {
-		return "**" + label + "** " + escape(value)
+		return "**" + label + "** " + escapeLinked(value)
 	}
 	parts := []string{
-		escape(or(r.Overall, unwritten)), labelled(finishedLabel, or(r.Finished, nothingNew)),
+		escapeLinked(or(r.Overall, unwritten)), labelled(finishedLabel, or(r.Finished, nothingNew)),
 		labelled(doingLabel, or(r.Doing, nothing)),
 	}
 	if len(r.Blocked) == 0 {
@@ -229,10 +295,10 @@ func Text(issueKey string, r Report, names map[string]string) string {
 	} else {
 		items := make([]string, 0, len(r.Blocked))
 		for _, b := range r.Blocked {
-			cause := afterName + escape(or(b.Cause, unwritten))
+			cause := afterName + escapeLinked(or(b.Cause, unwritten))
 			switch _, task := names[b.What]; {
 			case b.What == "":
-				items = append(items, "- "+escape(b.Cause))
+				items = append(items, "- "+escapeLinked(b.Cause))
 			case task:
 				items = append(items, "- "+taskLink(b.What)+cause)
 			default:
@@ -245,7 +311,7 @@ func Text(issueKey string, r Report, names map[string]string) string {
 	if len(r.Tasks) > 0 {
 		items := make([]string, 0, len(r.Tasks))
 		for _, t := range r.Tasks {
-			items = append(items, "- "+taskLink(t.Task)+afterName+escape(t.Line))
+			items = append(items, "- "+taskLink(t.Task)+afterName+escapeLinked(t.Line))
 		}
 		parts = append(parts, strings.Join(items, "\n"))
 	}
@@ -437,14 +503,20 @@ func plainWith(inline []*pmdoc.Node, allowed string) (string, error) {
 			return "", fmt.Errorf("%w: a %s inside a field", ErrNotAReport, n.Type)
 		}
 		for _, mark := range n.Marks {
-			switch href, _ := hrefOf(n); {
-			case mark.Type == allowed:
-			case mark.Type == "link" && strings.Contains(href, n.Text):
-			default:
+			if mark.Type != allowed && mark.Type != "link" {
 				return "", fmt.Errorf("%w: a %s mark inside a field", ErrNotAReport, mark.Type)
 			}
 		}
-		b.WriteString(n.Text)
+		href, linked := hrefOf(n)
+		if !linked || autolinked(n.Text, href) {
+			b.WriteString(n.Text)
+			continue
+		}
+		written := "[" + n.Text + "](" + href + ")"
+		if kept := links(written); len(kept) != 1 || kept[0].end != len(written) {
+			return "", fmt.Errorf("%w: a link to %q that a field does not keep", ErrNotAReport, href)
+		}
+		b.WriteString(written)
 	}
 	return b.String(), nil
 }

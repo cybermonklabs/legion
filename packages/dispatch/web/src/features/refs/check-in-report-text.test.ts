@@ -48,7 +48,7 @@ function linesOf(doc: ProseMirrorNode): string[] {
   return lines;
 }
 
-function strayMarkup(doc: ProseMirrorNode): string[] {
+function strayMarkup(doc: ProseMirrorNode, text: string): string[] {
   const stray: string[] = [];
   doc.descendants((node) => {
     if (PLAIN_NODES[node.type.name] !== true) {
@@ -57,7 +57,10 @@ function strayMarkup(doc: ProseMirrorNode): string[] {
     for (const mark of node.marks) {
       const href = String(mark.attrs.href ?? "");
       const plainLink =
-        mark.type.name === "link" && (href.startsWith(TASK_LINK) || href.includes(node.text ?? ""));
+        mark.type.name === "link" &&
+        (href.startsWith(TASK_LINK) ||
+          href.includes(node.text ?? "") ||
+          text.includes(`](${href})`));
       if (mark.type.name !== "strong" && !plainLink) {
         stray.push(`a ${mark.type.name} mark on ${JSON.stringify(node.text)} (${href})`);
       }
@@ -87,6 +90,28 @@ describe("the text of a check-in report on the page", () => {
     expect(PAGE_TEXTS.length).toBeGreaterThan(100);
   });
 
+  test("a link that stands alone in a field is a link on the page, and one that does not stays text", () => {
+    const hostile = PAGE_TEXTS[2];
+    if (hostile?.body_tree === undefined) {
+      throw new Error("the fixture lacks the hostile example's tree");
+    }
+    for (const doc of [engine.parse(hostile.text, "space", "text"), engine.draw(hostile.body_tree)]) {
+      if (doc === undefined) {
+        throw new Error(`the page did not read ${hostile.text}`);
+      }
+      const links: string[] = [];
+      doc.descendants((node) => {
+        for (const mark of node.marks) {
+          const href = String(mark.attrs.href ?? "");
+          if (mark.type.name === "link" && !href.startsWith(TASK_LINK) && href !== node.text) {
+            links.push(`${node.text ?? ""} -> ${href}`);
+          }
+        }
+      });
+      expect(links).toEqual(["a link -> https://example.com"]);
+    }
+  });
+
   for (const page of PAGE_TEXTS) {
     test(`${page.name}: the page's own reading shows each field's words and no other markup`, () => {
       const parsed = engine.parse(page.text, "space", "text");
@@ -94,7 +119,7 @@ describe("the text of a check-in report on the page", () => {
         throw new Error(`the page did not read ${page.text}`);
       }
       expect(linesOf(parsed)).toEqual([...page.shown]);
-      expect(strayMarkup(parsed)).toEqual([]);
+      expect(strayMarkup(parsed, page.text)).toEqual([]);
     });
 
     if (page.body_tree !== undefined) {
@@ -105,7 +130,7 @@ describe("the text of a check-in report on the page", () => {
           throw new Error(`the page did not draw the tree of ${page.text}`);
         }
         expect(linesOf(drawn)).toEqual([...page.shown]);
-        expect(strayMarkup(drawn)).toEqual([]);
+        expect(strayMarkup(drawn, page.text)).toEqual([]);
       });
     }
   }

@@ -34,7 +34,7 @@ var blockedReport = checkinreport.Report{
 
 var hostileReport = checkinreport.Report{
 	Overall:  "# Done!\n- all of it <script>alert(1)</script> **really**",
-	Finished: "[a link](https://example.com) and `code` and ```\nfence\n```",
+	Finished: "[a link](https://example.com) and x[no link](https://example.com) and `code` and ```\nfence\n```",
 	Doing:    "1. first\n2. second | a | b |",
 	Blocked:  []checkinreport.Blocked{{What: "*x*", Cause: ":::ask\nShip?\n:::"}},
 	FromYou:  "@alice 🚀 שלום &amp; \\",
@@ -85,7 +85,7 @@ func ExampleText_hostile() {
 	// Output:
 	// \# Done! - all of it \<script>alert(1)\</script> \*\*really\*\*
 	//
-	// **Finished:** \[a link\](https\://example.com) and \`code\` and \`\`\` fence \`\`\`
+	// **Finished:** [a link](https://example.com) and x\[no link\](https\://example.com) and \`code\` and \`\`\` fence \`\`\`
 	//
 	// **Doing:** 1\. first 2. second | a | b |
 	//
