@@ -402,6 +402,9 @@ func TestARefusalHeardAfterItsPublishEndsAContextSendAsUncertain(t *testing.T) {
 		conn := &nats.Conn{}
 		_, err := refusedByContext(nil, context.Background(), conn, subjects, func(sendCtx context.Context) (struct{}, error) {
 			hearPublishRefusal(conn, refusal)
+			if heard := openPublishIn(sendCtx).uncertain(); heard != nil {
+				return struct{}{}, fmt.Errorf("the send took a refusal heard before its publish went to nats.go: %w", heard)
+			}
 			armOpenPublish(sendCtx)
 			if err := context.Cause(sendCtx); err != nil {
 				return struct{}{}, fmt.Errorf("a refusal from before the publish ended the send: %w", err)

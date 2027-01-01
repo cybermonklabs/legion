@@ -445,6 +445,7 @@ go_test(
         "rooms_hooks_test.go",
         "rooms_loss_test.go",
         "rooms_test.go",
+        "same_subject_refusals_test.go",
         "send_core_reconnect_test.go",
         "sequence_presence_test.go",
         "service_token_test.go",
