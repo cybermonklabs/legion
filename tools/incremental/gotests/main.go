@@ -77,8 +77,11 @@ type plugin struct {
 	time           time.Duration
 	// byUse lets a start-up variable whose first value does nothing else count only for its users (groups.Rule).
 	byUse bool
-	// makers are the tests that run first and alone.
+	// makers are the tests that run first and alone. made is a command that names what they made and is there now, and making guards the
+	// notes of that (made.go).
 	makers []maker
+	made   string
+	making sync.Mutex
 	// targets are the targets of Bazel, by package (bazel.go).
 	targets map[string]target
 	// skip matches the tests that nobody runs, as the flag of go test does.
@@ -108,7 +111,7 @@ type plugin struct {
 
 // maker is a test of the package from that makes something which the tests of other packages, or the others of its own, copy, such as a
 // database: what it ran counts for all of them. It has done so only where the declaration ran too. Else the thing was there already, and
-// nobody knows what made it.
+// only a note of an earlier run says what made it (made.go).
 type maker struct{ of, from, test, ran string }
 
 // serves says whether the tests of a package copy what this one makes.
@@ -191,6 +194,7 @@ func run() error {
 		p.makers = append(p.makers, maker{of, from, test, ran})
 		return nil
 	})
+	flag.StringVar(&p.made, "made", "", "a command for sh that prints a line for each thing that a maker made and that is there now, such as each prepared database of a server. A thing that was made anew has to get another line, and no two things may ever have the same one. Without this flag nobody knows what made a thing that is there already, and then all tests that copy it run again after each change for which the maker runs again")
 	flag.Func("bazel", "<package>=<label>: the target of Bazel whose result the tests of a package stand for, so that they run again too where Bazel builds or starts it in another way", p.targetFlag)
 	bazelFlags := flag.String("bazel-flags", "", "the flags with which Bazel tests these targets, such as --config=ci")
 	var bazelRunner *regexp.Regexp
@@ -314,6 +318,7 @@ const (
 	kindStandIn = "stands in"
 	kindSteps   = "bazel steps"
 	kindData    = "bazel data"
+	kindMade    = "made by"
 )
 
 // own answers a question of the plug-in's own that rests on the tree.
@@ -349,6 +354,12 @@ func (p *plugin) answer(ctx context.Context, questions []question) ([]any, error
 			}
 		case q.kind == "own" && q.of == kindLimits:
 			answers[i] = p.limits()
+		case q.kind == "own" && q.of == kindMade:
+			if by, err := p.madeAnswer(ctx, q.name); err != nil {
+				fmt.Fprintln(os.Stderr, "gotests:", err)
+			} else {
+				answers[i] = by
+			}
 		case q.kind == "own" && (q.of == kindSteps || q.of == kindData):
 			answers[i] = p.bazelSays(q.of, q.name)
 		}

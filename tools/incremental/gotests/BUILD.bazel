@@ -8,6 +8,7 @@ go_library(
         "events.go",
         "heads.go",
         "listed.go",
+        "made.go",
         "main.go",
         "program.go",
         "tests.go",

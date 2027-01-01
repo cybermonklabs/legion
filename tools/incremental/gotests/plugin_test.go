@@ -292,6 +292,76 @@ func TestOther(t *testing.T) { Other() }
 	h.expect("an edit of what one test ran, where nobody knows what made the thing", "program m", "maker m", "m TestUses", "m TestOther")
 }
 
+// On a server that lives on, what the others copy is there already in most runs. Then they rest on the run that made it.
+func TestAThingThatIsThereAlreadyCountsAsWhatMadeIt(t *testing.T) {
+	place := "/dev/shm/" + filepath.Base(t.TempDir()) + "-made"
+	source := `package m
+
+import "os"
+
+// Made gives what the first process made and the others find.
+func Made(at string) string {
+	if text, err := os.ReadFile(at); err == nil {
+		return string(text)
+	}
+	return build(at)
+}
+
+func build(at string) string {
+	_ = os.WriteFile(at, []byte("made"), 0o644)
+	return "made"
+}
+
+func Other() {}
+`
+	tests := `package m
+
+import "testing"
+
+func TestMakes(t *testing.T) { t.Log("the maker", Made("` + place + `")) }
+func TestUses(t *testing.T)  { t.Log("the user", Made("` + place + `")) }
+func TestOther(t *testing.T) { Other() }
+`
+	gone := func() { _ = os.Remove(place) }
+	t.Cleanup(gone)
+	h := newHost(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.26\n", "m.go": source, "m_test.go": tests},
+		"-maker=example.com/m=TestMakes,example.com/m.build", "-made=stat -c '%i %z' "+place+" 2>/dev/null || true")
+	edit := func(file string, text *string, old, by string) {
+		t.Helper()
+		if strings.Count(*text, old) == 0 {
+			t.Fatalf("%s holds no %q", file, old)
+		}
+		*text = strings.ReplaceAll(*text, old, by)
+		h.write(file, *text)
+	}
+	h.run()
+	h.expect("no edit")
+	edit("m_test.go", &tests, "the maker", "the first")
+	h.expect("an edit of the maker's own test, which made the thing before", "program m", "maker m")
+	h.expect("no edit, where the maker found the thing")
+	edit("m.go", &source, "Other() {}", `Other() { println("other") }`)
+	h.expect("an edit of what one test ran", "program m", "m TestOther")
+	edit("m.go", &source, `"made"`, `"made anew"`)
+	h.expect("an edit of what makes the thing, which is there as it was", "program m")
+	gone()
+	h.expect("the thing is gone, and what makes it is another code", "maker m", "m TestUses", "m TestOther")
+	h.expect("no edit, where the maker made the thing again")
+	gone()
+	h.expect("the thing is gone, and what makes it is the same code")
+	edit("m_test.go", &tests, "the user", "the second")
+	h.expect("an edit of a test that now makes the thing itself", "program m", "m TestUses")
+	edit("m_test.go", &tests, "the first", "the maker")
+	h.expect("an edit of the maker's own test, where another test made the thing", "program m", "maker m")
+	gone()
+	if err := os.WriteFile(place, []byte("made by somebody"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.expect("somebody else made the thing", "maker m", "m TestUses", "m TestOther")
+	h.expect("no edit, where nobody knows what made the thing")
+	edit("m.go", &source, `println("other")`, `println("another")`)
+	h.expect("an edit of what one test ran, where nobody knows what made the thing", "program m", "maker m", "m TestUses", "m TestOther")
+}
+
 func TestWhatTheMakerOfAnotherPackageRanCounts(t *testing.T) {
 	place := "/dev/shm/" + filepath.Base(t.TempDir()) + "-made"
 	t.Cleanup(func() { _ = os.Remove(place) })

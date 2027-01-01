@@ -164,6 +164,10 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 	cmd.Env = append(os.Environ(), "TMPDIR="+temp, "PWD="+b.dir, "PATH="+programs+string(filepath.ListSeparator)+os.Getenv("PATH"), flags.DirVariable+"="+flagged)
 	var out, shown bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
+	var before look
+	if _, makes := p.makerIn(w.of.Path); makes && p.made != "" {
+		before = p.things(ctx)
+	}
 	ended := cmd.Run()
 	outcomes := read(&out, &shown, func() {})
 	skipped := 0
@@ -186,12 +190,12 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 	if skipped > 0 {
 		r.Outputs = map[string]output{"word": {"text": fmt.Sprintf("%d of %d skipped", skipped, len(w.tests))}}
 	}
-	return p.record(b, w, r, log, flagged, temp)
+	return p.record(ctx, b, w, r, log, flagged, temp, before)
 }
 
 // record says what a process used that ended well. What it ran is in its keys. Where nobody can say all that it used, as where it can have started
-// another program, it rests on the built program as a whole, as each result of go test does.
-func (p *plugin) record(b *binary, w work, r *ran, log, flagged, temp string) error {
+// another program, it rests on the built program as a whole, as each result of go test does. before is what makers had made when it began.
+func (p *plugin) record(ctx context.Context, b *binary, w work, r *ran, log, flagged, temp string, before look) error {
 	name := w.of.Name
 	r.Asked = []any{fact{own(kindLimits, ""), p.limits()}}
 	if w.kind == aGroup {
@@ -225,8 +229,15 @@ func (p *plugin) record(b *binary, w work, r *ran, log, flagged, temp string) er
 		return nil
 	}
 	r.Asked = append(r.Asked, asked...)
-	record, err := p.whatRan(b, w, flagged)
 	says := "the program " + b.content
+	record, err := p.whatRan(b, w, flagged)
+	if err == nil {
+		by, rests, unknown := p.whoMade(ctx, b.code, w, record, before)
+		r.Asked = append(r.Asked, rests...)
+		if err = unknown; err == nil {
+			says = by
+		}
+	}
 	if err != nil {
 		r.Used = &used{Keys: keysOf(map[int][]uint64{keyFile: {0}})}
 		if hasTarget {
@@ -235,7 +246,6 @@ func (p *plugin) record(b *binary, w work, r *ran, log, flagged, temp string) er
 		}
 		fmt.Fprintf(os.Stderr, "gotests: %s is kept only while its program is the same file: %v\n", r.Unit, err)
 	} else {
-		says = saysOf(record)
 		start := uint64(startForTests)
 		if w.kind == aStart {
 			start = startWhole
@@ -281,9 +291,6 @@ func (p *plugin) whatRan(b *binary, w work, flagged string) (*groups.Record, err
 		if b.starters[id] {
 			return nil, fmt.Errorf("%s ran in it, which can start another program, and nobody hears what that one uses", id)
 		}
-	}
-	if makes, _ := p.makerIn(w.of.Path); w.kind == aMaker && makes.ran != "" && record.Ran[makes.ran] == "" {
-		return nil, fmt.Errorf("it did not run %s, so what the others copy was there already, and nobody knows what made it", makes.ran)
 	}
 	return record, nil
 }
