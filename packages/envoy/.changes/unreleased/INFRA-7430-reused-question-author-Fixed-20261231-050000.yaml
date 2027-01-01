@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A question that takes the block id of a question removed just before it is credited to its own author. When a pasted or restored question took the id again before Dispatch had opened the earlier one, a second server, or the same server after a restart, opened the new question under the earlier author's name.
+time: 2026-12-31T05:00:00Z
+custom:
+  Issue: INFRA-7430
