@@ -652,7 +652,8 @@ case $program in
         if [ "$runner_target" != "$2" ]; then echo "runner is $runner_target, expected $2" >&2; exit 1; fi
         event cli-ship "$FIXTURE_RUNNER" "$2" "$4" ;;
       check-packed)
-        [[ $# = 2 && -f $2 ]]
+        # The real check of the packed tarball against what the carry step recorded.
+        "$REAL_LEGION_CLI_RELEASE" "${args[@]}"
         if jq -e --arg plugin "$1" 'any(.binaries[].plugins[]; . == $plugin)' "$repo/.github/legion-cli.json" > /dev/null; then
           event cli-check "$1" "$(<"$RUNNER_TEMP/legion-cli-carry/$1/version")"
         fi ;;
@@ -718,6 +719,12 @@ case $program in
   release-pi-envoy-version.sh | release-pi-legion-version.sh | release-claude-envoy-version.sh | release-claude-envoy-check-packed.sh | release-codex-envoy-check-packed.sh | release-pi-dispatch-manifest.sh)
     [ "$#" = 0 ]
     event consume "$program" "$VERSION"
+    case $program in
+      release-claude-envoy-check-packed.sh) legion-cli-release check-packed claude-envoy packages/claude-envoy/*.tgz ;;
+      release-codex-envoy-check-packed.sh)
+        tgz=("$RUNNER_TEMP"/codex-envoy-tarball/*.tgz)
+        legion-cli-release check-packed codex-envoy "${tgz[0]}" ;;
+    esac
     # The manifests each version script writes the version into, as the real one does.
     case $program in
       release-pi-envoy-version.sh) manifests=(packages/pi-envoy/package.json) ;;
