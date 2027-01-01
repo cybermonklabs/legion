@@ -112,7 +112,7 @@ func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	deps := Deps{ServiceToken: serviceTokens(tokens)}
 	decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-of-first"))
 	require.NoError(t, err)
-	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: edgeAnswer(t, "edge-a", "PRIV"), Owner: natsgrant.ListenerPairOwner("edge-a"), Expires: now.Add(time.Hour), Drawn: true}, decision)
+	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: edgeAnswer(t, "edge-a", "PRIV"), Owner: natsgrant.ListenerPairOwner("edge-a"), Families: natsgrant.FamilyGrantEdge, Expires: now.Add(time.Hour), Drawn: true}, decision)
 	_, err = Decide(t.Context(), deps, services, serviceRequest("edge-of-second"))
 	requireNotListed(t, err, "service not listed: "+edgeAccount)
 }

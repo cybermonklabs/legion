@@ -27,8 +27,23 @@ import {
   InboxRowShell,
 } from "../../components/list/InboxRowFrame";
 import { PaintMark } from "../../components/list/paint-mark";
+import { PaneDivider } from "../../components/list-pane/PaneDivider";
+import { PhoneReadingView, type ReadingItem } from "../../components/list-pane/PhoneReadingView";
+import {
+  INBOX_REPLY_BOX,
+  landingIn,
+  PANE_SCROLLER_SELECTOR,
+  READING_VIEW_SCROLLER,
+  type ReadingViewTarget,
+} from "../../components/list-pane/ReadingView";
+import { rowPaneKeys } from "../../components/list-pane/row-pane-keys";
+import {
+  columnTemplate,
+  LIST_MIN_WIDTH,
+  PANE_MIN_WIDTH,
+  useListWidth,
+} from "../../components/list-pane/useInboxLayout";
 import { QueryError } from "../../components/QueryError";
-import { rowPaneKeys } from "../../components/row-pane-keys";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
@@ -52,28 +67,13 @@ import {
   askOptionForKey,
   inOwnCard,
 } from "../inbox/option-digits";
-import { PaneDivider } from "../inbox/PaneDivider";
-import { PhoneReadingView, type ReadingItem } from "../inbox/PhoneReadingView";
 import { PANE_READER_MOVE } from "../inbox/pane-placement";
-import {
-  INBOX_REPLY_BOX,
-  landingIn,
-  PANE_SCROLLER_SELECTOR,
-  READING_VIEW_SCROLLER,
-  type ReadingViewTarget,
-} from "../inbox/ReadingView";
 import { ROW_SNOOZE_SELECTOR } from "../inbox/SnoozeControl";
 import { SAME_SPOT_PX, SAME_TOUCH_PX, SECOND_PRESS_MS } from "../inbox/second-press";
 import { type InboxSection, sectionOf } from "../inbox/sections";
 import { isSnoozed } from "../inbox/snooze";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
-import {
-  columnTemplate,
-  LIST_MIN_WIDTH,
-  PANE_MIN_WIDTH,
-  useListWidth,
-} from "../inbox/useInboxLayout";
 import { stateForIssue } from "../issue/pins";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
@@ -1187,9 +1187,12 @@ export default function ThreadsTab({
       {showMore === null ? null : <li className="[overflow-anchor:none]">{showMore}</li>}
     </ul>
   );
+  const loadingLine = <p className={`text-sm ${textMutedOnCanvas}`}>Loading threads…</p>;
   const listRows = (
     <div data-issue-threads-list="" tabIndex={-1}>
-      {shown.length === 0 ? (
+      {shown.length === 0 && list.handoffsWaiting ? (
+        loadingLine
+      ) : shown.length === 0 ? (
         <div className="flex flex-col gap-3">
           <p
             className={`text-sm ${textMutedOnCanvas}`}
@@ -1206,7 +1209,7 @@ export default function ThreadsTab({
     </div>
   );
   const listBody = list.pending ? (
-    <p className={`text-sm ${textMutedOnCanvas}`}>Loading threads…</p>
+    loadingLine
   ) : list.error ? (
     <QueryError
       message="Couldn't load this issue's threads."

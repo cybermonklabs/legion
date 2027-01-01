@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -23,6 +24,9 @@ import (
 func TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
+	if err := bustest.ProvisionOn(t, client.Conn, 1); err != nil {
+		t.Fatalf("create the listener's buckets: %v", err)
+	}
 	r := openBindingRegistry(t, client)
 	ctx := context.Background()
 	kv, err := client.JS().KeyValue(bus.SessionBucket)
@@ -439,6 +443,9 @@ func requireNoOwnRecord(t *testing.T, prior SessionEntry, own bool, what string)
 func TestPutClearingGapDecidesFromEachPassRecord(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
+	if err := bustest.ProvisionOn(t, client.Conn, 1); err != nil {
+		t.Fatalf("create the listener's buckets: %v", err)
+	}
 	r := openBindingRegistry(t, client)
 	ctx := testwait.Context(t)
 	const sessionID = "ses_clear_perpass"

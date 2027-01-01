@@ -55,6 +55,7 @@ import {
   sessionActor,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { expectView } from "./issue-views";
 import { sql } from "./psql";
 import { refPicker } from "./ref-picker";
 import { sqlLiteral } from "./seed";
@@ -247,10 +248,7 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
     await page.setViewportSize({ height: 900, width: 1440 });
 
     await page.goto(buildIssuePath({ key: seeded.key, kind: "conversation" }));
-    await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    );
+    await expectView(page, "All");
     await expect(threadsTab(page)).toHaveCount(0);
     await page.goto(buildIssuePath({ key: seeded.key, kind: "threads" }));
     await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
@@ -2426,7 +2424,18 @@ test("by touch, a swipe on the list shuts More with View open in it, gives More 
     const scrolled = () => scroller.evaluate((element) => element.scrollTop);
     expect(await scrolled(), "SETUP: the list starts at its top").toBe(0);
 
-    await touchDrag(page, { x: 195, y: 780 }, { x: 195, y: 480 }, 0);
+    const [list, more, shown] = await Promise.all([
+      scroller.boundingBox(),
+      menu.boundingBox(),
+      view.boundingBox(),
+    ]);
+    if (list === null || more === null || shown === null) {
+      throw new Error("SETUP: the list or an open menu has no box");
+    }
+    const beside = Math.min(more.x, shown.x);
+    expect(beside - list.x, "SETUP: the list shows beside the open menus").toBeGreaterThan(16);
+    const x = (list.x + beside) / 2;
+    await touchDrag(page, { x, y: 780 }, { x, y: 480 }, 0);
     await expect(menu).toHaveCount(0);
     await expect(view).toHaveCount(0);
     await expect(control(controlRow(page), CONTROL.moreMenu)).toBeFocused();
@@ -3720,7 +3729,7 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
     );
     const accept = "**/api/v1/comments/*/accept";
     await page.route(accept, (route) =>
-      route.fulfill({ json: { code: "RUN_REPORT_FORBIDDEN", error: PLAN_REFUSAL }, status: 403 })
+      route.fulfill({ json: { code: "ROLE_HOLDER_FORBIDDEN", error: PLAN_REFUSAL }, status: 403 })
     );
     await page.goto(threadsAt(issue.key, first.id));
     const root = page.locator(`[data-inbox-thread-turn="${first.id}"]`);

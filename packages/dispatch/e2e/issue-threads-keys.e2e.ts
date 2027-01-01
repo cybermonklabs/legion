@@ -927,6 +927,10 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
 
   await page.reload();
   await expect(threadsPane(page).getByText(WORDS.question).first()).toBeVisible();
+  await expect(
+    threadsRow(page, seeded.rows.question),
+    "after the reload the list drew no row for the open question, so j has no row to move from"
+  ).toHaveAttribute("data-inbox-selected", "true");
   await page.keyboard.press("j");
   await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
   await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();

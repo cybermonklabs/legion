@@ -14,7 +14,8 @@ const (
 	resultSuperseded = "result.superseded"
 )
 
-const conversationPostSQL = `coalesce(e.payload->>'message_id', e.payload->>'comment_id', e.payload->>'id')`
+// ConversationPostSQL is the id of the post that the event e of a direct conversation is of, a message or a comment.
+const ConversationPostSQL = `coalesce(e.payload->>'message_id', e.payload->>'comment_id', e.payload->>'id')`
 
 // EventLogSightSQL is true of an event e of the log that the viewer of viewerParam may read. An event follows its project, else the
 // project of its issue or its document, and a document of a session that session. A person's mark on an agent follows the agent. An
@@ -36,7 +37,7 @@ func EventLogSightSQL(viewerParam, conversation string) string {
 		when e.issue_key is not null then ` + access.ProjectClause(access.KeyProjectSQL("e.issue_key"), viewerParam) + `
 		when e.artifact_id is not null then exists (select 1 from artifacts event_document where event_document.id = e.artifact_id
 			and ` + access.DocumentClause("event_document", viewerParam) + ` offset 0)
-		when ` + conversation + ` then ` + access.DirectEventClause("e.type", conversationPostSQL, viewerParam) + `
+		when ` + conversation + ` then ` + access.DirectEventClause("e.type", ConversationPostSQL, viewerParam) + `
 		else ` + access.EveryProjectClause(viewerParam) + ` end
 		and case
 		when e.type in ('` + strings.Join(child, `', '`) + `') then ` + second(contracts.DispatchSecondIssueField(child[0])) + `

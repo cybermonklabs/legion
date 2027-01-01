@@ -70,6 +70,7 @@ type DrainedBodyFieldsForTest struct {
 
 type DrainingWriterFieldsForTest struct {
 	ResponseWriter http.ResponseWriter
+	Begun          bool
 	Body           *drainedBody
 }
 
@@ -112,7 +113,7 @@ func NewDrainedBodyForTest(f DrainedBodyFieldsForTest) *drainedBody {
 }
 
 func NewDrainingWriterForTest(f DrainingWriterFieldsForTest) *drainingWriter {
-	return &drainingWriter{ResponseWriter: f.ResponseWriter, body: f.Body}
+	return &drainingWriter{ResponseWriter: f.ResponseWriter, begun: f.Begun, body: f.Body}
 }
 
 func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter {
@@ -310,7 +311,9 @@ type TestHookFanoutFieldsForTest struct {
 	Waiting  map[string]*core.TestHookWait
 }
 
-var TestHookRoutesForTest = testHookRoutes
+func TestHookRoutesForTest(s *server, hook core.RouteDecl) []core.ApiRoute {
+	return testHookRoutes(hook, core.V1Route(s.Server, hook))
+}
 
 type TypedWriterForTest = typedWriter
 

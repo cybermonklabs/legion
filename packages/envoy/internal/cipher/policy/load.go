@@ -741,7 +741,8 @@ type Lookup struct {
 	Moved []string
 	// version is a served type secret's value's version, as Set's versions holds it, and "" for
 	// every other answer.
-	version string
+	version     string
+	readVersion string
 	// created is, for ReasonPendingValue, when the store created the secret.
 	created time.Time
 	// supersededBy is, for a refusal or ReasonPendingValue, the secret's superseded-by tag, as
