@@ -313,7 +313,7 @@ func SearchIndexLevelFull(levels []int32) bool {
 // nothing where no level is full (SearchIndexLevelFull). It looks under the lease, because another process's
 // step since the caller's look would leave a step of more than 4 GB as the next one. So a step joins 4 GB at
 // most, but for the segments of an index that was built with the option on: those all have level 0, whatever
-// their size. A limit above 0 takes the place of SearchIndexStepTimeout where a cut step loses no page
+// their size. A limit above 0 takes the place of the step's statement_timeout where a cut step loses no page
 // (searchIndexStepLimitQuery).
 func (s *Store) CompactFullSearchIndex(ctx context.Context, index string, limit time.Duration) (step SearchIndexStep, err error) {
 	return s.compactSearchIndex(ctx, index, SearchIndexLevelFull, limit)
@@ -774,7 +774,8 @@ func (s *Store) tellOfLongSearchIndexStep(ctx context.Context) error {
 
 // runningSearchIndexStep leaves out the others that have the name and the lease of a step
 // (SearchIndexStepApplicationName). A write-out is one of them, and its own statement_timeout could be a
-// second cancel for the join in it.
+// second cancel for the join in it. PostgreSQL shows only the first track_activity_query_size bytes of a
+// query, so on a server with less than about 640 (the default is 1,024) no look finds a step.
 var runningSearchIndexStep = `
 	  from pg_locks step
 	  join pg_stat_activity session on session.pid = step.pid

@@ -26,7 +26,7 @@ func TestEndSearchIndexStepEndsTheRunningStep(t *testing.T) {
 		}
 	}
 	run("with an argument", 2, "envoy-dispatch end-search-index-step", "search_items_bm25")
-	run("with no step running", 1, "there is no step to end")
+	run("with no step running", 1, "there is no step to end: none runs, or a short one, which ends by itself within 5 seconds, or one that is older than 16 minutes")
 
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {

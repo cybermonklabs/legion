@@ -1055,10 +1055,8 @@ func TestAWriteOutKeepsItsFourMinutesAndNoLookEndsIt(t *testing.T) {
 }
 
 // A step for a full level has the whole limit, or the short one that its caller gave it, as its
-// statement_timeout, and works to its end. The look of its own process, which is due after 2 seconds,
-// leaves both alone where nobody waits. A step with a short limit gets no cancel where a build waits
-// either, neither from a process nor from an operator, because that limit could be the second cancel.
-// The stand-in for bm25_compact_step keeps the limit that it finds, and waits at the gate.
+// statement_timeout. Its own process's look right before the 15 minutes leaves both alone, though a build
+// waits for the short one, and so do another process and an operator.
 //
 // Negative controls: a look that takes the short limit for its own, which is 0 for a step with the whole
 // one, cancels that step; a look that does not pass over a step with a short limit cancels this one.
@@ -1089,6 +1087,9 @@ func TestAStepForAFullLevelIsCancelledByNoLookBeforeItsLimit(t *testing.T) {
 				end $$`, stepGate))
 			seedSearchItemsExec(t, s, "a table that no step touches", `create table stand_in.elsewhere (v int)`)
 			letGo := holdStepGate(t, s)
+			start := time.Unix(0, 0)
+			fake := clocktest.New(start)
+			s.locking.Clock = fake
 			type answer struct {
 				step SearchIndexStep
 				err  error
@@ -1098,6 +1099,7 @@ func TestAStepForAFullLevelIsCancelledByNoLookBeforeItsLimit(t *testing.T) {
 				step, err := s.CompactFullSearchIndex(ctx, compactedIndex, row.shortLimit)
 				ended <- answer{step, err}
 			}()
+			fake.AwaitArmed(t, "the step's first look", 1)
 			awaitAtStepGate(t, s, "the step to reach the gate")
 			var pid int64
 			if err := s.Pool.QueryRow(ctx, `select pid from pg_stat_activity where datname = current_database() and application_name = $1`,
@@ -1114,8 +1116,9 @@ func TestAStepForAFullLevelIsCancelledByNoLookBeforeItsLimit(t *testing.T) {
 					t.Errorf("beside a step with a short limit an operator hears %v, %v, %v, want that there is no step", held, ended, err)
 				}
 			}
-			testwait.Eventually(t, "the look to be past, or the step to end", func() bool {
-				return len(ended) > 0 || olderThan(t, s, uint32(pid), 3*searchIndexStepLookInterval/2)
+			fake.Set(start.Add(SearchIndexStepTimeout - searchIndexStepLookInterval))
+			testwait.Eventually(t, "the look to be over, or the step to end", func() bool {
+				return len(ended) > 0 || slices.ContainsFunc(fake.Armed(), start.Add(SearchIndexStepTimeout).Equal)
 			})
 			letGo()
 			if got := testwait.Receive(t, "the step to end", ended); got.err != nil || !got.step.Ran {

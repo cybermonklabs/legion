@@ -87,9 +87,10 @@ type SearchIndexUpkeep struct {
 // pass then also writes the indexes out, before its joins and after each of their steps
 // (searchIndexWriteOut).
 //
-// With upkeep.JoinsInSteps each pass first sets the option that ends those joins on every index that lacks it
-// (store.LeaveSearchIndexJoinsToSteps). The option stays when a worker without upkeep.JoinsInSteps follows:
-// its steps then make every join, which is all that the option changes for it.
+// With upkeep.JoinsInSteps each pass, after its look for a session that waits for a step, sets the option
+// that ends those joins on every index that lacks it (store.LeaveSearchIndexJoinsToSteps). The option stays
+// when a worker without upkeep.JoinsInSteps follows: its steps then make every join, which is all that the
+// option changes for it.
 //
 // Every process whose roles include worker runs it (cmd/dispatch/roles.go), with no lease for the
 // pass: each step tries the lease of the steps for its own transaction, and a process that finds it

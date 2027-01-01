@@ -19,10 +19,12 @@ body: |-
   cleans up. A step that still runs after 30 minutes hangs: each `worker` process then logs
   one warning, `dispatch: a step that joins segments of a search index still runs long after its
   time limit`, which says how to end it.
-  More large joins now succeed, and after one searches are slow, or by keyword only, for up to about
-  two and a half minutes (on a full copy of production's data), while a later step gives the join's
-  old pages back. That is no reason to roll back by itself. The search worker's own write of an item
-  can be cut off meanwhile; it is tried again with fewer rows, and no text is lost.
+  More large joins now succeed. With `DISPATCH_SEARCH_INDEX_JOINS=writes`, the default, searches are
+  slow after one, or by keyword only, for up to about two and a half minutes (on a full copy of
+  production's data), while a later step gives the join's old pages back. That is no reason to roll
+  back by itself. The search worker's own write of an item can be cut off meanwhile; it is tried again
+  with fewer rows, and no text is lost. With `writes` a write-out can still join segments itself, and
+  that join keeps its limit of 4 minutes.
   An operator ends a step with the new command `envoy-dispatch end-search-index-step`, and no longer
   with `pg_cancel_backend`: a process can cancel the same step again while it gives its pages back,
   and that loses the rest of them until a `REINDEX`. The new lease is `search-index-compaction-end`.

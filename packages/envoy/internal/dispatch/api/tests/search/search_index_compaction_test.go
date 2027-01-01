@@ -173,6 +173,7 @@ type scriptedCompactor struct {
 	asked      []string
 	stepped    []string
 	looks      int
+	beforeLook int // what the process had asked of the database before its latest look
 	ended      bool
 	lookErr    error
 
@@ -226,6 +227,7 @@ func (c *scriptedCompactor) CompactSearchIndex(_ context.Context, index string) 
 
 func (c *scriptedCompactor) EndSearchIndexStepWaitedFor(context.Context) (bool, error) {
 	c.looks++
+	c.beforeLook = c.reads + c.joinsLeft + c.scriptedWriter.reads
 	return c.ended, c.lookErr
 }
 
@@ -875,13 +877,13 @@ func TestAPassThatFindsTheLeaseHeldAsksNoFurther(t *testing.T) {
 	}
 }
 
-// Each pass looks once whether a session waits for another process's step, before it reads the
-// indexes and whatever they owe: also where none owes a join, where the pass has paused them all and
-// where they cannot be read, and where the joins are left to the steps. It says so where it ended a step
-// or the look failed, and goes on.
+// Each pass looks once, before all else, whether a session waits for another process's step: also where
+// none owes a join, where the pass has paused them all and where they cannot be read, and where the joins
+// are left to the steps. It says so where it ended a step or the look failed, and goes on.
 //
 // Negative controls: a pass that looks only where its own step finds the lease held, or only where it
-// writes the indexes out itself, leaves the step of a process that is gone to its limit.
+// writes the indexes out itself, leaves the step of a process that is gone to its limit; one that looks at
+// its end leaves it there for as long as the pass joins.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the passes.
 func TestEachPassLooksAfterTheStepOfAnotherProcess(t *testing.T) {
@@ -910,8 +912,8 @@ func TestEachPassLooksAfterTheStepOfAnotherProcess(t *testing.T) {
 				if ok := search.SearchIndexCompactionRunForTest(pass, t.Context()); ok != (row.unreadable == nil) {
 					t.Errorf("the pass answers %v, want %v", ok, row.unreadable == nil)
 				}
-				if compactor.looks != 1 || compactor.reads != 1 {
-					t.Errorf("the pass looks %d times and reads the indexes %d times, want once each", compactor.looks, compactor.reads)
+				if compactor.looks != 1 || compactor.beforeLook != 0 || compactor.reads != 1 {
+					t.Errorf("the pass looks %d times, after %d questions, and reads the indexes %d times, want one look before all else and one read", compactor.looks, compactor.beforeLook, compactor.reads)
 				}
 				for _, line := range []string{search.SearchIndexStepEndedLineForTest, search.SearchIndexStepLookLineForTest} {
 					if got := len(compactionLines(records, line)); got != row.want[line] {

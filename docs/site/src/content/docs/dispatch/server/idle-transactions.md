@@ -42,7 +42,7 @@ A frozen process or a cut link still holds up a write for about 15 seconds for e
 A batch of the search items worker that froze holds the lock of the search items for about 30 seconds, which the fills of the search counts and a search's own drain wait for.
 A step of the search index compaction keeps the lease `search-index-compaction` for about 15 seconds after its process froze, or after its statement ended where one still ran, up to about 20 minutes and 15 seconds in all, and longer by the clean-up of a step that its `statement_timeout` ended.
 No other step runs until then.
-The write-out of a keyword index keeps its lease, `search-index-write-out` or that of the steps, in the same way, and until it is free searches of the one keyword list score more rows one by one.
+The write-out of a keyword index keeps its lease, `search-index-write-out` or that of the steps, in the same way for up to about 4 minutes and 15 seconds, and until it is free searches of the one keyword list score more rows one by one.
 A lock that a session holds outside a transaction, such as a document room's, has no limit.
 
 Another `worker` process can release some of these locks sooner when it takes the events outbox from a frozen publisher.

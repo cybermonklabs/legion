@@ -422,8 +422,9 @@ The step keeps the lease until it ends, so no other process begins one, and its 
 Each process with the role `worker` looks at each of its polls, about every 5 seconds and up to a minute apart while it cannot list the indexes, whether a session waits for the running step, of whichever process, and cancels it then (`store.EndSearchIndexStepWaitedFor`).
 No process cancels a step that is older than 16 minutes (a minute past the limit), its own process included.
 The step's `statement_timeout`, at 20 minutes, also counts through the clean-up after a cancel and would end it, so an older step is left to that timeout.
-For the same reason no process cancels one of the short steps that `DISPATCH_SEARCH_INDEX_JOINS=steps` takes after a large join: its own limit ends it after 1 or 5 seconds.
 An index build that comes to wait for so old a step waits for up to 4 minutes and the clean-up, or until its own limit.
+Nor does a process cancel one of the short steps that `DISPATCH_SEARCH_INDEX_JOINS=steps` takes after a large join: its own limit, of 1 or 5 seconds, ends it anyway, and would end the clean-up after a cancel too.
+With `io_method = sync` no step is short, so an index build that waits can cancel a step that gives old pages back, and up to 16 MB of them are then lost to the index until a `REINDEX`.
 Where no process with the role `worker` runs, nobody looks: the step ends by itself, or after 20 minutes (its `statement_timeout`, a third longer than the limit) and its clean-up, and an index build waits for that or until its own limit.
 A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step to its end, and so does `pg_repack`, which waits for old snapshots by asking for them again and again, where no look can see it.
 The script in agent-infra that repacks `search_items` (`legion/search-items-repack.sh`) first takes the lease `search-index-compaction` in shared mode and gives it back once it has ended, so no step begins meanwhile.
@@ -436,7 +437,7 @@ A process that finds a build waiting would send that second cancel, because a ca
 `pg_terminate_backend` loses all of the pages at once.
 The command and the processes cancel under the lease `search-index-compaction-end`, which the session that cancelled holds until the step has ended (20 minutes at most, also where its process stops or is killed).
 Each look of a process has that lease for a moment too, so the command tries for it for about five seconds before it says that another session has cancelled the step already.
-Like the processes, the command cancels no step that is older than 16 minutes, and says then that there is no step to end: its `statement_timeout` ends it after 20 minutes, and would end the clean-up after a cancel too.
+Like the processes, the command cancels no short step and none that is older than 16 minutes, and says then that there is no step to end: the older one ends at its `statement_timeout`, after 20 minutes, which would end the clean-up after a cancel too.
 
 Nothing bounds the clean-up after that timeout, and a disk that stands still can keep it from its end.
 After 30 minutes each `worker` process logs one WARN line for such a step, `dispatch: a step that joins segments of a search index still runs long after its time limit`, with the `pid` of its session.
@@ -1126,7 +1127,10 @@ Before it:
 
 - Allow no other build or large rewrite, and no deploy that changes `search_items`, until repacking ends; pg_repack's lock between its exclusive phases does not prevent all DDL.
 
-- A session that stays open until the repack has ended holds the lease `search-index-compaction` in shared mode, so that no step joins segments meanwhile: `select pg_advisory_lock_shared(1280266064, hashtext('search-index-compaction'))`, with `statement_timeout` at 0.
+- One session takes the lease `search-index-compaction` in shared mode and stays open until pg_repack has ended: `select pg_advisory_lock_shared(1280266064, hashtext('search-index-compaction'))`, with `statement_timeout` at 0.
+  No step joins segments meanwhile, and no worker changes the option `compaction` of an index.
+  Once that session has the lease, take the option off each index that has `compaction=manual` ([the keyword indexes](#rolling-releases)).
+  Without the lease a worker with `DISPATCH_SEARCH_INDEX_JOINS=steps` sets it again within seconds, on the old indexes alone, and pg_repack ends without its exchange after it has built everything.
 
 - Free disk is at least twice `pg_total_relation_size('search_items')`, read from Cloud Monitoring's disk bytes used against the disk's size: the new copy, and WAL of about its size.
 
@@ -1135,10 +1139,6 @@ Before it:
 
 - No index on `search_items` is `INVALID`: from 1.5.2 pg_repack refuses such a table.
   Let `search.RunSearchIndexBuild` finish its build; drop only a leftover that `store.SearchIndexes` does not list.
-
-- Where an index has the option `compaction=manual` ([the keyword indexes](#rolling-releases)), a session of its own takes the lease of the steps first, `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`, and stays open until pg_repack has ended.
-  Only then take the option off each index.
-  Without the lease a worker with `DISPATCH_SEARCH_INDEX_JOINS=steps` sets it again within seconds, on the old indexes alone, and pg_repack ends without its exchange after it has built everything.
 
 - The client is the extension's version: pg_repack refuses a client and a library that differ.
   Both are 1.5.3 or newer: an older one holds a weaker lock on the table, by which the worker does not see the rebuild, and then searches can pass over rows saved during it.
