@@ -169,6 +169,106 @@ func TestKeptIssueWriteAnswersMaskWhatWasMadePrivate(t *testing.T) {
 	}
 }
 
+func TestARepeatReadsEachMemberOfAnIssuesAnswerThatNamesAnIssue(t *testing.T) {
+	t.Parallel()
+	const session = "a session's token for the public project"
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	claimant := apitest.LiveNamedToken(rig.Caller.Jkt)
+	claimant.Session, claimant.Projects = apitest.ConversationSession, []string{apitest.BrokerTestProject}
+	rig.Broker.Says(session, claimant)
+	open := rig.Issue(t, apitest.BrokerTestProject, "An issue that stays open", nil)
+	ended := rig.Issue(t, apitest.PrivateTestProject, "An issue that is made private", nil)
+	members := []struct {
+		path       []string
+		kept, want any
+	}{
+		{[]string{"parent"}, ended, nil},
+		{[]string{"priority_from"}, ended, nil},
+		{[]string{"components", "inherited_from"}, ended, nil},
+		{[]string{"blocked_by"}, []any{ended, open}, []any{open}},
+		{[]string{"needs"}, []any{ended, open}, []any{open}},
+		{[]string{"unmet_blockers"}, []any{ended, open}, []any{open}},
+		{[]string{"needs_change", "added"}, []any{ended, open}, []any{open}},
+		{[]string{"needs_change", "removed"}, []any{open, ended}, []any{open}},
+	}
+	itself := func(answer map[string]any) []map[string]any { return []map[string]any{answer} }
+	writes := []struct {
+		name, token, method, path string
+		body                      map[string]any
+		issues                    func(answer map[string]any) []map[string]any
+	}{
+		{"PATCH", apitest.ScopedToken, http.MethodPatch, "", map[string]any{"title": "Renamed"}, itself},
+		{"PUT claim", session, http.MethodPut, "/claim", map[string]any{}, itself},
+		{"PUT state", apitest.ScopedToken, http.MethodPut, "/state", map[string]any{"state": "in_progress"}, func(answer map[string]any) []map[string]any {
+			changed := answer["changed"].([]any)[0].(map[string]any)
+			return []map[string]any{answer["issue"].(map[string]any), changed["issue"].(map[string]any)}
+		}},
+	}
+	repeats := make([]func() *httptest.ResponseRecorder, len(writes))
+	for index, write := range writes {
+		path, key := "/api/v2/issues/"+rig.Issue(t, apitest.BrokerTestProject, "For "+write.name, nil)+write.path, uuid.NewString()
+		repeats[index] = func() *httptest.ResponseRecorder {
+			request := rig.Caller.Presenting(t, write.method, path, write.token, write.body)
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			return rig.Serve(request)
+		}
+		first := repeats[index]()
+		apitest.RequireTaken(t, write.name, first, http.StatusOK)
+		answer := apitest.DecodeBody[map[string]any](t, first)
+		for _, issue := range write.issues(answer) {
+			for _, member := range members {
+				setMemberAt(issue, member.path, member.kept)
+			}
+		}
+		kept, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apitest.SeedExec(t, rig.Database, "the kept answer names both issues in each member",
+			`update request_keys set response = $2 where idempotency_key = $1`, key, kept)
+	}
+	rig.MakePrivate(t)
+	for index, write := range writes {
+		repeat := repeats[index]()
+		apitest.RequireTaken(t, "repeat "+write.name, repeat, http.StatusOK)
+		if !apitest.Replayed(repeat) {
+			t.Fatalf("%s was not repeated: %s", write.name, repeat.Body)
+		}
+		for place, issue := range write.issues(apitest.DecodeBody[map[string]any](t, repeat)) {
+			for _, member := range members {
+				t.Run(fmt.Sprintf("%s, issue %d, %s", write.name, place, strings.Join(member.path, ".")), func(t *testing.T) {
+					if got := memberAt(issue, member.path); !reflect.DeepEqual(got, member.want) {
+						t.Errorf("the repeat gives %v, want %v", got, member.want)
+					}
+				})
+			}
+		}
+	}
+}
+
+func setMemberAt(object map[string]any, path []string, value any) {
+	for _, name := range path[:len(path)-1] {
+		within, held := object[name].(map[string]any)
+		if !held {
+			within = map[string]any{}
+			object[name] = within
+		}
+		object = within
+	}
+	object[path[len(path)-1]] = value
+}
+
+func memberAt(object map[string]any, path []string) any {
+	for _, name := range path[:len(path)-1] {
+		object, _ = object[name].(map[string]any)
+	}
+	value, held := object[path[len(path)-1]]
+	if !held {
+		return "no such member"
+	}
+	return value
+}
+
 func TestARepeatedStatusWriteLeavesOutWhatItsCallerMayNotSee(t *testing.T) {
 	t.Parallel()
 	patch := func(key string) string { return "/api/v2/issues/" + key }
