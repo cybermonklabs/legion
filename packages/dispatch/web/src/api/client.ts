@@ -429,6 +429,14 @@ export function isDecisionBlockInBody(error: unknown): error is ApiError {
   return error instanceof ApiError && error.code === "DECISION_BLOCK_IN_BODY";
 }
 
+export function isDocumentLoads(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && error.code === "DOCUMENT_LOADS";
+}
+
+export function isDocumentLive(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && error.code === "DOCUMENT_LIVE";
+}
+
 export function isDocumentUnloadable(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === "DOCUMENT_UNLOADABLE";
 }
@@ -535,6 +543,7 @@ export function isRetryableQueryError(error: unknown): boolean {
 }
 
 const BUSY_CODES: ReadonlySet<string> = new Set(["DATABASE_BUSY", "REQUEST_TIMEOUT"]);
+const ENDED_ROUTE_CODES: ReadonlySet<string> = new Set(["API_V1_ENDED", "API_ROUTE_ENDED"]);
 
 export function busyRetryAfterMs(error: unknown): number | undefined {
   if (!(error instanceof ApiError) || error.status !== 503) return undefined;
@@ -1288,16 +1297,26 @@ export class DispatchApiClient {
       );
       if (!response.ok) {
         const refusal = await errorFrom(response);
-        if (refusal.status === 410 && refusal.code === "API_V1_ENDED") noteEndedRoute();
+        if (refusal.status === 410 && apiErrorCodeIn(refusal, ENDED_ROUTE_CODES)) noteEndedRoute();
         throw refusal;
       }
       return response;
     };
-    return retryNoRoute(attempt, isNoRoute, {
-      exhausted: notOfferedYetError,
-      signal: init.signal,
-      sleep: this.wait,
-    });
+    const rewriteStream =
+      (init.method ?? "GET") === "GET" &&
+      /^\/api\/v2\/asks\/[^/?]+\/rewrites\/stream\?/.test(path) &&
+      new URLSearchParams(path.slice(path.indexOf("?") + 1)).has("at");
+    return retryNoRoute(
+      attempt,
+      (error) =>
+        isNoRoute(error) ||
+        (rewriteStream &&
+          error instanceof ApiError &&
+          error.status === 400 &&
+          error.code === "QUERY_KEY_UNKNOWN" &&
+          error.body.key === "at"),
+      { exhausted: notOfferedYetError, signal: init.signal, sleep: this.wait }
+    );
   }
 
   private response(

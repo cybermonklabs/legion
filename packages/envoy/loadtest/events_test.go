@@ -144,21 +144,25 @@ func (s *loopWriteStub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, status := map[string]any{"id": id}, http.StatusCreated
 	switch {
-	case strings.HasSuffix(r.URL.Path, "/text"):
+	case r.Method == http.MethodGet && r.URL.Query().Get("include") == "text":
 		text, held := s.text(loopStubArtifact(r.URL.Path))
 		if !held {
 			s.writeError(w, http.StatusNotFound, "ARTIFACT_NOT_FOUND")
 			return
 		}
-		answer, status = map[string]any{"markdown": text}, http.StatusOK
+		answer, status = map[string]any{"id": id, "markdown": text, "token": "text-token", "version": 1}, http.StatusOK
 	case strings.HasSuffix(r.URL.Path, "/edits"):
 		if refusal, code := s.edit(loopStubArtifact(r.URL.Path), body); refusal != 0 {
 			s.writeError(w, refusal, code)
 			return
 		}
 		answer, status = map[string]any{"version": map[string]any{"number": n}}, http.StatusOK
-	case strings.HasSuffix(r.URL.Path, "/resolve"):
-		answer, status = map[string]any{"id": strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/comments/"), "/resolve")}, http.StatusOK
+	case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/state"):
+		if body["state"] != "resolved" {
+			s.writeError(w, http.StatusBadRequest, "INVALID_STATE")
+			return
+		}
+		answer, status = map[string]any{"id": strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/comments/"), "/state")}, http.StatusOK
 	case strings.HasSuffix(r.URL.Path, "/artifacts"):
 		answer = map[string]any{"artifact": map[string]any{"id": id}}
 	}
@@ -172,7 +176,7 @@ func (s *loopWriteStub) writeError(w http.ResponseWriter, status int, code strin
 }
 
 func loopStubArtifact(path string) string {
-	rest, ok := strings.CutPrefix(path, "/api/v1/artifacts/")
+	rest, ok := strings.CutPrefix(path, "/api/v2/artifacts/")
 	if !ok {
 		return ""
 	}
@@ -436,7 +440,7 @@ func TestLoopVerdictResynchronisesAPageItsFindMissed(t *testing.T) {
 	}
 	calls := stub.sent()
 	if len(calls) != 4 || calls[0].method != "GET" || calls[2].method != "GET" ||
-		calls[2].path != "/api/v1/artifacts/"+page.ArtifactID+"/text" {
+		calls[2].path != "/api/v2/artifacts/"+page.ArtifactID {
 		t.Fatalf("the writer sent %d requests, want the page's read, the refused edit, the re-read and the edit: %+v", len(calls), calls)
 	}
 	if n := loopRequestCount(t, w, loopClassVerdict); n != 2 {
@@ -502,7 +506,7 @@ func TestLoopRequirementAnchorsOnASpareQuoteRow(t *testing.T) {
 		t.Fatalf("two requirement writes sent %d requests, want two: %+v", len(calls), calls)
 	}
 	for i, call := range calls {
-		if call.path != "/api/v1/issues/LOOP-1/comments" {
+		if call.path != "/api/v2/issues/LOOP-1/comments" {
 			t.Fatalf("requirement %d sent %s", i, call.path)
 		}
 		anchor, _ := call.body["anchor"].(map[string]any)
@@ -541,7 +545,7 @@ func TestLoopRequirementOpensANewPartOnCapExceeded(t *testing.T) {
 	if len(calls) != 3 {
 		t.Fatalf("a refused requirement and the next one sent %d requests, want three: %+v", len(calls), calls)
 	}
-	if calls[1].path != "/api/v1/issues/LOOP-1/artifacts" {
+	if calls[1].path != "/api/v2/issues/LOOP-1/artifacts" {
 		t.Fatalf("the write after the refusal sent %s, want a new part document", calls[1].path)
 	}
 	name, _ := calls[1].body["name"].(string)
@@ -585,7 +589,7 @@ func TestLoopRequirementOpensANewPartWhenTheRowsRunOut(t *testing.T) {
 		w.do(ctx, eventPlan{marker: int64(i + 1), kind: kindRequirement, issue: 1, body: 300})
 	}
 	calls := stub.sent()
-	if len(calls) != 3 || calls[1].path != "/api/v1/issues/LOOP-2/artifacts" {
+	if len(calls) != 3 || calls[1].path != "/api/v2/issues/LOOP-2/artifacts" {
 		t.Fatalf("an exhausted inventory sent %d requests (%v), want the second write to open a part document",
 			len(calls), calls)
 	}
@@ -614,14 +618,14 @@ func TestLoopStatusRepliesAndResolves(t *testing.T) {
 	if len(calls) != 2 {
 		t.Fatalf("a status change sent %d requests, want the reply and the resolve: %+v", len(calls), calls)
 	}
-	if calls[0].path != "/api/v1/issues/LOOP-1/comments" || calls[0].body["reply_to"] != "open-a1" {
+	if calls[0].path != "/api/v2/issues/LOOP-1/comments" || calls[0].body["reply_to"] != "open-a1" {
 		t.Fatalf("the reply is %s %v", calls[0].path, calls[0].body)
 	}
 	body, _ := calls[0].body["body"].(string)
 	if len(body) != 124 || !strings.HasPrefix(body, markerTag(42, 5)) {
 		t.Errorf("the status note is %d bytes starting %q, want 124 starting with its marker", len(body), body[:min(len(body), 24)])
 	}
-	if calls[1].path != "/api/v1/comments/open-a1/resolve" {
+	if calls[1].path != "/api/v2/comments/open-a1/state" {
 		t.Fatalf("the second request is %s, want the thread's resolve", calls[1].path)
 	}
 	if reply, resolve := loopRequestCount(t, w, loopClassStatusReply), loopRequestCount(t, w, loopClassStatusResolve); reply != 1 || resolve != 1 {

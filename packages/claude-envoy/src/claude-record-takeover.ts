@@ -498,8 +498,7 @@ export function claudeRecordStateWriter(
     inOrder: write,
     saved: async () => restored.state,
     append: (change) => runtime.append([runtime.record("follow-change", change)]),
-    appendIf: async (batch, may) =>
-      (await runtime.appendIf(batch, may)) ? undefined : await runtime.read(),
+    appendIf: runtime.appendIf,
   })
   return {
     ledger: ({ state }) => follows.save({ ...state, topics: rememberedTopics(state?.topics) }),

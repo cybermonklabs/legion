@@ -351,6 +351,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			e.ScopeEnd != nil && !e.ScopeEnd.Valid() {
 			return fmt.Errorf("launch execution requires an observed model, a nonzero process end, or exact scope evidence")
 		}
+	case RoleFailure:
+		if err := value.validate(); err != nil {
+			return err
+		}
 	case CheckWakeDue:
 		if value.Look <= 0 {
 			return fmt.Errorf("check wake requires the look it was named at")
