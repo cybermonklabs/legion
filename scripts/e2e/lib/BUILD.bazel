@@ -46,6 +46,8 @@ bun_test(
     bun_args = ["scripts/e2e/lib/module-reader-overlays.test.ts"],
     data = [
         "approved-version-news-control-contract.go.txt",
+        "approved-version-news-control-promoted.go.txt",
+        "approved-version-news-control-promoted-scope.go.txt",
         "approved-version-news-control-verifying.go.txt",
         "broker-boot-recovery-preflight.go.txt",
         "live-daemon-proof.sh",

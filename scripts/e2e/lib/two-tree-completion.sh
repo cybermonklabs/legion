@@ -63,6 +63,9 @@ two_tree_seed_prepare() {
       native=324
       [ "$contract" -lt 358 ] || native=358 ;;
   esac
+  if [ "$native" = 358 ] && grep -q '^func StartCurrentStep(' "$source/packages/daemon/internal/workflow/workflowtest"/*.go 2>/dev/null; then
+    native=step
+  fi
   engine=279
   [ "$contract" -lt 371 ] || engine=371
   [ "$contract" -lt 386 ] || engine=386

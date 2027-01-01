@@ -94,7 +94,7 @@ Every member of every tree is seeded in the daemon's store in its phase, as ever
 These are what the daemon's start path reads, and it writes none of them.
 The claims, their phases rows and their entries are that path's own, so every holder a step tells stands where production's holders stand.
 Each root is recorded at `admitted` and its architect is started as admission's promotion starts it (`workflow.Engine.StartArchitect`, which raises the architect's entry and queues its start).
-The root is then moved to the phase its step needs, and each member's phase worker is started as the promotion of a mid-phase member starts it (`Engine.StartPromotedWorker`, which raises that role's entry).
+The root is then moved to the phase its step needs, and `workflowtest.StartCurrentStep` uses `Engine.StartStep` to raise the member worker's entry.
 The booted daemon's outbox runs each start: it creates the claim and queues its task at the start's entry.
 Before the first step, the boot waits for each claim to take that task, and checks that each stands at an entry of 1 or more of its role's phases row, given that entry.
 A claim that stands anywhere else fails the run as `FAIL setup: …`, naming the claim and both numbers.
@@ -151,10 +151,12 @@ So the control copies the base's version of each into the scratch tree, a test f
 The base's packages, and any daemon built from them, carry none of them.
 Each version's Go is a file under `scripts/e2e/lib` whose name ends `.go.txt`, so no Go tool reads it there: `approved-version-news-control-transact.go.txt`, `approved-version-news-control-task.go.txt`, `approved-version-news-control-contract.go.txt`, `approved-version-news-control-seed.go.txt` and `approved-version-news-control-line-role.go.txt`.
 There, `seedTransact` opens a commit scope (`intake.WithCommitHooks`), runs the write in one transaction on the base's `Pool` and runs the hooks once it committed, as the seed did before #4533 moved it onto `store.Transact`, which the base lacks; `recordTaskAt` does nothing, since the base records no task place; `versionNewsPluginContract` returns the base's constant `api.DaemonAPIVersion`, which #5399 made a function of the contract registry; `seedIssueAt` writes the record in the phase it names, since the base's record holds the phase it is given; and `seedLineRole` asks the base's `phase.RoleFor`, since the base reads a phase's role from the phase, where the head reads it from the line of the task default (`recordtest.LineRole`, a package the base lacks).
-The copied files call seven more seams that a base can lack, each of another package, of the base's own test shim or of its Dispatch, which no file of package daemon can add to.
-Where the scratch tree lacks one of the first six, the control writes a function of its own for it, from a `.go.txt` file of the same kind, and points the copied files' calls at that function (`control_adapt`), and its transcript names each.
-The default base lacks `phase.Verifying` (`approved-version-news-control-verifying.go.txt`, the same phase by its name, in which no issue of the base's daemon ever stands) and `workflow.Engine`'s `PromotedScope` with its six-argument `StartPromotedWorker` (`approved-version-news-control-promoted.go.txt`, which takes the issue as its own scope and starts the worker through the base's own `StartPromotedWorker`).
-The default base's Dispatch also serves nothing under `/api/v2`, so the copied driver makes its project with `POST /api/v1/projects` there.
+The copied files call seven more seams that a base can lack, each of another package, of the base's own test shim or of its Dispatch.
+When the base lacks one, `control_adapt` rewrites the copied files and logs the change.
+Where the files need an adapter, the control writes it from a `.go.txt` file.
+The default base lacks `phase.Verifying` and `workflowtest.StartCurrentStep`.
+The control supplies the phase name and calls the base's `Engine.StartPromotedWorker` through the adapter that matches its signature.
+The default base's Dispatch lacks `POST /api/v2/projects`, so the control rewrites that call to `POST /api/v1/projects`.
 A base older than the default one can also lack `OpenFact` and `SettleFact` (`approved-version-news-control-fact.go.txt`, which opens no fact and settles nothing, since such a base applies each start as it runs), `StartArchitect` (`approved-version-news-control-architect.go.txt`, which starts a root's architect as such a base's admission does, but, as the head does, tells a fresh root's architect its first act and raises its entry on it, since the seed waits for each start's task at an entry of 1 or more), the test shim's `serve` and `serving` (`approved-version-news-control-serve.go.txt`), and the retro completion's `PlanRating` and `PlanReason`, which the copy leaves out.
 A call of one of them that the copied files no longer make fails the run, naming it, since the head then calls that seam in a way the control does not adapt.
 The rest of the driver is main's own start path, and it reads and writes the told record in SQL alone, so it builds at the default base and at an older one.
@@ -187,7 +189,7 @@ The runtime starts only the claims a run seeds, so a phase the daemon starts aft
 Each run seeds its trees where production's trees stand mid-run, through the daemon's own start path, as part one does.
 The issues, their pull requests, gates, slots and lifecycles are written through the store, each issue with the Dispatch status of the phase it stands in (`workflow.PhaseStatus`, so `needs_review` in `reviewing`), which the boot then has no cause to change: the daemon writes no display stage of its own.
 Each role the run seeds is then started by the function part one's seed starts its claims with (`startRoles`):
-a root's architect as admission's promotion starts it (`workflow.Engine.StartArchitect`), a child's own architect as the child's first phase start starts it for every child the daemon starts (`Engine.StartFirstPhase`, which queues the plain start `childArchitectStart` builds), and a member's phase worker as the promotion of a mid-phase member starts it (`Engine.StartPromotedWorker`).
+a root's architect through `workflow.Engine.StartArchitect`, a child's own architect through `Engine.StartFirstPhase`, and a member's phase worker through `workflowtest.StartCurrentStep`.
 Each start of a root's architect or of a worker raises its role's entry on the role's phases row; the plain start of a child's own architect raises none and carries no task.
 A worker's raise also writes its issue's holder row of the told record (`design_news_told`), from the gate the seed wrote.
 Each claim is a launch the daemon before the boot began and never recorded, which the boot relaunches.

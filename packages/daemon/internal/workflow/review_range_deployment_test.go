@@ -96,7 +96,7 @@ func TestACompletionOfTheEntryBeforeAResetMovesNoStepCommit(t *testing.T) {
 			pool, engine, child := resetCritic(t)
 			if tc.promoted {
 				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					return engine.startPromotedOn(ctx, tx, child, "critic")
+					return engine.startCurrentStep(ctx, tx, child, "critic")
 				})
 				run := roleEntryOf(t, pool, engine, child.Key, "critic")
 				if run.Entry.Entry != resetEntry+1 || strings.Contains(run.Entry.Task, reviewround.CommitLabel) {

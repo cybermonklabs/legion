@@ -638,7 +638,7 @@ func (w *workflowRuntime) listedPersonHandover(ctx context.Context, fact intake.
 	return fact, fact.LabelSetByPerson(), nil
 }
 
-func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client taskAdmissionClient, r record.SlotReservation) (int64, error) {
 	if !r.MoveToActive {
 		return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, false)
 	}
@@ -666,7 +666,7 @@ func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatc
 	return revision, errors.Join(err, cleanupErr)
 }
 
-func moveToActive(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+func moveToActive(ctx context.Context, client taskAdmissionClient, r record.SlotReservation) (int64, error) {
 	revision, err := client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, true)
 	if err != nil || revision != 0 {
 		return revision, err
@@ -674,7 +674,7 @@ func moveToActive(ctx context.Context, client *dispatch.HTTPClient, r record.Slo
 	return moveLandedUnderTheFormerKey(ctx, client, r)
 }
 
-func moveLandedUnderTheFormerKey(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+func moveLandedUnderTheFormerKey(ctx context.Context, client taskAdmissionClient, r record.SlotReservation) (int64, error) {
 	page, err := client.EventsPage(ctx, r.Issue, r.Revision)
 	if dispatch.Missing(err) || err == nil && len(page.Events) == 0 {
 		return 0, nil

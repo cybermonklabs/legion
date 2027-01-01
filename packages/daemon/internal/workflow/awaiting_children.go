@@ -383,19 +383,15 @@ func (e *Engine) queuedReadmission(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	return readmission, nil
 }
 
-func (e *Engine) HoldPromotedStart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, pull record.PullRequestSnapshot, carriedSlot bool,
-	readmission *record.Readmission) (bool, error) {
-	if carriedSlot {
-		return false, nil
-	}
+func (e *Engine) HoldPromotedStart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, pull record.PullRequestSnapshot, readmission *record.Readmission) error {
 	issue, at := s.issue, s.at()
 	open, err := e.childrenHoldingSamePhaseStart(ctx, tx, s)
 	if err != nil || len(open) == 0 {
-		return false, err
+		return err
 	}
 	e.logOnCommit(ctx, "workflow: a re-admitted tree's first run holds a member's phase for its open Dispatch children", "issue", issue.Key,
 		"tree", issue.Tree, "phase", at, "role", role, "children", openChildNames(open))
-	return true, e.awaitChildren(ctx, tx, s, at, childrenHold{Start: at, Task: task, TaskPull: pull, Open: open,
+	return e.awaitChildren(ctx, tx, s, at, childrenHold{Start: at, Task: task, TaskPull: pull, Open: open,
 		Cause: fmt.Sprintf("the re-admitted tree's first run brought the %s's %s phase back", role, at), Readmission: readmission})
 }
 

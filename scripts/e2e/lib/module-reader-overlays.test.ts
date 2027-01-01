@@ -368,6 +368,34 @@ record_sources candidate ${shellQuote(target.root)} candidate
 
     test("approved-version base seams compile against the base's own packages", () => {
       const target = daemonTree(layout, "approved-version-base");
+      const scopeAware = layout === "root";
+      const metadata = join(target.root, target.metadata);
+      writeFileSync(
+        metadata,
+        `${readFileSync(metadata, "utf8")}\nrequire github.com/jackc/pgx/v5 v5.0.0\nreplace github.com/jackc/pgx/v5 => ./pgx\n`
+      );
+      const pgx = join(target.root, layout === "old" ? "packages/daemon/pgx" : "pgx");
+      write(pgx, "go.mod", "module github.com/jackc/pgx/v5\n\ngo 1.24.0\n");
+      write(pgx, "pgx.go", "package pgx\ntype Tx interface{}\n");
+      write(target.root, "packages/daemon/internal/claim/claim.go", "package claim\ntype Role string\n");
+      write(
+        target.root,
+        "packages/daemon/internal/record/record.go",
+        "package record\ntype Issue struct { Key string }\n"
+      );
+      const promotionMethods = scopeAware
+        ? `type Scope struct{ issue record.Issue }
+func (e *Engine) PromotedScope(_ context.Context, _ pgx.Tx, issue record.Issue, _ claim.Role) (Scope, error) {
+  return Scope{issue}, nil
+}
+func (e *Engine) StartPromotedWorker(_ context.Context, _ pgx.Tx, scope Scope, role claim.Role, _ bool, _ any) (bool, error) {
+  e.Started = scope.issue.Key + ":" + string(role)
+  return false, nil
+}`
+        : `func (e *Engine) StartPromotedWorker(_ context.Context, _ pgx.Tx, issue record.Issue, role claim.Role) error {
+  e.Started = issue.Key + ":" + string(role)
+  return nil
+}`;
       write(
         target.root,
         "packages/daemon/internal/api/api.go",
@@ -382,8 +410,14 @@ record_sources candidate ${shellQuote(target.root)} candidate
         target.root,
         "packages/daemon/internal/workflow/workflow.go",
         `package workflow
-type Engine struct{}
-func (e *Engine) PromotedScope() {}
+import (
+  "context"
+  "github.com/jackc/pgx/v5"
+  "${target.prefix}/internal/claim"
+  "${target.prefix}/internal/record"
+)
+type Engine struct{ Started string }
+${promotionMethods}
 func (e *Engine) OpenFact() {}
 func (e *Engine) StartArchitect() {}
 `
@@ -405,10 +439,16 @@ func (s *shim) serve() {}
         "packages/daemon/internal/daemon/approved_version_news_live_test.go",
         `//go:build e2e
 package daemon
-import "testing"
+import (
+  "testing"
+  "${target.prefix}/internal/workflow"
+)
 func TestApprovedVersionOwnSeams(t *testing.T) {
   if got := versionNewsPluginContract(); got != 371 { t.Fatal(got) }
   if got := versionNewsPhase(); got != "verifying" { t.Fatal(got) }
+  engine := &workflow.Engine{}
+  if err := versionNewsStartFixture(engine); err != nil { t.Fatal(err) }
+  if got := engine.Started; got != "LEGION-1:implementer" { t.Fatal(got) }
   if got := "/api/v2/projects"; got[len("/api/"):] != "v1"+"/projects" { t.Fatal(got) }
 }
 `
@@ -426,7 +466,17 @@ func versionNewsPhase() string { return string(phase.Verifying) }
       write(
         target.root,
         "packages/daemon/internal/daemon/approved_version_news_seed_live_test.go",
-        "//go:build e2e\npackage daemon\n"
+        `//go:build e2e
+package daemon
+import (
+  "context"
+  "${target.prefix}/internal/record"
+  "${target.prefix}/internal/workflow"
+)
+func versionNewsStartFixture(engine *workflow.Engine) error {
+  return workflowtest.StartCurrentStep(context.Background(), nil, engine, record.Issue{Key: "LEGION-1"}, "implementer")
+}
+`
       );
       success(
         shell(`
@@ -440,7 +490,10 @@ fail() { printf '%s\\n' "$*" >&2; exit 1; }
 control_compat ${shellQuote(target.root)}
 `)
       );
-      goTest(target.root, "TestApprovedVersionOwnSeams");
+      expect(() => goTest(target.root, "TestMissingApprovedVersionSeams")).toThrow(
+        "Missing PASS for Go test TestMissingApprovedVersionSeams."
+      );
+      console.log(goTest(target.root, "TestApprovedVersionOwnSeams"));
     });
 
     test("the live-daemon driver reports its selected-tree contract-order stamp", () => {

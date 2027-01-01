@@ -28,6 +28,6 @@ func promotesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine, at ti
 	clockReads(engine, at)
 	member := issueRecord(t, pool, "LEGION-208")
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.startPromotedOn(ctx, tx, *member, claim.RoleReviewer)
+		return engine.startCurrentStep(ctx, tx, *member, claim.RoleReviewer)
 	})
 }

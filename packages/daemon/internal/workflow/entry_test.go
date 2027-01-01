@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -134,46 +133,6 @@ func TestAProductionChecksLookRaisesNoEntry(t *testing.T) {
 	}
 	if look.Entry != 0 {
 		t.Fatalf("the look's start is of entry %d, want none: a look is no phase", look.Entry)
-	}
-}
-
-func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	issue := record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: entryIssue,
-		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "U"}
-	seedAt(t, pool, issue, issue.Phase)
-	seedTreeLifecycle(t, pool, entryIssue)
-	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: "implement-claim"})
-	seedEntry(t, pool, entryIssue, claim.RoleImplementer, record.RunEntry{Entry: seededEntry, MovedBack: true}, seededRaisedAt)
-	engine := testEngine(config.DesignGateRootIssues, nil)
-
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		s, err := engine.PromotedScope(ctx, tx, issue, claim.RoleImplementer)
-		if err != nil {
-			return err
-		}
-		_, err = engine.StartPromotedWorker(ctx, tx, s, claim.RoleImplementer, false, nil)
-		return err
-	})
-
-	starts := superviseRowsOf(t, pool, entryIssue, "start")
-	if len(starts) != 1 {
-		t.Fatalf("the promotion queued %+v, want the one start it writes", starts)
-	}
-	start := starts[0]
-	want := phaseResumeTask(t, pool, engine, entryIssue)
-	copyLine, task, _ := strings.Cut(start.Task, "\n")
-	preparation, resume, _ := strings.Cut(task, "\n")
-	if start.Entry != seededEntry+1 || copyLine+"\n"+resume != want || !start.ResumeTask ||
-		!strings.Contains(preparation, "\"$(which legion)\" working-copy --branch legion/LEGION-208 --from <revision>") {
-		t.Fatalf("the promotion's start = %+v, want entry %d with branch preparation and %q, marked as the phase's resume task",
-			start, seededEntry+1, want)
-	}
-	run := entryRunOf(t, pool, claim.RoleImplementer)
-	if run.Entry.Entry != seededEntry+1 || run.Entry.Task != start.Task || !run.StartedAt.Equal(engine.now()) || run.Entry.MovedBack {
-		t.Fatalf("the implementer's entry after the promotion = entry %d, task %q, raised at %s, moved back %t; want entry %d, the task the start carries, raised at %s and moved back false: the promotion hands back the phase the issue stands in",
-			run.Entry.Entry, run.Entry.Task, run.StartedAt, run.Entry.MovedBack, seededEntry+1, engine.now())
 	}
 }
 

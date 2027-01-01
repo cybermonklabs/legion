@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -19,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -28,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -705,44 +709,64 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		}
 	})
 
-	t.Run("a re-admitted tree starts its mid-phase member again", checkReopenedMembers)
+	t.Run("a re-admitted member starts after its own todo", checkReopenedMembers)
 }
 
 func checkReopenedMembers(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
+	recordOutboxWrites(t, pool)
 	records := record.NewStore()
-	clock := time.Now()
+	clock := &heldClock{at: time.Now()}
 	root := record.Issue{Key: "LEGION-308", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-308", Title: "root", Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
 	parent := root.Key
 	member := record.Issue{Key: "LEGION-309", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "member", Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "V", LastDispatchSeq: 3}
 	for _, issue := range []record.Issue{root, member} {
 		putOutboxIssue(t, pool, records, issue)
 	}
+	seedApprovedSpec(t, pool, records, root.Key)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.Specs = custodyPlacementSpecs{}
+	logs := &syncBuffer{}
+	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
-	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+		Linger: time.Hour, Clock: clock.Now}, logger, workflowtest.Core)
+	admission := admit.New(records, engine, 2, "LEGION", logger)
 	trees := outboxTreeStore(t, pool, root.Key)
 	onTheClaimsStore(sup, trees, false)
+	definition := dispatch.WorkflowTask{ID: string(claim.RoleImplementer), Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer),
+		Type: "implementation", Repository: member.Repo, Text: "Finish the member's implementation from the branch its tree's close left."}
+	board := newRetainedBoard(root, member, definition)
+	board.slotHeld = func(issue string) bool {
+		var held bool
+		err := pool.QueryRow(context.Background(), `select exists (select 1 from slots where issue = $1)`, issue).Scan(&held)
+		return err == nil && held
+	}
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup,
 		trees: trees, tokens: outboxTokens{}, stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
-		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}},
-		handlers: []intake.Handler{engine, admission}, log: quietLogger(), now: func() time.Time { return clock },
+		dispatch: board,
+		handlers: []intake.Handler{engine, admission}, log: logger, now: clock.Now,
 		acts: outboxActs{
 			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + member.Key}, nil
 			},
 		},
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now,
 	}
+	work := &workflowRuntime{pool: pool, records: records, admission: admission, engine: engine, handlers: runner.handlers,
+		dispatch: board, dispatchProject: root.Project, projectID: runner.project, bootStore: trees, outbox: runner,
+		log: logger, installs: &installations{}, issueReconcileWake: make(chan struct{}, 1)}
+	wireTaskIssueFixture(t, work, board, root.Repo)
+	sup.OnDurableState(work.claimDurableState)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("Dispatch granted %v and confirmed %d launches; the daemon logged:\n%s", board.granted(), board.launchesConfirmed(), logs.String())
+		}
+	})
 	run := func(what string) {
 		t.Helper()
-		clock = clock.Add(2 * time.Second)
-		if now := time.Now(); clock.Before(now) {
-			clock = now
-		}
+		clock.advance(max(2*time.Second, time.Since(clock.Now())))
 		if err := runner.RunOnce(ctx); err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
@@ -761,25 +785,36 @@ func checkReopenedMembers(t *testing.T) {
 		}
 		testwait.Returns(t, "the "+string(role)+"'s machine's decisions in flight to end", machine.Wait)
 		if err := machine.Handle(ctx, supervise.RequestRegister{Claim: tok, Generation: machine.Claim().Generation,
-			Session: "ses-" + string(role), SessionFile: session}); err != nil {
+			Session: "ses-" + strings.TrimSuffix(filepath.Base(session), ".jsonl"), SessionFile: session}); err != nil {
 			t.Fatalf("register the %s of %s: %v", role, issue, err)
 		}
 		release()
 		return tok
 	}
-	started(root.Key, claim.RoleArchitect, root.Generation, "/tmp/architect.jsonl")
+	architect := started(root.Key, claim.RoleArchitect, root.Generation, "/tmp/architect.jsonl")
+	memberArchitect := started(member.Key, claim.RoleArchitect, member.Generation, "/tmp/member-architect.jsonl")
 	worker := started(member.Key, claim.RoleImplementer, member.Generation, "/tmp/implementer.jsonl")
 	earlier := started(member.Key, claim.RolePlanner, member.Generation, "/tmp/planner.jsonl")
 
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: root.Rank}, engine, admission); err != nil {
-		t.Fatal(err)
+	spawnsBeforePark := len(rt.CallsOf("Spawn"))
+	memberSpawns := func() []fake.Call {
+		var spawned []fake.Call
+		for _, call := range rt.CallsOf("Spawn")[spawnsBeforePark:] {
+			if call.Spec.Issue == member.Key {
+				spawned = append(spawned, call)
+			}
+		}
+		return spawned
 	}
+	backlog := board.move(t, root.Key, "status", backlogStopPerson, backlogStopTo("backlog"))
+	board.storeMemberStopNotice(t, backlog)
+	reconcileStoredTaskIssueEvent(t, work.taskIssues, backlog)
 	run("the root's park")
 	if _, err := intake.ApplyFact(ctx, pool, "outbox", "linger:LEGION-308:3", intake.LingerExpired{Issue: root.Key, Generation: root.Generation}, engine, admission); err != nil {
 		t.Fatal(err)
 	}
 	run("the linger's close of the tree")
-	for _, tok := range []claim.Token{worker, earlier} {
+	for _, tok := range []claim.Token{memberArchitect, worker, earlier} {
 		machine, found := sup.Machine(tok)
 		if !found {
 			t.Fatalf("the queued claim %s, of a member whose issue stays in the workflow, has no machine after the linger closed the tree", tok)
@@ -795,67 +830,133 @@ func checkReopenedMembers(t *testing.T) {
 		}
 	}
 
-	var mu sync.Mutex
-	reads := map[string]int{}
-	admission.UseTaskReader(func(key string) {
-		mu.Lock()
-		defer mu.Unlock()
-		reads[key]++
+	todo := board.move(t, root.Key, "status", backlogStopPerson, backlogStopTo("todo"))
+	reconcileStoredTaskIssueEvent(t, work.taskIssues, todo)
+	tick := func() {
+		t.Helper()
+		run("the re-admitted tree's starts")
+		for _, tok := range []claim.Token{architect, memberArchitect, worker} {
+			if machine, found := sup.Machine(tok); found {
+				testwait.Returns(t, string(tok)+"'s machine's decisions in flight to end", machine.Wait)
+			}
+		}
+	}
+	idle := func() bool { return taskIssueFixtureIdle(work.taskIssues) && !work.owesIssueReconcile() }
+	var passes int
+	settle := func(what string, settled func() bool) {
+		t.Helper()
+		waitCtx := testwait.Context(t)
+		supervised := pg.Worker(waitCtx, pg.ClassSupervise)
+		testwait.Eventually(t, what, func() bool {
+			if owed, paid, last := admission.OwedPasses(); owed > paid {
+				passes++
+				if _, err := work.applyOwedAdmissionPass(supervised, fmt.Sprintf("owed-pass:readmission:%d", passes), intake.OwedPass{Since: last.Began}); err != nil {
+					t.Fatalf("pay the owed admission pass %d: %v", passes, err)
+				}
+				return false
+			}
+			if ask, asked := admission.TakeRankAsk(); asked {
+				work.applyRankFact(supervised, fmt.Sprintf("delivery-rank:%s:readmission:%d", ask.Project, ask.ID), work.fetchDeliveryRank(supervised, ask))
+				return false
+			}
+			if !settleTaskIssueReads(waitCtx, work) {
+				return false
+			}
+			if settled() {
+				return true
+			}
+			tick()
+			return false
+		})
+	}
+	settle("the re-admission of "+root.Key+" into its admission slot", func() bool {
+		back := readIssue(t, pool, root.Key)
+		machine, found := sup.Machine(architect)
+		return back != nil && back.Generation > root.Generation && back.StoppedBy == "" && slotHeld(t, pool, root.Key) &&
+			found && machine.Claim().Pending != nil
 	})
-	applyFact(t, pool, "dispatch", "root-todo", asTheIssueWorkerReads(t, pool, intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}), engine, admission)
 	carried := readIssue(t, pool, member.Key)
 	if carried == nil {
 		t.Fatalf("the member %s is gone from the records after the re-admission", member.Key)
 	}
-	if carried.Phase != phase.Implementing || carried.Generation != member.Generation {
-		t.Fatalf("the member after the re-admission = %s at generation %d, want it still standing where the linger left it", carried.Phase, carried.Generation)
+	if carried.Phase != phase.Done || carried.StoppedBy != root.Key || carried.Generation != member.Generation {
+		t.Fatalf("after %s's todo, %s = %s at generation %d, stopped by %q; want it still stopped by %s at generation %d",
+			root.Key, member.Key, carried.Phase, carried.Generation, carried.StoppedBy, root.Key, member.Generation)
 	}
-	mu.Lock()
-	asked := reads[member.Key]
-	mu.Unlock()
-	if queued := startRequestsOf(t, pool, member.Key); asked == 0 || len(queued) != 0 {
-		t.Fatalf("the re-admission asked for %d reads of the member's tasks and queued %+v for it, want a read and no start: the read of its tasks starts its step's worker", asked, queued)
-	}
-	resume := resumeTaskOf(t, pool, engine, member.Key)
-	if err := startPromoted(ctx, pool, engine, *carried, claim.RoleImplementer); err != nil {
-		t.Fatalf("start the member's implementer from the read of its tasks: %v", err)
-	}
-	var owed *record.SuperviseRequest
-	for _, row := range startRequestsOf(t, pool, member.Key) {
-		if row.Role != claim.RoleImplementer || row.Generation != carried.Generation || row.Phase != carried.Phase || row.Tree != root.Tree {
-			t.Fatalf("the read of the member's tasks queued %+v, want its implementer's start alone, in its own run, tree and phase %q", row, carried.Phase)
-		}
-		if owed != nil {
-			t.Fatalf("the read of the member's tasks queued a second start of its implementer, %+v: its start is one row that carries the task", row)
-		}
-		owed = &row
-	}
-	if owed == nil || !implementerStartHolds(owed.Task, resume, claim.IssueBranch(member.Key)) || !owed.ResumeTask || !owed.NeedsSlot {
-		t.Fatalf("the member's start row = %+v, want the phase's resume task %q with the implementer's branch preparation, held for the member's slot", owed, resume)
+	queued := textRows(t, pool, `select payload->>'role' from outbox_written
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' order by id`, member.Key)
+	resumedBeforeTodo := append(resumesOf(rt, worker), resumesOf(rt, earlier)...)
+	resumedBeforeTodo = append(resumedBeforeTodo, resumesOf(rt, memberArchitect)...)
+	if granted, spawned := board.granted(), memberSpawns(); len(queued)+len(granted)+len(resumedBeforeTodo)+len(spawned) != 0 {
+		t.Fatalf("before %s's own todo: queued starts %v, grants %v, resumes %v, spawns %v; want none", member.Key, queued, granted, resumedBeforeTodo, spawned)
 	}
 
-	run("the re-admitted tree's branches and relaunches")
-	run("the relaunches left over the branches")
+	memberTodo := board.move(t, member.Key, "status", backlogStopPerson, backlogStopTo("todo"))
+	reconcileStoredTaskIssueEvent(t, work.taskIssues, memberTodo)
+	if back := readIssue(t, pool, member.Key); back == nil || back.StoppedBy != "" {
+		t.Fatalf("after its own todo at %d, %s is %+v; want the issue worker to clear its hold using the stored stop notice", memberTodo.Seq, member.Key, back)
+	}
 	applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
-	run("the member's resume task, once its slot came")
-	for _, tc := range []struct {
-		token   claim.Token
-		session string
-	}{{worker, "/tmp/implementer.jsonl"}} {
-		machine, found := sup.Machine(tc.token)
-		if !found {
-			t.Fatalf("re-admission did not restore %s", tc.token)
-		}
-		testwait.Returns(t, string(tc.token)+"'s machine's decisions in flight to end", machine.Wait)
-		resumes := resumesOf(rt, tc.token)
-		if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != tc.session {
-			t.Fatalf("%s came back on %+v, want its kept session %s relaunched exactly once", tc.token, resumes, tc.session)
+	settle("the member's todo to reach the admission pass before gate registration", idle)
+	registerReadmissionSpec(t, work, board, root, architect, todo.Seq)
+	settle("the daemon to settle with Dispatch holding the launch of "+member.Key+"'s task", func() bool {
+		return board.launchesConfirmed() > 0 && idle()
+	})
+	tick()
+	implementer, found := sup.Machine(worker)
+	if !found {
+		t.Fatalf("re-admission did not restore %s", worker)
+	}
+	testwait.Returns(t, string(worker)+"'s machine's decisions in flight to end", implementer.Wait)
+	if resumes := resumesOf(rt, worker); len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != "/tmp/implementer.jsonl" {
+		t.Fatalf("%s came back on %+v, want its kept session relaunched exactly once", worker, resumes)
+	}
+	granted := board.granted()
+	if len(granted) != 1 {
+		t.Fatalf("Dispatch granted %v for %s's task, want one attempt", granted, member.Key)
+	}
+	board.mu.Lock()
+	withoutSlot := board.takenWithoutSlot
+	board.mu.Unlock()
+	if withoutSlot != 0 {
+		t.Fatalf("Dispatch was asked %d times to take %s's task while the member held no admission slot, want each take after admission gave it its slot", withoutSlot, member.Key)
+	}
+	sup.deps.Conns.(*fake.Conns).Register(worker, fake.NewConn())
+	resumed := implementer.Claim().Generation
+	for _, ev := range []supervise.Event{
+		supervise.StreamHello{Claim: worker, Generation: resumed},
+		supervise.RequestRegister{Claim: worker, Generation: resumed, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"},
+		supervise.RequestReady{Claim: worker, Generation: resumed, Session: "ses-implementer"},
+	} {
+		if err := implementer.Handle(ctx, ev); err != nil {
+			t.Fatalf("boot the resumed implementer: handle %T: %v", ev, err)
 		}
 	}
-	machine, _ := sup.Machine(worker)
-	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim(); got.Pending == nil || !implementerStartHolds(got.Pending.Task, resume, claim.IssueBranch(member.Key)) || got.Pending.Phase != carried.Phase {
-		t.Fatalf("the member's implementer holds %+v, want the phase's resume task with its branch preparation, carried by the row that waited for the slot", got.Pending)
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", implementer.Wait)
+	settle("the resumed implementer to be given the brief of "+member.Key+"'s task", func() bool {
+		held := implementer.Claim()
+		return held.Pending != nil && held.Pending.TaskLaunch != nil && !held.Pending.DeliveredAt.IsZero() && idle()
+	})
+	held := implementer.Claim()
+	launch, found, err := trees.LatestTaskLaunch(ctx, member.Key, "default/implementer", granted[0])
+	if err != nil || !found || launch.Claim != worker || launch.EndedAt != nil || launch.ProcessGeneration != resumed || launch.Session != held.Session ||
+		held.Pending.ID != launch.BindingID || *held.Pending.TaskLaunch != launch.TaskLaunch {
+		t.Fatalf("the implementer of session %q at generation %d holds %+v; the launch of attempt %s = %+v, found=%t err=%v; want the launch bound to the resumed process and its session, and its delivery given",
+			held.Session, held.Generation, held.Pending, granted[0], launch, found, err)
+	}
+	shown, err := board.WorkflowSnapshot(ctx, member.Key)
+	if err != nil || len(shown.Attempts) != 1 || shown.Attempts[0].ID != granted[0] || len(shown.Attempts[0].Launches) != 1 {
+		t.Fatalf("Dispatch shows attempts %+v, err=%v; want attempt %s with one confirmed launch", shown.Attempts, err, granted[0])
+	}
+	confirmed := shown.Attempts[0].Launches[0]
+	if confirmed.Number != launch.Launch || confirmed.Session != held.Session || confirmed.BindingID != held.Pending.ID {
+		t.Fatalf("Dispatch confirmed %+v; want launch %d of session %q with binding %q", confirmed, launch.Launch, held.Session, held.Pending.ID)
+	}
+	if spawned := memberSpawns(); len(spawned) != 0 {
+		t.Fatalf("the member spawned %+v after its park; want only the retained session's resume", spawned)
+	}
+	if brief := held.Pending.Task; !strings.Contains(brief, definition.Text) {
+		t.Fatalf("the resumed implementer was given %q, want the brief of attempt %s with its task's text %q", brief, granted[0], definition.Text)
 	}
 	if resumes := resumesOf(rt, earlier); len(resumes) != 0 {
 		t.Fatalf("the member's planner came back on %+v, want it left down: no read of the member's tasks names a task of the planner", resumes)
@@ -866,6 +967,239 @@ func checkReopenedMembers(t *testing.T) {
 	}
 	if left != 0 {
 		t.Fatalf("%d supervise rows of the re-admitted member remain, want every start of the new run run", left)
+	}
+}
+
+type retainedBoard struct {
+	dispatch.TaskWorkflowClient
+	dispatch.RunReports
+	*backlogStopDispatch
+	tasks            *readmitTaskBoard
+	member           string
+	parent           dispatch.WorkflowTaskReference
+	plans            map[string]dispatch.WorkflowPlan
+	slot             dispatch.WorkflowTaskSlot
+	attempt          *dispatch.WorkflowAttempt
+	confirmed        int
+	slotHeld         func(issue string) bool
+	takenWithoutSlot int
+}
+
+func newRetainedBoard(root, member record.Issue, definition dispatch.WorkflowTask) *retainedBoard {
+	tasks := newReadmitTaskBoard(member.Project)
+	tasks.placement = report.Placement{Workspace: "issue", PlaceKey: member.Key, Repository: member.Repo}
+	board := &backlogStopDispatch{project: root.Project}
+	for _, issue := range []record.Issue{root, member} {
+		board.listed = append(board.listed, dispatch.IssueSummary{
+			Key: issue.Key, Title: issue.Title, Status: cmp.Or(issue.DispatchStatus, issue.Status), Parent: issue.Parent, Rank: issue.Rank,
+			Labels: []string{dispatch.LegionLabel}, HandedOver: true, LastSeq: issue.LastDispatchSeq, ResolvedRepo: issue.Repo,
+		})
+	}
+	delegated := dispatch.WorkflowTask{ID: "member-work", Role: "implementer", Type: "implementation",
+		ChildIssue: member.Key, Text: "Implement the member's work."}
+	planOf := func(issue record.Issue, task dispatch.WorkflowTask) dispatch.WorkflowPlan {
+		return dispatch.WorkflowPlan{ID: workflow.PlanID(issue.Key, issue.Generation), Generation: int64(issue.Generation),
+			Source: record.PlanSourceDefault, Tasks: []dispatch.WorkflowTask{task}}
+	}
+	b := &retainedBoard{TaskWorkflowClient: tasks, RunReports: tasks, backlogStopDispatch: board, tasks: tasks,
+		member: member.Key, parent: dispatch.WorkflowTaskReference{Issue: root.Key, TaskKey: importedTaskKey(delegated)},
+		plans: map[string]dispatch.WorkflowPlan{root.Key: planOf(root, delegated), member.Key: planOf(member, definition)},
+		slot:  dispatch.WorkflowTaskSlot{ID: definition.ID, Key: importedTaskKey(definition), Role: definition.Role, Ready: true, ReadinessRevision: 1}}
+	b.approval = dispatch.Approval{State: "approved", LatestVersion: 1, Version: new(1), Seq: retainedSpecApproval.Seq,
+		At: retainedSpecApproval.At, By: backlogStopPerson, Primary: true}
+	b.statusWritten = b.daemonWrite
+	return b
+}
+
+func (b *retainedBoard) storeMemberStopNotice(t *testing.T, stop intake.DispatchIssue) {
+	t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	index := slices.IndexFunc(b.listed, func(row dispatch.IssueSummary) bool { return row.Key == b.member })
+	if index < 0 {
+		t.Fatalf("Dispatch shows no member %s for the stop of %s", b.member, stop.Key)
+	}
+	b.listed[index].LastSeq++
+	seq := b.listed[index].LastSeq
+	b.logs[b.member] = append(b.logs[b.member], issueEvent(b.member, seq, intake.StopReachedEventType, backlogStopPerson,
+		map[string]any{"by": stop.Key, "by_seq": stop.Seq, "cause": "backlog"}))
+}
+
+func (b *retainedBoard) daemonWrite(issue dispatch.Issue, status string) (dispatch.Issue, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	row, err := b.issueRowLocked(issue.Key)
+	if err != nil {
+		return dispatch.Issue{}, err
+	}
+	if issue.LastSeq != row.LastSeq {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED",
+			Message: fmt.Sprintf("the issue changed since the sequence you read: read %d, now %d", issue.LastSeq, row.LastSeq)}
+	}
+	if _, err := b.commit(0, issue.Key, "status", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(issue.Key)}, "", backlogStopTo(status)); err != nil {
+		return dispatch.Issue{}, err
+	}
+	return b.issueRowLocked(issue.Key)
+}
+
+func (b *retainedBoard) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var children []dispatch.IssueSummary
+	for _, row := range b.listed {
+		if intake.ParentKey(row.Parent) == parent {
+			children = append(children, row)
+		}
+	}
+	return children, nil
+}
+
+func (b *retainedBoard) WorkflowSnapshot(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	row, err := b.issueRowLocked(key)
+	if err != nil {
+		return dispatch.WorkflowSnapshot{}, err
+	}
+	open := row.Status != record.DoneStatus
+	rank := row.Rank
+	plan := b.plans[key]
+	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: row.Project, Revision: row.LastSeq, Open: open, Status: row.Status,
+		Labeled: row.HandedOver, Plan: &plan, People: b.statusSourceLocked(key, row.Status, row.LastSeq),
+		Admission: dispatch.WorkflowAdmission{Rank: &rank, Eligible: open && row.HandedOver && !dispatch.Parked(row.Status) && row.Status != "triage"}}
+	if key != b.member {
+		member, err := b.issueRowLocked(b.member)
+		if err != nil {
+			return dispatch.WorkflowSnapshot{}, err
+		}
+		delegated := plan.Tasks[0]
+		child := dispatch.WorkflowIssueState{Issue: member.Key, Status: member.Status, Open: member.Status != record.DoneStatus}
+		snapshot.Children = []dispatch.WorkflowChild{{WorkflowIssueState: child, TaskKey: b.parent.TaskKey, Labeled: member.HandedOver}}
+		snapshot.Tasks = []dispatch.WorkflowTaskSlot{{ID: delegated.ID, Key: b.parent.TaskKey, Role: delegated.Role, Child: &child}}
+		return snapshot, nil
+	}
+	parent := b.parent
+	snapshot.Parent, snapshot.Tasks = &parent, []dispatch.WorkflowTaskSlot{b.slot}
+	if b.attempt != nil {
+		attempt := *b.attempt
+		attempt.Launches = slices.Clone(attempt.Launches)
+		snapshot.Attempts = []dispatch.WorkflowAttempt{attempt}
+	}
+	return snapshot, nil
+}
+
+func (b *retainedBoard) PutTaskPlan(_ context.Context, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, err := b.issueRowLocked(issue); err != nil {
+		return dispatch.WorkflowPlan{}, err
+	}
+	if plan, selected := b.plans[issue]; selected {
+		return plan, nil
+	}
+	plan := dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Tasks: write.Tasks}
+	b.plans[issue] = plan
+	return plan, nil
+}
+
+func (*retainedBoard) OutsideTaskGrants(context.Context, string) ([]dispatch.OutsideTaskGrant, error) {
+	return nil, nil
+}
+
+func (b *retainedBoard) TakeTask(ctx context.Context, issue, task string, take dispatch.TaskTake) (dispatch.TaskGrant, error) {
+	if issue != b.member {
+		return dispatch.TaskGrant{}, fmt.Errorf("the board holds no task of %s", issue)
+	}
+	if !b.slotHeld(issue) {
+		b.mu.Lock()
+		b.takenWithoutSlot++
+		b.mu.Unlock()
+	}
+	grant, err := b.tasks.TakeTask(ctx, issue, task, take)
+	if err != nil {
+		return grant, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.slot.Attempt, b.slot.TeamRun = grant.Attempt, grant.TeamRun
+	b.slot.Ready, b.slot.LaunchReady = false, true
+	b.slot.ReadinessRevision++
+	plan := b.plans[issue]
+	b.attempt = &dispatch.WorkflowAttempt{ID: grant.Attempt, Task: b.slot.ID, TaskKey: b.slot.Key, TeamRun: grant.TeamRun,
+		TeamProject: b.projectKey(), PlanID: plan.ID, Current: true, Definition: plan.Tasks[0]}
+	return grant, nil
+}
+
+func (b *retainedBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.attempt == nil || b.attempt.ID != attempt {
+		return report.Confirmation{}, fmt.Errorf("the board holds no attempt %s for %s", attempt, issue)
+	}
+	confirmed, err := b.tasks.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
+	if err != nil {
+		return confirmed, err
+	}
+	b.confirmed++
+	held := slices.IndexFunc(b.attempt.Launches, func(launch dispatch.WorkflowLaunch) bool { return launch.Number == number })
+	if held < 0 {
+		placement := *confirmed.Placement
+		b.attempt.Launches = append(b.attempt.Launches, dispatch.WorkflowLaunch{Number: number, Session: binding.Session,
+			Agent: binding.AgentKey, BindingID: binding.BindingID, Placement: &placement})
+	} else if stored := &b.attempt.Launches[held]; stored.Session == "" && binding.Session != "" {
+		stored.Session, stored.Agent = binding.Session, binding.AgentKey
+	}
+	return confirmed, nil
+}
+
+func (b *retainedBoard) granted() []string { return b.tasks.granted() }
+
+func (b *retainedBoard) launchesConfirmed() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.confirmed
+}
+
+var retainedSpecApproval = record.EventMark{Seq: 2, At: time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)}
+
+const retainedSpecArtifact = "7c1e9a52-3f4b-4d8e-9a61-2b5c8d0e4f17"
+
+func seedApprovedSpec(t *testing.T, pool *store.Pool, records record.Store, root string) {
+	t.Helper()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutGate(ctx, tx, record.DesignGate{Issue: root, Step: record.DesignStepSpec, ArtifactID: retainedSpecArtifact,
+			LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: retainedSpecApproval, EverOpened: true})
+	}); err != nil {
+		t.Fatalf("seed the approved spec of %s: %v", root, err)
+	}
+}
+
+func registerReadmissionSpec(t *testing.T, work *workflowRuntime, board *retainedBoard, root record.Issue, architect claim.Token, todo int64) {
+	t.Helper()
+	if granted := board.granted(); len(granted) != 0 {
+		t.Fatalf("Dispatch granted %v before the architect registered the design gate again", granted)
+	}
+	ctx := t.Context()
+	readmitted := readIssue(t, work.pool, root.Key)
+	row, err := board.IssueRow(ctx, root.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval, err := board.Approval(ctx, root.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := intake.ReadApproval(approval, row.LastSeq, time.Now().UTC(), false)
+	if read.Kind != intake.DispatchArtifactApproved || read.Version != approval.LatestVersion || read.Mark.Seq >= todo {
+		t.Fatalf("the gate route reads the spec of %s at revision %d as %+v; want version %d approved before the re-admission at revision %d",
+			root.Key, row.LastSeq, read, approval.LatestVersion, todo)
+	}
+	if _, err := intake.ApplyFact(ctx, work.pool, "api", fmt.Sprintf("gate:%s:%d:spec", root.Key, readmitted.Generation), intake.GateRegistered{
+		Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: retainedSpecArtifact, Version: approval.LatestVersion,
+		ReviewedBy: read.Actor, DispatchVersion: approval.LatestVersion, Since: record.EventMark{Seq: row.LastSeq},
+		DigestOwed: read.DigestOwed, Verdict: read.Verdict, VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256,
+		ApprovedVersion: read.Version, ApprovedMark: read.Mark, By: architect, Generation: readmitted.Generation}, work.handlers...); err != nil {
+		t.Fatalf("register the approved spec of %s: %v", root.Key, err)
 	}
 }
 

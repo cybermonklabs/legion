@@ -132,7 +132,7 @@ func workingCopyTaskOpening(text, line string) string {
 func (r *workingCopyRig) start(composedOn string) entryStartRow {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, workingCopyIssue)
-	if err := startPromoted(r.ctx, r.pool, r.workflow.engine, *issue, claim.RoleImplementer); err != nil {
+	if err := seedLegacyResumeStart(r.ctx, r.pool, r.workflow.engine, *issue, claim.RoleImplementer); err != nil {
 		r.t.Fatalf("write the implementer's start: %v", err)
 	}
 	rows := roleStartRows(r.t, r.pool, workingCopyIssue, claim.RoleImplementer)

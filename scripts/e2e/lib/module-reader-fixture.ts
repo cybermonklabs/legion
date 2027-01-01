@@ -136,13 +136,14 @@ export function moduleReaderHarness(prefix: string) {
   }
 
   function goTest(root: string, name: string, tags = "e2e") {
-    success(
+    const output = success(
       run(
         [
           "go",
           "-C",
           join(root, "packages/daemon"),
           "test",
+          "-v",
           `-tags=${tags}`,
           "./internal/daemon",
           `-run=^${name}$`,
@@ -151,6 +152,9 @@ export function moduleReaderHarness(prefix: string) {
         repository
       )
     );
+    const passed = output.split("\n").find((line) => line.startsWith(`--- PASS: ${name} (`));
+    if (!passed) throw new Error(`Missing PASS for Go test ${name}.\n${output}`);
+    return passed;
   }
 
   return { scratch, parserScratch, run, shell, git, commitAll, commit, daemonTree, goTest };

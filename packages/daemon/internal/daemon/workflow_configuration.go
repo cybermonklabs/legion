@@ -63,6 +63,19 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 	queue.ready = w.taskReady
 	queue.bootPass = w.bootRecord
 	w.taskIssues = queue
+	w.useTaskAdmission(client)
+	return nil
+}
+
+type taskAdmissionClient interface {
+	WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error)
+	CheckIssueAdmission(ctx context.Context, key string, revision int64, reservation string, moveToActive bool) (int64, error)
+	EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error)
+}
+
+var _ taskAdmissionClient = (*dispatch.HTTPClient)(nil)
+
+func (w *workflowRuntime) useTaskAdmission(client taskAdmissionClient) {
 	w.admission.UseTaskReader(func(issue string) {
 		w.readAdmittedTask(issue)
 		w.wakeAdmittedArchitect(issue)
@@ -73,7 +86,6 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 	w.admission.UseTaskGrantFence(func(ctx context.Context, r record.SlotReservation) (int64, error) {
 		return w.taskGrantRevision(ctx, client, r)
 	})
-	return nil
 }
 
 func (w *workflowRuntime) useRankWake() {

@@ -54,6 +54,8 @@ type backlogStopDispatch struct {
 	rowReads          map[string]int
 	rootPlan          *dispatch.WorkflowPlan
 	staleStatusSource map[string]*dispatch.WorkflowPeopleSource
+	project           string
+	admitted          map[string]int64
 }
 
 func (d *backlogStopDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -76,13 +78,24 @@ func (d *backlogStopDispatch) IssueRow(_ context.Context, key string) (dispatch.
 		d.rowReads = map[string]int{}
 	}
 	d.rowReads[key]++
+	return d.issueRowLocked(key)
+}
+
+func (d *backlogStopDispatch) issueRowLocked(key string) (dispatch.Issue, error) {
 	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
 	if at < 0 {
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no issue " + key}
 	}
 	summary := d.listed[at]
-	return dispatch.Issue{Key: summary.Key, Project: "CAPTURE", Title: summary.Title, Status: summary.Status, Parent: summary.Parent, Rank: summary.Rank,
+	return dispatch.Issue{Key: summary.Key, Project: d.projectKey(), Title: summary.Title, Status: summary.Status, Parent: summary.Parent, Rank: summary.Rank,
 		Labels: summary.Labels, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq, ResolvedRepo: summary.ResolvedRepo, LinksKnown: true}, nil
+}
+
+func (d *backlogStopDispatch) projectKey() string {
+	if d.project == "" {
+		return "CAPTURE"
+	}
+	return d.project
 }
 
 func (d *backlogStopDispatch) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
@@ -183,10 +196,26 @@ func (d *backlogStopDispatch) moveWithEventID(t *testing.T, id int64, key, chang
 func (d *backlogStopDispatch) moveWith(t *testing.T, id int64, key, changed string, by dispatch.Actor, role string, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
 	t.Helper()
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	raw, err := d.commit(id, key, changed, by, role, change)
+	d.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact, _, err := intake.DecodeDispatchEvent(d.projectKey(), key, raw)
+	if err != nil {
+		t.Fatalf("decode the event of %s's move: %v", key, err)
+	}
+	issue, ok := fact.(intake.DispatchIssue)
+	if !ok {
+		t.Fatalf("the event of %s's move decodes to %T, want an issue fact", key, fact)
+	}
+	return issue
+}
+
+func (d *backlogStopDispatch) commit(id int64, key, changed string, by dispatch.Actor, role string, change func(*dispatch.IssueSummary)) (json.RawMessage, error) {
 	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
 	if at < 0 {
-		t.Fatalf("the stand-in Dispatch shows no %s", key)
+		return nil, fmt.Errorf("the stand-in Dispatch shows no %s", key)
 	}
 	summary := d.listed[at]
 	labelled := summary.HandedOver
@@ -221,15 +250,7 @@ func (d *backlogStopDispatch) moveWith(t *testing.T, id int64, key, changed stri
 		d.logs = map[string][]json.RawMessage{}
 	}
 	d.logs[key] = append(d.logs[key], raw)
-	fact, _, err := intake.DecodeDispatchEvent("CAPTURE", key, raw)
-	if err != nil {
-		t.Fatalf("decode the event of %s's move: %v", key, err)
-	}
-	issue, ok := fact.(intake.DispatchIssue)
-	if !ok {
-		t.Fatalf("the event of %s's move decodes to %T, want an issue fact", key, fact)
-	}
-	return issue
+	return raw, nil
 }
 
 // statusSource is who set the issue's current status, as the workflow's people block names it: the
@@ -237,6 +258,10 @@ func (d *backlogStopDispatch) moveWith(t *testing.T, id int64, key, changed stri
 func (d *backlogStopDispatch) statusSource(key, status string, revision int64) *dispatch.WorkflowPeople {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.statusSourceLocked(key, status, revision)
+}
+
+func (d *backlogStopDispatch) statusSourceLocked(key, status string, revision int64) *dispatch.WorkflowPeople {
 	if source := d.staleStatusSource[key]; source != nil {
 		return &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{
 			Value: status, IssueRevision: revision, Changed: source,
@@ -311,6 +336,41 @@ func (backlogStopTasks) PutTaskPlan(_ context.Context, issue, _ string, _ dispat
 	return dispatch.WorkflowPlan{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "the stand-in Dispatch selects no plan for " + issue}
 }
 
+func (c backlogStopTasks) CheckIssueAdmission(ctx context.Context, key string, revision int64, reservation string, moveToActive bool) (int64, error) {
+	return c.client.CheckIssueAdmission(ctx, key, revision, reservation, moveToActive)
+}
+
+func (c backlogStopTasks) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	return c.client.EventsPage(ctx, key, after)
+}
+
+func (d *backlogStopDispatch) CheckIssueAdmission(_ context.Context, key string, revision int64, reservation string, moveToActive bool) (int64, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if moved, replayed := d.admitted[reservation]; moveToActive && replayed {
+		return moved, nil
+	}
+	summary, err := d.issueRowLocked(key)
+	if err != nil {
+		return 0, nil
+	}
+	if summary.LastSeq != revision || !summary.HandedOver || summary.Status == record.DoneStatus || dispatch.Parked(summary.Status) || summary.Status == "triage" {
+		return 0, nil
+	}
+	if !moveToActive {
+		return summary.LastSeq, nil
+	}
+	if _, err := d.commit(0, key, "status", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, "", backlogStopTo("in_progress")); err != nil {
+		return 0, err
+	}
+	d.statuses = append(d.statuses, "in_progress")
+	if d.admitted == nil {
+		d.admitted = map[string]int64{}
+	}
+	d.admitted[reservation] = summary.LastSeq + 1
+	return summary.LastSeq + 1, nil
+}
+
 type backlogStopRig struct {
 	w             *workflowRuntime
 	client        *backlogStopDispatch
@@ -347,22 +407,32 @@ func newBacklogStopRig(t *testing.T, people bool) *backlogStopRig {
 		{Key: backlogStopRoot, ResolvedRepo: "acme/widgets", Title: backlogStopRoot, Status: "in_progress", Rank: "A", HandedOver: true, LastSeq: 1},
 		{Key: backlogStopWaiting, ResolvedRepo: "acme/widgets", Title: backlogStopWaiting, Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1},
 	}
-	repos := newRepositories("CAPTURE", ghrepo.Renames{})
-	repos.fill(ghrepo.MustParse("acme/widgets"))
-	branches := newDefaultBranches(roleTokens{}, repos, "", defaultBranchTTL, time.Now)
-	branches.read["acme/widgets"] = defaultBranchRead{repository: ghbranch.Repository{Name: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, at: time.Now()}
 	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, logger, workflowtest.Core)
 	admission := admit.New(records, engine, 1, "CAPTURE", logger)
 	w := &workflowRuntime{
 		pool: pool, records: records, admission: admission, engine: engine, handlers: []intake.Handler{engine, admission},
-		repositories: repos, defaultBranches: branches, dispatch: client, dispatchProject: "CAPTURE", bootID: "backlog-stop-boot",
+		dispatch: client, dispatchProject: "CAPTURE", bootID: "backlog-stop-boot",
 		log: logger, consumers: consumers, installs: &installations{}, issueReconcileWake: make(chan struct{}, 1),
 	}
-	tasks := backlogStopTasks{client: client, people: people}
+	w.bootStore = openOutboxStore(t, pool)
+	wireTaskIssueFixture(t, w, backlogStopTasks{client: client, people: people}, "acme/widgets")
+	return &backlogStopRig{w: w, client: client, stream: stream, logs: logs}
+}
+
+func wireTaskIssueFixture(t *testing.T, w *workflowRuntime, tasks interface {
+	dispatch.TaskIssueClient
+	dispatch.TaskPlanClient
+	taskAdmissionClient
+}, repo string) {
+	t.Helper()
+	repository := ghrepo.MustParse(repo)
+	w.repositories = newRepositories(w.dispatchProject, ghrepo.Renames{})
+	w.repositories.fill(repository)
+	w.defaultBranches = newDefaultBranches(roleTokens{}, w.repositories, "", defaultBranchTTL, time.Now)
+	w.defaultBranches.read[repo] = defaultBranchRead{repository: ghbranch.Repository{Name: repository, DefaultBranch: "main"}, at: time.Now()}
 	life, end := context.WithCancel(context.Background())
 	t.Cleanup(end)
 	w.life = life
-	w.bootStore = openOutboxStore(t, pool)
 	queue, err := newTaskIssueQueue(w, tasks, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, tasks, nil)
 	})
@@ -382,34 +452,34 @@ func newBacklogStopRig(t *testing.T, people bool) *backlogStopRig {
 	}
 	queue.life = life
 	w.taskIssues = queue
-	w.admission.UseTaskReader(w.readAdmittedTask)
-	w.admission.UseTaskAdmission(tasks.WorkflowSnapshot, w.wakeIssueReconcile)
-	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
-	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
-	return &backlogStopRig{w: w, client: client, stream: stream, logs: logs}
+	w.useTaskAdmission(tasks)
 }
 
 // settle waits until the task queue has run each reconcile offered to it and the issue reconcile owes
 // no read; it runs the owed reads itself, as runIssueReconciliation would.
 func (r *backlogStopRig) settle(t *testing.T) {
 	t.Helper()
-	q := r.w.taskIssues
-	idle := func() bool {
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		return len(q.issues) == 0 && len(q.retryReads) == 0 && len(q.retryAdmissions) == 0 && len(q.retryReplays) == 0 && !q.retryRoster
-	}
 	testwait.Eventually(t, "the task queue and the issue reconcile to settle", func() bool {
-		if !idle() {
-			q.retry(t.Context())
-			return false
-		}
-		if r.w.owesIssueReconcile() {
-			r.w.reconcileOwed(t.Context())
-			return false
-		}
-		return idle() && !r.w.owesIssueReconcile()
+		return settleTaskIssueReads(t.Context(), r.w)
 	})
+}
+
+func taskIssueFixtureIdle(q *taskIssueQueue) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.issues) == 0 && len(q.retryReads) == 0 && len(q.retryReplays) == 0 && len(q.retryAdmissions) == 0 && !q.retryRoster
+}
+
+func settleTaskIssueReads(ctx context.Context, w *workflowRuntime) bool {
+	if !taskIssueFixtureIdle(w.taskIssues) {
+		w.taskIssues.retry(ctx)
+		return false
+	}
+	if w.owesIssueReconcile() {
+		w.reconcileOwed(ctx)
+		return false
+	}
+	return taskIssueFixtureIdle(w.taskIssues) && !w.owesIssueReconcile()
 }
 
 func (r *backlogStopRig) settleAdmission(t *testing.T) {
@@ -432,9 +502,13 @@ func (r *backlogStopRig) settleAdmission(t *testing.T) {
 // intake builds for it (intake/task_issue.go taskIssueHint), and waits for the work it offers.
 func (r *backlogStopRig) receive(t *testing.T, event intake.DispatchIssue) {
 	t.Helper()
-	r.client.mu.Lock()
-	raw, found, err := storedEvent(r.client.logs[event.Key], event.Key, 1000+event.Seq)
-	r.client.mu.Unlock()
+	reconcileStoredTaskIssueEvent(t, r.w.taskIssues, event)
+	r.settle(t)
+}
+
+func reconcileStoredTaskIssueEvent(t *testing.T, q *taskIssueQueue, event intake.DispatchIssue) {
+	t.Helper()
+	raw, found, err := q.work.dispatch.IssueEvent(t.Context(), event.Key, 1000+event.Seq)
 	if err != nil || !found {
 		t.Fatalf("the stand-in Dispatch stores no event at %d of %s (%v)", event.Seq, event.Key, err)
 	}
@@ -453,10 +527,9 @@ func (r *backlogStopRig) receive(t *testing.T, event intake.DispatchIssue) {
 	hint := intake.IssueHint{Issue: event.Key, Event: 1000 + event.Seq, Revision: event.Seq, Kind: stored.Type,
 		Lifecycle: stored.Type == "issue.updated" && (stored.Payload.LegionLabelChange == "removed" ||
 			moved && (dispatch.Parked(stored.Payload.Status) || stored.Payload.Status == "triage" || stored.Payload.Status == "todo"))}
-	if err := r.w.taskIssues.reconcile(t.Context(), hint); err != nil {
+	if err := q.reconcile(t.Context(), hint); err != nil {
 		t.Fatalf("the issue worker's reconcile of %+v: %v", hint, err)
 	}
-	r.settle(t)
 }
 
 // giveUp is the read the intake wakes when it gives up a Dispatch issue event (intake/giveup.go):

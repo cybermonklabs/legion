@@ -8,7 +8,8 @@ It builds them with that release's own Go module, so the fixture uses the releas
 Every template uses a `.txt` suffix so that H's own module build does not compile them.
 `two_tree_build` reads the release commit's daemon API contract number with `scripts/daemon-contract.sh` before it prepares the seed, and a commit with no such number fails the run there.
 A release commit the helper lists by name takes its own adapter (`two-tree-seed-native-<n>.go.txt`).
-Any other commit takes adapter 324 below contract 358 and adapter 358 from that contract on.
+Any other commit uses adapter 324 below contract 358.
+From contract 358 it uses the step adapter if the release provides `workflowtest.StartCurrentStep`, and adapter 358 otherwise.
 
 The engine form (`two-tree-seed-engine-<n>.go.txt`) builds the release's `workflow.Engine` and gives the context that the seed's transaction opens with; the contract number alone selects it.
 Below contract 371, form 279 calls the three-argument `workflow.New` and opens the transaction on the plain context.
@@ -25,10 +26,10 @@ It writes the issue in implementing with its open, mergeable, clean pull request
 the unrelated issue in implementing, the issue's admission slot and its workflow-owned tree lifecycle.
 The native adapter writes each issue and the release's own default plan, and uses its run-start API where one exists.
 Below contract 358 it writes each issue through the store's `PutIssue`.
-From contract 358 the store has no `PutIssue`, so adapter 358 writes each issue through `recordtest.SeedAt`, which stands it at its phase through the plan rows and runs that the release reads where an issue stands from; at implementing that seed writes the release's default plan.
+From contract 358 the adapter uses `recordtest.SeedAt` to write the plan rows and runs the release reads to determine the issue's phase.
+At implementing that seed writes the release's default plan.
 Releases below contract 312 keep their native retro-before-merge ordering; newer releases keep their retro beside the merge.
-The release's `workflow.Engine.StartArchitect` queues the root architect's ordinary admission start,
-then `StartPromotedWorker` queues the implementer's existing work in the same transaction.
+In the same transaction, the release queues the architect's admission start with `workflow.Engine.StartArchitect` and starts the implementer's seeded step with the selected adapter.
 The architect stays on real OMP in both host modes; only the implementer, tester, reviewer and merger use the selected backend.
 The architect calls the real plugin's `sign_off`, which starts the selected backend's merger through the normal workflow.
 The seed writes no claim and no boot token: the daemon launches each pane and mints its credentials.

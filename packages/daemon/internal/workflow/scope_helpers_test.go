@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -22,12 +23,15 @@ func firstScope(ctx context.Context, tx pgx.Tx, e *Engine, issue record.Issue) (
 	return scopes[0], nil
 }
 
-func (e *Engine) startPromotedOn(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) error {
+func (e *Engine) startCurrentStep(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) error {
 	s, err := e.PromotedScope(ctx, tx, issue, role)
 	if err != nil {
 		return err
 	}
-	_, err = e.StartPromotedWorker(ctx, tx, s, role, false, nil)
+	started, err := e.StartStep(ctx, tx, issue, s.Task(), role, record.PhaseRow{}, "", false, "", record.ObligationRef{}, 0, time.Time{}, false)
+	if err == nil && !started {
+		return fmt.Errorf("the %s step of %s cannot start", role, issue.Key)
+	}
 	return err
 }
 

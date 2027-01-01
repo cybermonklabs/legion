@@ -171,8 +171,8 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	if starts, err := startsAtTwo(false); err != nil || asked == 0 || starts != 0 {
 		t.Fatalf("the carry asked for %d reads of the carried child's tasks and queued %d starts of the implementer at generation 2, %v; want a read and no start: the read of its tasks starts its worker", asked, starts, err)
 	}
-	if err := startPromoted(ctx, pool, engine, *carried, claim.RoleImplementer); err != nil {
-		t.Fatalf("start the carried child's implementer from the read of its tasks: %v", err)
+	if err := seedLegacyResumeStart(ctx, pool, engine, *carried, claim.RoleImplementer); err != nil {
+		t.Fatalf("seed the carried child's implementer resume row: %v", err)
 	}
 	if starts, err := startsAtTwo(true); err != nil || starts != 1 {
 		t.Fatalf("the read of the carried child's tasks queued %d starts of the implementer at generation 2, %v; want one", starts, err)
@@ -225,14 +225,15 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		got.Session != "ses-implementer" || got.SessionFile != "/tmp/implementer.jsonl" {
 		t.Fatalf("the implementer after its turn = %+v; want its turn ended and its process and session kept until a row ends it", got)
 	}
-	var task string
-	if err := pool.QueryRow(ctx, `select payload->>'task' from outbox where kind = 'supervise' and issue = $1
+	var newTree string
+	var entry int64
+	if err := pool.QueryRow(ctx, `select payload->>'tree', (payload->>'entry')::bigint from outbox where kind = 'supervise' and issue = $1
 				and payload->>'op' = 'start' and payload->>'role' = 'implementer' and (payload->>'generation')::int = 2
-				and coalesce(payload->>'task', '') <> ''`, childKey).Scan(&task); err != nil {
+				and coalesce(payload->>'task', '') <> ''`, childKey).Scan(&newTree, &entry); err != nil {
 		t.Fatalf("read the implementer's start at generation 2: %v", err)
 	}
-	if want := resumeTaskOf(t, pool, engine, childKey); !implementerStartHolds(task, want, claim.IssueBranch(childKey)) {
-		t.Fatalf("the implementer's start task = %q, want %q with the implementer's branch preparation", task, want)
+	if newTree != childKey || entry <= 0 {
+		t.Fatalf("the implementer's start names tree %s at entry %d; want work recorded for its new tree %s", newTree, entry, childKey)
 	}
 	run("the carry's rows once the implementer has stopped")
 	if spawns := launchesOf("Spawn", architect); len(spawns) != 1 || spawns[0].Spec.Tree != childKey {

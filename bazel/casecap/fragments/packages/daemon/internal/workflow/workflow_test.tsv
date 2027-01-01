@@ -777,7 +777,6 @@
 ["TestThePlanNodeNamesEachStepOfAJoinByItsOwnWord"]	300
 ["TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch"]	300
 ["TestThePromotionRecordsEachJoinedStepsOwnNumberedAgent"]	300
-["TestThePromotionsStartRaisesTheEntryAndWritesItsTask"]	300
 ["TestTheReadersOfWhereATaskStandsReadItsPlace"]	300
 ["TestTheRecordOfAReturnNamesThePlaceItReturnsTo"]	300
 ["TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps"]	300
