@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../../components/panel-attribute";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { MODIFIER_KEYS } from "../../lib/modifier-keys";
 
 export type KeymapScope =
   | "global"
@@ -110,14 +111,6 @@ interface Registration {
   scope: KeymapScope;
   texts: readonly { prefixes: readonly string[]; whole: string }[];
 }
-
-export const MODIFIER_KEYS: Readonly<Record<string, true>> = {
-  Alt: true,
-  AltGraph: true,
-  Control: true,
-  Meta: true,
-  Shift: true,
-};
 
 function parseCombo(text: string): KeyCombo {
   const parts = text.split("+");
