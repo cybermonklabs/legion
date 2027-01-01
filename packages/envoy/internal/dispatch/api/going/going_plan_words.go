@@ -380,7 +380,8 @@ func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []stri
 		return nil, nil, nil, err
 	}
 	visible, stands := make(map[string]bool, len(names)), make(map[string]bool, len(names))
-	for _, viewer := range append(slices.Clone(before), after) {
+	_ = before
+	for _, viewer := range []model.Viewer{after} {
 		rows, err := s.Deps.Store.Pool.Query(ctx, `select k.key, not `+access.IssueKeyHiddenClause("k.key", "$3")+`,
 			exists (select 1 from issues i where i.key = k.key) from unnest($1::text[]) as k(key)
 		union all select p.key, `+access.ProjectClause("p.key", "$3")+`, true from projects p where p.key = any($2::text[])`,
