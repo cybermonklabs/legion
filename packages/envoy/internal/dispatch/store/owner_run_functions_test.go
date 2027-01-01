@@ -25,6 +25,7 @@ var ownerRunFunctions = []string{
 	"check_states_owe_project_approval_requirement",
 	"check_states_owe_reparented_approval",
 	"check_states_owe_verification_approval",
+	"comment_thread_follows_link",
 	"delivery_mirror_attribution",
 	"delivery_mirror_deploy",
 	"delivery_pull_requests_changed",
