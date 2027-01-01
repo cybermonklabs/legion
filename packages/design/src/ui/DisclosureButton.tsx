@@ -32,7 +32,7 @@ export function DisclosureButton({
       {...palette}
       aria-expanded={open}
       className={`group inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-2 text-left ${small ? `${CONTROL_TARGET} isolate ${height} any-pointer-coarse:before:-z-1` : "min-h-11 text-sm text-disclosure"}`}
-      data-design-dense={small ? "" : undefined}
+      data-design-dense={dense ? "" : undefined}
       data-design-focus=""
       onKeyDown={pressOnce(onKeyDown)}
       type="button"
