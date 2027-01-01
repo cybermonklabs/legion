@@ -1,0 +1,16 @@
+//go:build testhooks
+
+package sight_test
+
+import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+
+var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
+	"GET /api/v2/search-coverage": "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
+})
+
+var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
+	"GET /api/v2/search-coverage",
+	"GET /api/v2/search-records",
+	"GET /api/v2/search-results",
+	"GET /api/v2/search-results: narrowed to two kinds",
+})

@@ -194,9 +194,7 @@ func TestAVerifyRequestWrittenDuringALongPassIsAnsweredWithinTheBound(t *testing
 	gitHub := &fakeGitHubLatency{base: transport, clock: paced.Fake, paths: paths}
 	reads := &timedReads{base: gitHub, clock: paced.Fake, paths: paths}
 	h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithHTTPClient(&http.Client{Transport: reads}))
-	if _, _, err := h.reconciler.GitHub.RepositoryTokenWithStatuses(h.ctx, gitHubOwner, gitHubName); err != nil {
-		t.Fatalf("mint the installation token the answers share: %v", err)
-	}
+	h.mintToken(h.reconciler)
 	h.reconciler.passClock = paced
 	h.reconciler.VerifyPace = VerifyRequestPace
 	setBeforeAnswerWait(t, h.reconciler, paced.answersWait)

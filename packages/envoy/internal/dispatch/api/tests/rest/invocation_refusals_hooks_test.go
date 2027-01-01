@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -226,14 +227,35 @@ func TestAStepThatMayHaveWrittenOutsideTheDatabaseReadsAsRecovered(t *testing.T)
 	requireStep("the held revoke was repeated", "held", requestkit.InvocationStateAnsweredForTest, http.StatusNoContent)
 }
 
+func TestAStopThatCommittedAndLostItsAnswerIsAnsweredAgain(t *testing.T) {
+	t.Parallel()
+	message, again := repeatACommittedStop(t, requestkit.InvocationStateRecoveredForTest, func(*store.Store) {})
+	if again.Code != http.StatusOK {
+		t.Fatalf("the stop sent again: %d %s, want 200", again.Code, again.Body)
+	}
+	if got := apitest.DecodeBody[conversations.AgentInterruptResponseForTest](t, again); got.Outcome != agentstream.Stopped || got.Withdrawn == nil || !slices.Equal(*got.Withdrawn, []string{message}) {
+		t.Errorf("the stop sent again answers %s, want it stopped with %s withdrawn", again.Body, message)
+	}
+}
+
 func TestAStopThatCommittedAndLostItsAnswerReadsAsCommitted(t *testing.T) {
 	t.Parallel()
+	_, again := repeatACommittedStop(t, requestkit.InvocationStateCommittedForTest, func(database *store.Store) { apitest.RefuseKeptWithdrawals(t, database) })
+	if again.Code != http.StatusConflict || apitest.RefusalCode(again.Body.Bytes()) != apicode.KeyCommitted.Name() {
+		t.Errorf("the stop sent again: %d %s, want 409 %s", again.Code, again.Body, apicode.KeyCommitted.Name())
+	}
+}
+
+func repeatACommittedStop(t *testing.T, state string, prepare func(*store.Store)) (message string, again *httptest.ResponseRecorder) {
+	t.Helper()
 	stream := agentstream.NewMemory()
 	listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
 		apitest.InterruptTestSession: {Title: "stop target", Capabilities: []string{"steer"}},
 	})
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: listener.Url})
-	apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
+	prepare(database)
+	message = testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID
+	apitest.SetStopped(t, stream, apitest.InterruptTestSession, message)
 	send := invocationSender(t, handler, "committed-stop")
 	stop := func() *httptest.ResponseRecorder {
 		return send(http.MethodPost, apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "turn"}, "stop")
@@ -250,15 +272,14 @@ func TestAStopThatCommittedAndLostItsAnswerReadsAsCommitted(t *testing.T) {
 		update request_keys set leased_at = now() - interval '1 hour' where status is null`)
 
 	later := send(http.MethodDelete, "/comments/"+uuid.NewString(), nil, "later")
-	if found, want := stepsNamed(t, later)["stop"], requestkit.InvocationStateCommittedForTest+" 0"; found != want {
+	if found, want := stepsNamed(t, later)["stop"], state+" 0"; found != want {
 		t.Errorf("a later refusal shows the stop as %q, want %q: %s", found, want, later.Body)
 	}
-	if again := stop(); again.Code != http.StatusConflict || apitest.RefusalCode(again.Body.Bytes()) != apicode.KeyCommitted.Name() {
-		t.Errorf("the stop sent again: %d %s, want 409 %s", again.Code, again.Body, apicode.KeyCommitted.Name())
-	}
+	again = stop()
 	if asked := stream.Interrupts(apitest.InterruptTestSession); len(asked) != 1 {
 		t.Errorf("the session was asked to stop %q, want one request", asked)
 	}
+	return message, again
 }
 
 func TestAStepRefusedAfterItWroteOutsideTheDatabaseIsNamed(t *testing.T) {
