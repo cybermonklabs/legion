@@ -134,6 +134,10 @@
       "description": "True on a comment that was a message: a reply in its thread goes to the mentions it was written with, those with no added_at.",
       "type": "boolean"
     },
+    "note": {
+      "description": "True where an agent wrote this root for the issue's people. The server sets it, and no request can.",
+      "type": "boolean"
+    },
     "question_document": {
       "type": [
         "string",
