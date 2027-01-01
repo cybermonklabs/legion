@@ -60,7 +60,7 @@ func newLookUpRig(t *testing.T) *lookUpRig {
 	found := map[string]string{"key": "key"}
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
 		Method: http.MethodPost, Pattern: "/made-up-posts", Versions: core.OnlyV2ForAPI,
-		Query: switchedQuery{}, Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: lookedUpPost{}},
+		Query: switchedQuery{}, Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: lookedUpPost{}}, Shape: note.Shape,
 		Refusals: []apicode.Refusal{{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound}},
 		By: core.CaseChoice{Fields: []string{"id"}, Finds: []string{"key"}, Names: []string{"note", "vote"},
 			Pick: func(_ *http.Request, sent *core.CaseFields, viewer func() (model.Viewer, error)) (string, error) {
@@ -168,10 +168,11 @@ type switchedComment struct {
 func TestARefusalOfASwitchNamesTheStepsThatAreDone(t *testing.T) {
 	t.Parallel()
 	rig := newSwitchRig(t)
+	entry := testserver.ServedRow(t, rig.Served, http.MethodPost, "/issues/{key}/comments")
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/made-up-comments", Versions: core.OnlyV2ForAPI,
+		Method: http.MethodPost, Pattern: "/made-up-comments", Versions: core.OnlyV2ForAPI, Shape: entry.Shape,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: switchedComment{}},
-		Cases: core.Cases{"comment": {Entry: testserver.ServedRow(t, rig.Served, http.MethodPost, "/issues/{key}/comments"), Path: map[string]string{"key": "issue"}}},
+		Cases: core.Cases{"comment": {Entry: entry, Path: map[string]string{"key": "issue"}}},
 	})
 	caller := testserver.NewBrokerCaller(t)
 	writer, reader := "token-"+uuid.NewString(), "token-"+uuid.NewString()
@@ -228,7 +229,7 @@ func TestAListBehindASwitchGoesOnAtTheAddressThatWasSent(t *testing.T) {
 	}
 	entry := testserver.ServedRow(t, rig.Served, http.MethodGet, "/issues")
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/made-up-work", Versions: core.OnlyV2ForAPI,
+		Method: http.MethodGet, Pattern: "/made-up-work", Versions: core.OnlyV2ForAPI, Shape: entry.Shape, List: entry.List,
 		Query: testserver.WithParameters(entry.Query, "kind"), By: core.CaseBy("kind"),
 		Cases: core.Cases{"issue": {Entry: entry}},
 	})

@@ -189,7 +189,7 @@ func TestALimitedMemberIsToldAtASwitchThatTheListIsNotForThem(t *testing.T) {
 	rig := newSwitchRig(t)
 	entry := testserver.ServedRow(t, rig.Served, http.MethodGet, "/broadcasts")
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/made-up-broadcasts", Versions: core.OnlyV2ForAPI, Query: entry.Query,
+		Method: http.MethodGet, Pattern: "/made-up-broadcasts", Versions: core.OnlyV2ForAPI, Query: entry.Query, Shape: entry.Shape, List: entry.List,
 		Cases: core.Cases{"broadcast": {Entry: entry}},
 	})
 	const limited = "limited@example.com"
