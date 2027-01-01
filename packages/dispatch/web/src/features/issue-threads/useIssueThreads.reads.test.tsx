@@ -1,5 +1,5 @@
 import { afterEach, expect, jest, spyOn } from "bun:test";
-import type { AskThreadRow, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type { AskThreadRow, CommentThreadPage } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -15,7 +15,6 @@ import { HttpResponse, http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { movedThreadPage } from "../../__tests__/comment-fixture";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
@@ -59,7 +58,7 @@ import askBody from "../issue-page/threads/fixtures/ask.json";
 import asksBody from "../issue-page/threads/fixtures/asks-thread.json";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
-import agentMessagesBody from "../issue-page/threads/fixtures/messages-none.json";
+import agentThreadsBody from "../issue-page/threads/fixtures/comments-moved-none.json";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { askQuery, commentQuery } from "../refs/reference-target";
 import { PanelShown } from "../shell/KeptPanel";
@@ -85,8 +84,7 @@ const ISSUE = {
 };
 const CURSOR = "2026-11-26T11:38:06.000000Z,00000000-0000-0000-0000-000000000001";
 const COMMENTS = (commentsBody as unknown as CommentThreadPage).threads ?? [];
-const AGENT_THREADS =
-  movedThreadPage(agentMessagesBody as unknown as MessageThreadPage).threads ?? [];
+const AGENT_THREADS = (agentThreadsBody as unknown as CommentThreadPage).threads ?? [];
 const ASK_THREAD = firstAskThread();
 const clients: QueryClient[] = [];
 

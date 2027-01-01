@@ -1,22 +1,21 @@
 import { expect, test } from "bun:test";
-import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
-import { movedThreadPage } from "../../../__tests__/comment-fixture";
+import type { AskThreadPage, CommentThreadPage } from "@legion/contracts";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import asksThreadAuthorBody from "./fixtures/asks-thread-author.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInAuthorBody from "./fixtures/comments-in-author.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
-import messagesInBody from "./fixtures/messages-in.json";
-import messagesInAuthorBody from "./fixtures/messages-in-author.json";
+import commentsMovedInBody from "./fixtures/comments-moved-in.json";
+import commentsMovedInAuthorBody from "./fixtures/comments-moved-in-author.json";
 import { mergeThreads, type ThreadPage } from "./thread-merge";
 
 const COMMENTS = commentsInBody as unknown as CommentThreadPage;
 const COMMENTS_NEXT = commentsInBeforeBody as unknown as CommentThreadPage;
-const MESSAGES = movedThreadPage(messagesInBody as unknown as MessageThreadPage);
+const MOVED = commentsMovedInBody as unknown as CommentThreadPage;
 const ASKS = asksThreadBody as unknown as AskThreadPage;
 const MINE = [
   [commentsInAuthorBody as unknown as CommentThreadPage],
-  [movedThreadPage(messagesInAuthorBody as unknown as MessageThreadPage)],
+  [commentsMovedInAuthorBody as unknown as CommentThreadPage],
   [asksThreadAuthorBody as unknown as AskThreadPage],
 ];
 
@@ -75,25 +74,25 @@ const SECOND_TWENTY = [
 ];
 
 test("All draws the first 20 rows of its three first pages in one order, the newest thread first", () => {
-  const merged = mergeThreads({ routes: [[COMMENTS], [MESSAGES], [ASKS]], shown: 20 });
+  const merged = mergeThreads({ routes: [[COMMENTS], [MOVED], [ASKS]], shown: 20 });
   expect(ids(merged.rows)).toEqual(FIRST_TWENTY);
   expect(merged.refill).toEqual([]);
 });
 
 test("the count left is the rows read and not drawn and the threads each route's remaining counts", () => {
-  const merged = mergeThreads({ routes: [[COMMENTS], [MESSAGES], [ASKS]], shown: 20 });
+  const merged = mergeThreads({ routes: [[COMMENTS], [MOVED], [ASKS]], shown: 20 });
   expect(merged.left).toBe(49 - 20 + 2);
 });
 
 test("before the next 20, All reads again only the route with a next page whose undrawn rows are fewer than 20", () => {
-  const waiting = mergeThreads({ routes: [[COMMENTS], [MESSAGES], [ASKS]], shown: 40 });
+  const waiting = mergeThreads({ routes: [[COMMENTS], [MOVED], [ASKS]], shown: 40 });
   expect(waiting.refill).toEqual([0]);
   expect(ids(waiting.rows)).toEqual(FIRST_TWENTY);
 });
 
 test("a page whose rows were drawn stays drawn, and the next 20 draw none of them again", () => {
   const second = mergeThreads({
-    routes: [[COMMENTS, COMMENTS_NEXT], [MESSAGES], [ASKS]],
+    routes: [[COMMENTS, COMMENTS_NEXT], [MOVED], [ASKS]],
     shown: 40,
   });
   expect(second.refill).toEqual([]);
@@ -104,7 +103,7 @@ test("a page whose rows were drawn stays drawn, and the next 20 draw none of the
 
 test("a route that ends is never read again, and the last page draws every row left", () => {
   const last = mergeThreads({
-    routes: [[COMMENTS, COMMENTS_NEXT], [MESSAGES], [ASKS]],
+    routes: [[COMMENTS, COMMENTS_NEXT], [MOVED], [ASKS]],
     shown: 60,
   });
   expect(last.refill).toEqual([]);
@@ -126,17 +125,17 @@ test("a route that ends is never read again, and the last page draws every row l
 });
 
 test("three routes, one of which holds the next 20 rows alone: All reads its next page before it draws them", () => {
-  const messages = movedTo(MESSAGES, "2026-11-26", "2026-11-27");
+  const moved = movedTo(MOVED, "2026-11-26", "2026-11-27");
   const asks = movedTo(ASKS, "2026-11-26", "2026-11-25");
-  const first = mergeThreads({ routes: [[COMMENTS], [messages], [asks]], shown: 20 });
+  const first = mergeThreads({ routes: [[COMMENTS], [moved], [asks]], shown: 20 });
   expect(ids(first.rows.slice(17))).toEqual(["b5979723", "0bcb3346", "b3ab4dfe"]);
 
-  const before = mergeThreads({ routes: [[COMMENTS], [messages], [asks]], shown: 40 });
+  const before = mergeThreads({ routes: [[COMMENTS], [moved], [asks]], shown: 40 });
   expect(before.refill).toEqual([0]);
   expect(before.rows).toHaveLength(20);
 
   const after = mergeThreads({
-    routes: [[COMMENTS, COMMENTS_NEXT], [messages], [asks]],
+    routes: [[COMMENTS, COMMENTS_NEXT], [moved], [asks]],
     shown: 40,
   });
   const comments = new Set(
@@ -156,13 +155,13 @@ test("two threads on the same last activity are drawn the larger id first", () =
       ? { ...row, last_activity_at: newest?.last_activity_at ?? "" }
       : row
   );
-  const messages = (MESSAGES.threads ?? []).map((row) =>
+  const moved = (MOVED.threads ?? []).map((row) =>
     row.comment.id.startsWith("1d7c4317")
       ? { ...row, last_activity_at: second?.last_activity_at ?? "" }
       : row
   );
   const merged = mergeThreads({
-    routes: [[COMMENTS], [{ ...MESSAGES, threads: messages }], [{ ...ASKS, threads: asks }]],
+    routes: [[COMMENTS], [{ ...MOVED, threads: moved }], [{ ...ASKS, threads: asks }]],
     shown: 20,
   });
   expect(ids(merged.rows.slice(0, 4))).toEqual(["b5979723", "267776fd", "1d7c4317", "0bcb3346"]);
@@ -207,7 +206,7 @@ test("a thread that stands on two pages of its route is drawn once, at its newes
     ...COMMENTS_NEXT,
     threads: [...(COMMENTS_NEXT.threads ?? []), ...(stale.threads ?? [])],
   };
-  const merged = mergeThreads({ routes: [[COMMENTS, next], [MESSAGES], [ASKS]], shown: 60 });
+  const merged = mergeThreads({ routes: [[COMMENTS, next], [MOVED], [ASKS]], shown: 60 });
   expect(ids(merged.rows).filter((id) => id === "b5979723")).toHaveLength(1);
   expect(ids(merged.rows)[0]).toBe("b5979723");
   expect(merged.rows).toHaveLength(52);

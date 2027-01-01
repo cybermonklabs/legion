@@ -323,7 +323,6 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
       queries: ["after", "limit", "order"],
     },
     fixedRead(`${issuePath}/handoffs`, [] satisfies Result<"/api/v1/issues/{key}/handoffs", "get">),
-    fixedRead(`${issuePath}/messages`, [] satisfies Result<"/api/v1/issues/{key}/messages", "get">),
     fixedRead(
       `${issuePath}/subscribers`,
       [] satisfies Result<"/api/v1/issues/{key}/subscribers", "get">

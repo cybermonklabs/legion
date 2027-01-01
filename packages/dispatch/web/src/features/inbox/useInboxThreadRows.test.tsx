@@ -220,14 +220,14 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
     failing = true;
 
     await feed.deliver(correction("comment", COMMENT_ROOT, true), [inboxThreadsKey]);
-    await feed.deliver(correction("message", MESSAGE_ROOT, true), [inboxThreadsKey]);
+    await feed.deliver(correction("comment", MESSAGE_ROOT, true), [inboxThreadsKey]);
     expect([title(COMMENT_ROOT), title(MESSAGE_ROOT)]).toEqual([
       "Hold the deploy. · edited",
       "Ship on Friday. · edited",
     ]);
 
     await feed.deliver(correction("comment", COMMENT_ROOT, false), [inboxThreadsKey]);
-    await feed.deliver(correction("message", MESSAGE_ROOT, false), [inboxThreadsKey]);
+    await feed.deliver(correction("comment", MESSAGE_ROOT, false), [inboxThreadsKey]);
     expect([title(COMMENT_ROOT), title(MESSAGE_ROOT)]).toEqual([
       "Deleted by alice",
       "Deleted by alice",

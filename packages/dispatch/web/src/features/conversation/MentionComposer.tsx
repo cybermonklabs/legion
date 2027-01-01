@@ -473,15 +473,9 @@ export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
 function isIssueComment(
   owner: ComposerOwner,
   kind: ComposerKind,
-  edit: unknown,
-  replyTo: SentRequest["replyTo"]
+  edit: unknown
 ): owner is Extract<ComposerOwner, { kind: "issue" }> {
-  return (
-    owner.kind === "issue" &&
-    kind === "comment" &&
-    edit === undefined &&
-    replyTo?.parentKind !== "message"
-  );
+  return owner.kind === "issue" && kind === "comment" && edit === undefined;
 }
 
 const ISSUE_COMMENT_ACTION = {
@@ -1056,7 +1050,7 @@ export function MentionComposer({
     outlined,
     sending,
   });
-  const commentAction = isIssueComment(owner, kind, edit ?? outline?.editing, replyTo)
+  const commentAction = isIssueComment(owner, kind, edit ?? outline?.editing)
     ? ISSUE_COMMENT_ACTION
     : undefined;
   const submitPress = usePressCapture(commentAction !== undefined);
@@ -1092,7 +1086,7 @@ export function MentionComposer({
           composedRequest(sentBody, readReplacement(), sentModes)
         );
         if (
-          isIssueComment(request.owner, request.kind, request.edit, request.replyTo) &&
+          isIssueComment(request.owner, request.kind, request.edit) &&
           request.sendKey !== refused?.request.sendKey
         ) {
           registerNamedWrite(

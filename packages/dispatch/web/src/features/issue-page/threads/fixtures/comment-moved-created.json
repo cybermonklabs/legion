@@ -1,0 +1,52 @@
+{
+  "answers": null,
+  "artifact_id": null,
+  "broadcast_id": null,
+  "deleted_at": null,
+  "deleted_by": null,
+  "deliveries": [
+    {
+      "attempt": 1,
+      "comment_id": "1f901036-a35f-4856-9c10-d660506f2d59",
+      "created_at": "2026-11-26T11:39:08.43874Z",
+      "delivery": "aside",
+      "duplicate": false,
+      "envelope_id": null,
+      "error": "no holder for role planner",
+      "reply_id": null,
+      "resolve_error": null,
+      "session_id": "",
+      "state": "failed",
+      "target": "role:planner"
+    }
+  ],
+  "direct_session_id": null,
+  "mentions": [
+    {
+      "delivery": "aside",
+      "session_id": null,
+      "target": "role:planner"
+    }
+  ],
+  "reply_block": null,
+  "anchor": null,
+  "ask_id": null,
+  "author": {
+    "kind": "user",
+    "id": "alice",
+    "proven": true
+  },
+  "body": "A new thread to the planner.",
+  "addressed_to": "role:planner",
+  "created_at": "2026-11-26T11:39:08.43874Z",
+  "edited_at": null,
+  "id": "1f901036-a35f-4856-9c10-d660506f2d59",
+  "issue_key": "PDFD720CB-1",
+  "reply_to": null,
+  "resolved": false,
+  "resolved_at": null,
+  "resolved_by": null,
+  "moved": true,
+  "suggestion": null,
+  "turn": null
+}

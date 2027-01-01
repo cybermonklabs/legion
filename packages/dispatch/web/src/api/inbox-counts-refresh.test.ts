@@ -202,9 +202,10 @@ test("a write of the viewer's threads moves their Replies and no count read", ()
       id: "comment-1",
       thread_logins: ["alice"],
     }),
-    ownerlessEvent("message.created", {
-      id: "message-1",
-      target: "session:planner",
+    ownerlessEvent("comment.created", {
+      anchor: null,
+      direct_session_id: "planner",
+      id: "comment-2",
       thread_logins: ["alice"],
     }),
   ];

@@ -1,59 +1,54 @@
 import { describe, expect, test } from "bun:test";
-import type { MessageThreadPage } from "@legion/contracts";
+import type { CommentThreadPage, CommentThreadRow } from "@legion/contracts";
 
-import { movedThreadPage } from "../../../__tests__/comment-fixture";
-import type { CommentWithTrees, MessageRead } from "../../../api/types";
-import messagesBareBody from "./fixtures/messages-bare.json";
-import messagesNoneBody from "./fixtures/messages-none.json";
+import { commentThreadPage } from "../../../__tests__/comment-fixture";
+import type { CommentWithTrees } from "../../../api/types";
+import commentsMovedBareBody from "./fixtures/comments-moved-bare.json";
+import commentsMovedNoneBody from "./fixtures/comments-moved-none.json";
 import { recordChoice } from "./thread-address";
 import { threadRecords } from "./thread-records";
 
 const PROJECT = "PDFD720CB";
-const CONVERSATION = messagesBareBody as unknown as MessageRead[];
-const AGENTS_PAGE = movedThreadPage(messagesNoneBody as unknown as MessageThreadPage);
+const CONVERSATION = [
+  ...(commentThreadPage(commentsMovedBareBody as unknown as CommentWithTrees[]).threads ?? []),
+].reverse();
+const AGENTS_PAGE = commentsMovedNoneBody as unknown as CommentThreadPage;
 
-function threadOf(test: (thread: MessageRead) => boolean, what: string): MessageRead {
+function threadOf(test: (thread: CommentThreadRow) => boolean, what: string): CommentThreadRow {
   const thread = CONVERSATION.find(test);
   if (thread === undefined) throw new Error(`The captured conversation holds no ${what}.`);
   return thread;
 }
 
 const BETWEEN_AGENTS = threadOf(
-  ({ message }) => message.author.kind === "session" && message.target !== null,
+  ({ comment }) => comment.author.kind === "session" && comment.addressed_to !== undefined,
   "thread between agents"
 );
 const NOTE = threadOf(
-  ({ message, replies }) =>
-    message.author.kind === "session" &&
-    message.target === null &&
-    !message.author.id.startsWith("legion-daemon:") &&
+  ({ comment, replies }) =>
+    comment.author.kind === "session" &&
+    comment.addressed_to === undefined &&
+    !comment.author.id.startsWith("legion-daemon:") &&
     (replies ?? []).length === 0,
   "agent's note"
 );
 const DAEMON = threadOf(
-  ({ message }) => message.author.id === `legion-daemon:${PROJECT}`,
+  ({ comment }) => comment.author.id === `legion-daemon:${PROJECT}`,
   "thread the Legion daemon began"
 );
 const PERSON = threadOf(
-  ({ message, replies }) => message.author.kind === "user" && (replies ?? []).length > 0,
+  ({ comment, replies }) => comment.author.kind === "user" && (replies ?? []).length > 0,
   "thread a person began"
 );
 
-function choicesOf(thread: MessageRead): string[] {
-  const page = movedThreadPage({
-    before: null,
-    remaining: 0,
-    threads: [{ last_activity_at: thread.message.created_at, ...thread }],
-  } as unknown as MessageThreadPage);
-  return (page.threads ?? []).flatMap((row) =>
-    threadRecords(row).map((record) => recordChoice(record, PROJECT))
-  );
+function choicesOf(thread: CommentThreadRow): string[] {
+  return threadRecords(thread).map((record) => recordChoice(record, PROJECT));
 }
 
 describe("the choice a record opens under", () => {
   test("a thread between agents opens under Agents", () => {
     const row = AGENTS_PAGE.threads?.[0];
-    expect(row?.comment.id).toBe(BETWEEN_AGENTS.message.id);
+    expect(row?.comment.id).toBe(BETWEEN_AGENTS.comment.id);
     const records = row === undefined ? [] : threadRecords(row);
     expect(records.map((record) => recordChoice(record, PROJECT))).toEqual(["agents"]);
   });
@@ -83,7 +78,7 @@ describe("the choice a record opens under", () => {
   });
 
   test("a thread the Legion daemon began that only agents wrote in opens under All", () => {
-    const agentsOnly: MessageRead = {
+    const agentsOnly: CommentThreadRow = {
       ...DAEMON,
       replies: (DAEMON.replies ?? []).filter((reply) => reply.author.kind !== "user"),
     };

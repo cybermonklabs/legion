@@ -976,7 +976,7 @@ test("an answer a read out at a delete lands with the post's words keeps the del
       landAfterTheMark();
       held.resolve([read]);
     });
-    await feed.deliver(correction("message", POST, false), [list]);
+    await feed.deliver(correction("comment", POST, false), [list]);
 
     expect(reads).toBe(3);
     expect({ body: message()?.body, deleted_at: message()?.deleted_at }).toEqual({
@@ -1017,45 +1017,43 @@ test("an issue's references read whose refetch fails after a linking comment's d
   expect(read.kept).not.toContain(OLD_WORDS);
 });
 
-for (const kind of ["comment", "message"] as const) {
-  test(`a reply that quotes a post keeps none of the quoted words, and says that they are withheld, when the read after the post's ${kind}.deleted fails`, async () => {
-    const nodes = [`comment/${POST}#b1`, `message/${POST}#b1`];
-    const read = await readAroundAFailedRefetch(
-      ["comments", "CORE-1"],
-      nodes.map((node) => {
-        const reply = quotingReply("comment");
-        return { ...reply, reply_block: { ...reply.reply_block, node } } as CommentWithTrees;
-      }),
-      correction(kind, POST, false),
-      (cached) => cached?.map((reply) => reply.reply_block)
-    );
-    expect(read.before?.map((block) => block?.quote)).toEqual([OLD_WORDS, OLD_WORDS]);
-    expect(read.after).toEqual(
-      nodes.map((node) => ({
-        block_id: "b1",
-        ...DELETION,
-        node,
-        quote_withheld: true,
-        removed: true,
-        text: "",
-      }))
-    );
-    expect(read.kept).not.toContain(OLD_WORDS);
-  });
+test("a reply that quotes a post keeps none of the quoted words, and says that they are withheld, when the read after the post's comment.deleted fails", async () => {
+  const nodes = [`comment/${POST}#b1`, `message/${POST}#b1`];
+  const read = await readAroundAFailedRefetch(
+    ["comments", "CORE-1"],
+    nodes.map((node) => {
+      const reply = quotingReply("comment");
+      return { ...reply, reply_block: { ...reply.reply_block, node } } as CommentWithTrees;
+    }),
+    correction("comment", POST, false),
+    (cached) => cached?.map((reply) => reply.reply_block)
+  );
+  expect(read.before?.map((block) => block?.quote)).toEqual([OLD_WORDS, OLD_WORDS]);
+  expect(read.after).toEqual(
+    nodes.map((node) => ({
+      block_id: "b1",
+      ...DELETION,
+      node,
+      quote_withheld: true,
+      removed: true,
+      text: "",
+    }))
+  );
+  expect(read.kept).not.toContain(OLD_WORDS);
+});
 
-  test(`a person's page reads its rows again on a post's ${kind}.deleted, and keeps the mark and none of the words when that read fails`, async () => {
-    const page = { limit: 50, offset: 0, person: "alice", items: [AUTHORED], total: 1 };
-    const read = await readAroundAFailedRefetch(
-      ["people", "alice", "nodes"],
-      { pageParams: [0], pages: [page] },
-      correction(kind, POST, false),
-      (cached) => cached?.pages[0]?.items[0]
-    );
-    expect(read.before?.title).toBe(OLD_WORDS);
-    expect(read.after).toMatchObject({ ...DELETION, title: "" });
-    expect(read.kept).not.toContain(OLD_WORDS);
-  });
-}
+test("a person's page reads its rows again on a post's comment.deleted, and keeps the mark and none of the words when that read fails", async () => {
+  const page = { limit: 50, offset: 0, person: "alice", items: [AUTHORED], total: 1 };
+  const read = await readAroundAFailedRefetch(
+    ["people", "alice", "nodes"],
+    { pageParams: [0], pages: [page] },
+    correction("comment", POST, false),
+    (cached) => cached?.pages[0]?.items[0]
+  );
+  expect(read.before?.title).toBe(OLD_WORDS);
+  expect(read.after).toMatchObject({ ...DELETION, title: "" });
+  expect(read.kept).not.toContain(OLD_WORDS);
+});
 
 test("a correction is kept only while a read out at its arrival is out", async () => {
   const list = ["comments", "CORE-1"];

@@ -1,11 +1,10 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type { CommentThreadPage } from "@legion/contracts";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for a key pressed during an IME composition or, as Safari sends it, just after one.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
-import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
@@ -16,16 +15,16 @@ import ask404Body from "./fixtures/ask-404.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import comment404Body from "./fixtures/comment-404.json";
 import commentsInBody from "./fixtures/comments-in.json";
-import messagesInBody from "./fixtures/messages-in.json";
-import messagesNoneBody from "./fixtures/messages-none.json";
+import commentsMovedInBody from "./fixtures/comments-moved-in.json";
+import commentsMovedNoneBody from "./fixtures/comments-moved-none.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 const FIRST = (commentsInBody as unknown as CommentThreadPage).threads?.[0]?.comment.id ?? "";
 const MESSAGE_ROOTS = new Set(
-  ((messagesInBody as unknown as MessageThreadPage).threads ?? []).map((row) => row.message.id)
+  ((commentsMovedInBody as unknown as CommentThreadPage).threads ?? []).map((row) => row.comment.id)
 );
-const AGENTS_ROW = (messagesNoneBody as unknown as MessageThreadPage).threads?.[0];
-const AGENTS = AGENTS_ROW?.message.id ?? "";
+const AGENTS_ROW = (commentsMovedNoneBody as unknown as CommentThreadPage).threads?.[0];
+const AGENTS = AGENTS_ROW?.comment.id ?? "";
 const NOBODY = "00000000-0000-4000-8000-000000000000";
 
 const rows = () => [...document.querySelectorAll<HTMLElement>("[data-thread-row]")];
@@ -45,8 +44,6 @@ interface Lookups {
 
 function answerLookups(): Lookups {
   const sent: Lookups = { asks: 0, comments: 0 };
-  const agents = movedThreadPage(messagesNoneBody as unknown as MessageThreadPage);
-  const agentsThread = agents.threads?.[0];
   answerRequests(
     http.get("/api/v1/asks/:id", () => {
       sent.asks += 1;
@@ -54,12 +51,14 @@ function answerLookups(): Lookups {
     }),
     http.get("/api/v1/comments/:id", ({ params }) => {
       sent.comments += 1;
-      return params.id === AGENTS && agentsThread !== undefined
-        ? Response.json({ comment: agentsThread.comment, replies: agentsThread.replies })
+      return params.id === AGENTS && AGENTS_ROW !== undefined
+        ? Response.json({ comment: AGENTS_ROW.comment, replies: AGENTS_ROW.replies })
         : Response.json(comment404Body, { status: 404 });
     }),
     http.get("/api/v1/issues/:key/comments", ({ request }) =>
-      new URL(request.url).searchParams.get("person") === "none" ? Response.json(agents) : undefined
+      new URL(request.url).searchParams.get("person") === "none"
+        ? Response.json(commentsMovedNoneBody)
+        : undefined
     )
   );
   return sent;
@@ -240,9 +239,9 @@ describe("lookups in the view: record and line (R12, R15)", () => {
     const window = stubWindow(1440);
     answerThreads();
     answerLookups();
-    const thread = movedThreadPage(messagesNoneBody as unknown as MessageThreadPage).threads?.[0];
-    const [answer, ...later] = thread?.replies ?? [];
-    if (thread === undefined || answer === undefined) throw new Error("The page holds no answer.");
+    const [answer, ...later] = AGENTS_ROW?.replies ?? [];
+    if (AGENTS_ROW === undefined || answer === undefined)
+      throw new Error("The page holds no answer.");
     const quoting: CommentWithTrees = {
       ...answer,
       reply_block: {
@@ -256,7 +255,7 @@ describe("lookups in the view: record and line (R12, R15)", () => {
     };
     answerRequests(
       http.get("/api/v1/comments/:id", () =>
-        Response.json({ comment: thread.comment, replies: [quoting, ...later] })
+        Response.json({ comment: AGENTS_ROW.comment, replies: [quoting, ...later] })
       )
     );
     const drawn = drawThreads(threadsAt(AGENTS));

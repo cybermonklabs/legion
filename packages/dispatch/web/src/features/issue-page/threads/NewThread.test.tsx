@@ -4,17 +4,16 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
-import { movedMessage } from "../../../__tests__/comment-fixture";
 import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { heldNotDisabled } from "../../../__tests__/held-press";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
+import type { CommentWithTrees } from "../../../api/types";
 import { relativeTimeLabel } from "../../../components/list/relative-time";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
-import messageCreatedBody from "./fixtures/message-created.json";
+import commentMovedCreatedBody from "./fixtures/comment-moved-created.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 const PLANNER_ROLE = "role:planner";
@@ -37,7 +36,7 @@ const REVIEWER: IssueCollaboratorAgent = {
   title: "Reviewer",
 };
 
-const CREATED = movedMessage(messageCreatedBody as unknown as MessageWithTrees);
+const CREATED = commentMovedCreatedBody as unknown as CommentWithTrees;
 
 const WORDS = "A new thread to the planner.";
 
