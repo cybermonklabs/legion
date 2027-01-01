@@ -80,7 +80,7 @@ func TestReportReceiptReadsUseBothIndexKeys(t *testing.T) {
 			}
 		}},
 		{"listed native steps", "events", func(t *testing.T, q store.Queryer) {
-			times, err := readListedNativeStepReportTimes(ctx, q, map[string]nativeStepReceipt{receipt: {issue, run}})
+			times, err := readRunReportTimes(ctx, q, map[string]runReceipt{receipt: {issue, run}})
 			if err != nil || !times[receipt].Equal(accepted) {
 				t.Fatalf("listed step acceptance = %v, %v, want %v", times, err, accepted)
 			}

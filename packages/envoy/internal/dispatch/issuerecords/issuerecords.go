@@ -208,7 +208,7 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 		return counts, fmt.Errorf("read the issues' hand-offs: %w", err)
 	}
 
-	runs, err := workflowstore.IssuesStepReads(ctx, tx, issues)
+	runs, err := workflowstore.IssuesRuns(ctx, tx, issues, nil)
 	if err != nil {
 		return counts, fmt.Errorf("read the issues' steps: %w", err)
 	}

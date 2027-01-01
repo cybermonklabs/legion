@@ -20,17 +20,17 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-// IssueSteps answers every run of every step of one issue, each with its attempt, in the order
-// the runs happened: by generation, then by start, a run whose start never arrived first, then by
-// id. The attempt is the place of a run among the issue's runs of the same task, step and kind in
-// that order, from 1, so the retro and the merge, both at step 0, each count from 1. An issue
-// Legion never ran answers none. It reads as IssuesStepReads reads.
+// IssueSteps answers every run that a step node of the issue holds, each with its attempt, in the
+// order the runs happened: by generation, then by start, a run whose start never arrived first, then
+// by id. The attempt is the place of a run among the issue's runs of the same task, step and kind in
+// that order, from 1, so the retro and the merge, both at step 0, each count from 1. A run that only
+// an attempt of a task holds is not among them: IssuesRuns answers the runs of both forms.
 func IssueSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead, error) {
-	reads, err := IssuesStepReads(ctx, q, []string{issue})
+	read, err := readSteps(ctx, q, []string{issue})
 	if err != nil {
 		return nil, err
 	}
-	return reads[issue], nil
+	return withAttempts(read[issue]), nil
 }
 
 // IssueStepsByWriter numbers the visible positional records after dropping hidden writers.
@@ -42,33 +42,28 @@ func IssueStepsByWriter(ctx context.Context, q store.Queryer, issue string, visi
 	return withAttempts(slices.DeleteFunc(read[issue], func(step Step) bool { return !visible(step.MadeBy) })), nil
 }
 
-// IssuesStepReads answers, by issue, each issue of keys as IssueSteps answers one, an issue Legion
-// never ran with an empty list. It reads every issue's runs in one statement (readSteps).
-func IssuesStepReads(ctx context.Context, q store.Queryer, keys []string) (map[string][]StepRead, error) {
-	runs, err := readSteps(ctx, q, keys)
-	if err != nil {
-		return nil, err
+func withAttempts(steps []Step) []StepRead {
+	reads := make([]StepRead, 0, len(steps))
+	for _, step := range steps {
+		reads = append(reads, nodeRun(step))
 	}
-	reads := make(map[string][]StepRead, len(keys))
-	for _, issue := range keys {
-		reads[issue] = withAttempts(runs[issue])
-	}
-	return reads, nil
+	return numberRuns(reads)
 }
 
-func withAttempts(steps []Step) []StepRead {
+// numberRuns gives each run its place among the runs of the same task, step and kind, from 1.
+func numberRuns(runs []StepRead) []StepRead {
 	type place struct {
 		task, kind string
 		step       int
 	}
-	reads := make([]StepRead, 0, len(steps))
 	attempts := map[place]int{}
-	for _, step := range steps {
-		key := place{step.Task, step.Kind, step.Place}
+	for i := range runs {
+		run := &runs[i]
+		key := place{run.Task, run.Kind, run.Place}
 		attempts[key]++
-		reads = append(reads, StepRead{Step: step, Attempt: attempts[key]})
+		run.Attempt = attempts[key]
 	}
-	return reads
+	return runs
 }
 
 // IssueFirstRuns is what IssuesFirstStepReads answers of one issue: the runs it read, in the order
@@ -86,7 +81,7 @@ type IssueFirstRuns struct {
 //
 // The order indexes bound each task's run read before it fetches the node payloads. Group counts,
 // the issue's exact total and the retained nodes come from one statement snapshot. Each task's
-// historical prefix preserves the attempt numbers of IssuesStepReads.
+// historical prefix preserves the attempt numbers of IssueSteps.
 func IssuesFirstStepReads(ctx context.Context, q store.Queryer, keys []string, planned map[string][]string, limit int, native map[string]map[string]int, visibleProjects []string) (map[string]IssueFirstRuns, error) {
 	order, groups, counts := "workflow_step_order", "workflow_step_groups", "workflow_step_counts"
 	args := []any{keys, planned, limit, native}
@@ -202,10 +197,14 @@ func (step StepRead) Record() model.StepRecord {
 	record := model.StepRecord{
 		ID: step.ID, Issue: step.Issue, Task: step.Task, Step: step.Place, Kind: step.Kind,
 		Role: step.Role, Type: step.Type, Agent: step.Agent, Session: step.Session, Model: step.Model,
-		SetModel: step.SetModel, Profile: textOrNull(step.Profile), Generation: step.Generation, Attempt: step.Attempt,
+		SetModel: step.SetModel, Profile: textOrNull(step.Profile), Attempt: step.Attempt, PlanDocument: step.Document,
 		StartedAt: step.StartedAt, EndedAt: step.EndedAt, Result: step.Result, ReturnedTo: step.ReturnedTo,
 		Report: textOrNull(step.Report), StartCommit: textOrNull(step.StartCommit),
 		EndCommit: textOrNull(step.EndCommit), FixCheck: textOrNull(step.FixCheck),
+	}
+	if step.Generation != 0 {
+		generation := step.Generation
+		record.Generation = &generation
 	}
 	if step.Answers != nil {
 		record.Answers = make([]model.StepAnswer, len(*step.Answers))

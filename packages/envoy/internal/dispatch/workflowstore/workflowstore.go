@@ -302,11 +302,22 @@ type StepWrite struct {
 	StartOrdinal                                                                              *int64
 }
 
-// StepRead is a run as the read of its issue answers it: its node, and its attempt, the place of
-// the run among the issue's runs of the same task, step and kind, from 1.
+// StepRead is a run as the read of its issue answers it: its facts, and its attempt, the place of
+// the run among the issue's runs of the same task, step and kind, from 1. Returned says that its
+// work went back. Sessions, TeamProject, PullRequests and Document are empty for a run that a step
+// node alone holds: each session that started the run, first to last; the project whose agents made
+// it; each pull request that one of its starts with a session, or its report, names; and the plan
+// document and version it ran on.
 type StepRead struct {
 	Step
-	Attempt int
+	Attempt      int
+	Sessions     []string
+	TeamProject  string
+	Returned     bool
+	PullRequests []StepPullRequest
+	Document     *report.StepPlanDocument
+
+	recorded *StepPullRequest // the pull request that the step node names
 }
 
 // PlanTask is the saved task definition. A nil Needs or Attesters means the

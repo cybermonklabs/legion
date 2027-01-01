@@ -63,7 +63,7 @@ func TestTheDaemonWritesAStepAndAReaderReadsIt(t *testing.T) {
 	want := model.StepRecord{
 		ID: id, Issue: issue, Task: "default", Step: 2, Kind: "step", Role: "implementer",
 		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Model: "anthropic/claude-opus-5",
-		Generation: 1, Attempt: 1, StartedAt: &apitest.StepStart, EndedAt: &apitest.StepEnd, Result: "passed",
+		Generation: new(int64(1)), Attempt: 1, StartedAt: &apitest.StepStart, EndedAt: &apitest.StepEnd, Result: "passed",
 	}
 	if got := apitest.AsJSON(t, read.Tasks[0].Steps[0]); got != apitest.AsJSON(t, want) {
 		t.Fatalf("the read lists\n%s\nwant\n%s", got, apitest.AsJSON(t, want))
@@ -101,7 +101,7 @@ func TestARunsSessionReportAndGenerationComeBackAsWritten(t *testing.T) {
 	want := model.StepRecord{
 		ID: id, Issue: issue, Task: "default", Step: 2, Kind: "step", Role: "implementer",
 		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Session: "ses_implementer_run",
-		Model: "anthropic/claude-opus-5", Generation: 2, Attempt: 1, StartedAt: &apitest.StepStart,
+		Model: "anthropic/claude-opus-5", Generation: new(int64(2)), Attempt: 1, StartedAt: &apitest.StepStart,
 		EndedAt: &apitest.StepEnd, Result: "failed", ReturnedTo: &returned, Report: &report,
 	}
 	if got := apitest.AsJSON(t, ended); got != apitest.AsJSON(t, want) {
@@ -404,7 +404,7 @@ func TestASecondRunOfAStepAnswersAttemptTwo(t *testing.T) {
 	want := model.StepRecord{
 		ID: second, Issue: issue, Task: "default", Step: 2, Kind: "step", Role: "implementer",
 		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Model: "anthropic/claude-opus-5",
-		Generation: 1, Attempt: 2, StartedAt: &againStart, EndedAt: &againEnd, Result: "passed",
+		Generation: new(int64(1)), Attempt: 2, StartedAt: &againStart, EndedAt: &againEnd, Result: "passed",
 	}
 	if got := apitest.AsJSON(t, ended); got != apitest.AsJSON(t, want) {
 		t.Fatalf("the second run's end answers\n%s\nwant\n%s", got, apitest.AsJSON(t, want))
@@ -573,7 +573,7 @@ func TestAStepWriteAppendsItsEvent(t *testing.T) {
 		t.Fatalf("the start's event carries %+v, want the record the steps read lists, %+v", start.Record.StepRecord, read)
 	}
 	if run := start.Record.StepRecord; run.ID != id || run.Issue != issue || run.Task != "default" || run.Step != 2 ||
-		run.Kind != "step" || run.Role != "implementer" || run.Type != "implementation" || run.Generation != 1 ||
+		run.Kind != "step" || run.Role != "implementer" || run.Type != "implementation" || run.Generation == nil || *run.Generation != 1 ||
 		run.Agent != "legion-leg-leg-1-implementer" || run.StartedAt == nil || !run.StartedAt.Equal(apitest.StepStart) ||
 		run.EndedAt != nil || run.Result != "" || run.Attempt != 1 {
 		t.Fatalf("the start's event carries %+v, want run %s of %s: the implementer's step 2 of task default, generation 1, attempt 1, its agent, started at %s",

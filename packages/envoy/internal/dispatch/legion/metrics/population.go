@@ -1142,7 +1142,7 @@ func (p *Population) readHandoffs(ctx context.Context, pool *store.Pool, keys []
 // Legion's own (ownRole), whose time the fallback timeline reads from its runs. A run of Legion's
 // own roles is left out: their phases come from their own events, handoffs and statuses.
 func (p *Population) readRuns(ctx context.Context, pool *store.Pool, keys []string) error {
-	runs, err := workflowstore.IssuesStepReads(ctx, pool, keys)
+	runs, err := workflowstore.IssuesRuns(ctx, pool, keys, nil)
 	if err != nil {
 		return err
 	}
