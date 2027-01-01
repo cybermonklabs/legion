@@ -3332,7 +3332,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if stop != 0 {
 			r.log.Info("outbox start at or before its claim's stop; finished without acting",
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
-			if payload.News && found && machine.TakesTasksByCommand() {
+			if payload.News && found && machine.TakesTasksByCommand() && !sjtFault("fence-drops-news") {
 				return r.queueStartWords(row, payload, token)
 			}
 			return r.owedRowDropped(ctx, issue.Key, payload)
@@ -3518,7 +3518,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if r.beforeStartRecord != nil {
 			r.beforeStartRecord(ctx, row)
 		}
-		if payload.News && byCommand && machine.Claim().StopHolds() {
+		if payload.News && byCommand && machine.Claim().StopHolds() && !sjtFault("start-lifts-stop") {
 			return r.queueStartWords(row, payload, token)
 		}
 		if err := machine.StartedBy(ctx, row.ID, typed); err != nil {
@@ -4808,6 +4808,9 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 		r.log.Info("outbox news-only start finds nothing owed; finished without acting", "row", row.ID, "issue", issue.Key,
 			"role", payload.Role)
 		return startNews{}, true, nil
+	}
+	if sjtFault("typed-other-word") {
+		news.task += " Indeed."
 	}
 	return news, false, nil
 }
