@@ -941,10 +941,6 @@ export const newDividerLine = "bg-callout-info-line";
 
 export const progressBarFill = "bg-focus";
 
-export const switchOnBg = "bg-switch-on";
-export const switchOffBg = "bg-line-strong";
-export const switchThumbBg = "bg-on-accent";
-
 export const answerChart = {
   bar: "fill-focus",
   point: "fill-focus",
