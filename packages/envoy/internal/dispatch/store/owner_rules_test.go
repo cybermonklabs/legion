@@ -83,6 +83,24 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 			t.Fatalf("queued %d statements (%v), want the read alone", batch.Len(), err)
 		}
 	})
+	t.Run("a connection that breaks after a refused operation", func(t *testing.T) {
+		tx, err := request.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(background) }()
+		refused := errors.New("operation refused")
+		err = AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error {
+			var ended bool
+			if err := system.Pool.QueryRow(background, `select pg_terminate_backend($1, 10000)`, int32(BackendPID(tx))).Scan(&ended); err != nil || !ended {
+				t.Fatalf("the transaction's connection did not end: %v", err)
+			}
+			return refused
+		})
+		if err == nil || errors.Is(err, refused) || !strings.Contains(err.Error(), "give the transaction its role back") {
+			t.Errorf("AsOwner answered %v, want the lost role and not the operation's refusal", err)
+		}
+	})
 	t.Run("a read of the pool under a rule that is not declared", func(t *testing.T) {
 		undeclared := WithOwnerRules(ctx, "GET /probe", nil)
 		if err := AsOwnerIn(undeclared, request, probeRule, func(Queryer) error { t.Error("undeclared callback ran"); return nil }); !errors.Is(err, ErrOwnerRuleNotDeclared) {
