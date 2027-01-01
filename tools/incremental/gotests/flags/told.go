@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
 )
@@ -24,7 +25,8 @@ import (
 //go:embed told.go.txt
 var toldGo []byte
 
-// asksGo goes into syscall and into internal/testlog, standsGo into the first alone, and logGo into the second.
+// asksGo goes into each of these packages, and the others into one alone: standsGo into syscall, logGo into internal/testlog, sameGo into os and
+// outGo into testing.
 const (
 	asksGo = `
 import _ "unsafe" // for go:linkname
@@ -38,11 +40,56 @@ func legionHears(kind, name string)
 var _ = legionStands()
 
 func legionStands() bool {
+	legionHears("D", legionWhere())
+	return true
+}
+
+// legionStarts says which program a process starts and where. That program is silent if its variables do not say where to write.
+func legionStarts(name string, attr *ProcAttr) {
+	legionHears("P", name)
+	legionHears("O", name)
+	const where = "` + DirVariable + `="
+	if attr != nil {
+		legionHears("W", attr.Dir)
+		for _, one := range attr.Env {
+			if len(one) > len(where) && one[:len(where)] == where {
+				return
+			}
+		}
+	}
+	legionHears("H", name)
+}
+
+// legionWhere is the directory in which the process is, and where nobody can say that, a name that fits into no line.
+func legionWhere() string {
 	var dir [PathMax]byte
 	if n, err := Getcwd(dir[:]); err == nil && n > 1 && dir[0] == '/' {
-		legionHears("D", string(dir[:n-1]))
+		return string(dir[:n-1])
 	}
-	return true
+	return "\n"
+}
+`
+	sameGo = `
+//go:linkname legionSame runtime.legionSame
+func legionSame()
+`
+	// Package testing prints in which line a test says something, which counts for nothing where only people read it. But a TestMain can put
+	// something else in the place of the output before it runs the tests, and read there what they print.
+	outGo = `
+var legionOut, legionOutFile = os.Stdout, legionOutIs()
+
+func legionOutIs() (is [2]uint64) {
+	var of syscall.Stat_t
+	if syscall.Fstat(1, &of) == nil {
+		is = [2]uint64{uint64(of.Dev), uint64(of.Ino)}
+	}
+	return is
+}
+
+func legionRuns() {
+	if os.Stdout != legionOut || legionOutIs() != legionOutFile {
+		legionHears("V", "output")
+	}
 }
 `
 	// Package os tells a logger of each file that it opens or looks at, once there is one. With this there always is one, and the one of
@@ -103,11 +150,35 @@ type Said struct {
 	Started string
 }
 
-// Ask is what a process asked of the file system or of its variables. The verb is one of those in the test log of package testing: getenv,
-// stat, open, and chdir for a directory that the process went to.
-type Ask struct{ Verb, Name string }
+// Ask is what a process asked of the file system or of its variables. By is the number of the process, and 0 is the first one. The verb is one
+// of those in the test log of package testing, or one more:
+//   - getenv is for a variable, stat for a file or directory that it looked at or changed, and open for one that it opened.
+//   - chdir is for a directory that it went to, begins for the one in which a child began, and starts for one in which it started a program.
+//   - hides is for a program that it started without the variable that says where to write, so that nobody hears that one even if it could
+//     say what it uses.
+//   - link is for a link that it made. Linked takes the name apart.
+//   - numbers is for what the system says of all files that it looked at: their time, or all their numbers.
+type Ask struct {
+	Verb, Name string
+	By         int
+}
 
-var verbs = map[byte]string{'S': "stat", 'O': "open", 'C': "chdir"}
+// Linked gives the name of a link that a process made, and where it leads.
+func (a Ask) Linked() (name, to string) {
+	to, name, _ = strings.Cut(a.Name, between)
+	return name, to
+}
+
+// between stands between the two names of a link. A name that holds it counts as one that fits into no line.
+const between = "\x01"
+
+// Times and Numbers are the names that go with the verb numbers.
+const (
+	Times   = "times"
+	Numbers = "numbers"
+)
+
+var verbs = map[byte]string{'S': "stat", 'O': "open", 'C': "chdir", 'D': "begins", 'W': "starts", 'H': "hides", 'M': "link"}
 
 // hook is a statement for one function of a package of Go's own, made of the names of its receiver, its parameters and its results.
 type hook struct {
@@ -161,29 +232,64 @@ var allHooks = []hook{
 	{"syscall", "", "Lstat", false, hearsFirst("S", 2)},
 	{"syscall", "", "Access", false, hearsFirst("S", 2)},
 	{"syscall", "", "Readlink", false, hearsFirst("S", 2)},
-	{"syscall", "", "Chdir", false, func(fn *ast.FuncDecl) (string, error) {
-		names, err := namesOf(fn.Type.Params, 1)
-		results, more := namesOf(fn.Type.Results, 1)
-		if err = cmp.Or(err, more); err != nil {
-			return "", err
-		}
-		return fmt.Sprintf(`defer func() { if %s == nil { legionHears("C", %s) } }(); `, results[0], names[0]), nil
-	}},
-	{"syscall", "", "forkExec", false, hearsFirst("P", 3)},
-	{"syscall", "", "Exec", false, hearsFirst("P", 3)},
+	// What these do depends on what is there, and a program can see whether they could.
+	{"syscall", "", "Mkdir", false, hearsFirst("S", 2)},
+	{"syscall", "", "Chmod", false, hearsFirst("S", 2)},
+	{"syscall", "", "Truncate", false, hearsFirst("S", 2)},
+	{"syscall", "", "UtimesNano", false, hearsFirst("S", 2)},
+	{"syscall", "", "Unlink", false, hearsFirst("S", 1)},
+	{"syscall", "", "Rmdir", false, hearsFirst("O", 1)},
+	{"syscall", "", "Rename", false, with(`legionHears("S", %[1]s); legionHears("O", %[2]s); `, params(2))},
+	{"syscall", "", "Link", false, with(`legionHears("O", %[1]s); legionHears("S", %[2]s); `, params(2))},
+	{"syscall", "", "Symlink", false, with(`legionHears("M", %[1]s+"`+`\x01`+`"+%[2]s); `, params(2))},
+	{"syscall", "", "Connect", false, with("if at, ok := %[2]s.(*SockaddrUnix); ok { legionHears(\"S\", at.Name) }; ", params(2))},
+	{"syscall", "", "Chdir", false, with(`defer func() { if %[2]s == nil { legionHears("C", %[1]s) } else { legionHears("S", %[1]s) } }(); `, params(1), results(1))},
+	{"syscall", "", "Fchdir", false, with(`defer func() { if %[2]s == nil { legionHears("C", legionWhere()) } }(); `, params(1), results(1))},
+	{"syscall", "", "forkExec", false, with("legionStarts(%[1]s, %[3]s); ", params(3))},
+	{"syscall", "", "Exec", false, with("legionStarts(%[1]s, &ProcAttr{Env: %[3]s}); ", params(3))},
+	// A time is asked for where somebody takes it from what package os says of a file.
+	{"os", "fileStat", "ModTime", false, with(`legionHears("T", "` + Times + `"); `)},
+	{"os", "fileStat", "Sys", false, with(`legionHears("T", "` + Numbers + `"); `)},
+	{"os", "", "SameFile", false, with("legionSame(); ")},
+	// An os.Root says what it looks at, but not this.
+	{"os", "Root", "Readlink", false, with("%[1]s.logStat(%[2]s); ", receiver, params(1))},
+	{"testing", "M", "Run", false, with("legionRuns(); ")},
 	{"internal/testlog", "", "Logger", false, func(*ast.FuncDecl) (string, error) { return "if true { return legionLog{} }; ", nil }},
 }
 
 // hearsFirst says what the first of so many parameters is.
 func hearsFirst(kind string, of int) func(*ast.FuncDecl) (string, error) {
+	return with("legionHears(\""+kind+"\", %[1]s); ", params(of))
+}
+
+// with puts names of the function into a text.
+func with(text string, of ...func(*ast.FuncDecl) ([]string, error)) func(*ast.FuncDecl) (string, error) {
 	return func(fn *ast.FuncDecl) (string, error) {
-		names, err := namesOf(fn.Type.Params, of)
-		if err != nil {
-			return "", err
+		said := text
+		at := 0
+		for _, list := range of {
+			names, err := list(fn)
+			if err != nil {
+				return "", err
+			}
+			for _, name := range names {
+				at++
+				said = strings.ReplaceAll(said, fmt.Sprintf("%%[%d]s", at), name)
+			}
 		}
-		return fmt.Sprintf("legionHears(%q, %s); ", kind, names[0]), nil
+		return said, nil
 	}
 }
+
+func params(want int) func(*ast.FuncDecl) ([]string, error) {
+	return func(fn *ast.FuncDecl) ([]string, error) { return namesOf(fn.Type.Params, want) }
+}
+
+func results(want int) func(*ast.FuncDecl) ([]string, error) {
+	return func(fn *ast.FuncDecl) ([]string, error) { return namesOf(fn.Type.Results, want) }
+}
+
+func receiver(fn *ast.FuncDecl) ([]string, error) { return namesOf(fn.Recv, 1) }
 
 func namesOf(list *ast.FieldList, want int) ([]string, error) {
 	var names []string
@@ -207,8 +313,13 @@ func hears(out string, b *analysis.Binary) (made map[string]string, root string,
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return nil, "", err
 	}
-	for path, text := range map[string][]byte{"runtime": toldGo, "syscall": []byte(generated + "package syscall\n" + asksGo + standsGo),
-		"internal/testlog": []byte(generated + "package testlog\n" + asksGo + logGo)} {
+	for path, text := range map[string][]byte{
+		"runtime":          toldGo,
+		"syscall":          []byte(generated + "package syscall\n" + asksGo + standsGo),
+		"internal/testlog": []byte(generated + "package testlog\n" + asksGo + logGo),
+		"os":               []byte(generated + "package os\n" + asksGo + sameGo),
+		"testing":          []byte(generated + "package testing\n\nimport (\"os\"; \"syscall\")\n" + asksGo + outGo),
+	} {
 		at := slices.IndexFunc(b.Packages, func(p *analysis.Package) bool { return p.Std && p.Path == path })
 		if at < 0 {
 			return nil, "", fmt.Errorf("the go command lists no %s among the program's packages", path)
@@ -389,8 +500,8 @@ func hear(dir string) (*heard, error) {
 		return nil, err
 	}
 	first := 0
-	// stands are the directories in which the children are.
-	stands := map[int]string{}
+	// stands says of which children the directory in which they began is known.
+	stands := map[int]bool{}
 	for line := range strings.Lines(string(text)) {
 		kind, rest := line[0], strings.TrimSuffix(line[1:], "\n")
 		switch verb := verbs[kind]; {
@@ -400,45 +511,45 @@ func hear(dir string) (*heard, error) {
 			h.lost = h.anything
 		case kind == 'P':
 			h.started = rest
-		case kind == 'X':
-			h.lost = "it asked for a name that does not fit into a line"
+		case kind == 'X' || !utf8.ValidString(rest) || kind == 'M' && strings.Count(rest, between) != 1:
+			// What the engine is asked goes by a text that holds only such names.
+			h.lost = fmt.Sprintf("it asked for a name that does not fit into a line: %q", rest)
 		case kind == 'E':
-			h.asked = append(h.asked, Ask{"getenv", rest})
+			h.asked = append(h.asked, Ask{Verb: "getenv", Name: rest})
+		case kind == 'T':
+			h.asked = append(h.asked, Ask{Verb: "numbers", Name: rest})
 		default:
 			colon := strings.LastIndexByte(rest, ':')
 			n, err := strconv.Atoi(rest[colon+1:])
 			switch {
 			case colon < 0 || err != nil:
 				h.anything = fmt.Sprintf("nobody can read a line of what it was told and asked for: %q", line)
-				if verb != "" || kind == 'B' || kind == 'D' {
+				if verb != "" || kind == 'B' {
 					h.lost = h.anything
 				}
 			case kind == 'B' && first == 0:
 				first = n
 			case kind == 'B':
 				delete(stands, n)
-			case kind == 'D':
-				stands[n] = rest[:colon]
 			case kind == 'L' || kind == 'N':
 				h.places = append(h.places, At{File: rest[:colon], Line: n, Name: kind == 'N'})
 			case verb == "":
 				h.anything = fmt.Sprintf("it was told a place that nobody can read: %q", line)
+			case n == first && kind == 'D':
+				// The one that started it knows that.
 			case n == first:
-				h.asked = append(h.asked, Ask{verb, rest[:colon]})
+				h.asked = append(h.asked, Ask{Verb: verb, Name: rest[:colon]})
 			default:
-				name := rest[:colon]
-				if !filepath.IsAbs(name) {
-					if stands[n] == "" {
-						h.lost = fmt.Sprintf("its child asked for %q, and nobody knows in which directory", name)
-					}
-					// Where the directory is a link, a name with two dots means another file than it seems to, so nothing is made shorter here.
-					name = stands[n] + "/" + name
+				one := Ask{verb, rest[:colon], n}
+				stands[n] = stands[n] || kind == 'D' || kind == 'C' && filepath.IsAbs(one.Name)
+				name := one.Name
+				if kind == 'M' {
+					name, _ = one.Linked()
 				}
-				if kind == 'C' {
-					stands[n] = name
-				} else {
-					h.asked = append(h.asked, Ask{verb, name})
+				if !filepath.IsAbs(name) && !stands[n] {
+					h.lost = fmt.Sprintf("its child asked for %q, and nobody knows in which directory", name)
 				}
+				h.asked = append(h.asked, one)
 			}
 		}
 	}

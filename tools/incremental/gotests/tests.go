@@ -229,9 +229,17 @@ func (p *plugin) record(ctx context.Context, b *binary, w work, r *ran, said, te
 		r.Complete = cmp.Or(b.tables.Deaf, err.Error())
 		return nil
 	}
-	r.Asked = append(r.Asked, p.questions(asked, b, temp)...)
+	places := p.places(asked, b, temp)
+	r.Asked = append(r.Asked, places.questions(asked)...)
+	if places.lost != "" {
+		r.Complete = places.lost
+		return nil
+	}
 	says := "the program " + b.content
 	record, err := p.whatRan(b, w, said)
+	if err == nil && places.itself {
+		err = errors.New("it read its own program")
+	}
 	if err == nil {
 		by, rests, unknown := p.whoMade(ctx, b.code, w, record, before)
 		r.Asked = append(r.Asked, rests...)
@@ -309,65 +317,10 @@ func saysOf(r *groups.Record) string {
 	return digest(all...)
 }
 
-// questions are those that what a process asked of the file system and of its variables comes to. What is in the process' own directory for
-// temporary files is its own doing.
-func (p *plugin) questions(all []flags.Ask, b *binary, temp string) (asked []any) {
-	seen := map[question]bool{}
-	ask := func(q question) {
-		if !seen[q] {
-			seen[q] = true
-			asked = append(asked, q)
-		}
-	}
-	own := func(name string) bool {
-		return name == b.file || slices.ContainsFunc([]string{temp, "/proc", "/sys", "/dev"}, func(dir string) bool { return name == dir || strings.HasPrefix(name, dir+"/") })
-	}
-	at := b.dir
-	for _, one := range all {
-		verb, name := one.Verb, one.Name
-		if verb == "getenv" {
-			switch {
-			case name == "PWD":
-				ask(question{kind: "place"})
-			case name == "TMPDIR" || name == flags.DirVariable || slices.Contains(p.where, name):
-			default:
-				ask(question{kind: "variable", of: name})
-			}
-			continue
-		}
-		if !filepath.IsAbs(name) {
-			name = at + "/" + name
-		}
-		name, links := straight(name)
-		for _, link := range links {
-			if !own(link) {
-				ask(question{kind: "link", of: within(p.root, link)})
-			}
-		}
-		if verb == "chdir" {
-			at = name
-			continue
-		}
-		if own(name) || slices.Contains(p.where, name) {
-			continue
-		}
-		of := within(p.root, name)
-		if info, err := os.Lstat(name); err == nil && info.Mode()&os.ModeSymlink != 0 {
-			ask(question{kind: "link", of: of})
-		}
-		switch info, err := os.Stat(name); {
-		case verb == "open" && err == nil && info.IsDir():
-			ask(question{kind: "dir", of: of})
-		default:
-			ask(question{kind: "file", of: of})
-		}
-	}
-	return asked
-}
-
 // straight gives a whole name without two dots in it, and the links that it went by for that: two dots behind a link lead out of the directory to
-// which the link leads, and not back.
-func straight(name string) (at string, links []string) {
+// which the link leads, and not back. made says where a link led that a process made, which can be gone by now. With those the name can mean
+// others as well, which can have two dots in them.
+func straight(name string, made map[string][]string) (at string, links, others []string) {
 	at = "/"
 	parts := strings.Split(name, "/")
 	// The system follows at most 40 links too, and no name has more parts than this.
@@ -382,6 +335,9 @@ func straight(name string) (at string, links []string) {
 		if part == "" || !slices.Contains(parts, "..") {
 			continue
 		}
+		for _, to := range made[at] {
+			others = append(others, to+"/"+strings.Join(parts, "/"))
+		}
 		if to, err := os.Readlink(at); err == nil {
 			links = append(links, at)
 			if at = filepath.Dir(at); filepath.IsAbs(to) {
@@ -390,7 +346,7 @@ func straight(name string) (at string, links []string) {
 			parts = append(strings.Split(to, "/"), parts...)
 		}
 	}
-	return at, links
+	return at, links, others
 }
 
 // removeAll removes a directory also where a test took the right to write away from one in it.

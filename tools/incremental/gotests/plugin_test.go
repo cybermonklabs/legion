@@ -615,6 +615,12 @@ func TestReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.expect("another file outside of the project", "m TestReads")
+	// A record that lacks a name holds only as long as the project still leaves the name out.
+	h.args[2] = "-where=" + here
+	h.expect("a variable that counts again", "m TestReads")
+	if want := "-where leaves out " + here + ", which 1 of the processes that ran asked for"; !strings.Contains(h.said, want) {
+		t.Errorf("the run does not say %q:\n%s", want, h.said)
+	}
 }
 
 func TestTwoDotsBehindALinkLeadOutOfTheDirectoryToWhichItLeads(t *testing.T) {
@@ -635,7 +641,7 @@ func TestTwoDotsBehindALinkLeadOutOfTheDirectoryToWhichItLeads(t *testing.T) {
 		"a/far/../x":    {"a/b/x", "a/far", "near"},
 		"none/../x":     {"x"},
 	} {
-		at, links := straight(dir + "/" + name)
+		at, links, _ := straight(dir+"/"+name, nil)
 		got := []string{at}
 		for i, one := range append(got, links...) {
 			if one, err = filepath.Rel(dir, one); err != nil {
@@ -648,7 +654,7 @@ func TestTwoDotsBehindALinkLeadOutOfTheDirectoryToWhichItLeads(t *testing.T) {
 		}
 	}
 	// A link to itself leads nowhere, and this ends all the same.
-	straight(dir + "/self/../x")
+	straight(dir+"/self/../x", nil)
 }
 
 // A person reads which changed code a kept test can reach without having run it, and from which commit its result is.

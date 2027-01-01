@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -253,10 +254,13 @@ func TestWhatAProcessLeftIsReadOrCountsAsAnything(t *testing.T) {
 		"files and variables":           {"B:7\nEHOME\nO/a:7\nSb:c:7\nC/d:7\nOe:7\n", 0, &flags.Said{}, "getenv HOME, open /a, stat b:c, chdir /d, open e", false},
 		"a file without a process":      {"B:7\nO/a\n", 0, &flags.Said{Anything: "?"}, "", true},
 		"a name with a line's end":      {"B:7\nX\n", 0, &flags.Said{}, "", true},
-		"a child stands elsewhere":      {"B:7\nC/d:7\nP/bin/x\nB:8\nC/e:8\nOf:8\nO/g:8\nOh:7\n", 0, &flags.Said{Started: "/bin/x"}, "chdir /d, open /e/f, open /g, open h", false},
-		"a child began elsewhere":       {"B:7\nD/d:7\nB:8\nD/e:8\nOf:8\nCg/..:8\nSh:8\nOh:7\n", 0, &flags.Said{}, "open /e/f, stat /e/g/../h, open h", false},
+		"a child stands elsewhere":      {"B:7\nC/d:7\nP/bin/x\nB:8\nC/e:8\nOf:8\nO/g:8\nOh:7\n", 0, &flags.Said{Started: "/bin/x"}, "chdir /d, chdir /e of 8, open f of 8, open /g of 8, open h", false},
+		"a child began elsewhere":       {"B:7\nD/d:7\nB:8\nD/e:8\nOf:8\nCg/..:8\nSh:8\nOh:7\n", 0, &flags.Said{}, "begins /e of 8, open f of 8, chdir g/.. of 8, stat h of 8, open h", false},
 		"a child is nobody knows where": {"B:7\nB:8\nOf:8\n", 0, &flags.Said{}, "", true},
 		"a child's number comes again":  {"B:7\nB:8\nD/e:8\nB:8\nOf:8\n", 0, &flags.Said{}, "", true},
+		"links, times and a start":      {"B:7\nM../a\x01b:7\nTtimes\nW/d:7\n", 0, &flags.Said{}, "link ../a\x01b, numbers times, starts /d", false},
+		"a link with a name too many":   {"B:7\nMa\x01b\x01c:7\n", 0, &flags.Said{}, "", true},
+		"a name that is not UTF-8":      {"B:7\nOcaf\xe9:7\n", 0, &flags.Said{}, "", true},
 		"it became another one":         {"B:7\nPx\nB:7\nOh:7\n", 0, &flags.Said{Started: "x"}, "open h", false},
 	} {
 		dir := t.TempDir()
@@ -283,7 +287,11 @@ func TestWhatAProcessLeftIsReadOrCountsAsAnything(t *testing.T) {
 		}
 		var asked []string
 		for _, one := range all {
-			asked = append(asked, one.Verb+" "+one.Name)
+			by := ""
+			if one.By != 0 {
+				by = fmt.Sprint(" of ", one.By)
+			}
+			asked = append(asked, one.Verb+" "+one.Name+by)
 		}
 		if got := strings.Join(asked, ", "); err == nil && got != c.asked {
 			t.Errorf("%s: asked for %q, want %q", name, got, c.asked)

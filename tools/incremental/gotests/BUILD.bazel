@@ -10,6 +10,7 @@ go_library(
         "listed.go",
         "made.go",
         "main.go",
+        "places.go",
         "program.go",
         "tests.go",
         "wire.go",
@@ -35,6 +36,7 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "behind_test.go",
+        "places_test.go",
         "plugin_test.go",
     ],
     embed = [":gotests_lib"],

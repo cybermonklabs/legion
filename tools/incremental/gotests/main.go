@@ -12,11 +12,13 @@
 //
 // Nobody here hears these, and go test does not either:
 //   - which files a program uses that a test started. Such a process is kept only while the built test program is the same file, which is all
-//     that go test asks for, and a change of a file that only the started program reads goes unnoticed. Only where a test starts its own
-//     program again is that one heard too, unless it gets an empty environment;
+//     that go test asks for, and a change of a file that only the started program reads goes unnoticed. The file of the started program
+//     counts. Only where a test starts its own program again is that one heard too, and where it can't be, the process runs each time;
 //   - code that looks through all variables with os.Environ;
 //   - a file that code opens with a system call of its own, past packages os and syscall, as golang.org/x/sys does;
 //   - what a server answers, the time, chance, the number of processors, and what stands below /proc, /sys and /dev.
+//
+// go test runs a package again when a file that it read has another time. This plug-in does that only for a process that asked for a time.
 //
 // go test does not hear either what an init function or a TestMain reads before or after the tests. This plug-in does. The result is that of
 // the tests and not that of go vet, which go test runs first.
@@ -95,6 +97,8 @@ type plugin struct {
 	skip *regexp.Regexp
 	// where are the variables and the files that only say where something is, such as a server or this machine.
 	where []string
+	// left counts the processes of this run that asked for one of them, by its name.
+	left map[string]int
 	// shard and shards choose one of several parts of the groups, for machines that share the work.
 	shard, shards uint64
 	began         time.Time
@@ -179,6 +183,7 @@ func run() error {
 	p := &plugin{
 		say: &speaker{to: bufio.NewWriter(os.Stdout)}, began: time.Now(), targets: map[string]target{},
 		binaries: map[string]func() (*binary, error){},
+		left:     map[string]int{},
 		gaps:     map[string]map[string]gap{}, ended: map[string]bool{},
 	}
 	flag.StringVar(&p.options.tags, "tags", "", "comma-separated build tags")
@@ -315,6 +320,7 @@ func run() error {
 	stop() // what still runs ends
 	running.Wait()
 	p.behinds.Wait()
+	p.sayLeftOut()
 	if err := p.sayBehind(os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "gotests: what changed behind the kept processes is not known:", err)
 	}
@@ -330,6 +336,11 @@ const (
 	kindSteps   = "bazel steps"
 	kindData    = "bazel data"
 	kindMade    = "made by"
+	// What stands at a place in the project, and its rights; the times of a file there, and all its numbers; and whether -where names something.
+	kindStands  = "stands"
+	kindTimes   = "times"
+	kindNumbers = "numbers"
+	kindWhere   = "where"
 )
 
 // own answers a question of the plug-in's own that rests on the tree.
@@ -365,6 +376,8 @@ func (p *plugin) answer(ctx context.Context, questions []question) ([]any, error
 			}
 		case q.kind == "own" && q.of == kindLimits:
 			answers[i] = p.limits()
+		case q.kind == "own" && (q.of == kindStands || q.of == kindTimes || q.of == kindNumbers || q.of == kindWhere):
+			answers[i] = p.stands(q.of, q.name)
 		case q.kind == "own" && q.of == kindMade:
 			if by, err := p.madeAnswer(ctx, q.name); err != nil {
 				fmt.Fprintln(os.Stderr, "gotests:", err)

@@ -38,6 +38,7 @@ Each line of the output is one process of tests, by its package and its first te
   Without it, all tests that copy it run again whenever the maker does.
 - `-where`, for variables and files that only say where something is, so that another port or another machine runs nothing again.
   In a container `/etc/hosts` holds its name and address, and every test that opens a network connection reads it: `-where /etc/hosts` lets results serve in the next container.
+  Nothing is left out that you do not name here. At the end of a run `gotests` says which of these names the processes asked for, and how many did.
 
 ## When all tests of a package run
 
@@ -48,12 +49,25 @@ Each line of the output is one process of tests, by its package and its first te
 
 An edit that leaves the built test program the same file runs nothing, such as one in a function that the linker leaves out.
 
+## Times of files
+
+`go test` runs a package again when a file that it read has another time, even with the same content. In a fresh checkout every file has a new time, so there it runs all of them.
+`gotests` compares the content, the kind, the rights and where links lead. It compares times only for a process that asked for one, with `ModTime` or with `Sys` of what `os` says of a file, and then for all files of the project that the process looked at.
+
+| What changed | The test asks for the time | `go test` | `gotests` |
+| --- | --- | --- | --- |
+| the time of a file, and not its content | yes | runs | runs |
+| the time of a file, and not its content | no | runs | keeps the result |
+
 ## What it does not notice
 
 A kept result can be wrong after one of these changes, and `go test` keeps it too:
 
-- A file that only another program reads, which a test started. A process that started a program is kept only while the built test program is the same file, and what the started program read is not known.
-  Where a test starts its own test program again, that one is heard, unless it gets an empty environment.
+- A file that only another program reads, which a test started. A process that started a program is kept only while the built test program is the same file and everything that the process itself noted is the same.
+  The file of the started program counts too, so a new `git` runs the tests again that start it. What that program reads is not known.
+  In Legion this holds for 35 of 774 processes of `internal/dispatch/api`, 5 of 7 of `internal/dispatch/mergewindow/conflicts` and 1 of 132 of `internal/bus`.
+  Where a test starts its own test program again, that one is heard. Where the test gives it other variables and leaves out those that it has itself, nobody hears it, and the process runs each time.
+- What another program left in the shared directory for temporary files. Each process gets an empty one of its own in `TMPDIR`.
 - A variable that a test sees only by going through all of them with `os.Environ`.
 - A file that code opens with a system call of its own, past the packages `os` and `syscall`. `golang.org/x/sys/unix` does that.
 - What a server answers, the time, random numbers, the number of processors, and what stands below `/proc`, `/sys` and `/dev`.
@@ -81,6 +95,9 @@ Each row is a small package whose test prints what it found. Then only that one 
 | a variable, `syscall.Getenv` inside a test | keeps the old result | runs |
 | a directory, listed by an `init` function | keeps the old result | runs |
 | a link, `os.Readlink` inside a test | keeps the old result | runs |
+| whether a directory can be made or deleted, or a file created in it | keeps the old result | runs |
+| whether there is a socket to connect to | keeps the old result | runs |
+| a file, read by a link that the test made in its temporary directory | keeps the old result | runs |
 | all variables, `os.Environ` inside a test | keeps the old result | **keeps the old result** |
 | a file, read by a program that a test starts | keeps the old result | **keeps the old result** |
 | a file, read by a program that a first value starts | keeps the old result | **keeps the old result** |

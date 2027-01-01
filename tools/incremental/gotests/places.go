@@ -1,0 +1,273 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+
+	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
+)
+
+// places are the files and directories that the names mean which the processes of a program asked for.
+type places struct {
+	p *plugin
+	b *binary
+	// temp is the directory for temporary files that the processes had for themselves. What is there is their own doing.
+	temp string
+	// stood are the directories in which each process was at some time, or in which it started a program. A name that does not begin at the
+	// root can come from a directory that was opened before the process went to another one, so it can mean a file in each of them.
+	stood map[int][]string
+	// links are those that the processes made, with all to which each one led.
+	links map[string][]string
+	// times and numbers say that somebody took the time of a file, or all that the system says of one.
+	times, numbers bool
+
+	// itself says that a process opened its own program, and lost why nobody knows what they asked for.
+	itself bool
+	lost   string
+	seen   map[question]bool
+	asked  []any
+}
+
+// ownProgram is another name for the program of a process.
+var ownProgram = regexp.MustCompile(`^/proc/(self|thread-self|\d+)/exe$`)
+
+// places reads where the processes went and what links they made.
+func (p *plugin) places(all []flags.Ask, b *binary, temp string) *places {
+	s := &places{p: p, b: b, temp: temp, stood: map[int][]string{0: {b.dir}}, links: map[string][]string{}, seen: map[question]bool{}}
+	now := map[int]string{0: b.dir}
+	from := func(by int, name string) string {
+		if !filepath.IsAbs(name) {
+			name = now[by] + "/" + name
+		}
+		at, _, _ := straight(name, nil)
+		return at
+	}
+	for _, one := range all {
+		switch one.Verb {
+		case "begins", "chdir", "starts":
+			at := from(one.By, one.Name)
+			if !slices.Contains(s.stood[one.By], at) {
+				s.stood[one.By] = append(s.stood[one.By], at)
+			}
+			if one.Verb != "starts" {
+				now[one.By] = at
+			}
+		case "hides":
+			if at := from(one.By, one.Name); at == b.file || ownProgram.MatchString(at) {
+				s.lost = "it started its own program with variables that do not tell it where to say what it uses"
+			}
+		case "link":
+			name, to := one.Linked()
+			if name = from(one.By, name); !filepath.IsAbs(to) {
+				to = filepath.Dir(name) + "/" + to
+			}
+			if !slices.Contains(s.links[name], to) {
+				s.links[name] = append(s.links[name], to)
+			}
+		case "numbers":
+			s.times, s.numbers = true, s.numbers || one.Name == flags.Numbers
+		}
+	}
+	return s
+}
+
+// questions are those that what the processes asked of the file system and of their variables comes to.
+func (s *places) questions(all []flags.Ask) []any {
+	for _, one := range all {
+		name := one.Name
+		switch one.Verb {
+		case "getenv":
+			switch {
+			case name == "PWD":
+				s.ask(question{kind: "place"})
+			case name == flags.DirVariable:
+			case !s.leftOut(name):
+				s.ask(question{kind: "variable", of: name})
+			}
+			continue
+		case "begins", "hides", "numbers":
+			continue
+		case "link":
+			name, _ = one.Linked()
+		}
+		if filepath.IsAbs(name) {
+			s.place(one.Verb, name)
+			continue
+		}
+		for _, at := range s.stood[one.By] {
+			s.place(one.Verb, at+"/"+name)
+		}
+	}
+	return s.asked
+}
+
+func (s *places) ask(q question) {
+	if !s.seen[q] {
+		s.seen[q] = true
+		s.asked = append(s.asked, q)
+	}
+}
+
+// know adds a question of the plug-in's own, with its answer.
+func (s *places) know(q question) {
+	if !s.seen[q] {
+		s.seen[q] = true
+		s.asked = append(s.asked, fact{q, s.p.stands(q.of, q.name)})
+	}
+}
+
+// own says whether a place belongs to the process, or to the system that tells it of itself.
+func (s *places) own(name string) bool {
+	return name == s.b.file || slices.ContainsFunc([]string{s.temp, "/proc", "/sys", "/dev"}, func(dir string) bool { return name == dir || strings.HasPrefix(name, dir+"/") })
+}
+
+// leftOut says whether the project said of a name that it only says where something is. A record without the name holds only as long as it
+// still says so.
+func (s *places) leftOut(name string) bool {
+	if !slices.Contains(s.p.where, name) {
+		return false
+	}
+	if q := own(kindWhere, name); !s.seen[q] {
+		s.know(q)
+		s.p.mu.Lock()
+		s.p.left[name]++
+		s.p.mu.Unlock()
+	}
+	return true
+}
+
+// place asks for all that a whole name can mean.
+func (s *places) place(verb, name string) {
+	// Each name that goes by a link which a process made means another one as well. Links that lead in a circle go on without end.
+	all := []string{name}
+	for i := 0; i < len(all); i++ {
+		if len(all) > 1000 {
+			s.lost = fmt.Sprintf("it made links that lead from %q to more names than anybody looks at", name)
+			return
+		}
+		at, by, others := straight(all[i], s.links)
+		for link := at; link != "/"; link = filepath.Dir(link) {
+			for _, to := range s.links[link] {
+				others = append(others, to+strings.TrimPrefix(at, link))
+			}
+		}
+		for _, other := range others {
+			if !slices.Contains(all, other) {
+				all = append(all, other)
+			}
+		}
+		for _, link := range by {
+			if !s.own(link) {
+				s.standing(link)
+			}
+		}
+		if verb == "open" && (at == s.b.file || ownProgram.MatchString(at)) {
+			s.itself = true
+		}
+		if s.own(at) || s.leftOut(at) {
+			continue
+		}
+		s.standing(at)
+		of := within(s.p.root, at)
+		if info, err := os.Stat(at); verb == "open" && err == nil && info.IsDir() {
+			s.ask(question{kind: "dir", of: of})
+		} else {
+			s.ask(question{kind: "file", of: of})
+		}
+		if !filepath.IsAbs(of) && s.times {
+			s.know(own(kindTimes, of))
+		}
+		if !filepath.IsAbs(of) && s.numbers {
+			s.know(own(kindNumbers, of))
+		}
+	}
+}
+
+// standing asks what stands at a place and at each one above it within the project, with its rights and with where it leads. For a place
+// outside of the project it asks only for a link, as the rights and the names there are those of the machine.
+func (s *places) standing(name string) {
+	of := within(s.p.root, name)
+	if filepath.IsAbs(of) {
+		if info, err := os.Lstat(name); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+			s.ask(question{kind: "link", of: of})
+		}
+		return
+	}
+	for ; ; of = filepath.Dir(of) {
+		s.know(own(kindStands, of))
+		if of == "." {
+			return
+		}
+	}
+}
+
+// stands answers the plug-in's own questions about a place in the project.
+func (p *plugin) stands(kind, of string) any {
+	if kind == kindWhere {
+		return slices.Contains(p.where, of)
+	}
+	name := filepath.Join(p.root, of)
+	if kind == kindStands {
+		info, err := os.Lstat(name)
+		if err != nil {
+			return why(err)
+		}
+		says := info.Mode().String()
+		if info.Mode()&fs.ModeSymlink == 0 {
+			return says
+		}
+		to, err := os.Readlink(name)
+		if err != nil {
+			return why(err)
+		}
+		there, err := os.Stat(name)
+		if err != nil {
+			return says + " to " + to + ": " + why(err)
+		}
+		return says + " to " + to + ": " + there.Mode().String()
+	}
+	var says []string
+	// A program can look at a link, and at what it leads to.
+	for _, look := range []func(string) (fs.FileInfo, error){os.Lstat, os.Stat} {
+		info, err := look(name)
+		if err != nil {
+			says = append(says, why(err))
+			continue
+		}
+		is, ok := info.Sys().(*syscall.Stat_t)
+		switch {
+		case kind == kindTimes:
+			says = append(says, info.ModTime().UTC().String())
+		case !ok:
+			return nil
+		default:
+			says = append(says, fmt.Sprint(is.Dev, is.Ino, is.Nlink, is.Uid, is.Gid, is.Size, is.Ctim))
+		}
+	}
+	return strings.Join(says, ", ")
+}
+
+// why is the reason for an error without the name of the file, which the question holds.
+func why(err error) string {
+	if e := (syscall.Errno)(0); errors.As(err, &e) {
+		return e.Error()
+	}
+	return err.Error()
+}
+
+// sayLeftOut says what the processes of this run used that the project lets nobody count, so that nobody has to remember it.
+func (p *plugin) sayLeftOut() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, name := range slices.Sorted(maps.Keys(p.left)) {
+		fmt.Fprintf(os.Stderr, "gotests: -where leaves out %s, which %d of the processes that ran asked for\n", name, p.left[name])
+	}
+}

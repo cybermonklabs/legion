@@ -131,11 +131,13 @@ type listed struct {
 	EmbedPatterns     []string
 	TestEmbedPatterns []string
 	TestEmbedFiles    []string
-	Imports           []string
-	ImportMap         map[string]string
-	Deps              []string
-	DefaultGODEBUG    string
-	Module            *struct {
+	// The go command names these with the package that is tested, and not with its external tests.
+	XTestEmbedPatterns []string
+	Imports            []string
+	ImportMap          map[string]string
+	Deps               []string
+	DefaultGODEBUG     string
+	Module             *struct {
 		module
 		Dir       string
 		GoVersion string
@@ -249,6 +251,12 @@ func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error
 	}
 	target := strings.TrimSuffix(main.ImportPath, ".test")
 	b.Target = target
+	var outside []string
+	for _, p := range pkgs {
+		if path, _, _ := strings.Cut(p.ImportPath, " "); path == target {
+			outside = p.XTestEmbedPatterns
+		}
+	}
 	for _, p := range pkgs {
 		if !in[p.ImportPath] {
 			continue
@@ -257,6 +265,9 @@ func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error
 			return nil, fmt.Errorf("list %s: %s", p.ImportPath, strings.TrimPrefix(p.Error.Pos+": "+p.Error.Err, ": "))
 		}
 		pkg := convert(p, modcache, b.Env)
+		if p.ForTest == target && pkg.Path == target+"_test" {
+			pkg.Patterns = slices.Concat(pkg.Patterns, outside)
+		}
 		b.Packages = append(b.Packages, pkg)
 		if p.ForTest == target && (pkg.Path == target || pkg.Path == target+"_test") {
 			b.Tests = append(b.Tests, pkg)

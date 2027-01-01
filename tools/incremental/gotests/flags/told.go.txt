@@ -9,17 +9,19 @@ import (
 
 // This file goes into the copy of Go's runtime that a program with flags is linked with. There the few functions that tell a program in which
 // file and line its code stands, and what a function is called, say here what they told. Package testing asks for lines too, for the text that
-// it prints itself, and that counts for nothing. Packages syscall and internal/testlog say here which files and variables the program asked
-// for, in which directory it began, and which programs it started. All of it counts from the first statement of the process to its last: the list that package testing
-// keeps of files and variables lacks what an init function or a TestMain does before or after it runs the tests.
+// it prints itself, and that counts for nothing unless the process reads it. Packages syscall, os, testing and internal/testlog say here which
+// files and variables the program asked for, in which directory it began, and which programs it started. All of it counts from the first
+// statement of the process to its last: the list that package testing keeps of files and variables lacks what an init function or a TestMain
+// does before or after it runs the tests.
 //
 // What was told goes into a file that the process has mapped, as what ran does (package legionran). The file is there before the process
 // begins. Its first eight bytes count the bytes that processes wanted behind them, so a count above the file's size says that something is
 // missing. A line is a letter and what it is about: B for a process that began, L for a line that was told and N for a name, with
-// the place of the function's first code, O for a file or directory that was opened, S for one that was only looked at, D for the directory
-// in which the process began and C for one that it went to, E for a variable and P for a program that it started. Behind B, O, S, D and C stands the number of the process,
-// because a process and its children can share the file, and a name can mean another file in each. A question mark is a place that
-// nobody here could read, and X a name that does not fit into a line.
+// the place of the function's first code, O for a file or directory that was opened, S for one that was only looked at or changed, D for the
+// directory in which the process began, C for one that it went to and W for one in which it started a program, H for a program that it started in silence, M for a link that it made, with
+// where that leads, E for a variable, P for a program that it started, and T for the times or for all the numbers of files. Behind B, O, S, D,
+// C, W, H and M stands the number of the process, because a process and its children can share the file, and a name can mean another file in
+// each. A question mark is a place that nobody here could read, and X a name that does not fit into a line.
 
 // The file has holes, and takes up only what is written.
 const legionSize = 1 << 26
@@ -28,6 +30,8 @@ var (
 	legionAt   uintptr
 	legionPid  int
 	legionSeen [1 << 13]uintptr
+	// legionAloud says that the process reads what package testing prints.
+	legionAloud bool
 )
 
 // legionBegin maps the file before the program can have used up what it needs for that.
@@ -76,12 +80,18 @@ func legionHears(kind, name string) {
 	if odd {
 		kind, name = "X", ""
 	}
+	if kind == "V" {
+		legionAloud = true
+		return
+	}
 	of := legionPid
-	if kind != "O" && kind != "S" && kind != "D" && kind != "C" {
+	switch kind {
+	case "O", "S", "D", "C", "W", "H", "M":
+	default:
 		of = -1
 	}
 	// A name that does not begin at the root means another file once the process has gone to another directory.
-	if (of < 0 || name[0] == '/' && kind != "C") && legionKnown(legionKey(kind[0], name, 0), true) {
+	if (of < 0 || name[0] == '/' && (kind == "O" || kind == "S")) && legionKnown(legionKey(kind[0], name, 0), true) {
 		return
 	}
 	legionSay(kind, name, of)
@@ -148,12 +158,27 @@ func legionKnown(key uintptr, keep bool) bool {
 	return false
 }
 
+// legionKey stands for a text in the table. It is another one in each process, so that nobody can choose two names that share one.
 func legionKey(kind byte, text string, line int) uintptr {
-	h := uintptr(14695981039346656037)
-	for i := 0; i < len(text); i++ {
-		h = (h ^ uintptr(text[i])) * 1099511628211
+	return memhash(unsafe.Pointer(unsafe.StringData(text)), uintptr(line)<<8|uintptr(kind), uintptr(len(text)))
+}
+
+// legionSame hears that somebody asked whether two files are one. Package os asks that too, to find out where it is.
+//
+//go:linkname legionSame
+//go:noinline
+func legionSame() {
+	if legionAt == 0 {
+		return
 	}
-	return ((h^uintptr(line))*1099511628211 ^ uintptr(kind)) * 1099511628211
+	// The first is this function, the second SameFile, and the third asked.
+	var by [1]uintptr
+	if callers(2, by[:]) == 1 {
+		if name := funcname(findfunc(by[0] - 1)); len(name) > 3 && name[:3] == "os." {
+			return
+		}
+	}
+	legionHears("T", "numbers")
 }
 
 // legionFrame hears of a frame that Frames.Next gives.
@@ -165,7 +190,7 @@ func legionFrame(pc uintptr, file string, line int) {
 	}
 	// The first is this function, and the second the one that calls it. The third asked.
 	var by [1]uintptr
-	if callers(2, by[:]) == 1 {
+	if !legionAloud && callers(2, by[:]) == 1 {
 		if name := funcname(findfunc(by[0] - 1)); len(name) > 8 && name[:8] == "testing." {
 			return
 		}
