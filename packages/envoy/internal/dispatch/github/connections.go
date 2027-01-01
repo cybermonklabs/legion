@@ -135,12 +135,13 @@ func (s *Connections) sealTokens(owner string, tokens githuboauth.Tokens) (strin
 	return access, &refresh
 }
 
+const currentConnection = ` from github_connections
+	where issuer = $1 and subject = $2 and github_user_id = $3 and connection_generation = $4 and token_generation = $5
+	and state = 'connected' and (access_expires_at is null or clock_timestamp() < access_expires_at)`
+
 func (s *Connections) AccessToken(ctx context.Context, c Connection) (string, error) {
 	var sealed string
-	err := s.pool.QueryRow(ctx, `select access_token from github_connections
-		where issuer = $1 and subject = $2 and github_user_id = $3 and connection_generation = $4
-		and token_generation = $5 and state = 'connected'
-		and (access_expires_at is null or clock_timestamp() < access_expires_at)`,
+	err := s.pool.QueryRow(ctx, `select access_token`+currentConnection,
 		c.Issuer, c.Subject, c.GitHubUserID, c.ConnectionGeneration, c.TokenGeneration).Scan(&sealed)
 	if err != nil {
 		return "", fmt.Errorf("the GitHub connection is not current: %w", err)
