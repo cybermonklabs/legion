@@ -35,7 +35,7 @@ func TestAProcessWithTheArmsOffPrewarmsTheMeaningGraphs(t *testing.T) {
 	}
 	warm := func() (graphs, recorded int) {
 		t.Helper()
-		indexes, err := store.ReadMeaningVectorIndexes(context.Background(), database.Pool, []string{"WARM"})
+		indexes, err := store.ReadMeaningVectorIndexes(context.Background(), database.Pool)
 		if err != nil {
 			t.Fatalf("read the project's valid graphs: %v", err)
 		}

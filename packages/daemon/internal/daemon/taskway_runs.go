@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -53,7 +54,6 @@ type taskwayRuns struct {
 	recorder      taskwayRunRecorder
 	now           func() time.Time
 	launches      claimLaunchReader
-	shorten       func(claim.Token)
 	reread        func(issue string)
 	readIssues    func(claim.Token)
 	waiting       map[claim.Token]agentStateOfPod
@@ -384,12 +384,6 @@ func (t *taskwayRuns) turnOf(token claim.Token, session string) string {
 	return state.Turn
 }
 
-func (t *taskwayRuns) tellAgain(shorten func(claim.Token)) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.shorten = shorten
-}
-
 func (t *taskwayRuns) rereads(reread func(issue string)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -404,7 +398,7 @@ func (t *taskwayRuns) logger() *slog.Logger {
 
 func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded) error {
 	t.mu.RLock()
-	runs, recorder, now, log, shorten := t.runs, t.recorder, t.now, t.log, t.shorten
+	runs, recorder, now, log := t.runs, t.recorder, t.now, t.log
 	t.mu.RUnlock()
 	if runs == nil || recorder == nil || now == nil {
 		return fmt.Errorf("%w: the end of turn %s of %s", errTurnEndsUnwired, ended.End.Turn, token)
@@ -425,9 +419,6 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	}
 	if !ordered {
 		t.toldEndAfterExit(token, podUID)
-	}
-	if shorten != nil {
-		shorten(token)
 	}
 	if saved && log != nil {
 		log.Info("taskway: a turn of an agent that the launcher runs has ended",
@@ -706,6 +697,27 @@ func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 		ends.boundWaiting(c)
 }
 
+type agentWay struct{ program, oldPod string }
+
+func nextAgentWay(moves func(claim.Role) bool, rt runtime.Runtime, token claim.Token, role claim.Role) agentWay {
+	if moves == nil || !moves(role) {
+		return agentWay{}
+	}
+	if pods, ok := rt.(runtime.IssuePodPrograms); ok {
+		if pod, lacks := pods.PodLacksProgram(token, shimwire.AgentProgramClaudeCode); lacks {
+			return agentWay{oldPod: pod}
+		}
+	}
+	return agentWay{program: shimwire.AgentProgramClaudeCode}
+}
+
+func taskByCommand(moves func(claim.Role) bool, rt runtime.Runtime, runs *taskwayRuns) func(supervise.Claim) bool {
+	return func(c supervise.Claim) bool {
+		way := nextAgentWay(moves, rt, c.Token, c.Role)
+		return supervise.TaskByCommand(c, way.program != "", runs.ordered(c.Token, c.Generation))
+	}
+}
+
 func (w *workflowRuntime) agentRunOrdered(token claim.Token, generation uint64) bool {
 	return w.agentRuns.ordered(token, generation)
 }
@@ -739,18 +751,17 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 		opening.registered = func(_ context.Context, c supervise.Claim) { w.prepareReport(c) }
 	}
 	p.agentRuns.opens(opening)
-	agents, registry, _ := p.agentRuns.held()
+	_, registry, _ := p.agentRuns.held()
 	var send func(context.Context, notify.Message) error
 	if w.outbox != nil {
 		send = w.outbox.reportSender
 		w.outbox.agentRuns = p.agentRuns
 	}
-	notices := newTaskwayNotices(registry, agents, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
+	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
 	p.agentRuns.tellsUnsaved(w.unsavedConversations(st).tell)
 	p.agentRuns.tellsCancelledCalls(w.cancelledCalls(st))
-	p.agentRuns.tellAgain(notices.shorten)
 	if w.taskIssues != nil {
 		p.agentRuns.rereads(w.taskIssues.retryTold)
 	}

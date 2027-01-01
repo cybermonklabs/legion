@@ -3,6 +3,7 @@ package legion
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
@@ -68,7 +69,7 @@ func (s *Server) listOutsideTaskGrants(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if credential.Sees(sourceProject, private) {
+		if access.CredentialCovers(credential, sourceProject, private) {
 			answer.Grants = append(answer.Grants, grant)
 		}
 	}

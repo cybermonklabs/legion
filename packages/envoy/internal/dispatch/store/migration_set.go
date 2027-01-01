@@ -8,32 +8,20 @@ import (
 )
 
 var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
-	set, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
-	if err != nil {
-		return nil, err
-	}
-	if err := pgmigrate.RecordEarlierTexts(set, earlierTexts); err != nil {
-		return nil, err
-	}
-	return set, nil
+	return loadMigrations(migrationFiles, "migrations")
 })
 
-// LoadMigrations is the set of the directory fsys: each file whose earlier text this build lists names that text as
-// applied.
+// LoadMigrations is the set of the directory fsys: each edited file names its first text as applied.
 func LoadMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
-	set, err := pgmigrate.LoadBuilt(fsys, ".")
+	return loadMigrations(fsys, ".")
+}
+
+func loadMigrations(fsys fs.FS, dir string) ([]pgmigrate.Migration, error) {
+	set, err := pgmigrate.LoadBuilt(fsys, dir)
 	if err != nil {
 		return nil, err
 	}
-	texts := earlierTexts
-	texts.Versions = map[int]string{}
-	for i := range set {
-		version := set[i].Version
-		if checksum, ok := earlierTexts.Versions[version]; ok {
-			texts.Versions[version] = checksum
-		}
-	}
-	if err := pgmigrate.RecordEarlierTexts(set, texts); err != nil {
+	if err := pgmigrate.RecordEarlierTexts(set, pgmigrate.EarlierTexts{FirstText: true}); err != nil {
 		return nil, err
 	}
 	return set, nil

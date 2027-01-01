@@ -1,6 +1,7 @@
 load("@gazelle//:def.bzl", "gazelle")
 load("@legion_workspace_packages//:gazelle_paths.bzl", "GAZELLE_PATHS")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:test_pipeline.bzl", "part_names", "parts_suite")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_gazelle_test", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
@@ -328,12 +329,12 @@ _CI_REQUIRED_GUARDS_PARTS = 4
 
 # keep
 [tool_harness_test(
-    name = "ci_required_guards_test_shard_%d" % part,
+    name = name,
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "--part",
-        "%d/%d" % (part, _CI_REQUIRED_GUARDS_PARTS),
+        "%d/%d" % (number, _CI_REQUIRED_GUARDS_PARTS),
         ".github/scripts",
         "ci_selector_guards_test",
     ],
@@ -343,21 +344,15 @@ _CI_REQUIRED_GUARDS_PARTS = 4
     ],
     tags = ["block-network"],
     tools = ["git"],
-) for part in range(
+) for number, name in enumerate(
+    part_names("ci_required_guards_test", _CI_REQUIRED_GUARDS_PARTS),
     1,
-    _CI_REQUIRED_GUARDS_PARTS + 1,
 )]
 
 # keep
-test_suite(
-    name = "ci_required_guards_test",
-    tests = [
-        ":ci_required_guards_test_shard_%d" % part
-        for part in range(
-            1,
-            _CI_REQUIRED_GUARDS_PARTS + 1,
-        )
-    ],
+parts_suite(
+    "ci_required_guards_test",
+    _CI_REQUIRED_GUARDS_PARTS,
 )
 
 # keep
@@ -440,11 +435,15 @@ tool_harness_test(
         "train_medium_pr_test",
     ],
     data = [
+        ".github/scripts/train-medium.sh",
         ".github/scripts/train-medium-pr.py",
         ".github/scripts/train_medium_pr_test.py",
     ],
     tags = ["block-network"],
-    tools = ["git"],
+    tools = [
+        "git",
+        "tar",
+    ],
 )
 
 # keep
@@ -806,6 +805,7 @@ tool_harness_test(
     data = [
         ".github/scripts/release-bump.sh",
         ".github/scripts/release-current-source.sh",
+        ".github/scripts/release-pack-decision.sh",
         ".github/scripts/release-plan.sh",
         ".github/scripts/release-rollback-target.sh",
     ],
@@ -813,6 +813,7 @@ tool_harness_test(
         "changie",
         "git",
         "jq",
+        "tar",
     ],
 )
 
