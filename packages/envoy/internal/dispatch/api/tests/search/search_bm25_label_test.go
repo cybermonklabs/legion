@@ -30,6 +30,7 @@ func newLabelWorld(t *testing.T) *store.Store {
 	for i := 1; i < labelCrowd; i++ {
 		testserver.CreateProjectIssue(t, handler, "OTHER", fmt.Sprintf("Orrery crowd %d", i), fmt.Sprintf("Orrery number %d of the crowd.", i))
 	}
+	apitest.CreateInteractionIssue(t, handler, "THIRD", "Orrery museum", "The museum's orrery.")
 	testserver.AwaitBackgroundWrites(t, served)
 	apitest.DrainSearchItems(t, context.Background(), database)
 	return database
