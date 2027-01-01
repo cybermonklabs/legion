@@ -531,12 +531,17 @@ func (s sandboxAfterTaskFind) Probe(_ context.Context, loc runtime.Locator) (run
 
 func TestSandboxRetriesAnUnansweredStartAfterItsPodDisappears(t *testing.T) {
 	t.Parallel()
-	runSandboxPacedStart(t, false)
+	runSandboxPacedStart(t, "disconnected")
 }
 
 func TestSandboxRetriesAnOldLaunchersRefusalOnTheSamePod(t *testing.T) {
 	t.Parallel()
-	runSandboxPacedStart(t, true)
+	runSandboxPacedStart(t, "refused")
+}
+
+func TestSandboxRetriesAStartThatTimedOutBeforeTheLauncherRefusedIt(t *testing.T) {
+	t.Parallel()
+	runSandboxPacedStart(t, "timed_out")
 }
 
 func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
@@ -633,8 +638,9 @@ func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
 	cluster.requireServed(t)
 }
 
-func runSandboxPacedStart(t *testing.T, refused bool) {
+func runSandboxPacedStart(t *testing.T, outcome string) {
 	t.Helper()
+	refused, timedOut := outcome == "refused", outcome == "timed_out"
 	ctx := t.Context()
 	repo := ghrepo.MustParse("acme/widgets")
 	definition := dispatch.WorkflowTask{ID: "build", Agent: "implementer", Role: "implementer", Type: "production",
@@ -658,10 +664,17 @@ func runSandboxPacedStart(t *testing.T, refused bool) {
 	if refused {
 		peer = implementerOrderPeer{refuse: 1}
 	}
+	stopped := make(chan uint64, 1)
+	if timedOut {
+		peer = implementerOrderPeer{refuseOnStop: 1, stopped: stopped}
+	}
 	cluster.onPodReady = func(name, uid string, roles map[string]string) {
 		if key := roles[string(claim.RoleImplementer)]; key != "" {
 			go func() {
 				_ = serveImplementerOrders(ctx, pods, name, uid, key, starts, peer)
+				if timedOut && ctx.Err() == nil {
+					_ = serveImplementerOrders(ctx, pods, name, uid, key, starts, implementerOrderPeer{})
+				}
 			}()
 		}
 	}
@@ -681,6 +694,18 @@ func runSandboxPacedStart(t *testing.T, refused bool) {
 	if firstErr == nil || errors.Is(firstErr, runtime.ErrNoProcessStarted) != refused || errors.Is(firstErr, runtime.ErrTaskPreparation) {
 		t.Fatalf("first Start returned %v, want failure with no-process proof %t", firstErr, refused)
 	}
+	if timedOut {
+		if !errors.Is(firstErr, context.DeadlineExceeded) {
+			t.Fatalf("the Start returned %v, want its deadline to elapse before the refusal", firstErr)
+		}
+		if got := testwait.Receive(t, "the launcher to answer the old Start when its Stop arrives", stopped); got != 1 {
+			t.Fatalf("Stop named generation %d, want 1", got)
+		}
+		testwait.Eventually(t, "an accepted launcher to account for the old generation", func() bool {
+			_, found, err := pods.FindTaskProcess(ctx, worker, 1)
+			return !found && err == nil
+		})
+	}
 	firstStart := testwait.Receive(t, "the first Start", starts)
 	before := p.launch()
 	if before.PreparedPod == nil || before.PreparedPod.Sandbox == nil || before.ProcessLocator != nil ||
@@ -690,7 +715,7 @@ func runSandboxPacedStart(t *testing.T, refused bool) {
 	}
 	p.nextPacedRead(p.dispatch.asked())
 	podUID := before.PreparedPod.Sandbox.PodUID
-	if !refused {
+	if !refused && !timedOut {
 		held := p.launch()
 		if held.BindingID != before.BindingID || held.ProcessGeneration != before.ProcessGeneration || len(starts) != 0 {
 			t.Fatalf("a retry while the original pod was alive left launch %+v and sent %d more Start frames", held, len(starts))
@@ -709,9 +734,9 @@ func runSandboxPacedStart(t *testing.T, refused bool) {
 	after := p.launch()
 	if after.BindingID != before.BindingID || after.ProcessGeneration != firstStart.Generation+1 ||
 		after.ProcessLocator == nil || after.ProcessLocator.Sandbox == nil ||
-		(after.ProcessLocator.Sandbox.PodUID == podUID) != refused || len(starts) != 1 {
+		(after.ProcessLocator.Sandbox.PodUID == podUID) != (refused || timedOut) || len(starts) != 1 {
 		t.Fatalf("after the paced retry, launch = %+v and new Start frames = %d, want the same binding and one new process, reuse pod %t",
-			after, len(starts), refused)
+			after, len(starts), refused || timedOut)
 	}
 	next := <-starts
 	c, found, err := p.st.ReadClaim(ctx, worker)
@@ -750,12 +775,14 @@ func readImplementerOrder(ctx context.Context, pods *sandbox.Runtime, pod, uid, 
 }
 
 type implementerOrderPeer struct {
-	launcherID string
-	state      shimwire.LauncherState
-	loseReply  uint64
-	refuse     uint64
-	onStart    func() error
-	onConnect  func(*shimwire.Writer)
+	launcherID   string
+	state        shimwire.LauncherState
+	loseReply    uint64
+	refuse       uint64
+	refuseOnStop uint64
+	stopped      chan<- uint64
+	onStart      func() error
+	onConnect    func(*shimwire.Writer)
 }
 
 func serveImplementerOrders(ctx context.Context, pods *sandbox.Runtime, pod, uid, key string, starts chan<- shimwire.LauncherStart, options implementerOrderPeer) error {
@@ -793,6 +820,7 @@ func serveImplementerOrders(ctx context.Context, pods *sandbox.Runtime, pod, uid
 		options.onConnect(write)
 	}
 	read := shimwire.NewReader(peer)
+	var waiting *shimwire.LauncherStart
 	for {
 		line, err := read.ReadLine()
 		if err != nil {
@@ -816,6 +844,10 @@ func serveImplementerOrders(ctx context.Context, pods *sandbox.Runtime, pod, uid
 			if command.Generation == options.loseReply {
 				return nil
 			}
+			if command.Generation == options.refuseOnStop {
+				waiting = &command
+				continue
+			}
 			if command.Generation == options.refuse {
 				if err := write.WriteFrame(shimwire.LauncherStartResult{ID: command.ID, Error: "could not write launch files"}); err != nil {
 					return err
@@ -834,6 +866,15 @@ func serveImplementerOrders(ctx context.Context, pods *sandbox.Runtime, pod, uid
 				return err
 			}
 		case shimwire.LauncherStop:
+			if waiting != nil && waiting.Generation == command.Generation {
+				refusal := shimwire.LauncherStartResult{ID: waiting.ID, Error: "the report of the run before has no answer yet",
+					WaitsFor: "the report of the run before", Disposition: shimwire.StartNotStarted}
+				if err := write.WriteFrame(refusal); err != nil {
+					return err
+				}
+				waiting = nil
+				options.stopped <- command.Generation
+			}
 			if err := write.WriteFrame(shimwire.LauncherStopResult{ID: command.ID, OK: true}); err != nil {
 				return err
 			}

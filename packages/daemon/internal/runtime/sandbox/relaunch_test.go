@@ -1526,7 +1526,7 @@ func TestALaunchThatFailsAfterRunningLeavesItsSandboxSuspended(t *testing.T) {
 		s, err := g.r.storedSandbox(name)
 		return err == nil && s != nil && s.mode() == modeRunning
 	})
-	awaitArmedAt(t, fc, "the launch's wait for its new pod", fc.Now().Add(g.r.bootTimeout), nil)
+	awaitArmedAt(t, fc, "the launch's new pod recheck", fc.Now().Add(recheckInterval), nil)
 	fc.Advance(g.r.bootTimeout)
 	if err := testwait.Receive(t, "the launch", result); err == nil || !strings.Contains(err.Error(), "wait for its new pod") {
 		t.Fatalf("Spawn: %v, want the new pod's timeout", err)
@@ -1549,19 +1549,31 @@ func TestFailedNativeLaunchOnlySuspendsItsOwnRunningSandbox(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fc := clocktest.New(rigNow)
-			g := newRig(t, nil, withOptions(func(o *Options) { o.BootTimeout = 300 * time.Millisecond }))
-			g.r.clock = fc
-			g.setHold(true)
-			g.dyn.PrependReactor("patch", "sandboxes", fenceSandboxMergePatches(g))
 			spec := workerSpec(t)
 			spec.TaskScope = true
 			spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
 				return errors.New("the fixture holds creation of the Pod")
 			}
 			name := SandboxName(spec.Claim)
+			suspended := sandboxObject(t, name, "uid-sandbox-suspended", modeSuspended, claimLabels(spec.Role),
+				metav1.Condition{Type: conditionSuspended, Status: metav1.ConditionTrue, ObservedGeneration: 2,
+					LastTransitionTime: metav1.NewTime(rigNow), Reason: "PodTerminated"})
+			g := newRig(t, []k8sruntime.Object{suspended}, withOptions(func(o *Options) { o.BootTimeout = 300 * time.Millisecond }))
+			g.r.clock = fc
+			g.setHold(true)
+			g.dyn.PrependReactor("patch", "sandboxes", fenceSandboxMergePatches(g))
 			result := make(chan error, 1)
 			go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
-			awaitArmedAt(t, fc, "the native launch's wait for its new Pod", fc.Now().Add(g.r.bootTimeout), nil)
+			g.eventually("the store to hold the Running Sandbox", func() bool {
+				select {
+				case err := <-result:
+					t.Fatalf("native launch returned before its Sandbox was Running: %v", err)
+				default:
+				}
+				s, err := g.r.storedSandbox(name)
+				return err == nil && s != nil && s.mode() == modeRunning
+			})
+			awaitArmedAt(t, fc, "the native launch's new Pod recheck", fc.Now().Add(recheckInterval), nil)
 			running := g.sandbox(name)
 			if running.mode() != modeRunning || running.ResourceVersion == "" {
 				t.Fatalf("the native launch did not write a versioned Running Sandbox: %+v", running)
@@ -1628,7 +1640,7 @@ func TestALaunchThatWaitsOutItsPodSaysWhatTheSandboxReports(t *testing.T) {
 		ready := s.condition(conditionReady)
 		return ready != nil && ready.Status == blocked.Status && ready.Reason == blocked.Reason
 	})
-	awaitArmedAt(t, fc, "the launch's wait for its new pod", fc.Now().Add(g.r.bootTimeout), nil)
+	awaitArmedAt(t, fc, "the launch's new pod recheck", fc.Now().Add(recheckInterval), nil)
 	fc.Advance(g.r.bootTimeout)
 
 	err := testwait.Receive(t, "the launch", result)
