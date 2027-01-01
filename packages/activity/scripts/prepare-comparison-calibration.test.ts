@@ -39,7 +39,7 @@ function fixture() {
     );
   }
   recordInputs();
-  const config = join(root, "config.json");
+  let runs = 0;
   const pool = {
     name: "example",
     sessionHours: [paths.sessionHours],
@@ -81,10 +81,12 @@ function fixture() {
     join(main, "lib75.ts"),
     "export function changeShare() { throw new Error('No window.'); }"
   );
-  function run(studyRoot = root, replace = "") {
+  // Each run writes its own configuration file, so two runs can go at once.
+  async function run(studyRoot = root, replace = "") {
     const configText = JSON.stringify({ pools: [pool] });
+    const config = join(root, `config-${runs++}.json`);
     writeFileSync(config, configText);
-    const result = Bun.spawnSync({
+    const child = Bun.spawn({
       cmd: [
         process.execPath,
         join(import.meta.dir, "prepare-comparison-calibration.ts"),
@@ -97,48 +99,54 @@ function fixture() {
       stdout: "pipe",
       stderr: "pipe",
     });
-    return { status: result.exitCode, stderr: result.stderr.toString() };
+    const [status, , stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    return { status, stderr };
   }
   return { root, main, paths, pool, recordInputs, run };
 }
 
-test("refuses substituted issue data under an unchanged manifest", () => {
+test("refuses substituted issue data under an unchanged manifest", async () => {
   const { root, main, run } = fixture();
-  expect(run().status).toBe(0);
   const substitute = join(root, "substitute");
   mkdirSync(join(substitute, "data"), { recursive: true });
   symlinkSync(main, join(substitute, "main"));
   writeFileSync(join(substitute, "data/issues-example.tsv"), "2\n");
-  const result = run(substitute);
+  // The unchanged study and the substitute are read at once: the row waits for one process start.
+  const [unchanged, result] = await Promise.all([run(), run(substitute)]);
+  expect(unchanged.status).toBe(0);
   expect(result.status).not.toBe(0);
   expect(result.stderr).toMatch(/manifest.*issues/i);
 });
 
 test.each(["sessionHours", "members", "toolwork", "toolstate", "merges"] as const)(
   "refuses an unlisted configured %s path even when its bytes match a listed file",
-  (kind) => {
+  async (kind) => {
     const { root, pool, run } = fixture();
     const other = join(root, "other.tsv");
     writeFileSync(other, "1\n");
     if (kind === "merges") pool.merges = other;
     else pool[kind] = [other];
-    const result = run();
+    const result = await run();
     expect(result.status).not.toBe(0);
     expect(result.stderr).toMatch(new RegExp(`manifest.*${kind}`, "i"));
   }
 );
 
-test("refuses unlisted merge attribution when the archive loader would read it", () => {
+test("refuses unlisted merge attribution when the archive loader would read it", async () => {
   const { recordInputs, run } = fixture();
   recordInputs("merge-credit");
-  const result = run();
+  const result = await run();
   expect(result.status).not.toBe(0);
   expect(result.stderr).toMatch(/manifest.*merge-credit/i);
 });
 
-test("reads the verified issue bytes if the source changes before the loader opens it", () => {
+test("reads the verified issue bytes if the source changes before the loader opens it", async () => {
   const { root, paths, run } = fixture();
-  const result = run(root, paths.issues);
+  const result = await run(root, paths.issues);
   expect(readFileSync(paths.issues, "utf8")).toBe("2\n");
   expect(result.status).toBe(0);
   expect(result.stderr).toContain('"issue_counts":{"lines":1,');
