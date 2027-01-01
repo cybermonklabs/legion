@@ -365,10 +365,9 @@ describe("the dispatch command surface", () => {
       "task start",
       "declare-wait",
       "report",
-      "plan-register",
+      "plan register",
       "task take",
-      "request-close",
-      "start-state",
+      "issue close",
     ]);
     const names = [...dispatchToolSpecs.map((spec) => commandName(spec.name)), ...outside];
     const rows = commandsHelp(hostlessTools)

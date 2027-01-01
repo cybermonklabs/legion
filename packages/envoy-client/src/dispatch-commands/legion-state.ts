@@ -1,0 +1,61 @@
+import type { IssueReadV2 } from "@legion/contracts/dispatch-api-v2";
+
+type LegionState = NonNullable<NonNullable<IssueReadV2["legion"]>["state"]>;
+
+export function legionLines(read: IssueReadV2 | string): readonly string[] {
+  if (typeof read === "string") return [`Legion: ${read}`];
+  const { legion, start_wait: wait } = read;
+  if (wait !== undefined) return [`Legion: has not started it: ${startWait(read, wait)}`];
+  if (legion === undefined || !legion.configured) return [];
+  if (legion.state !== null) return [`Legion: ${standing(legion.state)}`];
+  return read.status === "todo"
+    ? ["Legion: no record. It starts an issue in todo that has the label `legion`."]
+    : [];
+}
+
+function startWait(read: IssueReadV2, wait: NonNullable<IssueReadV2["start_wait"]>): string {
+  const state = read.legion?.state ?? undefined;
+  const reason = read.start_hold_reason;
+  switch (wait) {
+    case "daemon_not_configured":
+      return "the project has no Legion daemon";
+    case "daemon_unreachable": {
+      const error = read.legion?.read?.error ?? undefined;
+      return `Dispatch cannot read the project's Legion daemon${error === undefined ? "" : `: ${error}`}`;
+    }
+    case "dependency":
+      return (state && blockers(state)) ?? "it waits for its blockers";
+    case "capacity":
+      return (state && line(state)) ?? "it waits for a free place";
+    case "approval":
+      return "it waits for the approval of its tree's design";
+    case "held":
+      return `the daemon holds it${reason === undefined ? "" : ` (${reason})`}`;
+    case "awaiting_daemon":
+      return "the daemon has reported no start and no wait yet";
+  }
+}
+
+function standing(state: LegionState): string {
+  const { waiting_on: on } = state;
+  return [
+    `phase ${state.phase} since ${state.phase_since}`,
+    blockers(state),
+    line(state),
+    on === null
+      ? undefined
+      : `it waits for ${on.kind}${on.ask === undefined ? "" : ` (ask ${on.ask})`}`,
+  ]
+    .filter((part) => part !== undefined)
+    .join("; ");
+}
+
+function blockers({ blocked_by: keys }: LegionState): string | undefined {
+  return keys === null || keys.length === 0 ? undefined : `it waits for ${keys.join(", ")}`;
+}
+
+function line({ waiting_line: at }: LegionState): string | undefined {
+  return at === null
+    ? undefined
+    : `it waits for a free place, as number ${at.place} of ${at.length} in the line`;
+}

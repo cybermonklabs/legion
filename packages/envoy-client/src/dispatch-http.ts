@@ -144,6 +144,7 @@ import {
   type DeployInput,
   type FinishedIssue,
   type IssueListItemV2,
+  type IssueReadV2,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -2873,6 +2874,13 @@ export class DispatchClient {
 
   async issueCoverage(key: string): Promise<IssueCoverage> {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(key), "coverage"]);
+  }
+
+  async issueLegion(key: string): Promise<IssueReadV2> {
+    return this.#json("GET", ["api", "v2", "issues", await this.#resolveIssue(key)], undefined, {
+      include: "legion",
+      exclude: "artifacts",
+    });
   }
 
   async commentBlocks(id: string): Promise<ItemBlocks> {

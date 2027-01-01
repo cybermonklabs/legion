@@ -5,7 +5,6 @@ import (
 	"crypto/ecdsa"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -94,8 +93,6 @@ func newProofHarness(t *testing.T) (h *harness, opts *Options, taken *int, durin
 	taken, during = new(int), new(func())
 	h, _, _ = newArchitectHarnessGating(t, nil, nil, nil, func(o *Options) {
 		o.DaemonURL = testDaemonURL
-		read := stateOptions(State{Issues: map[string]Issue{"LEGION-209": {Key: "LEGION-209"}}}, nil)
-		o.State, o.StateTransactions = read.State, read.StateTransactions
 		o.TakeTask = func(_ context.Context, _ supervise.Claim, issue, task string, current func() error) (TaskTakeResponse, error) {
 			if *during != nil {
 				(*during)()
@@ -190,32 +187,6 @@ func TestAnArchitectClosesItsRootWithTheKeyOfItsProcess(t *testing.T) {
 	}
 }
 
-func TestAnArchitectReadsTheStateAndTheRecordWithTheKeyOfItsProcess(t *testing.T) {
-	t.Parallel()
-	h, _, _, _ := newProofHarness(t)
-	architect := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
-	agent, stranger := newProvingAgent(t, h), newProvingAgent(t, h)
-	agent.hello(architect.token)
-	for _, path := range []string{"/legion/v1/state", "/legion/v1/issues/LEGION-209/record"} {
-		answer := agent.ask(http.MethodGet, path, nil)
-		if answer.Code != http.StatusOK {
-			t.Fatalf("%s = %d %s, want 200", path, answer.Code, answer.Body)
-		}
-		if !strings.Contains(answer.Body.String(), `"key":"LEGION-209"`) {
-			t.Errorf("%s = %s, want the issue LEGION-209", path, answer.Body)
-		}
-		used := agent.sign(http.MethodGet, path)
-		if answer := h.request(http.MethodGet, path, nil, used); answer.Code != http.StatusOK {
-			t.Fatalf("%s = %d %s, want 200", path, answer.Code, answer.Body)
-		}
-		refused(t, h.request(http.MethodGet, path, nil, used), http.StatusForbidden, "AGENT_PROOF_REFUSED")
-		refused(t, stranger.ask(http.MethodGet, path, nil), http.StatusForbidden, "AGENT_KEY_UNKNOWN")
-		if answer := h.request(http.MethodGet, path, nil, nil); answer.Code != http.StatusForbidden {
-			t.Errorf("%s without a proof or a bearer = %d %s, want 403", path, answer.Code, answer.Body)
-		}
-	}
-}
-
 func TestARouteThatTakesNoProofStillWantsItsGrant(t *testing.T) {
 	t.Parallel()
 	h, _, _, _ := newProofHarness(t)
@@ -223,6 +194,9 @@ func TestARouteThatTakesNoProofStillWantsItsGrant(t *testing.T) {
 	agent := newProvingAgent(t, h)
 	agent.hello(architect.token)
 	refused(t, agent.ask(http.MethodPost, "/legion/v1/signoff", map[string]string{"issue": "LEGION-209"}), http.StatusBadRequest, "MISSING_FIELD")
+	if answer := agent.ask(http.MethodGet, "/legion/v1/state", nil); answer.Code != http.StatusForbidden {
+		t.Errorf("the state with a proof alone = %d %s, want 403", answer.Code, answer.Body)
+	}
 }
 
 func TestOnlyAnArchitectsKeyOpensTheArchitectsRoutes(t *testing.T) {
@@ -258,6 +232,28 @@ func TestAProcessThatWasReplacedGetsNothingWithItsKey(t *testing.T) {
 		t.Fatalf("take of the new process = %d %s, want 200", answer.Code, answer.Body)
 	}
 	wantTakes(t, taken, 2)
+}
+
+func TestAnArchitectWhoseWorkEndedGetsNothingWithItsKey(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, issue, set string }{
+		{"its root closed done and lingers", "LEGION-208", "phase = 'done', status = 'done', dispatch_status = 'done', linger_until = $2"},
+		{"its own issue left the workflow", "LEGION-209", "phase = 'done', status = 'done', dispatch_status = 'done', moved_at = $2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, _, taken, _ := newProofHarness(t)
+			architect := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
+			agent := newProvingAgent(t, h)
+			agent.hello(architect.token)
+			if answer := agent.ask(http.MethodPost, taskTakePath, takeBuild); answer.Code != http.StatusOK {
+				t.Fatalf("take = %d %s, want 200", answer.Code, answer.Body)
+			}
+			setIssueColumns(t, h, tc.issue, tc.set, time.Now().Add(time.Hour))
+			refused(t, agent.ask(http.MethodPost, taskTakePath, takeBuild), http.StatusForbidden, "INVALID_SESSION_SECRET")
+			wantTakes(t, taken, 1)
+		})
+	}
 }
 
 func TestAProcessThatIsReplacedDuringItsRequestChangesNothing(t *testing.T) {

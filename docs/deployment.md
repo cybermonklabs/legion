@@ -1135,8 +1135,9 @@ A retro that a plan defines follows the role of its type.
 A role of a type that the deployment defines runs on Oh My Pi.
 
 On Kubernetes, the architect in `acp_roles` needs `runtime.kubernetes.agent_secrets`.
-Its agent registers a plan, takes a task of another issue, asks for the close of its issue and reads why an issue does not start with `dispatch plan-register`, `dispatch task take`, `dispatch request-close` and `dispatch start-state`.
-Each of these commands signs its request to the daemon with the key of the agent's own process, and the daemon finds the agent by that key.
+Its agent registers a plan, takes a task of another issue and asks for the close of its issue with `dispatch plan register`, `dispatch task take` and `dispatch issue close`.
+`dispatch read --issue` shows it why an issue does not start.
+Each of the first three commands signs its request to the daemon with the key of the agent's own process, and the daemon finds the agent by that key.
 Under tmux the launcher in the agent's pane makes that key at each start and keeps it in the agent's own Claude Code directory.
 
 ## The full run of `main`

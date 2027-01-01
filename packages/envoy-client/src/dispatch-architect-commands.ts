@@ -10,9 +10,8 @@ import {
 import { z } from "zod";
 import {
   ARCHITECT_COMMANDS,
+  ISSUE_CLOSE_COMMAND,
   PLAN_REGISTER_COMMAND,
-  REQUEST_CLOSE_COMMAND,
-  START_STATE_COMMAND,
   TASK_TAKE_COMMAND,
 } from "./dispatch-architect-command-list";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
@@ -39,9 +38,9 @@ export interface ArchitectCommandIo {
 }
 
 interface DaemonRequest {
-  readonly method: "GET" | "POST";
+  readonly method: "POST";
   readonly path: string;
-  readonly body?: Readonly<Record<string, unknown>>;
+  readonly body: Readonly<Record<string, unknown>>;
 }
 
 class NotDone extends Error {}
@@ -57,20 +56,8 @@ const FLAGS: Readonly<
     optional: ["cancellations", "transfers", "archives"],
   },
   [TASK_TAKE_COMMAND]: { required: ["issue", "task"], optional: [] },
-  [REQUEST_CLOSE_COMMAND]: { required: ["issue", "reason"], optional: [] },
-  [START_STATE_COMMAND]: { required: ["issue"], optional: [] },
+  [ISSUE_CLOSE_COMMAND]: { required: ["issue", "reason"], optional: [] },
 };
-
-const StartStates = z.object({
-  issues: z.record(
-    z.string(),
-    z.object({
-      phase: z.string().optional(),
-      status: z.string().optional(),
-      why: z.object({ state: z.string().optional(), reason: z.string().optional() }).optional(),
-    })
-  ),
-});
 
 export function architectCommand(argv: readonly string[]): ArchitectCommand | undefined {
   return ARCHITECT_COMMANDS.find(({ name }) =>
@@ -202,14 +189,12 @@ function requestOf(
         path: "/legion/v1/tasks/take",
         body: { issue, task: flags["task"] },
       };
-    case REQUEST_CLOSE_COMMAND:
+    case ISSUE_CLOSE_COMMAND:
       return {
         method: "POST",
         path: "/legion/v1/roots/close",
         body: { issue, reason: flags["reason"] },
       };
-    case START_STATE_COMMAND:
-      return { method: "GET", path: "/legion/v1/state" };
   }
 }
 
@@ -250,9 +235,7 @@ async function askDaemon(
   const deadline = now() + RESTART_MS;
   const uncertain = (error: unknown) =>
     new NotDone(
-      request.method === "GET"
-        ? `the Legion daemon gave no answer: ${messageFor(error)}. Run the command again.`
-        : `the Legion daemon gave no answer: ${messageFor(error)}. It may have done it. Read ${flags["issue"]} in Dispatch before you run the command again.`
+      `the Legion daemon gave no answer: ${messageFor(error)}. It may have done it. Read ${flags["issue"]} in Dispatch before you run the command again.`
     );
   let nonce: string | undefined;
   let late = "did not answer in time";
@@ -271,9 +254,9 @@ async function askDaemon(
         signal: AbortSignal.timeout(ANSWER_MS),
         headers: {
           DPoP: proof,
-          ...(request.body && { "Content-Type": "application/json" }),
+          "Content-Type": "application/json",
         },
-        ...(request.body && { body: JSON.stringify(request.body) }),
+        body: JSON.stringify(request.body),
       });
     } catch (error) {
       if (!neverSent(error)) throw uncertain(error);
@@ -339,27 +322,10 @@ function answerText(command: ArchitectCommand, flags: Flags, answer: unknown): s
       const taken = read(LegionTaskTakeResponse, answer, issue);
       return `Your team has the task ${taken.task} of ${taken.issue} now, in attempt ${taken.attempt}. The task and its result stay on ${taken.issue}.`;
     }
-    case REQUEST_CLOSE_COMMAND:
+    case ISSUE_CLOSE_COMMAND:
       read(LegionEmptyResponse, answer, issue);
       return `The request to close ${issue} is saved. Dispatch closes the issue if nothing holds it open. Otherwise you get the reason as a message.`;
-    case START_STATE_COMMAND:
-      return startState(issue, answer);
   }
-}
-
-function startState(issue: string, answer: unknown): string {
-  const held = read(StartStates, answer, issue).issues[issue];
-  if (held === undefined) {
-    return `Legion has no record of ${issue}. It learns of an issue when the issue has the label \`legion\` and the status \`todo\`.`;
-  }
-  const at = [
-    held.phase === undefined ? "" : `phase ${held.phase}`,
-    held.status === undefined ? "" : `status ${held.status}`,
-  ].filter((part) => part !== "");
-  const where = `${issue}${at.length === 0 ? "" : ` (${at.join(", ")})`}`;
-  const { why } = held;
-  if (why?.reason === undefined) return `${where}: Legion records nothing that holds it back.`;
-  return `${where}: ${why.state === undefined ? "" : `${why.state}: `}${why.reason}`;
 }
 
 function read<T>(

@@ -523,7 +523,7 @@ async function planOwner(key: string): Promise<Response | undefined> {
   return failure(
     409,
     "ISSUE_ALREADY_RELEASED",
-    `${key} is ${unrecorded.status} in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo`
+    `${key} is ${unrecorded.status} in Dispatch and the daemon holds no record of it; a plan for an issue that the daemon has not recorded is registered only while the issue is triage, backlog, icebox or todo`
   );
 }
 

@@ -19,12 +19,12 @@ func TestABootedDaemonReadsAProofThatIsSignedForItsAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	ask := func(nonce string) (api.Failure, string) {
-		const path = "/legion/v1/state"
-		proof, err := ciphertest.SignDPoP(key, http.MethodGet, d.cfg.DaemonURL+path, nonce, "")
+		const path = "/legion/v1/roots/close"
+		proof, err := ciphertest.SignDPoP(key, http.MethodPost, d.cfg.DaemonURL+path, nonce, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, d.base+path, nil)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, d.base+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

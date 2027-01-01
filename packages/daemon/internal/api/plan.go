@@ -89,7 +89,7 @@ type PlanReason struct {
 	Reason string `json:"reason"`
 }
 
-const registerPlanRoute = "register_plan"
+const registerPlanRoute = "plan registration"
 
 const OwnerPlanContract = 219
 
@@ -228,7 +228,7 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credent
 		return 0, nil, false
 	}
 	if recorded != nil {
-		if notOwned, owns := s.ownsPlanOf(w, r, grant, *recorded, "register_plan"); !owns {
+		if notOwned, owns := s.ownsPlanOf(w, r, grant, *recorded, registerPlanRoute); !owns {
 			return 0, notOwned, false
 		}
 		var reenters bool
@@ -264,7 +264,7 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credent
 		return 0, nil, true
 	}
 	s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf(
-		"%s is %s in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo",
+		"%s is %s in Dispatch and the daemon holds no record of it; a plan for an issue that the daemon has not recorded is registered only while the issue is triage, backlog, icebox or todo",
 		issue, shown.Status))
 	return 0, nil, false
 }

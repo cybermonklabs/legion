@@ -760,7 +760,7 @@ func TestARegistrationWhoseReadOfThePlanInForceFailsRecordsNothing(t *testing.T)
 	d.giveAuthoredPlan(planDoc, 1, authoredPlanBlock("a", "implementer"))
 	d.snapshotErr = errors.New("the workflow read failed")
 	refusedSaying(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED",
-		"Dispatch read of "+typedPlanIssue+" failed (GET /api/v2/issues/"+typedPlanIssue+"/workflow: no further detail is available); retry register_plan")
+		"Dispatch read of "+typedPlanIssue+" failed (GET /api/v2/issues/"+typedPlanIssue+"/workflow: no further detail is available); retry plan registration")
 	if len(d.requests) != 0 || d.snapshots[typedPlanIssue] != nil {
 		t.Fatalf("a failed workflow read reached selection: %+v", d.requests)
 	}
@@ -901,7 +901,7 @@ func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 		t.Helper()
 		before := logs.Len()
 		refusal := refused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED")
-		for _, part := range append([]string{planDoc + " at version 1", "retry", "register_plan"}, causes...) {
+		for _, part := range append([]string{planDoc + " at version 1", "retry", "plan registration"}, causes...) {
 			if !strings.Contains(refusal, part) {
 				t.Errorf("the refusal %q does not name %q", refusal, part)
 			}
@@ -1160,12 +1160,12 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 				requireRegisteredPlan(t, answer, 1)
 				assertNoPositionalRegistration(t, h, facts, issue)
 				warnings := logged.lines("level=WARN")
-				if len(warnings) != 1 || !strings.Contains(warnings[0], "register_plan") || !regexp.MustCompile(issueCause).MatchString(warnings[0]) {
+				if len(warnings) != 1 || !strings.Contains(warnings[0], "plan registration") || !regexp.MustCompile(issueCause).MatchString(warnings[0]) {
 					t.Errorf("warnings = %q, want one with the failed ownership GET and its 503 status", warnings)
 				}
 				return
 			}
-			want := []string{`\bregister_plan\b`, issueCause}
+			want := []string{`\bplan registration\b`, issueCause}
 			if row.listStatus != http.StatusOK {
 				want = append(want, regexp.QuoteMeta(listRead)+`[^0-9]*\b502\b`)
 			}
@@ -1729,7 +1729,7 @@ func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-404", childDoc, 1), http.StatusNotFound, "ISSUE_NOT_FOUND",
 		"LEGION-404 is not a Dispatch issue")
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-211", childDoc, 1), http.StatusConflict, "ISSUE_ALREADY_RELEASED",
-		"LEGION-211 is in_progress in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo")
+		"LEGION-211 is in_progress in Dispatch and the daemon holds no record of it; a plan for an issue that the daemon has not recorded is registered only while the issue is triage, backlog, icebox or todo")
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-500", childDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
 		"issue is outside the architect tree")
 

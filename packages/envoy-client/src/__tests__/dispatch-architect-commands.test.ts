@@ -111,7 +111,7 @@ async function run(
 
 const WRITES = [
   {
-    argv: ["plan-register", "--issue", "ACME-1", "--document", DOCUMENT, "--version", "3"],
+    argv: ["plan", "register", "--issue", "ACME-1", "--document", DOCUMENT, "--version", "3"],
     path: "/legion/v1/plans/register",
     body: { issue: "ACME-1", artifactId: DOCUMENT, version: 3 },
     answer: { plan: { version: 3, tasks: [{ id: "build", role: "implementer", steps: [] }] } },
@@ -125,7 +125,7 @@ const WRITES = [
     says: "Your team has the task plan of ACME-2 now, in attempt attempt-7.",
   },
   {
-    argv: ["request-close", "--issue", "ACME-1", "--reason", "All its work is merged."],
+    argv: ["issue", "close", "--issue", "ACME-1", "--reason", "All its work is merged."],
     path: "/legion/v1/roots/close",
     body: { issue: "ACME-1", reason: "All its work is merged." },
     answer: {},
@@ -137,9 +137,10 @@ describe("the architect's commands at the Legion daemon", () => {
   test("an agent of a pane signs with the key file that its launcher names", async () => {
     const key = launcherKey();
     const { url, received } = daemon(() => Response.json({}));
-    const ran = await run(["request-close", "--issue", "ACME-1", "--reason", "moot"], {
+    const ran = await run(["issue", "close", "--issue", "ACME-1", "--reason", "moot"], {
       LEGION_DAEMON_URL: url,
       LEGION_PROCESS_KEY_FILE: join(key.dir, "key.pem"),
+      AGENT_SECRETS_KEY_DIR: launcherKey().dir,
     });
     expect(ran).toMatchObject({ code: 0, err: "" });
     expect(received.at(-1)?.signedBy).toBe(key.holder);
@@ -147,7 +148,7 @@ describe("the architect's commands at the Legion daemon", () => {
 
   test("a key file that is not there is named, and no request is sent", async () => {
     const { url, received } = daemon(() => Response.json({}));
-    const ran = await run(["request-close", "--issue", "ACME-1", "--reason", "moot"], {
+    const ran = await run(["issue", "close", "--issue", "ACME-1", "--reason", "moot"], {
       LEGION_DAEMON_URL: url,
       LEGION_PROCESS_KEY_FILE: join(launcherKey().dir, "gone.pem"),
     });
@@ -157,7 +158,7 @@ describe("the architect's commands at the Legion daemon", () => {
   });
 
   for (const { argv, path, body, answer, says } of WRITES) {
-    test(`${argv[0]} signs its request with the key of its process and the daemon's nonce`, async () => {
+    test(`${argv[0]} ${argv[1]} signs its request with the key of its process and the daemon's nonce`, async () => {
       const key = launcherKey();
       const { url, received } = daemon(() => Response.json(answer));
       const ran = await run(argv, { LEGION_DAEMON_URL: url, AGENT_SECRETS_KEY_DIR: key.dir });
@@ -173,7 +174,7 @@ describe("the architect's commands at the Legion daemon", () => {
       expect(received[0]?.proof["jti"]).not.toBe(received[1]?.proof["jti"]);
     });
 
-    test(`${argv[0]} repeats the daemon's refusal and its code`, async () => {
+    test(`${argv[0]} ${argv[1]} repeats the daemon's refusal and its code`, async () => {
       const { url, received } = daemon(() =>
         Response.json(
           { code: "ARCHITECT_REQUIRED", error: "this agent is the tester" },
@@ -189,7 +190,7 @@ describe("the architect's commands at the Legion daemon", () => {
       expect(received).toHaveLength(2);
     });
 
-    test(`${argv[0]} asks nobody in a dry run, in its help, or without a daemon or a key`, async () => {
+    test(`${argv[0]} ${argv[1]} asks nobody in a dry run, in its help, or without a daemon or a key`, async () => {
       const { url, received } = daemon(() => Response.json(answer));
       const dir = launcherKey().dir;
       const dry = await run([...argv, "--dry-run"], {});
@@ -208,10 +209,19 @@ describe("the architect's commands at the Legion daemon", () => {
     });
   }
 
-  test("plan-register sends the stopped, moved and archived tasks, and refuses a list of another form", async () => {
+  test("plan register sends the stopped, moved and archived tasks, and refuses a list of another form", async () => {
     const { url, received } = daemon(() => Response.json({ plan: { version: 4, tasks: [] } }));
     const env = { LEGION_DAEMON_URL: url, AGENT_SECRETS_KEY_DIR: launcherKey().dir };
-    const argv = ["plan-register", "--issue", "ACME-1", "--document", DOCUMENT, "--version", "4"];
+    const argv = [
+      "plan",
+      "register",
+      "--issue",
+      "ACME-1",
+      "--document",
+      DOCUMENT,
+      "--version",
+      "4",
+    ];
     const cancellations = [{ task: "probe", reason: "The plan no longer needs it." }];
     const ran = await run([...argv, `--cancellations=${JSON.stringify(cancellations)}`], env);
     expect(ran.code).toBe(0);
@@ -237,12 +247,12 @@ describe("the architect's commands at the Legion daemon", () => {
     expect(received).toEqual([]);
   });
 
-  test("plan-register registers the document that a slug names on the issue", async () => {
+  test("plan register registers the document that a slug names on the issue", async () => {
     const { url, received } = daemon(() => Response.json({}));
     const asked: string[][] = [];
     const code = await runArchitectCommand(
-      "plan-register",
-      ["plan-register", "--issue", "ACME-1", "--document", "plan-md", "--version", "2"],
+      "plan register",
+      ["plan", "register", "--issue", "ACME-1", "--document", "plan-md", "--version", "2"],
       { LEGION_DAEMON_URL: url, AGENT_SECRETS_KEY_DIR: launcherKey().dir },
       {
         stdout: () => {},
@@ -276,12 +286,12 @@ describe("the architect's commands at the Legion daemon", () => {
     const { url, received } = daemon(() => Response.json({}));
     const env = { LEGION_DAEMON_URL: url, AGENT_SECRETS_KEY_DIR: launcherKey().dir };
     for (const rest of [["--reason", "--dry-ruun"], ["--reason", "--help=1"], ["--reason"]]) {
-      const refused = await run(["request-close", "--issue", "ACME-1", ...rest], env);
+      const refused = await run(["issue", "close", "--issue", "ACME-1", ...rest], env);
       expect(refused).toMatchObject({ code: 2, out: "" });
       expect(refused.err).toContain("--reason needs a value");
     }
     expect(received).toEqual([]);
-    expect((await run(["request-close", "--issue", "ACME-1", "--reason=--done"], env)).code).toBe(
+    expect((await run(["issue", "close", "--issue", "ACME-1", "--reason=--done"], env)).code).toBe(
       0
     );
     expect(received.at(-1)?.body).toEqual({ issue: "ACME-1", reason: "--done" });
@@ -300,8 +310,8 @@ describe("the architect's commands at the Legion daemon", () => {
     let out = "";
     const sent: { at: number; nonce: unknown }[] = [];
     const code = await runArchitectCommand(
-      "request-close",
-      ["request-close", "--issue", "ACME-1", "--reason", "moot"],
+      "issue close",
+      ["issue", "close", "--issue", "ACME-1", "--reason", "moot"],
       { LEGION_DAEMON_URL: "http://daemon.test", AGENT_SECRETS_KEY_DIR: launcherKey().dir },
       {
         stdout: (text) => {
@@ -390,32 +400,5 @@ describe("the architect's commands at the Legion daemon", () => {
       expect(err).toContain("Read ACME-1 in Dispatch before you run the command again");
       expect(sent).toHaveLength(1);
     }
-  });
-
-  test("start-state reads why an issue does not start, and names one that Legion does not know", async () => {
-    const { url, received } = daemon(() =>
-      Response.json({
-        issues: {
-          "ACME-3": {
-            phase: "admitted",
-            status: "todo",
-            why: { state: "blocked", reason: "ACME-2 blocks it" },
-          },
-          "ACME-4": { phase: "implementing", status: "in_progress" },
-        },
-      })
-    );
-    const env = { LEGION_DAEMON_URL: url, AGENT_SECRETS_KEY_DIR: launcherKey().dir };
-    const read = async (issue: string) => await run(["start-state", "--issue", issue], env);
-    expect(await read("ACME-3")).toEqual({
-      code: 0,
-      out: "ACME-3 (phase admitted, status todo): blocked: ACME-2 blocks it\n",
-      err: "",
-    });
-    expect((await read("ACME-4")).out).toContain("Legion records nothing that holds it back");
-    expect((await read("ACME-9")).out).toContain("Legion has no record of ACME-9");
-    expect(
-      received.every(({ method, path }) => `${method} ${path}` === "GET /legion/v1/state")
-    ).toBe(true);
   });
 });
