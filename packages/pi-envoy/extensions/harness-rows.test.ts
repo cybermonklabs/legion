@@ -1939,6 +1939,57 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
     }
   });
 
+  type WaitingStep = readonly [what: "follow" | "unfollow" | "stop", call: string, topic: string];
+
+  const afterWaiting = async (
+    sessionID: string,
+    followed: readonly string[],
+    steps: readonly WaitingStep[]
+  ) => {
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 174 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      await acted(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: followed })
+      );
+      const opening = listener.holdNext(
+        ({ op, topics }) => op === "subscribe" && topics.includes(FIRST),
+        "before-apply"
+      );
+      const { pending: first } = await subscribe(scheduler, host, "first", [FIRST]);
+      await opening.reached;
+      const calls: Promise<unknown>[] = [first];
+      const stops = new Map<string, AbortController>();
+      for (const [at, [what, call, topic]] of steps.entries()) {
+        if (what === "stop") {
+          stops.get(call)?.abort(new Error("stopped by the person"));
+          await scheduler.settle();
+          continue;
+        }
+        const stop = new AbortController();
+        stops.set(call, stop);
+        const { pending } = await act(scheduler, host, `${what}-${at}`, () =>
+          what === "follow"
+            ? host.tool("envoy_subscribe", { topics: [FIRST, topic] }, stop.signal)
+            : host.tool("envoy_unsubscribe", { topics: [topic] }, stop.signal)
+        );
+        calls.push(pending);
+      }
+      opening.release();
+      await scheduler.settled("the calls", Promise.allSettled(calls));
+      await scheduler.settle();
+      return await seenOf(processes, listener, host, entries, [ISSUE, `${ISSUE}.>`]);
+    } finally {
+      await scheduler.settled("the shutdown", host.shutdown());
+    }
+  };
+
   test.each([
     [
       "stays with a wide follow from after that unfollow",
@@ -1980,49 +2031,145 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
   ] as const)(
     "a topic that an unfollow of its wide form left to a follow which is stopped then %s",
     async (_what, steps, end) => {
-      const sessionID = `ses_rows_heirs_${steps.length}`;
+      const seen = await afterWaiting(`ses_rows_heirs_${steps.length}`, [`${ISSUE}.>`], steps);
+      expect(seen).toEqual({ [ISSUE]: end, [`${ISSUE}.>`]: end });
+    }
+  );
+
+  test("a topic that the agent asked for by name, and unfollowed in a call that waits, ends with the last unfollow of the wide form", async () => {
+    const seen = await afterWaiting(
+      "ses_rows_unasked",
+      [ISSUE, `${ISSUE}.>`],
+      [
+        ["follow", "", `${ISSUE}.>`],
+        ["unfollow", "", `${ISSUE}.>`],
+        ["unfollow", "", ISSUE],
+        ["follow", "wide", `${ISSUE}.>`],
+        ["unfollow", "", `${ISSUE}.>`],
+      ]
+    );
+    expect(seen).toEqual({ [ISSUE]: GONE, [`${ISSUE}.>`]: GONE });
+  });
+
+  test.each(["waits behind it", "comes later"] as const)(
+    "a topic that the agent asked for by name stays where its unfollow is stopped before its turn and one of the wide form %s",
+    async (wideComes) => {
+      const isBehind = wideComes === "waits behind it";
+      const sessionID = `ses_rows_unfollow_stopped_${isBehind}`;
       const listener = createListenerModel();
-      const processes = useSimProcesses(listener, entry, { seed: 174 });
+      const processes = useSimProcesses(listener, entry, { seed: 179 });
       const { scheduler } = processes;
       const entries: unknown[] = [];
       const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
         sessionID,
         entries,
       });
-      try {
-        await acted(scheduler, host, "follow-wide", () =>
-          host.tool("envoy_subscribe", { topics: [`${ISSUE}.>`] })
+      const unfollow = (what: string, topic: string, signal?: AbortSignal) =>
+        act(scheduler, host, what, () =>
+          host.tool("envoy_unsubscribe", { topics: [topic] }, signal)
         );
+      const follow = (what: string, topics: readonly string[]) =>
+        acted(scheduler, host, what, () => host.tool("envoy_subscribe", { topics }));
+      try {
+        await follow("follow", [ISSUE, `${ISSUE}.>`]);
+        const removing = listener.holdNext(({ op }) => op === "unsubscribe", "before-apply");
+        const calls = [(await unfollow("unfollow-wide", `${ISSUE}.>`)).pending];
+        await removing.reached;
+        const stop = new AbortController();
+        const { pending: named } = await unfollow("unfollow-named", ISSUE, stop.signal);
+        if (isBehind) calls.push((await unfollow("unfollow-again", `${ISSUE}.>`)).pending);
+        stop.abort(new Error("stopped by the person"));
+        await scheduler.settle();
+        removing.release();
+        await scheduler.settled("the unfollows", Promise.all(calls));
+        if (!isBehind) {
+          await follow("follow-again", [`${ISSUE}.>`]);
+          const { pending } = await unfollow("unfollow-again", `${ISSUE}.>`);
+          await scheduler.settled("the last unfollow", pending);
+        }
+        const answer = JSON.stringify(await scheduler.settled("the stopped unfollow", named));
+        expect({
+          isStopped: answer.includes("it changed nothing"),
+          ...(await seenOf(processes, listener, host, entries, [ISSUE, `${ISSUE}.>`])),
+        }).toEqual({ isStopped: true, [ISSUE]: STAYS, [`${ISSUE}.>`]: GONE });
+      } finally {
+        await scheduler.settled("the shutdown", host.shutdown());
+      }
+    }
+  );
+
+  test.each([
+    ["ends where that follow is stopped", [["follow", ISSUE]], "stopped", GONE],
+    ["ends where that follow is of the wide form", [["follow", `${ISSUE}.>`]], "stopped", GONE],
+    [
+      "ends where a newer unfollow of the wide form left it to that follow too",
+      [
+        ["follow", ISSUE],
+        ["follow", `${ISSUE}.>`],
+        ["unfollow", `${ISSUE}.>`],
+      ],
+      "stopped",
+      GONE,
+    ],
+    ["stays where that follow is carried out", [["follow", ISSUE]], "carried out", STAYS],
+  ] as const)(
+    "a topic that an unfollow at its turn leaves to a newer follow which still waits %s",
+    async (_what, steps, fate, end) => {
+      const sessionID = `ses_rows_left_${steps.length}_${fate.length}_${steps[0][1].length}`;
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 178 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID,
+        entries,
+      });
+      const unfollow = (what: string, topic: string) =>
+        act(scheduler, host, what, () => host.tool("envoy_unsubscribe", { topics: [topic] }));
+      try {
+        await acted(scheduler, host, "follow", () =>
+          host.tool("envoy_subscribe", { topics: [ISSUE, `${ISSUE}.>`] })
+        );
+        const removing = listener.holdNext(({ op }) => op === "unsubscribe", "before-apply");
+        const { pending: wide } = await unfollow("unfollow-wide", `${ISSUE}.>`);
+        await removing.reached;
+        const { pending: named } = await unfollow("unfollow-named", ISSUE);
+        const registering = listener.holdNext(({ op }) => op === "subscribe", "before-apply");
+        removing.release();
+        await registering.reached;
         const opening = listener.holdNext(
           ({ op, topics }) => op === "subscribe" && topics.includes(FIRST),
           "before-apply"
         );
         const { pending: first } = await subscribe(scheduler, host, "first", [FIRST]);
-        await opening.reached;
-        const calls: Promise<unknown>[] = [first];
-        const stops = new Map<string, AbortController>();
-        for (const [at, [what, call, topic]] of steps.entries()) {
-          if (what === "stop") {
-            stops.get(call)?.abort(new Error("stopped by the person"));
-            await scheduler.settle();
-            continue;
-          }
-          const stop = new AbortController();
-          stops.set(call, stop);
-          const { pending } = await act(scheduler, host, `${what}-${at}`, () =>
-            what === "follow"
-              ? host.tool("envoy_subscribe", { topics: [FIRST, topic] }, stop.signal)
-              : host.tool("envoy_unsubscribe", { topics: [topic] })
-          );
+        const calls: Promise<unknown>[] = [wide, named, first];
+        const stop = new AbortController();
+        for (const [at, [what, topic]] of steps.entries()) {
+          const { pending } =
+            what === "unfollow"
+              ? await unfollow(`unfollow-${at}`, topic)
+              : await act(scheduler, host, `follow-${at}`, () =>
+                  host.tool(
+                    "envoy_subscribe",
+                    { topics: [FIRST, topic] },
+                    at === 0 ? stop.signal : undefined
+                  )
+                );
           calls.push(pending);
         }
+        registering.release();
+        await opening.reached;
+        await scheduler.settle();
+        const savedMeanwhile = savedIn(entries).state?.topics.includes(ISSUE);
+        if (fate === "stopped") stop.abort(new Error("stopped by the person"));
+        await scheduler.settle();
         opening.release();
         await scheduler.settled("the calls", Promise.allSettled(calls));
         await scheduler.settle();
-        expect(await seenOf(processes, listener, host, entries, [ISSUE, `${ISSUE}.>`])).toEqual({
-          [ISSUE]: end,
-          [`${ISSUE}.>`]: end,
-        });
+        expect({
+          savedMeanwhile,
+          ...(await seenOf(processes, listener, host, entries, [ISSUE, `${ISSUE}.>`])),
+        }).toEqual({ savedMeanwhile: false, [ISSUE]: end, [`${ISSUE}.>`]: GONE });
       } finally {
         await scheduler.settled("the shutdown", host.shutdown());
       }

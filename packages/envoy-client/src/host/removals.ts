@@ -102,6 +102,7 @@ export interface TopicTurns {
   isAwaited(topic: string): boolean;
   isAwaitedByName(topic: string): boolean;
   leaveToWaiting(topics: readonly string[]): void;
+  leaveToNewer(topics: readonly string[], asked: number): void;
   leftToWaiting(): readonly string[];
   returned(row: readonly string[]): readonly string[];
 }
@@ -366,6 +367,13 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       for (const topic of topics) {
         for (const { keeps } of open.waiting) keeps.delete(topic);
         for (const { keeps } of standingByName(topic)) keeps.set(topic, turn);
+      }
+    },
+    leaveToNewer(topics, asked) {
+      for (const topic of topics) {
+        const leftAt = Math.max(0, ...[...open.waiting].map(({ keeps }) => keeps.get(topic) ?? 0));
+        if (Math.max(wishFor(topic).followed, leftAt) > asked) continue;
+        for (const { keeps } of standing(topic)) keeps.set(topic, asked);
       }
     },
     leftToWaiting: () =>

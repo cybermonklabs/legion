@@ -11321,19 +11321,24 @@ function installEnvoyToolExecute(
           const ending = ended.filter((subject) => subject !== inbox);
           const turn = topicTurns.remove(ending);
           topicTurns.leaveToWaiting(unasked.filter((topic) => !mayEnd.has(topic)));
+          const names = ending.filter((topic) => followed.unask(topic));
+          let isCarriedOut = false;
           return await inTopicTurns(
             candidates,
             async () => {
               refuseFollow("envoy_unsubscribe");
               if (target !== vars.sessionID)
                 throw new LoggableError("the session changed before unsubscribing");
+              isCarriedOut = true;
               const notices = new Set(registrationState.pluginRoleSubjects());
               const keeps = (subject: string): boolean =>
                 notices.has(subject) || roleTopicFollows.has(subject);
               const followedForRole = ending.filter(keeps);
-              const leaving = ending.filter(
-                (subject) => !topicTurns.isFollowedSince(subject, turn)
-              );
+              const still = new Set(named === undefined ? ending : followed.endedBy(named));
+              const due = ending.filter((subject) => still.has(subject));
+              const leaving = due.filter((subject) => !topicTurns.isFollowedSince(subject, turn));
+              const left = due.filter((subject) => !leaving.includes(subject));
+              topicTurns.leaveToNewer(left, turn);
               const leavingRole = leaving.filter(keeps);
               const released = leavingRole.filter(
                 (subject) =>
@@ -11357,7 +11362,12 @@ function installEnvoyToolExecute(
                 observed
               );
               const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()];
-              if (removed.length > 0 || released.length > 0 || registryOnly !== undefined)
+              if (
+                removed.length > 0 ||
+                released.length > 0 ||
+                left.length > 0 ||
+                registryOnly !== undefined
+              )
                 await saveFollows(saves, publicRemoved, exactShortKeys);
               const held = registrationState.heldRole();
               let error: string | undefined;
@@ -11400,7 +11410,9 @@ function installEnvoyToolExecute(
             },
             sharedInterestTurns,
             saves
-          );
+          ).finally(() => {
+            if (!isCarriedOut && target === vars.sessionID) followed.ask(names);
+          });
         }
         case EnvoyToolOperation.listInterests: {
           if (vars.sessionID === "" && (await isSubagent(context))) {

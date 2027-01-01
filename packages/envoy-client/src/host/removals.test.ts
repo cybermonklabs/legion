@@ -1503,6 +1503,30 @@ describe("a follow that waits for its answer", () => {
     expect([wide.end(), namedAgain.end(), last.end()]).toEqual([[], [ISSUE], []]);
   });
 
+  test("gives back a topic that an unfollow left to it at its turn, unless it was carried out before or a newer unfollow left the topic since", () => {
+    const leftAtTurn = (between: (turns: TopicTurns) => void) => {
+      const turns = createTopicTurns();
+      const asked = turns.remove([ISSUE]);
+      const follow = turns.wait([ISSUE], 1);
+      const wide = turns.wait([TOPIC], 2);
+      between(turns);
+      turns.leaveToNewer([ISSUE], asked);
+      return [follow.end(), wide.end()];
+    };
+    expect({
+      waits: leftAtTurn(() => undefined),
+      carriedOut: leftAtTurn((turns) => turns.follow([ISSUE])),
+      leftSince: leftAtTurn((turns) => {
+        turns.remove([TOPIC]);
+        turns.leaveToWaiting([ISSUE]);
+      }),
+    }).toEqual({
+      waits: [[], [ISSUE]],
+      carriedOut: [[], []],
+      leftSince: [[ISSUE], []],
+    });
+  });
+
   test("stands over a removal of the wide form only where it names the topic itself, in either spelling", () => {
     const turns = createTopicTurns();
     const wide = turns.wait([TOPIC], 1);
