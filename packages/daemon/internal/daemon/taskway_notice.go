@@ -121,7 +121,7 @@ func (n *taskwayNotices) resumed() {
 // That notice goes out again under its own key, and does not wait for taskNoticeRetry.
 func (n *taskwayNotices) registered(token claim.Token) {
 	n.again("the session registered", func(of claim.Token, held *taskNoticeState) bool {
-		return of == token && !held.triedAt.IsZero() && !held.taken
+		return false
 	})
 }
 
