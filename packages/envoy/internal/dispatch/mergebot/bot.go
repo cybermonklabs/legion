@@ -171,6 +171,9 @@ type Bot struct {
 	sweep    map[string]map[string]headSweep
 
 	refusedLayers map[uuid.UUID][]int
+	conversions   map[string]stackConversions
+	converted     map[string]int64
+	refusedChains map[string]bool
 }
 
 // StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
@@ -448,6 +451,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
 		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded,
 		CoolingDown: coolingDown, EvidenceFor: evidenceFor})
+	b.keepConversions(repo, seen.evaluation.Judgement, group.conversions)
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
@@ -508,15 +512,19 @@ func (b *Bot) groupWaitsChanged(ctx context.Context, repo string, judged mergewi
 }
 
 func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
-	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
-	for _, p := range seen.snapshot.PullRequests {
+	judged := mergewindow.HandChains(seen.snapshot)
+	prs := make(map[int]mergewindow.PullRequest, len(judged.PullRequests))
+	for _, p := range judged.PullRequests {
 		prs[p.Number] = p
 	}
 	results := map[int]IssueResults{}
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	for _, admission := range seen.evaluation.Admissions {
 		pr, held := prs[admission.Number]
-		if !held || !readyBeforeIssue(pr, &admission, seen.snapshot.DefaultBranch, bases[pr.BaseRef], seen.snapshot.Producer.DispatchApp).Ready {
+		if !held {
+			continue
+		}
+		if r := readyBeforeIssue(pr, &admission, seen.snapshot.DefaultBranch, bases[pr.BaseRef], seen.snapshot.Producer.DispatchApp); !r.Ready && !r.awaitsStack {
 			continue
 		}
 		read, err := b.readIssue(ctx, repo, seen.snapshot.EventCIEvidence, pr, pr.Head, bases[pr.BaseRef])

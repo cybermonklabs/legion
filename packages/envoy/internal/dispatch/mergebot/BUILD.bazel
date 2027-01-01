@@ -38,6 +38,7 @@ go_library(
         "queue.go",
         "ready.go",
         "size.go",
+        "stack_convert.go",
         "staging.go",
         "staging_base.go",
         "staging_contracts.go",

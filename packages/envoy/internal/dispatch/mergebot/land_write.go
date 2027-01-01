@@ -238,4 +238,10 @@ type LandStore interface {
 	// (proveGroupTargets), also after the landing fails.
 	LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error)
 	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)
+	// RecordStackConversion records that the bot made a GitHub stack of chain, bottom first at its
+	// heads, before any group held its layers (convertChains); StackConversionRecorded is whether
+	// it recorded exactly that chain, so that the bot makes no stack again of a chain a person
+	// unstacked until one of its heads changes.
+	RecordStackConversion(ctx context.Context, repo string, chain []Member) error
+	StackConversionRecorded(ctx context.Context, repo string, chain []Member) (bool, error)
 }

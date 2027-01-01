@@ -70,6 +70,8 @@ type Group struct {
 	Mode      string
 	Waits     LandingWait
 	Verdicts  []WindowVerdict
+
+	conversions [][]Member
 }
 
 // WindowVerdict is the merge window's evidence for one pull request of its read at the head it

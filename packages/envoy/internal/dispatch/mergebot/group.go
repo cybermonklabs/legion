@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
+const stackLayers = 30
+
 type Input struct {
 	Repo        string
 	ID          uuid.UUID
@@ -28,6 +30,9 @@ type Input struct {
 // Build is the group of in's pass: the ready pull requests in delivery-rank order, a stack's
 // unbroken run of ready layers from its lowest one up as one unit, also a chain made by hand
 // (mergewindow.HandChains), which the landing makes a GitHub stack in a step before it merges it.
+// In land mode, a unit below layers made by hand that wait only for the review decision GitHub
+// gives a layer of a GitHub stack is also a chain the bot makes a GitHub stack of before any group
+// holds those layers (convertChains).
 func Build(in Input) Group {
 	in.Snapshot = mergewindow.HandChains(in.Snapshot)
 	size := in.Size
@@ -50,6 +55,7 @@ func Build(in Input) Group {
 	bases := mergewindow.BaseHeads(in.Snapshot)
 	uppers := upperLayers(trunks, admitted)
 	ready := make(map[int]bool, len(ordered))
+	awaits := map[int]bool{}
 	decided := make(map[int]bool, len(ordered))
 	closed := false
 	left := func(number int, out LeftOut) {
@@ -77,6 +83,8 @@ func Build(in Input) Group {
 		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.DefaultBranch, bases[pr.BaseRef], in.Snapshot.Producer.DispatchApp)
 		switch run := trunk.Run; {
 		case !readiness.Ready:
+			awaits[number] = readiness.awaitsStack && trunk.Known && run != nil &&
+				!slices.Contains(in.Excluded[number], pr.Head) && !slices.Contains(in.CoolingDown[number], pr.Head)
 		case slices.Contains(in.Excluded[number], pr.Head):
 			readiness = Readiness{Reason: LeftOutLeftStaging}
 		case !trunk.Known || run == nil || len(run) > 1 && len(uppers[run[len(run)-2]]) > 1:
@@ -115,6 +123,27 @@ func Build(in Input) Group {
 			left(number, LeftOut{Reason: LeftOutBeyondSize, NamesKnown: true})
 		}
 	}
+	convertAbove := func(unit []int) {
+		if in.Mode != ModeLand || group.Waits != "" {
+			return
+		}
+		chain := slices.Clone(unit)
+		for top := unit[len(unit)-1]; len(uppers[top]) == 1 && len(chain) < stackLayers; top = uppers[top][0] {
+			above := uppers[top][0]
+			if own(admitted[above]); !awaits[above] {
+				break
+			}
+			chain = append(chain, above)
+		}
+		if len(chain) == len(unit) {
+			return
+		}
+		members := make([]Member, len(chain))
+		for i, number := range chain {
+			members[i] = Member{Number: number, Head: prs[number].Head}
+		}
+		group.conversions = append(group.conversions, members)
+	}
 	for _, admission := range ordered {
 		if decided[admission.Number] || !own(admission) {
 			continue
@@ -141,6 +170,7 @@ func Build(in Input) Group {
 			}
 			unit = append(unit, uppers[top][0])
 		}
+		convertAbove(unit)
 		place(unit)
 	}
 	group.Verdicts = omittedVerdicts(in, group, trunks)

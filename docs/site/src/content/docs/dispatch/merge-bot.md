@@ -66,9 +66,10 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   and stack run as the merge window does, so it takes a pull request whose trunk is the default
   branch; one whose trunk is another branch, such as a chain on a branch no open pull request
   heads, is not the bot's and has no row in the group record.
-- `DISPATCH_MERGE_BOT_STACKS` is retired: every mode takes stacks, and right before land mode
-  merges a chain made by hand it makes the chain a GitHub stack. Dispatch warns where it is set and
-  starts, and `config check` and `migrate` accept any value of it.
+- `DISPATCH_MERGE_BOT_STACKS` is retired: every mode takes stacks, and land mode makes a chain
+  made by hand a GitHub stack right before it merges the chain, or earlier, where the chain's
+  layers wait only for the review decision GitHub gives a layer of a GitHub stack. Dispatch warns
+  where it is set and starts, and `config check` and `migrate` accept any value of it.
 - `DISPATCH_MERGE_BOT_PROFILES` accepts comma-separated `owner/name=<prefix>` entries. Names are
   trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; a prefix is 2 to 64
   capital letters, digits and underscores, from a letter to a letter or digit. Any other entry
@@ -179,6 +180,22 @@ team's review, the layer is not ready until it is a layer of a GitHub stack and 
 decision under the trunk's rules; while its other facts pass, the window reads that decision as
 unread and the bot knows that only the GitHub stack gives it. Where the trunk's rules require no
 review, the layer's checks decide.
+
+In land mode the bot makes such a chain a GitHub stack as soon as a judgment of the window shows
+that its layers wait only for that decision: the unit below them is ready and each of those layers
+passes every other fact, its issue's gates included. The bot makes the stack in a staging step
+with no staging in flight, under the merge-window lease, with the checks of step 3 of the landing
+below: each layer open at the head the window judged, on the branch and commit of the layer below.
+It makes a stack of at most 30 layers, and stops below a layer that fails another fact. It starts
+no staging from the judgment that made the stack, so the window's next judgment reads the stack
+and GitHub's decision under the trunk's rules, and the chain is then one unit. In stage, drain and
+print mode the bot makes no stack, and the group leaves each such layer out as `fact_not_read`,
+with the fact `reviews`. A chain the bot made a stack of that does not land stays a GitHub stack:
+its layers' readiness, review decision and checks read as those of any GitHub stack, and a person
+can merge it or unstack it. The bot records each chain it made a stack of, with the head of each
+layer, in the database. After a person unstacks such a chain, the bot makes no stack of it again,
+also after a restart, until the head of one of its layers changes. Where GitHub refuses the stack,
+the bot asks again only at other heads, or after a restart.
 
 Each required context must pass with the producer GitHub's rules identify. A check run passes
 with each conclusion GitHub accepts for a required check, `success`, `neutral` or `skipped`, and a
@@ -812,6 +829,10 @@ each unit not merged yet it:
    merge made.
    If the observed facts use an older base or the recorded window input changed, the bot waits
    for a new evaluation. It posts no success in that step.
+   A chain made by hand on a trunk whose rules require a review is a GitHub stack before the bot
+   stages it: the bot made it one when its layers waited only for that review decision
+   ([readiness](#readiness-and-issue-acceptance)). So the stack this step makes is that of a chain
+   on a trunk that requires no review.
    Before merging a unit of a chain made by hand, the bot checks whether the window read every
    tested layer in the same GitHub stack. If it did, the unit can proceed even when an upper layer
    outside the tested unit is still shown as unstacked.
@@ -1091,6 +1112,9 @@ and `GET /api/v2/merge-bot/journal` reads it ([Stored records and reports](#stor
 `merge_bot_groups` records changed proposals and their omissions.
 `merge_bot_marks` fences each repository's accepted judgement and stores separate outcome and staging claim rows.
 `merge_bot_outcomes` describes heads that left the queue.
+`merge_bot_stack_conversions` records each chain made by hand that the bot made a GitHub stack of
+before a group held its upper layers: the repository and each layer's number and head, bottom
+first.
 `merge_bot_run_causes` records failed run attempts independently of member outcomes.
 Its `base_runs` records the base run and attempt numbers used in the comparison.
 `merge_bot_queue_reads` stores exact queue membership and ordered entries, including each entry's state and held-verdict flag.

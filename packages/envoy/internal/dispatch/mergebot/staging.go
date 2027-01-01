@@ -103,10 +103,21 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	}
 	cache := causeCache{}
 	budget := outcomeState{budget: outcomeReadBudget{left: OutcomeReadsPerStep}}
+	converted := false
 	for range StagingTransitionsPerStep {
 		s, dbNow, ok, err := b.Stagings.InFlightStaging(ctx, repo)
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: read staging", "repo", repo, "error", err)
+			return
+		}
+		if !ok && !converted {
+			converted = true
+			if _, err := b.convertChains(ctx, repo); err != nil {
+				b.log().Warn("dispatch: merge bot: make a GitHub stack of a chain made by hand", "repo", repo, "error", err)
+				return
+			}
+		}
+		if !ok && b.waitsForConvertedRead(repo) {
 			return
 		}
 		var moved bool

@@ -60,7 +60,8 @@ type Readiness struct {
 	Check  string
 	Fact   string
 
-	Copied bool
+	Copied      bool
+	awaitsStack bool
 }
 
 // Ready decides whether the bot takes pr at its current head and admission pass, at base, the
@@ -76,11 +77,19 @@ type Readiness struct {
 // Legion pull request's issue is design-ready: work started with any required first approval for
 // an issue whose work runs as tasks, an open design gate for any other issue
 // (LeftOutDesignGateNotOpen); and its issue's acceptance and before_merge results pass at the head.
+// A layer of a chain made by hand whose trunk requires a review, of which GitHub gives the decision
+// only once the layer is in a GitHub stack (mergewindow.Readiness.AwaitsGitHubStack), reads its
+// review decision as not read where every other fact holds, the window not judging it for that
+// decision alone, and the fact that does not hold where another does not.
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, defaultBranch, base string, dispatchApp int64) Readiness {
-	if r := readyBeforeIssue(pr, &admission, defaultBranch, base, dispatchApp); !r.Ready {
+	r := readyBeforeIssue(pr, &admission, defaultBranch, base, dispatchApp)
+	if !r.Ready && !r.awaitsStack {
 		return r
 	}
-	return readyWithIssue(pr, results)
+	if issue := readyWithIssue(pr, results); r.Ready || !issue.Ready {
+		return issue
+	}
+	return r
 }
 
 func readyBeforeIssue(pr mergewindow.PullRequest, admission *mergewindow.Admission, defaultBranch, base string, dispatchApp int64) Readiness {
@@ -97,6 +106,9 @@ func readyBeforeIssue(pr mergewindow.PullRequest, admission *mergewindow.Admissi
 	if refusal != "" {
 		return Readiness{Reason: LeftOutReason(refusal)}
 	}
+	producer := CheckProducer()
+	producer.DispatchApp = dispatchApp
+	github := mergewindow.GitHubAdmission(pr, base, producer, mergewindow.RequireHeadCIOK)
 	if admission != nil {
 		switch admission.Kind {
 		case mergewindow.Free:
@@ -107,7 +119,9 @@ func readyBeforeIssue(pr mergewindow.PullRequest, admission *mergewindow.Admissi
 		case mergewindow.WaitsForLayer:
 			return Readiness{Reason: LeftOutWaitsForLayer}
 		default:
-			return Readiness{Reason: LeftOutNotJudged}
+			if !github.AwaitsGitHubStack {
+				return Readiness{Reason: LeftOutNotJudged}
+			}
 		}
 	}
 	switch {
@@ -116,12 +130,12 @@ func readyBeforeIssue(pr mergewindow.PullRequest, admission *mergewindow.Admissi
 	case mergewindow.QueuePlaceUnread(pr):
 		return notRead(LeftOutFactQueue)
 	}
-	producer := CheckProducer()
-	producer.DispatchApp = dispatchApp
-	if r := mergewindow.GitHubAdmission(pr, base, producer, mergewindow.RequireHeadCIOK); !r.Ready {
+	if r := github; !r.Ready {
 		switch {
 		case r.Fact != "":
-			return notRead(r.Fact)
+			read := notRead(r.Fact)
+			read.awaitsStack = r.AwaitsGitHubStack
+			return read
 		case r.Failed != "":
 			return notPassed(r.Failed)
 		case pr.GitHubReadiness != nil && pr.GitHubReadiness.Conflict == mergewindow.MergeableConflicting:
