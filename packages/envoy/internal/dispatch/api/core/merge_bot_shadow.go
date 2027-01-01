@@ -6,10 +6,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 )
 
 type MergeBotShadowReads interface {
-	DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error)
+	DayRecordedGroups(ctx context.Context, repo string, day time.Time) ([]mergebotstore.RecordedGroup, error)
 	DayQueueReads(ctx context.Context, repo string, day time.Time) ([]mergebot.QueueRead, error)
 	OutcomesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.Outcome, error)
 	RunCausesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.RunCause, error)
