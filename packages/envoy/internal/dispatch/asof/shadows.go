@@ -61,14 +61,14 @@ var shadows = [...]shadow{
 	{Table: "workflow_run_launches", Definition: noRowAtAnyCut("workflow_run_launches")},
 	{Table: "workflow_tuples", Definition: noRowAtAnyCut("workflow_tuples")},
 	{Table: "workflow_nodes", Definition: noRowAtAnyCut("workflow_nodes")},
-	// A read at a cut takes no fact off a tuple. It takes each ask's answer state off the asks
+	// A read at a cut answers no fact off a tuple. It takes each ask's answer state off the asks
 	// shadow, which names no ask node (asksShadow's node_kind, which says why the tuples cannot
 	// give that state), and its answer and its resolution off the ask_answers shadow, so a statement
-	// that reads an ask's node behind its row's node_kind reads no tuple at a cut; and no other read
-	// at a cut reads the store. With no row here, that holds of every statement that names
-	// graph_tuples at a cut, a later one that reads a tuple included: it reads no tuple, never the
-	// present store. A statement that names public.graph_tuples reads the present store outside the
-	// shadows.
+	// that reads an ask's node behind its row's node_kind reads no tuple at a cut. With no row here,
+	// that holds of every statement that names graph_tuples at a cut, a later one that reads a tuple
+	// included: it reads no tuple, never the present store. A statement that names
+	// public.graph_tuples reads the present store outside the shadows. OpenAskCandidates does so to
+	// find which asks can be open at the cut, and the read then builds each of them from its events.
 	{Table: "graph_tuples", Definition: noRowAtAnyCut("graph_tuples")},
 }
 
