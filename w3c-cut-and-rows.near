@@ -1,0 +1,4 @@
+file count-cut.py afa354f3656eedcbe44c42a3796cf2a5a11ca3f3f010dc88c2ffc8dfab44e5c1
+file words-whole.sql 060844077432c633f42b9595f2caab97de717602519e202d7d529a28640d8fc2
+step script count-cut.py cut db=z_own_ends from=2027-01-01_20:36 to=2027-01-01_20:59
+step sql words-whole.sql z_own_ends

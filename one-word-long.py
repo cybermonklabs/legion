@@ -35,7 +35,14 @@ def nodes(x):
     for y in x.get('Plans', []): yield from nodes(y)
 
 import urllib.parse as u, urllib.request as r, urllib.error, shutil, atexit
-ALL = {name: x for name, x in P + A + B + [('R', found[-1])]}; ASKS = [x for x in opt.get('asks', 'P,A1,A4,B2').split(',') if x in ALL]; vectors = [x['vector'] for x in rows if x.get('vector')]
+# a rare word: one text of the sample holds it, and 3 to 50 texts of all that stand at the past time; the least common word of the list above stands in thousands and is the word L
+seldom = sure(f"""set work_mem = '512MB'; set enable_seqscan = off; with s as materialized (select v.search from public.search_text_versions v tablesample system ({few}) repeatable (7377) where {STANDS}),
+ w as materialized (select l.lexeme from s cross join lateral unnest(s.search) l where l.lexeme ~ '^[a-z]{{4,14}}$' group by 1 having count(*) = 1 order by md5(l.lexeme) limit 400)
+ select w.lexeme, y.n from w cross join lateral (select count(*) as n from (select 1 from public.search_text_versions v where v.search @@ quote_literal(w.lexeme)::tsquery and {STANDS} limit 51) z) y
+ where y.n between 3 and 50 and to_tsquery('english', w.lexeme)::text = quote_literal(w.lexeme) and to_tsvector('english', w.lexeme)::text like quote_literal(w.lexeme) || ':%' order by w.lexeme limit 1""")
+if not seldom: stop('no rare word was found')
+rare = seldom[0]; print(f'RARE WORD: {rare[1]} standing texts hold it; the word L stood in {found[-1][1]} texts of the sample', flush=True)
+ALL = {name: x for name, x in P + A + B + [('L', found[-1]), ('R', rare)]}; ASKS = [x for x in opt.get('asks', 'P,A1,A4,B2,L').split(',') if x in ALL]; vectors = [x['vector'] for x in rows if x.get('vector')]
 NAMES = ASKS + ['R']
 if len(ASKS) < 2 or len(vectors) < len(NAMES): stop('too few words or vectors')
 keep = open(os.path.join(out, 'near.jsonl'), 'w')
@@ -75,8 +82,8 @@ def ask(name, turns, limits):
             good += code == 200; keep.write(json.dumps(dict(word=name, how=how, turn=turn, limits=limits, code=code, ms=heads.get('Z-Elapsed'), total=total, degraded='"degraded"' in text, spans=heads.get('Z-Spans'))) + '\n'); keep.flush()
             print(f"PROGRAM {name}, {how}, {limits}, time {turn + 1}: {code} in {heads.get('Z-Elapsed')} ms, total {total}{', DEGRADED' if '"degraded"' in text else ''} | " + ', '.join(f'{k} {ms:,.0f} (from {at:,}, connection {conns.index(c) + 1})' for k, c, at, ms in steps), flush=True)
     return good, 2 * turns
-begin(True); good, of_ = ask('R', 4, 'its own limits'); print(f'CONTROL: the rare word was answered {good} times of {of_} within the limits', flush=True)
+begin(True); ask('R', 1, 'its own limits, NOT COUNTED, memory just emptied'); good, of_ = ask('R', 4, 'its own limits'); print(f'CONTROL: the rare word was answered {good} times of {of_} within the limits', flush=True)
 if good < of_: stop('the program with its own limits does not even answer a rare word: wrong set-up, or the server is not at rest')
-ask('P', 1, 'its own limits'); end()
+ask('P', 1, 'its own limits'); ask('L', 1, 'its own limits'); end()
 begin(False); good = [ask(name, int(opt.get('turns', 4)), 'no limits') for name in ASKS + ['R']]; end()
 g, n = sum(x[0] for x in good), sum(x[1] for x in good); print(f'WITHOUT LIMITS: {g} of {n} searches were answered'); sys.exit(0 if g == n else 2)
