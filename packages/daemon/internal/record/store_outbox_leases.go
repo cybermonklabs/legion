@@ -172,7 +172,7 @@ func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (b
 		where ended.kind = 'notice' and ended.payload->>'kind' = $4 and link.source = $3 || $1::bigint::text
 		returning link.event_id::jsonb as mark, ended.unsent,
 			case when not coalesce(ended.first_publish ? 'notice_recorded', false)
-				then coalesce((select `+verificationPublicationJoinSQL+` from pending), ended.first_publish::text) end as publication
+				then coalesce(ended.first_publish::text, (select `+verificationPublicationJoinSQL+` from pending)) end as publication
 	), forgotten as (
 		delete from processed_events held using linked
 		where linked.unsent and linked.publication is null and held.source = linked.mark->>0 and held.event_id = linked.mark->>1
