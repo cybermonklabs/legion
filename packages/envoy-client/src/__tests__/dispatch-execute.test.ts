@@ -21754,7 +21754,8 @@ describe("executeDispatchTool", () => {
         if ([summaryPath, wholePath, pagePath].includes(target.pathname)) {
           referenceReads.push(`${target.pathname}${target.search}`);
           return (
-            references[target.pathname] ??
+            references[`${target.pathname}${target.search}`] ??
+            references[target.pathname]?.clone() ??
             response(
               { code: "NO_ROUTE", error: `no route for GET ${target.pathname}`, retryable: false },
               404
@@ -22054,10 +22055,38 @@ describe("executeDispatchTool", () => {
             ...linksSection,
           ].join("\n")
         );
-        expect(referenceReads).toEqual([summaryPath]);
+        expect(referenceReads).toEqual([summaryPath, `${summaryPath}?mentions=false`]);
         expect(graphIn).toEqual([purposefulKinds]);
       }
     );
+
+    test("a summary past its time limit still lists the links set on purpose, and says that the mentions were not read", async () => {
+      const lensRow = row(partOfIn.node, "Trade-off lens", ["serves"], viaComment);
+      const { sections } = await readIssue(
+        {
+          [summaryPath]: response({ code: "REFERENCES_TIMEOUT", error: refusal }, 503),
+          [`${summaryPath}?mentions=false`]: response({
+            links: { deliberate: [lensRow], mentions: null },
+            linked_from: { deliberate: [], mentions: null },
+          }),
+        },
+        []
+      );
+      const unread = (direction: string) =>
+        `- mentions: not read, the whole list took too long. A mention can join a node listed here too. To read them: dispatch read --issue DSP-42 --references ${direction} --offset 0`;
+
+      expect(sections).toBe(
+        [
+          "References:",
+          `- serves lens dispatch://lens/${lens} · via comment ${ownComment}`,
+          unread("out"),
+          ...between,
+          "Referenced by:",
+          unread("in"),
+          ...linksSection,
+        ].join("\n")
+      );
+    });
 
     test.each([["mentions"], ["serves"]])(
       "a summary keeps a node the issue's text links to (%s) under References when it is set on the issue too",
