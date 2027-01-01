@@ -77,9 +77,10 @@ func (w *TaskWorkflow) MergerMergeDelivers(merger, source *TaskAttempt, pull *Ta
 // end the hold while its worker runs. When its pass stands, or a plan cancelled its task, no report
 // of it can return the work any more, and the recorded end of its launch ends the hold too: the
 // daemon retires no such launch. A merger that returned the work holds nothing. A converted
-// merger holds the work of the producer whose result binds its pull request (MergeProducer) in the
-// same way. Work that reaches main only through a checker that attests it and merges it is held
-// too (checkerDelivers).
+// merger holds the work of the producer whose result binds its pull request in the same way, also
+// after a plan stops that producer from merging by itself (pullProducer), since the merger's
+// worker still writes to that pull request's branch. Work that reaches main only through a checker
+// that attests it and merges it is held too (checkerDelivers).
 func (w *TaskWorkflow) mergerHolds(source *TaskAttempt) bool {
 	if w.checkerDelivers(source) {
 		return true
@@ -93,11 +94,18 @@ func (w *TaskWorkflow) mergerHolds(source *TaskAttempt) bool {
 		if slot := w.Slot(merger.TaskKey); (launch.EndedAt != nil || launch.ScopeEndedAt != nil) && (merger.Report != nil || slot != nil && slot.Cancelled) {
 			continue
 		}
-		if served := w.MergedWork(merger); served != nil && served.ID == source.ID {
+		if served := w.heldWork(merger); served != nil && served.ID == source.ID {
 			return true
 		}
 	}
 	return false
+}
+
+func (w *TaskWorkflow) heldWork(merger *TaskAttempt) *TaskAttempt {
+	if source := w.MergedWork(merger); source != nil || !ConvertedMerger(merger) {
+		return source
+	}
+	return w.pullProducer(merger.Definition.Repository, merger.Definition.PullRequest)
 }
 
 // checkerDelivers reports whether source's work reaches main only through checking tasks that
