@@ -50,6 +50,8 @@ func TestARunResolvesAlikeWithWhatItReadsAs(t *testing.T) {
 		a.Act, a.Credential.TokenID = &model.ActorAct{TokenID: "a-token", Scopes: model.Scopes}, "a-token"
 		a.Credential.LostProjects = []string{"PRIV"}
 	})
+	daemon, unscoped := daemonToken("legion-daemon:PRIV", alice, "PRIV"), daemonToken("legion-daemon:PRIV", alice, "PRIV")
+	unscoped.Credential.Scopes = nil
 	for _, pair := range []struct {
 		name  string
 		a, b  model.Actor
@@ -59,6 +61,8 @@ func TestARunResolvesAlikeWithWhatItReadsAs(t *testing.T) {
 		{"a run and a personal token without a list", run, token, false},
 		{"a run on a personal token and that token", onToken, token, true},
 		{"a token that lost its list and one that never had any", lost, token, false},
+		{"a daemon's token and the same token without the daemon's scope", daemon, unscoped, false},
+		{"a daemon's token and itself", daemon, daemonToken("legion-daemon:PRIV", alice, "PRIV"), true},
 		{"a run and the run with no credential", run, commandBarRun(func(a *model.Actor) { a.Credential = nil }), false},
 	} {
 		if got := ResolvesAlike(pair.a, pair.b); got != pair.alike {

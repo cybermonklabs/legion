@@ -53,6 +53,8 @@ var IssueChildrenStatementAtCutForTest = issueChildrenStatementAtCut
 
 var IssueChildrenStatementForTest = issueChildrenStatement
 
+var SeenIssueChildrenStatementForTest = seenIssueChildrenStatement
+
 type IssueCollaboratorsForTest = issueCollaborators
 
 const IssueCommentCountStatementForTest = issueCommentCountStatement

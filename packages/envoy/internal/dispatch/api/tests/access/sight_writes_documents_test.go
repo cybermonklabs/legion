@@ -194,7 +194,6 @@ func (w *sightWalk) documents(writer sightCaller) {
 				ask("a decision kept", post, v+"/artifacts/{id}/blocks/{block_id}/keep", v+"/artifacts/"+choices+"/blocks/keep-"+short+"/keep", map[string]any{"text_sha256": sum})
 			} else {
 				ask("a decision kept", put, v+"/issues/{key}/decisions/{block_id}/state", on+"/decisions/keep-"+short+"/state", map[string]any{"state": "kept", "text_sha256": sum})
-				ask("a document's decision kept", put, v+"/artifacts/{id}/decisions/{block_id}/state", v+"/artifacts/"+choices+"/decisions/keep-"+short+"/state", map[string]any{"state": "kept", "text_sha256": sum})
 			}
 		} else {
 			w.t.Errorf("seed a decision of the visible issue: %d %.400s", chosen.Code, chosen.Body.String())

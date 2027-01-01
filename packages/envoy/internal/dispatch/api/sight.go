@@ -12,20 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 )
 
-func (s *server) readsWithItsListedProject(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if err := usecases.Of(s.Server).HoldOwnListedProject(r); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		next(w, r)
-	}
-}
-
 func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	if route.Method == http.MethodGet {
-		next = s.readsWithItsListedProject(next)
-	}
 	held := (&apiaccess.Server{Server: s.Server}).RefuseOwnerlessComment(route, (&apiaccess.Server{Server: s.Server}).HoldToSightClass(route, next))
 	if route.Method+" "+route.Pattern == "DELETE /api/v2/artifacts/{id}" {
 		held = s.ownRemovalFirst(held, next)
