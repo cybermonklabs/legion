@@ -62,8 +62,10 @@ type legionIssueRead struct {
 	Error *string   `json:"error"`
 }
 
-func (s *Server) ReadLegionIssue(ctx context.Context, key string, detail *model.Issue) (LegionIssueResponse, error) {
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+// ReadLegionIssue reads the Legion state of an issue from content, as ReadLegionBoard does. Its runs_revision counts as the tables' owner
+// on every pool, because a route and a live view have to give one reader the same number.
+func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key string, detail *model.Issue) (LegionIssueResponse, error) {
+	tx, err := content.Snapshot(ctx)
 	if err != nil {
 		return LegionIssueResponse{}, err
 	}
@@ -125,7 +127,10 @@ func (s *Server) ReadLegionIssue(ctx context.Context, key string, detail *model.
 			answer.StartWait, answer.StartHoldReason = childStartWait(&answer, current.Admission)
 		}
 	}
-	if answer.RunsRevision, err = workflowstore.IssueRunsRevision(ctx, tx, key); err != nil {
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerCountsIssueRuns, func(owner store.Queryer) (err error) {
+		answer.RunsRevision, err = workflowstore.IssueRunsRevision(ctx, owner, key)
+		return err
+	}); err != nil {
 		return LegionIssueResponse{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -186,16 +191,18 @@ func holdLegionIssueToSight(ctx context.Context, q store.Queryer, key string, wa
 	if state == nil || !ViewerHidesRows(ctx) {
 		return nil
 	}
-	seen, err := SeenIssueKeys(ctx, q, state.BlockedBy)
-	if err != nil {
-		return err
-	}
-	state.BlockedBy, state.Needs = seen, seen
-	if state.WaitingLine != nil {
-		line, err := SeenIssueKeys(ctx, q, waiting)
-		if err != nil {
+	var blockers, line []string
+	if err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(owner store.Queryer) (err error) {
+		if blockers, err = SeenIssueKeys(ctx, owner, state.BlockedBy); err != nil || state.WaitingLine == nil {
 			return err
 		}
+		line, err = SeenIssueKeys(ctx, owner, waiting)
+		return err
+	}); err != nil {
+		return err
+	}
+	state.BlockedBy, state.Needs = blockers, blockers
+	if state.WaitingLine != nil {
 		state.WaitingLine = nil
 		if place := slices.Index(line, key); place >= 0 {
 			state.WaitingLine = &legionIssueWaitingLine{Place: place + 1, Length: len(line)}
