@@ -141,7 +141,9 @@ func KeptWithin(clk clock.Timeouts, ctx, whole context.Context) context.Context 
 	return context.WithValue(ctx, keptWithinKey{}, keptWithin{whole: whole, clock: clk})
 }
 
-func keptContext(ctx context.Context) (context.Context, context.CancelFunc) {
+// keptMemberKindContext is the context of a read of a person's kept member kind (keptKind): the whole
+// time of the caller that gave ctx KeptWithin, else a second of real time of its own.
+func keptMemberKindContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if within, ok := ctx.Value(keptWithinKey{}).(keptWithin); ok {
 		return within.whole, func() {}
 	}
@@ -149,19 +151,19 @@ func keptContext(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 // keptReadContext is the context of a read of one project's kept answer (keptProject): a second of the
-// clock of the caller that gave ctx KeptWithin, within that caller's whole time, else keptContext's
-// second of real time.
+// clock of the caller that gave ctx KeptWithin, within that caller's whole time, else
+// keptMemberKindContext's second of real time.
 func keptReadContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if within, ok := ctx.Value(keptWithinKey{}).(keptWithin); ok {
 		return within.clock.WithTimeout(within.whole, keptReadTimeout)
 	}
-	return keptContext(ctx)
+	return keptMemberKindContext(ctx)
 }
 
 // keptKind answers a failed read. A kept restricted refuses after each cause. A kept full is served only
 // where Dispatch did not answer (Unanswered): any other cause can be an answer that takes it back.
 func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
-	readCtx, cancel := keptContext(ctx)
+	readCtx, cancel := keptMemberKindContext(ctx)
 	member, found, readErr := c.kept.keeper.KeptMemberKind(readCtx, person)
 	cancel()
 	c.mu.Lock()
@@ -473,7 +475,6 @@ func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, 
 
 func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (Answer, error) {
 	// One slow read is not to take the time of a list's other rows, whose whole time can be longer.
-	// The second is on the clock of the list's whole time (KeptWithin).
 	readCtx, cancel := keptReadContext(ctx)
 	standing, kept, readErr := c.keptProjectStanding(readCtx, key)
 	cancel()

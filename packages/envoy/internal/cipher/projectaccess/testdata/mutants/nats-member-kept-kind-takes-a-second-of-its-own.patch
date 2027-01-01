@@ -3,10 +3,10 @@
 # must fail: TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -142,9 +142,6 @@
- }
- 
- func keptContext(ctx context.Context) (context.Context, context.CancelFunc) {
+@@ -144,9 +144,6 @@
+ // keptMemberKindContext is the context of a read of a person's kept member kind (keptKind): the whole
+ // time of the caller that gave ctx KeptWithin, else a second of real time of its own.
+ func keptMemberKindContext(ctx context.Context) (context.Context, context.CancelFunc) {
 -	if within, ok := ctx.Value(keptWithinKey{}).(keptWithin); ok {
 -		return within.whole, func() {}
 -	}
