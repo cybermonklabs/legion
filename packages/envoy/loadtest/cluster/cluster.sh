@@ -11063,7 +11063,7 @@ cmd_run_job() {
       esac
     done
     files=$(jq --arg name "$secretname" --arg ns "$NS" --arg runlabel "$RUN_LABEL" --arg run "$name" \
-      '{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: $name, namespace: $ns, labels: {($runlabel): $run}}} + .' <<<"$files_data") ||
+      '{apiVersion: "v1", kind: "ConfigMap", type: "Opaque", metadata: {name: $name, namespace: $ns, labels: {($runlabel): $run}}} + .' <<<"$files_data") ||
       die "run-job: could not render the Job's Secret"
     items_json=$(jq -c --argjson job "$job" '[., $job]' <<<"$files")
   else
