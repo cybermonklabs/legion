@@ -1922,6 +1922,10 @@ The four share one module, which pins their dependency versions, and one image; 
   Candidate selection, parsing and paging share one snapshot and one deadline, and the split adds no cap beyond the existing list depths.
   Other searches use the shared ranking pieces in one final statement.
 
+- A reranked search sends the reranker only what its caller may read in the snapshot that answers the search: the search statement itself reads each hit's text for the reranker (`searchPresentPageAndTail`), so no second read can lend it another snapshot's text or an item that the caller cannot read.
+  The reranker only orders the first 50 hits (`SearchRerankDepth`), and the issues that the query names by key stay first; a reranker that fails, answers no result, answers a position twice or one that is no hit of the page, or is out of time, leaves the fused order (`rerank_fallback`).
+  A search whose every word is a key of a project its caller can read is never reranked: the statement that reads the query tests the keys' projects, the answering transaction tests them again where the first test failed, and both reads count in the request's access time.
+
 - A kept attempt to deliver a message goes back to a caller who may not read what became of it (`access.AttemptClause`) as the message's first attempt, as that was committed: the agent that wrote the message still reads it after the one that it wrote to is hidden.
   A new attempt gets the same answer, because its number and its time tell whether the first was still open; for the same reason a route that names a later attempt answers such a caller as if there were none.
   A kept broadcast names no recipient once one of its copies went to such an agent.
