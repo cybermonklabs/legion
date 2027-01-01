@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	apiusecases "github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -301,6 +302,12 @@ func (served *routeSwitch) choose(w http.ResponseWriter, r *http.Request, body [
 		return nil, nil, refusal
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil && served.past != nil && graph.QueryNames(r.URL.RawQuery, core.AsOfParameter) {
+		if !readsAtItsCut(core.ResolvedCredential(r.Context())) {
+			return nil, nil, core.Errorf(apicode.InvalidAsOf, undecodableAsOf, err)
+		}
+		query, err = url.ParseQuery(withoutAsOf(r).URL.RawQuery)
+	}
 	if err != nil {
 		return nil, nil, core.Errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)
 	}

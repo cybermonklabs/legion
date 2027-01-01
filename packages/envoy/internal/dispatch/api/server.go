@@ -1258,6 +1258,12 @@ func withoutAsOf(r *http.Request) *http.Request {
 	return r
 }
 
+const undecodableAsOf = "as_of: the query names as_of and does not decode (%v): send a query in which each pair decodes"
+
+func readsAtItsCut(credential *model.Credential) bool {
+	return credential != nil && credential.ReadOnly && !credential.Cut.IsZero()
+}
+
 type credentialReader func(http.ResponseWriter, *http.Request) (*model.Credential, bool)
 
 func resolvedCredential(_ http.ResponseWriter, r *http.Request) (*model.Credential, bool) {
@@ -1282,7 +1288,7 @@ func (s *server) asOfGateOf(route core.ApiRoute, credentialOf credentialReader, 
 		if !ok {
 			return
 		}
-		if credential != nil && credential.ReadOnly && !credential.Cut.IsZero() {
+		if readsAtItsCut(credential) {
 			if answers {
 				if queryDecoded {
 					r = withoutAsOf(r)
@@ -1319,8 +1325,7 @@ func (s *server) asOfGateOf(route core.ApiRoute, credentialOf credentialReader, 
 			return
 		}
 		if undecodable != nil {
-			core.WriteError(w, r, apicode.InvalidAsOf, fmt.Sprintf(
-				"as_of: the query names as_of and does not decode (%v): send a query in which each pair decodes", undecodable))
+			core.WriteError(w, r, apicode.InvalidAsOf, fmt.Sprintf(undecodableAsOf, undecodable))
 			return
 		}
 		if len(values) > 1 {

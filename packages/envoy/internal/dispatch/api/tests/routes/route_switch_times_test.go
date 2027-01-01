@@ -109,6 +109,24 @@ func TestASwitchReadsAtThePastTimeOfTheRequest(t *testing.T) {
 		t.Helper()
 		return rig.Serve(caller.Presenting(t, http.MethodGet, target, token, nil))
 	}
+	undecodable := func(t *testing.T, old, here string) {
+		t.Helper()
+		for _, pair := range []string{"as_of=%zz", "as_of=" + cut.String() + ";x"} {
+			with := func(target string) string {
+				if strings.Contains(target, "?") {
+					return target + "&" + pair
+				}
+				return target + "?" + pair
+			}
+			requireRefused(t, pair+" of a person", read(with(here)), http.StatusBadRequest, "INVALID_AS_OF", "does not decode")
+			if theirs, ours := read(with(old)), read(with(here)); answerOf(ours) != answerOf(theirs) {
+				t.Errorf("%s of a person: the switch answered %s\nthe address of the case %s", pair, answerOf(ours), answerOf(theirs))
+			}
+			if theirs, ours := byToken(with(old)), byToken(with(here)); theirs.Code != http.StatusOK || answerOf(ours) != answerOf(theirs) {
+				t.Errorf("%s of a token with a cut: the switch answered %s\nthe address of the case %s", pair, answerOf(ours), answerOf(theirs))
+			}
+		}
+	}
 	const old = "/api/v2/artifacts/"
 	for way, here := range lookUps {
 		t.Run(way, func(t *testing.T) {
@@ -118,6 +136,7 @@ func TestASwitchReadsAtThePastTimeOfTheRequest(t *testing.T) {
 			requireRefused(t, "a document written after the cut", read(testserver.WithAsOf(t, here(later), cut)), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
 			requireRefused(t, "a time that is none", read(testserver.WithAsOfValue(t, here(later), "yesterday")), http.StatusBadRequest, "INVALID_AS_OF")
 			same(t, "a token with a cut at the removed document", byToken(old+gone), byToken(here(gone)))
+			undecodable(t, old+gone, here(gone))
 			if after, missing := answerOf(byToken(here(later))), answerOf(byToken(here(uuid.NewString()))); after != missing || !strings.HasPrefix(after, "404 ") {
 				t.Errorf("a token with a cut at a document written after it: %s\nat an id that is none: %s", after, missing)
 			}
@@ -126,6 +145,7 @@ func TestASwitchReadsAtThePastTimeOfTheRequest(t *testing.T) {
 	t.Run("by what is sent, with no look-up", func(t *testing.T) {
 		list, here := "/api/v2/issues/"+rig.issue+"/artifacts", "/api/v2/made-up-artifacts?issue="+rig.issue
 		same(t, "the list today", read(list), read(here))
+		undecodable(t, list, here)
 		same(t, "the list at the cut", read(testserver.WithAsOf(t, list, cut)), read(testserver.WithAsOf(t, here, cut)))
 		requireRefused(t, "two issues for the list", read(here+"&issue="+rig.other), http.StatusBadRequest, "INVALID_QUERY", "issue is given 2 times")
 		requireRefused(t, "a past time for the case that has none", read("/api/v2/made-up-artifacts?as_of="+cut.String()), http.StatusBadRequest, "INVALID_QUERY", "as_of is taken with issue, and not with none")
