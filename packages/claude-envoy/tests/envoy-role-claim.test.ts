@@ -493,6 +493,115 @@ test("a role that a killed process could not give back is given back by the next
   }
 })
 
+async function unansweredGiveBack() {
+  const listener = roleListener("ses_current")
+  const running = await listener.start(scratchState(), INSTANCE, { heartbeatMs: 60_000 })
+  await running.take("architect")
+  listener.loseGiveBacks(1)
+  await running.take("reviewer")
+  expect(listener.named).toEqual(["architect 1 of ses_current"])
+  return { listener, ...running }
+}
+
+test("a role whose give-back got no answer is given back once more, naming the same claim, before the session takes it again", async () => {
+  const { listener, session, take } = await unansweredGiveBack()
+  try {
+    const before = listener.calls.length
+    await take("architect")
+    expect(listener.calls.slice(before)).toEqual([
+      `give back architect of ${INSTANCE}`,
+      "ask architect",
+      `give back reviewer of ${INSTANCE}`,
+    ])
+    expect(listener.named.slice(1)).toEqual([
+      "architect 1 of ses_current",
+      "reviewer 2 of ses_current",
+    ])
+    listener.lateGiveBacksArrive()
+    expect(listener.holders()).toEqual({ architect: INSTANCE })
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("a role is not asked for while its repeated give-back gets no answer, and the next try begins with the repeat", async () => {
+  const { listener, session, take } = await unansweredGiveBack()
+  try {
+    listener.loseGiveBacks(1)
+    const before = listener.calls.length
+    await expect(take("architect")).rejects.toThrow("the listener did not answer")
+    expect(listener.calls.slice(before)).toEqual([`give back architect of ${INSTANCE}`])
+    expect(session.role()).toBe("held")
+
+    await take("architect")
+    expect(listener.calls.slice(before + 1, before + 3)).toEqual([
+      `give back architect of ${INSTANCE}`,
+      "ask architect",
+    ])
+    expect(new Set(listener.named.filter((name) => name.startsWith("architect")))).toEqual(
+      new Set(["architect 1 of ses_current"]),
+    )
+    listener.lateGiveBacksArrive()
+    expect(listener.holders()).toEqual({ architect: INSTANCE })
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("a role that a killed process left is given back under the claim that the next one made, and the repeat makes no other", async () => {
+  const stateDirectory = scratchState()
+  const listener = roleListener("ses_current")
+  const running = await listener.start(stateDirectory, INSTANCE)
+  await running.take("architect")
+  const next = await listener.start(stateDirectory, SUCCESSOR, { heartbeatMs: 25 })
+  try {
+    await next.take("reviewer")
+    listener.loseGiveBacks(1)
+    const before = listener.calls.length
+    listener.lapse(INSTANCE)
+    await waitFor(async () => listener.named.length > 1, "the repeated give-back")
+    const calls = listener.calls.slice(before)
+    const giveBack = `give back architect of ${SUCCESSOR}`
+    expect(calls.slice(calls.indexOf(giveBack))).toEqual([giveBack, giveBack])
+    expect(listener.named).toEqual(["architect 3 of ses_current", "architect 3 of ses_current"])
+    expect(listener.holders()).toEqual({ reviewer: SUCCESSOR })
+  } finally {
+    await next.session.shutdown()
+    await running.session.shutdown()
+  }
+})
+
+test("an unanswered give-back holds up no claim of the next session id, and a role that moves along is not given back", async () => {
+  const stateDirectory = scratchState()
+  const handoff = sessionHandoffFile(stateDirectory, 795)
+  await writeSessionHandoff(handoff, "ses_old")
+  const listener = roleListener("ses_old")
+  const { session, take } = await listener.start(stateDirectory, INSTANCE, {
+    heartbeatMs: 25,
+    handoffPid: 795,
+  })
+  try {
+    await take("architect")
+    listener.loseGiveBacks(Number.POSITIVE_INFINITY)
+    await take("reviewer")
+    await writeSessionHandoff(handoff, "ses_new")
+    const recorded = roleStateFile(stateDirectory, "ses_new")
+    await waitFor(
+      async () => (await readPersistedRole(recorded)) !== undefined,
+      "the move of the role to the next session id",
+    )
+    await listener.heartbeats()
+    expect(listener.named.filter((name) => name.startsWith("reviewer"))).toEqual([])
+    listener.free("architect")
+    expect(await take("architect")).toHaveProperty("released", "reviewer")
+    expect(listener.holders()).toHaveProperty("architect", INSTANCE)
+    expect(listener.named).not.toContain("architect 1 of ses_new")
+  } finally {
+    listener.loseGiveBacks(0)
+    await session.shutdown()
+  }
+})
+
 test("a role that the session asks for again is not given back while the request is out", async () => {
   const listener = roleListener("ses_current")
   const { session, take } = await listener.start(scratchState(), INSTANCE, { heartbeatMs: 25 })
@@ -1628,7 +1737,7 @@ test("every role claim and every release carries that same instance id, not one 
   const releases: Array<{
     readonly sessionID: string
     readonly topics: readonly string[]
-    readonly exactTopics?: boolean | undefined
+    readonly exactTopics?: boolean
     readonly clientInstanceID?: string | undefined
   }> = []
   const client = recordingClient([], {

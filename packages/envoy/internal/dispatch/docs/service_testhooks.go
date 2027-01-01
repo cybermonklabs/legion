@@ -122,7 +122,6 @@ type serviceSeams struct {
 	afterSettleReconcile        func(room string)
 	afterSettleItemsCounted     func()
 	afterSettleVersionRead      func(room string)
-	afterBlockIndexWrite        func(artifactID string) error
 	afterExcerptRead            func(artifactID string)
 	afterExcerptLock            func(artifactID string)
 	beforeIndexCheck            func(owner string)
@@ -384,13 +383,6 @@ func (h *serviceSeams) runAfterSettleVersionRead(room string, repaired bool) {
 	if repaired {
 		runHook(h.afterSettleVersionRead, room)
 	}
-}
-
-func (h *serviceSeams) runAfterBlockIndexWrite(artifactID string, err error) error {
-	if err != nil || h.afterBlockIndexWrite == nil {
-		return err
-	}
-	return h.afterBlockIndexWrite(artifactID)
 }
 
 func (h *serviceSeams) runAfterSettleCommitFailed(room string, err error) {
