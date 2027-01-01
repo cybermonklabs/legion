@@ -2,6 +2,8 @@ package launcher
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -16,6 +18,8 @@ const (
 	besideSettled = time.Minute
 	besideLongest = 30 * time.Second
 	besideLeaves  = 5 * time.Second
+
+	askedFileVariable = "ENVOY_ASKED_FILE"
 )
 
 func besideStateOf(settings agentrun.Settings) string {
@@ -32,6 +36,20 @@ func (m *manager) besideEnvironment(env []string, settings agentrun.Settings) []
 		env = append(shimwire.WithoutEnv(env, name), name+"="+value)
 	}
 	return env
+}
+
+func withAskedFile(env []string) []string {
+	env = shimwire.WithoutEnv(env, askedFileVariable)
+	state := shimwire.EnvValue(env, "XDG_STATE_HOME")
+	if state == "" {
+		return env
+	}
+	beside := besideStateOf(agentrun.Settings{Journal: filepath.Join(state, agentJournalDir)})
+	file := filepath.Join(beside, legionacp.AskedFile)
+	if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
+		return env
+	}
+	return append(env, askedFileVariable+"="+file)
 }
 
 func (m *manager) startBeside(life context.Context, command shimwire.LauncherStart, env []string, settings agentrun.Settings) (leave func(within time.Duration)) {

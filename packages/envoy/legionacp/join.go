@@ -15,6 +15,11 @@ const SocketVariable = "AGENT_ACP_SOCKET"
 // change it.
 const StateVariable = "AGENT_ACP_STATE_DIR"
 
+// AskedFile is the file in that directory in which Envoy's program keeps what the agent asked of it. Where
+// it is there, that program brought the agent's messages before. Envoy's plugins read it when they bring
+// them again, and then take the topics out of it.
+const AskedFile = "envoy-asked.json"
+
 // Legion's launcher runs an agent program and lets more ACP clients join it on a local socket. The
 // names below are of that connection. Those without Namespace and without "_" are of ACP's draft for
 // joining a session (https://github.com/agentclientprotocol/agent-client-protocol/pull/533).

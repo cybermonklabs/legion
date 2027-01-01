@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -77,7 +78,7 @@ func (s Settings) askedFile() string {
 	if s.StateDir == "" {
 		return ""
 	}
-	return filepath.Join(s.StateDir, "envoy-asked.json")
+	return filepath.Join(s.StateDir, legionacp.AskedFile)
 }
 
 // given is which of the roles that the listener lists came from Legion, and not from the agent.

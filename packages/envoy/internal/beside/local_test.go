@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -385,6 +386,62 @@ func TestARoleThatTheProgramDidNotSaveGoesBack(t *testing.T) {
 	p.startProgram(t)
 	testwait.Eventually(t, "the second role to go back", func() bool { return slices.Equal(p.registered(t).Roles, []string{"first"}) })
 	require.Equal(t, "first", p.described(t).Role)
+}
+
+// Envoy's plugin brought the messages in between. It took the topics out of the file and left its mark there.
+func TestATopicThatTheAgentFollowedThroughItsPluginStays(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	p.killProgram(t)
+	const own = "notifications.team.own.all"
+	status, answer := p.call(t, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
+		SessionID: hubSession, Dir: "/", Topics: []string{own}, Capabilities: abilities, SelfSubscribed: true,
+		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "1"},
+	})
+	require.Equal(t, http.StatusOK, status, "%s", answer)
+
+	p.startProgram(t)
+
+	require.Contains(t, p.registered(t).Topics, own)
+	var said map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "first"}, &said))
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "second"}, &said))
+	require.Contains(t, p.registered(t).Topics, own)
+	p.killProgram(t)
+	p.startProgram(t)
+	require.Contains(t, p.registered(t).Topics, own)
+}
+
+func TestATakenOverFileLeavesTheTopicsToTheListener(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	var said map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "first"}, &said))
+	const kept = "notifications.team.kept.all"
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team, kept}}, &said))
+	p.killProgram(t)
+	status, answer := p.call(t, http.MethodPost, "/v1/interests/unsubscribe", listenerwire.UnsubscribeRequest{SessionID: hubSession, Topics: []string{team}})
+	require.Equal(t, http.StatusOK, status, "%s", answer)
+	file := Settings{StateDir: p.state}.askedFile()
+	raw, err := os.ReadFile(file)
+	require.NoError(t, err)
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	delete(fields, "topics")
+	fields["taken_over"] = true
+	raw, err = json.Marshal(fields)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(file, raw, 0o600))
+
+	p.startProgram(t)
+
+	require.Equal(t, "first", p.described(t).Role)
+	require.Contains(t, p.registered(t).Topics, kept)
+	require.NotContains(t, p.registered(t).Topics, team)
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{"notifications.team.later.all"}}, &said))
+	raw, err = os.ReadFile(file)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "taken_over")
 }
 
 func TestTheIntentOfARoleIsOnTheDiskBeforeTheClaim(t *testing.T) {

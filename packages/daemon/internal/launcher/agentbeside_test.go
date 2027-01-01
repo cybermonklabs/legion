@@ -246,3 +246,23 @@ func TestNothingJoinsAnAgentThatCouldOpenTheSocketItself(t *testing.T) {
 		t.Errorf("the launcher's log does not say that nothing can join:\n%s", text)
 	}
 }
+
+func TestAnAgentWithItsOwnPluginIsToldOfTheTopicsThatTheProgramBesideItKept(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	state := t.TempDir()
+	env := []string{"XDG_STATE_HOME=" + state, askedFileVariable + "=/of/another/start"}
+	if got := g.told(1, "${ENVOY_ASKED_FILE-none}", env, ""); got != "none" {
+		t.Errorf("where no such program ran, the agent was told %q, want none", got)
+	}
+	file := filepath.Join(state, "agent", "beside", legionacp.AskedFile)
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.told(2, "${ENVOY_ASKED_FILE-none}", env, ""); got != file {
+		t.Errorf("after such a program ran, the agent was told %q, want %q", got, file)
+	}
+}

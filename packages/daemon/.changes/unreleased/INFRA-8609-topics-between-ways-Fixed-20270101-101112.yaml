@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  An agent that Legion starts with its own Envoy plugin, after a start with Envoy's program beside it, keeps the topics that it followed in between, and does not follow again those that it left.
+  The launcher names the file of that program in `ENVOY_ASKED_FILE`, and the plugin reads it.
+time: 2027-01-01T10:11:12Z
+custom:
+  Issue: INFRA-8609

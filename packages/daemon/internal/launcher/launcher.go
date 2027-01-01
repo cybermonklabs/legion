@@ -1054,6 +1054,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	}
 	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})
+	if command.Agent == nil {
+		env = withAskedFile(env)
+	}
 	env = testPGEnv(env, m.cfg.TestPostgres, m.cfg.fixedRoot())
 	if command.GitHubCredential != nil {
 		if err := m.awaitGitHubCredential(ctx, env, command.Generation, *command.GitHubCredential, mark); err != nil {
