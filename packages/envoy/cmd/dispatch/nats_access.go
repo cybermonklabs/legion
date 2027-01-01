@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/bus"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -127,12 +128,16 @@ func connectRoleService(caller dispatchenvoy.RoleCaller, urls []string, lookup f
 	return envoybus.ConnectRoleService(roleServiceConnection, urls, lookup, caller.ReplyPrefix, caller.Subject, envoybus.WithRoleServiceCredential(credential))
 }
 
-func connectSessions(machineID string, urls []string, lookup func(string) (string, bool), credential natscred.Credential) (*envoybus.DispatchSessions, *envoybus.Publisher, error) {
-	sessions, err := envoybus.ConnectDispatchSessions(sessionsConnection, urls, lookup, natsgrant.DispatchEndpointsReplyPrefix(machineID), machineID, envoybus.WithCredential(credential))
+func connectSessions(machineID string, urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger bus.DialOption) (*envoybus.DispatchSessions, *envoybus.Publisher, error) {
+	handed, err := bus.WithProcessCredential(credential)
 	if err != nil {
 		return nil, nil, err
 	}
-	sends, err := envoybus.ConnectPublisher(sessionSendsConnection, urls, lookup, natsgrant.DispatchPublisherReplyPrefix(machineID), envoybus.PublisherClocks{}, envoybus.WithCredential(credential))
+	sessions, err := envoybus.ConnectDispatchSessions(sessionsConnection, urls, lookup, natsgrant.DispatchEndpointsReplyPrefix(machineID), machineID, handed, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	sends, err := envoybus.ConnectPublisher(sessionSendsConnection, urls, lookup, natsgrant.DispatchPublisherReplyPrefix(machineID), envoybus.PublisherClocks{}, handed, logger)
 	if err != nil {
 		sessions.Close()
 		return nil, nil, err
