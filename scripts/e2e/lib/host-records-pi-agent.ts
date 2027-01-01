@@ -105,7 +105,7 @@ const argv = [
   omp,
   "--mode",
   "rpc",
-  "--no-ui",
+  ...(launch.envoyFile?.natsAuth === "broker" ? [] : ["--no-ui"]),
   "--model",
   "anthropic/claude-haiku-4-5",
   "--thinking",
