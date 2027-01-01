@@ -46,9 +46,11 @@
 --
 -- Locks. A write that began before a trigger stands fires none, so the migration first takes every
 -- table it puts a trigger on in SHARE ROW EXCLUSIVE, which waits for each open write of them. The
--- copy runs after it and reads what those writes left. Half a second of lock_timeout, shorter than
--- deadlock_timeout, makes it give up first where a writer holds one table and waits for another,
--- having applied nothing, and the runner tries it again (pgmigrate.RetryLockTimeouts).
+-- copy runs after it and reads what those writes left. It keeps the tables it has while it waits for
+-- the next one, and lock_timeout counts anew for each, so it bounds all its waits together: half a
+-- second, which is how long one try can hold up a save. That is shorter than deadlock_timeout, so the
+-- migration gives up first where a writer holds one table and waits for another, having applied
+-- nothing, and the runner tries it again (pgmigrate.RetryLockTimeouts).
 --
 -- A message with no issue that names no session has no place among the comments, each of which has an
 -- issue, a document or a session (20261230170000). No build writes one, so the migration counts them
@@ -73,10 +75,34 @@
 -- an image rollback alone.
 set local lock_timeout = '500ms';
 
-lock table public.messages, public.message_deliveries, public.post_body_history, public.item_person_mentions,
-  public.user_agent_thread_dismissed, public.message_send_request_keys, public.going_request_posts, public.ask_rewrites,
-  public.comments, public.comment_deliveries
-  in share row exclusive mode;
+do $$
+declare
+  v_end constant timestamptz := clock_timestamp() + interval '500 milliseconds';
+  v_left integer;
+begin
+  for v_table in 1..10 loop
+    v_left := ceil(1000 * extract(epoch from v_end - clock_timestamp()));
+    if v_left < 1 then
+      raise exception using errcode = 'lock_not_available',
+        message = '20261230200104 did not get its ten tables within 500 ms and changed nothing';
+    end if;
+    perform set_config('lock_timeout', v_left || 'ms', true);
+    case v_table
+      when 1 then lock table public.messages in share row exclusive mode;
+      when 2 then lock table public.message_deliveries in share row exclusive mode;
+      when 3 then lock table public.post_body_history in share row exclusive mode;
+      when 4 then lock table public.item_person_mentions in share row exclusive mode;
+      when 5 then lock table public.user_agent_thread_dismissed in share row exclusive mode;
+      when 6 then lock table public.message_send_request_keys in share row exclusive mode;
+      when 7 then lock table public.going_request_posts in share row exclusive mode;
+      when 8 then lock table public.ask_rewrites in share row exclusive mode;
+      when 9 then lock table public.comments in share row exclusive mode;
+      when 10 then lock table public.comment_deliveries in share row exclusive mode;
+    end case;
+  end loop;
+end;
+$$;
+set local lock_timeout = '500ms';
 
 do $$
 declare

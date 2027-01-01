@@ -226,6 +226,7 @@ const (
 		"nothing (broadcasts.go, which writes every copy with no in_reply_to)"
 	noBlockAboveAThreadRead = "the read answers the thread's root whatever message its path names " +
 		"(readableThreadAs, `select id::text from thread where in_reply_to is null`), and a root replies to nothing"
+	noSuggestionInADirectPost = "a post to one session, and an agent's answer to it, may suggest no replacement (direct_posts.go)"
 )
 
 var NoTextAtPath = map[string]map[string]string{
@@ -239,6 +240,7 @@ var NoTextAtPath = map[string]map[string]string{
 	},
 	"GET /api/v1/agents/{session_id}/messages": {"[].message.reply_block.text": noBlockAboveARoot},
 	"GET /api/v2/agents/{session_id}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v2/agents/{session_id}/comments": {"items.[].suggestion.replace_with": noSuggestionInADirectPost},
 	"GET /api/v1/issues/{key}/messages": {
 		"[].message.reply_block.text":         noBlockAboveARoot,
 		"threads.[].message.reply_block.text": noBlockAboveARoot,

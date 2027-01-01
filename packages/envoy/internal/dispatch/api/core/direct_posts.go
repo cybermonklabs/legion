@@ -36,6 +36,9 @@ type DirectPost struct {
 
 func (direct *DirectPost) mentions(input CommentInput) (string, threads.Parties, error) {
 	target := "session:" + direct.Session
+	if err := checkMentionRoute(target); err != nil {
+		return "", threads.Parties{}, err
+	}
 	if len(input.Mentions) > 0 {
 		return "", threads.Parties{}, Errorf(apicode.MentionInput,
 			"a direct post goes to its session alone (%s) and takes no mentions, and this one names %s: leave mentions out, or post on an issue to reach another party",

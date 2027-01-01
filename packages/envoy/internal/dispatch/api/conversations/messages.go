@@ -89,8 +89,8 @@ func (s *Server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 
 // agentMessageRefusal is what refuses a message to session before the comment it is stored as is read.
 func (s *Server) AgentMessageRefusal(ctx context.Context, q core.Queryer, session string, input CreateAgentMessageInput) error {
-	if !core.ValidDelivery(input.Delivery) {
-		return core.InputErrorf("delivery", apicode.MessageInput, "delivery must be one of btw, aside, steer")
+	if _, _, err := core.ValidateMessageDelivery(new("session:"+session), &input.Delivery); err != nil {
+		return err
 	}
 	if err := core.MessageReplyInputRefusal(input.InReplyTo, input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
 		return err

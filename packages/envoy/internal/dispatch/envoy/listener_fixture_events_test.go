@@ -138,12 +138,6 @@ func projectFrames(t *testing.T) map[string]string {
 	message := frameAPIEvent("", "message.created", written)
 	message.Actor = written.Author
 	frames["a direct message written by a session of PRIV"] = sentFrame(t, message, map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", "")
-	post := frameCommentPayload("", "Readable message")
-	post.ArtifactID, post.ArtifactName, post.DirectSessionID, post.Author = nil, "", new(frameSession), written.Author
-	direct := frameAPIEvent("", "comment.created", post)
-	direct.Actor = post.Author
-	frames["a direct post written by a session of PRIV"] = sentFrame(t, direct,
-		map[string]any{"attempt": 1, "mode": "steer", "comment_id": frameComment, "target": "session:" + frameSession}, "c-1:steer", "")
 	renewer := ownedByPriv("private-renewer")
 	for _, kind := range []string{"ask.follower_added", "ask.follower_removed"} {
 		frames[kind+" on PUB-1, sent to one session"] = sentFrame(t, frameIssueEvent("PUB", kind, model.AskFollowerEventPayload{

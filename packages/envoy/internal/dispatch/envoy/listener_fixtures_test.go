@@ -555,6 +555,10 @@ func directPostFrames(t *testing.T) map[string]string {
 		payload["mentions"] = []model.Mention{{Target: theirs.Target, Delivery: "steer", SessionID: &other}}
 		payload["deliveries"] = []model.CommentDelivery{theirs}
 	}, longBody))
+	frames["a direct post written by a session of PRIV"] = post(func(event *model.Event, payload, _ map[string]any) {
+		event.Actor = ownedByPriv("private-writer")
+		payload["author"] = event.Actor
+	})
 	return frames
 }
 

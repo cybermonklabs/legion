@@ -5,6 +5,7 @@ package rest_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -87,6 +88,28 @@ func TestADirectPostDeliversOnlyToItsSession(t *testing.T) {
 	}
 	if len(rig.Listened.SendsOf(text)) == 0 {
 		t.Errorf("no send of the direct post reached the listener, want one to %s", apitest.DirectSession)
+	}
+}
+
+// TestAPostToASessionThatNoTargetCanNameIsRefused: a post to an id that session:<id> cannot hold is
+// the caller's mistake, which each route that writes one answers 400 with its own code, storing
+// nothing.
+func TestAPostToASessionThatNoTargetCanNameIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewDirectPostRig(t)
+	before := directPostCount(t, rig)
+	for path, code := range map[string]string{
+		"/api/v1/agents/%s/messages": "MESSAGE_INPUT", "/api/v2/agents/%s/messages": "MESSAGE_INPUT", "/api/v2/agents/%s/comments": "MENTION_INPUT",
+	} {
+		for _, session := range []string{"role:keeper", "keeper.one", "keeper@one"} {
+			text := apitest.DirectText("A direct post to " + session)
+			to := fmt.Sprintf(path, session)
+			response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, to, map[string]any{"body": text, "delivery": "steer"}, "alice")
+			apitest.RequireDirectRefusal(t, "a post to "+to, response, http.StatusBadRequest, code, text)
+		}
+	}
+	if after := directPostCount(t, rig); after != before {
+		t.Errorf("the refused direct posts stored rows: %s, then %s", before, after)
 	}
 }
 

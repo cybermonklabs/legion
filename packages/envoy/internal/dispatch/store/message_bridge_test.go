@@ -630,6 +630,48 @@ func TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession(t *testing.T) {
 	}
 }
 
+// TestTheBridgeLetsGoOfAMessageWhileAnotherOfItsTablesIsHeld covers three open saves, each on another
+// of the later tables the bridge's migration locks, and each open for less than its bound. A save of
+// a message that waits behind the migration's first lock ends before the last of them does
+// (storetest.ReleaseInTurn), and a later try of the migration gets every table.
+func TestTheBridgeLetsGoOfAMessageWhileAnotherOfItsTablesIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	b := &messageBridge{T: t, database: store.OpenMigratedTestStoreForTest(t, 20261230200103)}
+	b.exec(`insert into projects (key, name, default_assignee) values ('BRIDGE', 'The bridge', 'alice')`)
+	b.exec(`insert into issues (key, project_key, number, title, created_by, rank)
+		values ('BRIDGE-1', 'BRIDGE', 1, 'The bridge', '{"kind":"user","id":"alice"}', 'U0001')`)
+	message := uuid.NewString()
+	b.exec(`insert into messages (id, issue_key, author, body) values ($1, 'BRIDGE-1', '{"kind":"user","id":"alice"}', 'A post.')`, message)
+	tables := []string{"item_person_mentions", "ask_rewrites", "comments"}
+	holders := make([]pgx.Tx, len(tables))
+	for index, table := range tables {
+		holder, err := b.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holder.Rollback(ctx) }()
+		if _, err := holder.Exec(ctx, `lock table `+table+` in row exclusive mode`); err != nil {
+			t.Fatal(err)
+		}
+		holders[index] = holder
+	}
+	migrated := make(chan error, 1)
+	go func() { migrated <- b.database.Migrate(ctx) }()
+	storetest.WaitForLockWaiters(t, holders[0], 1)
+	writer := make(chan error, 1)
+	go func() {
+		_, err := b.database.Pool.Exec(ctx, `update messages set body = 'Edited.' where id = $1`, message)
+		writer <- err
+	}()
+	storetest.ReleaseInTurn(t, holders, store.MovedPostsLockBound*3/4, writer)
+	if err := testwait.Receive(t, "the migrations to end", migrated); err != nil {
+		t.Fatalf("the migrations once every save ended: %v", err)
+	}
+	b.exec(`update messages set body = 'Edited again.' where id = $1`, message)
+	b.want("the comment of the message", "Edited again.", commentBody, message)
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAWriteThatMeetsAnOpenCopyBatchReachesTheComment(t *testing.T) {
 	t.Parallel()
