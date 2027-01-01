@@ -544,27 +544,29 @@ func (s *Server) commentAction(w http.ResponseWriter, r *http.Request, action st
 }
 
 func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
-	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.commentActionAs(w, r, actor, action)
-	}) {
-		return
-	}
 	if !s.requireCommentReads(w, r) {
 		return
 	}
-	mutation := core.GoingMutation(r.Context())
-	if action != "resolve" && mutation == nil {
+	if action != "resolve" && core.GoingMutation(r.Context()) == nil {
 		if err := s.settleBeforeDecision(r); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
+	act := func(w http.ResponseWriter, r *http.Request) { s.commentActionUnderSchema(w, r, actor, action) }
+	if !s.AnsweredUnderWriteSchema(w, r, act) {
+		act(w, r)
+	}
+}
+
+func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
 	if action == "accept" {
 		var ok bool
 		if r, ok = documentkit.Of(s.Server).WithDocumentWriter(w, r); !ok {
 			return
 		}
 	}
+	mutation := core.GoingMutation(r.Context())
 	var comment model.Comment
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		err := mutation.PrepareIssueWrite(ctx, tx)

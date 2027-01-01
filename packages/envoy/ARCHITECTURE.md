@@ -655,6 +655,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A shutdown does not open a document that still waits in the line: it refuses the write into the room that most of them need, so opening them would only use up the time of the other documents, and the next process settles them.
 
 - Before an accept or a reject of a suggestion opens its transaction, the API runs the settlement that the document owes (`Service.SettleDocument`).
+  It does so before the step that a block schema install repeats, because a repeat keeps its place in the line of writers, and an edit that the settlement waits for would stand behind that place.
   The text that the decision takes out then stands in a version by those who typed it, with its event and its approval, as if the person had decided after the document's timer.
   A version written inside the decision's transaction could not do this: a transaction carries one document's approval at most once.
   It tries once, because each attempt while somebody types can save one more version.
