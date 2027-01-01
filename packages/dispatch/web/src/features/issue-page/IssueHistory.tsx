@@ -26,11 +26,12 @@ import {
 } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import type { IssueDetails, UserState } from "../../api/types";
+import { LoadingLine } from "../../components/LoadingLine";
 import { useReadAgainFocus } from "../../components/read-again-focus";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { compareTimestamps } from "../../lib/timestamps";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
 import { nearestScroll } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
@@ -579,9 +580,9 @@ export function IssueHistory({
         runs={runs}
       />
       {!listDrawn && !logFailed ? (
-        <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
+        <LoadingLine className="text-xs" tone="quiet" {...pageChrome}>
           {ANSWER_LINES.loading_history}
-        </p>
+        </LoadingLine>
       ) : listDrawn ? (
         <ViewportAnchor
           enabled={holdsPlace}

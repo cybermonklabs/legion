@@ -2684,7 +2684,7 @@ test.each(["chart", "tasks"] as const)(
       );
       expect(runsDrawn(view), "a run read before the connection was lost is still drawn").toBe(0);
       expect(planBody(view)?.getAttribute("aria-busy")).toBe("true");
-      expect(view.container.textContent).toContain(ANSWER_LINES.steps_loading);
+      expect(view.getByText(ANSWER_LINES.steps_loading)).toHaveAttribute("role", "status");
 
       await act(async () => again.resolve(runningSteps()));
       await waitFor(() =>

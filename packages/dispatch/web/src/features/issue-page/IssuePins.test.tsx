@@ -10,6 +10,8 @@ import { accessSensitiveReads } from "../../api/event-refresh";
 import { issueAsksQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type { CommentWithTrees, DispatchEvent } from "../../api/types";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import { conversationItemId, eventItemId, pinnedItemMarker } from "../issue/pins";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { historyLogKey } from "./history-log";
@@ -159,7 +161,14 @@ test("after the connection is lost, an event pin says that its words load until 
       });
     });
     await waitFor(() =>
-      expect(within(pins).getByText(ANSWER_LINES.pin_event_loading)).not.toBeNull()
+      expect(within(pins).getByText(ANSWER_LINES.pin_event_loading)).toHaveAttribute(
+        "role",
+        "status"
+      )
+    );
+    expect(within(pins).getByText(ANSWER_LINES.pin_event_loading)).toHaveClass(pageQuietText);
+    expect(within(pins).getByText(ANSWER_LINES.pin_event_loading)).not.toHaveClass(
+      textMutedOnCanvas
     );
     expect(words()).toBeNull();
     expect(within(pins).queryByText(ANSWER_LINES.pin_event_withheld)).toBeNull();

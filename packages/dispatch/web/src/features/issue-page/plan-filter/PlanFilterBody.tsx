@@ -17,6 +17,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
 import type { ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
+import { LoadingLine } from "../../../components/LoadingLine";
 import { pageHairBorder, textMutedOnCanvas } from "../../../theme/classes";
 import { pageMutedText, pressClearance } from "../../../theme/shell-classes";
 import {
@@ -398,9 +399,9 @@ export function PlanFilterBody({
         </PlanChart>
       )}
       {reads.state === "runs-again" ? (
-        <p className={`mt-2.5 text-sm ${textMutedOnCanvas}`} {...pageChrome}>
+        <LoadingLine className="mt-2.5 text-sm" {...pageChrome}>
           {ANSWER_LINES.steps_loading}
-        </p>
+        </LoadingLine>
       ) : null}
       {children?.(steps)}
     </div>

@@ -64,6 +64,8 @@ import type {
   StepRecord,
 } from "../../api/types";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import * as readersPlace from "../doc/readers-place";
 import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
@@ -4977,6 +4979,9 @@ test("after the connection is lost, the history draws no entry read before, keep
     pastTheRefetchInterval();
     act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
+    expect(screen.getByText(ANSWER_LINES.loading_history)).toHaveAttribute("role", "status");
+    expect(screen.getByText(ANSWER_LINES.loading_history)).toHaveClass(pageQuietText);
+    expect(screen.getByText(ANSWER_LINES.loading_history)).not.toHaveClass(textMutedOnCanvas);
     expect(drawnEntries(), "an entry read before the connection was lost is still drawn").toEqual(
       []
     );

@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import type { Actor, DispatchEvent, DisplayTree } from "../../api/types";
+import { LoadingLine } from "../../components/LoadingLine";
 import { PinButton } from "../../components/PinButton";
 import { ListMoreControl } from "../../components/ShowMore";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
@@ -34,6 +35,8 @@ import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+
+const PIN_WORDS = "min-w-0 flex-1 [overflow-wrap:anywhere]";
 
 export function IssuePins({
   dismissed,
@@ -182,23 +185,24 @@ export function IssuePins({
               const id = eventItemId({ id: Number(eventId) });
               const event = events.find((one) => String(one.id) === eventId);
               const unread = withheld.has(eventId)
-                ? ANSWER_LINES.pin_event_withheld
+                ? "withheld"
                 : eventsReading
-                  ? ANSWER_LINES.pin_event_loading
+                  ? "loading"
                   : undefined;
               return (
                 <li className="flex min-w-0 items-center gap-2 text-sm" data-pin={id} key={id}>
                   {event === undefined ? (
-                    unread === undefined ? null : (
-                      <span
-                        className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${pageQuietText}`}
-                        {...pageChrome}
-                      >
-                        {unread}
+                    unread === "withheld" ? (
+                      <span className={`${PIN_WORDS} ${pageQuietText}`} {...pageChrome}>
+                        {ANSWER_LINES.pin_event_withheld}
                       </span>
-                    )
+                    ) : unread === "loading" ? (
+                      <LoadingLine className={PIN_WORDS} tone="quiet" {...pageChrome}>
+                        {ANSWER_LINES.pin_event_loading}
+                      </LoadingLine>
+                    ) : null
                   ) : (
-                    <span className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${pageMutedText}`}>
+                    <span className={`${PIN_WORDS} ${pageMutedText}`}>
                       <span data-node-words="" {...authorText}>
                         <SentenceParts
                           parts={[{ actor: event.actor }, " ", ...eventDescription(event)]}
