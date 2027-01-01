@@ -9,7 +9,6 @@ import (
 )
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
-	"GET /api/v1/settings/delivery": {Target: "/api/v1/settings/delivery", Statement: apitest.StatementOf(`\bfrom\s+delivery_settings\b`)},
 	"GET /api/v2/merge-bot/groups": {Target: "/api/v2/merge-bot/groups?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
 		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_groups\b`)},
 	"GET /api/v2/merge-bot/shadow": {Target: "/api/v2/merge-bot/shadow?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
@@ -40,6 +39,5 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
-	"GET /api/v2/settings/delivery": {From: "GET /api/v1/settings/delivery"},
 	"GET /api/v2/merge-window/tail": {From: "GET /api/v1/merge-window/repos/{owner}/{name}/tail", Target: "/api/v2/merge-window/tail?repo=$windowOwner/$windowRepo"},
 })

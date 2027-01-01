@@ -1402,13 +1402,11 @@ func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
 	for _, tc := range []struct {
-		name                    string
-		race, deliveryOnly, own bool
+		name string
+		race bool
 	}{
 		{name: "it was credited to the plan's own issue"},
 		{name: "it is credited to another issue after the plan read it", race: true},
-		{name: "its delivery row alone credits another issue", deliveryOnly: true},
-		{name: "its delivery row alone credits the plan's own issue", deliveryOnly: true, own: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1416,12 +1414,9 @@ func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
 			rig.ServeRepositoryRead(repo)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 			_, pullID := apitest.TestPullIDs(repo, 73)
-			at := time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)
-			if !tc.deliveryOnly {
-				storeOpenHead(t, rig.Database, repo, 73)
-				apitest.SeedExec(t, rig.Database, "make it another pull request, without its repository's id", `
-					update pull_request_heads set pull_request_id = $1 where number = 73`, pullID+1)
-			}
+			storeOpenHead(t, rig.Database, repo, 73)
+			apitest.SeedExec(t, rig.Database, "make it another pull request, without its repository's id", `
+				update pull_request_heads set pull_request_id = $1 where number = 73`, pullID+1)
 			credit := func(issue string) {
 				t.Helper()
 				apitest.SeedExec(t, rig.Database, "credit it", `update pull_request_heads set issue_key = $1, attribution_source = 'branch' where number = 73`, issue)
@@ -1434,9 +1429,8 @@ func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
 				}
 			}
 			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
-			table, want, moves := "pull_request_heads", rig.Issue.Key, []string{rig.Issue.Key + " to nobody", "nobody to " + rig.Issue.Key}
-			switch {
-			case tc.race:
+			want, moves := rig.Issue.Key, []string{rig.Issue.Key + " to nobody", "nobody to " + rig.Issue.Key}
+			if tc.race {
 				want, moves = rig.RouteTour.Issue(t).Key, nil
 				branchWriter, answers := planWaitingForItsRepository(t, rig, repo)
 				credit(want)
@@ -1444,28 +1438,12 @@ func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
 					t.Fatal(err)
 				}
 				refused(apitest.AwaitResponse(t, answers))
-			case tc.deliveryOnly:
-				table, moves = "delivery_pull_requests", nil
-				if !tc.own {
-					want = rig.RouteTour.Issue(t).Key
-				}
-				apitest.SeedExec(t, rig.Database, "store its delivery row", `
-					insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
-					values ($1, 73, 'Bump dependencies', 'https://github.com/acme/widgets/pull/73', 'renovate[bot]', $2, $2, $3)`, repo, at, want)
-				if tc.own {
-					rig.SetPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": 73})
-					break
-				}
-				refused(rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
-					"source": "default", "generation": 1,
-					"tasks": []map[string]any{{"id": "check", "role": "reviewer", "pull_request": 73}},
-				}))
-			default:
+			} else {
 				credit(want)
 				rig.SetPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": 73})
 			}
 			var issue string
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(issue_key, '') from `+table+` where number = 73`).Scan(&issue); err != nil || issue != want {
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(issue_key, '') from pull_request_heads where number = 73`).Scan(&issue); err != nil || issue != want {
 				t.Errorf("the pull request is credited to %q, %v; want %s", issue, err, want)
 			}
 			rows, err := rig.Database.Pool.Query(t.Context(), `

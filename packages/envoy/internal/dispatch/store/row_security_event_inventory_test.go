@@ -160,7 +160,7 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "settings.project_default_assignee.updated", explicitFields: []string{"project", "assignee", "thread_logins"}},
 	{kind: "settings.repo_project.updated", explicitFields: []string{"mapping", "repo", "project", "default", "renamed_to", "deleted"}, repoHandling: "owned by its project (project_key); records that project's own repository mapping configuration"},
 	{kind: "settings.spec_source.updated", explicitFields: []string{"source", "repo", "branch", "enabled", "deleted"}, repoHandling: "owned by its project (project_key); records that project's own spec source configuration"},
-	{kind: "step.recorded", sample: model.StepRecordedEventPayload{}, repoHandling: "follows its issue via RowSecurityClasses[events] parent; event_visibility.go blanks unreadable pull_request to null via one delivery_pull_requests query per page while keeping repo and commit SHAs"},
+	{kind: "step.recorded", sample: model.StepRecordedEventPayload{}, repoHandling: "follows its issue via RowSecurityClasses[events] parent; event_visibility.go blanks unreadable pull_request to null via one pull_request_heads query per page while keeping repo and commit SHAs"},
 	{kind: "subscription.remove_requested", explicitFields: []string{"session_id", "subject"}},
 	{kind: "subscription.removed", explicitFields: []string{"session_id", "subject"}},
 	{kind: "suggestion.accepted", sample: model.CommentEventPayload{}},

@@ -577,10 +577,6 @@ func callerWritesGitHub(t *testing.T, tour *apitest.TourGitHub) string {
 	arch := (&apitest.FakeGitHubApp{
 		Installations: map[string]string{callerArchRepo: "read"},
 		Repos:         map[string]*apitest.FakeArchitectureRepo{callerArchRepo: {Commit: apitest.ShaArch, Files: apitest.ArchFiles()}},
-		Workflows: map[string]string{
-			".github/workflows/deploy.yml":    ".github/workflows/deploy.yml",
-			".github/workflows/pr-checks.yml": ".github/workflows/pr-checks.yml",
-		},
 	}).Handler(t)
 	mux := http.NewServeMux()
 	mux.Handle("/repos/"+apitest.SpecResultsRepository+"/", httputil.NewSingleHostReverseProxy(resultsBase))

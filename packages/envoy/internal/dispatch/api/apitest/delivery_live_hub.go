@@ -7,12 +7,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
-	"strconv"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -26,33 +23,6 @@ func NotifyChannel(t *testing.T, database *store.Store, channel, payload string)
 type SentFrame struct {
 	Frame any
 	At    time.Time
-}
-
-func SeedHubSettings(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := delivery.PutSettings(t.Context(), database.Pool, delivery.DeliverySettings{
-		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
-		ProductionJobNames: []string{"release / release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-		PopulationAuthors: []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "test"}); err != nil {
-		t.Fatalf("seed settings: %v", err)
-	}
-}
-
-func HubPR(n int, merged time.Time) delivery.DeliveryPullRequest {
-	opened := merged.Add(-2 * time.Hour)
-	return delivery.DeliveryPullRequest{
-		Repo: "acme/widgets", Number: n, Title: "feat: change " + strconv.Itoa(n),
-		URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(n), Author: "octocat",
-		MergedAt: &merged, CreatedAt: &opened,
-	}
-}
-
-func UpsertPR(t *testing.T, database *store.Store, pr delivery.DeliveryPullRequest) {
-	t.Helper()
-	if err := delivery.UpsertPullRequest(context.Background(), database.Pool, pr); err != nil {
-		t.Fatalf("upsert %s#%d: %v", pr.Repo, pr.Number, err)
-	}
 }
 
 func GetBody(t *testing.T, handler http.Handler, target string) json.RawMessage {

@@ -147,7 +147,7 @@ func TestAStoredDeployOfADeliveryRunIsForReadersOfEveryProject(t *testing.T) {
 	t.Parallel()
 	database, classes := openKeyedStore(t, "deploys")
 	seedContentProjects(t, database)
-	changeRow(t, database, `insert into repo_projects (repo, project) values ('acme/widgets', 'SEEDA')`)
+	changeRow(t, database, `insert into repo_projects (repo, project, created_by) values ('acme/widgets', 'SEEDA', '{"kind":"user","id":"alice"}')`)
 	policy, err := rowSecurityPolicySQL(classes, "deploys")
 	if err != nil {
 		t.Fatal(err)

@@ -286,26 +286,25 @@ func TestAStoringTransactionWhoseBrokerIsUnavailableIsAnOutage(t *testing.T) {
 	}
 }
 
-// TestTheSharedWriteCheckAdmitsBothDeliveryWriters catches bypassing either
-// delivery entry point: a refusal must precede every storing statement, or undo the settings' own.
-func TestTheSharedWriteCheckAdmitsBothDeliveryWriters(t *testing.T) {
+// TestTheSharedWriteCheckAdmitsTheDeployWriter catches bypassing the entry point of
+// a deploy: a refusal must precede every storing statement, or undo the deploy's own.
+func TestTheSharedWriteCheckAdmitsTheDeployWriter(t *testing.T) {
 	t.Parallel()
 	pair := testserver.NewCheckPair(t, 0)
 	refused := errors.New("refused before storage")
 	ctx := store.WithBeforeWrite(t.Context(), func(context.Context) (func(), error) { return nil, refused }, nil)
-	if _, err := delivery.PutSettings(ctx, pair.Database.Pool, delivery.DeliverySettings{}, model.Actor{Kind: "system", ID: "test"}); !errors.Is(err, refused) {
-		t.Errorf("delivery settings answered %v, want the common check's refusal", err)
+	broker := api.ServerDepsForTest(pair.B.Served).Events
+	if _, _, err := delivery.RecordDeploy(ctx, pair.Database.Pool, broker, model.Deploy{}); !errors.Is(err, refused) {
+		t.Errorf("deploy recording answered %v, want the common check's refusal", err)
 	}
 	atCommit := store.WithBeforeWrite(t.Context(), nil, func(context.Context, pgx.Tx) error { return refused })
-	storable := delivery.DeliverySettings{ProductionJobNames: []string{"release"}}
-	if _, err := delivery.PutSettings(atCommit, pair.Database.Pool, storable, model.Actor{Kind: "system", ID: "test"}); !errors.Is(err, refused) {
-		t.Errorf("delivery settings answered %v at their commit, want the common check's refusal", err)
+	storable := model.Deploy{Repo: "acme/widgets", Program: "worker", Commit: apitest.ShaOne, DeployedAt: time.Now(),
+		RecordedBy: model.Actor{Kind: "system", ID: "test"}}
+	if _, _, err := delivery.RecordDeploy(atCommit, pair.Database.Pool, broker, storable); !errors.Is(err, refused) {
+		t.Errorf("deploy recording answered %v at its commit, want the common check's refusal", err)
 	}
-	if stored := apitest.CountRows(t, pair.Database, `select count(*) from delivery_settings`); stored != 0 {
-		t.Errorf("the refused delivery settings are stored %d times, want none", stored)
-	}
-	if _, _, err := delivery.RecordDeploy(ctx, pair.Database.Pool, api.ServerDepsForTest(pair.B.Served).Events, model.Deploy{}); !errors.Is(err, refused) {
-		t.Errorf("deploy recording answered %v, want the common check's refusal", err)
+	if stored := apitest.CountRows(t, pair.Database, `select count(*) from deploys`); stored != 0 {
+		t.Errorf("the refused deploy is stored %d times, want none", stored)
 	}
 }
 

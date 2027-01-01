@@ -108,7 +108,6 @@
 ["TestAcceptedCommandReceiptsDoNotReachTheInbox"]	300
 ["TestAcceptedDirectRepliesReachTheirAuthorsInbox"]	300
 ["TestActorAuthenticationRules"]	300
-["TestAgentPutsDeliverySettingsWithItsActor"]	300
 ["TestAgentStreamClosesOnceItsViewerNoLongerResolves"]	300
 ["TestAgentStreamHistoryWritesNothingToPostgres"]	300
 ["TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut"]	300
@@ -196,7 +195,6 @@
 ["TestExternalIssueReferenceResolvesBothGitHubURLShapes"]	300
 ["TestExternalIssueRejectsAMissingProject"]	300
 ["TestExternalIssueResolutionAndAutoCreation"]	300
-["TestGetDeliverySettingsWithoutAnyIsNull"]	300
 ["TestGitHubQuotaCapturesRESTRegistrationBeforeBuffering"]	300
 ["TestGitHubQuotaDispatchAtomicScrape"]	300
 ["TestGitHubQuotaDispatchExport"]	300
@@ -224,12 +222,6 @@
 ["TestOnlyAVerdictIsStored"]	300
 ["TestPastTimeResultsWriteNothingAndAskGitHubNothing"]	300
 ["TestPerUserIssueStateIsIsolated"]	300
-["TestPutDeliverySettingsRefusesABadProductionJobList"]	300
-["TestPutDeliverySettingsRefusesWithoutGitHubAccess"]	300
-["TestPutDeliverySettingsRejectsIncompleteInput"]	300
-["TestPutDeliverySettingsRoundTripsThePipelineJobNames"]	300
-["TestPutDeliverySettingsTrimsTheProductionJobNamesAndApplyStep"]	300
-["TestPutDeliverySettingsWithoutThePipelineJobNamesStoresNull"]	300
 ["TestReadRowsDoNotCarryWriteRecipients"]	300
 ["TestRealWritesAreMarkedCommittedAndNeverRunTwice"]	300
 ["TestResolveIssueRejectsMalformedNativeKey"]	300
