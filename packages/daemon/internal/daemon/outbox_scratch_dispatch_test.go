@@ -460,8 +460,8 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 			if err := pool.QueryRow(context.Background(), "select payload::text from outbox where id=$1", legacyID).Scan(&original); err != nil {
 				t.Fatal(err)
 			}
-			requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
-			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), requests), log: quietLogger(), now: func() time.Time { return now }, coreNow: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+			requests := &requestLog{base: diagTimedTransport{t: t, label: fmt.Sprintf("%s/%s", row.name, kind), next: signedScratchDaemonTransport(t, "LEGION", nil)}}
+			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), requests), log: slog.New(slog.NewTextHandler(t.Output(), nil)), now: func() time.Time { return now }, coreNow: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 			var statusBefore dispatch.Issue
 			if row.name == "193 CRLF pairs at the canonical base" && kind == "status" {
 				var err error
@@ -516,6 +516,27 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 				t.Fatal(err)
 			}
 			if keys := requests.noticeKeys(); !slices.Equal(keys, []string{messageKey("LEGION", legacyID)}) {
+				posts, perr := runner.dispatch.NoticeBodiesSince(context.Background(), created.Key, createdAt.Add(-messageReadSkew))
+				t.Logf("DIAG after failure: NoticeBodiesSince(%s, since %s) err=%v, %d posts", created.Key, createdAt.Add(-messageReadSkew).Format(time.RFC3339Nano), perr, len(posts))
+				for _, post := range posts {
+					tail := strings.TrimRight(post.Body, "\r\n")
+					t.Logf("DIAG post event=%s byWriter=%v len=%d lastline=%q", post.Event, post.ByWriter, len(post.Body), tail[strings.LastIndexByte(tail, '\n')+1:])
+				}
+				events, eerr := runner.dispatch.EventsAfter(context.Background(), created.Key, 0)
+				t.Logf("DIAG events err=%v n=%d", eerr, len(events))
+				for _, rawEvent := range events {
+					var event map[string]any
+					_ = json.Unmarshal(rawEvent, &event)
+					if payload, ok := event["payload"].(map[string]any); ok {
+						if text, ok := payload["body"].(string); ok {
+							payload["body"] = fmt.Sprintf("<%d bytes>", len(text))
+						}
+						if text, ok := payload["reason"].(string); ok {
+							payload["reason"] = fmt.Sprintf("<%d bytes>", len(text))
+						}
+					}
+					t.Logf("DIAG event %v", event)
+				}
 				t.Fatalf("%s/%s recovery sent keys %q, want only the original attempt under its row's key", row.name, kind, keys)
 			}
 			var comments []struct {
@@ -547,6 +568,23 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 			}
 		}
 	}
+}
+
+type diagTimedTransport struct {
+	t     *testing.T
+	label string
+	next  http.RoundTripper
+}
+
+func (d diagTimedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	start := time.Now()
+	response, err := d.next.RoundTrip(req)
+	status := 0
+	if response != nil {
+		status = response.StatusCode
+	}
+	d.t.Logf("DIAG %s %s %s key=%q status=%d took=%s err=%v", d.label, req.Method, req.URL.Path, req.Header.Get("Idempotency-Key"), status, time.Since(start), err)
+	return response, err
 }
 
 func TestANoticeAStatusReasonAndAFenceAreCommentsAgainstScratchDispatch(t *testing.T) {
