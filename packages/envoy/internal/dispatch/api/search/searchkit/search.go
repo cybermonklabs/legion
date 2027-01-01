@@ -1112,7 +1112,11 @@ func (p SearchParameters) readScan(scan []string) []string {
 	if p.builtin {
 		return append(slices.Clip(scan), searchCustomPlans)
 	}
-	return append(slices.Clip(scan), searchBM25ReadPlanSettings)
+	scan = append(slices.Clip(scan), searchBM25ReadPlanSettings)
+	if p.lists == core.SearchOneKeywordList && p.Status != "" {
+		scan = append(scan, searchKeywordListFirstBatch)
+	}
+	return scan
 }
 
 func (p SearchParameters) countScan(plansAfter string) (set, reset []string) {

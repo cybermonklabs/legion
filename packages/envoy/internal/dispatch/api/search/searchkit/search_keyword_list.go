@@ -20,6 +20,8 @@ import (
 
 const (
 	searchKeywordListScan = searchTotalCap + 1
+
+	searchKeywordListFirstBatch = `set local pg_textsearch.default_limit = 100000`
 )
 
 var searchKeywordListProductionDepths = core.SearchKeywordListDepths{

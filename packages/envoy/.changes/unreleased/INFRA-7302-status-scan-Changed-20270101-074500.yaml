@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  With `DISPATCH_SEARCH_KEYWORD_LIST=one`, a keyword search of one status scores the keyword index of
+  each kind once where up to 100,000 rows hold a word of the search. Before, it took 1,000 scored rows
+  first and scored the index again for each doubling, because few rows have the status and the scan
+  has to pass the others. The list and the total stay the same.
+time: 2027-01-01T07:45:00Z
+custom:
+  Issue: INFRA-7302
