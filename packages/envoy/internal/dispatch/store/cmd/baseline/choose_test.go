@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -126,9 +127,9 @@ func TestTheSourceIsTheNewestCommitOfMainThatEveryDatabaseRanInFull(t *testing.T
 		not        string
 	}{
 		{"a covered file that main lacks", lacksAll, []deployed{ranFiles(t, "production", withLater, a, c, later)},
-			[]string{"production did not run " + b, "main no longer holds", "on production the last release that holds them", "read the table of each database again"}, wait},
+			[]string{"production did not run " + b, "main no longer holds", "on production " + store.ReleasesWithCoveredFiles + " that still holds them", "read the table of each database again"}, wait},
 		{"a covered file that main lacks, and another database one that main holds", lacksB, []deployed{ranFiles(t, "production", withLater, c, later), ranFiles(t, "staging", withLater, b, c, later)},
-			[]string{"production did not run " + b, "staging did not run " + a, "on production the last release that holds them", wait + " on staging that", "read the table of each database again"}, "on staging the last release"},
+			[]string{"production did not run " + b, "staging did not run " + a, "on production " + store.ReleasesWithCoveredFiles + " that still holds them", wait + " on staging that", "read the table of each database again"}, "on staging " + store.ReleasesWithCoveredFiles},
 	} {
 		var none noCut
 		if _, err := chooseSource(context.Background(), lost.dir, row.main, withLater.load(t), row.databases); !errors.As(err, &none) || !inOrder(err.Error(), row.says...) || strings.Contains(err.Error(), row.not) {
