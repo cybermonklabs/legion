@@ -52,17 +52,22 @@ function firstNotUtf8(bytes: Uint8Array): number {
 }
 
 function firstUnstorable(
-  bytes: Uint8Array
+  bytes: Uint8Array,
+  allowNul: boolean
 ): { readonly byte: number; readonly character: number } | undefined {
   const notUtf8 = isUtf8(bytes) ? -1 : firstNotUtf8(bytes);
-  const nul = bytes.indexOf(0);
+  const nul = allowNul ? -1 : bytes.indexOf(0);
   const at = nul !== -1 && (notUtf8 === -1 || nul < notUtf8) ? nul : notUtf8;
   if (at === -1) return undefined;
   return { byte: bytes[at] as number, character: decoder.decode(bytes.subarray(0, at)).length + 1 };
 }
 
-export function unstorableBytes(field: string, bytes: Uint8Array): Error | undefined {
-  const first = firstUnstorable(bytes);
+export function unstorableBytes(
+  field: string,
+  bytes: Uint8Array,
+  allowNul = false
+): Error | undefined {
+  const first = firstUnstorable(bytes, allowNul);
   if (first === undefined) return undefined;
   const { byte, character } = first;
   return new Error(

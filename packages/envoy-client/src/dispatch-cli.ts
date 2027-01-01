@@ -409,11 +409,10 @@ export async function runDispatchCli(
   const command = dispatchCommands[parsed.tool as DispatchToolName];
   const documentFields = command?.documentFields ?? [];
   if (parsed.kind === "unstorable") {
-    const { tool, field, bytes } = parsed;
-    const refusal = (documentFields.includes(field) ? documentBytesRefusal : unstorableBytes)(
-      field,
-      bytes
-    );
+    const { tool, field, bytes, allowNul } = parsed;
+    const refusal = documentFields.includes(field)
+      ? documentBytesRefusal(field, bytes)
+      : unstorableBytes(field, bytes, allowNul);
     return refuse(messageFor(refusal), REFUSED, tool);
   }
   const askProblem =

@@ -111,6 +111,7 @@ export type ParsedCommand =
       readonly tool: string;
       readonly field: string;
       readonly bytes: Uint8Array;
+      readonly allowNul?: true;
     };
 
 const STDIN = "-";
@@ -593,7 +594,9 @@ export function parseCommand(
   let help = false;
   let dryRun = false;
   let stdinReader: string | undefined;
-  let unstorable: { readonly field: string; readonly bytes: Uint8Array } | undefined;
+  let unstorable:
+    | { readonly field: string; readonly bytes: Uint8Array; readonly allowNul?: true }
+    | undefined;
 
   const takesStdin = (reader: string): boolean => {
     if (stdinReader !== undefined) {
@@ -626,7 +629,7 @@ export function parseCommand(
       bytes = error.bytes;
     }
     claim(field, flag, false);
-    unstorable ??= { field, bytes };
+    unstorable ??= kind === "sent" ? { field, bytes, allowNul: true } : { field, bytes };
     return undefined;
   };
   const claim = (field: string, flag: string, repeatable: boolean): boolean => {

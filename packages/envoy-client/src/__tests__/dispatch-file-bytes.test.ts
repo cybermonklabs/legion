@@ -341,4 +341,34 @@ describe("the bytes a -file flag reads, and what Dispatch cannot store", () => {
       "an api body that is not UTF-8"
     );
   });
+
+  test("api --body-file reports the first malformed byte at its UTF-16 position", async () => {
+    const file = join(stateDir, "mixed-body.json");
+    const argv = ["api", "--method", "POST", "--path", "/api/v1/issues/DSP-1/comments"];
+    const rows = [
+      [Buffer.from([0x61, 0x00, 0x62, 0xff]), /INVALID_UTF8:.*\(0xFF\) at character 4\b/],
+      [
+        Buffer.concat([Buffer.from("é\u0000b"), Buffer.of(0xff, 0xfe)]),
+        /INVALID_UTF8:.*\(0xFF\) at character 4\b/,
+      ],
+      [
+        Buffer.concat([Buffer.from("😀\u0000b"), Buffer.of(0xfe, 0xff)]),
+        /INVALID_UTF8:.*\(0xFE\) at character 5\b/,
+      ],
+      [
+        Buffer.concat([Buffer.from('{"a":"x'), Buffer.of(0xe2, 0x82)]),
+        /INVALID_UTF8:.*\(0xE2\) at character 8\b/,
+      ],
+    ] as const;
+    for (const [bytes, diagnostic] of rows) {
+      writeFileSync(file, bytes);
+      for (const path of [file, "-"]) {
+        const call = await run([...argv, "--body-file", path], omp, bytes);
+        expect(call.code).toBe(1);
+        expect(call.stdout).toMatch(diagnostic);
+        expect(call.stderr).toBe("");
+        expect(requests).toEqual([]);
+      }
+    }
+  });
 });
