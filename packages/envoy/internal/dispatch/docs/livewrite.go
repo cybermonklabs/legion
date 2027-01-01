@@ -676,10 +676,8 @@ func (s *Service) releasePassedFork(ctx context.Context, write *liveWrite) {
 		if live, err := s.roomToForkFrom(ctx, write, write.coldAt, write.deletes); err == nil && live == nil {
 			return
 		}
-	} else if live := s.srv.GetDoc(write.artifactID); live != nil {
-		if point, _, err := s.pointNow(write.artifactID, live); err == nil && point == write.point {
-			return
-		}
+	} else if live := s.srv.GetDoc(write.artifactID); live != nil && !s.committedSince(write.artifactID, live, write.point) {
+		return
 	}
 	write.releaseFork()
 }

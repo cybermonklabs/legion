@@ -1013,7 +1013,7 @@ func refusedPageFlushLossVerdict(t *testing.T, invalidated bool) {
 	}
 }
 
-func TestAGuardedRowEditIsCheckedInTheTreeOfItsCopy(t *testing.T) {
+func TestAGuardedRowEditReadsItsDocumentOnlyBeforeTheLock(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
@@ -1021,12 +1021,14 @@ func TestAGuardedRowEditIsCheckedInTheTreeOfItsCopy(t *testing.T) {
 	}{{name: "no page has the document open"}, {name: "a page has the document open", open: true}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			service, _, _, artifactID := newPreloadService(t, preloadedText)
+			service, database, loads, artifactID := newPreloadService(t, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\nkeep\n")
 			if row.open {
 				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 					t.Fatalf("open the document: %v", err)
 				}
 			}
+			ops := []model.EditOp{{Op: "delete_row", Block: persistedProofTree(t, database, artifactID).Children[0].ID(), Index: []byte("1")}}
+			precondition := &model.EditPrecondition{Document: tokenOfStored(t, database, artifactID)}
 			loaded, err := loadEdit(context.Background(), service, artifactID)
 			if err != nil {
 				t.Fatalf("prepare the edit before the lock: %v", err)
@@ -1035,22 +1037,31 @@ func TestAGuardedRowEditIsCheckedInTheTreeOfItsCopy(t *testing.T) {
 			if copied == nil {
 				t.Fatal("the edit read no tree before the lock")
 			}
+			read, loadedBefore := readForkReads(service), loads.loads.Load()
+			var outcome EditOutcome
 			if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
-				write, err := service.joinLiveWrite(joined, ledgerFrom(joined), artifactID)
-				if err != nil {
+				if _, err := service.joinLiveWrite(joined, ledgerFrom(joined), artifactID); err != nil {
 					return err
 				}
 				checked, err := service.prevalidationTree(joined, artifactID)
 				if err != nil {
 					return err
 				}
-				if checked != copied || checked != write.prepared.tree.Node() {
-					t.Error("the row was looked up in another tree than that of the copy that the edit changes")
+				if checked != copied {
+					t.Error("the row is looked up in another tree than that of the copy made before the lock")
 				}
-				return nil
+				outcome, err = service.ApplyOps(joined, artifactID, ops, preloadedAgent, precondition)
+				return err
 			}); err != nil {
-				t.Fatalf("look the row up under the lock: %v", err)
+				t.Fatalf("delete the row: %v", err)
 			}
+			if got, want := readForkReads(service).minus(read).read, uint64(1); got != want {
+				t.Errorf("the edit read a whole document %d times under the lock, want %d, the one that it wrote", got, want)
+			}
+			if got := loads.loads.Load() - loadedBefore; got != 0 {
+				t.Errorf("the edit loaded the document %d times under the lock, want none", got)
+			}
+			requireEditStored(t, database, artifactID, outcome, "| Key | Value |\n| --- | --- |\n| retain | row |\n\nkeep\n")
 		})
 	}
 }

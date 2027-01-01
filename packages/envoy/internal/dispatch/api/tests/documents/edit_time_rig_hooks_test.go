@@ -104,6 +104,12 @@ func (e *editTrace) counts(kind string, bytes int) {
 	e.work = append(e.work, editWork{kind: kind, bytes: bytes, phase: e.phase})
 }
 
+func (e *editTrace) holdsTheLock() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.phase == underTheLock
+}
+
 func (e *editTrace) begins() {
 	e.mu.Lock()
 	var acts []func()
