@@ -250,6 +250,32 @@ func (h *handoff) owedAppLimits() []string {
 	return slices.Sorted(maps.Keys(stored.Dispatch))
 }
 
+// owedAppLimit reads when the listener's sweep met the App limit of cause that the bucket's hold
+// owes Dispatch, and its end, both on the sweep's clock.
+func (h *handoff) owedAppLimit(cause githubrate.Cause) (start, until time.Time) {
+	h.t.Helper()
+	key := "hold"
+	if h.hook != "" {
+		key = h.hook + ".hold"
+	}
+	entry, err := h.state.Get(key)
+	if err != nil {
+		h.t.Fatalf("read the bucket's %s: %v", key, err)
+	}
+	var stored struct {
+		Dispatch   map[githubrate.Cause]time.Time `json:"dispatch"`
+		DispatchAt map[githubrate.Cause]time.Time `json:"dispatch_at"`
+	}
+	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
+		h.t.Fatalf("decode the bucket's %s (%q): %v", key, entry.Value(), err)
+	}
+	start, until = stored.DispatchAt[cause], stored.Dispatch[cause]
+	if start.IsZero() || until.IsZero() {
+		h.t.Fatalf("UNKNOWN: the bucket's %s owes Dispatch no %s limit with a start (%q)", key, cause, entry.Value())
+	}
+	return start, until
+}
+
 const handoffClientID = "Iv1.handoff"
 
 type handoff struct {

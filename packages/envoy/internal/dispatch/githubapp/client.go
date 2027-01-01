@@ -528,22 +528,30 @@ type AppHolds func(ctx context.Context) (AppAdmission, error)
 
 // AppAdmission is how AppHolds admits one App call. Release frees the call's slot, with how the
 // call ended; nil where the call took no slot. LedgerHold takes an App hold the client then reads
-// in the shared limits, as the wait from now until its end, once for each such read; nil takes
-// none. The end of a hold in the shared limits may come early (another process carried it, and
-// measured GitHub's wait on another host's clock), so the App holds let the process's App calls
-// past it go one at a time until GitHub answers one without a refusal.
+// in the shared limits, as the wait until its end from when the read began, once for each such
+// read; nil takes none. The end of a hold in the shared limits may come early (another process
+// carried it, and measured GitHub's wait on another host's clock), so the App holds let the
+// process's App calls past it go one at a time until GitHub answers one without a refusal.
+// Sending admits a call that took no slot once more, after the client's last read of the shared
+// limits let it go and just before it goes out, and answers as AppHolds does, but reads no holds:
+// since the call's read of them, another call of the process may have read a hold in the shared
+// limits whose end has come by now, and the call must then take the slot. Nil admits it as it is.
 type AppAdmission struct {
 	Release    func(AppCallEnd)
 	LedgerHold func(wait time.Duration)
+	Sending    AppHolds
 }
 
 // AppCallEnd is how an App call that held a slot of the App holds ended, which the client hands
 // the slot's release: Answered where GitHub answered a trip of it, and Refused, the wait GitHub's
-// refusal of it asked for, where GitHub refused it. A call that went out and met no answer, or
-// never went out, is neither.
+// refusal of it asked for, where GitHub refused it. The wait counts from RefusedAt, when that
+// answer came, on the real clock, as GitHub's does, and not from the release, which comes only
+// once the client has recorded the refusal in the shared limits. A call that went out and met no
+// answer, or never went out, is neither.
 type AppCallEnd struct {
-	Answered bool
-	Refused  time.Duration
+	Answered  bool
+	Refused   time.Duration
+	RefusedAt time.Time
 }
 
 // AppHoldsTimeout bounds one read of the holds AppHolds carries; the wait for another call's
@@ -562,7 +570,8 @@ var ErrAppCallNotAdmitted = errors.New("the App call did not hold the slot of th
 // is held as under a limit recorded there, also one another process carried between the two reads.
 // When the read of holds fails, the call goes out as the shared limits allow, as after a failed
 // read of those limits; a call whose wait for a slot its deadline or its caller ends first sends
-// nothing (ErrAppCallNotAdmitted). A nil holds changes nothing.
+// nothing (ErrAppCallNotAdmitted). AppAdmission.Sending reads neither again. A nil holds changes
+// nothing.
 func WithAppHolds(holds AppHolds) Option {
 	return func(c *Client) {
 		if holds != nil {

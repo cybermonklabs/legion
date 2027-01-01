@@ -264,6 +264,8 @@ type Sweeper struct {
 	// unstoredAppEnds is the end GitHub named, in seconds since the epoch, of each App limit in
 	// unstoredAppHolds that GitHub named one for (a Retry-After date, or X-RateLimit-Reset).
 	unstoredAppEnds map[githubrate.Cause]int64
+	// unstoredAppStarts is when the sweep met each App limit in unstoredAppHolds, on its clock.
+	unstoredAppStarts map[githubrate.Cause]time.Time
 }
 
 const gateWarnAfter = 5 * time.Minute
