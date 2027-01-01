@@ -1327,18 +1327,22 @@ func TestAPersonsTokenNamingTheDaemonWritesNoRecord(t *testing.T) {
 	}
 
 	for _, person := range []struct {
-		name string
-		send func(t *testing.T, path string, body map[string]any) *http.Request
+		name    string
+		refusal string
+		send    func(t *testing.T, path string, body map[string]any) *http.Request
 	}{
-		{"a personal token holding person", bearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))},
-		{"a personal token holding no scope", bearer(testserver.PersonalTokenHolding(t, rig.Database))},
-		{"a person-scoped broker token proving the daemon's session",
+		{"a personal token holding person", apicode.ActorSessionMismatch.V1Name(),
+			bearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))},
+		{"a personal token holding no scope", apicode.ActorSessionMismatch.V1Name(),
+			bearer(testserver.PersonalTokenHolding(t, rig.Database))},
+		{"a person-scoped broker token proving the daemon's session", "",
 			provingTheDaemon("a-person-scoped-daemon-token", apitest.PersonScopedTokenAnswer(caller.Jkt))},
-		{"a Dispatch sign-in's token holding p0 and not person, proving the daemon's session",
+		{"a Dispatch sign-in's token holding p0 and not person, proving the daemon's session", "",
 			provingTheDaemon("a-consented-daemon-token", apitest.ConsentedToken(caller.Jkt, model.ScopeP0))},
 	} {
 		issue := testserver.CreateAdviceIssue(t, rig.Handler, apitest.BrokerTestProject, "Records of "+person.name, nil).Key
 		for _, write := range issueRecordWrites() {
+			write.refusal = cmp.Or(person.refusal, write.refusal)
 			t.Run(person.name+": "+write.name, func(t *testing.T) {
 				expectNoRecordWritten(t, rig.Database, write, func() *httptest.ResponseRecorder {
 					return rig.Serve(person.send(t, write.path(issue), write.body(daemon)))
