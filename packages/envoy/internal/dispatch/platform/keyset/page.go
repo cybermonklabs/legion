@@ -179,7 +179,7 @@ func (p Page) readToken(text string) (Place, error) {
 		}
 		raw = raw[size:]
 	}
-	if len(raw) != 0 || p.token(place) != text {
+	if len(raw) != 0 {
 		return nil, ErrToken
 	}
 	return place, nil

@@ -12,6 +12,12 @@ type PageQuery struct {
 	Offset int `query:"offset"`
 }
 
+// ListQuery is the part of a list's query that names a page of it by the token that the page before it gave.
+type ListQuery struct {
+	Limit     int     `query:"limit"`
+	PageToken *string `query:"page_token"`
+}
+
 // QuerySort is the order that a list's query names.
 type QuerySort struct {
 	Field      string
@@ -49,4 +55,13 @@ func PageOf[T any](items []T, query PageQuery) dispatchwire.Page[T] {
 	start := min(query.Offset, total)
 	end := start + min(limit, total-start)
 	return NewPage(items[start:end:end], total, PageQuery{Limit: limit, Offset: query.Offset})
+}
+
+// NewList is the page of a list of total that holds items, with the address of the next page. No items answer
+// as an empty list, never as null.
+func NewList[T any](items []T, total int, next *string) dispatchwire.List[T] {
+	if items == nil {
+		items = []T{}
+	}
+	return dispatchwire.List[T]{Items: items, Total: total, Next: next}
 }
