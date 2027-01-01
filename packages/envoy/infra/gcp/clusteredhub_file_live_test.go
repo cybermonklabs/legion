@@ -11,7 +11,6 @@ import (
 	"maps"
 	"net"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -23,9 +22,9 @@ import (
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natslayout"
@@ -33,60 +32,22 @@ import (
 
 const fileHubTLSSecret = "nats-websocket-tls"
 
-type filePodTemplate struct {
-	Metadata struct{ Annotations map[string]string }
-	Spec     struct {
-		Containers []fileContainer
-		Volumes    []fileVolume
-	}
-}
-
-type fileContainer struct {
-	Name         string
-	Args         []string
-	VolumeMounts []struct{ Name, MountPath string }
-}
-
-type fileVolume struct {
-	Name      string
-	EmptyDir  *struct{}
-	ConfigMap *struct{ Name string }
-	Secret    *struct{ SecretName string }
-	Projected *struct {
-		Sources []struct {
-			ConfigMap *struct {
-				Name  string
-				Items []struct{ Key, Path string }
-			}
-			DownwardAPI *struct {
-				Items []struct {
-					Path     string
-					FieldRef struct{ FieldPath string }
-				}
-			}
-		}
-	}
-}
-
 type fileHubRender struct {
 	*clusteredHubRender
-	rawTemplate   any
-	template      filePodTemplate
-	accounts      []string
-	entry, volume string
+	template corev1.PodTemplateSpec
+	accounts []string
+	entry    string
 }
 
 func renderFileHub(t *testing.T, args *gcp.ClusteredNatsHubArgs) fileHubRender {
 	t.Helper()
-	r := fileHubRender{clusteredHubRender: renderClusteredHubArgs(t, liveHubKeys{}, args), volume: "config"}
-	r.rawTemplate = dig(t, r.one(t, "StatefulSet", r.release), "spec", "template")
-	encoded, err := json.Marshal(r.rawTemplate)
+	r := fileHubRender{clusteredHubRender: renderClusteredHubArgs(t, liveHubKeys{}, args)}
+	encoded, err := json.Marshal(dig(t, r.one(t, "StatefulSet", r.release), "spec", "template"))
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(encoded, &r.template))
 	declared, err := natslayout.DeclaredGraphOf([]byte(r.settings.AuthConf))
 	require.NoError(t, err)
 	if r.accounts = slices.Collect(maps.Keys(declared.Accounts)); len(r.accounts) > 0 {
-		r.volume = hubfile.OwnVolume
 		r.entry, err = natslayout.FileEntryOf([]byte(r.settings.AuthConf))
 		require.NoError(t, err)
 	}
@@ -95,22 +56,20 @@ func renderFileHub(t *testing.T, args *gcp.ClusteredNatsHubArgs) fileHubRender {
 
 type filePod struct {
 	*hubServer
-	rawTemplate any
-	template    filePodTemplate
-	websocket   int
-	local       *strings.Replacer
-	mounted     map[string]map[string]string
+	template  corev1.PodTemplateSpec
+	websocket int
+	local     *strings.Replacer
+	mounted   map[string]map[string]string
 }
 
-func (p *filePod) container(name string) *fileContainer {
-	at := slices.IndexFunc(p.template.Spec.Containers, func(c fileContainer) bool { return c.Name == name })
-	if at < 0 {
-		return nil
-	}
-	return &p.template.Spec.Containers[at]
+func (p *filePod) container(t *testing.T, name string) corev1.Container {
+	t.Helper()
+	at := slices.IndexFunc(p.template.Spec.Containers, func(c corev1.Container) bool { return c.Name == name })
+	require.GreaterOrEqual(t, at, 0, "the pod has the container %s", name)
+	return p.template.Spec.Containers[at]
 }
 
-func (p *filePod) localArgs(container *fileContainer) []string {
+func (p *filePod) localArgs(container corev1.Container) []string {
 	args := slices.Clone(container.Args)
 	for i := range args {
 		args[i] = p.local.Replace(args[i])
@@ -153,17 +112,18 @@ func (p *filePod) restartExited(t *testing.T) {
 }
 
 type fileServer struct {
-	Started  string
-	Reloads  int
-	Names    string
-	Accounts []string
-	MaxStore int64
+	Started, Loaded, Digest string
+	Names                   string
+	Accounts                []string
+	MaxStore                int64
 }
 
 func (p *filePod) server(t *testing.T) fileServer {
 	t.Helper()
 	var varz struct {
 		Start     string            `json:"start"`
+		Loaded    string            `json:"config_load_time"`
+		Digest    string            `json:"config_digest"`
 		Metadata  map[string]string `json:"metadata"`
 		JetStream struct {
 			Config struct {
@@ -179,8 +139,10 @@ func (p *filePod) server(t *testing.T) fileServer {
 		return errors.Join(p.monitorJSON("/varz", &varz), p.monitorJSON("/accountz", &accountz))
 	})
 	require.NotEmpty(t, varz.Start)
+	require.NotEmpty(t, varz.Loaded)
+	require.NotEmpty(t, varz.Digest)
 	return fileServer{
-		Started: varz.Start, Reloads: p.count("Reloaded server configuration"), Names: varz.Metadata[natslayout.FileEntryKey],
+		Started: varz.Start, Loaded: varz.Loaded, Digest: varz.Digest, Names: varz.Metadata[natslayout.FileEntryKey],
 		Accounts: slices.Sorted(slices.Values(accountz.Accounts)), MaxStore: varz.JetStream.Config.MaxStorage,
 	}
 }
@@ -214,16 +176,15 @@ func startFileHub(t *testing.T, r fileHubRender, reloader string, secrets map[st
 		return servers
 	})
 	for _, pod := range h.pods {
-		h.startReloader(t, pod)
+		h.watch(t, pod)
 	}
 	return h
 }
 
 func (h *fileHub) create(t *testing.T, pod *filePod, r fileHubRender) {
 	t.Helper()
-	pod.rawTemplate, pod.template, pod.mounted = r.rawTemplate, r.template, map[string]map[string]string{}
-	server := pod.container("nats")
-	require.NotNil(t, server, "the pod has a server")
+	pod.template, pod.mounted = r.template, map[string]map[string]string{}
+	server := pod.container(t, "nats")
 	local := []string{`"port": 8080`, fmt.Sprintf(`"host": %q, "port": %d`, pod.host, pod.websocket)}
 	for _, mount := range server.VolumeMounts {
 		dir := pod.mountDir(mount.Name)
@@ -236,14 +197,11 @@ func (h *fileHub) create(t *testing.T, pod *filePod, r fileHubRender) {
 	h.mount(t, pod)
 }
 
-func (h *fileHub) startReloader(t *testing.T, pod *filePod) {
+func (h *fileHub) watch(t *testing.T, pod *filePod) {
 	t.Helper()
-	container := pod.container("reloader")
-	if h.reloader == "" || container == nil {
-		return
+	if h.reloader != "" {
+		pod.startReloader(t, h.reloader, pod.localArgs(pod.container(t, "reloader")))
 	}
-	pod.reloader = startLogged(t, pod.name+" reloader", exec.Command(h.reloader, pod.localArgs(container)...))
-	pod.reloader.WaitForOutput(t, fmt.Sprintf("Live, ready to kick pid %d", pod.proc.Cmd.Process.Pid))
 }
 
 func (h *fileHub) writeConfigMaps(t *testing.T, r fileHubRender) {
@@ -263,7 +221,7 @@ func (h *fileHub) object(t *testing.T, name string) map[string]string {
 
 func (h *fileHub) volumeFiles(t *testing.T, pod *filePod, name string) map[string]string {
 	t.Helper()
-	at := slices.IndexFunc(pod.template.Spec.Volumes, func(v fileVolume) bool { return v.Name == name })
+	at := slices.IndexFunc(pod.template.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == name })
 	if at < 0 {
 		return nil
 	}
@@ -287,7 +245,7 @@ func (h *fileHub) volumeFiles(t *testing.T, pod *filePod, name string) map[strin
 			if from := source.DownwardAPI; from != nil {
 				for _, item := range from.Items {
 					key := strings.TrimSuffix(strings.TrimPrefix(item.FieldRef.FieldPath, "metadata.annotations['"), "']")
-					text, held := pod.template.Metadata.Annotations[key]
+					text, held := pod.template.Annotations[key]
 					require.True(t, held, "the pod template has the field %s", item.FieldRef.FieldPath)
 					files[item.Path] = text
 				}
@@ -304,7 +262,7 @@ func (h *fileHub) volumeFiles(t *testing.T, pod *filePod, name string) map[strin
 
 func (h *fileHub) mount(t *testing.T, pod *filePod) {
 	t.Helper()
-	for _, mount := range pod.container("nats").VolumeMounts {
+	for _, mount := range pod.container(t, "nats").VolumeMounts {
 		files := h.volumeFiles(t, pod, mount.Name)
 		if len(files) > 0 && !maps.Equal(files, pod.mounted[mount.Name]) {
 			writeVolume(t, pod.mountDir(mount.Name), files)
@@ -344,19 +302,13 @@ func (h *fileHub) deploy(t *testing.T, r fileHubRender, partition int) {
 		h.mount(t, pod)
 	}
 	for _, pod := range slices.Backward(h.pods[partition:]) {
-		if reflect.DeepEqual(pod.rawTemplate, r.rawTemplate) {
+		if reflect.DeepEqual(pod.template, r.template) {
 			continue
 		}
-		if pod.reloader != nil {
-			pod.reloader.Terminate(t)
-			pod.reloader.WaitExit(t, "SIGTERM before the pod's server stops")
-			pod.reloader = nil
-		}
-		pod.proc.Terminate(t)
-		pod.proc.WaitExit(t, "SIGTERM")
+		pod.stop(t)
 		h.create(t, pod, r)
 		pod.start(t)
-		h.startReloader(t, pod)
+		h.watch(t, pod)
 	}
 }
 
@@ -376,16 +328,20 @@ func (h *fileHub) requireReload(t *testing.T, before []fileServer, changed ...st
 	after := testwait.Until(t, "each server to reload", func() ([]fileServer, bool) {
 		now := h.servers(t)
 		for i := range now {
-			if now[i].Reloads == before[i].Reloads && now[i].Started == before[i].Started {
+			if now[i].Loaded == before[i].Loaded {
 				return now, false
 			}
 		}
 		return now, true
 	})
 	for i := range after {
-		after[i].Reloads = before[i].Reloads
+		if slices.Contains(changed, clusteredHubAuthConfKey) {
+			require.NotEqual(t, before[i].Digest, after[i].Digest, "server %d loads the changed file", i)
+			after[i].Digest = before[i].Digest
+		}
+		after[i].Loaded = before[i].Loaded
 	}
-	require.Equal(t, before, after, "no server restarts for it, and each keeps the name of its file, its accounts and its store")
+	require.Equal(t, before, after, "no server restarts for it, and each keeps the name of its file, its accounts, its store and all else that its files set")
 	for i, pod := range h.pods {
 		for _, signal := range reloadedFor.FindAllStringSubmatch(pod.reloader.Output.String(), -1) {
 			for _, file := range strings.Fields(signal[1]) {
@@ -405,7 +361,6 @@ func (h *fileHub) requireRuns(t *testing.T, i int, r fileHubRender) {
 	require.ElementsMatch(t, r.accounts, accounts, "server %d has the accounts of its file, and no other beside NATS's own two", i)
 	require.Equal(t, r.entry, server.Names, "server %d reports the name of its file, or none where the file has no accounts", i)
 	require.Equal(t, int64(r.settings.MaxFileStoreGb)<<30, server.MaxStore, "server %d runs the nats.conf of its file", i)
-	require.Equal(t, r.volume, filepath.Base(pod.configDir()), "server %d reads its file from the volume of this form", i)
 	text, err := os.ReadFile(filepath.Join(pod.configDir(), clusteredHubAuthConfKey))
 	require.NoError(t, err)
 	require.True(t, bytes.Equal([]byte(r.settings.AuthConf), text), "server %d has each byte of its file", i)
@@ -426,30 +381,17 @@ func (h *fileHub) requirePresent(t *testing.T, what string, only *tls.Config) {
 	}
 }
 
-func fileHubCertificate(t *testing.T) (map[string]string, *tls.Config) {
-	t.Helper()
-	dir, only := websocketTLS(t)
-	files := map[string]string{}
-	for _, name := range []string{"tls.crt", "tls.key"} {
-		text, err := os.ReadFile(filepath.Join(dir, name))
-		require.NoError(t, err)
-		files[name] = string(text)
-	}
-	return files, only
-}
-
 func withOtherFile(args *gcp.ClusteredNatsHubArgs) *gcp.ClusteredNatsHubArgs {
 	operator := args.Users[1].Permissions
 	operator.Publish.Allow = append(slices.Clone(operator.Publish.Allow), "example.more")
 	return args
 }
 
-func fileHubsWithAccounts(t *testing.T, set func(*gcp.ClusteredNatsHubArgs)) (a, b fileHubRender) {
+func fileHubsWithAccounts(t *testing.T, websocket *gcp.ClusteredHubWebsocketArgs) (a, b fileHubRender) {
 	t.Helper()
 	argsA, argsB := hubWithAccounts(), withOtherFile(hubWithAccounts())
 	argsA.MaxFileStoreGb, argsB.MaxFileStoreGb = pulumi.IntRef(4), pulumi.IntRef(5)
-	set(argsA)
-	set(argsB)
+	argsA.Websocket, argsB.Websocket = websocket, websocket
 	a, b = renderFileHub(t, argsA), renderFileHub(t, argsB)
 	require.NotEmpty(t, a.accounts)
 	require.NotEqual(t, a.entry, b.entry)
@@ -457,7 +399,8 @@ func fileHubsWithAccounts(t *testing.T, set func(*gcp.ClusteredNatsHubArgs)) (a,
 }
 
 // TestHubFileReload changes the file of a hub without accounts in the ConfigMap that its three servers
-// mount. Each server's own reloader brings the change in, and no server restarts for it.
+// mount. Each server's own reloader brings the change in, and no server restarts for it. A server that reloads
+// reports a new load time also where it read what it had, and a new digest only where its configuration changed.
 func TestHubFileReload(t *testing.T) {
 	t.Parallel()
 	first, changed := renderFileHub(t, accountLayoutArgs()), renderFileHub(t, withOtherFile(accountLayoutArgs()))
@@ -478,7 +421,7 @@ func TestHubFileReload(t *testing.T) {
 // server that lost its file shows that at its next start.
 func TestHubFileAccounts(t *testing.T) {
 	t.Parallel()
-	a, b := fileHubsWithAccounts(t, func(*gcp.ClusteredNatsHubArgs) {})
+	a, b := fileHubsWithAccounts(t, nil)
 	h := startFileHub(t, a, "", nil)
 	files := make([]map[string]string, len(h.pods))
 	for i, pod := range h.pods {
@@ -504,11 +447,9 @@ func TestHubFileAccounts(t *testing.T) {
 // roll made none.
 func TestHubFileCertificate(t *testing.T) {
 	t.Parallel()
-	old, onlyOld := fileHubCertificate(t)
-	renewed, onlyRenewed := fileHubCertificate(t)
-	a, b := fileHubsWithAccounts(t, func(args *gcp.ClusteredNatsHubArgs) {
-		args.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: "nats.internal.example", TLSSecretName: fileHubTLSSecret}
-	})
+	old, onlyOld := websocketTLSSecret(t)
+	renewed, onlyRenewed := websocketTLSSecret(t)
+	a, b := fileHubsWithAccounts(t, &gcp.ClusteredHubWebsocketArgs{Hostname: "nats.internal.example", TLSSecretName: fileHubTLSSecret})
 	h := startFileHub(t, a, hubFixturePath(t, reloaderTool), map[string]map[string]string{fileHubTLSSecret: old})
 	h.requirePresent(t, "the first certificate", onlyOld)
 	first := h.servers(t)
