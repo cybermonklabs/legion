@@ -103,7 +103,7 @@ func filledRig(t *testing.T, ctx context.Context, w *Window, f *Filling) (*Rig, 
 			}
 		}()
 		var filled *Filled
-		err := onLists(t, ctx, conn, w, func() (err error) { filled, _, err = f.Write(filling, rig, "n2", made, rec); return err })
+		err := onLists(t, ctx, conn, w, func() (err error) { filled, _, err = f.Write(filling, oneSet(rig), "n2", made, rec); return err })
 		close(done)
 		<-watched
 		if err == nil {
@@ -208,7 +208,7 @@ func TestAFillingIsVoidOnceALeadLeftItsServer(t *testing.T) {
 		moved <- errors.Join(err, moveLeader(ctx, conn, "KV_"+native.FanoutBucket, "n3"))
 	}()
 	rec := f.Record()
-	err = onLists(t, ctx, conn, w, func() error { _, _, err := f.Write(ctx, rig, "n2", made, rec); return err })
+	err = onLists(t, ctx, conn, w, func() error { _, _, err := f.Write(ctx, oneSet(rig), "n2", made, rec); return err })
 	if err := <-moved; err != nil {
 		t.Fatal(err)
 	}

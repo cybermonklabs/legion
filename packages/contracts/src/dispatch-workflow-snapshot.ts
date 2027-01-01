@@ -119,7 +119,6 @@ const facts = /* @__PURE__ */ lazySchema("workflowSnapshotFacts", () =>
     opening_pull_request: openingPullRequest.nullable(),
     plan: z
       .looseObject({
-        production_check_role: key.optional(),
         tasks: z.array(taskBrief.extend(PlanTaskFixesDefectSchema.shape)).nullable(),
       })
       .nullable(),
@@ -154,7 +153,6 @@ export const WorkflowSnapshotFactsSchema = /* @__PURE__ */ lazySchema(
 type Facts = z.output<typeof facts>;
 type PlanFacts = NonNullable<Facts["plan"]>;
 type WorkflowPlan = Omit<PlanRecord, "tasks"> & {
-  production_check_role?: PlanFacts["production_check_role"];
   tasks: (PlanTask & NonNullable<PlanFacts["tasks"]>[number])[] | null;
 };
 

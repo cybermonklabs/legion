@@ -893,11 +893,11 @@ func TestATaskCountAnInstallOvertakesBeforeItsCommitIsCountedAgainInItsPass(t *t
 	}
 }
 
-// An edit notice whose versions an install overtook while the sweep compared them sends nothing
-// and fails nothing; the next sweep sends it.
+// An edit notice whose versions an install overtook while the sweep compared them is compared
+// again and sent.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAnEditNoticeAnInstallOvertakesIsSentByTheNextSweep(t *testing.T) {
+func TestAnEditNoticeAnInstallOvertakesIsComparedAgainAndSent(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	service, _ := newTestService(t)
 	document := createProjectDocument(t, service.store, "First.")
@@ -909,17 +909,11 @@ func TestAnEditNoticeAnInstallOvertakesIsSentByTheNextSweep(t *testing.T) {
 			installRespellingSchema(t)
 		}
 	}
-	if sent, err := service.sendDueEditNotices(context.Background()); err != nil || sent != 0 {
-		t.Fatalf("the sweep an install overtook = %d sent, %v; want none sent and no failure", sent, err)
-	}
-	if edits := humanEdits(t, service.store, document); len(edits) != 0 {
-		t.Fatalf("the sweep an install overtook sent %d notices, want none", len(edits))
-	}
 	if sent, err := service.sendDueEditNotices(context.Background()); err != nil || sent != 1 {
-		t.Fatalf("the next sweep = %d sent, %v; want the notice sent", sent, err)
+		t.Fatalf("the sweep an install overtook = %d sent, %v; want the notice sent", sent, err)
 	}
 	if edits := humanEdits(t, service.store, document); len(edits) != 1 {
-		t.Errorf("after the next sweep the document has %d notices, want 1", len(edits))
+		t.Errorf("the document has %d notices, want 1", len(edits))
 	}
 }
 

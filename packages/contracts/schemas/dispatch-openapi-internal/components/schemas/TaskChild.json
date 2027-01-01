@@ -1,0 +1,34 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "issue": {
+      "type": "string"
+    },
+    "open": {
+      "type": "boolean"
+    },
+    "status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "status",
+    "open"
+  ],
+  "type": [
+    "object",
+    "null"
+  ]
+}

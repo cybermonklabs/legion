@@ -1,0 +1,14 @@
+# nats-loss-late-yes-shows-a-public-project: a yes that the loss of its own project overtook shows the project to a question without a person, though the project is private by now.
+# package: ./internal/cipher/store/
+# must fail: TestALateYesShowsTheProjectToNobodyElse/public_before_this_project_is_lost
+--- a/packages/envoy/internal/cipher/store/project_standing.go
++++ b/packages/envoy/internal/cipher/store/project_standing.go
+@@ -27,7 +27,7 @@
+ // question without a person. A new row shows the project to no such question, since the loss that overtook
+ // the yes can be the one that made the project private. An older one goes on showing a public project: a
+ // loss of the project would have hidden it by now.
+-const keepThatItExistsSQL = `insert into project_standing (person, project, visibility, visible, asked_at) values ('', $1, $2, false, $3)
++const keepThatItExistsSQL = `insert into project_standing (person, project, visibility, visible, asked_at) values ('', $1, $2, $2 = 'public', $3)
+ 	on conflict (person, project) do update set visibility = excluded.visibility,
+ 		visible = project_standing.visible and excluded.visibility = 'public', asked_at = excluded.asked_at
+ 	where project_standing.asked_at < excluded.asked_at

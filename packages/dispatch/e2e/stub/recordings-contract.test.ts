@@ -153,6 +153,8 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "IssueTreeAnswer.selected",
   "IssueTreeAnswer.text",
   "IssueTreeNode.text",
+  "IssueTreeSupersededAnswer.selected",
+  "IssueTreeSupersededAnswer.text",
   "LensKindRead.words",
   "LensKindSourceRead.reference",
   "LensKindSourceRead.standard",

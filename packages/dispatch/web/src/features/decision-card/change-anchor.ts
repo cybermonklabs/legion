@@ -15,6 +15,8 @@ import { decisionBlockOf, ownTree } from "../issue/decision-text";
 import { ownWords } from "../issue/decision-words";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
+import { endedWithoutVerdict, SendInterruptedError, stoppedWriteNote } from "../writes/keyed-write";
+import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
 import { DECISION_ACT_WORDS } from "./decision-card-words";
 import { storedReading } from "./stored-reading";
 
@@ -160,6 +162,14 @@ export function changeWordsOf(body: unknown): string | undefined {
   const quote = input?.anchor?.quote;
   if (typeof quote !== "string" || typeof input?.body !== "string") return undefined;
   return input.body;
+}
+
+export function keptChangeNote(kept: KeptEnding): string {
+  const { change, change_anew, change_done } = DECISION_ACT_WORDS.stopped;
+  const { refusal } = kept;
+  return endedWithoutVerdict(refusal) && !(refusal instanceof SendInterruptedError)
+    ? stoppedWriteNote(change, change_done, { anew: change_anew, stopped: refusal })
+    : keptNote(kept, change, change_done);
 }
 
 function keptDecisions(
