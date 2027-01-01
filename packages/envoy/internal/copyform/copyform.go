@@ -119,7 +119,7 @@ func (f Form) Whole() (Copy, error) {
 	if err != nil {
 		return Copy{}, err
 	}
-	return f.copyOf(text, f.envelope)
+	return f.copyOf(text, f.envelope, nil)
 }
 
 // Cut is the copy for a reader who may see of the message only text, its envelope without what is hidden
@@ -139,10 +139,10 @@ func (f Form) Cut(text []byte, sources []string) (Copy, error) {
 	if err != nil {
 		return Copy{}, err
 	}
-	if len(sources) <= native.CopySourceProjectsMax {
-		f.common.SourceProjects = sources
+	if len(sources) > native.CopySourceProjectsMax {
+		sources = nil
 	}
-	return f.copyOf(text, envelope)
+	return f.copyOf(text, envelope, sources)
 }
 
 func decodeEnvelope(text []byte) (contracts.Envelope, error) {
@@ -154,18 +154,17 @@ func decodeEnvelope(text []byte) (contracts.Envelope, error) {
 	return envelope, nil
 }
 
-func (f Form) copyOf(text []byte, envelope contracts.Envelope) (Copy, error) {
+func (f Form) copyOf(text []byte, envelope contracts.Envelope, sources []string) (Copy, error) {
 	size, tooLarge := copyrules.FinishedText(text)
 	if tooLarge {
-		f.common.SourceProjects = nil
 		return f.word(text, size, envelope)
 	}
-	return f.encode(native.SessionMailCopyKindMessage, string(text), envelope.MentionDedupeKeys)
+	return f.encode(native.SessionMailCopyKindMessage, string(text), envelope.MentionDedupeKeys, sources)
 }
 
-func (f Form) encode(kind, text string, mentions map[string]string) (Copy, error) {
+func (f Form) encode(kind, text string, mentions map[string]string, sources []string) (Copy, error) {
 	body := f.common
-	body.Body, body.MentionDedupeKeys = text, mentions
+	body.Body, body.MentionDedupeKeys, body.SourceProjects = text, mentions, sources
 	encoded, err := body.Encode(kind)
 	if err != nil && len(body.MentionDedupeKeys) > 0 {
 		body.MentionDedupeKeys = map[string]string{}

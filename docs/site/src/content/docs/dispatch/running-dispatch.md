@@ -2075,6 +2075,11 @@ Going back to an earlier release that has the table `event_delivery_rollout` nee
 Going back further needs the steps under [Event delivery state](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#event-delivery-state) first, or the outbox of that release can record nothing.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
+
+A backup made with Dispatch's backup command restores with Dispatch's restore command.
+The restore removes everything that Dispatch's login owns in the target database first, so a backup must hold all it needs.
+Both commands are tasks that the AWS component makes; the `pg_restore` and `psql` commands below restore a dump by hand.
+
 Before you restore a dump of a Dispatch database, look for the four roles that its migrations make on the target server:
 
 ```sql
