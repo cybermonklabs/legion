@@ -135,7 +135,7 @@ func (s *Server) ReadIssue(ctx context.Context, who model.Actor, key string, tre
 		CommentCount: parts.CommentCount, ConversationNodes: parts.ConversationNodes, Children: parts.Children, DesignGates: parts.DesignGates,
 		ApprovalGate: parts.ApprovalGate(),
 	}
-	if requested.ReferencedByCount {
+	if _, atCut := asof.CutFrom(ctx); requested.ReferencedByCount || !atCut {
 		read.ReferencedByCount = &parts.ReferencedByCount
 	}
 	if requested.documentsOnly {
