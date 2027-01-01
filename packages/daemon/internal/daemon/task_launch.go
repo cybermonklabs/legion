@@ -250,6 +250,28 @@ func (w *workflowRuntime) deferTaskLaunch(launch store.SavedTaskLaunch, revision
 	w.taskIssues.deferRead(intake.IssueHint{Issue: launch.Issue, Revision: revision})
 }
 
+func (w *workflowRuntime) followIssueTree(ctx context.Context, m *supervise.Machine, snapshot dispatch.WorkflowSnapshot, issue, tree string) (bool, error) {
+	recorded, err := store.ReadIssueTree(ctx, w.bootStore.Pool(), w.dispatchProject, issue)
+	if err != nil {
+		return false, err
+	}
+	tree = cmp.Or(recorded, tree)
+	c := m.View().Claim
+	if c.Tree == tree {
+		return true, nil
+	}
+	if !c.RunsNothing() {
+		if w.taskIssues != nil {
+			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		}
+		return false, nil
+	}
+	if err := m.Retree(ctx, tree); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func taskAttemptOf(snapshot dispatch.WorkflowSnapshot, id string) (dispatch.WorkflowAttempt, bool) {
 	for _, attempt := range snapshot.Attempts {
 		if attempt.ID == id {
@@ -598,23 +620,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 		}
 		if !outsideTask {
-			recorded, err := store.ReadIssueTree(ctx, w.bootStore.Pool(), w.dispatchProject, issue)
-			if err != nil {
+			if follows, err := w.followIssueTree(ctx, m, snapshot, issue, tree); err != nil || !follows {
 				return err
-			}
-			tree = cmp.Or(recorded, tree)
-			if current := m.View().Claim; current.Tree != tree {
-				// A process of the claim still runs in the issue's former tree: it ends there first, and a later
-				// read re-points the claim once it runs nothing.
-				if !current.RunsNothing() {
-					if w.taskIssues != nil {
-						w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
-					}
-					return nil
-				}
-				if err := m.Retree(ctx, tree); err != nil {
-					return err
-				}
 			}
 		}
 	}
@@ -721,6 +728,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 			held = append(held, launch)
 		} else if launch, err = w.bootStore.ReserveTaskLaunch(ctx, next, attempt.TeamRun, worker); err != nil {
+			return err
+		}
+	}
+	if exists && !outsideTask {
+		if follows, err := w.followIssueTree(ctx, m, snapshot, issue, tree); err != nil || !follows {
 			return err
 		}
 	}

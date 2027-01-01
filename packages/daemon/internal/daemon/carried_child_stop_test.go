@@ -50,16 +50,34 @@ func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.
 		{"with the close's end asked", true},
 		{"with nothing asked, as after a restart", false},
 	}
+	reaches := []struct {
+		name  string
+		reach carryReach
+	}{
+		{"carried before the task launch", carriedBeforeTheLaunch},
+		{"carried at the launch's reservation while the old process runs", carriedAtTheReservationWhileItRuns},
+		{"carried at the launch's reservation once the old process stopped", carriedAtTheReservationOnceStopped},
+	}
 	for _, cc := range carries {
 		for _, sc := range stops {
-			t.Run(cc.name+"/"+sc.name, func(t *testing.T) {
-				carriedChildStops(t, rootKey, childKey, cc.handOver, cc.carry, sc.closeAsked)
-			})
+			for _, rc := range reaches {
+				t.Run(cc.name+"/"+sc.name+"/"+rc.name, func(t *testing.T) {
+					carriedChildStops(t, rootKey, childKey, cc.handOver, cc.carry, sc.closeAsked, rc.reach)
+				})
+			}
 		}
 	}
 }
 
-func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, carry func(apply func(id string, fact intake.Fact)), closeAsked bool) {
+type carryReach int
+
+const (
+	carriedBeforeTheLaunch carryReach = iota
+	carriedAtTheReservationWhileItRuns
+	carriedAtTheReservationOnceStopped
+)
+
+func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, carry func(apply func(id string, fact intake.Fact)), closeAsked bool, reach carryReach) {
 	const stopTimeout, linger = 7 * time.Second, time.Hour
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -181,8 +199,12 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	}
 	w, board := nativeTaskRuntime(trees, sup)
 	read := takeFromTheTaskRead(t, ctx, w, board, *carried, dispatch.WorkflowTask{ID: "implement", Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer)})
-	if launch, _ := read.launch(); launch.ProcessGeneration != 0 || len(rt.CallsOf("Resume")) != 0 {
-		t.Fatalf("the task launch while the implementer's turn runs in tree %s = %+v with resumes %+v; want no process started for it", rootKey, launch, rt.CallsOf("Resume"))
+	if reach == carriedBeforeTheLaunch {
+		if launch, launched := read.launch(); launched || len(rt.CallsOf("Resume")) != 0 {
+			t.Fatalf("the task launch while the implementer's turn runs in tree %s = %+v (found %t) with resumes %+v; want no launch reserved and no process started",
+				rootKey, launch, launched, rt.CallsOf("Resume"))
+		}
+		read.owesARead("while the implementer's turn runs in tree " + rootKey)
 	}
 
 	run("the carry's rows while the implementer's turn runs")
@@ -232,9 +254,20 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		got.Session != "ses-implementer" || got.SessionFile != "/tmp/implementer.jsonl" {
 		t.Fatalf("the implementer after its turn = %+v; want its turn ended and its process and session kept until a row ends it", got)
 	}
-	if launch, launched := read.launch(); launched && (launch.ProcessGeneration != 0 || launch.Session != "") || len(launchesOf("Resume", implementer)) != 0 {
-		t.Fatalf("the task launch once the turn ended, while the implementer's process still runs in tree %s = %+v (found %t) with resumes %+v; want nothing bound to that process and nothing started",
-			rootKey, launch, launched, launchesOf("Resume", implementer))
+	switch reach {
+	case carriedBeforeTheLaunch:
+		if launch, launched := read.reload(); launched || len(launchesOf("Resume", implementer)) != 0 {
+			t.Fatalf("the owed read once the turn ended, while the implementer's process still runs in tree %s, launched %+v (found %t) with resumes %+v; want no launch reserved and nothing started",
+				rootKey, launch, launched, launchesOf("Resume", implementer))
+		}
+		read.owesARead("once the turn ended, while the implementer's process still runs in tree " + rootKey)
+	case carriedAtTheReservationWhileItRuns:
+		treeAtTheReservation(t, pool, childKey, rootKey)
+		if launch, launched := read.launch(); !launched || launch.ProcessGeneration != 0 || launch.Session != "" || len(launchesOf("Resume", implementer)) != 0 {
+			t.Fatalf("the task launch the carry's tree met at its reservation, while the implementer's process still runs in tree %s = %+v (found %t) with resumes %+v; want its reservation bound to nothing and nothing started",
+				rootKey, launch, launched, launchesOf("Resume", implementer))
+		}
+		read.owesARead("by the carry's tree at its reservation, while the implementer's process still runs in tree " + rootKey)
 	}
 	run("the carry's rows once the implementer has stopped")
 	if spawns := launchesOf("Spawn", architect); len(spawns) != 1 || spawns[0].Spec.Tree != childKey {
@@ -244,7 +277,12 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		t.Fatalf("the implementer once the old tree's end ran = %+v with resumes %+v; want it stopped and not yet relaunched: its relaunch is the task launch's",
 			got, launchesOf("Resume", implementer))
 	}
-	launch, launched := read.launch()
+	next := read.reload
+	if reach == carriedAtTheReservationOnceStopped {
+		treeAtTheReservation(t, pool, childKey, rootKey)
+		next = read.launch
+	}
+	launch, launched := next()
 	resumes := launchesOf("Resume", implementer)
 	if !launched || launch.Claim != implementer || len(resumes) != 1 || resumes[0].Spec.Tree != childKey || resumes[0].Spec.ResumeSessionFile != "/tmp/implementer.jsonl" {
 		t.Fatalf("the task launch once the implementer stopped = %+v (found %t) with resumes %+v; want its session resumed once, in tree %s", launch, launched, resumes, childKey)
@@ -368,8 +406,10 @@ func (b *nativeTaskBoard) taken() []dispatch.TaskGrant {
 
 func nativeTaskRuntime(st *store.Store, sup *supervisor) (*workflowRuntime, *nativeTaskBoard) {
 	board := &nativeTaskBoard{}
-	return &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: "legion",
-		outbox: &outbox{supervisor: sup}, log: quietLogger()}, board
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: "legion",
+		outbox: &outbox{supervisor: sup}, log: quietLogger()}
+	w.taskIssues = &taskIssueQueue{work: w}
+	return w, board
 }
 
 func taskReadSnapshot(issue record.Issue, task dispatch.WorkflowTask) dispatch.WorkflowSnapshot {
@@ -409,15 +449,47 @@ func takeFromTheTaskRead(t *testing.T, ctx context.Context, w *workflowRuntime, 
 func (r *taskRead) launch() (store.SavedTaskLaunch, bool) {
 	r.t.Helper()
 	r.snapshot.Revision++
+	return r.reload()
+}
+
+func (r *taskRead) reload() (store.SavedTaskLaunch, bool) {
+	r.t.Helper()
 	r.snapshot.Tasks = []dispatch.WorkflowTaskSlot{{ID: r.task.ID, Key: r.task.ID, Role: r.task.Role, TeamRun: r.grant.TeamRun,
 		Attempt: r.grant.Attempt, LaunchReady: true, ReadinessRevision: r.snapshot.Revision}}
 	r.snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: r.grant.Attempt, TaskKey: r.task.ID, TeamRun: r.grant.TeamRun, Current: true, Definition: r.task}}
 	if err := r.w.applyTaskSnapshot(r.ctx, r.snapshot, nil, nil); err != nil {
-		r.t.Fatalf("apply the read of %s's tasks with attempt %s of task %s ready to launch: %v", r.snapshot.Issue, r.grant.Attempt, r.task.ID, err)
+		r.t.Fatalf("apply the read of %s's tasks at revision %d with attempt %s of task %s ready to launch: %v", r.snapshot.Issue, r.snapshot.Revision, r.grant.Attempt, r.task.ID, err)
 	}
 	launch, found, err := r.w.bootStore.LatestTaskLaunch(r.ctx, r.snapshot.Issue, r.task.ID, r.grant.Attempt)
 	if err != nil {
 		r.t.Fatalf("read the launch of %s attempt %s: %v", r.snapshot.Issue, r.grant.Attempt, err)
 	}
 	return launch, found
+}
+
+func (r *taskRead) owesARead(held string) {
+	r.t.Helper()
+	q := r.w.taskIssues
+	q.mu.Lock()
+	revision, owed := q.retryReads[r.snapshot.Issue]
+	delete(q.retryReads, r.snapshot.Issue)
+	q.mu.Unlock()
+	if !owed || revision != r.snapshot.Revision {
+		r.t.Fatalf("the task launch held %s owes a read of %s at revision %d (owed %t); want one at revision %d, the read that held it",
+			held, r.snapshot.Issue, revision, owed, r.snapshot.Revision)
+	}
+}
+
+func treeAtTheReservation(t *testing.T, pool *store.Pool, issue, former string) {
+	t.Helper()
+	for _, statement := range []string{
+		fmt.Sprintf(`update issues set tree = '%s' where key = '%s'`, former, issue),
+		fmt.Sprintf(`create function tree_at_the_reservation() returns trigger language plpgsql as $$
+			begin update issues set tree = '%[1]s' where key = '%[1]s' and tree <> '%[1]s'; return null; end $$`, issue),
+		`create trigger tree_at_the_reservation after insert on task_agent_launches for each row execute function tree_at_the_reservation()`,
+	} {
+		if _, err := pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("hold %s in tree %s until its task launch reserves its row: %v", issue, former, err)
+		}
+	}
 }
