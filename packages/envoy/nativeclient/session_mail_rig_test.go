@@ -58,6 +58,8 @@ type inheritedBox struct {
 	isLate  bool
 }
 
+func (b *inheritedBox) isOver() bool { return !b.isLate && b.place.Seq >= b.newest() }
+
 func (b *inheritedBox) newest() uint64 {
 	if len(b.parcels) == 0 {
 		return 0
@@ -289,7 +291,9 @@ func (s *readService) serve(q mailRequest, rights nativeclient.Rights) []byte {
 			if at, named := q.receipt.Places[session]; named && at.Seq > b.place.Seq {
 				b.place = at
 			}
-			places[session] = s.at(b.place)
+			if !b.isOver() {
+				places[session] = s.at(b.place)
+			}
 		}
 		if q.receipt.Handled != nil {
 			s.handled = q.receipt.Handled
@@ -319,7 +323,9 @@ func (s *readService) serve(q mailRequest, rights nativeclient.Rights) []byte {
 		TakenOff: map[string][]string{}, Gaps: len(s.gaps) > 0, ReplacesWanted: s.names,
 	}
 	for session, b := range s.inherited {
-		mail.Newest[session] = b.newest()
+		if !b.isOver() {
+			mail.Newest[session] = b.newest()
+		}
 	}
 	if s.list != nil {
 		mail.ListSeq, mail.ListWrite, mail.TakenOff = &s.list.ListSeq, s.list.Write, s.list.TakenOff
@@ -438,6 +444,9 @@ func (s *readService) inheritedPage(r native.SessionMailRequest, p *native.Sessi
 	p.Through = map[string]native.SessionPlace{}
 	for _, session := range slices.Sorted(maps.Keys(s.inherited)) {
 		b := s.inherited[session]
+		if b.isOver() {
+			continue
+		}
 		through := s.at(b.place)
 		if after, named := r.After[session]; named {
 			through = native.SessionPlace{Seq: after, LogID: s.log, LogSeq: 10 * after}

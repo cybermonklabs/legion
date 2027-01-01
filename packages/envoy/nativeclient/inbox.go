@@ -452,7 +452,7 @@ func (b *inbox) next(now time.Time) (due boxDue) {
 	for _, id := range slices.SortedFunc(maps.Keys(b.refusals), longest) {
 		r, session, seq := b.refusals[id], "", uint64(0)
 		for m := range b.boxes() {
-			if at := m.refusalNumber(id, m.number.Seq); seq == 0 && m.reading != noReading {
+			if at := m.refusalNumber(id, m.number.Seq); m.reading != noReading && at != 0 && (seq == 0 || m.session == r.session) {
 				session, seq = m.session, at
 			}
 		}
@@ -737,6 +737,7 @@ func (b *inbox) putsOff(i *boxItem, now time.Time) {
 	m := b.boxOf(i.session())
 	if i.copy != nil && m == nil {
 		forgets()
+		b.readsWhatIsHeardOf(now)
 		return
 	}
 	b.pauses[i.key] = now.Add(b.limits.putOff)
@@ -777,7 +778,7 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 		return false, nil
 	}
 	learned, named := b.store != b.readStore, b.readAfter != nil || len(b.othersAfter) > 0 || b.readReach != 0
-	stale := b.read.stale || learned && a.Result != nil && a.Result.MailboxID != b.store
+	stale := b.read.stale || a.Result != nil && (learned && a.Result.MailboxID != b.store || b.lacksOneThatCame(*a.Result))
 	isElsewhere := a.Result != nil && named && a.Result.MailboxID != b.readStore ||
 		a.Refusal != nil && !named && a.Refusal.Code == native.SessionCallRefusalOtherMailbox
 	if isElsewhere {

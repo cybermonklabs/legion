@@ -129,12 +129,13 @@ func TestSessionMail_SU1_TheUnreadMailOfAReplacedSessionComesFirst(t *testing.T)
 		r.svc.stores("own two")
 		after(20 * time.Second)
 		r.host.got(append(slices.Clone(old), "own one", "own two")...)
-		places := r.svc.last(native.SessionCallVerbReceipt).receipt.Places
-		if places[replacedA].Seq != 20 || places[mySession].Seq != 2 {
-			t.Errorf("the last receipt names %+v, want 20 in the replaced session's mailbox and 2 in the own", places)
-		}
-		if s := r.MailStatus().Mailboxes[replacedA]; s.Answered != 20 || s.CameByPage != 20 {
-			t.Errorf("the status says %+v of the replaced session's mailbox", s)
+		r.svc.with(func() {
+			if at, own := r.svc.inherited[replacedA].place.Seq, r.svc.place.Seq; at != 20 || own != 2 {
+				t.Errorf("the service has the place %d in the replaced session's mailbox and %d in the own, want 20 and 2", at, own)
+			}
+		})
+		if s, isRead := r.MailStatus().Mailboxes[replacedA]; isRead {
+			t.Errorf("the status says %+v of a mailbox that is through", s)
 		}
 		if own := r.mailbox(); own.Answered != 2 {
 			t.Errorf("the status says %+v of the own mailbox", own)
@@ -201,4 +202,54 @@ func TestSessionMail_ThePreviousSessionIsNamedWhereTheHostForgetsIt(t *testing.T
 			t.Errorf("the host has stored %+v, want the previous session with its answer", disk.Replaced)
 		}
 	})
+}
+
+func TestSessionMail_SU34_TheReplacedMailComesFirstOnceItsNameIsTaken(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newMailRig(t)
+		r.host.disk.Replaced = []nativeclient.ReplacedSession{{Session: replacedA}}
+		r.svc.replaced = map[string]native.SessionReplaced{replacedA: {Status: native.SessionReplacedStatusTryAgain, RetryAfterMs: 1000}}
+		own := []string{"own 1", "own 2", "own 3"}
+		for _, text := range own {
+			r.svc.stores(text)
+		}
+		r.signedIn(topicOne)
+		after(8 * time.Second)
+		r.host.got()
+		old := inheritedTexts(3)
+		r.svc.inherits(replacedA, old...)
+		r.svc.with(func() { r.svc.replaced[replacedA] = replacedWord(native.SessionReplacedStatusTaken) })
+		after(time.Minute)
+		r.host.got(slices.Concat(old, own)...)
+	})
+}
+
+func TestSessionMail_LO2_ReadsWithoutAnAnswerAreToldBesideAnOpenMessage(t *testing.T) {
+	t.Parallel()
+	for _, isOpen := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the host holds the first message %t", isOpen), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newSuccessorRig(t)
+				r.host.answersWith(func(*mailItem) *nativeclient.Answer {
+					if isOpen {
+						return nil
+					}
+					return &nativeclient.Handled
+				})
+				r.svc.inherits(replacedA, inheritedTexts(3)...)
+				r.svc.pageMost = 1
+				r.svc.treats(func(q mailRequest, n int) *mailTreatment {
+					return &mailTreatment{loseRequest: q.Verb == native.SessionCallVerbMail && n > 1}
+				})
+				r.start()
+				after(5 * time.Minute)
+				r.host.got("of A 1")
+				if still := r.host.hears(nativeclient.WordMailStill); len(still) != 1 {
+					t.Errorf("in five minutes without an answer to a read the host hears %+v, want once that the mail stands still", still)
+				}
+			})
+		})
+	}
 }

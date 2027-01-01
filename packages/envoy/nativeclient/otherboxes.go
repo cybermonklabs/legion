@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const mostOtherBoxes = 64
+const mostOtherBoxes = native.SessionMaxMailboxes - 1
 
 func boxStore(store, session string) string { return store + " " + session }
 
@@ -68,6 +68,11 @@ func (b *inbox) holdsOwn() {
 	b.items = slices.DeleteFunc(b.items, func(i *boxItem) bool { return i.state != open && i.copy != nil && i.session() == b.session })
 }
 
+func (b *inbox) awaitsOthers() {
+	b.holdsOwn()
+	b.read.stale = b.read.stale || b.read.number != 0
+}
+
 func (b *inbox) beginOthers() {
 	for session := range b.others {
 		b.others[session] = b.newOther(session)
@@ -98,6 +103,19 @@ func (b *inbox) changesRead(sessions iter.Seq[string], words uint64, now time.Ti
 			b.unpaged[session] = c
 		}
 	}
+	b.readsWhatIsHeardOf(now)
+}
+
+func (b *inbox) lacksOneThatCame(p native.SessionMailPage) bool {
+	if b.readWords == b.words || p.MoreMailboxes != 0 {
+		return false
+	}
+	for session, m := range b.others {
+		if _, named := p.Through[session]; !named && m.reading == noReading {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *inbox) nowRead(sessions iter.Seq[string], words uint64, isWhole bool) (hasCome bool) {
@@ -207,19 +225,10 @@ func (b *inbox) slotsTaken() (n int) {
 		}
 		for _, k := range m.known {
 			seq := k.numberIn(m.store)
-			if k.end >= endRefused && seq > m.stands.Seq && (first == 0 || seq < first) {
+			if k.end >= endRefused && seq > m.stands.Seq && seq <= m.number.Seq && (first == 0 || seq < first) {
 				n++
 			}
 		}
 	}
 	return n
-}
-
-func (b *inbox) isFinished(id string) { b.known[id].end = endRefused }
-
-func (m *mailbox) takesStand(place spot) {
-	if m.shown != 0 && m.shown <= place.Seq {
-		place = m.placeBelow(m.shown)
-	}
-	m.stands = place
 }

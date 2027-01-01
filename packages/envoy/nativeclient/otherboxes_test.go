@@ -516,3 +516,99 @@ func TestInbox_SU11_AMailboxThatNoPageNamesComesBackOnlyAfterPauses(t *testing.T
 		t.Error("a page has named the mailbox, and it still waits for a pause before it comes back")
 	}
 }
+
+func inBoth(at, own uint64) native.SessionMailPage {
+	p := pageFor(map[string]uint64{sessionA: at, me: own}).with(sessionA, at).with(me, own)
+	p.Copies[1].MessageID = p.Copies[0].MessageID
+	return p.SessionMailPage
+}
+
+func TestInbox_SU12_AMessageInTwoMailboxesComesFromTheOneThatStays(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name  string
+		slots int
+		heard string
+		leave func(w *inboxCase)
+	}{
+		{"it waits, and a heartbeat names the mailbox no more", 1, "copy 1; A 1", func(w *inboxCase) {
+			w.beatNames(map[string]uint64{me: 2})
+			w.answers(nameOf(1))
+		}},
+		{"the host has it, and puts it off after the mailbox has gone", 16, "copy 1; A 1; A 1", func(w *inboxCase) {
+			w.beatNames(map[string]uint64{me: 2})
+			w.saysKey("A 1", boxNotNow)
+			w.answers(nameOf(1))
+		}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			w := newInboxCase(t, run.slots)
+			w.page(pageOf(1, 1))
+			w.beatNames(map[string]uint64{me: 2, sessionA: 1})
+			w.page(inBoth(1, 2))
+			run.leave(w)
+			w.after(10 * time.Second)
+			own := pageOf(2, 1, 2)
+			own.Copies[1].MessageID = "A 1"
+			w.page(own)
+			w.after(time.Minute)
+			w.hears(run.heard)
+		})
+	}
+}
+
+func TestInbox_SU20_WhatNoReceiptCanCoverYetTakesNoSlot(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageFor(map[string]uint64{sessionA: 16}).with(sessionA, seqs(1, 16)...).waits())
+	for _, n := range seqs(1, 16) {
+		w.answers(inheritedName(sessionA, n))
+	}
+	w.receipt = nil
+	w.reconnect()
+	w.after(2 * time.Second)
+	p := pageFor(map[string]uint64{sessionB: 20, sessionA: 0}).with(sessionB, seqs(1, 20)...)
+	p.More = true
+	w.page(p.SessionMailPage)
+	if n := len(w.heard) - 16; n != 16 {
+		t.Fatalf("the host gets %d messages of B beside 16 of A that it has handled, want 16", n)
+	}
+	for _, n := range seqs(1, 20) {
+		w.answers(inheritedName(sessionB, n))
+		w.settles(nil)
+	}
+	w.page(pageFor(map[string]uint64{sessionB: 20, sessionA: 16}).with(sessionA, seqs(1, 16)...).waits())
+	w.settles(map[string]spot{sessionB: spotOf(20), sessionA: spotOf(16)})
+	if n := len(w.heard); n != 36 {
+		t.Fatalf("the host got %d messages, want each of the 36 once", n)
+	}
+}
+
+func TestInbox_SU2_APageFromBeforeTheMailboxCameGivesNoOwnMail(t *testing.T) {
+	t.Parallel()
+	for _, isKnown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the page names it %t", isKnown), func(t *testing.T) {
+			w := newInboxCase(t, 16)
+			w.beatNames(map[string]uint64{me: 2, sessionA: 1})
+			if !isKnown {
+				w.page(pageOf(2, 1, 2))
+				w.hears("")
+			}
+			w.page(pageFor(map[string]uint64{sessionA: 1, me: 2}).with(sessionA, 1).with(me, 1, 2).SessionMailPage)
+			w.hears("A 1; copy 1; copy 2")
+			if n := len(w.calls); isKnown && n != 1 || !isKnown && n != 2 {
+				t.Fatalf("%d reads went out: %q", n, w.calls)
+			}
+		})
+	}
+}
+
+func TestInbox_SU29_ARefusalNamesTheMailboxThatTheHostGotItFrom(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(inBoth(1, 2))
+	w.saysKey("A 1", boxNever)
+	if r := w.refusals; len(r) != 1 || r[0].Session != sessionA || r[0].Seq != 1 {
+		t.Fatalf("the refusals are %+v, want one of A's 1", w.refusals)
+	}
+}

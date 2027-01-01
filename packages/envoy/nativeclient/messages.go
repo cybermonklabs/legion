@@ -293,6 +293,8 @@ func (m *messages) isRefused(id string, seq uint64) {
 	}
 }
 
+func (m *messages) isFinished(id string) { m.known[id].end = endRefused }
+
 func (m *messages) isHandled(id string) {
 	k := m.known[id]
 	k.end = endHandled
