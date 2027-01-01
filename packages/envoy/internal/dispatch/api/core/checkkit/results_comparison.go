@@ -80,6 +80,7 @@ type ComparisonReader struct {
 	UsedDefaults      map[string]core.DefaultBranchAnswer     `json:"-" dispatch:"private"`
 	UsedCommits       map[[3]string]core.ComparedBranchCommit `json:"-" dispatch:"private"`
 	server            *core.Server
+	storeReads        *delivery.StoreReads
 	words             CheckWordsMemo
 	ReadOnly          bool `json:"-" dispatch:"private"`
 	resultBases       bool

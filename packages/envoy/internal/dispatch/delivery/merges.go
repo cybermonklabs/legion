@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -262,7 +263,7 @@ func (a HoldAnswer) String() string {
 
 // CommitHolds answers whether commit's history holds merge, in repoFull, the repository of the
 // commit. A stored answer answers first. Else the merge window's Git store answers where it holds
-// both commits (StoredHolds), with no GitHub request and no token. Else GitHub's compare of commit
+// both commits (StoreReads.Holds), with no GitHub request and no token. Else GitHub's compare of commit
 // with merge (githubapp.Client.CommitOnBranch with commit as its base side: `behind` and `identical`
 // say the commit holds the merge) is asked. Either answer is stored in commit_holds and kept for
 // good, a no as a yes is, since two commits never change. GitHub's 422 `not_available`, a diff it
@@ -275,9 +276,9 @@ func (a HoldAnswer) String() string {
 // the store read's error answers instead of githubapp.ErrNoAppKey, since that read decided the
 // answer. The repository is lowercased in the key, as branch_commits keys its own
 // (readBranchCommit), since one repository reaches here under GitHub's spelling and under the
-// lowercased one an issue's repository is stored under. A nil worker is no store.
+// lowercased one an issue's repository is stored under. Nil reads are no store.
 func (c *Branches) CommitHolds(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, worker *conflicts.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, reads *StoreReads, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) (HoldAnswer, error) {
 	var holds bool
 	storeErr := pool.QueryRow(ctx, `
@@ -291,7 +292,7 @@ func (c *Branches) CommitHolds(
 	default:
 		slog.Warn("dispatch: read whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(storeErr)...)...)
 	}
-	if stored, known := StoredHolds(ctx, worker, repoFull, merge, commit); known {
+	if stored, known := reads.Holds(ctx, repoFull, merge, commit); known {
 		if !readOnly {
 			storeCommitHolds(ctx, pool, repoFull, commit, merge, stored, now)
 		}
@@ -331,23 +332,40 @@ func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, m
 	}
 }
 
-const storedHoldsBound = 5 * time.Second
+const storeReadBound = 5 * time.Second
 
-// StoredHolds answers whether commit's history holds ancestor in repoFull from the merge window's
-// Git store alone (conflicts.Client.Ancestry), where that store holds both commits: no GitHub
-// request and no token. known is false where it cannot answer: no worker, no store of the
-// repository, a commit the store lacks, a worker that fails, refuses or answers late. The caller
-// then asks GitHub as it does with no store; a commit the store lacks waits for the merge window's
-// own fetch, which this read never starts. The worker keeps its stores under the lowercased names
-// the merge window is given, so the repository is sent lowercased.
-func StoredHolds(ctx context.Context, worker *conflicts.Client, repoFull, ancestor, commit string) (holds, known bool) {
-	if worker == nil {
+// StoreReads asks the merge window's Git store (conflicts.Client.Ancestry) whether one commit's
+// history holds another, for the pairs of one request: the inclusions of one close, or the pairs of
+// one results read. The store answers with no GitHub request and no token where it holds both
+// commits. The first ask of the request that fails, answers late or finds the worker busy ends the
+// request's asks of the worker: each later pair goes to GitHub at once, so a hung or busy worker
+// costs a request at most one wait of storeReadBound. A nil StoreReads, or one with no worker, is no
+// store.
+type StoreReads struct {
+	worker *conflicts.Client
+	ended  atomic.Bool
+}
+
+// NewStoreReads returns the store reads of one request through worker; a nil worker is no store.
+func NewStoreReads(worker *conflicts.Client) *StoreReads {
+	return &StoreReads{worker: worker}
+}
+
+// Holds answers whether commit's history holds ancestor in repoFull from the merge window's Git
+// store alone. known is false where it cannot answer: no worker, no store of the repository, a
+// commit the store lacks, a worker that fails, refuses, is busy or answers late, or an earlier ask of
+// the request that did. The caller then asks GitHub as it does with no store; a commit the store
+// lacks waits for the merge window's own fetch, which this read never starts. The worker keeps its
+// stores under the lowercased names the merge window is given, so the repository is sent lowercased.
+func (s *StoreReads) Holds(ctx context.Context, repoFull, ancestor, commit string) (holds, known bool) {
+	if s == nil || s.worker == nil || s.ended.Load() {
 		return false, false
 	}
-	ctx, cancel := context.WithTimeout(ctx, storedHoldsBound)
+	ctx, cancel := context.WithTimeout(ctx, storeReadBound)
 	defer cancel()
-	status, err := worker.Ancestry(ctx, conflicts.AncestryRequest{Repo: strings.ToLower(repoFull), Ancestor: ancestor, Commit: commit})
+	status, err := s.worker.Ancestry(ctx, conflicts.AncestryRequest{Repo: strings.ToLower(repoFull), Ancestor: ancestor, Commit: commit})
 	if err != nil {
+		s.ended.Store(true)
 		slog.DebugContext(ctx, "dispatch: the merge window store did not answer a commit's ancestry",
 			append([]any{"repo", repoFull, "ancestor", ancestor, "commit", commit}, apirefusal.LogFields(err)...)...)
 		return false, false
@@ -357,9 +375,10 @@ func StoredHolds(ctx context.Context, worker *conflicts.Client, repoFull, ancest
 		return true, true
 	case conflicts.AncestryDoesNotHold:
 		return false, true
-	default:
-		return false, false
+	case conflicts.AncestryBusy:
+		s.ended.Store(true)
 	}
+	return false, false
 }
 
 func holdAnswerOf(holds bool) HoldAnswer {

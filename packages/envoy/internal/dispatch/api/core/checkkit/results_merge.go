@@ -470,7 +470,10 @@ func (c *ComparisonReader) holdOf(ctx context.Context, repo, commit, merge strin
 	if read, memoized := c.HoldAnswers[key]; memoized {
 		return read
 	}
-	answer, err := c.server.Branches.CommitHolds(ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), c.server.Deps.ConflictWorker, repo, commit, merge, Of(c.server).ResultsNow(), c.ReadOnly)
+	if c.storeReads == nil {
+		c.storeReads = delivery.NewStoreReads(c.server.Deps.ConflictWorker)
+	}
+	answer, err := c.server.Branches.CommitHolds(ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), c.storeReads, repo, commit, merge, Of(c.server).ResultsNow(), c.ReadOnly)
 	read := core.HoldRead{Answer: answer, NoReader: errors.Is(err, githubapp.ErrNoAppKey)}
 	c.HoldAnswers[key] = read
 	return read

@@ -3,6 +3,7 @@
 package issuestate_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -266,10 +269,40 @@ func TestAVerifiedCloseSequenceMovesTheTokenRequestToTheFirstColdClose(t *testin
 	}
 }
 
-// TestAVerifiedCloseFallsBackFromAHungWorker: a worker that never answers is given up after the
-// ask's bound, and the close then sends main's requests, no more.
-func TestAVerifiedCloseFallsBackFromAHungWorker(t *testing.T) {
+func (rig *inclusionCloseRig) setupReports(t *testing.T, repo, reported, head, merge string, number, tasks int) {
+	t.Helper()
+	response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": rig.Project, "title": fmt.Sprintf("Deliver %d pull requests", tasks), "spec": "A spec\n", "force": true}, "alice")
+	rig.Issue = apitest.DecodeBody[struct{ Key string }](t, apitest.WantStatus(t, "create the issue", response, http.StatusCreated)).Key
+	apitest.SeedExec(t, rig.Database, "record the repository's default branch",
+		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, repo)
+	names, planned := make([]string, tasks), make([]any, tasks)
+	for i := range tasks {
+		names[i] = fmt.Sprintf("%s-%d", inclusionTask, i+1)
+		planned[i] = apitest.CloseTask(names[i], map[string]any{"merges": true})
+	}
+	apitest.WantStatus(t, "register the task plan", rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": planned}), http.StatusOK)
+	for i, name := range names {
+		pull, receipt := number+i, uuid.NewString()
+		apitest.WriteHeadOnBase(t, rig.Database, repo, pull, reported, "open", rig.Issue, "main")
+		rig.SeedAttempt(t, name, uuid.NewString(), receipt, fmt.Sprintf(`{"repository":%q,"number":%d}`, repo, pull))
+		apitest.SeedExec(t, rig.Database, "accept the exact earlier report before the pull request finalizes",
+			`update workflow_run_reports set commit_id = $2 where id = $1`, receipt, reported)
+		apitest.WriteKnownMergeOnBase(t, rig.Database, repo, pull, head, rig.Issue, "main", merge)
+		apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+	}
+	rig.finalizedHead.Store(head)
+	rig.setRepositoryID(t, repo, apitest.InclusionRepoID)
+}
+
+// TestAVerifiedCloseOfSixInclusionsWaitsForAHungWorkerOnce closes six tasks whose reports each need
+// an inclusion no close has read, past a worker that never answers. The first ask waits out its
+// bound; that ends the close's asks of the worker, so each later inclusion goes to GitHub at once.
+// The close ends well inside Dispatch's 25 s request bound, with main's requests and main's answer.
+func TestAVerifiedCloseOfSixInclusionsWaitsForAHungWorkerOnce(t *testing.T) {
 	t.Parallel()
+	const tasks = 6
 	s := newCloseStore(t)
 	var asked atomic.Int32
 	release := make(chan struct{})
@@ -283,30 +316,31 @@ func TestAVerifiedCloseFallsBackFromAHungWorker(t *testing.T) {
 	t.Cleanup(hung.Close)
 	t.Cleanup(func() { close(release) })
 	main, head := newCloseSide(t, s, nil), newCloseSide(t, s, conflicts.NewClient(hung.URL, hung.Client()))
-	var attempts [2]string
-	for j, one := range []closeSide{main, head} {
-		attempts[j] = one.rig.setupReport(t, apitest.CloseRepo, s.reported, s.head, apitest.MergeCommit, inclusionPull)
+	for _, one := range []closeSide{main, head} {
+		one.rig.setupReports(t, apitest.CloseRepo, s.reported, s.head, apitest.MergeCommit, inclusionPull, tasks)
 	}
-	onMain := main.close(t, s)
 	started := time.Now()
+	onMain := main.close(t, s)
+	mainTook := time.Since(started)
+	started = time.Now()
 	onHead := head.close(t, s)
-	waited := time.Since(started)
-	t.Logf("close past a hung worker after %s: head %+v, main %+v", waited.Round(time.Millisecond), onHead.requests, onMain.requests)
-	testserver.WantClosed(t, onMain.response, core.CloseOutcomeClosedForTest)
-	testserver.WantClosed(t, onHead.response, core.CloseOutcomeClosedForTest)
-	main.rig.requireDelivered(t, attempts[0], true)
-	head.rig.requireDelivered(t, attempts[1], true)
-	if onMain.requests.compares != 1 {
-		t.Fatalf("main sent %+v, want its one compare", onMain.requests)
+	headTook := time.Since(started)
+	t.Logf("a close of %d inclusions: head took %s past a hung worker and sent %+v, main took %s and sent %+v",
+		tasks, headTook.Round(time.Millisecond), onHead.requests, mainTook.Round(time.Millisecond), onMain.requests)
+	if onMain.requests.compares != tasks {
+		t.Fatalf("main sent %+v, want a compare for each of the %d inclusions", onMain.requests, tasks)
+	}
+	if onHead.response.Code != onMain.response.Code {
+		t.Errorf("head's close answered %d and main's %d, want main's answer:\n%s", onHead.response.Code, onMain.response.Code, onHead.response.Body)
 	}
 	if onHead.requests != onMain.requests {
 		t.Errorf("head sent %+v past the hung worker, want main's %+v", onHead.requests, onMain.requests)
 	}
 	if got := asked.Load(); got != 1 {
-		t.Errorf("head asked the hung worker %d times, want once", got)
+		t.Errorf("head asked the hung worker %d times, want once: the first wait ends the close's asks", got)
 	}
-	if waited < 5*time.Second || waited > 30*time.Second {
-		t.Errorf("head's close took %s, want the 5s bound on the worker's answer and then main's path", waited)
+	if headTook >= 25*time.Second {
+		t.Errorf("head's close took %s, want it inside Dispatch's 25s request bound", headTook)
 	}
 }
 

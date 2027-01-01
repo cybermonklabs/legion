@@ -21,13 +21,15 @@ func (AncestryRequest) secrets() []string { return nil }
 
 // AncestryStatus is the worker's answer to an AncestryRequest. AncestryMissing says the worker's
 // store cannot answer: it holds no store of the repository, is shallow, lacks either commit or an
-// object of the history between them, or git failed. The caller then asks GitHub.
+// object of the history between them, or git failed. AncestryBusy says the worker read nothing: it
+// had no free slot, or the store was being written. The caller then asks GitHub.
 type AncestryStatus string
 
 const (
 	AncestryHolds       AncestryStatus = "holds"
 	AncestryDoesNotHold AncestryStatus = "does_not_hold"
 	AncestryMissing     AncestryStatus = "missing"
+	AncestryBusy        AncestryStatus = "busy"
 )
 
 type ancestryAnswer struct {
@@ -48,7 +50,7 @@ func (c *Client) Ancestry(ctx context.Context, req AncestryRequest) (AncestrySta
 		return "", fmt.Errorf("the conflict worker returned ancestry for a different pair")
 	}
 	switch got.Status {
-	case AncestryHolds, AncestryDoesNotHold, AncestryMissing:
+	case AncestryHolds, AncestryDoesNotHold, AncestryMissing, AncestryBusy:
 		return got.Status, nil
 	default:
 		return "", fmt.Errorf("the conflict worker returned an unknown ancestry status")
@@ -67,12 +69,22 @@ func (h *handler) ancestry(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), ancestryBound)
 	defer cancel()
 	repo, err := h.repository(req.Repo)
-	if err != nil || h.acquire(ctx) != nil {
+	if err != nil {
 		http.Error(w, "the conflict worker cannot read this Git store now", http.StatusServiceUnavailable)
 		return
 	}
+	busy := ancestryAnswer{AncestryRequest: req, Status: AncestryBusy}
+	select {
+	case h.slots <- struct{}{}:
+	default:
+		respond(w, busy)
+		return
+	}
 	defer h.release()
-	repo.objects.RLock()
+	if !repo.objects.TryRLock() {
+		respond(w, busy)
+		return
+	}
 	defer repo.objects.RUnlock()
 	status := repo.storedAncestry(ctx, req.Ancestor, req.Commit)
 	if ctx.Err() != nil {

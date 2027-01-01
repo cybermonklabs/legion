@@ -196,7 +196,7 @@ type holdsAsk struct {
 func ask(t *testing.T, g *holdsGitHub, s *holdsStore, pool *store.Pool, client *githubapp.Client, worker *conflicts.Client, repo, commit, merge string, readOnly bool) holdsAsk {
 	t.Helper()
 	before, taken := len(g.counter.Requests()), s.served.Taken()
-	answer, err := (&delivery.Branches{}).CommitHolds(t.Context(), pool, client, worker, repo, commit, merge, time.Now(), readOnly)
+	answer, err := (&delivery.Branches{}).CommitHolds(t.Context(), pool, client, delivery.NewStoreReads(worker), repo, commit, merge, time.Now(), readOnly)
 	return holdsAsk{answer: answer, err: err, requests: g.since(before), transport: s.served.Taken() - taken}
 }
 
@@ -446,7 +446,7 @@ func TestCommitHoldsRequestBoundCatchesAPlantedExcess(t *testing.T) {
 	measure := func(worker *conflicts.Client, commit string, plant func(context.Context) error) holdsRequests {
 		t.Helper()
 		before := len(g.counter.Requests())
-		if _, err := (&delivery.Branches{}).CommitHolds(t.Context(), pool, live, worker, "o/r", commit, s.merge, time.Now(), true); err != nil {
+		if _, err := (&delivery.Branches{}).CommitHolds(t.Context(), pool, live, delivery.NewStoreReads(worker), "o/r", commit, s.merge, time.Now(), true); err != nil {
 			t.Fatal(err)
 		}
 		if plant != nil {
@@ -532,4 +532,100 @@ func TestCommitHoldsAWorkerThatCannotAnswerSendsMainsRequests(t *testing.T) {
 			t.Errorf("%s: kept %v, %v, want main's yes kept", tc.name, holds, found)
 		}
 	}
+}
+
+// TestStoreReadsAskAHungOrBusyWorkerOncePerRequest asks six pairs through the store reads of one
+// request, as a close or a results read asks its pairs. A hung worker is waited for once and a busy
+// one not at all: that first ask ends the request's asks of the worker, so each later pair goes to
+// GitHub at once, and the six asks send main's requests. A store that answers missing ends nothing:
+// the request's next pair, which the store holds, is answered from it. The control asks the busy
+// worker through new store reads for each pair and counts six asks.
+func TestStoreReadsAskAHungOrBusyWorkerOncePerRequest(t *testing.T) {
+	t.Parallel()
+	g, s := newHoldsGitHub(t), newHoldsStore(t)
+	pool := storetest.Open(t).Pool
+	commits := []string{s.later, s.beside, s.unrelated, s.absent, s.later, s.beside}
+	sixAsks := func(reads func() *delivery.StoreReads) (holdsRequests, time.Duration) {
+		t.Helper()
+		client := g.client(t)
+		before, started := len(g.counter.Requests()), time.Now()
+		for _, commit := range commits {
+			if _, err := (&delivery.Branches{}).CommitHolds(t.Context(), pool, client, reads(), "o/r", commit, s.merge, time.Now(), true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return g.since(before), time.Since(started)
+	}
+	main, _ := sixAsks(func() *delivery.StoreReads { return nil })
+	if want := (holdsRequests{compares: len(commits), lookups: 1, mints: 1, total: len(commits) + 2}); main != want {
+		t.Fatalf("main sent %v, want %v", main, want)
+	}
+	var asked atomic.Int32
+	release := make(chan struct{})
+	hung := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(hung.Close)
+	t.Cleanup(func() { close(release) })
+	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		var req conflicts.AncestryRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"repo": req.Repo, "ancestor": req.Ancestor, "commit": req.Commit, "status": string(conflicts.AncestryBusy)})
+	}))
+	t.Cleanup(busy.Close)
+	for _, tc := range []struct {
+		name      string
+		server    *httptest.Server
+		perPair   bool
+		wantAsked int32
+		within    time.Duration
+	}{
+		{"a hung worker", hung, false, 1, 10 * time.Second},
+		{"a busy worker", busy, false, 1, 5 * time.Second},
+		{"a busy worker asked through new store reads for each pair, the control", busy, true, int32(len(commits)), 5 * time.Second},
+	} {
+		worker := conflicts.NewClient(tc.server.URL, tc.server.Client())
+		shared := delivery.NewStoreReads(worker)
+		asked.Store(0)
+		head, took := sixAsks(func() *delivery.StoreReads {
+			if tc.perPair {
+				return delivery.NewStoreReads(worker)
+			}
+			return shared
+		})
+		t.Logf("%s: six asks took %s and sent %v", tc.name, took.Round(time.Millisecond), head)
+		if head != main {
+			t.Errorf("%s: head sent %v, want main's %v", tc.name, head, main)
+		}
+		if got := asked.Load(); got != tc.wantAsked {
+			t.Errorf("%s: the worker was asked %d times, want %d", tc.name, got, tc.wantAsked)
+		}
+		if took >= tc.within {
+			t.Errorf("%s: six asks took %s, want under %s", tc.name, took, tc.within)
+		}
+	}
+	s.fetchByTheWindow(t, s.later)
+	reads := delivery.NewStoreReads(s.worker)
+	missing := askThrough(t, g, s, pool, reads, s.absent)
+	held := askThrough(t, g, s, pool, reads, s.later)
+	if missing.requests.compares != 1 || held.requests != (holdsRequests{}) || held.answer != delivery.Holds {
+		t.Errorf("after a missing answer the request sent %v, then %v for a pair the store holds and answered %v; want the store's holds with no request",
+			missing.requests, held.requests, held.answer)
+	}
+}
+
+func askThrough(t *testing.T, g *holdsGitHub, s *holdsStore, pool *store.Pool, reads *delivery.StoreReads, commit string) holdsAsk {
+	t.Helper()
+	before, taken := len(g.counter.Requests()), s.served.Taken()
+	answer, err := (&delivery.Branches{}).CommitHolds(t.Context(), pool, g.client(t), reads, "o/r", commit, s.merge, time.Now(), true)
+	return holdsAsk{answer: answer, err: err, requests: g.since(before), transport: s.served.Taken() - taken}
 }

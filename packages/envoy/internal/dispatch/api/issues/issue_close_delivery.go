@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -34,6 +33,7 @@ func (s *Server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 	}
 	sought := make(map[workflowstore.MergeInclusion]bool)
 	answers := make(map[workflowstore.MergeInclusion]bool)
+	reads := delivery.NewStoreReads(s.Deps.ConflictWorker)
 	for i := range workflow.Tasks {
 		slot := &workflow.Tasks[i]
 		attempt := workflow.TaskResultAttempt(slot)
@@ -42,7 +42,7 @@ func (s *Server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 			continue
 		}
 		sought[inclusion] = true
-		included, err := askMergeInclusion(ctx, client, s.Deps.ConflictWorker, workflow.DeliveryPull(attempt).Repository, inclusion)
+		included, err := askMergeInclusion(ctx, client, reads, workflow.DeliveryPull(attempt).Repository, inclusion)
 		if err != nil {
 			slog.WarnContext(ctx, "dispatch: could not read a reported commit's inclusion in its merge",
 				append([]any{"issue", issue, "repository", inclusion.Repository, "reported", inclusion.Reported, "merge", inclusion.Merge}, apirefusal.LogFields(err)...)...)
@@ -53,8 +53,8 @@ func (s *Server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 	return answers, nil
 }
 
-func askMergeInclusion(ctx context.Context, client *githubapp.Client, worker *conflicts.Client, repository string, inclusion workflowstore.MergeInclusion) (bool, error) {
-	if included, known := delivery.StoredHolds(ctx, worker, repository, inclusion.Reported, inclusion.Head); known {
+func askMergeInclusion(ctx context.Context, client *githubapp.Client, reads *delivery.StoreReads, repository string, inclusion workflowstore.MergeInclusion) (bool, error) {
+	if included, known := reads.Holds(ctx, repository, inclusion.Reported, inclusion.Head); known {
 		return included, nil
 	}
 	owner, repo, err := refs.SplitGitHubRepo(repository)

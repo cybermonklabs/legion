@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -192,6 +193,49 @@ func TestAncestryFromAShallowStoreAnswersMissing(t *testing.T) {
 	}
 	if got := askAncestry(t, client, "o/shallow", g.later, g.later); got != conflicts.AncestryMissing {
 		t.Errorf("the shallow store answered %q for its tip holding itself, want %q", got, conflicts.AncestryMissing)
+	}
+}
+
+// A worker with no free slot, or whose store is being written, answers busy at once and reads
+// nothing, so its caller asks GitHub without waiting. Once the slot is free and the write ends, the
+// same pair is answered from the store.
+func TestAncestryAnswersBusyAtOnceWithNoFreeSlotOrWhileItsStoreIsWritten(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	g := newAncestryGraph(t, o)
+	gitDir := t.TempDir()
+	url := o.URL() + "/o/r.git"
+	dir := filepath.Join(gitDir, "o", "r")
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	o.Git(t, gitDir, "init", "--quiet", "--bare", dir)
+	o.Git(t, dir, "fetch", "--quiet", url, g.later)
+	h := conflicts.NewHandler(gitDir, url, 1)
+	server := httptest.NewServer(h)
+	t.Cleanup(server.Close)
+	client := conflicts.NewClient(server.URL, server.Client())
+	if got := askAncestry(t, client, "o/r", g.merge, g.later); got != conflicts.AncestryHolds {
+		t.Fatalf("with a free slot the worker answered %q, want %q", got, conflicts.AncestryHolds)
+	}
+	for _, tc := range []struct {
+		name string
+		hold func() func()
+	}{
+		{"no slot is free", func() func() { return conflicts.HoldSlots(t, h) }},
+		{"the store is being written", func() func() { return conflicts.HoldStoreWrite(t, h, "o/r") }},
+	} {
+		release := tc.hold()
+		asked := time.Now()
+		got := askAncestry(t, client, "o/r", g.merge, g.later)
+		waited := time.Since(asked)
+		release()
+		if got != conflicts.AncestryBusy || waited >= time.Second {
+			t.Errorf("%s: the worker answered %q after %s, want %q at once", tc.name, got, waited, conflicts.AncestryBusy)
+		}
+		if got := askAncestry(t, client, "o/r", g.merge, g.later); got != conflicts.AncestryHolds {
+			t.Errorf("%s: once released the worker answered %q, want %q", tc.name, got, conflicts.AncestryHolds)
+		}
 	}
 }
 
