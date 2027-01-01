@@ -193,14 +193,12 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	if judge.calls != 0 {
 		t.Errorf("the route's judge ran %d times for a token whose person does not read the private project, want none", judge.calls)
 	}
-	expect("a daemon's write by its list preserves a handler refusal before its unreadable row read",
-		verdictOf("daemon judge refuses before reading", hiddenDaemon, planned(patch, core.StepPathForTest{"key": private}, title)),
-		api.DeniedStepForTest(*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Code: apicode.ActorSessionMismatch.Name(), Message: "the actor names another session"})))
 	judge.reads = true
-	expect("a daemon's write by its list on an unreadable row precedes a later handler refusal",
-		verdictOf("daemon judge reads first", hiddenDaemon, planned(patch, core.StepPathForTest{"key": private}, title)), api.UnreadableTargetStepForTest())
-	if judge.calls != 2 {
-		t.Errorf("the daemon's write ran its route's judge %d times, want twice", judge.calls)
+	expect("the private project's daemon reads the row whoever its person is, so the route's judge decides",
+		verdictOf("daemon judge reads first", hiddenDaemon, planned(patch, core.StepPathForTest{"key": private}, title)),
+		api.DeniedStepForTest(*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Code: apicode.ActorSessionMismatch.Name(), Message: "the actor names another session"})))
+	if judge.calls != 1 {
+		t.Errorf("the daemon's write ran its route's judge %d times, want once", judge.calls)
 	}
 	judge.calls, judge.refusal, judge.reads = 0, nil, false
 

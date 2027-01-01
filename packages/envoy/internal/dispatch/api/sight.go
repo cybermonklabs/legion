@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
@@ -26,11 +25,11 @@ func (s *server) readsWithItsListedProject(next http.HandlerFunc) http.HandlerFu
 	}
 }
 
-// holdOwnListedProject counts the project of a token that writes by its list alone as seen for the rest of the request.
+// holdOwnListedProject counts the project of a CI run's results token as seen for the rest of the request.
 func (s *server) holdOwnListedProject(r *http.Request) error {
 	caller, _, _ := core.AdmittedCallerOf(r)
 	viewer, carried := core.ViewerFrom(r.Context())
-	if !carried || !access.WritesByItsListAlone(caller.Credential) {
+	if !carried || caller.Credential == nil || !caller.Credential.ResultsOnly {
 		return nil
 	}
 	listed, err := s.CallerProject(r)

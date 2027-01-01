@@ -358,7 +358,7 @@ func TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList(t *testing.T) {
 	apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, token, apitest.PassOf(apitest.ProbeCheck)))
 }
 
-func TestAPrivateProjectsDaemonWritesByItsListForAPersonWhoDoesNotSeeIt(t *testing.T) {
+func TestAPrivateProjectsDaemonWritesInItForAPersonWhoDoesNotSeeIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
 	const daemon = "the private project's daemon's token, acting for the unlisted person"
@@ -374,44 +374,34 @@ func TestAPrivateProjectsDaemonWritesByItsListForAPersonWhoDoesNotSeeIt(t *testi
 		{"a question about the project", http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "What is open?", "project": apitest.PrivateTestProject}, http.StatusCreated},
 		{"the project's delivery rank", http.MethodPost, "/api/v2/projects/" + apitest.PrivateTestProject + "/delivery-rank",
 			map[string]any{"returned": []string{}, "starting": []string{rig.Private.Issue}}, http.StatusOK},
-		{"a comment on a document by its id", http.MethodPost, "/api/v1/artifacts/" + rig.Private.Document + "/comments", map[string]any{"body": "A note by the daemon."}, http.StatusForbidden},
+		{"a comment on a document by its id", http.MethodPost, "/api/v1/artifacts/" + rig.Private.Document + "/comments", map[string]any{"body": "A note by the daemon."}, http.StatusCreated},
 	} {
 		if sent := rig.Send(t, daemon, write.method, write.path, write.body); sent.Code != write.status {
 			t.Errorf("%s by the daemon's token: %d %s, want %d", write.name, sent.Code, strings.TrimSpace(sent.Body.String()), write.status)
 		}
 	}
-	// The question went in by the list. Its answer is held to what the person sees.
-	const questions = "/api/v2/going-requests"
-	asked := rig.Send(t, daemon, http.MethodPost, questions, map[string]any{"words": "What is due?", "project": apitest.PrivateTestProject})
-	apitest.RequireTaken(t, "a question by the daemon's token", asked, http.StatusCreated)
-	id, nobodys := apitest.DecodeBody[struct{ ID string }](t, asked).ID, uuid.NewString()
-	stream := func(id string) *httptest.ResponseRecorder {
-		return rig.Send(t, daemon, http.MethodGet, questions+"/"+id+"/stream", nil)
-	}
-	missing := stream(nobodys)
-	if got := stream(id); missing.Code != http.StatusNotFound || got.Code != missing.Code || strings.ReplaceAll(got.Body.String(), id, nobodys) != missing.Body.String() {
-		t.Errorf("the daemon's token reads the answer of its question: %d %s, want that of a question nobody asked: %d %s", got.Code, got.Body, missing.Code, missing.Body)
-	}
 }
 
-// The daemon asks by its list and creates an issue by what its person sees, so the repeat of each goes by the same.
-func TestAPrivateProjectsDaemonRepeatsItsQuestionByItsListAndItsIssueByItsPerson(t *testing.T) {
+// The daemon sees its project whoever its person is, and an agent sees what its person sees, so the repeat of each goes by that.
+func TestAPrivateProjectsDaemonRepeatsItsQuestionAndAnAgentItsIssueByItsPerson(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
 	const (
 		own     = "the private project's daemon, acting for the unlisted person"
 		another = "the public project's daemon, acting for the same person"
-		listed  = "the private project's daemon, acting for the listed person"
+		listed  = "an agent that names the private project, acting for the listed person"
 	)
 	for _, daemon := range []struct{ token, project, person string }{
 		{own, apitest.PrivateTestProject, apitest.UnlistedPerson},
 		{another, apitest.BrokerTestProject, apitest.UnlistedPerson},
-		{listed, apitest.PrivateTestProject, apitest.ListedPerson},
 	} {
 		answer := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, daemon.project)
-		answer.Person, answer.Scope = daemon.person, answer.Scope+" "+ciphertoken.ScopeIssueCreate
+		answer.Person = daemon.person
 		rig.Broker.Says(daemon.token, answer)
 	}
+	agent := apitest.LiveNamedToken(rig.Caller.Jkt)
+	agent.Person, agent.Projects, agent.Scope = apitest.ListedPerson, []string{apitest.PrivateTestProject}, ciphertoken.ScopeIssueCreate
+	rig.Broker.Says(listed, agent)
 	send := func(token, path, key string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		request := rig.Caller.Presenting(t, http.MethodPost, path, token, body)
@@ -444,7 +434,7 @@ func TestAPrivateProjectsDaemonRepeatsItsQuestionByItsListAndItsIssueByItsPerson
 	}
 }
 
-func TestTheCapabilityCheckOfADaemonsHiddenParentDeniesNoWriteThatIsTaken(t *testing.T) {
+func TestTheCapabilityCheckAllowsADaemonAParentAndAnUploadInItsOwnProject(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
 	const daemon = "the private project's daemon's token, acting for the unlisted person"
@@ -452,15 +442,22 @@ func TestTheCapabilityCheckOfADaemonsHiddenParentDeniesNoWriteThatIsTaken(t *tes
 	answer.Person = apitest.UnlistedPerson
 	rig.Broker.Says(daemon, answer)
 	parent := map[string]any{"parent": rig.Private.Issue}
-	asked := rig.Send(t, daemon, http.MethodPost, apitest.CapabilityChecksPath, map[string]any{
-		"command": "dispatch_issue_update", "targets": map[string]any{"issue": rig.Public.Issue}, "policy": parent,
-	})
-	apitest.RequireTaken(t, "the daemon asks the check", asked, http.StatusOK)
-	step := apitest.OneStep(t, daemon, apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, asked))
-	if step.Verdict != "at-call" || step.Reason != "TARGET_NOT_READABLE" {
-		t.Errorf("the check of a hidden parent by the daemon's token: %+v, want at-call TARGET_NOT_READABLE", step)
+	for _, check := range []struct {
+		command, issue string
+		policy         map[string]any
+	}{
+		{"dispatch_issue_update", rig.Public.Issue, parent},
+		{"dispatch_artifact", rig.Private.Issue, map[string]any{"name": "note.md", "content": "# A note\n"}},
+	} {
+		asked := rig.Send(t, daemon, http.MethodPost, apitest.CapabilityChecksPath, map[string]any{
+			"command": check.command, "targets": map[string]any{"issue": check.issue}, "policy": check.policy,
+		})
+		apitest.RequireTaken(t, "the daemon asks the check of "+check.command, asked, http.StatusOK)
+		if step := apitest.OneStep(t, daemon, apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, asked)); step.Verdict != "allowed" {
+			t.Errorf("the check of %s in the daemon's project by its token: %+v, want allowed", check.command, step)
+		}
 	}
-	apitest.RequireTaken(t, "the daemon puts the public issue under the hidden parent",
+	apitest.RequireTaken(t, "the daemon puts the public issue under the private parent",
 		rig.Send(t, daemon, http.MethodPatch, "/api/v2/issues/"+rig.Public.Issue, parent), http.StatusOK)
 }
 
