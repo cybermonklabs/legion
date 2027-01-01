@@ -203,7 +203,7 @@ func TestTheReplayReadsOnlyItsRangeOfTheLogInEveryPlan(t *testing.T) {
 	const logged, past = 100_000, int64(5_000_000_000)
 	apitest.SeedExec(t, rig.Database, "move the event ids past 2^32", `select setval(pg_get_serial_sequence('events', 'id'), $1::bigint)`, past)
 	if err := storetest.WithoutStatementTimeout(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
-		// The log's row triggers write nothing that a replay reads, and take most of a minute for this many rows.
+		// The log's row triggers write nothing that a replay reads, and cost far more than the rows.
 		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
 			return err
 		}
