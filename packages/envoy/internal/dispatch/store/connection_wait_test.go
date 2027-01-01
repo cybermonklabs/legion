@@ -216,8 +216,11 @@ func TestOnlyThePoolsThatRequestsShareRefuseAWait(t *testing.T) {
 	t.Parallel()
 	pool := openShortWaits(t, 2).Pool
 	openEveryPool(t, pool)
-	bounded := map[string]bool{"requests": true, "horizon": true}
-	for _, name := range []string{"requests", "horizon", "rooms", "room-appends", "document-checks", "health"} {
+	if _, err := OpenRequestPoolForTest(t.Context(), pool); err != nil {
+		t.Fatalf("open the request pool: %v", err)
+	}
+	bounded := map[string]bool{"requests": true, "request-role": true, "horizon": true}
+	for _, name := range []string{"requests", "request-role", "horizon", "rooms", "room-appends", "document-checks", "health"} {
 		t.Run(name, func(t *testing.T) {
 			held := pooledByName(t, pool, name)
 			release := holdEveryConnection(t, held)

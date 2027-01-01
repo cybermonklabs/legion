@@ -104,7 +104,16 @@ type WriteDestinationResolver func(ctx context.Context, envoy func() context.Con
 type Deps struct {
 	ProcessRoles roles.Set
 
-	Store    *store.Store
+	// Store runs its statements as the tables' owner, whom no row policy holds.
+	Store *store.Store
+	// System is the same store as Store, for the server's own work: what it reads and writes for no
+	// single caller stays there.
+	System *store.Store
+	// Requests runs a caller's statement on the request pool, and takes the caller from the statement's
+	// context (store.WithViewer). The row policies hold that statement where row security is on or a
+	// person is limited, and it runs as the tables' owner in every other state. Requests is System where
+	// the process opened no request pool.
+	Requests *store.Store
 	Identity identity.Identity
 	// IdentityCache is the process's identity cache: the personal tokens this server resolves are
 	// kept there (personalTokenActor), and the revoke and the scope change of one drop it there

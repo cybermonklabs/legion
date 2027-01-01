@@ -166,7 +166,7 @@
 // read is of the present. A shadow is a WITH member of the same name that the cut decorator puts
 // in front of a statement under a cut (asof.Bind), which a schema-qualified name does not read. The
 // caller of a read at a cut waits for H under no cut (asof.WithoutCut): the horizon's own pool, and
-// the shared request pool where H observes through that, give no connection under a cut
+// the system pool where H observes through that, give no connection under a cut
 // (store.Pool.Horizon, store.Pool.Acquire).
 package events
 

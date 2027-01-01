@@ -42,6 +42,7 @@ go_test(
         "policy_test.go",
         "waits_test.go",
     ],
+    shards = 1,  # keep
     deps = [
         ":apirefusal",
         "//packages/envoy/dispatchwire",
