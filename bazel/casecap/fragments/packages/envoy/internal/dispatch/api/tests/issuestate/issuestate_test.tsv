@@ -143,7 +143,6 @@
 ["TestRoleHolderSetClearsASessionTheFoldHides"]	300
 ["TestRoleHolderSetRefusesADoubledRole"]	300
 ["TestRoleHolderV2ChecksRepairADriftedFold"]	300
-["TestRuleOneHoldsUnderConcurrentWrites"]	300
 ["TestStatusChangeAnswersMatchTheirFixtures"]	300
 ["TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument"]	300
 ["TestTheCloseAndReopenOfAnIssueNameEachBlockAsksDocument"]	300
