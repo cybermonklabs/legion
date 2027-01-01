@@ -146,7 +146,7 @@ func dispatchFrame(t testing.TB, name string) listenerwire.Envelope {
 	t.Helper()
 	e, there := dispatchFrames(t)[name]
 	require.True(t, there, "Dispatch's file holds no %q", name)
-	e.Payload = strings.ReplaceAll(e.Payload, "session:ses_v", "session:"+ownSession)
+	e.Payload = strings.NewReplacer("session:ses_v", "session:"+ownSession, `"ses_v"`, `"`+ownSession+`"`).Replace(e.Payload)
 	e.Topic = "notifications.agent." + ownSession
 	return e
 }
@@ -198,17 +198,34 @@ func TestEveryEnvelopeOfDispatchIsRead(t *testing.T) {
 	t.Parallel()
 	read := map[bool]int{}
 	for name, e := range dispatchFrames(t) {
+		var written map[string]any
+		require.NoError(t, json.Unmarshal([]byte(e.Payload), &written), name)
 		event := readDispatchEvent(e.Payload)
-		aimed := strings.HasPrefix(e.Payload, `{"event":`)
+		_, aimed := written["delivery"]
 		read[aimed]++
 		require.NotEmpty(t, event.Type, name)
 		require.NotEmpty(t, event.Actor.Kind, name)
 		require.Equal(t, aimed, event.Delivery != nil, name)
-		require.Equal(t, aimed && event.Type == "message.created", event.personsMessage(), name)
-		if aimed {
-			require.True(t, strings.HasSuffix(cardText(e, e.Topic), "\n\n"+event.Payload.Body), name)
-			require.NotEmpty(t, event.Payload.Body, name)
+		if !aimed {
+			require.False(t, event.personsMessage(), name)
+			continue
 		}
+		post := written["event"].(map[string]any)["payload"].(map[string]any)
+		if event.Type != "message.created" && event.Type != "comment.created" {
+			require.False(t, event.personsMessage(), name)
+			continue
+		}
+		direct := event.Type == "message.created" || post["direct_session_id"] != nil
+		require.Equal(t, direct && post["author"].(map[string]any)["kind"] == "user", event.personsMessage(), name)
+		shown := cardText(e, e.Topic)
+		if post["payload_omitted"] == true {
+			command := "dispatch read --" + strings.TrimSuffix(event.Type, ".created") + " " + post["id"].(string)
+			require.Contains(t, shown, "\ncut: this is not all of it; read it with: "+command+"\n", name)
+			require.Equal(t, "(This is not all of it. Read it with: "+command+")", event.text(), name)
+			continue
+		}
+		require.NotEmpty(t, post["body"], name)
+		require.True(t, strings.HasSuffix(shown, "\n\n"+post["body"].(string)), name)
 	}
 	require.NotZero(t, read[true], "Dispatch's file holds no envelope for one session")
 	require.NotZero(t, read[false], "Dispatch's file holds no envelope of a topic")
@@ -362,6 +379,10 @@ func TestAPersonIsNamedOnlyForTheirOwnWordsToThisSession(t *testing.T) {
 	t.Parallel()
 	quoted := agentSent("m1", "")
 	quoted.Payload = dispatchFrame(t, personsMessage).Payload
+	const post = "a direct post: a reply in the conversation"
+	toAnother := changed(t, dispatchFrame(t, post), func(_, comment, _ map[string]any) { comment["direct_session_id"] = "session-2" })
+	handedOn := toAnother
+	handedOn.DedupeKey = contracts.TakeoverKeyPrefix + toAnother.EventID
 	for _, row := range []struct {
 		name         string
 		e            listenerwire.Envelope
@@ -371,6 +392,11 @@ func TestAPersonIsNamedOnlyForTheirOwnWordsToThisSession(t *testing.T) {
 		{"a reply", dispatchFrame(t, "a reply in the session's own conversation"), "person:alice", ""},
 		{"a message to many sessions", dispatchFrame(t, "a broadcast's copy to the session"), "", "dispatch: message.created by alice\n"},
 		{"a message to another session", dispatchFrame(t, "a message on no issue aimed at another session"), "", "dispatch: message.created by alice\n"},
+		{"a post", dispatchFrame(t, post), "person:alice", ""},
+		{"a post to many sessions", dispatchFrame(t, "a direct post: a broadcast's copy to the session"), "", "dispatch: comment.created by alice\n"},
+		{"a post to another session", toAnother, "", "dispatch: comment.created by alice\n"},
+		{"a post to the session that held the role before", handedOn, "person:alice", ""},
+		{"a post of no person", dispatchFrame(t, "a direct post: an Ask Rewrite side question"), "", "dispatch: comment.created by dispatch-reviewer\n"},
 		{"a message on an issue", dispatchFrame(t, "targeted message: PRIV's issue's message"), "", "dispatch: message.created on PRIV-1 by alice\n"},
 		{"a program with the person's login", dispatchFrame(t, "a message that an agent wrote with a person's login"), "", "dispatch: message.created by a program with the login of alice\n"},
 		{"a comment of such a program", dispatchFrame(t, "a comment that an agent wrote with a person's login"), "", "dispatch: comment.created on PRIV-1 by a program with the login of alice\n"},

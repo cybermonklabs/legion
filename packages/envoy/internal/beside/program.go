@@ -56,7 +56,7 @@ type Settings struct {
 	Log         *slog.Logger
 }
 
-const firstTurnWait = 30 * time.Second
+var firstTurnWait = 30 * time.Second
 
 // Main is Run, and answers the program's status. Status 0 tells the launcher that everything is given
 // back (legionacp.ResumedVariable), so the end of the agent's session has another one.

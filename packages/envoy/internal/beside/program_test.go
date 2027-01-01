@@ -45,6 +45,7 @@ const (
 
 // TestMain runs the program instead of the tests in a process that a test started for it.
 func TestMain(m *testing.M) {
+	firstTurnWait = 10 * time.Second
 	if os.Getenv(socketVar) != "" {
 		os.Exit(Main(context.Background(), Settings{
 			Resumed: os.Getenv(legionacp.ResumedVariable) == "1",
