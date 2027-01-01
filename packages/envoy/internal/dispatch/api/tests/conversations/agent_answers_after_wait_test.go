@@ -49,7 +49,7 @@ func waitedRequests(message string) []waitedRequest {
 	var requests []waitedRequest
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		agent := version + "/agents/%s"
-		requests = append(requests, waitedRequest{version + ": a page of history", http.MethodGet, agent + "/stream/history?before=cursor", "", vaultWords})
+		requests = append(requests, waitedRequest{version + ": a page of history", http.MethodGet, agent + "/stream/history?before=cursor", "", vaultWords, nil})
 		for turn, content := range map[string]string{"refused": vaultWords, "stopped": message, "unreadable": `"unreadable"`, "unanswered": `"timeout"`} {
 			requests = append(requests, waitedRequest{version + ": a stop, " + turn, http.MethodPost, agent + "/interrupts", turn, content, nil})
 		}

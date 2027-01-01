@@ -299,6 +299,7 @@ func threadsTourSteps() []TourStep {
 					Body: map[string]any{"model": "opus"}, As: alice,
 				}
 			},
+			RefusesUndeclared: true, UndeclaredCode: apicode.SettingInput,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/broadcasts", Status: http.StatusOK,
