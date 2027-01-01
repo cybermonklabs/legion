@@ -3,7 +3,14 @@ import { endWait, otherMailbox, reread } from "./mailbox";
 import { beginAnew, mailboxOf } from "./other-mailboxes";
 import { forget, putBefore, type Row, readAgain } from "./row";
 import { restore as restoreRefusals } from "./session-refusals";
-import { outdate, type Queued, type Session, type Turn, update } from "./session-state";
+import {
+  outdate,
+  type Queued,
+  type Session,
+  type Turn,
+  update,
+  withoutFullPage,
+} from "./session-state";
 
 export const isOwnMail = ({ name }: Session, item: Queued): boolean =>
   "mail" in item && item.mail.session === name;
@@ -36,16 +43,12 @@ export function holdOwnMail(turn: Turn): void {
 /** @internal These replaced sessions get their mail themselves again, or nothing of it is left. What the host has of it stays open. */
 export function leaveMailboxes(turn: Turn, sessions: readonly string[]): void {
   if (sessions.length === 0) return;
-  const { again, atHost, calls, refusals, row } = turn.state;
+  const { again, atHost, calls, row } = turn.state;
   const isLeft = (session: string): boolean => sessions.includes(session);
   const isGone = (box: string): boolean => mailboxOf(turn.state, box) === undefined;
   update(turn, {
     again: endStretches(again, calls, isLeft),
     atHost: new Map([...atHost].filter(([session]) => !isLeft(session))),
-    refusals: {
-      ...refusals,
-      pending: new Map([...refusals.pending].filter(([, { store }]) => !isGone(store))),
-    },
     row: {
       ...row,
       entries: row.entries.flatMap((entry) => {
@@ -66,7 +69,9 @@ export function movedStore(turn: Turn): void {
     atHost: new Map(),
     handledAnswered: null,
     gapDemand: undefined,
+    full: withoutFullPage(turn.state.full, turn.state.mailbox.store),
     hostPause: undefined,
+    ci: { ...turn.state.ci, open: new Map() },
   });
   outdate(turn, ({ kind }) => kind === "refuse");
 }

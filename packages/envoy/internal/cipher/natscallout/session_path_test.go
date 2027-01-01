@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -27,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -154,11 +151,6 @@ func TestASessionsPathIsAskedByWhatItsTokenSays(t *testing.T) {
 		{"a service's token without a path", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.Service = "", "example-fleet"
 		}, sessionpath.Login{Session: "ses_A", Holder: "service:example-fleet"}},
-		{"the token of an actor", func(answer *oauthwire.Introspection) {
-			answer.ActorUID, answer.Path = "actor-uid-1", oauthwire.SessionPath{Path: "native", Problem: "not_moved"}
-		}, sessionpath.Login{
-			Session: "ses_A", Holder: "person:person@example.com", Told: sessionpath.Told{Path: "native", Problem: "not_moved"}, Actor: true,
-		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := newSession(t, "ses_A", 15*time.Minute)
@@ -563,52 +555,4 @@ func TestAProgramTooOldForItsSessionsPathGetsNothingOfWiderRights(t *testing.T) 
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"notifications.envoy.deliver.ses_old", "agentstream.ses_old.control"}, grant.Subscribe)
 	require.Equal(t, []string{">"}, grant.PublishDeny)
-}
-
-func TestAnActorIsRefusedUntilItIsMovedAndThenAdmittedWithTheSameToken(t *testing.T) {
-	t.Parallel()
-	dsn := storetest.URL(t)
-	parsed, err := url.Parse(dsn)
-	require.True(t, err == nil, "the test database's URL does not parse")
-	paths := sessionpath.Store{Pool: openPool(t, dsn), Schema: parsed.Query().Get("search_path")}
-	offered := sessionpath.Rules{Offer: sessionpath.Offered}
-
-	actor := newSession(t, "ses_actor", 15*time.Minute)
-	actor.answer.ActorUID = "actor-uid-1"
-	holder := sessionpath.HolderOf(actor.answer.Person, actor.answer.Service)
-	_, refused, err := paths.Admit(t.Context(), sessionpath.Rules{}, sessionpath.Login{Session: "ses_actor", Holder: holder, Actor: true})
-	require.NoError(t, err)
-	require.Nil(t, refused, "the actor's connection before the stack offers native")
-	told, err := paths.Tell(t.Context(), offered, sessionpath.TokenRequest{Session: "ses_actor", Holder: holder, Actor: true})
-	require.NoError(t, err)
-	actor.answer.Path = oauthwire.SessionPath{Path: string(told.Path), Problem: string(told.Problem)}
-
-	keys := testnats.NewCalloutKeys(t)
-	hub := testnats.StartWithCallout(t, keys)
-	registry := metrics.New()
-	startService(t, hub, keys, Deps{Introspect: introspector(actor), NativeGrant: natsgrant.NativeSession, Metrics: NewMetrics(registry), Lists: listAnswer("a-list", nil, nil),
-		Paths: func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
-			return paths.Admit(ctx, offered, login)
-		}}, Decide)
-
-	_, err = connectSession(t, hub, actor, nil)
-	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted an actor that was not moved")
-	testwait.Eventually(t, "the refusal to be counted by its reason", func() bool { return refusedFor(t, registry, "path_not_moved") == 1 })
-	state, err := paths.Read(t.Context(), "ses_actor")
-	require.NoError(t, err)
-	_, change, err := paths.Change(t.Context(), offered, sessionpath.ChangeRequest{Session: "ses_actor", Transfer: strings.Repeat("a", 32),
-		From: string(sessionpath.Legacy), To: string(sessionpath.Native), After: state.Link, By: "example-operator", Operator: true})
-	require.NoError(t, err)
-	require.Nil(t, change, "the operator's move")
-	errs := make(chan error, 4)
-	nc, err := connectSession(t, hub, actor, errs)
-	require.NoError(t, err, "the hub refused the moved actor's token")
-	heartbeat, heartbeatAnswer := heartbeatSubjects(t, actor)
-	_, err = nc.SubscribeSync(heartbeatAnswer)
-	require.NoError(t, err)
-	require.NoError(t, nc.Publish(heartbeat, nil))
-	_, err = nc.SubscribeSync("notifications.envoy.deliver.ses_actor")
-	require.NoError(t, err)
-	require.ErrorContains(t, testwait.Receive(t, "the hub's first refusal of the moved actor", errs),
-		`Permissions Violation for Subscription to "notifications.envoy.deliver.ses_actor"`)
 }

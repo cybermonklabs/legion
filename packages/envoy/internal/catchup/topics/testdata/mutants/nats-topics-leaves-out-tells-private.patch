@@ -3,12 +3,12 @@
 # must fail: TestWhatAFollowedTopicLeavesOut
 --- a/packages/envoy/internal/catchup/topics/topics.go
 +++ b/packages/envoy/internal/catchup/topics/topics.go
-@@ -52,7 +52,7 @@
+@@ -51,7 +51,7 @@
  		ProjectAccess:          accessTo(others, private),
  		NoProjectTopic:         namesNone && !leavesProjectOpen(topic),
  		ReachesNoProject:       namesNone || len(others) > 0,
 -		ReachesPrivateProjects: namesNone,
 +		ReachesPrivateProjects: namesNone && len(private.Projects) > 0,
+ 		NotStored:              !slices.ContainsFunc(storedSubjects, func(stored string) bool { return bus.SubjectsOverlap(topic, stored) }),
  	}
  }
- 

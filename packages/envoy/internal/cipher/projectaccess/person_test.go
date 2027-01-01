@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func personServer(t *testing.T, answer func(person string, call int) (int, string)) (*httptest.Server, func() int) {
@@ -320,10 +321,6 @@ func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
 	}
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 // If this test fails because it is brittle, delete it.
 func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 	start := time.Date(2026, 11, 16, 0, 0, 10, 0, time.UTC)
@@ -558,7 +555,7 @@ func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 	t.Run("a sweep drops each failure as old as FailureTTL and keeps the younger ones", func(t *testing.T) {
 		maxCached := projectaccess.MaxCached
 		var sweepCalls atomic.Int64
-		sweepHTTP := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		sweepHTTP := &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
 			sweepCalls.Add(1)
 			return &http.Response{
 				StatusCode: http.StatusServiceUnavailable,

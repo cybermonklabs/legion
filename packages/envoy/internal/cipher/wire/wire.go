@@ -234,8 +234,7 @@ type PersonAccessResponse struct {
 	MachineLogins int `json:"machine_logins"`
 	// How many of the person's sign-ins on a machine are not revoked.
 	SignIns int `json:"signins"`
-	// Configured entries that let a pod, workflow or machine trade for a token naming the person,
-	// plus actor bindings that can still issue for them or have an active, unexpired issued token.
+	// Configured entries that let a pod, workflow or machine trade for a token naming the person.
 	ExchangeEntries int `json:"exchange_entries"`
 	// How many Kubernetes service accounts BROKER_POD_OPERATORS maps to the person, whether or not
 	// a pod of one holds a live login: a pod of each can log in as the person at any time with its

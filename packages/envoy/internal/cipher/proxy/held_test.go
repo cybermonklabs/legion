@@ -455,7 +455,7 @@ func TestTheNextProxyCallRefusesAHoldNote(t *testing.T) {
 // all the same. With the stand-in refusing the broker's account, a new request is refused 503
 // HOLD_UNCHECKABLE, and a carried call is left alone. Bob's are served throughout the hold.
 //
-// The named reverts: take the gate's check out of serveProxy, serveBound or readCarried, and the
+// The named reverts: take the gate's check out of serveProxy, serveBound or readWatched, and the
 // row of that path fails naming ada served; read hold.ErrUncheckable as nil in holdRefusal, and
 // the rows of the uncheckable case fail naming it.
 // If this test fails because it is brittle, delete it.
@@ -603,9 +603,9 @@ func (h *heldRig) dispatchDown(t *testing.T) {
 // In each, bob, whom nothing holds and whose deadline has not passed, keeps his calls: a project
 // check that cannot ask Dispatch ends no carried call.
 //
-// Control: the watch (watchPersonGrant and readCarriedGrant) leaving the call to the connection
-// read when that read fails (the hold asked only after a read that succeeded), as it did: ada's
-// calls are carried on, and each row fails naming her served.
+// Control: readWatched leaving the call to the connection read when that read fails (the hold
+// asked only after a read that succeeded), as it did: ada's calls are carried on, and each row
+// fails naming her served.
 // If this test fails because it is brittle, delete it.
 func TestHeldAirlockCarriedCallWhileDispatchIsDown(t *testing.T) {
 	t.Run("a hold the broker kept", func(t *testing.T) {

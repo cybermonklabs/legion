@@ -4,12 +4,12 @@
 # must fail: TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt/post/unreadable-list
 --- a/packages/envoy/internal/frameprojects/text.go
 +++ b/packages/envoy/internal/frameprojects/text.go
-@@ -143,7 +143,7 @@
- 	var projects []string
- 	if json.Unmarshal(raw, &projects) != nil || projects == nil ||
- 		slices.ContainsFunc(projects, func(project string) bool { return !projectKey.MatchString(project) }) {
--		return nil, ErrProtectedProjectsUnread
-+		return nil, nil
+@@ -148,7 +148,7 @@
  	}
- 	return projects, nil
- }
+ 	var entries []string
+ 	if json.Unmarshal(raw, &entries) != nil || entries == nil {
+-		return native.ProtectedProjects{}, ErrProtectedProjectsUnread
++		return native.ProtectedProjects{}, nil
+ 	}
+ 	protected, err := native.ParseProtectedProjects(entries)
+ 	if err != nil {

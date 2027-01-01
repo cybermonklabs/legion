@@ -132,6 +132,9 @@ func TestWhatElseDecidesASend(t *testing.T) {
 	was := rolelease.SendAnswer{Result: rolelease.SendDelivered, Holder: &rolelease.AnswerHolder{Session: "s0", Process: "p0", State: native.HolderLive, Epoch: 9}}
 	unclaimed := rolelease.SendAnswer{Result: rolelease.SendRefused, Reason: rolelease.SendUnclaimed}
 	sighted := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = rolelease.Visibility{} })
+	entry := func(asked native.LoginEntry) func(*rolelease.SendInput) {
+		return func(in *rolelease.SendInput) { in.Copy.Login, in.Public = asked, everyoneSees }
+	}
 	for _, row := range []struct {
 		what           string
 		in             rolelease.SendInput
@@ -147,6 +150,10 @@ func TestWhatElseDecidesASend(t *testing.T) {
 		{"nobody can say whether the holder sees it", sending(t, atWork, fromSession, names("ACME", "CORE"), func(in *rolelease.SendInput) { in.Public = nobodyKnows }), "stored", "", true, true},
 		{"nobody knows what the holder sees", sending(t, facts(sighted, seen(0)), fromSession, names("ACME", "CORE")), "delivered", "", true, true},
 		{"it could not be placed", sending(t, atWork, fromSession, func(in *rolelease.SendInput) { in.Copy.Placed = false }), "stored", "", true, true},
+		{"the holder's login names one of the projects that it asks for", sending(t, atWork, fromSession, entry("login:ACME,CORE")), "delivered", "", true, true},
+		{"the holder's login names none of the projects that it asks for", sending(t, atWork, fromSession, entry("login:CORE")), "stored", "", true, true},
+		{"it is for no login", sending(t, atWork, fromSession, entry("login:")), "stored", "", true, true},
+		{"nobody knows what the holder's login names", sending(t, facts(sighted, seen(0)), fromSession, entry("login:ACME")), "stored", "", true, true},
 		{"it was answered before", sending(t, away, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1"})), "delivered", "", false, false},
 		{"it was refused before", sending(t, atWork, fromDaemon, recorded(rolelease.Outcome{Answer: unclaimed, Mailbox: "stream-1"})), "refused", "unclaimed", false, false},
 		{"it was answered for a mailbox that is gone", sending(t, away, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-0"})), "stored", "", true, true},

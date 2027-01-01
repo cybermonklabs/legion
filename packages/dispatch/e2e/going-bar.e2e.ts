@@ -88,7 +88,7 @@ test("Ctrl+K (Cmd+K on a Mac) opens the bar from the issue list, an issue, a doc
     await expect(documentEditor(page)).toContainText(paragraph);
 
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await openBar(page, [`${await modKey(page)}+k`]);
     await closeBar(page);
@@ -180,7 +180,7 @@ test("the chip names what the bar will act on, and nothing where the page names 
     await closeBar(page);
 
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await openBar(page, [`${await modKey(page)}+k`]);
     await expect.soft(scope(page), "elsewhere, nothing").toHaveCount(0);

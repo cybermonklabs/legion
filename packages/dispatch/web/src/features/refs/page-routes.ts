@@ -1,11 +1,10 @@
+import type { Artifact } from "@legion/contracts";
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import { PLAIN_ISSUE_TABS } from "@legion/contracts/dispatch-issue-tabs";
 import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { matchPath } from "react-router-dom";
-
-import type { Artifact } from "../../api/types";
 import {
   // biome-ignore lint/style/noRestrictedImports: This module owns live-route parsing and building.
   AGENT_LIVE_PATH,
@@ -13,7 +12,7 @@ import {
   CREDENTIALS_PATH,
   INBOX_PATH,
   MACHINE_LOGIN_PATH,
-} from "../../app-route-paths";
+} from "../../lib/app-route-paths";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath } from "../../lib/page-address";
 import type { BlockTarget } from "./block-reference";

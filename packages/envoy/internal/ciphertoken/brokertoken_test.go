@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -1047,10 +1048,6 @@ func TestAnIntrospectionThatPanicsIsTheUnreachableOutcomeOfEveryCallerSharingIt(
 	}
 }
 
-type testRoundTrip func(*http.Request) (*http.Response, error)
-
-func (f testRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 type memoryReplay struct{ spent sync.Map }
 
 func (s *memoryReplay) CheckAndSetDPoPProofUsed(_ context.Context, jti, _, _, _, htu string, _ time.Time) (bool, error) {
@@ -1083,7 +1080,7 @@ func lateIntrospection(t *testing.T, token string, answer ciphertoken.Introspect
 		t.Fatal(err)
 	}
 	var asked atomic.Int64
-	return testRoundTrip(func(r *http.Request) (*http.Response, error) {
+	return roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
 		asked.Add(1)
 		if err := r.ParseForm(); err != nil || r.Method != http.MethodPost || r.URL.Path != ciphertoken.IntrospectPath ||

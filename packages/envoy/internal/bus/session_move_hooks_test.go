@@ -27,7 +27,7 @@ func TestASessionHearsOnceOfTheGapOfACreateWhoseAnswerWasLost(t *testing.T) {
 			consumers.infoFault = func(string) error { return nats.ErrTimeout }
 			return ErrConsumerWriteUnconfirmed
 		}
-		if _, err := prepareAt(t, consumers, session, 0, 0, AtOldestKept); err == nil {
+		if _, err := prepareAt(t, consumers, session, 0, AtOldestKept); err == nil {
 			t.Fatal("the create whose answer was lost succeeded")
 		}
 		consumers.createFault, consumers.infoFault = nil, nil
@@ -35,7 +35,7 @@ func TestASessionHearsOnceOfTheGapOfACreateWhoseAnswerWasLost(t *testing.T) {
 			t.Fatalf("the repair of the consumer that landed = %v", err)
 		}
 		for call, untold := range []bool{true, false} {
-			start, err := prepareAt(t, consumers, session, 0, 0, AtOldestKept)
+			start, err := prepareAt(t, consumers, session, 0, AtOldestKept)
 			if err != nil || start.StartSeq != 1 || start.Unplaced != untold {
 				t.Fatalf("registration %d = %+v, %v; want the consumer at 1, unplaced %t", call+2, start, err, untold)
 			}

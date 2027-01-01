@@ -1,17 +1,21 @@
 package oauth_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const keptAnswerAge = 2 * time.Hour
@@ -245,6 +249,64 @@ func TestANamedProjectIsRefusedTwoHoursIntoADispatchOutageWithoutAKeptPublicAndA
 				})
 			}
 		})
+	}
+	for _, row := range []struct {
+		name string
+		age  time.Duration
+	}{
+		{name: "a-registered-session-delegation-at-two-hours", age: 2 * time.Hour},
+		{name: "a-registered-session-delegation-at-30-minutes", age: 30 * time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireDelegationRefusedDuringOutage(t, row.age)
+		})
+	}
+}
+
+func requireDelegationRefusedDuringOutage(t *testing.T, age time.Duration) {
+	t.Helper()
+	const project, person = ciphertest.DelegationProject, ciphertest.DelegationPerson
+	dispatch := projectaccesstest.NewServer(t,
+		map[string]projectaccesstest.Row{project: {Visibility: "public", Owner: ciphertest.DelegationDaemonPerson}},
+		map[string]string{person: "full", ciphertest.DelegationDaemonPerson: "full"})
+	clock := clocktest.New(time.Now())
+	rig := ciphertest.NewDelegationRig(t, ciphertest.WithPatientDispatchAccess(t, dispatch.URL, dispatch.Account, clock.Now))
+	if got := rig.Response; got.Status != http.StatusOK || got.AccessToken == "" {
+		t.Fatalf("registered-session delegation while Dispatch answers = %d %s; want 200 and an access token", got.Status, got.Body)
+	}
+	st := rig.Broker.Store
+	saved, found, err := st.KeptProjectStanding(t.Context(), person, project)
+	if err != nil || !found || saved.Visibility != "public" || !saved.Visible || saved.AskedAt.IsZero() {
+		t.Fatalf("kept project %s for %s = %+v (found %t, %v); want a dated public, visible answer", project, person, saved, found, err)
+	}
+	testwait.Eventually(t, "the broker to keep the delegation subject's full member kind", func() bool {
+		member, found, err := st.KeptMemberKind(t.Context(), person)
+		if err != nil {
+			t.Fatalf("read the delegation subject's kept member kind: %v", err)
+		}
+		return found && member.Kind == "full" && !member.AsOf.IsZero()
+	})
+
+	dispatch.SetDown(true)
+	clock.Set(saved.AskedAt.Add(age))
+	var before int
+	if err := st.Pool.QueryRow(t.Context(), `select count(*) from oauth_access_tokens`).Scan(&before); err != nil {
+		t.Fatalf("count access tokens before the outage trade: %v", err)
+	}
+	got := rig.Trade(t, rig.Subject.Session)
+	var body map[string]any
+	if err := json.Unmarshal(got.Body, &body); err != nil {
+		t.Fatalf("decode the delegation's outage response: %v", err)
+	}
+	expectTrade(t, "registered-session delegation "+age.String()+" after the kept answer", got.Status, body,
+		http.StatusServiceUnavailable, "temporarily_unavailable", "try again")
+	var after int
+	if err := st.Pool.QueryRow(t.Context(), `select count(*) from oauth_access_tokens`).Scan(&after); err != nil {
+		t.Fatalf("count access tokens after the outage trade: %v", err)
+	}
+	if after != before {
+		t.Errorf("delegation left %d access tokens; want the %d before the trade", after, before)
 	}
 }
 

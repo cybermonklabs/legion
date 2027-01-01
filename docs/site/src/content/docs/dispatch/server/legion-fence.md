@@ -58,6 +58,8 @@ A write with the daemon's own token stores the use of the daemon's session whate
 
 Open each transaction of a daemon's write through the store's pool, at read committed.
 The check in front of the handler cannot see a raise that lands while the write runs, so only the check before each `COMMIT` refuses the rest of that write; what committed before the raise stays.
+That check waits while a raise holds the project's gate, and the write keeps its row locks meanwhile.
+So a write of another session that inserts a row which the daemon's write inserted too, such as the graph node of a person whom both mention first, waits with it; nothing is refused for that wait.
 A refused commit can fail a document room, which then reloads the stored document; until it has, other operations on that document can answer `503 DOC_SERVICE_UNAVAILABLE`.
 
 ## The same write from the next leader

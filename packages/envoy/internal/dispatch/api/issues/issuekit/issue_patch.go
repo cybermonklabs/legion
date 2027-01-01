@@ -18,17 +18,17 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -180,6 +180,8 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 		if read.Advances, err = normalizeIssueAdvances(*input.Advances); err != nil {
 			return core.IssueWriteRead{}, err
 		}
+		_, limited := core.RestrictedPersonViewer(ctx)
+		read.AdvancesProvided = !limited
 	}
 	if input.Title != nil {
 		*input.Title = strings.TrimSpace(lineending.ToLF(*input.Title))
@@ -834,7 +836,7 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 	var heldAdvances []string
-	if input.Advances != nil {
+	if read.AdvancesProvided {
 		heldAdvances = OwnAdvances(before.Advances)
 		if err := RefuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, advances); err != nil {
 			return IssueWriteResult{}, err
@@ -917,7 +919,7 @@ func (s *Server) PrepareIssueWrite(
 		set("due_date", dueDate)
 	}
 	linksMoved := needsChange != nil && needsChange.Moved()
-	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
+	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || read.AdvancesProvided
 	var closingAsks *asking.Withdrawal
 	var restored asking.Restoration
 	switch {
@@ -1044,7 +1046,7 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
-		if input.Advances != nil {
+		if read.AdvancesProvided {
 			if err := writeIssueAdvances(ctx, tx, key, heldAdvances, advances, actor, s.Clock().Now().UTC()); err != nil {
 				return IssueWriteResult{}, err
 			}
@@ -1334,6 +1336,26 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 		appended = append(appended, aboveEvents...)
+		if reopening {
+			now := s.CheckInClock().Now()
+			for _, opened := range append([]string{key}, above.keys()...) {
+				restarted, err := checkins.RestartOnReopen(ctx, tx, opened, now)
+				if err != nil {
+					return IssueWriteResult{}, err
+				}
+				by := actor
+				if opened != key {
+					by = core.ParentStatusRuleActor
+				}
+				for _, change := range restarted {
+					event, err := s.QueueEvent(ledger, model.CheckInChangedEvent.New(core.IssueOwner(opened).Event(by), by, change))
+					if err != nil {
+						return IssueWriteResult{}, err
+					}
+					appended = append(appended, event)
+				}
+			}
+		}
 		for _, notice := range eligibility {
 			event, err := s.QueueEvent(ledger, notice)
 			if err != nil {
@@ -1480,7 +1502,7 @@ func (s *Server) PrepareIssueWrite(
 		for index, moved := range movedAbove {
 			movedAbove[index].issue.LastSeq = appendedIssueLastSeq(moved.issue.Key, appended)
 		}
-		s.Publish(ctx, core.AppendedEvents(appended...)...)
+		s.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(appended...)...)
 		if input.ExternalLinks != nil {
 			s.leaveRelinkedHeadsUnread(call.Outliving, changedLinks)
 		}

@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The Dispatch `/api/v2` document (`schemas/dispatch-openapi-v2/`) no longer describes
+  `POST /api/v2/me/capability-checks`, nor the schemas that only it used.
+time: 2027-01-01T00:50:00Z
+custom:
+  Issue: INFRA-7182

@@ -3,9 +3,11 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -58,11 +60,16 @@ describe("judge-omp", () => {
       .split("\n")
       .findLast((name) => name.startsWith("/dev/shm/skill-scenarios-judge."));
   let capBin = "";
+  let bwrapBin = "";
   let work = "";
   let outside = "";
   let omp = "";
   let key = "";
   beforeAll(() => {
+    if (bubblewrap == null)
+      throw new Error("judge-omp needs Bubblewrap (LEGION_TEST_BWRAP in Bazel)");
+    bwrapBin = freshDir("judge-bwrap-bin");
+    symlinkSync(path.resolve(bubblewrap), path.join(bwrapBin, "bwrap"));
     capBin = freshDir("judge-scope-bin");
     writeFileSync(path.join(capBin, "systemctl"), SYSTEMCTL_USER_MANAGER, { mode: 0o755 });
     writeFileSync(
@@ -195,6 +202,161 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
       "dbus-set": "denied",
     });
     expect(existsSync(path.join(dir, "new.txt"))).toBe(false);
+  });
+
+  test("the Bubblewrap judge resolves the refusal only when its directory is mounted", () => {
+    if (!bubblewrap) throw new Error("the judge lookup fixture needs Bubblewrap");
+    const fixture = freshDir("judge-docker-lookup");
+    const systemBin = path.join(fixture, "usr-bin");
+    mkdirSync(systemBin);
+    for (const tool of ["bash", "sh", "env", "mkdir", "cp", "timeout"]) {
+      writeFileSync(path.join(systemBin, tool), readFileSync(`/usr/bin/${tool}`), { mode: 0o555 });
+    }
+    const client = path.join(systemBin, "docker");
+    const probe = path.join(fixture, "omp");
+    const wrapper = path.join(fixture, "bwrap");
+    // This is client lookup: the namespace receives no daemon socket.
+    const realClient = process.env.LEGION_TEST_JUDGE_DOCKER;
+    if (realClient) writeFileSync(client, readFileSync(realClient), { mode: 0o555 });
+    else
+      writeFileSync(client, '#!/bin/sh\n[ "$*" = "--version" ] && echo "fixture Docker client"\n', {
+        mode: 0o755,
+      });
+    writeFileSync(
+      probe,
+      `#!/bin/bash
+{
+  printf 'path %s\\n' "$PATH"
+  printf 'lookup %s\\n' "$(command -v docker)"
+  status=0
+  docker --version 2>&1 || status=$?
+  printf 'status %s\\n' "$status"
+} >answer.json
+`,
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      wrapper,
+      `#!/bin/bash
+set -eu
+[[ $1 = --args && $3 = -- ]]
+mapfile -d '' -t view <&"$2"
+shift 3
+mounts=() guard=0
+while (( \${#view[@]} )); do
+  if [[ \${view[0]} = --ro-bind && \${view[2]:-} = /opt/rig/docker-path ]]; then
+    (( guard += 1 ))
+    if [ -e ${JSON.stringify(path.join(fixture, "omit"))} ]; then
+      view=("\${view[@]:3}")
+      continue
+    fi
+  fi
+  mounts+=("\${view[0]}")
+  view=("\${view[@]:1}")
+done
+[[ $guard = 1 ]]
+exec ${JSON.stringify(bubblewrap)} "\${mounts[@]}" --ro-bind ${JSON.stringify(systemBin)} /usr/bin -- "$@"
+`,
+      { mode: 0o755 }
+    );
+    const results: string[] = [];
+    for (const mounted of [true, false]) {
+      if (!mounted) writeFileSync(path.join(fixture, "omit"), "");
+      const dir = judgeDir();
+      const result = judge("bare", dir, "answer.json", {
+        SKILL_SCENARIOS_JUDGE_BWRAP: wrapper,
+        SKILL_SCENARIOS_JUDGE_OMP: probe,
+      });
+      expect(judged(result)).toEqual(judgedCleanly);
+      results.push(readFileSync(path.join(dir, "answer.json"), "utf8"));
+      expect(readdirSync(work).filter((name) => name.startsWith("judge-docker."))).toEqual([]);
+    }
+    const [mounted, omitted] = results;
+    expect(mounted).toContain("lookup /opt/rig/docker-path/docker\n");
+    expect(mounted).toContain("status 126\n");
+    expect(mounted).toContain("rig_docker");
+    expect(omitted).toContain("lookup /usr/bin/docker\n");
+    expect(omitted).toContain(realClient ? "Docker version " : "fixture Docker client\n");
+    expect(omitted).toContain("status 0\n");
+    expect(mounted?.split("\n")[0]).toBe("path /opt/rig/docker-path:/usr/bin:/bin");
+    expect(omitted?.split("\n")[0]).toBe(mounted?.split("\n")[0]);
+    if (realClient)
+      console.log(`judge lookup with the bind:\n${mounted}judge lookup without it:\n${omitted}`);
+  });
+
+  function stalledDocker(hang: "version" | "image" | "pull" | "run" | "none", inspect = 0) {
+    const bin = freshDir("judge-stalled-docker");
+    const calls = path.join(bin, "calls.txt");
+    writeFileSync(
+      path.join(bin, "docker"),
+      `#!/bin/bash
+printf '%s %s\\n' "$1" "$2" >>${JSON.stringify(calls)}
+[ "$1" != ${hang} ] || exec sleep 600
+case $1 in
+  version) echo 29.1.0 ;;
+  image) if [ "${inspect}" != 0 ]; then echo 'Error: No such image: fixture' >&2; fi; exit ${inspect} ;;
+  pull) echo 'the registry refused the pull' >&2; exit 1 ;;
+esac`,
+      { mode: 0o755 }
+    );
+    return {
+      bin,
+      PATH: `${bin}:${childEnv.PATH}`,
+      calls: () => readFileSync(calls, "utf8").split("\n").filter(Boolean),
+    };
+  }
+  // The judge under Bubblewrap runs within SKILL_SCENARIOS_TIMEOUT. One second was too little for
+  // it on a loaded CI runner (exit=124); these rows bound the Docker probe, not the judge.
+  const SHORT = {
+    SKILL_SCENARIOS_DOCKER_TIMEOUT: "2",
+    SKILL_SCENARIOS_TIMEOUT: "20",
+    SKILL_SCENARIOS_JUDGE_BWRAP: "",
+  };
+
+  // The fallback is found on PATH, as on a host with no SKILL_SCENARIOS_JUDGE_BWRAP.
+  const fallbackPath = (dockerBin: string) => `${dockerBin}:${bwrapBin}:${capBin}:${callerPath}`;
+  const judgedUnderBwrap = (dir: string) => ({
+    log: existsSync(path.join(dir, "out.txt"))
+      ? readFileSync(path.join(dir, "out.txt"), "utf8")
+      : "<judge did not start>",
+    namespaces: existsSync(path.join(dir, "answer.json"))
+      ? recorded(dir, "mount-namespace").map((ns) => ns !== readlinkSync("/proc/self/ns/mnt"))
+      : [],
+  });
+
+  test("a docker client whose daemon does not answer leaves the judge to Bubblewrap", () => {
+    const bin = freshDir("judge-daemonless-docker");
+    const calls = path.join(bin, "calls.txt");
+    writeFileSync(
+      path.join(bin, "docker"),
+      `#!/bin/sh\nprintf '%s\\n' "$*" >>${JSON.stringify(calls)}\necho 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' >&2\nexit 1\n`,
+      { mode: 0o755 }
+    );
+    const dir = judgeDir();
+    const result = judge("bare", dir, "answer.json", { ...SHORT, PATH: fallbackPath(bin) });
+    expect({ ...judged(result), ...judgedUnderBwrap(dir) }).toEqual({
+      ...judgedCleanly,
+      log: "judged\nexit=0\n",
+      namespaces: [true],
+    });
+    expect(readFileSync(calls, "utf8").split("\n").filter(Boolean)).toEqual([
+      "version --format {{.Server.Version}}",
+    ]);
+  });
+
+  test("a daemon that does not answer within SKILL_SCENARIOS_DOCKER_TIMEOUT leaves the judge to Bubblewrap", () => {
+    const docker = stalledDocker("version");
+    const dir = judgeDir();
+    const started = performance.now();
+    const result = judge("bare", dir, "answer.json", { ...SHORT, PATH: fallbackPath(docker.bin) });
+    const seconds = (performance.now() - started) / 1000;
+    expect({ ...judged(result), ...judgedUnderBwrap(dir), quick: seconds < 30 }).toEqual({
+      ...judgedCleanly,
+      log: "judged\nexit=0\n",
+      namespaces: [true],
+      quick: true,
+    });
+    expect(docker.calls()).toEqual(["version --format"]);
   });
 
   describe("on the gateway route", () => {

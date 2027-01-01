@@ -1,6 +1,8 @@
 package sealedbazel
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -110,5 +112,30 @@ func TestPrepareCopiesDiskCacheAndLinksVendor(t *testing.T) {
 	}
 	if !os.SameFile(consumerVendor, producerVendor) {
 		t.Fatal("consumer vendor entry does not refer to the producer file")
+	}
+}
+
+func TestRemoveAllRemovesAReadOnlyOutputTree(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "work")
+	locked := filepath.Join(dir, "output-base", "external", "locked")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "file"), nil, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{locked, filepath.Dir(locked)} {
+		if err := os.Chmod(d, 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s after RemoveAll: %v, want it gone", dir, err)
+	}
+	if err := RemoveAll(dir); err != nil {
+		t.Fatalf("RemoveAll of a directory that is gone: %v", err)
 	}
 }
