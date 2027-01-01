@@ -9,6 +9,7 @@ import (
 	"mime"
 
 	"net/http"
+	"net/url"
 
 	"reflect"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -62,6 +64,7 @@ type UploadFile struct {
 type V2Request struct {
 	Query     any                        `json:"-" dispatch:"private"`
 	Values    map[string][]string        `json:"-" dispatch:"private"`
+	Page      *keyset.Page               `json:"-" dispatch:"private"`
 	Body      any                        `json:"-" dispatch:"private"`
 	BodyRead  bool                       `json:"-" dispatch:"private"`
 	Delegated bool                       `json:"-" dispatch:"private"`
@@ -522,8 +525,9 @@ func (schema QuerySchema) HoldIncludedPage(query reflect.Value, values map[strin
 	limit := query.FieldByIndex(field.Index)
 	switch _, given := values["limit"]; {
 	case given && limit.Int() > IncludedPageMax:
-		return queryRefusalf(apicode.InvalidLimit, "limit must be one integer from 1 to %d with %s%s",
-			IncludedPageMax, includeMembersText(named, "and"), RendersEachRowText(named))
+		least, _, _ := bounds.Limits()
+		return queryRefusalf(apicode.InvalidLimit, "limit must be one integer from %d to %d with %s%s",
+			least, IncludedPageMax, includeMembersText(named, "and"), RendersEachRowText(named))
 	case !given:
 		limit.SetInt(int64(IncludedPageDefault(bounds)))
 	}
@@ -607,4 +611,13 @@ func ReadBounded(r *http.Request, limit RouteBodyLimit) ([]byte, error) {
 		return nil, UnreadableBody(r, err)
 	}
 	return data, nil
+}
+
+// SentQuery is the query of a request as its sender wrote it, which a list keeps in the address of
+// its next page and in the digest of its filters.
+func SentQuery(r *http.Request) url.Values {
+	if decoded, ok := DecodedV2(r); ok {
+		return decoded.Values
+	}
+	return r.URL.Query()
 }
