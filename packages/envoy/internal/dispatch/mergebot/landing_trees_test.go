@@ -299,7 +299,8 @@ func mergeWhileTheBotPostsFailure(t *testing.T, w *waitingLanding) {
 // Two rows of the journal can hold one merge: the row of a call whose failure the bot posted while
 // GitHub merged, and the row that then counts that merge. The merge is compared and told once, also
 // where the later row was compared first, since GitHub answered the earlier row's read of the staging
-// commit only later.
+// commit only later. The earlier row then takes the tested tree of the later one, so no stage step
+// compares that staging again.
 func TestAMergeThatTwoRowsHoldIsToldOnce(t *testing.T) {
 	w := newTreeLanding(t, "tested-1", "tree")
 	mergeWhileTheBotPostsFailure(t, w)
@@ -337,6 +338,13 @@ func TestAMergeThatTwoRowsHoldIsToldOnce(t *testing.T) {
 	}
 	if told != 1 {
 		t.Fatalf("#1's issue was told %d times, want once: %+v", told, w.told)
+	}
+	rows, err = w.s.Merges(t.Context(), stagingRepo, w.staging)
+	if err != nil || len(rows) < 2 || rows[0].Layers[0].TestedTree != "tested-1" || rows[1].Layers[0].TestedTree != "tested-1" {
+		t.Fatalf("want #1's tested tree on both rows that hold its merge: rows=%+v (%v)\n%s", rows, err, w.logs.String())
+	}
+	if owed, err := w.s.UncomparedStagings(t.Context(), stagingRepo); err != nil || slices.Contains(owed, w.staging) {
+		t.Fatalf("staging %s is still owed a comparison: %v (%v)", w.staging, owed, err)
 	}
 }
 
