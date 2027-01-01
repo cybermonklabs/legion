@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -89,7 +90,7 @@ func (s *Server) clearDeletedPostBody(
 	if kind == refs.ItemComment {
 		statement = `update comments set body = '', suggestion = null, deleted_at = $3, deleted_by = $2 where id = $1`
 		if quoteIsBody {
-			statement = `update comments set body = '', suggestion = null, anchor = jsonb_set(anchor, '{quote}', to_jsonb(''::text)),
+			statement = `update comments set body = '', suggestion = null, anchor = jsonb_set(anchor - 'torn_parts', '{quote}', to_jsonb(''::text)),
 				deleted_at = $3, deleted_by = $2 where id = $1`
 		}
 	}
@@ -248,26 +249,38 @@ func (s *Server) getCommentHistory(w http.ResponseWriter, r *http.Request) {
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	s.writePostHistory(w, r, refs.ItemComment)
+	window, ok := historyWindow(w, r)
+	if !ok {
+		return
+	}
+	s.writePostHistory(w, r, refs.ItemComment, window)
 }
 
 func (s *Server) getMessageHistory(w http.ResponseWriter, r *http.Request) {
+	window, ok := historyWindow(w, r)
+	if !ok {
+		return
+	}
 	if _, ok := s.readableMessageThread(w, r); !ok {
 		return
 	}
-	s.writePostHistory(w, r, refs.ItemMessage)
+	s.writePostHistory(w, r, refs.ItemMessage, window)
 }
 
-func (s *Server) writePostHistory(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
+func historyWindow(w http.ResponseWriter, r *http.Request) (postHistoryWindow, bool) {
 	before, err := core.ParseOptionalRFC3339(r.URL.Query(), "before", time.Time{})
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidQuery, err.Error())
-		return
+		return postHistoryWindow{}, false
 	}
 	window := postHistoryWindow{limit: contracts.PostHistoryPageLimit}
 	if !before.IsZero() {
 		window.before = &postHistoryPosition{at: before}
 	}
+	return window, true
+}
+
+func (s *Server) writePostHistory(w http.ResponseWriter, r *http.Request, kind refs.ItemKind, window postHistoryWindow) {
 	read, _, err := s.postHistory(r.Context(), kind, r.PathValue("id"), window)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -278,7 +291,7 @@ func (s *Server) writePostHistory(w http.ResponseWriter, r *http.Request, kind r
 		reader.Body(&read.Entries[index].BodyTree, read.Entries[index].Body)
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 type postHistoryWindow struct {

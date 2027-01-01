@@ -86,7 +86,7 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: capture})
 	apitest.CreateReferenceAPIProject(t, handler, "STORED")
 	key := apitest.CreateSpecIssue(t, handler, "STORED", "A stored count.").Key
-	opened := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
+	opened := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+key+"/asks", map[string]any{
 		"question": "Which release ships first?",
 	}, "alice")
 	if opened.Code != http.StatusCreated {

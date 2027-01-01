@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -53,7 +54,7 @@ func TestAMixedRunKeepsEveryItemAndCount(t *testing.T) {
 // Every write of the mixed run crosses a stop of the work before a batch's commit: the run's writes
 // and an issue no later write touches cross one, then the restarted worker stops after one commit,
 // and the embedder's stored results and dead mark cross another. The embedder runs after a committed
-// drain because, with the kept triggers dropped, only a batch queues the issues it embeds.
+// drain because only a batch queues the issues it embeds.
 func TestAMixedRunAcrossAStoppedWorkerKeepsEveryItemAndCount(t *testing.T) {
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
@@ -174,7 +175,7 @@ func (f *fixture) mixedWrites(t *testing.T, issue model.Issue) map[itemID]itemSt
 	}
 	tx := begin(t, f, pgx.ReadCommitted)
 	must(t, store.LockOwners(t.Context(), tx, store.IssueOwner(issue.Key)))
-	must(t, refs.WriteDocumentWindows(t.Context(), tx, issue.PrimaryArtifactID, md, offsets))
+	must(t, refsindex.WriteDocumentWindows(t.Context(), tx, issue.PrimaryArtifactID, md, offsets))
 	must(t, tx.Commit(t.Context()))
 	name := textAt(t, f, `select name from artifacts where id=$1`, issue.PrimaryArtifactID)
 	var input []itemblocks.WindowBlock

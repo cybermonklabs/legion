@@ -121,7 +121,13 @@ func ResolvedMentionRedirectForTest(v *ResolvedMention) *handoffRedirect[Resolve
 	return v.redirect
 }
 
+var SeenBroadcastCountQueryForTest = seenBroadcastCountQuery
+
+var SeenBroadcastSummariesQueryForTest = seenBroadcastSummariesQuery
+
 func SendOutcomeKeptForTest(v *SendOutcome) bool { return v.kept }
+
+func SendOutcomeNotSentForTest(v *SendOutcome) bool { return v.notSent }
 
 var SendOutcomeObserveDeliveredForTest = SendOutcome.observeDelivered
 
@@ -134,3 +140,8 @@ const StopAnswerWaitForTest = stopAnswerWait
 const StopPressTimeQueryForTest = stopPressTimeQuery
 
 const StoreUnconfirmedTextForTest = storeUnconfirmedText
+
+// What the tests of conversations alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+type AcceptedDeliveryForTest = AcceptedDelivery

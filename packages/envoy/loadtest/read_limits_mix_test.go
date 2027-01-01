@@ -22,40 +22,59 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 	t.Parallel()
-	inventory := map[string]struct {
-		daily, user float64
-		queries     []string
-	}{
-		"GET /api/v1/artifacts/{id}/asks":        {3630, 60, []string{""}},
-		"GET /api/v1/artifacts/{id}/subscribers": {14, 14, []string{""}},
-		"GET /api/v1/asks/open":                  {21165, 0, []string{"project={project}", "author_session=ses-ask-seed"}},
-		"GET /api/v1/asks/{id}":                  {178380, 169215, []string{""}},
-		"GET /api/v1/comments/{id}":              {135420, 82140, []string{""}},
-		"GET /api/v1/inbox":                      {35925, 34890, []string{"", "assignee=me", "project={project}"}},
-		"GET /api/v1/issues/{key}/asks":          {49350, 21375, []string{"", "thread=1", "thread=1&order=activity"}},
-		"GET /api/v1/issues/{key}/subscribers":   {11595, 11550, []string{""}},
-		"GET /api/v1/me/replies":                 {41460, 40515, []string{"", "limit=50", "kind=reply,agent&limit=50"}},
-		"GET /api/v1/references":                 {412485, 70695, []string{"to={ref_target}"}},
-		"GET /api/v2/artifacts/{id}/asks":        {7, 0, []string{"", "include=thread"}},
-		"GET /api/v2/artifacts/{id}/subscribers": {0, 0, []string{""}},
-		"GET /api/v2/asks":                       {33, 0, []string{"state=open&include=thread", "state=open&include=thread&waiting_on=me"}},
-		"GET /api/v2/asks/{id}":                  {27, 0, []string{"", "include=thread"}},
-		"GET /api/v2/comments/{id}":              {12, 0, []string{"", "include=blocks"}},
-		"GET /api/v2/issues/{key}/asks":          {14, 0, []string{"", "include=thread"}},
-		"GET /api/v2/issues/{key}/subscribers":   {0, 0, []string{""}},
-		"GET /api/v2/me/threads":                 {0, 0, []string{"kind=reply,agent"}},
-		"GET /api/v2/references":                 {175, 0, []string{"to={ref_target}"}},
+	type form struct{ daily, trees float64 }
+	inventory := map[string]map[string]form{
+		"GET /api/v2/artifacts/{id}/asks":        {"limit=200": {3630, 60}, "": {3.5, 0}, "include=thread": {3.5, 0}},
+		"GET /api/v2/artifacts/{id}/subscribers": {"limit=200": {14, 14}},
+		"GET /api/v2/asks": {
+			"state=open&project={project}&limit=200":           {10582.5 + 11975, 11630},
+			"state=open&author_session=ses-ask-seed&limit=200": {10582.5, 0},
+			"state=open&include=thread":                        {16.5, 0},
+			"state=open&include=thread&waiting_on=me":          {16.5, 0},
+		},
+		"GET /api/v2/asks/{id}":                {"include=thread": {178380 + 13.5 - 153, 169215 - 153}, "": {13.5, 0}},
+		"GET /api/v2/comments/{id}":            {"": {135420 + 6 - 5, 82140 - 5}, "include=blocks": {6, 0}},
+		"GET /api/v2/issues/{key}/ask-threads": {"include=thread": {16450, 7125}},
+		"GET /api/v2/issues/{key}/asks":        {"limit=200": {16450, 7125}, "": {7, 0}, "include=thread": {16450 + 7 - 392, 7125 - 392}},
+		"GET /api/v2/issues/{key}/subscribers": {"limit=200": {11595, 11550}},
+		"GET /api/v2/me/inbox":                 {"": {23260, 23260}, "state=unread": {690, 0}},
+		"GET /api/v2/me/threads":               {"": {13820, 13505}, "limit=50": {13820, 13505}, "kind=reply,agent&limit=50": {13820, 13505}},
+		"GET /api/v2/references":               {"to={ref_target}&limit=200": {412485 * .98, 70695}, "to={ref_target}": {175, 0}},
 	}
-	heaviest := map[string]float64{
-		"{largest_ask_id}": 153, "{largest_comment_id}": 5, "{largest_asks_key}": 392,
+	census, _ := readCommittedAsksCensus(t)
+	const threadPage, page = 20, 200
+	for what, rows := range map[string][2]int{
+		"a project's open asks":                     {census.Open.Total, page},
+		"a document's asks with their threads":      {census.Populations["document_asks"].Max, threadPage},
+		"99 issues' asks in 100 with their threads": {census.Populations["issue_asks"].P99, threadPage},
+		"an ordinary target's references":           {census.References.Ordinary.Max, page},
+	} {
+		if rows[0] > rows[1] {
+			t.Errorf("%s are %d rows, and the mix reads one page of %d", what, rows[0], rows[1])
+		}
 	}
-	for i := 1; i <= 20; i++ {
-		heaviest[fmt.Sprintf("{largest_ref_%d}", i)] = 412485. / 1000
+	type heavyRead struct {
+		reads      float64
+		rows, page int
+		query      string
 	}
+	heaviest := map[string]heavyRead{
+		"{largest_ask_id}": {reads: 153, query: "include=thread"}, "{largest_comment_id}": {reads: 5},
+		"{largest_asks_key}": {392, census.Populations["issue_asks"].Max, threadPage, "include=thread"},
+	}
+	for i, node := range census.References.Largest {
+		target := fmt.Sprintf("{largest_ref_%d}", i+1)
+		heaviest[target] = heavyRead{412485. / 1000, node.total(), page, "to=" + target + "&limit=200"}
+	}
+	if len(heaviest) != 3+largestReferenceCount {
+		t.Fatalf("the census has %d of the largest targets, want %d", len(heaviest)-3, largestReferenceCount)
+	}
+
 	mux := http.NewServeMux()
 	for pattern := range inventory {
 		if err := registerVerdictPattern(mux, pattern); err != nil {
@@ -66,9 +85,6 @@ func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 	judged, err := readVerdictMix(judgedFile, mux)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if judged.Floor != 11 || math.Abs(judged.Baseline-885780./8640) > 1e-10 {
-		t.Errorf("baseline %g plus %d routes at the floor, want 885780/8640 plus 11", judged.Baseline, judged.Floor)
 	}
 	judgedRows, err := loadRouteMix(judgedFile)
 	if err != nil {
@@ -91,108 +107,118 @@ func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 	if len(dailyRows) != len(judgedRows.Routes) {
 		t.Fatalf("got %d daily shares for %d mix rows", len(dailyRows), len(judgedRows.Routes))
 	}
-	type form struct{ pattern, query string }
-	formDaily, formTrees := map[form]float64{}, map[form]float64{}
-	seenHeavy := make(map[string]int)
+	const near = 1e-5
+	got := map[string]map[string]form{}
+	daily := map[string]float64{}
+	heavyLines := map[string]float64{}
 	for i, route := range judgedRows.Routes {
 		pattern := judged.Lines[route.Name]
-		want, ok := inventory[pattern]
-		if !ok {
-			t.Errorf("extra judged route %s", pattern)
-			continue
+		daily[pattern] += dailyRows[i]
+		if route.Trees && route.Identity != identityPerson {
+			t.Errorf("%s sends trees without a person caller", route.Name)
 		}
 		_, query, _ := strings.Cut(route.Template, "?")
-		for target, daily := range heaviest {
-			if !strings.Contains(route.Template, target) {
-				continue
-			}
-			if dailyRows[i] != daily {
-				t.Errorf("%s has %.4f requests per day, want %.4f", route.Name, dailyRows[i], daily)
-			}
-			seenHeavy[target]++
-			if strings.HasPrefix(target, "{largest_ref_") {
-				query = strings.ReplaceAll(query, target, "{ref_target}")
+		heavy := false
+		for target := range heaviest {
+			if strings.Contains(route.Template, target) {
+				heavy = true
+				heavyLines[target+" "+query] += dailyRows[i]
 			}
 		}
-		if !slices.Contains(want.queries, query) {
-			t.Errorf("%s has an unexpected form %q", pattern, query)
+		if heavy {
+			continue
 		}
-		weight := dailyRows[i]
-		if want.daily == 0 && weight != 0 {
-			t.Errorf("%s had no baseline row but declares a positive daily rate", route.Name)
+		if got[pattern] == nil {
+			got[pattern] = map[string]form{}
 		}
-		if want.daily < 4800 {
-			weight = 8640
-			if want.daily > 0 {
-				weight = 8640 * dailyRows[i] / want.daily
+		f := got[pattern][query]
+		f.daily += dailyRows[i]
+		if route.Trees {
+			f.trees += dailyRows[i]
+		}
+		got[pattern][query] = f
+	}
+	for pattern, forms := range inventory {
+		for query, want := range forms {
+			if f, ok := got[pattern][query]; !ok || math.Abs(f.daily-want.daily) > near || math.Abs(f.trees-want.trees) > near {
+				t.Errorf("%s?%s: got %+v daily requests, want %+v", pattern, query, f, want)
 			}
+			delete(got[pattern], query)
+		}
+		if len(got[pattern]) > 0 {
+			t.Errorf("%s has unexpected forms %v", pattern, got[pattern])
+		}
+	}
+	for target, want := range heaviest {
+		lines := map[string]float64{target + " " + want.query: want.reads}
+		if want.rows > 0 {
+			pages := (want.rows + want.page - 1) / want.page
+			lines = map[string]float64{}
+			for _, n := range []int{0, (pages - 1) / 2, pages - 1} {
+				lines[fmt.Sprintf("%s %s&offset=%d", target, want.query, n*want.page)] = want.reads * float64(pages) / 3
+			}
+		}
+		for line, requests := range lines {
+			if math.Abs(heavyLines[line]-requests) > near {
+				t.Errorf("%s has %.6f requests per day, want %.6f", line, heavyLines[line], requests)
+			}
+			delete(heavyLines, line)
+		}
+	}
+	if len(heavyLines) > 0 {
+		t.Errorf("unexpected lines of the largest targets: %v", heavyLines)
+	}
+
+	floors, baseline := 0, 0.
+	for pattern := range inventory {
+		rate, floor := daily[pattern]/8640, daily[pattern] < 4800
+		if floor {
+			rate = 1
+			floors++
+		} else {
+			baseline += rate
+		}
+		if got := judged.Patterns[pattern]; got.Floor != floor || math.Abs(got.Rate-rate) > 1e-9 || math.Abs(got.TenTimes-daily[pattern]/8640) > 1e-9 {
+			t.Errorf("%s: %+v; want %g/s, %g/s at ten times, floor %t", pattern, got, rate, daily[pattern]/8640, floor)
+		}
+	}
+	for i, route := range judgedRows.Routes {
+		weight, pattern := dailyRows[i], judged.Lines[route.Name]
+		if judged.Patterns[pattern].Floor {
+			weight = 8640 * dailyRows[i] / daily[pattern]
 		}
 		if math.Abs(route.Weight-weight) > 1e-6 {
 			t.Errorf("%s has driver weight %g, want %g", route.Name, route.Weight, weight)
 		}
-		f := form{pattern, query}
-		formDaily[f] += dailyRows[i]
-		if route.Trees {
-			if route.Identity != identityPerson {
-				t.Errorf("%s sends trees without a person caller", route.Name)
-			}
-			formTrees[f] += dailyRows[i]
-		}
 	}
-	for target := range heaviest {
-		if seenHeavy[target] != 1 {
-			t.Errorf("largest target %s has %d lines, want exactly one", target, seenHeavy[target])
-		}
-	}
-
-	for pattern, want := range inventory {
-		got, included := judged.Patterns[pattern]
-		if !included {
-			t.Errorf("judged mix omits %s", pattern)
-			continue
-		}
-		rate, floor := want.daily/8640, want.daily < 4800
-		if floor {
-			rate = 1
-		}
-		if got.Floor != floor || math.Abs(got.Rate-rate) > 1e-10 || math.Abs(got.TenTimes-want.daily/8640) > 1e-10 {
-			t.Errorf("%s: %g/s, %g/s at ten times, floor %t; want %g/s, %g/s, %t", pattern, got.Rate, got.TenTimes, got.Floor, rate, want.daily/8640, floor)
-		}
-		for _, query := range want.queries {
-			f := form{pattern, query}
-			if got, ok := formDaily[f]; !ok || math.Abs(got-want.daily/float64(len(want.queries))) > 1e-8 {
-				t.Errorf("%s?%s: got %g daily requests, want equal share of %g", pattern, query, got, want.daily)
-			}
-			if got := formTrees[f]; math.Abs(got-want.user/float64(len(want.queries))) > 1e-8 {
-				t.Errorf("%s?%s: got %g daily trees requests, want equal share of %g", pattern, query, got, want.user)
-			}
-		}
+	if len(judged.Patterns) != len(inventory) || judged.Floor != floors || math.Abs(judged.Baseline-baseline) > 1e-9 {
+		t.Errorf("%d routes, baseline %g plus %d at the floor; want %d, %g, %d", len(judged.Patterns), judged.Baseline, judged.Floor, len(inventory), baseline, floors)
 	}
 
 	out, err := exec.Command("bash", "read-limits.sh", "--list-routes", judgedFile).CombinedOutput()
 	if err != nil {
 		t.Fatalf("--list-routes %s: %v: %s", judgedFile, err, out)
 	}
-	got := strings.Split(strings.TrimSpace(string(out)), "\n")
-	slices.Sort(got)
-	if want := slices.Sorted(maps.Keys(inventory)); !slices.Equal(got, want) {
-		t.Errorf("%s --routes:\n got %q\nwant %q", judgedFile, got, want)
+	listed := strings.Split(strings.TrimSpace(string(out)), "\n")
+	slices.Sort(listed)
+	if want := slices.Sorted(maps.Keys(inventory)); !slices.Equal(listed, want) {
+		t.Errorf("%s --routes:\n got %q\nwant %q", judgedFile, listed, want)
 	}
 	out, err = exec.Command("bash", "read-limits.sh", "--rate", judgedFile).CombinedOutput()
-	if got := strings.TrimSpace(string(out)); err != nil || got != "113.5208" {
-		t.Errorf("read-limits.sh --rate %s: %q, %v; want 113.5208 (885780/8640 + 11)", judgedFile, got, err)
+	if got := strings.TrimSpace(string(out)); err != nil || got != "148.9125" {
+		t.Errorf("read-limits.sh --rate %s: %q, %v; want 148.9125 (1269324.29/8640 + 2)", judgedFile, got, err)
 	}
 }
 
-const floorMix = `# route=GET /api/v1/asks/open
+const floorMix = `# route=GET /api/v2/asks
 # requests_per_day=4000
-7201.500313 agent agent GET /api/v1/asks/open?project={project}
+7201.500313 agent agent GET /api/v2/asks?state=open&project={project}
 # requests_per_day=799
-1438.499687 agent agent GET /api/v1/asks/open?author_session=ses-ask-seed
+1438.499687 agent agent GET /api/v2/asks?state=open&author_session=ses-ask-seed
 
-# route=GET /api/v1/comments/{id}
+# route=GET /api/v2/comments/{id}
 # requests_per_day=4800
-4800 agent agent GET /api/v1/comments/{comment_id}
+4800 agent agent GET /api/v2/comments/{comment_id}
 
 # route=GET /api/v2/asks/{id}
 # requests_per_day=0
@@ -204,7 +230,7 @@ const floorMix = `# route=GET /api/v1/asks/open
 func TestTheReadLimitsMixDrivesARouteUnder1000WindowRequestsAt1PerSecond(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	for _, pattern := range []string{"GET /api/v1/asks/open", "GET /api/v1/comments/{id}", "GET /api/v2/asks/{id}"} {
+	for _, pattern := range []string{"GET /api/v2/asks", "GET /api/v2/comments/{id}", "GET /api/v2/asks/{id}"} {
 		if err := registerVerdictPattern(mux, pattern); err != nil {
 			t.Fatal(err)
 		}
@@ -215,8 +241,8 @@ func TestTheReadLimitsMixDrivesARouteUnder1000WindowRequestsAt1PerSecond(t *test
 		t.Fatal(err)
 	}
 	want := map[string]readLimitsPattern{
-		"GET /api/v1/asks/open":     {Rate: 1, TenTimes: 4799. / 8640, Floor: true},
-		"GET /api/v1/comments/{id}": {Rate: 4800. / 8640, TenTimes: 4800. / 8640},
+		"GET /api/v2/asks":          {Rate: 1, TenTimes: 4799. / 8640, Floor: true},
+		"GET /api/v2/comments/{id}": {Rate: 4800. / 8640, TenTimes: 4800. / 8640},
 		"GET /api/v2/asks/{id}":     {Rate: 1, Floor: true},
 	}
 	if mix.Floor != 2 || mix.Baseline != 4800./8640 || !maps.Equal(mix.Patterns, want) {
@@ -260,7 +286,7 @@ func TestReadLimitsPreflightNeeds200ExceptForReportedListenerRefusals(t *testing
 		{"reported subscriber bad request", subscriber, "reported", "INVALID_QUERY", 400, false},
 		{"reported subscriber other 503", subscriber, "reported", "DATABASE_BUSY", 503, false},
 		{"judged subscriber unavailable", subscriber, "judged", "ENVOY_UNAVAILABLE", 503, false},
-		{"non-subscriber unavailable", "/api/v1/inbox", "reported", "ENVOY_UNAVAILABLE", 503, false},
+		{"non-subscriber unavailable", "/api/v2/me/inbox", "reported", "ENVOY_UNAVAILABLE", 503, false},
 		{"subscriber read without body", subscriber, "reported", "", 204, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -302,12 +328,12 @@ func TestReadLimitsPreflightNeeds200ExceptForReportedListenerRefusals(t *testing
 func TestThePreflightRefusesALineItCannotSendAsWritten(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ line, want string }{
-		"a person's own token": {"1 cli token GET /api/v1/projects", "own token"},
-		"the event head":       {"1 pod agent GET /api/v1/events/log?after={event_head}", "{event_head}"},
+		"a person's own token": {"1 cli token GET /api/v2/projects", "own token"},
+		"the event head":       {"1 pod agent GET /api/v2/events?after={event_head}", "{event_head}"},
 		"an issue-list value":  {"1 web person GET /api/v1/issues?project={il_big_project}", "{il_big_project}"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			mix, err := parseRouteMix("preflight", "1 cli agent GET /api/v1/issues/{key}\n"+tc.line)
+			mix, err := parseRouteMix("preflight", "1 cli agent GET /api/v2/issues/{key}\n"+tc.line)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -357,7 +383,7 @@ func TestReadLimitsListenerPopulationFitsTheCensus(t *testing.T) {
 	t.Run("a stopped session follows the stored project key", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var got []string
-			client := &http.Client{Transport: subscriberTestTransport(func(r *http.Request) (*http.Response, error) {
+			client := &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				var body listenerwire.SubscribeRequest
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					return nil, err
@@ -409,22 +435,18 @@ func TestReadLimitsListenerPopulationFitsTheCensus(t *testing.T) {
 	})
 }
 
-type subscriberTestTransport func(*http.Request) (*http.Response, error)
-
-func (f subscriberTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 const (
-	issueSubscriberReads    = "1 cli person GET /api/v1/issues/{key}/subscribers"
-	documentSubscriberReads = "1 cli person GET /api/v1/artifacts/{doc_id}/subscribers"
+	issueSubscriberReads    = "1 cli person GET /api/v2/issues/{key}/subscribers"
+	documentSubscriberReads = "1 cli person GET /api/v2/artifacts/{doc_id}/subscribers"
 )
 
 func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
 	t.Parallel()
 	const (
 		session     = "ses-lg-0000"
-		firstIssue  = "/api/v1/issues/LGA-1/subscribers"
-		secondIssue = "/api/v1/issues/LGA-2/subscribers"
-		document    = "/api/v1/artifacts/document-1/subscribers"
+		firstIssue  = "/api/v2/issues/LGA-1/subscribers"
+		secondIssue = "/api/v2/issues/LGA-2/subscribers"
+		document    = "/api/v2/artifacts/document-1/subscribers"
 	)
 	topics := map[string][]string{
 		firstIssue:  {"notifications.dispatch.issue.LGA-1.>", "notifications.dispatch.issue.LGA.LGA-1.>"},
@@ -447,13 +469,12 @@ func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
 		{name: "census issue found", mix: issueSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 2}, asked: []string{firstIssue}},
 		{name: "census issue not found", mix: issueSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 2}, blind: firstIssue, asked: []string{firstIssue}, refused: true},
 		{name: "watched issue found", mix: issueSubscriberReads, asked: []string{firstIssue}},
-		{name: "only the v2 issue route read", mix: "1 cli person GET /api/v2/issues/{key}/subscribers", blind: firstIssue, asked: []string{firstIssue}, refused: true},
+		{name: "watched issue not found", mix: issueSubscriberReads, blind: firstIssue, asked: []string{firstIssue}, refused: true},
 		{name: "refused registration passed over", mix: issueSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 2}, unregistered: session, asked: []string{secondIssue}},
 		{name: "no issue topic registered", mix: issueSubscriberReads, population: &listenerPopulation{live: 2}},
-		{name: "no subscriber read", mix: "1 cli person GET /api/v1/inbox"},
+		{name: "no subscriber read", mix: "1 cli person GET /api/v2/me/inbox"},
 		{name: "census document found", mix: documentSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 3}, asked: []string{document}},
 		{name: "census document not found", mix: documentSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 3}, blind: document, asked: []string{document}, refused: true},
-		{name: "only the v2 document route read", mix: "1 cli person GET /api/v2/artifacts/{doc_id}/subscribers", population: &listenerPopulation{live: 2, extraTopics: 3}, blind: document, asked: []string{document}, refused: true},
 		{name: "no document topic registered", mix: documentSubscriberReads},
 		{name: "both kinds found", mix: issueSubscriberReads + "\n" + documentSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 3}, asked: []string{firstIssue, document}},
 		{name: "issue found, document not found", mix: issueSubscriberReads + "\n" + documentSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 3}, blind: document, asked: []string{firstIssue, document}, refused: true},
@@ -486,19 +507,42 @@ func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
 				}
 				_, _ = io.WriteString(w, `{}`)
 			})
-			mux.HandleFunc("GET /api/v1/", func(w http.ResponseWriter, r *http.Request) {
+			mux.HandleFunc("GET /api/v2/", func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				defer mu.Unlock()
-				asked = append(asked, r.URL.Path)
-				found := []map[string]string{}
+				if !slices.Contains(asked, r.URL.Path) {
+					asked = append(asked, r.URL.Path)
+				}
+				var following []map[string]string
 				if r.URL.Path != tc.blind {
 					for _, topic := range topics[r.URL.Path] {
 						for _, id := range followers[topic] {
-							found = append(found, map[string]string{"session_id": id})
+							following = append(following, map[string]string{"session_id": id})
 						}
 					}
 				}
-				if err := json.NewEncoder(w).Encode(found); err != nil {
+				found := make([]map[string]string, 250, 252)
+				for i := range found {
+					found[i] = map[string]string{"session_id": fmt.Sprintf("ses-before-%03d", i)}
+				}
+				limit, offset := 50, 0
+				query := r.URL.Query()
+				for name, n := range map[string]*int{"limit": &limit, "offset": &offset} {
+					if query.Has(name) {
+						var err error
+						if *n, err = strconv.Atoi(query.Get(name)); err != nil {
+							t.Error(err)
+						}
+					}
+				}
+				beatBetweenThePages := query.Get("sort") != "session_id" && offset > 0
+				if beatBetweenThePages {
+					found = append(following, found...)
+				} else {
+					found = append(found, following...)
+				}
+				from := min(offset, len(found))
+				if err := json.NewEncoder(w).Encode(map[string]any{"items": found[from:min(from+limit, len(found))], "total": len(found)}); err != nil {
 					t.Error(err)
 				}
 			})
@@ -534,7 +578,7 @@ func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
 		for code, refused := range map[string]bool{"ENVOY_UNAVAILABLE": false, "ENVOY_REFILLING": false, "DATABASE_BUSY": true} {
 			t.Run("503 "+code+" to "+mix.Routes[0].Name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					a := &api{base: "http://dispatch.example", client: &http.Client{Transport: subscriberTestTransport(func(*http.Request) (*http.Response, error) {
+					a := &api{base: "http://dispatch.example", client: &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
 						return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader(`{"code":"` + code + `"}`))}, nil
 					})}}
 					st := &step{lg: lg, pops: []*population{{routes: mix}}}
@@ -556,9 +600,8 @@ func TestADocumentSubscriberMixNeedsASeedWithDocumentTopics(t *testing.T) {
 		template string
 		refused  bool
 	}{
-		{"/api/v1/artifacts/{doc_id}/subscribers", true},
 		{"/api/v2/artifacts/{doc_id}/subscribers", true},
-		{"/api/v1/artifacts/{doc_id}/asks", false},
+		{"/api/v2/artifacts/{doc_id}/asks", false},
 	} {
 		t.Run(tc.template, func(t *testing.T) {
 			mix, err := parseRouteMix("test", "1 cli person GET "+tc.template)

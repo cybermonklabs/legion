@@ -16,6 +16,7 @@ var (
 	IssueReleased                      = declareEventPayload[IssueClaimEventPayload]("issue.released")
 	IssueStopped                       = declareEventPayload[IssueStoppedEventPayload](contracts.DispatchIssueStopped)
 	IssueRoleHoldersChanged            = declareEventPayload[IssueRoleHoldersChangedEventPayload]("issue.role_holders_changed")
+	IssueRoleFailed                    = declareEventPayload[IssueRoleFailedEventPayload](IssueRoleFailedEventType)
 	IssueEligibilityChanged            = declareEventPayload[IssueEligibilityChangedEventPayload](IssueEligibilityChangedEventType)
 	IssueDeployed                      = declareEventPayload[IssueDeployedEventPayload]("issue.deployed")
 	IssuePullRequestAttributionChanged = declareEventPayload[IssuePullRequestAttributionEventPayload]("issue.pull_request_attribution_changed")
@@ -55,6 +56,37 @@ type IssueRoleHolderRecord struct {
 	Role       string    `json:"role" pattern:"^[a-z][a-z0-9-]{0,31}$"`
 	Session    string    `json:"session"`
 	RecordedAt time.Time `json:"recorded_at"`
+}
+
+// IssueRoleFailedEventType is the event Dispatch appends on an issue when the issue's Legion daemon
+// records that an agent of one of the issue's roles failed. It notifies nobody (events.Quiet).
+const IssueRoleFailedEventType = "issue.role_failed"
+
+// The kinds of an agent failure: a launch whose agent never started to run (RoleFailureStartFailed),
+// and an agent that ran and whose process the daemon lost (RoleFailureProcessLost).
+const (
+	RoleFailureStartFailed = "start_failed"
+	RoleFailureProcessLost = "process_lost"
+)
+
+// RoleFailureKinds lists every kind of an agent failure.
+var RoleFailureKinds = []string{RoleFailureStartFailed, RoleFailureProcessLost}
+
+// IssueRoleFailedEventPayload is the payload of issue.role_failed: one failure of an agent of the
+// issue's role, as the issue's Legion daemon recorded it. Launch is the daemon's number of the
+// launch that failed, and At the time the daemon saw the failure. Task, Session and Detail are left
+// out where the failure names none. A reader's frame holds Session as "" where the reader may not
+// see that session. One issue holds one such event for each role, task, launch and kind.
+type IssueRoleFailedEventPayload struct {
+	Key     string    `json:"key"`
+	Kind    string    `json:"kind"`
+	Role    string    `json:"role"`
+	Task    string    `json:"task,omitempty"`
+	Session string    `json:"session,omitempty"`
+	Cause   string    `json:"cause"`
+	Detail  string    `json:"detail,omitempty"`
+	Launch  int64     `json:"launch"`
+	At      time.Time `json:"at"`
 }
 
 // IssueDeployedEventPayload is the payload of issue.deployed: a merged pull request of the issue, and

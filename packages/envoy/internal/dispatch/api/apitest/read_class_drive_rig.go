@@ -205,7 +205,11 @@ func DriveWritesOf(statement string) ([]string, bool) {
 
 var continuedIssueLists = []string{"GET /api/v2/issues", "GET /api/v2/projects/{key}/issues"}
 
-func ReadMayWrite(row, verb, table, statement string) bool {
+var gitHubSnippetReads = []string{
+	"GET /api/v1/repositories/{owner}/{repo}/snippet", "GET /api/v2/repositories/{owner}/{repo}/snippet", "GET /api/v2/snippets",
+}
+
+func readMayWrite(row, verb, table, statement string) bool {
 	switch table {
 	case "dpop_proofs", "session_owners", "agent_sessions", "text_trees", "route_roster", "event_horizon", "search_records":
 		return verb == "insert"
@@ -215,9 +219,13 @@ func ReadMayWrite(row, verb, table, statement string) bool {
 		return verb == "update" && refreshUpdate.MatchString(statement)
 	case "github_rate_limits":
 		return true
+	case "github_send_allowances":
+		return verb == "insert" || verb == "update" || verb == "delete"
 	case "github_repository_generations", "github_repository_visibility", "github_reader_proofs",
-		"github_read_claims", "github_snippet_files", "github_snippet_refs":
+		"github_snippet_files", "github_snippet_refs":
 		return true
+	case "duty_holds":
+		return slices.Contains(gitHubSnippetReads, row)
 	case "doc_updates":
 		return verb == "update" || verb == "delete"
 	case "doc_compaction_owed":
@@ -249,7 +257,7 @@ func RequireReadsWrites(t *testing.T, row, what string, statements []DrivenState
 		for _, write := range statement.Writes {
 			written = append(written, write)
 			verb, table, _ := strings.Cut(write, " ")
-			if !ReadMayWrite(row, verb, table, statement.Sql) {
+			if !readMayWrite(row, verb, table, statement.Sql) {
 				t.Errorf("%s: the window holds %s %s, which a read may not write: %s", what, verb, table, oneLine(statement.Sql))
 			}
 		}

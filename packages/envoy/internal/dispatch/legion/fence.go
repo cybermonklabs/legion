@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -55,17 +55,6 @@ const (
 	FenceActivationKey       int32 = 0
 )
 
-// The SQLSTATEs with which the trigger of migration 20261208055908 refuses the registration of a
-// process of a build that does not check the fence (one that registered no row in
-// server_process_fence_protocols at 1), in the class LF, which none of PostgreSQL's takes:
-// SQLStateActivationIsolation for one at an isolation level other than read committed, whatever
-// the fences, and SQLStateActivationBesideAFence for one while any fence stands, its message naming
-// the first fence by project.
-const (
-	SQLStateActivationIsolation    = "LF001"
-	SQLStateActivationBesideAFence = "LF002"
-)
-
 // RaiseLockTimeout bounds each lock wait of a raise (RaiseFence): the activation lock, the gate and
 // the fence's row. It is the lock wait Dispatch gives a migration's statements (pgmigrate.LockTimeout,
 // spelled again here). A raise whose wait
@@ -85,6 +74,9 @@ func (e *StaleEpochError) Error() string {
 	return fmt.Sprintf("the Legion fence of %s stands at epoch %d, above this write's epoch %d: a newer daemon leader of the project raised it",
 		e.Project, e.Fence, e.Epoch)
 }
+
+// Is makes a StaleEpochError store.ErrFenceRefused.
+func (e *StaleEpochError) Is(target error) bool { return target == store.ErrFenceRefused }
 
 // ErrFenceIsolation is a daemon write's transaction that wrote at an isolation level other than
 // read committed, where the fence's check cannot hold: its read of the fence would read the
@@ -295,8 +287,7 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 	}
 	hooks.beforeLocks()
 	failed := func(err error) (RaiseResult, error) {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return RaiseResult{Fence: read}, fmt.Errorf("raise the Legion fence of %s to %d: %w: %w", project, epoch, ErrFenceBusy, err)
 		}
 		return RaiseResult{Fence: read}, fmt.Errorf("raise the Legion fence of %s to %d: %w", project, epoch, err)

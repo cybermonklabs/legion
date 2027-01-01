@@ -1,0 +1,84 @@
+import { describe, expect, test } from "bun:test";
+import vectors from "../fixtures/envoy-native/role-pass.json";
+import {
+  decodeRolePassRead,
+  encodeRolePassRead,
+  parseRoleGroupNumber,
+  type RolePassRead,
+  roleGroupNumberText,
+} from "./envoy-native-role-pass";
+
+type Row = Record<string, unknown>;
+
+interface Refusal {
+  readonly name: string;
+  readonly set?: Readonly<Row>;
+  readonly unset?: readonly string[];
+  readonly refusal: string;
+}
+
+const questions = vectors.questions as readonly {
+  readonly name: string;
+  readonly lenient?: boolean;
+  readonly body: Row;
+}[];
+const first = questions[0]?.body as Row;
+
+function changed({ set = {}, unset = [] }: Refusal): string {
+  const record = structuredClone(first);
+  const parent = (path: string): [Row, string] => {
+    const tokens = path.split(".");
+    const key = tokens.pop() as string;
+    return [tokens.reduce((at, token) => at[token] as Row, record), key];
+  };
+  for (const [path, value] of Object.entries(set)) {
+    const [at, key] = parent(path);
+    at[key] = value;
+  }
+  for (const path of unset) {
+    const [at, key] = parent(path);
+    expect(at).toHaveProperty(key);
+    delete at[key];
+  }
+  return JSON.stringify(record);
+}
+
+describe("the question who holds a role, from the role service to a listener", () => {
+  for (const { name, lenient, body } of questions) {
+    test(`is taken and written again: ${name}`, () => {
+      const text = JSON.stringify(body);
+      const question = decodeRolePassRead(text);
+      expect(decodeRolePassRead(new TextEncoder().encode(text))).toEqual(question);
+      const { protocol, ...held } = lenient ? first : body;
+      expect(protocol).toBe(1);
+      expect(question).toEqual(held as unknown as RolePassRead);
+      expect(JSON.parse(encodeRolePassRead(question))).toEqual(lenient ? first : body);
+    });
+  }
+
+  for (const row of vectors.refused as readonly Refusal[]) {
+    test(`is refused for its reason: ${row.name}`, () => {
+      expect(() => decodeRolePassRead(changed(row))).toThrow(row.refusal);
+    });
+  }
+
+  test("is not written for what its decoder refuses", () => {
+    const question = decodeRolePassRead(JSON.stringify(first));
+    expect(() => encodeRolePassRead({ ...question, role: "a.b" })).toThrow("names no role mailbox");
+  });
+});
+
+describe("the number of a group's record on a call that is passed on", () => {
+  for (const row of vectors.group_numbers as readonly { text: string; number?: number }[]) {
+    test(`${JSON.stringify(row.text)} names ${row.number ?? "none"}`, () => {
+      expect(parseRoleGroupNumber(row.text)).toBe(row.number);
+      if (row.number !== undefined) expect(roleGroupNumberText(row.number)).toBe(row.text);
+    });
+  }
+
+  test("is not written for a number that no record has", () => {
+    for (const number of [-1, 0.5, 2 ** 53, Number.NaN]) {
+      expect(() => roleGroupNumberText(number)).toThrow();
+    }
+  });
+});

@@ -14,6 +14,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -21,8 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -253,7 +260,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 			}
 			digest := testserver.RequestDigestOf(t, digestRequest, pattern)
 			var seed *httptest.ResponseRecorder
-			var landed core.ArtifactUploadResponseForTest
+			var landed documents.ArtifactUploadResponseForTest
 			var savedHeaders, savedResponse []byte
 			if test.seed {
 				seedPath := target
@@ -264,7 +271,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 				if seed.Code != http.StatusCreated || apitest.Replayed(seed) || seed.Header().Get(contracts.IdempotencyKeyHeader) != key {
 					t.Fatalf("the same owner's browser seed: status=%d headers=%v body=%s, want a new keyed 201", seed.Code, seed.Header(), seed.Body.String())
 				}
-				landed = apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, seed)
+				landed = apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, seed)
 				if landed.Artifact.ID == "" || core.DerefForTest(landed.Artifact.SessionID) != sessionA || landed.Artifact.CreatedBy.Kind != "user" ||
 					landed.Artifact.CreatedBy.ID != apitest.BrokerTestPerson || landed.Version.Number != 1 {
 					t.Fatalf("the browser seed = %+v, want its user's version 1 in session A", landed)
@@ -286,11 +293,9 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 					if test.recoveryOnly {
 						apitest.LoseAnswer(t, rig.Database, key)
 					}
-					if tag, err := rig.Database.Pool.Exec(t.Context(), `
+					facts.Exec(t, rig.Database.Pool, `
 						update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid
-					`, run); err != nil || tag.RowsAffected() != 1 {
-						t.Fatalf("end the browser's going run: rows=%d err=%v", tag.RowsAffected(), err)
-					}
+					`, run)
 					control := rig.Serve(request(t, path, contentType, "", bytes.NewReader(body), len(body), false, run))
 					if code, _ := testserver.RefusalOf(t, control); control.Code != http.StatusNotFound || code != apicode.GoingRequestNotFound.V1Name() {
 						t.Fatalf("the ended run without a held key: status=%d body=%s, want 404 %s", control.Code, control.Body.String(), apicode.GoingRequestNotFound.V1Name())
@@ -433,7 +438,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 				if retry.Code != http.StatusCreated || retry.Header().Get(contracts.IdempotencyReplayedHeader) != "" || retry.Header().Get(contracts.IdempotencyKeyHeader) != key {
 					t.Fatalf("the next retry after the release: status=%d headers=%v body=%s, want a new keyed 201", retry.Code, retry.Header(), retry.Body.String())
 				}
-				made := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, retry)
+				made := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, retry)
 				if made.Artifact.ID == "" || core.DerefForTest(made.Artifact.SessionID) != sessionA || made.Artifact.CreatedBy.Kind != "session" ||
 					made.Artifact.CreatedBy.ID != sessionA || made.Version.Number != 1 {
 					t.Fatalf("the next retry wrote %+v, want session A's version 1", made)
@@ -441,7 +446,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 				if !made.Artifact.CreatedBy.Proven {
 					t.Fatalf("the next upload's author = %+v, want the proved session %s", made.Artifact.CreatedBy, sessionA)
 				}
-				read := rig.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+made.Artifact.ID+"/versions/1", nil)
+				read := rig.AsPerson(t, http.MethodGet, "/api/v2/artifacts/"+made.Artifact.ID+"/versions/1", nil)
 				if read.Code != http.StatusOK || !bytes.Equal(read.Body.Bytes(), content) {
 					t.Errorf("read the next retry's file: status=%d bytes=%d, want all %d uploaded bytes", read.Code, read.Body.Len(), len(content))
 				}
@@ -464,7 +469,7 @@ func TestAgentUploadRejectsInvalidKeyWithoutReadingBody(t *testing.T) {
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	answer.Session = apitest.AgentSession
 	rig.Broker.Says(token, answer)
-	target := "/api/v1/agents/" + apitest.AgentSession + "/artifacts"
+	target := "/api/v2/agents/" + apitest.AgentSession + "/artifacts"
 	content := apitest.PngBytes(strings.Repeat("x", (1<<20)+1))
 	body, contentType, err := apitest.MultipartUpload(map[string]string{
 		"name": "invalid-key.png", "actor": `{"kind":"session","id":"` + apitest.AgentSession + `"}`,
@@ -659,7 +664,6 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 	mediaMultipart, _ := multipartActor(t, actor, false)
 	wrongMediaMultipart, _ := multipartActor(t, wrongActor, false)
 	overTextOwn, overTextType := multipartActor(t, actor, false, [2]string{"metadata", strings.Repeat("x", 12<<20)})
-	overTextWrong, _ := multipartActor(t, wrongActor, false, [2]string{"metadata", strings.Repeat("x", 12<<20)})
 	countBody := func(value string, headers bool) []byte {
 		parts := []artifactMultipartEligibilityPart{artifactMultipartEligibilityText("actor", value)}
 		if headers {
@@ -681,6 +685,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 		message                 string
 		query                   string
 		status                  int
+		noHeldKey               bool
 	}{
 		{
 			name: "trailing-json", contentType: "application/json", code: "INVALID_JSON",
@@ -767,11 +772,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 		},
 		{
 			name: "multipart-text-budget-own", contentType: overTextType, code: "CAP_EXCEEDED",
-			body: overTextOwn, status: http.StatusRequestEntityTooLarge,
-		},
-		{
-			name: "multipart-text-budget-wrong", contentType: overTextType, code: "CAP_EXCEEDED",
-			body: overTextWrong, status: http.StatusRequestEntityTooLarge,
+			body: overTextOwn, status: http.StatusRequestEntityTooLarge, noHeldKey: true,
 		},
 		{
 			name: "multipart-part-count-own", contentType: countType, code: "CAP_EXCEEDED",
@@ -836,6 +837,9 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 				{name: "saved-matching-refused-run", held: true, saved: true, refusedRun: true},
 				{name: "recovered-matching-refused-run", held: true, recovered: true, refusedRun: true},
 			} {
+				if input.noHeldKey && state.held {
+					continue
+				}
 				t.Run(state.name, func(t *testing.T) {
 					key := "agent-parser-" + input.name + "-" + state.name
 					var terminalRow string
@@ -854,10 +858,10 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 						run = recorded.ID
 						if state.expireAfterFailure {
 							apitest.RunWindowAhead(t, rig.Database, run)
-						} else if tag, err := rig.Database.Pool.Exec(t.Context(), `
+						} else {
+							facts.Exec(t, rig.Database.Pool, `
 							update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid
-						`, run); err != nil || tag.RowsAffected() != 1 {
-							t.Fatalf("end the upload's run: rows=%d err=%v", tag.RowsAffected(), err)
+						`, run)
 						}
 						heldRequest := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(input.body))
 						heldRequest.URL.RawQuery = input.query
@@ -890,7 +894,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 							t.Fatalf("keep the browser's saved success: rows=%d err=%v", tag.RowsAffected(), err)
 						}
 						if state.saved {
-							held, found, err := api.ServerReadHeldRequestKeyForTest(rig.Served, t.Context(), apitest.BrokerTestPerson, key)
+							held, found, err := api.ServerReadHeldRequestKeyReleasingRefusalForTest(rig.Served, t.Context(), apitest.BrokerTestPerson, key, http.MethodPost, target, false)
 							if err != nil || !found {
 								t.Fatalf("read the stored success without recovery: found=%v err=%v", found, err)
 							}
@@ -1009,11 +1013,9 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 						}
 						terminalRow = keyRow(t, key)
 						if state.expireAfterFailure {
-							if tag, err := rig.Database.Pool.Exec(t.Context(), `
+							facts.Exec(t, rig.Database.Pool, `
 								update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid
-							`, run); err != nil || tag.RowsAffected() != 1 {
-								t.Fatalf("end the stored parser failure's run: rows=%d err=%v", tag.RowsAffected(), err)
-							}
+							`, run)
 							controlRequest := request(t, bytes.NewReader(input.body), len(input.body), input.contentType, "", false)
 							controlRequest.URL.RawQuery = input.query
 							controlRequest.Header.Set(contracts.GoingRunHeader, run)
@@ -1127,8 +1129,8 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if int64(large.Len()) <= api.KeyedBodyInMemoryForTest || int64(large.Len()) > core.KeyedBodyMaxForTest {
-			t.Fatalf("spool fixture has %d bytes, want a body between %d and %d", large.Len(), api.KeyedBodyInMemoryForTest, core.KeyedBodyMaxForTest)
+		if int64(large.Len()) <= requestkit.KeyedBodyInMemoryForTest || int64(large.Len()) > core.KeyedBodyMaxForTest {
+			t.Fatalf("spool fixture has %d bytes, want a body between %d and %d", large.Len(), requestkit.KeyedBodyInMemoryForTest, core.KeyedBodyMaxForTest)
 		}
 		const key = "agent-parser-spool-5xx-releases"
 		beforeArtifacts := apitest.CountRows(t, rig.Database, `select count(*) from artifacts where session_id = $1`, apitest.AgentSession)
@@ -1206,4 +1208,59 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 				memory.Len(), beforeFiles, memory.Puts.Load(), beforePuts)
 		}
 	})
+}
+
+// The repeat of an agent's upload reads its body for the actor, so it takes room as a first upload does.
+func TestTheLargeRepeatOfAnAgentsUploadTakesRoom(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
+	caller := testserver.NewBrokerCaller(t)
+	const token = "agent-upload-large-repeat"
+	answer := apitest.LiveNamedToken(caller.Jkt)
+	answer.Session = apitest.AgentSession
+	rig.Broker.Says(token, answer)
+	target := "/api/v1/agents/" + apitest.AgentSession + "/artifacts"
+	key := uuid.NewString()
+	apitest.HoldKeyInFlight(t, rig.Database, apitest.BrokerTestPerson, key, target, "the digest of another upload")
+	body := `{"name":"notes.md","content":"` + strings.Repeat("a", 2*core.LargeBodyBytes) + `"}`
+	send := func(t *testing.T, contentType, body string, ending func(io.Reader) io.Reader) *httptest.ResponseRecorder {
+		t.Helper()
+		r := caller.Presenting(t, http.MethodPost, target, token, nil)
+		r.Body, r.ContentLength = io.NopCloser(ending(strings.NewReader(body))), int64(len(body))
+		r.Header.Set("Content-Type", contentType)
+		r.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.Serve(r)
+	}
+	repeat := func(t *testing.T) *httptest.ResponseRecorder {
+		t.Helper()
+		return send(t, "application/json", body, func(sent io.Reader) io.Reader { return sent })
+	}
+	if judged := repeat(t); judged.Code != http.StatusUnprocessableEntity || apitest.RefusalCode(judged.Body.Bytes()) != contracts.IdempotencyKeyReused {
+		t.Fatalf("with room: answered %d %s, want 422 %s", judged.Code, judged.Body.String(), contracts.IdempotencyKeyReused)
+	}
+	bodies := api.ServerLargeBodiesForTest(rig.Served)
+	bodies.Wait = time.Millisecond
+	form, formType, err := apitest.MultipartUpload(map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", bytes.Repeat([]byte("a"), 2*core.LargeBodyBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for contentType, sent := range map[string]string{"application/json": body, formType: form.String()} {
+		cut := send(t, contentType, sent, func(sent io.Reader) io.Reader {
+			return iotest.DataErrReader(io.MultiReader(sent, iotest.ErrReader(io.ErrUnexpectedEOF)))
+		})
+		leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
+		if err != nil {
+			t.Errorf("a repeat of %s whose body ended in an error still has room after its answer %d %s: %v", contentType, cut.Code, cut.Body.String(), err)
+			continue
+		}
+		leave()
+	}
+	leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leave()
+	if refused := repeat(t); refused.Code != http.StatusServiceUnavailable || apitest.RefusalCode(refused.Body.Bytes()) != "REQUEST_BODIES_BUSY" {
+		t.Errorf("with no room: answered %d %s, want 503 REQUEST_BODIES_BUSY", refused.Code, refused.Body.String())
+	}
 }

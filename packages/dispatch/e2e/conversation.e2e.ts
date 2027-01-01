@@ -134,8 +134,9 @@ test("Conversation owns the route, lists one card per message newest first, and 
     await expect(tabs.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
     await tabs.getByRole("tab", { name: "Conversation" }).focus();
     await page.keyboard.press("ArrowLeft");
-    await expect(tabs.getByRole("tab", { name: "Plan", selected: true })).toBeFocused();
-    await expect(page.getByRole("tabpanel", { name: "Plan" })).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(tabs.getByRole("tab", { name: "Dashboard", selected: true })).toBeFocused();
+    await expect(page.getByRole("tabpanel", { name: "Dashboard" })).toBeVisible();
 
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
@@ -150,7 +151,10 @@ test("Conversation owns the route, lists one card per message newest first, and 
     await expect(cards.first()).toContainText("From a disconnected agent");
     await expect(cards.last()).toContainText("First bold line");
     await expect(turn(page, "First bold line").locator("strong")).toHaveText("bold");
-    await expect(turn(page, "const x = 1;").locator("pre code")).toContainText("const x = 1;");
+    const code = turn(page, "const x = 1;").locator("pre code");
+    await expect(code).toContainText("const x = 1;");
+    await expect(code).toHaveCSS("font-size", "12px");
+    await expect(code.locator("..")).toHaveCSS("line-height", "20px");
     await expect(turn(page, "First bold line")).toContainText("Planner (e2e)");
     await expect(turn(page, "From a disconnected agent")).toContainText("session:ghost-se…");
 
@@ -339,7 +343,7 @@ test("a decided suggestion whose thread could not be read again says so once, an
     await rejectSuggestion(suggestion.id, { login: "bob" });
     reads = "refused";
     await accept.press("Enter");
-    const failed = page.getByText("Could not load the comments.");
+    const failed = page.getByText("Could not refresh the comments. Showing what was last loaded.");
     await expect(failed).toBeVisible({ timeout: 30_000 });
     await expect(failed, "one failed read is said once").toHaveCount(1);
     await expect(accept, "a decided suggestion offers no Accept, read or not").toHaveCount(0);
@@ -353,7 +357,7 @@ test("a decided suggestion whose thread could not be read again says so once, an
     ).toBe("bob");
 
     reads = "held";
-    const retry = conversation.getByRole("button", { exact: true, name: "Retry" });
+    const retry = conversation.getByRole("button", { name: "Retry loading the comments" });
     await retry.press("Enter");
     await expect(retry).toHaveAttribute("aria-disabled", "true");
     await expect(retry).toBeFocused();
@@ -368,6 +372,59 @@ test("a decided suggestion whose thread could not be read again says so once, an
       .getByRole("button", { name: "Expand thread" })
       .click();
     await expect(card.getByText(/^Rejected by bob/)).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the refresh fails through every attempt the page makes at it.
+test("a refresh of the messages that failed says so beside the old rows, and its keyboard Retry brings the new one", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Messages that could not be read" });
+  await createMessage(issue.key, { body: "Read before the fault" }, agent);
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    let reads: "answered" | "refused" | "held" = "answered";
+    const gate = Promise.withResolvers<void>();
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${issue.key}/messages`,
+      async (route) => {
+        if (route.request().method() !== "GET" || reads === "answered") return route.fallback();
+        if (reads === "refused") {
+          return route.fulfill({ json: { code: "UNAVAILABLE", error: "down" }, status: 503 });
+        }
+        await gate.promise;
+        return route.fallback();
+      }
+    );
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expect(turn(page, "Read before the fault")).toBeVisible();
+    reads = "refused";
+    await createMessage(issue.key, { body: "Sent during the fault" }, agent);
+    const conversation = page.getByRole("region", { name: "Conversation" });
+    const failed = conversation.getByText(
+      "Could not refresh the messages. Showing what was last loaded."
+    );
+    await expect(failed).toBeVisible({ timeout: 30_000 });
+    await expect(turn(page, "Read before the fault")).toBeVisible();
+    await expect(turn(page, "Sent during the fault")).toHaveCount(0);
+
+    reads = "held";
+    const retry = conversation.getByRole("button", { name: "Retry loading the messages" });
+    await retry.press("Enter");
+    await expect(retry).toHaveAttribute("aria-disabled", "true");
+    await expect(retry).toBeFocused();
+    gate.resolve();
+    await expect(turn(page, "Sent during the fault")).toBeVisible();
+    await expect(failed).toHaveCount(0);
+    await expect(
+      conversation.locator(":focus"),
+      "the focus stays in the Conversation once Retry goes"
+    ).toHaveCount(1);
   } finally {
     await alice.close();
   }
@@ -809,7 +866,9 @@ test("a retracted ask takes a reply in its thread, drawn under the ask", async (
     const writeReply = askTurn.getByRole("button", { exact: true, name: "Write a reply" });
     await expect(writeReply).toBeVisible();
     await writeReply.click();
-    await askTurn.getByRole("textbox", { name: "Reply" }).fill("Noted. What replaced it?");
+    await askTurn
+      .getByRole("textbox", { name: "Reply" })
+      .pressSequentially("Noted. What replaced it?");
     await askTurn.getByRole("button", { exact: true, name: "Reply" }).click();
 
     const replies = askTurn.getByRole("region", { name: "Replies" }).locator("li");
@@ -1024,6 +1083,70 @@ async function toConversationEnd(page: Page): Promise<void> {
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await expect(page.getByTestId("jump-to-latest")).toBeVisible();
 }
+
+const WIDE = { height: 900, width: 1440 };
+const DRAFT = "A draft that nobody has sent";
+
+// SLOW(>=2s): forty messages seeded one at a time, then the button pressed six times at three widths.
+test("Jump to latest puts the focus on the newest message, in sight, at every width and by key, click and touch, and the next Enter neither filters nor sends the draft @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const key = await seedLongConversation();
+  const alice = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await alice.newPage();
+    const sent: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.url().includes(`/issues/${key}/`)) {
+        sent.push(request.url());
+      }
+    });
+    await page.goto(`/issues/${key}/conversation`);
+    const newest = turn(page, "Long conversation message 40");
+    await expect(newest).toBeVisible();
+    const draft = page
+      .getByRole("form", { name: "Comment composer" })
+      .getByRole("textbox", { name: "Comment" });
+    await draft.fill(DRAFT);
+    const jump = page.getByTestId("jump-to-latest");
+    const turns = page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li");
+
+    for (const { high, press, size } of [
+      { high: "28px", press: "Enter", size: WIDE },
+      { high: "28px", press: "Space", size: WIDE },
+      { high: "28px", press: "a click", size: WIDE },
+      { high: "44px", press: "Enter", size: { height: 900, width: 900 } },
+      { high: "44px", press: "Enter", size: PHONE_SIZE },
+      { high: "44px", press: "a tap", size: PHONE_SIZE },
+    ] as const) {
+      const at = `after ${press} at ${size.width} px`;
+      await resizeTo(page, size);
+      await toConversationEnd(page);
+      await expect.soft(jump).toHaveCSS("height", high);
+      if (press === "a click") await jump.click();
+      else if (press === "a tap") await jump.tap();
+      else await jump.press(press);
+      await expect(jump).toHaveCount(0);
+      await expect(newest, `the focus ${at}`).toBeFocused();
+      const seen = await newest.getByText("Long conversation message 40").evaluate((words) => {
+        const box = words.getBoundingClientRect();
+        return words.contains(
+          document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+        );
+      });
+      expect(seen, `the newest message lies in sight and under nothing ${at}`).toBe(true);
+
+      await page.keyboard.press("Enter");
+      await expect(newest, `the focus after one more Enter, ${at}`).toBeFocused();
+      await expect(turns, `the messages after one more Enter, ${at}`).toHaveCount(40);
+      await expect(draft, `the draft after one more Enter, ${at}`).toHaveValue(DRAFT);
+      expect(sent, `what was sent by one more Enter, ${at}`).toEqual([]);
+    }
+  } finally {
+    await alice.close();
+  }
+});
 
 // SLOW(>=2s): forty messages seeded one at a time, and the tab read at five widths and a phone's
 test("Jump to latest stands inside the Conversation's column, clear of the margin and its collapsed rail, at every width", async ({

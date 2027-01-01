@@ -1,0 +1,14 @@
+kind: Added
+body: >-
+  `LEGION_GH_KEYED_EVENTS=1`, off by default, makes `legion gh` look for the comment or workflow
+  run of an interrupted keyed write by waiting with `legion events wait` for GitHub's event that
+  carries the attempt's key, in place of reading GitHub every 5 seconds for up to 3 minutes. On
+  such an event the relay reads GitHub once; with none by the 3-minute bound, it reads once at the
+  bound. A read that is no answer is made again 5 seconds after it ends, until the reads and the
+  gaps between them have taken as long as the 5-second loop had left when the look started. The
+  relay starts `legion events wait` only where its binary has that command; with no such command,
+  or a wait that fails, it reads every 5 seconds as with the flag off, so it never posts again where
+  that loop would not.
+time: 2027-01-01T00:29:30Z
+custom:
+    Issue: INFRA-3663

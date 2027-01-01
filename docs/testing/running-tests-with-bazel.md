@@ -11,6 +11,15 @@ bazel run //:gazelle                                               # refresh Go 
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target, and the Go test name lists (bazel/go/go_name_lists.py)
 ```
 
+A Go test that sets `shards` is one target for each part, and its plain name runs the first part alone.
+`//packages/envoy/internal/dispatch/delivery:delivery_test` is one part of 32, so its green says nothing about the other 31.
+To run every part of a test:
+
+```sh
+target=//packages/envoy/internal/dispatch/delivery:delivery_test
+bazel test $(bazel query "filter('^$target(_shard_[0-9]+)?\$', ${target%:*}:all)")
+```
+
 Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a named Go test on the build cluster, including tests that need private inputs, unpushed commits or the worker image.
 
 For a named Dispatch API test with its Bazel PostgreSQL fixture, use [the launcher's API test command](gos-package-deadline.md).
@@ -19,7 +28,11 @@ The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes.
 On a pull request it tests the head merged into its base branch, and runs the small, non-manual tests of each changed Bazel package that the comparison base's `.github/scripts/ci-required.py` selects.
 On a staging push it builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
 On a pull request, the selector also lists the checks that `CONTRIBUTING.md`, under "Pull requests and merging", says it adds to every pull request.
-Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
+The `Main cache` workflow runs on pushes to `main`, where a newer push can replace a run that waits.
+It builds the targets that the changes reach since the newest passing run on its first-parent history that has the test inventory's inputs, and runs their small tests.
+It selects all targets instead when it finds no such run, when that run's commit has no `MODULE.bazel` or another Bazel version, or when the changes touch shared Bazel configuration.
+The shards of the tests in the runner-bound list of `.github/scripts/ci-larger-parts.py` run at every size.
+Separately, the deployment runs [the full suite](../deployment.md#the-full-run-of-main) on `main`.
 Bazel reuses results where every declared input matches.
 By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
 With `--nosandbox_default_allow_network`, `linux-sandbox` gives actions without `requires-network` only loopback, so they cannot reach external nameservers listed in `/etc/resolv.conf`.
@@ -91,8 +104,7 @@ A Bazel at another version is not there and cannot be downloaded there:
 set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`packages/daemon/internal/prompts/roles/pod.md`).
 
-The deployment runs all tests of `main` without a cached test result at least once in each seven days, and alerts if a week had no complete run.
-That run leaves out the targets tagged `ci-excluded`; its records are in the deployment's private storage.
+[The deployment's full run](../deployment.md#the-full-run-of-main) says when it runs `main` with no cached test results.
 To run the suite without cached results by hand on a native build pod, use `legion-remote-test.sh --ref <commit> --class build-nosandbox --cpus <n> --mem <limit> --artifacts /work/mainwatch --keep-job --script bazel/full-suite.sh`.
 The script passes the pod's cgroup CPU quota and 67% of its memory limit to Bazel.
 It stops if the limits are missing or unlimited.
@@ -101,6 +113,12 @@ Give it an explicit Bazel label to test the invocation without running the whole
 For a `legion-remote-test.sh --bazel` run of about 200 labels, pass `--work-disk 160Gi`.
 A build that fills the default 48 GiB loses the pod and every result in it.
 To cancel a run, send SIGTERM to the tool's own process and wait for its line `deleted job`: without that line the Job can go on in the cluster.
+
+A `legion-remote-test.sh --bazel` Job does not set `GITHUB_ACTIONS`, and some rows skip, or want another result, where it is not `true`.
+So a target can pass in a Job and fail in `ci`.
+For a few labels, use `test-target.yaml` ([Run exact Bazel test labels at a fixed commit](../deployment.md#run-exact-bazel-test-labels-at-a-fixed-commit)).
+For many, run the Job on a scratch commit whose `.bazelrc` says `--test_env=CI=true` and `--test_env=GITHUB_ACTIONS=true` in `build:ci-test-env`; push it to a backup ref, and never merge it.
+A row that then fails and names a missing program or kernel feature shows what the Job lacks, not a fault of the change.
 
 ## How many tests an edit reruns
 
@@ -130,7 +148,7 @@ For a rename or move, remove the old row and use `from` to name `[old_public_tar
 A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count.
 Work done by a Go subtest counts toward its parent.
 After the top-level test function returns, the check excludes waits for a `-test.parallel` slot when it can tell that no subtest is running.
-For a Dispatch test process slot, the check subtracts the measured time in which every running test of the case was waiting in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests and the case-cap fixture), and names that wait with the seconds left.
+For a Dispatch test process slot, and for a template that `storetest` makes beside the tests (`storetest.RunBesideFrom`), the check subtracts the measured time in which every running test of the case was waiting in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests, `storetest` and the case-cap fixture), and names that wait with the seconds left.
 A parent outside `slotwait.ForSlot` counts as waiting only after a parallel subtest that the converter can identify as its child starts.
 The check can still charge some queue time when Go's reported duration does not show which part was process waiting and which part was work.
 Work the test starts in other goroutines or processes can continue during either kind of wait without being counted.

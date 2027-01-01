@@ -12,6 +12,12 @@ const HeartbeatVerb = "heartbeat"
 // Generated from ENVOY_READ_SERVICE_KEY.
 const ReadServiceKey = "_read_service"
 
+// ListenersKey is the key beside ReadServiceKey that the listeners of a stack share. Each one that serves
+// sessions writes a ReadServiceRecord there while it runs and reaches the store, also with no session, so
+// their stop shows beside a read service that goes on writing. The listener beside Dispatch serves none
+// and writes none. Generated from ENVOY_LISTENERS_KEY.
+const ListenersKey = "_listeners"
+
 // ReadServiceProtocol is the version that the record carries. Generated from
 // ENVOY_READ_SERVICE_PROTOCOL.
 const ReadServiceProtocol = 1

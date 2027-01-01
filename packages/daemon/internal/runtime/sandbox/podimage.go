@@ -150,8 +150,10 @@ func (r *Runtime) IssuePod(issue string) (string, bool) {
 }
 
 // IssuePodProcess reports whether the original Pod is absent, available, or still present but unavailable.
+// It reports unread while the list or watch of the Sandbox or pod store has failed: the store may then hold
+// a pod that has changed since.
 func (r *Runtime) IssuePodProcess(issue, podUID string) runtime.IssuePodProcessState {
-	if podUID == "" {
+	if podUID == "" || r.sandboxFeed.check() != nil || r.podFeed.check() != nil {
 		return runtime.IssuePodProcessUnread
 	}
 	pod, read := r.ownedIssuePod(issue)

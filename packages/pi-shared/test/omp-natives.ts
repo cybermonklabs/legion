@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { type BigIntStats, closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import {
   chmod,
   copyFile,
+  type FileHandle,
   link,
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   realpath,
@@ -476,29 +478,166 @@ async function readBinary(
 }
 
 const wrapperMarker = Buffer.from("#!/bin/sh\n# agent-session omp wrapper:");
+const compiledHeads = ["7f454c46", "feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe"];
+const noFollowRead = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const O_PATH = 0o10000000;
 
-async function resolveBinary(binary: string): Promise<string> {
+type BackingStage = "lstat" | "identity" | "held" | "read" | "final";
+
+export const backingStages: {
+  observe?: (
+    stage: BackingStage,
+    backing: string,
+    detail?: { snap: BigIntStats; held: BigIntStats }
+  ) => void | Promise<void>;
+  openData?: (fd: number, backing: string) => Promise<FileHandle>;
+} = {};
+
+// A failed reopen names the file the descriptor holds, not the /proc path it opens.
+export function reopenHeld(fd: number, backing: string): Promise<FileHandle> {
+  return open(`/proc/self/fd/${fd}`, constants.O_RDONLY | constants.O_NONBLOCK).catch(
+    (error: NodeJS.ErrnoException) => {
+      const failure = new Error(`cannot open ${backing} to read it: ${error.code}`, {
+        cause: error,
+      });
+      throw Object.assign(failure, { code: error.code, path: backing });
+    }
+  );
+}
+
+export function sameIdentity(
+  left: { dev: bigint; ino: bigint },
+  right: { dev: bigint; ino: bigint }
+): boolean {
+  return left.dev === right.dev && left.ino === right.ino;
+}
+
+export async function resolveBinary(binary: string): Promise<string> {
   const resolved = await realpath(binary);
   if (path.basename(resolved) !== "omp") return resolved;
-  const wrapper = await stat(resolved);
-  if (!wrapper.isFile()) throw new Error(`OMP entry ${resolved} is not a regular file`);
-  const header = Buffer.from(await Bun.file(resolved).slice(0, wrapperMarker.length).arrayBuffer());
-  if (!header.equals(wrapperMarker)) return resolved;
-  const backing = `${resolved}.real`;
+  const entry = await open(resolved, noFollowRead);
+  let wrapper: BigIntStats;
+  try {
+    wrapper = await entry.stat({ bigint: true });
+    if (!wrapper.isFile()) throw new Error(`OMP entry ${resolved} is not a regular file`);
+    const header = Buffer.alloc(wrapperMarker.length);
+    const { bytesRead } = await entry.read(header, 0, header.length, 0);
+    if (bytesRead !== wrapperMarker.length || !header.equals(wrapperMarker)) return resolved;
+  } finally {
+    await entry.close();
+  }
+  const runs = `${resolved}.real`;
+  if (await inspectBacking(resolved, wrapper, runs, true)) return runs;
+  const beside = path.join(await realpath(path.dirname(binary)), "omp.real");
+  if (beside !== runs && (await inspectBacking(resolved, wrapper, beside, false))) return beside;
+  throw new Error(
+    `installed OMP wrapper ${resolved} runs ${runs}, which is not a compiled executable, and the entry ${binary} has no compiled omp.real beside it`
+  );
+}
+
+async function inspectBacking(
+  resolved: string,
+  wrapper: BigIntStats,
+  backing: string,
+  legacy: boolean
+): Promise<boolean> {
   const refusal = `installed OMP wrapper ${resolved} must name a regular executable of the same owner at ${backing}`;
-  const real = await lstat(backing).catch((error: Error) => {
+  const snap = await lstat(backing, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (!legacy && error.code === "ENOENT") return undefined;
     throw new Error(`${refusal}: ${error.message}`, { cause: error });
   });
+  if (snap === undefined) return false;
+  await backingStages.observe?.("lstat", backing);
+  checkBackingOwner(wrapper, snap, refusal);
+  const linux = process.platform === "linux";
+  const descriptor = await open(
+    backing,
+    linux ? O_PATH | constants.O_NOFOLLOW : noFollowRead
+  ).catch(async (error: NodeJS.ErrnoException) => {
+    if (error.code !== "ELOOP") throw error;
+    throw replacedBacking(resolved, backing, snap, await currentBacking(backing));
+  });
+  try {
+    const held = await descriptor.stat({ bigint: true });
+    await backingStages.observe?.("identity", backing, { snap, held });
+    if (!held.isFile() || !sameIdentity(snap, held)) {
+      throw replacedBacking(resolved, backing, snap, held);
+    }
+    checkBackingOwner(wrapper, held, refusal);
+    await backingStages.observe?.("held", backing);
+    let data: FileHandle | undefined;
+    let selected = false;
+    try {
+      const dataOpen =
+        backingStages.openData ?? (linux ? reopenHeld : () => Promise.resolve(descriptor));
+      data = await dataOpen(descriptor.fd, backing);
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (!legacy || (code !== "EACCES" && code !== "EPERM") || !executeOnly(held)) throw error;
+      selected = true;
+    }
+    if (data !== undefined) {
+      try {
+        await backingStages.observe?.("read", backing);
+        const head = Buffer.alloc(4);
+        const { bytesRead } = await data.read(head, 0, head.length, 0);
+        selected = bytesRead === head.length && compiledHeads.includes(head.toString("hex"));
+      } finally {
+        if (data !== descriptor) await data.close();
+      }
+    }
+    await backingStages.observe?.("final", backing);
+    const current = await currentBacking(backing);
+    if (current === undefined || !sameIdentity(snap, current)) {
+      throw replacedBacking(resolved, backing, snap, current);
+    }
+    return selected;
+  } finally {
+    await descriptor.close();
+  }
+}
+
+function checkBackingOwner(wrapper: BigIntStats, backing: BigIntStats, refusal: string): void {
   if (
-    wrapper.uid !== real.uid ||
-    (wrapper.mode & 0o022) !== 0 ||
-    (real.mode & 0o022) !== 0 ||
-    !real.isFile() ||
-    (real.mode & 0o111) === 0
+    wrapper.uid !== backing.uid ||
+    (wrapper.mode & 0o022n) !== 0n ||
+    (backing.mode & 0o022n) !== 0n ||
+    !backing.isFile() ||
+    (backing.mode & 0o111n) === 0n
   ) {
     throw new Error(`${refusal}; neither file may be group- or world-writable`);
   }
-  return backing;
+}
+
+async function currentBacking(path: string): Promise<BigIntStats | undefined> {
+  return lstat(path, { bigint: true }).catch(() => undefined);
+}
+
+function replacedBacking(
+  resolved: string,
+  backing: string,
+  original: BigIntStats,
+  current: BigIntStats | undefined
+): Error {
+  const before = `device ${original.dev} inode ${original.ino}`;
+  const prefix = `installed OMP wrapper ${resolved} names ${backing}, which changed while it was checked: it was ${before}`;
+  if (current === undefined) return new Error(`${prefix} and could not be read again`);
+  const type = current.isFile() ? "file" : `mode ${(current.mode & 0o170000n).toString(8)}`;
+  return new Error(`${prefix} and is now ${type} device ${current.dev} inode ${current.ino}`);
+}
+
+function executeOnly(file: BigIntStats): boolean {
+  const uid = process.geteuid?.();
+  const gid = process.getegid?.();
+  if (uid === undefined || gid === undefined || uid === 0) return false;
+  const belongs = Number(file.gid);
+  const shift =
+    BigInt(uid) === file.uid
+      ? 6n
+      : gid === belongs || process.getgroups?.().includes(belongs)
+        ? 3n
+        : 0n;
+  return ((file.mode >> shift) & 0o5n) === 0o1n;
 }
 
 export async function holdLock(lockFile: string): Promise<() => Promise<void>> {

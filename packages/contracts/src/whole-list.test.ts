@@ -68,6 +68,20 @@ test.each([
   }
 );
 
+test("a row that joins between the count and the rows of a full page is not lost", async () => {
+  const counted = named(0, WHOLE_LIST_PAGE);
+  const joined = [added, ...counted];
+  const offsets: number[] = [];
+  const readPage = async ({ limit, offset }: { limit: number; offset: number }) => {
+    offsets.push(offset);
+    const { length: total } = offsets.length === 1 ? counted : joined;
+    return { items: joined.slice(offset, offset + limit), total };
+  };
+
+  expect(await everyRow(readPage, idOf, KEPT_CHANGING)).toEqual(joined);
+  expect(offsets).toEqual(TWO_READINGS);
+});
+
 test("a list that changes during each of three readings is an error in the caller's words, not a short list", async () => {
   let pages = 0;
   const readPage = async ({ limit, offset }: { limit: number; offset: number }) => {

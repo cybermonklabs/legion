@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -522,7 +522,7 @@
+ 			pos.unread, pos.looked, pos.read = 0, true, append(pos.read, read...)
+ 			if len(read) > 0 {
+ 				last := read[len(read)-1]
+-				pos.unread, pos.looked = last.Before, !last.proves(req)
++				pos.unread, pos.looked = last.Before, true
+ 			}
+ 			continue
+ 		}

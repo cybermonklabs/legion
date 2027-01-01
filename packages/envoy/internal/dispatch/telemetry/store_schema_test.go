@@ -253,6 +253,12 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 // of rows would miss a version applied twice. The target's store holds the versions older than its
 // cutoff, so the runners race over the newer ones, at least two, so that a runner that holds the key
 // for its first version only and applies the next without it shows too.
+//
+// The tests of the migration runner start from clickhouse_before_public_views_events_quota, one test
+// to a target, and apply the migrations that its store lacks, the two newest when it was set. Each
+// new migration adds its own time to theirs: when they apply more than about five, move their cutoff
+// forward, and leave at least two to apply, so that the two runners race over more than one version
+// and the runner that loses its key after its first version leaves at least one to the other.
 func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
@@ -362,8 +368,11 @@ func runTwo(t *testing.T, client *telemetry.Client) int {
 // through its public view; the prerequisite edges migration's records and waits, which it reads
 // only as edges through issue_blocked_by_edges_public; the step and repository CI views, each of
 // which it reads through its public view, and their inputs; the review rounds' table and view, the
-// view of which it reads through its public view; and Dispatch's views (dispatchReadViews), each
-// read through its public view too. events.github_rate's malformed count,
+// view of which it reads through its public view; Dispatch's views (dispatchReadViews), each
+// read through its public view too; the views of one snapshot of a stored table
+// (oneSnapshotViews), which legion_dispatch_reader reads; and the delivery ledger's tables and
+// views (deliveryLedgerObjects), which name every repository's runs and no project, and whose
+// readers' views their own logins will read. events.github_rate's malformed count,
 // events.github_rate_malformed, names no project, and legion_reader reads it.
 var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
@@ -374,12 +383,15 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"state_unknown_intervals", "pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary",
 	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves", "pull_request_reviews"}, timelineViews,
 	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects,
-	storedBlockerObjects)
+	storedBlockerObjects, oneSnapshotViews, deliveryLedgerObjects)
 
 var storedCIObjects = []string{"issue_ci_rows", "pull_request_heads_of", "issue_ci_run_attempts_of", "issue_ci_jobs_of", "issue_ci_runs_of",
 	"issue_ci_summary_of", "issue_design_gate_holds_of", "stored_visit_segments", "visit_segment_rows"}
 
 var storedBlockerObjects = []string{"issue_blocker_waits_rules", "issue_blocked_by_edges_rules", "issue_blocker_wait_rows", "issue_blocked_by_edge_rows"}
+
+var oneSnapshotViews = []string{"issue_root_paths_of_snapshot", "first_starts_of_snapshot", "first_starts_public_of_snapshot",
+	"issue_blocker_waits_of_snapshot", "issue_blocked_by_edges_of_snapshot", "issue_blocked_by_edges_public_of_snapshot"}
 
 // timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, of the
 // tree migration, 20261222030200_tree_facts, the visit versions of
@@ -426,10 +438,11 @@ var reviewRoundsViews = []string{"review_rounds"}
 var dispatchReadViews = []string{"issue_segment_figures", "issue_stage_figures", "project_ci_runs", "project_ci_jobs", "project_lead_times"}
 
 // sampleValues stand for a parameterized view's parameter, by its type: a read of the view with
-// them reads no issue, as no project is named NONE, and no repository, as none is named NONE-%.
+// them reads no issue, as no project is named NONE, no repository, as none is named NONE-%, and no
+// snapshot, as none has the id NONE.
 var sampleValues = map[string]string{"String": "'NONE-%'", "DateTime64(3, 'UTC')": "'2026-01-01 00:00:00'",
 	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'", "Array(String)": "['ci-ok']",
-	"Array(Tuple(String, String))": "[('NONE', 'NONE-%')]"}
+	"Array(Tuple(String, String))": "[('NONE', 'NONE-%')]", "Tuple(DateTime64(3, 'UTC'), String)": "('2026-01-01 00:00:00', 'NONE')"}
 
 // viewParameter is a parameter of a parameterized view of the store, as system.tables lists it
 // (parameterized_view_parameters): the view, the parameter's name and its type.
@@ -756,7 +769,9 @@ func privateRowsSeen(t *testing.T, store *telemetrytest.Store) int {
 // and events.bus_freshness counts, for the dispatch lane, PB's rows alone, with PB's newest
 // written_at, though PV's rows were written later. An event of PB's issue whose reason was given on
 // an issue of PV is left out, also when the event was stored without that reason because it was too
-// large to send, and one whose reason was given on an issue of PB is not.
+// large to send, and one whose reason was given on an issue of PB is not. A result.superseded that
+// repeats a commit, as an earlier build stored it, is left out; one without a commit is not, and
+// neither is the result.recorded of an issue of PB.
 // legion_reader's own condition runs on no row left out: a cast that fails on the private reason
 // alone fails on nothing. Controls: with the view's rule in WHERE that cast prints the reason in its
 // error; and dispatch_events_public rewritten without its visibility filter shows legion_reader PV's
@@ -784,6 +799,9 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 		dispatchEvent(t, 9106, "PB", "PB-1", "issue.updated", reasoned("own words", "", "")),
 		dispatchEvent(t, 9107, "PB", "PB-1", "issue.updated", reasoned("", "rank", "PV-1")),
 		dispatchEvent(t, 9108, "PB", "PB-1", "issue.closed", reasoned("", "status", "PV-1")),
+		dispatchEvent(t, 9109, "PB", "PB-1", "result.superseded", map[string]any{"result_id": "r-3", "supersedes": "r-2", "check_block_id": "c-close", "commit_sha": strings.Repeat("a", 40)}),
+		dispatchEvent(t, 9110, "PB", "PB-1", "result.superseded", map[string]any{"result_id": "r-3", "supersedes": "r-2", "check_block_id": "c-close"}),
+		dispatchEvent(t, 9111, "PB", "PB-1", "result.recorded", map[string]any{"result_id": "r-3", "issue": "PB-1", "check_issue": "PB-1", "check_block_id": "c-close", "commit_sha": strings.Repeat("a", 40)}),
 	} {
 		telemetrytest.Direct(t, store, publish)
 	}
@@ -824,6 +842,13 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 	if seen := store.Query(t, telemetrytest.Reader, fmt.Sprintf(moves, "dispatch_events_public")); seen != "9105,9106,9107" {
 		t.Errorf("legion_reader reads events %s of PB-1, want 9105,9106,9107: 9103, 9104 and 9108 name private PV-1, whose reason they carry or left out", seen)
 	}
+	const results = "SELECT arrayStringConcat(arraySort(groupUniqArray(toString(event_id))), ',') FROM events.%s WHERE event_id BETWEEN 9109 AND 9111"
+	if stored := store.Query(t, telemetrytest.Admin, fmt.Sprintf(results, "dispatch_events")); stored != "9109,9110,9111" {
+		t.Fatalf("events.dispatch_events holds %s of the three result events of PB-1, want each", stored)
+	}
+	if seen := store.Query(t, telemetrytest.Reader, fmt.Sprintf(results, "dispatch_events_public")); seen != "9110,9111" {
+		t.Errorf("legion_reader reads result events %s of PB-1, want 9110,9111: 9109 is a result.superseded that repeats a commit", seen)
+	}
 	castPrivateReason := func() error {
 		_, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events.dispatch_events_public WHERE toUInt32(if(position(JSONExtractString(payload, 'reason'), 'private') > 0, JSONExtractString(payload, 'reason'), '0')) = 1")
 		return err
@@ -838,9 +863,9 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 	restore()
 
 	// The freshness of the dispatch lane, as legion_reader reads it, is PB's rows alone, without
-	// the three whose reason was given on PV-1.
+	// the three whose reason was given on PV-1 and the result.superseded that repeats a commit.
 	freshness := store.Query(t, telemetrytest.Reader, "SELECT sum(row_count), toString(max(newest_written_at)) FROM events.bus_freshness WHERE stream = 'ENVOY_NOTIFICATIONS' AND lane = 'dispatch'")
-	public := store.Query(t, telemetrytest.Admin, "SELECT count(), toString(max(written_at)) FROM (SELECT written_at FROM events.dispatch_events WHERE project_key = 'PB' AND event_id NOT IN (9103, 9104, 9108) UNION ALL SELECT written_at FROM events.dispatch_records WHERE project_key = 'PB')")
+	public := store.Query(t, telemetrytest.Admin, "SELECT count(), toString(max(written_at)) FROM (SELECT written_at FROM events.dispatch_events WHERE project_key = 'PB' AND event_id NOT IN (9103, 9104, 9108, 9109) UNION ALL SELECT written_at FROM events.dispatch_records WHERE project_key = 'PB')")
 	if freshness != public || strings.HasPrefix(freshness, "0\t") {
 		t.Errorf("events.bus_freshness gives the dispatch lane %q (rows, newest written_at), want PB's rows that legion_reader may see alone, %q", freshness, public)
 	}
@@ -1032,11 +1057,16 @@ func busInRows(t *testing.T) (string, int) {
 // events.bus. Its one insert into events.bus_in of every case's messages reaches events.bus, each
 // row with one written_at, the store's clock at the insert, and reaches every typed table, through
 // views that insert as their definer; the same insert again is each row again, as a delivery the
-// bus made again must be. The sleep view on events.bus (Store.HoldAcks) still holds the reader's
-// insert, and so its acknowledgement, until the stream delivers the message again, and that second
-// delivery is a row too.
+// bus made again must be. Every materialized view of events, the refreshable ones too, has the schema
+// login as its definer. A view the insert passes through (events.bus_in's, those into the typed
+// tables, those further on) made with neither DEFINER nor SQL SECURITY is stored with no SQL SECURITY
+// and still passes the insert, under no login's right to insert, so the insert's arrival cannot show
+// the missing clause; a refreshable one has its creator as definer. The sleep view on events.bus
+// (Store.HoldAcks) still holds the reader's insert, and so its acknowledgement, until the stream
+// delivers the message again, and that second delivery is a row too.
 // Control: events.bus_in's view given a definer that may not insert into events.bus refuses the
-// same insert (ACCESS_DENIED), so the definer's rights are what carry it.
+// same insert (ACCESS_DENIED), so the definer's rights are what carry it. The control sets the
+// view's definer itself, so the stored definers are read before it.
 func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	store := migratedStore(t)
 	ctx := t.Context()
@@ -1067,6 +1097,25 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 		if rows := count(t, store, "SELECT count() FROM events."+table+" WHERE written_at >= toDateTime64('"+began+"', 3, 'UTC')"); rows == 0 {
 			t.Errorf("events.%s holds no row of legion_bus_writer's insert into events.bus_in", table)
 		}
+	}
+	reached, undefined := map[string]bool{}, []string{}
+	for line := range strings.Lines(store.Query(t, telemetrytest.Admin, "SELECT name, target_database || '.' || target_table, definer FROM system.tables WHERE database = 'events' AND engine = 'MaterializedView' ORDER BY name")) {
+		view := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
+		if len(view) != 3 {
+			t.Fatalf("system.tables row of a materialized view of events: %q, want name, target and definer", line)
+		}
+		reached[view[1]] = true
+		if view[2] != telemetrytest.Schema.User {
+			undefined = append(undefined, view[0])
+		}
+	}
+	for _, table := range append([]string{"bus"}, slices.Sorted(maps.Keys(telemetrytest.TypedTables))...) {
+		if !reached["events."+table] {
+			t.Errorf("UNKNOWN: no materialized view of events writes into events.%s, so the definers on legion_bus_writer's way there were not read", table)
+		}
+	}
+	if len(undefined) > 0 {
+		t.Errorf("materialized views of events not stored with %s as their definer: %v", telemetrytest.Schema.User, undefined)
 	}
 	// The same insert again, as the reader makes it for a batch the bus delivered again: each of its
 	// rows is a row of events.bus again, since no table of the store drops a block as a copy.

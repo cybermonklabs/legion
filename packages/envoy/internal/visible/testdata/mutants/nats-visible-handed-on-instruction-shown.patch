@@ -1,0 +1,15 @@
+# nats-visible-handed-on-instruction-shown: an instruction of the daemon counts only by the subject that it is stored on, so the session that replaced another gets one that was handed on.
+# package: ./internal/visible/
+# must fail: TestJudge/instruction-to-the-replaced-session-handed-on
+# must fail: TestJudge/instruction-to-the-replaced-session-on-its-agent-subject
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -555,7 +555,7 @@
+ 	if len(sessions) == 0 {
+ 		return false
+ 	}
+-	return slices.ContainsFunc([]string{c.frame.Subject(), c.origin}, func(subject string) bool {
++	return slices.ContainsFunc([]string{c.frame.Subject()}, func(subject string) bool {
+ 		to := InputSession(subject)
+ 		return to != "" && slices.Contains(sessions, to)
+ 	})

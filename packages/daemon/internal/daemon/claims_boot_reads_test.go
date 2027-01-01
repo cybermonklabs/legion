@@ -113,7 +113,7 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 		t.Fatal(err)
 	}
 	if _, err := st.PutClaim(ctx, supervise.Claim{Token: unadded, Project: project, Tree: "LEGION-1", Issue: "LEGION-6",
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: &locator,
+		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle, Locator: &locator,
 		Session: "ses-unadded", SessionFile: "/tmp/unadded.jsonl"}); err != nil {
 		t.Fatalf("write the claim no machine holds: %v", err)
 	}

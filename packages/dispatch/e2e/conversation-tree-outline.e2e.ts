@@ -777,8 +777,18 @@ test.describe("with a finger", () => {
       scrolled
     );
     const box = await menu.boundingBox();
+    const bullet = await row.locator("[data-tree-bullet]").boundingBox();
     const room = await page.evaluate(() => window.innerHeight);
     expect(box, "the menu is drawn").not.toBeNull();
+    if (box !== null && bullet !== null) {
+      const gap = Math.max(box.y - (bullet.y + bullet.height), bullet.y - (box.y + box.height));
+      expect(gap, "the menu stands just over or under its bullet").toBeGreaterThanOrEqual(0);
+      expect(gap, "the menu stands just over or under its bullet").toBeLessThanOrEqual(8);
+      expect(
+        Math.abs(box.x - bullet.x),
+        "the menu starts where its bullet starts"
+      ).toBeLessThanOrEqual(8);
+    }
     expect(box === null ? -1 : box.y, "the menu's top stands in the window").toBeGreaterThanOrEqual(
       0
     );
@@ -789,7 +799,7 @@ test.describe("with a finger", () => {
   });
 });
 
-for (const { byline, height, line, touch, width } of FIELD_STATES) {
+for (const { height, line, touch, width } of FIELD_STATES) {
   test.describe(`${touch ? "with a finger" : "with a mouse"} at ${width} px`, () => {
     test.use({ hasTouch: touch, viewport: { height, width } });
 
@@ -852,9 +862,10 @@ for (const { byline, height, line, touch, width } of FIELD_STATES) {
       await expect(saved).toHaveCount(1);
       expect(await wordsPlace(saved), "the save moved the words").toEqual(grown);
       expect(await topOf(above), "the save moved the row above").toBe(aboveTop);
-      expect(await topOf(below), "the author and time under the words move the row below").toBe(
-        belowTop + line + byline
-      );
+      expect(
+        await topOf(below),
+        "the saved row is as high as the line it takes the place of: no name or time stands under its words"
+      ).toBe(belowTop + line);
     });
   });
 }
