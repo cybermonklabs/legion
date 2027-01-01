@@ -285,7 +285,7 @@ Each concern goes through one module (paths under `web/src/`):
   The replies drawn inline on a question or a request follow their own read under a line of their own (`saysItsRead` in `features/inbox/AskThread.tsx`); a thread's card and Done draw one line for the whole, and the Conversation and the margin draw none.
   With a refused issue, document or agent file go its name in the browser tab, and with an issue or a project's document everything of it in the margin, but not the reader's unsent words (`useMarginItems`); beside a document at its issue's address the margin stays.
   While the reader presses a card in the margin, a read with no answer changes nothing there until the press ends, so that no line moves the card from under the pointer; only a refusal acts at once.
-  Where the app reads one item under two keys, as an issue in its short and its whole form, a refusal of either read stands for both; `api/other-reads.ts` names each such pair.
+  Where the app reads one item under more than one key, as an issue in its short and its whole form, a refusal of any of these reads stands for all of them; `api/other-reads.ts` names them.
   A refusal of an issue's list of handoffs stands for each handoff read of that issue too, and not the other way; each is then asked again.
   A refusal of one page of the members stands for every page, since Dispatch checks one right for the whole list.
   A refused attempt counts once its own read has ended with no answer, so one that a retry answers, or whose read is cancelled, takes no page away; a read that began before the refusal and answers after it counts as an answer.

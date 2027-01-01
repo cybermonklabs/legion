@@ -2336,10 +2336,13 @@ async function pickIntoP3Lane(
       await afterFrameAndTasks();
     },
     async nextPageOfP3() {
+      const page = stubWindowScroll();
       await act(async () => {
         showColumnEnd(within(lane("3")).getByRole("region", { name: "Todo" }));
+        page.moveTo(window.scrollY + 1);
         await settle();
       });
+      page.restore();
       await afterFrameAndTasks();
     },
     async othersLeave() {
