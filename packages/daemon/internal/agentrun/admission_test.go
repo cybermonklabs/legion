@@ -479,11 +479,11 @@ func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
 	})
 }
 
-// TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn reads the gate at the moment after the program has
-// read each state of Claude Code and before the runner has, as a daemon's read can fall there: the runner takes a
-// signal of the program only after the program has read the message. At running the runner has not opened Claude
-// Code's turn for the end of the task yet, so the end itself must still hold the gate; at idle that turn is still
-// open.
+// TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn reads the gate at each step of the turn that Claude
+// Code starts for the end of a task. The runner takes a signal of the program only after the program has read the
+// message, and a daemon's read can fall between the two, so the test reads the gate there too. At running the runner
+// has not opened the turn yet, so the end itself must still hold the gate. Before the turn says anything, the runner
+// has opened it at running, and the end still holds the gate as well. At idle the turn is still open.
 func TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -509,7 +509,14 @@ func TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn(t *testing.
 			synctest.Wait()
 		}
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{JobsRunning: true})
-		r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("The job ended.") })
+		said := make(chan struct{})
+		go r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Until(said)
+			return turn.Reply("The job ended.")
+		})
+		pass(time.Second)
+		taken := gate.AdmissionStatus()
+		close(said)
 		pass(time.Second)
 		mu.Lock()
 		running, idle, read := between["running"], between["idle"], len(between)
@@ -518,6 +525,7 @@ func TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn(t *testing.
 			t.Fatalf("the gate was read between the program and the runner at %d states, want running and idle: %+v", read, between)
 		}
 		wantAdmission(t, running, agentrun.Admission{JobsRunning: true})
+		wantAdmission(t, taken, agentrun.Admission{TurnOpen: true, JobsRunning: true})
 		wantAdmission(t, idle, agentrun.Admission{TurnOpen: true})
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
 		wantPrompts(t, r)

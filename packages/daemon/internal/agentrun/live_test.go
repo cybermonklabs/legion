@@ -634,7 +634,8 @@ func (h *liveHost) Start(_ context.Context, command agentrun.Command) (agentrun.
 		return nil, err
 	}
 	_, _ = inRead.Close(), outWrite.Close()
-	p := &liveProcess{cmd: cmd, in: inWrite, to: inWrite, out: outRead, exited: make(chan struct{}), known: known}
+	leader, _, _ := statOf(cmd.Process.Pid)
+	p := &liveProcess{cmd: cmd, in: inWrite, to: inWrite, out: outRead, exited: make(chan struct{}), leader: leader.start, known: known}
 	if h.rewrite != nil {
 		p.to = &lineWriter{to: inWrite, rewrite: h.rewrite}
 	}
@@ -697,9 +698,13 @@ func statOf(pid int) (c child, parent int, ok bool) {
 
 func (*liveHost) Run(context.Context, agentrun.Command) error { return nil }
 
+// end ends each program of the host, and gives up after a minute, so that a test that ends the host goes on to its
+// own checks.
 func (h *liveHost) end() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
 	for _, p := range h.processes {
-		_ = p.End(context.Background())
+		_ = p.End(ctx)
 	}
 }
 
@@ -709,6 +714,8 @@ type liveProcess struct {
 	to      io.Writer
 	exited  chan struct{}
 	err     error
+	// leader is the start of the program, which tells it from a process that takes its number later.
+	leader string
 	// known are the children that the test had before the program started.
 	known []int
 	// sweep holds one end of what the program left at a time, and swept says that one found nothing left.
@@ -726,15 +733,16 @@ func (p *liveProcess) Wait() error {
 }
 
 // End ends the program's group, and then all that the program left, as the launcher ends every process of a run
-// before the next start (agentProcess.End). It signals the group only while the program is not yet taken away,
-// since the number of a group whose leader is gone can go to another one. A second End, as the runner and the test
-// can both give, waits for the first, and it looks again only when the first did not finish: after the program has
-// ended, a new child of the test is a new program's, not a leftover of this one.
+// before the next start (agentProcess.End). It signals the group only while the program is still the test's child,
+// alive or dead and not yet taken away, since the number of a group whose leader is gone can go to another one. Go
+// takes the program away before it has read the last of the program's output (cmd.WaitDelay), so exited does not
+// tell that. A second End, as the runner and the test can both give, waits for the first, and it looks again only
+// when the first did not finish: after the program has ended, a new child of the test is a new program's, not a
+// leftover of this one.
 func (p *liveProcess) End(ctx context.Context) error {
-	select {
-	case <-p.exited:
-	default:
-		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+	pid := p.cmd.Process.Pid
+	if now, parent, ok := statOf(pid); ok && parent == os.Getpid() && now.start == p.leader {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
 	}
 	select {
 	case <-p.exited:
@@ -771,11 +779,28 @@ func (p *liveProcess) endLeft(ctx context.Context) error {
 				continue
 			}
 			_ = syscall.Kill(c.pid, syscall.SIGKILL)
-			var status unix.WaitStatus
-			_, _ = unix.Wait4(c.pid, &status, 0, nil)
+			if err := reap(ctx, c.pid); err != nil {
+				return err
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+	}
+}
+
+// reap takes away a child that the test has killed. It gives up at the end of ctx, since a child can stay in the
+// kernel for a long time after the signal, as in a read of a disk that does not answer.
+func reap(ctx context.Context, pid int) error {
+	for {
+		var status unix.WaitStatus
+		if got, err := unix.Wait4(pid, &status, unix.WNOHANG, nil); got == pid || err != nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
 }

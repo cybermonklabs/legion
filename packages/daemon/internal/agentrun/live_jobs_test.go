@@ -131,7 +131,7 @@ func (r *liveRun) diesWithAJob(t *testing.T, said *timeline) {
 		}
 	}
 	if len(before) == 0 {
-		t.Fatalf("no process of this user runs %q while the task %s runs, so this case cannot see whether it outlives the program", command, task)
+		t.Fatalf("no process that descends from the test runs %q while the task %s runs, so this case cannot see whether it outlives the program", command, task)
 	}
 	died := said.len()
 	var outlived []int
@@ -150,7 +150,7 @@ func (r *liveRun) diesWithAJob(t *testing.T, said *timeline) {
 	after := processesOf(command)
 	r.quiet(t)
 	got := r.daemon.orders().AdmissionStatus()
-	t.Logf("FINDING (c): just before the death of the program, %d processes of this user ran %q (%v); %s after it was asked for, once the host had ended the program, %d of them ran (%v); after the new start %d did (%v), and the gate says %s",
+	t.Logf("FINDING (c): just before the death of the program, %d processes that descend from the test ran %q (%v); %s after it was asked for, once the host had ended the program, %d of them ran (%v); after the new start %d did (%v), and the gate says %s",
 		len(before), command, slices.Sorted(maps.Keys(before)), dead.Round(time.Second), len(outlived), outlived, len(after), after, says(got))
 	if len(outlived) > 0 || len(after) > 0 {
 		t.Errorf("the command %q of the task %s outlived the death of Claude Code (after the kill: %v; after the new start: %v): the launcher ends all that a dead program left before the next start, and the rig's host must too", command, task, outlived, after)
@@ -158,28 +158,38 @@ func (r *liveRun) diesWithAJob(t *testing.T, said *timeline) {
 	t.Logf("(c) the messages after the death:\n%s", said.since(died))
 }
 
-// processesOf gives the processes of this user whose arguments are exactly these.
+// processesOf gives the processes that descend from the test whose arguments are exactly these: the program's, and
+// those that the program left, which the kernel gives to the test as the child subreaper. So a process of another
+// test, or of anything else on the machine, does not count.
 func processesOf(argv []string) (pids []int) {
 	entries, _ := os.ReadDir("/proc")
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || pid == os.Getpid() {
+		if err != nil || !descends(pid) {
 			continue
 		}
-		dir := filepath.Join("/proc", entry.Name())
-		info, err := os.Stat(dir)
-		if err != nil {
-			continue
-		}
-		if owner, ok := info.Sys().(*syscall.Stat_t); !ok || int(owner.Uid) != os.Getuid() {
-			continue
-		}
-		line, err := os.ReadFile(filepath.Join(dir, "cmdline"))
+		line, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
 		if err == nil && slices.Equal(strings.Split(strings.TrimSuffix(string(line), "\x00"), "\x00"), argv) {
 			pids = append(pids, pid)
 		}
 	}
 	return pids
+}
+
+// descends says whether the test is a parent of the process, or a parent of one of its parents.
+func descends(pid int) bool {
+	self := os.Getpid()
+	for pid > 1 && pid != self {
+		_, parent, ok := statOf(pid)
+		if !ok {
+			return false
+		}
+		if parent == self {
+			return true
+		}
+		pid = parent
+	}
+	return false
 }
 
 // timeline is the record of a live run: each message of Claude Code about its tasks and turns, each other update by
