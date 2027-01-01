@@ -244,6 +244,7 @@ type Deps struct {
 	// test that holds the server's clock, as the going routes' rig does, still has its streams
 	// poll on the wall clock.
 	GoingStreamPollClock clock.Clock
+	GoingClaimClock      clock.Clock
 	// BodyDrainClock is what a drain of a request's body reads its deadline from: the read
 	// deadline it sets on the connection is bodyDrainLimit past this clock's now as the drain
 	// begins (readFor), and the connection judges it on the wall clock. Nil is clock.Real(), as a
@@ -328,11 +329,7 @@ type Deps struct {
 	// clock.Real(), for a server Register builds and for one built directly alike
 	// (server.clock); a test passes a clocktest.Fake and moves it.
 	Clock clock.Clock
-	// CheckInClock judges check-ins: their due times, next due times, marks and the now a check-in
-	// answer gives. Nil is Clock. A testhooks build moves it alone, so a test moves due times without
-	// moving the database's clock that orders a reminder against posts. It gives the time alone
-	// (checkins.Clock): no check-in waits on a timer or a deadline of its own.
-	CheckInClock checkins.Clock
+	CheckInClockHook
 	// Telemetry reads the event store's views: the Legion board's numbers (cmd/dispatch:
 	// DISPATCH_CLICKHOUSE_READ_USER beside DISPATCH_CLICKHOUSE_URL; telemetry.NewReader). Nil, a
 	// deployment with no ClickHouse or no read user, shows current state alone and says "telemetry
@@ -469,18 +466,13 @@ func OnContextEnd(ctx context.Context, callback func()) func() {
 }
 
 // GoReadWorker runs work on ReadWork, which a shutdown joins. No new attempt of ctx's request follows one
-// that ends while work still runs. ReadWorkers counts it too, for the tests that wait for the read workers
-// alone: ReadWork also holds work that lasts as long as the server. It reports false, and runs nothing, once
-// a stop began.
+// that ends while work still runs. It reports false, and runs nothing, once a stop began.
 func (s *Server) GoReadWorker(ctx context.Context, work func()) bool {
 	ended := store.RoomAttemptFrom(ctx).StartRead()
-	s.ReadWorkers.Begin(1)
-	if !s.ReadWork.Go(func() {
-		defer s.ReadWorkers.Done()
+	if !s.Hooks.aroundReadWorker(func() {
 		defer ended()
 		work()
-	}) {
-		s.ReadWorkers.Done()
+	}, func(work func()) bool { return s.ReadWork.Go(work) }) {
 		ended()
 		return false
 	}
@@ -1551,7 +1543,7 @@ func DecodeJSONWithin(r *http.Request, value any, limit int64, tooLarge *apicode
 
 // DecodeJSONBody is DecodeJSON for a route that reads its body's bytes again for what the decoded
 // value cannot say, such as whether a member was there at all (ReplaceFieldsRefusal); it answers
-// them. Exported for packages/pi-legion/scripts/skill-scenarios, which finds it by this name.
+// them. packages/pi-legion/scripts/skill-scenarios finds it by this name.
 func DecodeJSONBody(r *http.Request, value any) ([]byte, error) {
 	body, err := ReadJSONBody(r, value, MaxJSONRequestBytes, ErrJSONTooLarge)
 	if err != nil {
@@ -1795,13 +1787,10 @@ func (s *Server) Clock() clock.Clock {
 	return clock.Real()
 }
 
-// CheckInClock is the clock check-ins are judged by: Deps.CheckInClock, else Clock.
-func (s *Server) CheckInClock() checkins.Clock {
-	if s.Deps.CheckInClock != nil {
-		return s.Deps.CheckInClock
-	}
-	return s.Clock()
-}
+// CheckInClock judges check-ins: their due times, next due times, marks and the now a check-in
+// answer gives. It gives the time alone (checkins.Clock): no check-in waits on a timer or a deadline
+// of its own.
+func (s *Server) CheckInClock() checkins.Clock { return s.Deps.checkInClock(s.Clock()) }
 
 // log is the logger a line of the server is written to (Deps.Logger names which): Deps.Logger, or
 // the default logger as it is now when that is nil, so a server built with none writes exactly

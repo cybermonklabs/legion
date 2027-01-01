@@ -87,7 +87,7 @@ func (s *Server) RepeatAfterConflict(ctx context.Context, limit time.Duration, w
 			return err
 		}
 		s.Log().Warn("dispatch: a write met another in the database", "route", route[1], "attempt", number, "error", docs.LoggedFault(err))
-		s.Hooks.RunAfterWriteConflict(route[1], err)
+		s.Hooks.RunAfterWriteConflict(route[1], attempt, err)
 		if number == MaxWriteAttempts || !s.AwaitNextWriteAttempt(ctx, ctx, until, attempt) {
 			s.WriteConflicts.Inc(route)
 			return err
