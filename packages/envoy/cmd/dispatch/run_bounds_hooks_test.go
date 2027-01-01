@@ -216,7 +216,7 @@ func liveAfterCollection() uint64 {
 	}
 }
 
-const agentCall = "github.com/sjawhar/envoy/internal/dispatch/api/core.(*AgentListener).serve"
+const agentCall = "github.com/sjawhar/envoy/internal/dispatch/api/going.(*AgentListener).serve"
 
 func reportLeaksOnSignal(process string) {
 	signals := make(chan os.Signal, 1)
@@ -234,7 +234,7 @@ func reportLeaksOnSignal(process string) {
 			var found error
 			for range 20 {
 				http.DefaultTransport.(*http.Transport).CloseIdleConnections()
-				if found = goleak.Find(marked, goleak.IgnoreAnyFunction(agentCall), goleak.IgnoreAnyFunction(agentCall+".func1")); found == nil {
+				if found = goleak.Find(marked, goleak.IgnoreAnyFunction(agentCall), goleak.IgnoreAnyFunction(agentCall+".func2")); found == nil {
 					break
 				}
 				time.Sleep(500 * time.Millisecond)
@@ -280,5 +280,5 @@ func goroutineCounts() (others, calls int) {
 }
 
 func agentCallStack(stack []byte) bool {
-	return bytes.Contains(stack, []byte("\n"+agentCall+"(")) || bytes.Contains(stack, []byte("\n"+agentCall+".func1("))
+	return bytes.Contains(stack, []byte("\n"+agentCall+"(")) || bytes.Contains(stack, []byte("\n"+agentCall+".func2("))
 }
