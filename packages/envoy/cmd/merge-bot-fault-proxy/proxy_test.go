@@ -52,17 +52,19 @@ const (
 var wantProxyAuthorization = "Basic " + base64.StdEncoding.EncodeToString([]byte(proxyUser+":"+proxyPassword))
 
 type rig struct {
-	clock    *clocktest.Fake
-	start    time.Time
-	github   *standinGitHub
-	airlock  *standinAirlock
-	closer   *halfCloser
-	proxy    *proxy
-	proxyURL *url.URL
-	control  string
-	proxyCA  *authority
-	stdout   *lockedBuffer
-	calls    atomic.Int64
+	clock       *clocktest.Fake
+	start       time.Time
+	github      *standinGitHub
+	githubAddr  string
+	githubRoots *x509.CertPool
+	airlock     *standinAirlock
+	closer      *halfCloser
+	proxy       *proxy
+	proxyURL    *url.URL
+	control     string
+	proxyCA     *authority
+	stdout      *lockedBuffer
+	calls       atomic.Int64
 }
 
 type lockedBuffer struct {
@@ -94,6 +96,7 @@ func mustAuthority(t *testing.T) *authority {
 type rigOptions struct {
 	tlsAirlock       bool
 	untrustedAirlock bool
+	http2GitHub      bool
 }
 
 func newRig(t *testing.T) *rig {
@@ -111,6 +114,10 @@ func newRigWith(t *testing.T, o rigOptions) *rig {
 		t.Fatal(err)
 	}
 	githubServer.TLS = &tls.Config{Certificates: []tls.Certificate{*leaf}}
+	if o.http2GitHub {
+		githubServer.EnableHTTP2 = true
+		githubServer.TLS.NextProtos = []string{"h2", "http/1.1"}
+	}
 	githubServer.StartTLS()
 	t.Cleanup(githubServer.Close)
 	echo := startEcho(t)
@@ -159,8 +166,8 @@ func newRigWith(t *testing.T, o rigOptions) *rig {
 	controlServer := httptest.NewServer(switches.control(proxyCA.certPEM))
 	t.Cleanup(controlServer.Close)
 	proxyURL, _ := url.Parse(proxyServer.URL)
-	return &rig{clock: fake, start: start, github: github, airlock: airlock, closer: closer, proxy: p, proxyURL: proxyURL,
-		control: controlServer.URL, proxyCA: proxyCA, stdout: stdout}
+	return &rig{clock: fake, start: start, github: github, githubAddr: githubServer.Listener.Addr().String(), githubRoots: githubCA.pool(), airlock: airlock,
+		closer: closer, proxy: p, proxyURL: proxyURL, control: controlServer.URL, proxyCA: proxyCA, stdout: stdout}
 }
 
 func (r *rig) readsClient() *http.Client {
@@ -876,6 +883,66 @@ func TestWritesGoThroughAnAirlockServedOverTLSOnlyWhenItsCertificateIsTrusted(t 
 	}
 }
 
+func TestAnAnswerWithALengthAndATrailerReachesTheCallerWithTheTrailer(t *testing.T) {
+	t.Parallel()
+	body := fmt.Sprintf(`{"message":"%s"}`, strings.Repeat("x", 27))
+	const trailerValue = "after the body"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeResponse(w, &http.Response{
+			StatusCode:    http.StatusOK,
+			Header:        http.Header{"Content-Type": {"application/json; charset=utf-8"}, "X-Github-Request-Id": {"with-a-length"}},
+			ContentLength: int64(len(body)),
+			Body:          io.NopCloser(strings.NewReader(body)),
+			Trailer:       http.Header{standinTrailer: {trailerValue}},
+		})
+	}))
+	t.Cleanup(server.Close)
+	resp, err := server.Client().Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	if err != nil || string(got) != body {
+		t.Fatalf("the caller read %q, %v; want %q", got, err, body)
+	}
+	if length := resp.Header.Values("Content-Length"); len(length) != 0 {
+		t.Fatalf("an answer of %d bytes with a Content-Length and a trailer reached the caller with Content-Length %q; want none, so the trailer can follow the body", len(body), length)
+	}
+	if values := resp.Trailer.Values(standinTrailer); len(values) != 1 || values[0] != trailerValue {
+		t.Fatalf("the caller received the trailer %s %q, want %q", standinTrailer, values, trailerValue)
+	}
+	if id := resp.Header.Get("X-Github-Request-Id"); id != "with-a-length" {
+		t.Fatalf("the caller received X-Github-Request-Id %q, want %q", id, "with-a-length")
+	}
+}
+
+func TestAStandinGitHubThatSpeaksHTTP2GetsHTTP1FromTheProxy(t *testing.T) {
+	t.Parallel()
+	r := newRigWith(t, rigOptions{http2GitHub: true})
+	direct := &http.Transport{
+		TLSClientConfig:   &tls.Config{RootCAs: r.githubRoots, MinVersion: tls.VersionTLS12},
+		ForceAttemptHTTP2: true,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, r.githubAddr)
+		},
+	}
+	t.Cleanup(direct.CloseIdleConnections)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	id, got := r.send(ctx, &http.Client{Transport: direct}, otherMemberRead, directToken)
+	if seen, n := r.github.calls(id); got.err != nil || n != 1 || seen.proto != "HTTP/2.0" {
+		t.Fatalf("a direct HTTP/2 client's read reached the stand-in GitHub %d times as %q (%v); want once as HTTP/2.0, or this test cannot tell the protocols apart", n, seen.proto, got.err)
+	}
+	r.arm(t, `{"kind":"unknown","repo":"cybermonklabs/merge-queue-spike","number":7}`)
+	for _, c := range []apiCall{otherMemberRead, trailerCall} {
+		r.requirePassesUnchanged(t, r.readsClient(), c, directToken, false)
+		if proto := r.github.last().proto; proto != "HTTP/1.1" {
+			t.Fatalf("%s reached a stand-in GitHub that speaks HTTP/2 as %s, want HTTP/1.1: the proxy speaks HTTP/1.1 to GitHub on purpose, and TestAnAnswerWithALengthAndATrailerReachesTheCallerWithTheTrailer covers the answers HTTP/2 could bring", c.name, proto)
+		}
+	}
+}
+
 type blockedWriter struct {
 	started chan struct{}
 	release chan struct{}
@@ -1518,6 +1585,7 @@ type standinGitHub struct {
 
 type seenCall struct {
 	id            string
+	proto         string
 	method        string
 	uri           string
 	header        http.Header
@@ -1544,7 +1612,7 @@ func (g *standinGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id := r.Header.Get("X-Test-Call")
 	if r.Header.Get(hangUpHeader) != "" {
 		g.mu.Lock()
-		g.seen = append(g.seen, seenCall{id: id, method: r.Method, uri: r.RequestURI, header: r.Header.Clone(), body: body})
+		g.seen = append(g.seen, seenCall{id: id, proto: r.Proto, method: r.Method, uri: r.RequestURI, header: r.Header.Clone(), body: body})
 		g.mu.Unlock()
 		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
 			_ = conn.Close()
@@ -1611,7 +1679,7 @@ func (g *standinGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	g.mu.Lock()
-	g.seen = append(g.seen, seenCall{id: id, method: r.Method, uri: r.RequestURI, header: r.Header.Clone(), body: body, trailer: r.Trailer.Clone(),
+	g.seen = append(g.seen, seenCall{id: id, proto: r.Proto, method: r.Method, uri: r.RequestURI, header: r.Header.Clone(), body: body, trailer: r.Trailer.Clone(),
 		status: status, answerHeader: h.Clone(), answered: written, answerTrailer: trailer})
 	g.mu.Unlock()
 	w.WriteHeader(status)

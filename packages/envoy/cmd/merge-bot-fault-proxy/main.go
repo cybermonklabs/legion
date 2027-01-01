@@ -17,6 +17,13 @@
 // answer to the request; a refusal whose answer cannot be read whole, or passes 1 MiB, is answered
 // 502 and says so.
 //
+// The proxy speaks HTTP/1.1 on purpose, both to its callers inside an intercepted tunnel and to
+// api.github.com or the upstream proxy, so each call is one HTTP/1.1 exchange that it holds,
+// refuses, rewrites or passes on its own. A GitHub answer with trailers reaches the caller with
+// its trailers after the body and without a Content-Length, even where GitHub gave one.
+// TestAStandinGitHubThatSpeaksHTTP2GetsHTTP1FromTheProxy fails if the proxy starts to speak
+// HTTP/2 to GitHub.
+//
 // A caller's CONNECT, with its Proxy-Authorization, reaches --listen in cleartext, as it reaches
 // an http:// airlock. Admit only the worker to --listen, over a route that protects the grant's
 // credential as well as the worker's route to the airlock does, and keep --control off every
