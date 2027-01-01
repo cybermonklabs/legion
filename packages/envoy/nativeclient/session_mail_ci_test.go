@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -375,5 +376,36 @@ func TestSessionMail_CI_NoEventWaitsForALookupThatNobodySends(t *testing.T) {
 		r.breaks()
 		after(20 * time.Second)
 		r.host.got("event 1", "event 1", "event 2", "event 3", "plain")
+	})
+}
+
+func TestSessionMail_CI2_TheOwnCopiesOfHiddenEventsComeWithoutAWait(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const events = 80
+		r := newSuccessorRig(t)
+		r.svc.inherits(replacedA, inheritedTexts(events)...)
+		for i := range r.svc.inherited[replacedA].parcels {
+			c := &r.svc.inherited[replacedA].parcels[i]
+			c.OriginSubject, c.Body, c.MessageID = ciSubject, ciReference(i+1), messageID(uint64(i+1))
+			r.svc.storesEvent(became(native.SessionReadOneStatusMessage))
+		}
+		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+			if q.Verb != native.SessionCallVerbRead || q.one.Copy.Session == mySession {
+				return nil
+			}
+			return &mailTreatment{answer: func(q mailRequest) []byte {
+				hidden := became(native.SessionReadOneStatusNotForYou)
+				return must(native.EncodeSessionReadOneAnswer(native.SessionCallAnswer[native.SessionReadOneResult]{RequestID: q.id, Result: &hidden}))
+			}}
+		})
+		r.start()
+		after(5 * time.Minute)
+		if n := len(r.host.texts()); n != events {
+			t.Fatalf("the host has %d events, want %d", n, events)
+		}
+		if d := r.host.nth(events).At.Sub(r.host.nth(1).At); d > events*5*lag {
+			t.Errorf("the events come within %s, want them one after the other without a wait", d)
+		}
 	})
 }

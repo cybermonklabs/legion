@@ -4361,6 +4361,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only a definite answer ends that, and no new connection does, or a connection that breaks again and again would begin the 30 seconds anew.
   An answer that names the lookup and cannot be read is a definite one, since a single event that no release can read would else look like a store that is silent.
   A copy that is not for the session is settled alone: where another mailbox of the session holds the event too, the library asks for that copy next.
+  It does so also where the first copy's text has ended, since the other copy can still have it.
   An event whose copies are all not for the session never reaches the host, and no receipt names it as handled: a later session compares its conversation with the last message that the host was given.
 
 - Where the program of a `nativeclient` session goes on in a new one, the old session says what it has handled and no answered receipt covers (`handover.go`).
@@ -4370,7 +4371,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A sign-in of the old session that the service stores after the new one's first list takes the mail back too, and no library can call it back.
   So the old connection stays for up to 30 seconds while such a sign-in or an end has no answer, and ends the list that it makes.
   It ends no list that an answer names only after the host's word, since that can be one of another program of the same session.
-  A message can lie in a replaced session's mailbox and in the own one, so a handled one stays known and passes on until the own mailbox is read to its end.
+  A message can lie in a replaced session's mailbox and in the own one, so a handled one stays known and passes on until the own mailbox is read to its end and an answered receipt covers the message there.
 
 - The answer to its token's request alone says on which path a session of `nativeclient` is, and in Go the host's own `Dial` makes that request.
   So `ErrOldPath` from it ends the session's connections, and each other error is a path that is not known, which the session asks for again.
