@@ -79,7 +79,7 @@ func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (iss
 }
 
 var enqueueIssue = `with body as materialized (
-	select body.text` + markTexts + `
+	select issue_embedding_text((select i.title from issues i where i.key = $1), md.markdown) as text` + markTexts + `
 	where m.id = $2::bigint
 	union all
 	select ` + currentIssueText + ` from issues i where i.key = $1 and $2::bigint is null
