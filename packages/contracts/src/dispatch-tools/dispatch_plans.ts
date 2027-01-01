@@ -11,7 +11,7 @@ export function dispatch_plans() {
     order: 6300,
     example: { project: "INFRA" },
     description:
-      "Read finished issues in a project, most recently closed first. An issue is finished when Dispatch closes it as done. " +
+      "Read how the plans of a project's finished issues went, most recently closed first. An issue is finished when Dispatch closes it as done. " +
       "Each line lists the plan from the newest run, ratings, time, failed steps, model counts and CI fixes when available. " +
       "It also names the experiment and variant if the newest run names them. " +
       "\n\nThe plan uses Legion's default steps (`default`) or the issue owner's plan (`owner`). " +

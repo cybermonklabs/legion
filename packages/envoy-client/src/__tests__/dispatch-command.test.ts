@@ -20,6 +20,7 @@ import {
   parseCommand,
   toolForCommand,
 } from "../dispatch-command";
+import { firstSentence } from "../dispatch-command-help";
 import { hostlessTools } from "../dispatch-commands/table";
 import { executeDispatchTool } from "../dispatch-execute";
 import { NotUtf8Error } from "../dispatch-file-text";
@@ -415,6 +416,32 @@ describe("the dispatch command surface", () => {
     const refused = parseCommand(["isue"], noFiles);
     if (refused.kind !== "refused") throw new Error(`isue was not refused: ${refused.kind}`);
     expect(refused.problems.join("\n")).toContain(`the commands are: ${names.join(", ")}`);
+  });
+
+  test("proxy, login and envoy-credential each do a job that no other command does", () => {
+    const declared = dispatchToolSpecs.map(({ name, description }) => ({
+      name: commandName(name),
+      sentence: description,
+    }));
+    const sharedJobs = (outside: typeof declared, specs: typeof declared): string[] => {
+      const jobs = [...specs, ...outside].map(({ name, sentence }) => ({
+        name,
+        job: firstSentence(sentence).trim().split(/\s+/).join(" ").toLowerCase(),
+      }));
+      return jobs.slice(specs.length).flatMap(({ name, job }, at) =>
+        jobs
+          .slice(0, specs.length + at)
+          .filter((other) => other.job === job)
+          .map((other) => `${name} and ${other.name} do the same job: ${job}`)
+      );
+    };
+    expect(sharedJobs([...COMMANDS_OUTSIDE_THE_SPECS], declared)).toEqual([]);
+
+    const pin = { name: "pin", sentence: "Pin a thread. It sends nothing." };
+    const again = { name: "login", sentence: "Pin  a thread." };
+    const shared = ["login and pin do the same job: pin a thread."];
+    expect(sharedJobs([again], [pin])).toEqual(shared);
+    expect(sharedJobs([pin, again], [])).toEqual(shared);
   });
 
   test("issue blocker add and issue blocker remove are commands of three words, and issue with any other words is the create", () => {
