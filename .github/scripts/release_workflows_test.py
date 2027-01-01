@@ -228,6 +228,31 @@ def version_args(family):
     ]
 
 
+def matrix_legs(where, strategy, ctx):
+    """The matrix of each leg of a job, as GitHub expands the two forms the simulator models: one
+    non-empty `target` axis (a leg for each value), or `include` alone (a leg for each entry, which
+    is then the leg's whole matrix). [None] for a job with no matrix. Any other strategy key, any
+    other or second axis, `exclude`, or `include` beside an axis fails the run and names the job:
+    the simulator does not expand it."""
+    strategy = strategy or {}
+    unmodelled = sorted(set(strategy) - {"matrix", "fail-fast"})
+    if unmodelled:
+        raise AssertionError(f"{where}: strategy keys {unmodelled}, which the simulator does not model")
+    if "matrix" not in strategy:
+        return [None]
+    matrix = rendered(strategy["matrix"], ctx)
+    if not isinstance(matrix, dict):
+        raise AssertionError(f"{where}: a matrix that is no mapping: {matrix!r}")
+    matrix = {key: rendered(value, ctx) for key, value in matrix.items()}
+    if set(matrix) == {"target"} and isinstance(matrix["target"], list) and matrix["target"]:
+        return [{"target": target} for target in matrix["target"]]
+    include = matrix.get("include")
+    if set(matrix) == {"include"} and isinstance(include, list) and include and all(isinstance(entry, dict) for entry in include):
+        return [dict(entry) for entry in include]
+    raise AssertionError(f"{where}: a matrix of {sorted(matrix)} that is neither one non-empty target axis nor "
+                         f"include alone, which the simulator does not expand: {matrix!r}")
+
+
 def workflow_on(document):
     return document.get("on", document.get(True, {}))
 
@@ -1300,7 +1325,7 @@ class WorkflowRun:
                "github": {"event_name": self.event, "ref": self.ref, "sha": self.sha, "token": "fixture-token",
                           "repository": "example/project", "actor": "fixture", "event": {"pull_request": {"draft": self.draft}},
                           "workflow_ref": self.base["GITHUB_WORKFLOW_REF"], "workflow_sha": self.sha},
-               "matrix": {"arch": "amd64", "target": "linux/amd64", "name": "linux-amd64"},
+               "matrix": {},
                "secrets": dict(secrets)}
         for key, value in document.get("env", {}).items():
             ctx["env"][key] = env_value(rendered(value, ctx))
@@ -1376,14 +1401,13 @@ class WorkflowRun:
                     if self.event == "workflow_dispatch" and cache_mode not in ("read", "none"):
                         self.record("exposed", scoped, "writable cache")
                     kind = "publisher" if writes else "control" if job_id in ("plan_releases", "targets", "image_source", "ref") else "build"
-                    matrix = (job.get("strategy") or {}).get("matrix")
-                    targets = rendered(matrix["target"], ctx) if isinstance(matrix, dict) and "target" in matrix else [None]
+                    legs = matrix_legs(f"{workflow} job {job_id}", job.get("strategy"), ctx)
                     outcomes = []
-                    for index, target in enumerate(targets):
+                    for index, matrix in enumerate(legs):
                         leg = f"{scoped}.{index}" if index else scoped
-                        if target:
+                        if matrix is not None:
                             env, ctx = ctx["env"], self.context(leg, document, job, results, inputs, secrets)
-                            ctx |= {"env": env, "matrix": {"target": target}, "strategy": {"job-index": index},
+                            ctx |= {"env": env, "matrix": matrix, "strategy": {"job-index": index},
                                     "workflow_file": workflow}
                         outcomes.append(self.run_steps(leg, job_id, job, ctx, kind))
                     result = {"result": "failure" if "failure" in outcomes else "success",
@@ -2927,6 +2951,9 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
 
     def test_aws_provider_build_finish_refusal_schema_cancellation_and_identity(self):
         stages = ["prepare", "build", "verify", "record"]
+        # build and verify run once for each target that the targets job reads.
+        legs = len(json.loads((SCRIPTS.parent / "envoy-infra-targets.json").read_text())["envoy-infra"])
+        legs = {"build": legs, "verify": legs}
         for name, options, reserved, reached, groups in (
             ("build", dict(action="build"), True, 4, ("provider",)),
             ("finish", dict(action="finish"), False, 4, ("provider",)),
@@ -2951,7 +2978,8 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
                 if "publish/publish_postgres" in run.job_results:
                     self.assertEqual(run.job_results["publish/publish_postgres"]["result"], "skipped")
                 self.assertEqual(run.ledger("reserve"), [("reserve", PROVIDER_TAG)] * reserved)
-                self.assertEqual([stage for _, stage in run.ledger("provider")], stages[:reached])
+                self.assertEqual([stage for _, stage in run.ledger("provider")],
+                                 [stage for stage in stages[:reached] for _ in range(legs.get(stage, 1))])
         for kind in ("missing", "moved"):
             world = self.world("provider-tag-" + kind)
             world.delete_tag(PROVIDER_TAG)
