@@ -238,6 +238,7 @@ type follows struct {
 	restateTries int
 	pauses       followPauses
 	sign         uint64
+	isSigned     bool
 	recoveries   uint64
 	recovering   uint64
 	confirmed    time.Time
@@ -283,7 +284,7 @@ func newFollows(session string, limits followLimits, fresh bool, saved followRec
 }
 
 func (f *follows) connect(changed bool, now time.Time) {
-	f.online, f.tries, f.adding, f.noMail = true, nil, nil, followPause{}
+	f.online, f.isSigned, f.tries, f.adding, f.noMail = true, false, nil, nil, followPause{}
 	f.recovery.noLists = followPause{times: min(f.recovery.noLists.times, 1)}
 	again := f.call.at
 	f.call.connected(now)
@@ -882,9 +883,11 @@ func (f *follows) isSignedIn(number uint64, l *native.SessionList) {
 	if f.first.logID != l.LogID {
 		f.first = listNumber{l.LogID, l.ListSeq}
 	}
-	if !was && f.mail().signedIn {
+	isNew := !was && f.mail().signedIn
+	if isNew {
 		f.sign++
 	}
+	f.isSigned = f.isSigned || isNew || f.sent.start
 }
 
 type followRefusal struct {
