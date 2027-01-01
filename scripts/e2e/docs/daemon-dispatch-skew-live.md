@@ -66,9 +66,9 @@ It makes a scratch repository and imports the two packs into it with [`import-da
 the daemon commit `a8d1243215896292303a83ca01ebe3213e20485f` with the root tree `e1bb7969bac5f60267fcc32de148782c909a5b50`, and the Dispatch commit `05cdb479489f0cb6fca2362c549173e3d85161d2` with the root tree `96936e289b64c565941acc076dff9ca18bae9ab4`.
 `sources.txt` holds what the import prints.
 For each pack, the launcher then reads `modules/<pack>/commit`, which must be the commit and root tree it imported, and counts the module zips in the pack's module tree, which must be more than 0.
-A tree from another commit, a tree with no zip, or a tree path with a `,` or a `|`, which `GOPROXY` would split, fails the run by name.
+A tree from another commit, a tree with no zip, or a tree path with a `,`, `|`, `#`, `?`, `%` or a space, which a `GOPROXY` file URL would split or decode, fails the run by name.
 It appends `skew pack: <n> module zips for commit <commit>, …` to `sources.txt`.
-It then sets `GOPROXY` to the daemon pack's tree and then the Dispatch pack's, as `file://` URLs separated by a comma, and adds `-mod=readonly` to `GOFLAGS`, and records both in `sources.txt`.
+It then sets `GOPROXY` to the daemon pack's tree and then the Dispatch pack's, as `file://` URLs separated by a comma, and adds `-mod=readonly` to `GOFLAGS`, and records the order of the trees and the value of `GOFLAGS` in `sources.txt`.
 One `GOPROXY` serves both builds:
 go test puts its own `GOROOT/bin` first on the tests' `PATH` and passes its environment on, so the Dispatch build that the daemon's tests run reads the daemon's `GOPROXY`.
 go falls back to the second tree only where the first lacks a file, and it holds each module to the `go.sum` and `go.work.sum` files of the build that reads it, so neither build reads a module that its own commit does not pin.
@@ -213,7 +213,7 @@ The test's undeclared outputs directory, which Bazel archives, holds these files
 
 - `python.txt` and `docker-version.txt`;
 
-- `sources.txt`, the two imports, the module trees and `GOPROXY`;
+- `sources.txt`, the two imports, the module trees, the order of the trees in `GOPROXY`, and `GOFLAGS`;
 
 - `memory-guard.txt`, when the guard stopped the run;
 

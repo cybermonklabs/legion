@@ -370,8 +370,8 @@ for source in daemon dispatch; do
   from=''
   read -r from 2>/dev/null <"$runfiles/$made" || fail "cannot read $made, the commit of the $source pack's Go modules"
   [[ $from == "$commit $tree" ]] || fail "the Go modules of $source-pack come from '$from', not from commit $commit tree $tree"
-  [[ -d $runfiles/$modules && $runfiles/$modules != *[,\|]* ]] ||
-    fail "$modules, the Go modules of $source-pack, is no directory, or its path holds a comma or a bar, which GOPROXY would split"
+  [[ -d $runfiles/$modules && $runfiles/$modules != *[,\|#?%[:space:]]* ]] ||
+    fail "$modules, the Go modules of $source-pack, is no directory, or its path holds a character that a GOPROXY file URL would split or decode: , | # ? % or a space"
   # -L: the runfiles tree may hold the directory, and each file in it, as a link.
   zips=$(find -L "$runfiles/$modules" -type f -name '*.zip' | wc -l) || fail "cannot count the module zips in $modules"
   ((zips > 0)) || fail "$modules, the Go modules of $source-pack, holds no module zip"

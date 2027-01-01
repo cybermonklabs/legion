@@ -4,12 +4,13 @@ Write the Go module files of the one commit in a skew pack, so that each pack's 
 The repository rule `skew_packs` (`bazel/skew_packs.bzl`) runs it on each pack of `//scripts/skew-live:daemon_dispatch_skew_live_test`, with the host's `git` and the host-compatible Go SDK:
 
 ```sh
-scripts/e2e/daemon-dispatch-skew-pack-module-files.sh <pack> <output-directory> <go>
+scripts/e2e/daemon-dispatch-skew-pack-module-files.sh <pack> <output-directory> <go> <import-daemon-dispatch-skew-pack.sh>
 ```
 
 `<output-directory>` must not exist.
 The script clears each variable that `git rev-parse --local-env-vars` names, sets `GIT_NO_LAZY_FETCH` and `GIT_NO_REPLACE_OBJECTS`, and reads no system or global Git configuration, as [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md) does.
 It indexes the pack in a new bare repository under `TMPDIR`, which it removes at exit, and requires exactly one commit there.
+Before it reads a file, it runs [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md) on the pack with that commit and its root tree, in a scratch repository, so a pack that lacks an object of the commit or holds another object fails before any download.
 It writes these files of that commit at their paths under `<output-directory>`:
 
 - `go.work`, which it requires, and `go.work.sum`, when the commit has one;
@@ -17,12 +18,14 @@ It writes these files of that commit at their paths under `<output-directory>`:
 - for each directory that `go.work` uses, as `<go> work edit -json` reads it, that directory's `go.mod`, which it requires, and its `go.sum`, when the commit has one.
 
 These are the files that `//:go_work` names on main, so a `go.mod` outside the workspace, such as a fixture under `testdata`, is not among them.
-A `use` path that is absolute or leaves the tree fails.
+A `use` path that is absolute, leaves the tree, or holds a `\` or a `"` fails.
 The script prints `<commit> <tree>`, the commit and its root tree.
 A failure prints `skew pack modules:` and the reason, and exits 1.
 
 The repository rule then passes the files to `fetch_go_module_proxy` (`bazel/go/module_proxy.bzl`), which downloads the modules they name with `bazel/go/module-proxy.sh` in its workspace mode and archives them as a `GOPROXY=file://` tree, the target `@daemon_dispatch_skew_packs//:<pack>-modules`.
-go checks each download against the commit's `go.sum` and `go.work.sum` files, and module-proxy.sh fails on a zip that those files do not pin, so the tree holds only modules that the commit pins, with the bytes it pins.
+go checks each download against the commit's `go.sum` and `go.work.sum` files, and module-proxy.sh fails on a zip that those files do not pin.
+So each module zip in the tree is one that the commit pins, with the bytes it pins.
+A `.mod` file that those files do not pin, go checks against the public checksum database during the fetch, and the tree keeps it.
 The rule writes `<commit> <tree>` to `modules/<pack>/commit`, and [`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md) checks it against the commit and tree it imports from the same pack.
 The pack stays as staged:
 the rule reads it, and the import checks its bytes.
@@ -40,8 +43,8 @@ It packs the commit with [`make-daemon-dispatch-skew-pack.sh`](make-daemon-dispa
 
 - that the imported commit builds with `GOPROXY` set to the main-like tree and then the pack's tree, two trees as the launcher sets them, and `GOFLAGS=-mod=readonly`;
 
-- that the same build fails with the main-like tree alone, with `example.com/skewdep/@v/v1.2.0.mod: no such file or directory`, the form of the pass arm's failure in run `20261231T233243Z-925c9d272528-669b`;
+- that the same build fails with the main-like tree alone, with `example.com/skewdep/@v/v1.2.0.mod: no such file or directory`, the form of the pass arm's failure when main's tree lacked a version that a pack pins;
 
 - that module-proxy.sh refuses a second commit whose `app/go.sum` holds a wrong hash for `v1.2.0`, with `app/go.sum:1: go refused this pin of example.com/skewdep v1.2.0: its download does not match`;
 
-- that the script refuses a commit with no `go.work` and a pack of two commits.
+- that the script refuses a commit with no `go.work`, a pack of two commits, and a pack that lacks a blob of its commit, and writes no file for the last.

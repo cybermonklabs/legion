@@ -28,7 +28,7 @@ def _pack_modules(rctx, name):
         fail("skew_packs: git is required to read the module files of %s" % name)
     directory = "modules/" + name
     result = rctx.execute(
-        ["bash", rctx.path(rctx.attr._module_files), rctx.path(name), rctx.path(directory + "/input"), go_module_proxy_go(rctx)],
+        ["bash", rctx.path(rctx.attr._module_files), rctx.path(name), rctx.path(directory + "/input"), go_module_proxy_go(rctx), rctx.path(rctx.attr._import)],
         environment = {
             "BASH_ENV": None,
             "LC_ALL": "C",
@@ -80,6 +80,7 @@ extract_go_module_proxy(
 skew_packs = repository_rule(
     implementation = _skew_packs_impl,
     attrs = {
+        "_import": attr.label(default = "//scripts:e2e/import-daemon-dispatch-skew-pack.sh", allow_single_file = True),
         "_module_files": attr.label(default = "//scripts:e2e/daemon-dispatch-skew-pack-module-files.sh", allow_single_file = True),
     } | GO_MODULE_PROXY_FETCH_ATTRS,
     environ = ["RT_INPUTS"],

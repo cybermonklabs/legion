@@ -193,15 +193,18 @@ bare=$(record_has bare "$work/events-bare" "=== package $event_package failed" '
   "FAIL${tab}$event_package${tab}0.01s")
 printf '%s\n' "$bare"
 [[ $bare != *'--- PASS'* ]] || { echo 'the failure record of a bare package failure holds a passing test' >&2; exit 1; }
-printf 'RESULT %s PASS\nSKEW PASS\n' "$event_name" >"$work/script-pass.log"
+printf 'SUMMARY PASS: every selected test passed\ngo test exited 0\nSKEW PASS\n' >"$work/script-pass.log"
 {
   event start
   terminal pass "$event_package" "$event_name"
   output 'ok'
   event pass ',"Elapsed":4.0'
 } >"$work/events-pass"
-[[ $(bash "$failures" "$work/script-pass.log" "$work/events-pass") == "RESULT $event_name PASS" ]] ||
-  { echo 'the failure record of a passing run holds more than its RESULT line' >&2; exit 1; }
+record_empty pass "$work/events-pass"
+# A stream that stopped before go's terminal event still keeps the package's FAIL line.
+cp "$work/script-setup.log" "$work/script-cut.log"
+head -n 5 "$work/events-setup" >"$work/events-cut"
+record_has cut "$work/events-cut" "=== package $event_package failed" "FAIL${tab}$event_package [setup failed]"
 printf '=== output of failed %s\n    skew_test.go:9: wrong version\n=== end of %s\nRESULT %s FAIL\n' \
   "$event_name" "$event_name" "$event_name" >"$work/script-test.log"
 {
@@ -274,7 +277,7 @@ git -C "$work/modsrc" commit -qam 'wrong sum'
 wrong_commit=$(git -C "$work/modsrc" rev-parse HEAD)
 bash "$make_pack" "$work/modsrc" "$wrong_commit" "$work/wrong-sum.pack"
 
-made=$(TMPDIR=$work bash "$module_files" "$work/modules.pack" "$work/modfiles" "$go")
+made=$(TMPDIR=$work bash "$module_files" "$work/modules.pack" "$work/modfiles" "$go" "$import_pack")
 [[ $made == "$mod_commit $mod_tree" ]] || { echo "the module files came from '$made', not commit $mod_commit tree $mod_tree" >&2; exit 1; }
 [[ -f $work/modfiles/go.work && -f $work/modfiles/go.work.sum && -f $work/modfiles/app/go.mod && -f $work/modfiles/app/go.sum ]] ||
   { echo 'the module files lack go.work, go.work.sum, app/go.mod or app/go.sum' >&2; exit 1; }
@@ -302,7 +305,7 @@ if skew_build main "file://$work/main-like" 2>"$work/main-build.err"; then
 fi
 grep -F 'example.com/skewdep/@v/v1.2.0.mod: no such file or directory' "$work/main-build.err" ||
   { printf 'the build from the main-like tree failed another way:\n' >&2; cat "$work/main-build.err" >&2; exit 1; }
-TMPDIR=$work bash "$module_files" "$work/wrong-sum.pack" "$work/wrongfiles" "$go" >/dev/null
+TMPDIR=$work bash "$module_files" "$work/wrong-sum.pack" "$work/wrongfiles" "$go" "$import_pack" >/dev/null
 if TMPDIR=$work bash "$module_proxy" "$work/gowrap/bin/go" "$pinned" "$work/wrongfiles" "$work/wrongtree" 'skew pack fixture' \
   2>"$work/wrong-sum.err"; then
   echo 'module-proxy.sh fetched a module whose download does not match its go.sum' >&2
@@ -310,18 +313,24 @@ if TMPDIR=$work bash "$module_proxy" "$work/gowrap/bin/go" "$pinned" "$work/wron
 fi
 grep -F 'app/go.sum:1: go refused this pin of example.com/skewdep v1.2.0: its download does not match' "$work/wrong-sum.err" ||
   { printf 'module-proxy.sh refused the wrong sum without naming its pin:\n' >&2; cat "$work/wrong-sum.err" >&2; exit 1; }
-if TMPDIR=$work bash "$module_files" "$work/good.pack" "$work/nofiles" "$go" 2>"$work/no-work.err"; then
+if TMPDIR=$work bash "$module_files" "$work/good.pack" "$work/nofiles" "$go" "$import_pack" 2>"$work/no-work.err"; then
   echo 'the module files of a commit with no go.work were accepted' >&2
   exit 1
 fi
 grep -F "skew pack modules: $commit has no go.work" "$work/no-work.err"
-if TMPDIR=$work bash "$module_files" "$work/extra-history.pack" "$work/twofiles" "$go" 2>"$work/two.err"; then
+if TMPDIR=$work bash "$module_files" "$work/extra-history.pack" "$work/twofiles" "$go" "$import_pack" 2>"$work/two.err"; then
   echo 'the module files of a pack with two commits were accepted' >&2
   exit 1
 fi
 grep -F 'holds 2 commits, not 1' "$work/two.err"
+if TMPDIR=$work bash "$module_files" "$work/missing-blob.pack" "$work/blobfiles" "$go" "$import_pack" 2>"$work/blob.err"; then
+  echo 'the module files of a pack that lacks a blob of its commit were accepted' >&2
+  exit 1
+fi
+grep -F "missing object ?$blob" "$work/blob.err"
+[[ ! -e $work/blobfiles ]] || { echo 'the module files of an incomplete pack were written' >&2; exit 1; }
 printf 'skew pack fixture: verified good pack and rejected wrong commit, wrong tree, missing blob, missing blob behind an inherited alternate, extra history, a second pack that relies on the first import, and a directory as output; an inherited GIT_DIR left the import in place\n'
 printf 'skew launcher fixture: refused one missing pack of each kind, both missing, an unreadable pack state, a Docker that is not the Job test Docker, a cgroup that is not the isolated test cgroup, and neither, each before any Docker call or evidence\n'
 printf 'skew event filter fixture: kept the one passing event of the named test in %s, and refused the same event in another package, events in two packages, an event with no package, a failed event and a subtest event alone\n' "$event_package"
-printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed only the RESULT line for a passing run, and printed nothing for the setup failure without its go test events, as in run 3\n'
-printf 'skew pack modules fixture: took go.work, go.work.sum and the used module go.mod and go.sum from a pack commit, skipping a go.mod outside go.work; built it from that tree behind one that lacks the pinned version; failed from the main-like tree alone with v1.2.0.mod: no such file or directory; refused a go.sum that does not match the download at its pin; refused a commit with no go.work and a pack of two commits\n'
+printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed nothing for a passing run, kept the FAIL line of a stream cut before its fail event, and printed nothing for the setup failure without its go test events, as in run 3\n'
+printf 'skew pack modules fixture: took go.work, go.work.sum and the used module go.mod and go.sum from a pack commit, skipping a go.mod outside go.work; built it from that tree behind one that lacks the pinned version; failed from the main-like tree alone with v1.2.0.mod: no such file or directory; refused a go.sum that does not match the download at its pin; refused a commit with no go.work, a pack of two commits and a pack that lacks a blob of its commit, before any download\n'
