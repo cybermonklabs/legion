@@ -142,10 +142,13 @@ func TestMergeBotStackMadeByHand(t *testing.T) {
 		}
 		in := windowRead(prs)
 		trunks := mergewindow.Trunks(mergewindow.HandChains(in.Snapshot))
-		for n, branch := range map[int]string{2: "feature-x", 3: "feature-x", 4: "release-x"} {
+		for n, branch := range map[int]string{2: "feature-x", 4: "release-x"} {
 			if trunks[n].Branch != branch {
 				t.Fatalf("#%d's trunk = %+v, want %q", n, trunks[n], branch)
 			}
+		}
+		if !trunks[3].Known || trunks[3].Branch == botBranch {
+			t.Fatalf("#3, above #2 on feature-x, reads the trunk %+v; want a known trunk outside %s", trunks[3], botBranch)
 		}
 		requireGroup(t, mergebot.Build(in), []int{1}, nil)
 	})
