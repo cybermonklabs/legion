@@ -12,17 +12,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func CreateIssueRequest(t *testing.T, handler http.Handler, body map[string]any) *httptest.ResponseRecorder {
+func CreateIssueRequest(t testing.TB, handler http.Handler, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	return DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+	return DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice")
 }
 
 func CreateIssueOnTheSide(t *testing.T, handler http.Handler, body map[string]any) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	return StartJSONRequest(t, t.Context(), handler, http.MethodPost, "/api/v1/issues", body)
+	return StartJSONRequest(t, t.Context(), handler, http.MethodPost, "/api/v2/issues", body)
 }
 
-func CreateDuplicateTestProject(t *testing.T, handler http.Handler, key string) {
+func CreateDuplicateTestProject(t testing.TB, handler http.Handler, key string) {
 	t.Helper()
 	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": key, "name": key + " project",
@@ -32,7 +32,7 @@ func CreateDuplicateTestProject(t *testing.T, handler http.Handler, key string) 
 	}
 }
 
-func RequireCreatedIssue(t *testing.T, response *httptest.ResponseRecorder) model.Issue {
+func RequireCreatedIssue(t testing.TB, response *httptest.ResponseRecorder) model.Issue {
 	t.Helper()
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create issue: status=%d body=%s", response.Code, response.Body.String())

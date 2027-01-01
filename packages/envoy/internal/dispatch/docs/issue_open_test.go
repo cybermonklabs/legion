@@ -55,6 +55,7 @@ func newHeldAppendsServiceWithCloseMargin(t *testing.T, database *store.Store, m
 		Settle:      time.Hour,
 		CloseMargin: margin,
 		TestHooks:   true,
+		Rooms:       signalWireOf(database),
 	})
 	testcleanup.Add(t, func() {
 		drainToGiveUp(t, service)
@@ -82,7 +83,7 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 	if through, _, _ := service.roomBatchThrough(artifactID, queued[0], false); through != queued[1].seq {
 		t.Fatalf("the batch of the first keystroke runs through position %d, not the second keystroke's %d: the two are not one run", through, queued[1].seq)
 	}
-	service.hooks.releaseFlushHold(artifactID)
+	service.hooks.releasePersistenceHold(artifactID)
 
 	requireEnds(t, alice, "the gate refused the keystroke alice made after the close and left her browser connected")
 	waitFor(t, roomWait(t), "the batch's admitted prefix to be stored", func() bool {
@@ -107,10 +108,10 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 
 func queueAKeystrokeEachSideOfTheClose(t *testing.T, database *store.Store, service *Service, artifactID, from string, margin time.Duration, keystroke func(old, text string)) []*queuedClass {
 	t.Helper()
-	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
+	if err := service.HoldRoomPersistence(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
 	}
-	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
+	testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(artifactID) })
 	queuedOnRoom := func(want int) []*queuedClass {
 		var queued []*queuedClass
 		waitFor(t, roomWait(t), fmt.Sprintf("%d keystroke(s) to be queued on the room", want), func() bool {
@@ -212,7 +213,7 @@ func TestAJoinedFlushTheCloseCutsFailsAndMarksNothing(t *testing.T) {
 		t.Fatalf("the document moved from update %d to %d, want neither keystroke stored: the failed flush left a row behind", head, moved)
 	}
 	requireStillQueuedAndUnstored(t, service, artifactID, queued)
-	service.hooks.releaseFlushHold(artifactID)
+	service.hooks.releasePersistenceHold(artifactID)
 
 	requireEnds(t, alice, "the room's own call refused the keystroke alice made after the close and left her browser connected")
 	if moved := storedHead(t, database, artifactID); moved != head+1 {
@@ -249,7 +250,7 @@ func TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing(t *testing.T) {
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
 			return fmt.Errorf("lock the issue: %w", err)
 		}
-		return service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{withdrawnAsk(region, closer)}, closer, false)
+		return service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{withdrawnAsk(region, closer)}, closer, nil, CopiesAtSettlement)
 	})
 	if !errors.Is(err, ErrIssueClosed) {
 		t.Fatalf("the ask-state write over a run the close cuts = %v, want ErrIssueClosed", err)
@@ -261,7 +262,7 @@ func TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing(t *testing.T) {
 		t.Fatalf("the store reads %q, want the document as the write found it: a write over a run the close cuts stores nothing", stored)
 	}
 	requireStillQueuedAndUnstored(t, service, artifactID, queued)
-	service.hooks.releaseFlushHold(artifactID)
+	service.hooks.releasePersistenceHold(artifactID)
 
 	requireEnds(t, alice, "the room's own call refused the keystroke alice made after the close and left her browser connected")
 	if moved := storedHead(t, database, artifactID); moved != head+1 {
@@ -676,22 +677,11 @@ func awaitNotifiedClose(t *testing.T, handled <-chan struct{}) {
 	testwait.Receive(t, "the close handed to the issue-open lane to return", handled)
 }
 
-func notifyIssueAgain(t *testing.T, service *Service, artifactID string) {
-	t.Helper()
-	before := requireRoomCounters(t, service, artifactID).NotifiedIssueCloses
-	if _, err := service.store.Pool.Exec(context.Background(), `select pg_notify($1, $2)`, issueOpenChangedChannel, "DOC-1"); err != nil {
-		t.Fatalf("repeat the issue wake: %v", err)
-	}
-	waitFor(t, roomWait(t), "the repeated issue wake to finish", func() bool {
-		return requireRoomCounters(t, service, artifactID).NotifiedIssueCloses > before
-	})
-}
-
 func signalIssueAgain(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	before := requireRoomCounters(t, service, artifactID).NotifiedIssueCloses
-	service.Signalled(testwait.Context(t), roombus.Signal{Change: roombus.ChangeIssue, Issue: "DOC-1"})
-	testwait.Until(t, "the bus issue wake to finish", func() (int64, bool) {
+	signalIssueChange(t, service.store, "DOC-1")
+	testwait.Until(t, "the repeated issue wake to finish", func() (int64, bool) {
 		handled := requireRoomCounters(t, service, artifactID).NotifiedIssueCloses
 		return handled, handled > before
 	})
@@ -731,10 +721,10 @@ func TestRepeatedIssueWakesKeepReconnectedReadOnlyAndWritableRooms(t *testing.T)
 	if closes != closesBefore+1 {
 		t.Fatalf("the first issue close moved RoomCloses from %d to %d, want one close", closesBefore, closes)
 	}
-	signalIssueAgain(t, service, artifactID)
-	requireSameIssueRoom(t, service, artifactID, room, closes, alice)
-	notifyIssueAgain(t, service, artifactID)
-	requireSameIssueRoom(t, service, artifactID, room, closes, alice)
+	for range 2 {
+		signalIssueAgain(t, service, artifactID)
+		requireSameIssueRoom(t, service, artifactID, room, closes, alice)
+	}
 	requireKeystrokeDropped(t, service, alice, artifactID, storedHead(t, database, artifactID))
 	before := requireRoomCounters(t, service, artifactID).NotifiedIssueCloses
 	writeIssueClosed(t, database, "DOC-1", false)
@@ -745,10 +735,10 @@ func TestRepeatedIssueWakesKeepReconnectedReadOnlyAndWritableRooms(t *testing.T)
 	alice = connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
 	room = service.srv.GetDoc(artifactID)
 	closes = requireRoomCounters(t, service, artifactID).RoomCloses
-	signalIssueAgain(t, service, artifactID)
-	requireSameIssueRoom(t, service, artifactID, room, closes, alice)
-	notifyIssueAgain(t, service, artifactID)
-	requireSameIssueRoom(t, service, artifactID, room, closes, alice)
+	for range 2 {
+		signalIssueAgain(t, service, artifactID)
+		requireSameIssueRoom(t, service, artifactID, room, closes, alice)
+	}
 	typeOver(t, alice, "before", "stored after the repeat")
 	waitFor(t, roomWait(t), "the writable reconnect's edit to be stored", func() bool {
 		return strings.Contains(storedMarkdown(t, database, artifactID), "stored after the repeat")
@@ -791,7 +781,7 @@ func TestRepeatedIssueWakeDuringOldSocketTeardownKeepsTheNewRoom(t *testing.T) {
 	}
 	room := service.srv.GetDoc(artifactID)
 	closes := requireRoomCounters(t, service, artifactID).RoomCloses
-	notifyIssueAgain(t, service, artifactID)
+	signalIssueAgain(t, service, artifactID)
 	requireSameIssueRoom(t, service, artifactID, room, closes, bob)
 	letGo()
 }
@@ -1249,6 +1239,7 @@ func TestARepeatedIssueWakeKeepsClosedIssueCreditAndPendingBytes(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service, server := newHeldAppendsServiceWithCloseMargin(t, database, time.Hour)
+	service.srv.OnLastPeer = nil
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
@@ -1260,10 +1251,10 @@ func TestARepeatedIssueWakeKeepsClosedIssueCreditAndPendingBytes(t *testing.T) {
 	stopRoomSync := runRoomSync(t, newRoomSync(service))
 	requireRoomAnswers(t, bob, "the read-only browser answers before persistence is held")
 	room := service.srv.GetDoc(artifactID)
-	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
+	if err := service.HoldRoomPersistence(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the pending update before the repeat: %v", err)
 	}
-	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
+	testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(artifactID) })
 	pendingValues := room.GetMap("repeat-pending")
 	room.Transact(func(txn *crdt.Transaction) { pendingValues.Set(txn, "key", "value") })
 	other := crdt.New(crdt.WithClientID(811))
@@ -1298,17 +1289,11 @@ func TestARepeatedIssueWakeKeepsClosedIssueCreditAndPendingBytes(t *testing.T) {
 		t.Fatal("the closed issue owes no credit before the repeat")
 	}
 	closes := requireRoomCounters(t, service, artifactID).RoomCloses
-	for _, wake := range []struct {
-		name string
-		run  func()
-	}{
-		{"legacy", func() { notifyIssueAgain(t, service, artifactID) }},
-		{"bus", func() { signalIssueAgain(t, service, artifactID) }},
-	} {
-		wake.run()
+	for _, repeat := range []string{"first", "second"} {
+		signalIssueAgain(t, service, artifactID)
 		afterRow := settlementRow(t, service, artifactID)
 		if afterRow != beforeRow {
-			t.Fatalf("the %s repeat changed the pending settlement row: before=%s, after=%s", wake.name, beforeRow, afterRow)
+			t.Fatalf("the %s repeat changed the pending settlement row: before=%s, after=%s", repeat, beforeRow, afterRow)
 		}
 		state = service.lockExistingState(artifactID)
 		sameCredit := state.creditSeq.Load() == beforeSeq
@@ -1317,27 +1302,27 @@ func TestARepeatedIssueWakeKeepsClosedIssueCreditAndPendingBytes(t *testing.T) {
 		sameTimer := state.settle == beforeTimer && service.isSettleTimerArmed(beforeTimer)
 		service.unlockState(artifactID, state)
 		if !sameCredit || !sameQueues || !sameTimer || !reflect.DeepEqual(beforePending, room.PendingStats()) {
-			t.Fatalf("the %s repeat changed edit credit, pending or parked updates, or the armed settlement timer", wake.name)
+			t.Fatalf("the %s repeat changed edit credit, pending or parked updates, or the armed settlement timer", repeat)
 		}
 		if service.srv.GetDoc(artifactID) != room || requireRoomCounters(t, service, artifactID).RoomCloses != closes {
-			t.Fatalf("the %s repeat closed the room holding pending updates", wake.name)
+			t.Fatalf("the %s repeat closed the room holding pending updates", repeat)
 		}
 		granted, err := bob.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion()))
 		if err != nil {
-			t.Fatalf("the %s repeat keeps the correctly admitted browser: %v", wake.name, err)
+			t.Fatalf("the %s repeat keeps the correctly admitted browser: %v", repeat, err)
 		}
 		if granted != "readonly" {
-			t.Fatalf("the %s repeat granted the browser %q, want readonly", wake.name, granted)
+			t.Fatalf("the %s repeat granted the browser %q, want readonly", repeat, granted)
 		}
 		select {
 		case <-bob.Ended:
-			t.Fatalf("the %s repeat ended the correctly admitted browser: %s", wake.name, bob.Ending())
+			t.Fatalf("the %s repeat ended the correctly admitted browser: %s", repeat, bob.Ending())
 		default:
 		}
 	}
 	stopRoomSync()
 	writeIssueClosed(t, database, "DOC-1", false)
-	service.hooks.releaseFlushHold(artifactID)
+	service.hooks.releasePersistenceHold(artifactID)
 	waitForLandedAppends(t, service, artifactID)
 	service.handOffParked(artifactID)
 	testwait.Returns(t, "the unchanged parked updates to become durable", service.parkedAppends.Wait)
@@ -2748,10 +2733,10 @@ func TestACloseOnAReplacedHistoryKeepsAPendingEditWhileAnotherCallerIsInTheRoom(
 		t.Fatalf("load the room: %v", err)
 	}
 	live := service.srv.GetDoc(artifactID)
-	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
+	if err := service.HoldRoomPersistence(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the pending edit: %v", err)
 	}
-	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
+	testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(artifactID) })
 	pending := live.GetMap("pending-edit")
 	live.Transact(func(txn *crdt.Transaction) { pending.Set(txn, "key", "value") })
 	pinned, release := make(chan struct{}), make(chan struct{})
@@ -2789,7 +2774,7 @@ func TestACloseOnAReplacedHistoryKeepsAPendingEditWhileAnotherCallerIsInTheRoom(
 	case <-testwait.Context(t).Done():
 		t.Fatal("the close neither ended nor tried again")
 	}
-	service.hooks.releaseFlushHold(artifactID)
+	service.hooks.releasePersistenceHold(artifactID)
 	letGo()
 	if err := testwait.Receive(t, "the other caller to leave the room", applied); err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		t.Fatalf("leave the room: %v", err)
@@ -2840,10 +2825,9 @@ func TestAnIssuesCloseLeavesTheNewestStoredEditorOnTheRow(t *testing.T) {
 					taskA.issueOpenChanged(poolguard.WithTransactionTracking(ctx), "DOC-1")
 				}
 				requirePendingSettlementActor(t, taskB, artifactID, bob, "task A heard that the issue closed")
-				if state := taskA.lockExistingState(artifactID); state != nil {
-					taskA.unlockState(artifactID, state)
-					t.Fatal("task A kept a record of a closed document that has no room and no browser")
-				}
+				taskA.SettleNow(artifactID)
+				waitForNoPendingSettlement(t, taskA, artifactID, "the settlement after the close")
+				waitForStateToFollowLiveRooms(t, taskA)
 			})
 		}
 	}
@@ -2912,6 +2896,7 @@ func TestACloseDuringASettlementLosesNoQueuedEdit(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service, server := newHeldAppendsService(t, database)
 	service.storeDelivery = time.Hour
+	service.srv.OnLastPeer = nil
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext.\n")
 	settleCurrentGeneration(t, service, artifactID)
@@ -2929,10 +2914,10 @@ func TestACloseDuringASettlementLosesNoQueuedEdit(t *testing.T) {
 		return pmdoc.BlockIDRepairCount(tree)
 	}
 
-	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
+	if err := service.HoldRoomPersistence(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
 	}
-	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
+	testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(artifactID) })
 	recorded, unsubscribe := observeBrowserUpdate(t, service, artifactID, alice)
 	defer unsubscribe()
 	fragment, typeParagraph := alice.Doc.GetXmlFragment(fragmentName), appendUnidentifiedBlocks(t, typed+"\n")
@@ -3009,7 +2994,7 @@ func TestACloseDuringASettlementLosesNoQueuedEdit(t *testing.T) {
 		service.unlockState(artifactID, state)
 		return service.settleRoomWithin(context.Background(), artifactID, generation, false), between.Load()
 	})
-	service.hooks.releaseFlushHold(artifactID)
+	service.hooks.releasePersistenceHold(artifactID)
 	awaitNotifiedClose(t, handled)
 	requireEnds(t, alice, "the wake closes the room once the settlement ends")
 

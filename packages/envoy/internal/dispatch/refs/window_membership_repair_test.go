@@ -80,7 +80,7 @@ func TestWindowMembershipSeedResumesCommittedPagesAndLeavesBehindCursorWritesToO
 	}
 	defer build.Rollback(ctx)
 	if _, err := build.Exec(ctx, `select set_config('application_name', $1, true), pg_advisory_xact_lock_shared($2)`,
-		store.MaintenanceIndexBuildApplication, store.MeaningGraphBuildsKey); err != nil {
+		store.IndexBuildApplication, store.MeaningGraphBuildsKey); err != nil {
 		t.Fatal(err)
 	}
 	drain("beside an earlier transaction", false)

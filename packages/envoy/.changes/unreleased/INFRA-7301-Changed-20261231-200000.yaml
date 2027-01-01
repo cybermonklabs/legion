@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The default of `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` is 12 instead of 2. At 2, the ordinary load of a busy database kept the keyword fill and the BM25 counts fill paused most of the time, and a search at a past time was refused while the keyword fill stood still. The setting's description now says how to choose the number for a database.
+time: 2026-12-31T20:00:00Z
+custom:
+  Issue: INFRA-7301

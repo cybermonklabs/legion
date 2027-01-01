@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The login that the NATS auth service gives a Legion daemon under a `daemon/-/-` entry can no longer read the info of the notification stream (`$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`). That answer counts the messages of every project's subjects. The login still reads the info of its own consumers.
+
+  - **Order of the update:** a daemon under a `daemon/-/-` entry runs `legion-v42.0.12` or later before the broker takes this release. A daemon without #16458 reads the stream's info at its start, so it does not start under the new login. To bring a daemon back to an earlier release, first take `role_service` out of its `legion.yaml`, then set its entry to `daemon/-/*`, then bring the daemon back.
+  - The logins of a `daemon/-/*` entry and of a hub's `daemon: true` user keep the right. No login level changes.
+  - `scripts/scoped-daemon-proof.py` asks for the info of the daemon's own wake consumer, not the stream's, to tell a missing refusal from a hub that no longer answers.
+time: 2026-12-31T17:10:00Z
+custom:
+  Issue: INFRA-9626

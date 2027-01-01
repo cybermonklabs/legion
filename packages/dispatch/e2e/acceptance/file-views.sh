@@ -31,7 +31,6 @@ fixtures="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../fixtures/file-kinds" && 
 readonly fixtures
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 cleanup() {
@@ -47,7 +46,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 title="File views acceptance $(date -u +%Y-%m-%dT%H:%MZ)"
-send POST /api/v1/issues \
+send POST /api/v2/issues \
   "$(jq -cn --arg p "$project" --arg t "$title" --argjson a "$(actor)" '{project: $p, title: $t, actor: $a}')"
 [[ "$status" == 2?? ]] || fail setup "create the issue" "HTTP $status: $(body)"
 key="$(jq -er .key "$work/body")" || fail setup "create the issue" "no key in: $(body)"
@@ -62,16 +61,16 @@ while IFS=$'\t' read -r name type check <&3; do
     sed "s|__RECORDER__|$recorder|g" "$fixtures/$name" >"$upload"
   fi
 
-  status="$(curl -sS -X POST -o "$work/body" -w '%{http_code}' -H "@$work/auth" \
+  status="$(curl -sS -X POST -o "$work/body" -w '%{http_code}' -H @- \
     -F "name=$name" -F "actor=$(actor)" -F "file=@$upload;type=$type" \
-    "$base/api/v1/issues/$key/artifacts" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+    "$base/api/v1/issues/$key/artifacts" 2>"$work/curl" < <(bearer))" || status="curl failed: $(<"$work/curl")"
   want_status 201 "$check" "upload $name as $type"
   id="$(jq -er .artifact.id "$work/body")" || fail "$check" "upload $name" "no artifact id in: $(body)"
   slug="$(jq -er .artifact.slug "$work/body")" || fail "$check" "upload $name" "no slug in: $(body)"
   pass "$check" "uploaded $name as $type"
 
-  status="$(curl -sS -o "$work/read" -w '%{http_code}' -H "@$work/auth" \
-    "$base/api/v1/artifacts/$(q "$id")/versions/1" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+  status="$(curl -sS -o "$work/read" -w '%{http_code}' -H @- \
+    "$base/api/v1/artifacts/$(q "$id")/versions/1" 2>"$work/curl" < <(bearer))" || status="curl failed: $(<"$work/curl")"
   want_status 200 "$check" "read $name back"
   cmp -s "$upload" "$work/read" || fail "$check" "read $name back" "its bytes differ from the upload's"
   pass "$check" "read $name back byte for byte"

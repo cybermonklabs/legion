@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -49,7 +50,7 @@ func TestSessionOwnerLocksExcludeThePreviousRelease(t *testing.T) {
 			Previous:   previousSessionOwnersExclusive,
 			Args:       []any{[]string{carol}},
 			Current: func(ctx context.Context, tx pgx.Tx) error {
-				if err := TieSessionIn(ctx, tx, "ses_mixed_release", carol); err != nil {
+				if _, err := TieSessionIn(ctx, tx, "ses_mixed_release", carol, ProofHeld); err != nil {
 					return err
 				}
 				var tied bool
@@ -144,7 +145,7 @@ func TestSessionOwnersTakeDistinctLoginsInEarlierOrder(t *testing.T) {
 						if err := hold(ctx, tx, []string{gates[index].raw}); err != nil {
 							t.Fatal(err)
 						}
-						if got := sessionOwnerAdvisoryIdentities(t, tx, tx.Conn().PgConn().PID(), true); !slices.Equal(got, []string{gates[index].identity}) {
+						if got := sessionOwnerAdvisoryIdentities(t, tx, store.BackendPID(tx), true); !slices.Equal(got, []string{gates[index].identity}) {
 							t.Fatalf("the gate for %s holds %v, want only two-int4 identity %s", gates[index].login, got, gates[index].identity)
 						}
 					}
@@ -153,7 +154,7 @@ func TestSessionOwnersTakeDistinctLoginsInEarlierOrder(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer func() { _ = waiter.Rollback(context.Background()) }()
-					pid := waiter.Conn().PgConn().PID()
+					pid := store.BackendPID(waiter)
 					done := make(chan error, 1)
 					exited := make(chan struct{})
 					go func() {

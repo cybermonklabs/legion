@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -8,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type sessionEntry struct {
@@ -109,11 +113,17 @@ var sessionReadsWithoutAnEntry = map[string]string{
 	"going_requests_row_security_stamp":        "a person writes it",
 	"going_runs_row_security_stamp":            "a person writes it",
 	"user_document_reads_row_security_stamp":   "a person writes it",
+	"dispatch_agent_standings":                 "it answers what a reader sees and stores nothing",
+	"dispatch_search_items_statement":          "it answers what a reader sees and stores nothing",
+	"dispatch_session_ask_keys":                "it answers what a reader sees and stores nothing",
+	"dispatch_session_last_event_keys":         "it answers what a reader sees and stores nothing",
+	"dispatch_session_write_event_keys":        "it answers what a reader sees and stores nothing",
 	"dispatch_lock_going_inputs":               "it takes a lock",
 	"dispatch_recipient_keys":                  "the entries of messages reach it",
 	"dispatch_title_writer_keys":               "the agent's title reaches it",
 	"dispatch_writer_keys":                     "each entry with a writer reaches it",
 	"dispatch_stamp_search_record":             "TestASearchOfAnAgentWaitsForItsProject holds its own wait",
+	"session_history_complete_check":           "it refuses a boundary that a stored row contradicts",
 }
 
 func (e sessionEntry) id(side, at int) string {
@@ -157,17 +167,6 @@ func placeSession(t *testing.T, database *Store, session string, project any) {
 		on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`, session, project)
 }
 
-func beginKeyFills(t *testing.T, database *Store) {
-	t.Helper()
-	tables := []string{"message_deliveries", "comment_deliveries"}
-	for name, class := range RowSecurityClasses {
-		if class.Writer {
-			tables = append(tables, name)
-		}
-	}
-	changeRow(t, database, `insert into key_fills (table_name, started_at) select unnest($1::text[]), now()`, tables)
-}
-
 func fillEntries(t *testing.T, database *Store) {
 	t.Helper()
 	for range 2 {
@@ -199,6 +198,7 @@ func fillEntries(t *testing.T, database *Store) {
 func TestNoKeyIsDecidedByASessionWithoutItsProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 
 	const early = "placed-first"

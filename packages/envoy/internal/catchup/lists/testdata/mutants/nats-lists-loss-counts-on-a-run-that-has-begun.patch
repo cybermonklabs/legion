@@ -1,0 +1,16 @@
+# nats-lists-loss-counts-on-a-run-that-has-begun: whoever finds a loss sees a request and writes none, although its run has begun and can have passed the lists that are lost.
+# package: ./internal/catchup/lists/
+# must fail: TestALossAsksForARunThatIsStillToCome
+# package: ./internal/catchup/duties/
+# must fail: TestARequestIsFollowedOnceAnHour
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -364,7 +364,7 @@
+ 		if err != nil {
+ 			return k.failed(r.Session, unasked, err)
+ 		}
+-		if stands(at) && asked.Begun == nil {
++		if stands(at) && (asked.Begun == nil || *asked.Begun >= 0) {
+ 			return nil
+ 		}
+ 		got, err := c.store.WriteComparison(ctx, stores.WriteTimeout(ctx), at, stores.Comparison{Session: r.Session, ListSeq: seq, Since: c.now}, false)

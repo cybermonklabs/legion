@@ -1,13 +1,14 @@
+//go:build testhooks
+
 package storetest
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -49,9 +50,8 @@ func Twin(t testing.TB, database *store.Store, pools ...*store.Pool) *store.Stor
 			return sessions, false
 		}
 		copyErr, settingsErr := createDatabase(t, copyName, name, &cloneTiming{})
-		var pgError *pgconn.PgError
-		if errors.As(copyErr, &pgError) && pgError.Code == "55006" {
-			return pgError.Message, false
+		if refused := store.ReadSQLState(copyErr); refused.Is(pgerrcode.ObjectInUse) {
+			return refused.PgError().Message, false
 		}
 		if copyErr != nil {
 			t.Fatalf("copy %s: %v", name, copyErr)

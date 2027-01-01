@@ -13,6 +13,7 @@ import { REFUSED_CONTROLS } from "./refused-controls";
 import { REVIEW_CONTROLS } from "./review-controls";
 import { TOLD_CONTROLS } from "./told-controls";
 import { TOPIC_CONTROLS } from "./topic-controls";
+import { WALK_CONTROLS } from "./walk-controls";
 export interface Control {
   readonly name: string;
   readonly edits: readonly (readonly [file: string, find: string, put: string])[];
@@ -74,8 +75,8 @@ export const CONTROLS: readonly Control[] = [
       ],
       [
         "session-delivery.ts",
-        "    ingest(turn, [copy.copy], copy.mailbox_id);\n",
-        '    ingest(turn, [copy.copy], copy.mailbox_id);\n    const mine = turn.state.row.entries.at(-1);\n    const first = turn.state.row.entries.findIndex(({ place }) => place.kind !== "open");\n    if (mine !== undefined && first !== -1)\n      update(turn, { row: { ...turn.state.row, entries: turn.state.row.entries.toSpliced(-1, 1).toSpliced(first, 0, mine) } });\n',
+        "    ingest(turn, [copy.copy], copy.mailbox_id, turn.state.capabilities);\n",
+        '    ingest(turn, [copy.copy], copy.mailbox_id, turn.state.capabilities);\n    const mine = turn.state.row.entries.at(-1);\n    const first = turn.state.row.entries.findIndex(({ place }) => place.kind !== "open");\n    if (mine !== undefined && first !== -1)\n      update(turn, { row: { ...turn.state.row, entries: turn.state.row.entries.toSpliced(-1, 1).toSpliced(first, 0, mine) } });\n',
       ],
     ],
     expects: /^2: the host gets a copy before an older/,
@@ -174,8 +175,8 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-waits.ts",
-        "const wait = ask(call, now, random, before.wait, most);",
-        "const wait = { ...ask(call, now, random, before.wait, most), until: now };",
+        "const wait = ask(call, now, random, last, most);",
+        "const wait = { ...ask(call, now, random, last, most), until: now };",
       ],
     ],
     expects: /^6:/,
@@ -220,7 +221,7 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "  return { ...state, ...endReads(state), isReadOwed: true };\n",
+        "  return { ...state, ...endReads(state), doubted: new Set(), isReadOwed: true };\n",
         "  return {\n    ...state,\n    ...endReads(state),\n    isReadOwed: true,\n    ...(state.answered === undefined ? {} : { number: state.answered }),\n  };\n",
       ],
     ],
@@ -241,4 +242,5 @@ export const CONTROLS: readonly Control[] = [
   ...NARROW_CONTROLS,
   ...DIFFERING_CONTROLS,
   ...GAP_CONTROLS,
+  ...WALK_CONTROLS,
 ];

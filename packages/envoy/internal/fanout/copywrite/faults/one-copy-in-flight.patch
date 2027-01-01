@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -144,6 +144,7 @@
+ 	closed   bool
+ 	drained  chan struct{}
+ 	readErr  error
++	serial   sync.Mutex
+ }
+ 
+ // New creates a writer; zero QuietOpen and RequestTimeout use one and the client's own limit.
+@@ -286,7 +287,9 @@
+ 			s.writing = true
+ 			w.mu.Unlock()
+ 			pos.read = pos.read.upTo(req)
++			w.serial.Lock()
+ 			result, pos = w.write(req, pos)
++			w.serial.Unlock()
+ 			pos.read = pos.read.pruned(req)
+ 			w.mu.Lock()
+ 			s.writing = false

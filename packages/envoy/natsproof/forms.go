@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-const word = `(?:(?:[^\s\pC\pZ\x{FFFD}.*>$%{}"\\]|%[0-9A-Fa-f]{2})+|\$[A-Z]+)`
+const word = `(?:(?:[^\pC\pZ\x{FFFD}.*>$%{}"\\]|%[0-9A-Fa-f]{2})+|\$[A-Z]+)`
 
 var (
 	nameForm    = regexp.MustCompile(`^(?:\$G|[A-Za-z0-9_-]+)$`)
@@ -139,7 +139,16 @@ func (o *otherForms) imports(at string, value any, exported map[crossing]bool) {
 	seen := map[crossing]bool{}
 	for _, row := range rowsOf(value) {
 		kind := kindOf(row)
-		o.keys(where, row, kind, "to")
+		if kind == "service" {
+			o.keys(where, row, kind, "to", "share")
+		} else {
+			o.keys(where, row, kind, "to")
+		}
+		if share, set := row["share"]; set {
+			if _, whether := share.(bool); !whether {
+				o.add(where + ": share")
+			}
+		}
 		from, _ := row[kind].(map[string]any)
 		o.keys(where, from, "account", "subject")
 		account, _ := from["account"].(string)

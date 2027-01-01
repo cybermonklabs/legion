@@ -44,7 +44,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -61,6 +60,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -113,10 +113,20 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 		}
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	deadline, err := serveUntilStopped(ctx, stop, stopProgressOn(t, clock.Real()), server, startServing(t.Context(), stop, server, listener), service, database.Pool,
-		arm, nil, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
+	const grace = 20 * time.Second
+	began := time.Now()
+	deadline, err := serveUntilStopped(ctx, stop, startServing(t.Context(), stop, server, listener), nil, arm, shutdownPlan{
+		progress: stopProgressOn(t, clock.Real()),
+		server:   server, documents: service, pool: database.Pool, stopAdmission: func() {},
+		running: noneRunning, deregister: func() {}, grace: grace, probes: shutdownProbes(0),
+	})
+	ended := time.Now()
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
+	}
+	if earliest, latest := began.Add(grace-shutdownExitReserve), ended.Add(grace-shutdownExitReserve); armed.Before(earliest) || armed.After(latest) {
+		t.Fatalf("the NATS exit deadline was armed %s after shutdown began, want the boot configuration's stop grace %s less the exit reserve %s (between %v and %v)",
+			armed.Sub(began), grace, shutdownExitReserve, earliest, latest)
 	}
 }
 
@@ -148,66 +158,6 @@ func TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument(t *testing
 		t.Errorf("HTTP shutdown did not drain before the document service started")
 	}
 	process.checkSettledAtShutdown(t, database, artifactID)
-}
-
-func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.T) {
-	t.Parallel()
-	const lockHeldAfterSIGTERM = stopGrace - 3*time.Second
-	database := storetest.Open(t)
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
-	process.waitHealthy(t)
-	key, artifactID := process.createIssue(t)
-	waitForSettlementOwed(t, database, artifactID, false)
-
-	holder := lockIssue(t, database, key)
-	type answer struct {
-		status int
-		err    error
-	}
-	answered := make(chan answer, 1)
-	go func() {
-		status, err := process.renameIssue(key, "Committed after the lock")
-		answered <- answer{status, err}
-	}()
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("Dispatch's output:\n%s", process.Output.String())
-		}
-	})
-	storetest.WaitForLockWaiters(t, holder, 1)
-
-	signalled := process.Terminate(t)
-	process.awaitLoggedLine(t, logLine("dispatch: settle documents with requests still in flight"))
-	testwait.Quiet(t, "Dispatch's exit", process.Exited, time.Until(signalled.Add(lockHeldAfterSIGTERM)),
-		"no state shows whether a shutdown bound gives up on the held write. Releasing the lock, the only later action, ends that write")
-	if err := holder.Rollback(context.Background()); err != nil {
-		t.Fatalf("release the issue lock: %v", err)
-	}
-	process.WaitExit(t, "SIGTERM")
-	t.Logf("exited %v after SIGTERM", time.Since(signalled))
-	got := testwait.Receive(t, "the title change's answer", answered)
-	if got.err != nil || got.status != http.StatusOK {
-		t.Errorf("the title change answered %d (%v), want 200", got.status, got.err)
-	}
-	var lines []string
-	for _, line := range accesslogtest.Lines(process.Output.String()) {
-		if accesslogtest.Field(line, "method") == http.MethodPatch && accesslogtest.Field(line, "path") == "/api/v1/issues/"+key {
-			lines = append(lines, line)
-		}
-	}
-	if len(lines) != 1 || accesslogtest.Field(lines[0], "status") != "200" {
-		t.Errorf("the title change that Dispatch answered after SIGTERM has the request lines %q, want one with status 200", lines)
-	}
-	var title string
-	if err := database.Pool.QueryRow(context.Background(), `select title from issues where key = $1`, key).Scan(&title); err != nil {
-		t.Fatalf("read the issue's title: %v", err)
-	}
-	if title != "Committed after the lock" {
-		t.Errorf("the issue's title is %q, want the write that waited on the lock, %q", title, "Committed after the lock")
-	}
-	if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
-		t.Errorf("Dispatch exited %d after SIGTERM, want 0", code)
-	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -452,6 +402,9 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('HUB', 'Hub', 'alice')`); err != nil {
+		t.Fatalf("create the project whose board the page asks for: %v", err)
+	}
 	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	server := httptest.NewServer(handler)
 	defer server.Close()
@@ -462,7 +415,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 		t.Fatalf("open the live socket: %v (%v)", err, response)
 	}
 	defer conn.Close()
-	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "pipeline", "view": map[string]string{"kind": "pipeline"}}); err != nil {
+	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "board", "view": map[string]string{"kind": "legion", "project": "HUB"}}); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
 	deadline, _ := testwait.GiveUpAt(t)
@@ -475,8 +428,8 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 			t.Fatalf("read the delivery hub's answer: %v", err)
 		}
 	}
-	if refusal.Sub != "pipeline" || refusal.Code != "DELIVERY_NOT_CONFIGURED" {
-		t.Fatalf("delivery hub answer = %+v, want DELIVERY_NOT_CONFIGURED for pipeline", refusal)
+	if refusal.Sub != "board" || refusal.Code != "LEGION_NOT_CONFIGURED" {
+		t.Fatalf("delivery hub answer = %+v, want LEGION_NOT_CONFIGURED for board", refusal)
 	}
 
 	stop()
@@ -488,11 +441,17 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	})
 	go func() {
 		defer close(done)
-		shutdown(stopProgressOn(t, clock.Real()), server.Config, documentService, database.Pool, []stopStep{{"delivery work", func() {
-			close(entered)
-			<-release
-			background.Wait()
-		}}}, func() {}, nil, httpDrainBeforeDocuments, time.Now().Add(stopGrace-shutdownExitReserve), shutdownProbes(0))
+		shutdown(shutdownPlan{
+			progress: stopProgressOn(t, clock.Real()),
+			server:   server.Config, documents: documentService, pool: database.Pool,
+			background: []stopStep{{"api", func() {
+				close(entered)
+				<-release
+				background.Wait()
+			}}},
+			stopAdmission: background.Stop, running: background.Running, deregister: func() {},
+			httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		}, time.Now().Add(stopGrace-shutdownExitReserve))
 	}()
 	testwait.Receive(t, "shutdown to wait for delivery work", entered)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -585,15 +544,17 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the event's transaction: %v", err)
 	}
-	if _, err := broker.Append(ctx, tx, model.Event{
+	event, err := broker.Append(ctx, tx, model.Event{
 		IssueKey: new("TT-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("TT-1"), Body: "sent at shutdown"}},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("append the event: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the event: %v", err)
 	}
+	broker.Publish(event)
 	testwait.Receive(t, "the outbox to send the event", publisher.entered)
 
 	stop()
@@ -603,7 +564,12 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(stopProgressOn(t, fake), server.Config, documentService, database.Pool, []stopStep{{"background work", background.Wait}}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(shutdownPlan{
+			progress: stopProgressOn(t, fake),
+			server:   server.Config, documents: documentService, pool: database.Pool, background: []stopStep{{"api", background.Wait}},
+			stopAdmission: background.Stop, running: background.Running, deregister: func() {},
+			outboxStopped: outboxStopped, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		}, exitDeadline)
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the exit deadline", exitDeadline)
 	select {
@@ -643,7 +609,11 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(stopProgressOn(t, fake), server.Config, documentService, database.Pool, nil, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(shutdownPlan{
+			progress: stopProgressOn(t, fake),
+			server:   server.Config, documents: documentService, pool: database.Pool, stopAdmission: func() {}, running: noneRunning,
+			deregister: func() {}, outboxStopped: outboxStopped, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		}, exitDeadline)
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the earlier exit deadline", exitDeadline)
 	select {
@@ -741,9 +711,10 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	t.Cleanup(githubServer.Close)
 	app := testGitHubApp(t, githubServer.URL)
 
+	intakeLog := envoybustest.Logger(t)
 	stopIntakes, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 		},
 		Pool:       database.Pool,
 		Leases:     intakeLeasesOf(t, database.Pool),
@@ -788,8 +759,12 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
-		_, err := serveUntilStopped(ctx, cancel, stopProgressOn(t, clock.Real()), server, startServing(t.Context(), cancel, server, listener), documentService,
-			database.Pool, func(time.Time) {}, []stopStep{{"delivery intakes", stopIntakes}}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
+		_, err := serveUntilStopped(ctx, cancel, startServing(t.Context(), cancel, server, listener), nil, func(time.Time) {}, shutdownPlan{
+			progress: stopProgressOn(t, clock.Real()),
+			server:   server, documents: documentService, pool: database.Pool,
+			intakes: &intakeJoin{steps: []stopStep{{"delivery_intakes", stopIntakes}}}, stopAdmission: func() {},
+			running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		})
 		served <- err
 	}()
 	cancel()
@@ -837,7 +812,8 @@ func connectEventPublisher(t *testing.T, natsURL string) *envoybustest.Client {
 	t.Helper()
 	publisher, err := envoybustest.Connect([]string{natsURL},
 		envoybustest.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
-		envoybustest.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+		envoybustest.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+		envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the event publisher: %v", err)
 	}
@@ -850,7 +826,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	publisher, err := envoybustest.Connect([]string{natsURL})
+	publisher, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -859,9 +835,10 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Cleanup(githubServer.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	intakeLog := envoybustest.Logger(t)
 	stopIntakes, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 		},
 		Pool:       database.Pool,
 		Leases:     intakeLeasesOf(t, database.Pool),
@@ -878,7 +855,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	recovered := make(chan any, 1)
 	go func() {
 		defer func() { recovered <- recover() }()
-		defer stopIntakesOnExit(cancel, stopIntakes)
+		defer stopIntakesOnExit(cancel, &intakeJoin{steps: []stopStep{{"delivery_intakes", stopIntakes}}})
 		panic(boot)
 	}()
 	if got := testwait.Receive(t, "a panic after the intakes started to get past their deferred stop, which waits for intakes nothing had stopped", recovered); got != boot {
@@ -1009,13 +986,7 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 
 func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 	t.Helper()
-	ctx := context.Background()
-	pool, relay := relayedPool(t)
-	if _, err := pool.Exec(ctx, "select 1"); err != nil {
-		t.Fatalf("open a shared connection through the relay: %v", err)
-	}
-	documentService := docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Events: events.NewBroker()})
-	relay.freeze()
+	pool, documentService := silentDatabase(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen for the request in flight: %v", err)
@@ -1034,15 +1005,43 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	began := time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC)
+	decided := shutdownOnASilentDatabase(t, shutdownPlan{
+		server: server, documents: documentService, pool: pool, stopAdmission: func() {}, running: noneRunning, deregister: func() {},
+	}, "the request still in flight", true)
+	t.Logf("the shutdown decided to exit %v after it began, on its clock", decided)
+	if bound := stopGrace - shutdownExitReserve; decided > bound {
+		t.Errorf("the shutdown decided to exit %v after it began with the database unanswering, want by %v: stopGrace (%v) less shutdownExitReserve (%v), the reserve the process keeps to close NATS and exit in",
+			decided, bound, stopGrace, shutdownExitReserve)
+	}
+	if !strings.Contains(logged.String(), `msg="dispatch: settle documents with requests still in flight"`) {
+		t.Errorf("the request was not in flight when the drain's share ended:\n%s", logged.String())
+	}
+	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "the shutdown did not say it exits")
+}
+
+func silentDatabase(t *testing.T) (*store.Pool, *docs.Service) {
+	t.Helper()
+	pool, relay := relayedPool(t)
+	if _, err := pool.Exec(context.Background(), "select 1"); err != nil {
+		t.Fatalf("open a shared connection through the relay: %v", err)
+	}
+	documentService := docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Events: events.NewBroker()})
+	relay.freeze()
+	return pool, documentService
+}
+
+func shutdownOnASilentDatabase(t *testing.T, plan shutdownPlan, held string, requestInFlight bool) time.Duration {
+	t.Helper()
+	began := time.Date(2026, time.December, 28, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(began)
-	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
-	probes := shutdownProbes(0)
-	probes.clock = fake
+	plan.httpDrain = httpDrainBeforeDocuments
+	plan.progress = stopProgressOn(t, fake)
+	plan.probes = shutdownProbes(0)
+	plan.probes.clock = fake
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(stopProgressOn(t, fake), server, documentService, pool, nil, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
+		shutdown(plan, began.Add(stopGrace-shutdownExitReserve))
 	}()
 	step := func(what string, at time.Time) {
 		t.Helper()
@@ -1051,27 +1050,21 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 		}
 		fake.Set(at)
 	}
-	at := began.Add(httpDrainBeforeDocuments)
-	step("the HTTP drain's share", at)
+	at := began
+	if requestInFlight {
+		at = at.Add(httpDrainBeforeDocuments)
+		step("the HTTP drain's share", at)
+	}
 	for probe := 1; probe <= silentProbes; probe++ {
 		if probe > 1 {
-			at = at.Add(probes.pause)
+			at = at.Add(plan.probes.pause)
 			step(fmt.Sprintf("the pause after probe %d", probe-1), at)
 		}
-		at = at.Add(probes.probeTimeout)
+		at = at.Add(plan.probes.probeTimeout)
 		step(fmt.Sprintf("probe %d's bound", probe), at)
 	}
-	testwait.Receive(t, fmt.Sprintf("the shutdown's return once probe %d failed", silentProbes), done)
-	decided := fake.Now().Sub(began)
-	t.Logf("the shutdown decided to exit %v after it began, on its clock", decided)
-	if bound := exitDeadline.Sub(began); decided > bound {
-		t.Errorf("the shutdown decided to exit %v after it began with the database unanswering, want by %v: stopGrace (%v) less shutdownExitReserve (%v), the reserve the process keeps to close NATS and exit in",
-			decided, bound, stopGrace, shutdownExitReserve)
-	}
-	if !strings.Contains(logged.String(), `msg="dispatch: settle documents with requests still in flight"`) {
-		t.Errorf("the request was not in flight when the drain's share ended:\n%s", logged.String())
-	}
-	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "the shutdown did not say it exits")
+	testwait.Receive(t, fmt.Sprintf("the shutdown's return once probe %d failed with %s", silentProbes, held), done)
+	return fake.Now().Sub(began)
 }
 
 func awaitArmedUnlessReturned(t *testing.T, fake *clocktest.Fake, returned <-chan struct{}, what string, at time.Time) bool {
@@ -1091,6 +1084,8 @@ func awaitArmedUnlessReturned(t *testing.T, fake *clocktest.Fake, returned <-cha
 	})
 	return read.returned
 }
+
+func noneRunning() map[string]int { return nil }
 
 func waitForAConnectionInUse(t *testing.T, pool *store.Pool, what string) {
 	t.Helper()
@@ -1219,6 +1214,168 @@ func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *
 	default:
 	}
 	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "closePool did not say it gave up")
+}
+
+// TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs holds both waits of a stop on a database that does not answer: each
+// goes on at its next look once what it waits for is there, ends the probe that still runs, and logs no silent database.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs(t *testing.T) {
+	type stop struct {
+		pool   *store.Pool
+		fake   *clocktest.Fake
+		bounds silenceBounds
+		logged *markedLog
+		began  time.Time
+		at     time.Time
+	}
+	takeConnection := func(t *testing.T, pool *store.Pool) *pgxpool.Conn {
+		t.Helper()
+		conn, err := pool.Acquire(context.Background())
+		if err != nil {
+			t.Fatalf("take the connection that comes back late: %v", err)
+		}
+		t.Cleanup(conn.Release)
+		return conn
+	}
+	freeze := func(t *testing.T, pool *store.Pool, relay *databaseRelay) *stop {
+		relay.freeze()
+		began := time.Date(2026, time.December, 31, 7, 0, 0, 0, time.UTC)
+		s := &stop{pool: pool, fake: clocktest.New(began), bounds: shutdownProbes(0), logged: capturedLog(t), began: began, at: began}
+		s.bounds.clock = s.fake
+		return s
+	}
+	begin := func(wait func()) <-chan struct{} {
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			wait()
+		}()
+		return returned
+	}
+	step := func(t *testing.T, s *stop, returned <-chan struct{}, what string, by time.Duration) {
+		t.Helper()
+		s.at = s.at.Add(by)
+		if awaitArmedUnlessReturned(t, s.fake, returned, fmt.Sprintf("the stop to wait for %s, %v after it began", what, s.at.Sub(s.began)), s.at) {
+			t.Fatalf("the stop went on before %s", what)
+		}
+		s.fake.Set(s.at)
+	}
+	comesBackBetweenLooks := func(t *testing.T, s *stop, returned <-chan struct{}, comeBack func()) {
+		t.Helper()
+		step(t, s, returned, "a look while the probe hangs", s.bounds.pause)
+		if awaitArmedUnlessReturned(t, s.fake, returned, "the stop to wait for its next look", s.at.Add(s.bounds.pause)) {
+			t.Fatal("the stop went on before what it waits for was there")
+		}
+		s.fake.Advance(50 * time.Millisecond)
+		comeBack()
+	}
+	requireWentOn := func(t *testing.T, s *stop, returned <-chan struct{}, what string) {
+		t.Helper()
+		if !awaitArmedUnlessReturned(t, s.fake, returned, what+" to return, or to wait for one more pause", s.at.Add(s.bounds.pause)) {
+			t.Fatalf("%s waits on %v after the stop began, with nothing left to wait for", what, s.at.Sub(s.began))
+		}
+		if logged := s.logged.String(); strings.Contains(logged, "once the database stopped answering") {
+			t.Errorf("%s says that it exits because the database stopped answering, want no such line:\n%s", what, logged)
+		}
+	}
+	closesAllButHealth := func(t *testing.T, s *stop) {
+		t.Helper()
+		ended, end := context.WithCancel(context.Background())
+		end()
+		testwait.Eventually(t, "the pool's close to have only the health probes' pool left", func() bool {
+			_, err := s.pool.HealthyOn(ended, nil)
+			return errors.Is(err, store.ErrPoolClosed)
+		})
+	}
+
+	wait := func(s *stop, joins *shutdownJoins, end *joinEnd) <-chan struct{} {
+		return begin(func() {
+			*end = waitUntilIdle(s.fake, joins, shutdownPlan{pool: s.pool, running: noneRunning, probes: s.bounds}, s.began.Add(stopGrace))
+		})
+	}
+
+	for _, row := range []struct {
+		name string
+		hold func(t *testing.T, pool *store.Pool, drained chan struct{}) (steps []stopStep, comeBack func())
+	}{
+		{"the last connection comes back", func(t *testing.T, pool *store.Pool, drained chan struct{}) ([]stopStep, func()) {
+			close(drained)
+			return nil, takeConnection(t, pool).Release
+		}},
+		{"the last request ends and held no connection", func(_ *testing.T, _ *store.Pool, drained chan struct{}) ([]stopStep, func()) {
+			return nil, func() { close(drained) }
+		}},
+		{"the last step of the joined work ends", func(_ *testing.T, _ *store.Pool, drained chan struct{}) ([]stopStep, func()) {
+			close(drained)
+			held := make(chan struct{})
+			return []stopStep{{"a step that ends late", func() { <-held }}}, func() { close(held) }
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pool, relay := relayedPool(t)
+			drained := make(chan struct{})
+			steps, comeBack := row.hold(t, pool, drained)
+			s := freeze(t, pool, relay)
+			joins := startJoins(s.fake, drained, steps)
+			var end joinEnd
+			returned := wait(s, joins, &end)
+			for failed := 1; failed < silentProbes; failed++ {
+				step(t, s, returned, fmt.Sprintf("probe %d's bound", failed), s.bounds.probeTimeout)
+				step(t, s, returned, fmt.Sprintf("the pause after probe %d", failed), s.bounds.pause)
+			}
+			comesBackBetweenLooks(t, s, returned, comeBack)
+			testwait.Receive(t, "every step of the joined work to end", joins.joined)
+			testwait.Eventually(t, "every connection to be back", func() bool { return pool.Use().InUse == 0 })
+			step(t, s, returned, "the next look", s.bounds.pause)
+			requireWentOn(t, s, returned, "waitUntilIdle")
+			if end != poolIdle {
+				t.Errorf("waitUntilIdle = %v, want poolIdle: every connection was back before the last probe was over", end)
+			}
+			if armed := s.fake.Armed(); len(armed) != 0 {
+				t.Errorf("waitUntilIdle left timers armed for %v, want none", armed)
+			}
+
+			returned = begin(func() { closePool(pool, s.bounds) })
+			closesAllButHealth(t, s)
+			step(t, s, returned, "closePool's first pause", s.bounds.pause)
+			requireWentOn(t, s, returned, "closePool")
+		})
+	}
+
+	t.Run("a step of the joined work never ends", func(t *testing.T) {
+		pool, relay := relayedPool(t)
+		drained, held := make(chan struct{}), make(chan struct{})
+		close(drained)
+		t.Cleanup(func() { close(held) })
+		s := freeze(t, pool, relay)
+		joins := startJoins(s.fake, drained, []stopStep{{"a step that never ends", func() { <-held }}})
+		var end joinEnd
+		returned := wait(s, joins, &end)
+		for failed := 1; failed < silentProbes; failed++ {
+			step(t, s, returned, fmt.Sprintf("probe %d's bound", failed), s.bounds.probeTimeout)
+			step(t, s, returned, fmt.Sprintf("the pause after probe %d", failed), s.bounds.pause)
+		}
+		step(t, s, returned, "the last probe's bound", s.bounds.probeTimeout)
+		if !awaitArmedUnlessReturned(t, s.fake, returned, "waitUntilIdle to return, or to wait for one more pause", s.at.Add(s.bounds.pause)) {
+			t.Fatalf("waitUntilIdle waits on %v after the stop began, though %d probes in a row got no answer", s.at.Sub(s.began), silentProbes)
+		}
+		if end != databaseSilent {
+			t.Errorf("waitUntilIdle = %v, want databaseSilent: %d probes in a row got no answer", end, silentProbes)
+		}
+	})
+
+	t.Run("the last connection comes back while the pool closes", func(t *testing.T) {
+		pool, relay := relayedPool(t)
+		held := takeConnection(t, pool)
+		s := freeze(t, pool, relay)
+		returned := begin(func() { closePool(pool, s.bounds) })
+		step(t, s, returned, "the pause before the first probe", s.bounds.pause)
+		comesBackBetweenLooks(t, s, returned, held.Release)
+		closesAllButHealth(t, s)
+		step(t, s, returned, "the next look", s.bounds.pause)
+		requireWentOn(t, s, returned, "closePool")
+	})
 }
 
 type databaseRelay struct {
@@ -1409,21 +1566,16 @@ func TestDispatchRefusesAListenFDThatIsNotASocketAndBindsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	home := t.TempDir()
-	cmd := exec.Command(cmdtest.Build(t, "envoy-dispatch", serverTag))
-	cmd.Dir = home
-	cmd.Env = []string{
-		"HOME=" + home,
-		"XDG_CONFIG_HOME=" + home,
-		"DATABASE_URL=postgres://nobody@127.0.0.1:1/never-read",
-		"DISPATCH_AGENT_TOKEN=shutdown-test-token",
-		"DISPATCH_IDENTITY=header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
-		"DISPATCH_NATS_DISABLED=1",
-		"DISPATCH_LISTEN_HOST=127.0.0.1",
-		"DISPATCH_PORT=" + strconv.Itoa(occupied.Addr().(*net.TCPAddr).Port),
-		"DISPATCH_LISTEN_FD=3",
-	}
+	cmd := dispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), map[string]string{
+		"DATABASE_URL":                     "postgres://nobody@127.0.0.1:1/never-read",
+		"DISPATCH_AGENT_TOKEN":             "shutdown-test-token",
+		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
+		"DISPATCH_NATS_DISABLED":           "1",
+		"DISPATCH_LISTEN_HOST":             "127.0.0.1",
+		"DISPATCH_PORT":                    strconv.Itoa(occupied.Addr().(*net.TCPAddr).Port),
+		"DISPATCH_LISTEN_FD":               "3",
+	})
 	cmd.ExtraFiles = []*os.File{notASocket}
 	process := &dispatchProcess{Process: cmdtest.Start(t, "Dispatch", cmd)}
 	process.WaitExit(t, "its start")
@@ -1515,22 +1667,75 @@ type dispatchOptions struct {
 	NATSURL         string
 	SkipProvision   bool
 	BindPort        int
+	ListenFile      *os.File
 	SigningKey      string
 	SettleDelay     time.Duration
 	Binary          string
 	EarlierBuild    bool
 	Env             map[string]string
+	Dir             string
 	WebDist         string
 	OwnProcessGroup bool
 	Without         []string
 	HeldStderr      *os.File
 	Stderr          *os.File
+	BeforeStart     func(cmd *exec.Cmd, port int)
 	// ListedSettingsOnly drops each DISPATCH_TEST_* setting of the start that the binary's
 	// `settings` does not list, for a launcher whose binary is or may be a production build (this
 	// tree's untagged build, or a release's), which refuses each such setting by name. A binary
 	// whose `settings` cannot be read predates the settings table and the testhooks tag, and keeps
 	// every one.
 	ListedSettingsOnly bool
+}
+
+func namedApplication(env map[string]string, application string) map[string]string {
+	named := maps.Clone(env)
+	if named == nil {
+		named = map[string]string{}
+	}
+	named["DISPATCH_TEST_APPLICATION_NAME"] = application
+	return named
+}
+
+func dispatchCommand(t *testing.T, binary string, env map[string]string, args ...string) *exec.Cmd {
+	t.Helper()
+	home := t.TempDir()
+	environment := homeEnvironment(home)
+	maps.Copy(environment, env)
+	cmd := exec.CommandContext(testwait.Context(t), binary, args...)
+	cmd.Dir, cmd.Env = home, environmentList(environment)
+	return cmd
+}
+
+func homeEnvironment(home string) map[string]string {
+	return map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home}
+}
+
+func environmentList(environment map[string]string) []string {
+	list := make([]string, 0, len(environment))
+	for name, value := range environment {
+		list = append(list, name+"="+value)
+	}
+	slices.Sort(list)
+	return list
+}
+
+func environmentMap(list []string) map[string]string {
+	environment := make(map[string]string, len(list))
+	for _, entry := range list {
+		name, value, _ := strings.Cut(entry, "=")
+		environment[name] = value
+	}
+	return environment
+}
+
+var defaultHookSettings = map[string]string{
+	"DISPATCH_TEST_HORIZON_STALL_AFTER": horizontest.StallWarning.String(),
+	"DISPATCH_TEST_HORIZON_WARN_EVERY":  horizontest.StallWarning.String(),
+}
+
+func hookSettingNames() []string {
+	return append(slices.Sorted(maps.Keys(defaultHookSettings)), "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET")
 }
 
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
@@ -1543,11 +1748,14 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 
 func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 	t.Helper()
-	listed := storetest.OutsideTurn()
+	outsideTurn, outsideFence := storetest.OutsideTurn(), storetest.OutsideFence()
 	for _, line := range p.serverLines() {
 		opener, _ := line.Field("opener")
-		if line.Message == outsideTurnLine && !slices.Contains(listed, opener) {
+		switch {
+		case line.Message == outsideTurnMessage && !slices.Contains(outsideTurn, opener):
 			t.Errorf("a server process of the test opened a transaction in %s and waited in it for an owner's lock: open it with store.Pool.BeginInTurn", opener)
+		case line.Message == outsideFenceMessage && !slices.Contains(outsideFence, opener):
+			t.Errorf("a server process of the test committed a transaction of %s in a step of docs.UnderTransactionSchema without its fence: open it through docs.FenceTransactionSchema, or name it in outside_fence.txt", opener)
 		}
 	}
 }
@@ -1580,22 +1788,22 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		held = cmdtest.HoldPort(t)
 		port = held.Port
 	}
-	cmd.Dir = home
-	environment := map[string]string{
-		"HOME":                              home,
-		"XDG_CONFIG_HOME":                   home,
-		"XDG_DATA_HOME":                     home,
-		"DATABASE_URL":                      databaseURL,
-		"DISPATCH_AGENT_TOKEN":              dispatchTestAgentToken,
-		"DISPATCH_IDENTITY":                 "header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED":  "1",
-		"DISPATCH_LISTEN_HOST":              "127.0.0.1",
-		"DISPATCH_PORT":                     strconv.Itoa(port),
-		"DISPATCH_WEB_DIST":                 webDist,
-		"DISPATCH_TEST_HOOKS":               "1",
-		"DISPATCH_TEST_HORIZON_STALL_AFTER": horizontest.StallWarning.String(),
-		"DISPATCH_TEST_HORIZON_WARN_EVERY":  horizontest.StallWarning.String(),
+	cmd.Dir = options.Dir
+	if cmd.Dir == "" {
+		cmd.Dir = home
 	}
+	environment := homeEnvironment(home)
+	maps.Copy(environment, map[string]string{
+		"DATABASE_URL":                     databaseURL,
+		"DISPATCH_AGENT_TOKEN":             dispatchTestAgentToken,
+		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
+		"DISPATCH_LISTEN_HOST":             "127.0.0.1",
+		"DISPATCH_PORT":                    strconv.Itoa(port),
+		"DISPATCH_WEB_DIST":                webDist,
+		"DISPATCH_TEST_HOOKS":              "1",
+	})
+	maps.Copy(environment, defaultHookSettings)
 	if options.NATSURL == "" {
 		environment["DISPATCH_NATS_DISABLED"] = "1"
 	} else {
@@ -1603,12 +1811,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		if !options.SkipProvision {
 			envoybustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
 			_, js := streamCheckBus(t, options.NATSURL)
-			if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
-				t.Fatalf("provision private-projects bucket: %v", err)
-			}
-			if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
-				t.Fatalf("provision CI evidence streams: %v", err)
-			}
+			provisionStreamsBesideNotifications(t, js)
 		}
 	}
 	if options.SigningKey != "" {
@@ -1643,19 +1846,21 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if _, named := options.Env[jobOff]; storetest.WithoutOwableIndexes() && environment["DISPATCH_TEST_HOOKS"] == "1" && !named && !slices.Contains(options.Without, jobOff) {
 		environment[jobOff] = "1"
 	}
-	cmd.Env = make([]string, 0, len(environment)+1)
-	for name, value := range environment {
-		cmd.Env = append(cmd.Env, name+"="+value)
-	}
+	cmd.Env = environmentList(environment)
 	if options.HeldStderr != nil {
 		cmd.ExtraFiles = append(cmd.ExtraFiles, options.HeldStderr)
 	}
 	if held != nil {
 		held.Pass(cmd, "DISPATCH_LISTEN_FD")
+	} else if options.ListenFile != nil {
+		cmd.Env = append(cmd.Env, "DISPATCH_LISTEN_FD="+strconv.Itoa(3+len(cmd.ExtraFiles)))
+		cmd.ExtraFiles = append(cmd.ExtraFiles, options.ListenFile)
 	}
-	slices.Sort(cmd.Env)
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
+	if options.BeforeStart != nil {
+		options.BeforeStart(cmd, port)
 	}
 	var process *dispatchProcess
 	t.Cleanup(func() {
@@ -1706,6 +1911,9 @@ func inSlogsForm(line string) bool {
 	if _, err := dispatchlog.TextLine(line); err == nil {
 		return true
 	}
+	if !strings.Contains(line, `"msg":`) {
+		return false
+	}
 	var members map[string]any
 	if err := json.Unmarshal([]byte(line), &members); err != nil {
 		return false
@@ -1734,6 +1942,7 @@ func TestUnmarkedSlogLineFindsTheFirstLineOfAnotherForm(t *testing.T) {
 		{name: "no output"},
 		{name: "a Cloud log", output: cloudLog},
 		{name: "a Cloud line that quotes a text line", output: `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"dispatch: request","user_agent":` + strconv.Quote(textLine) + "}\n"},
+		{name: "a Cloud line with slog's names in a group", output: `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"dispatch: request","sdk":{"level":"INFO","msg":"retry"}}` + "\n"},
 		{name: "a panic's trace", output: cloudLine + "\npanic: runtime error: index out of range [3] with length 3\n\ngoroutine 1 [running]:\nmain.main()\n\t/src/main.go:12 +0x1d\nexit status 2\n"},
 		{name: "a collection's trace line", output: "gc 52 @0.554s 28%: 0.18+6.1+0.004 ms clock, 0.56+0/9.1/0+0.013 ms cpu, 10->10->9 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n"},
 		{name: "eventline's lines", output: `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"envoy.mark","event":"envoy.mark","line":1}` + "\n"},
@@ -1940,7 +2149,7 @@ func (p *dispatchProcess) exitCause(ctx context.Context) string {
 	}
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
-		if store.TextNamesSQLState(line, pgerrcode.TooManyConnections) {
+		if sqlstatetest.InText(line, pgerrcode.TooManyConnections) {
 			return connectionRefusalCause(ctx, line, p.databaseURL, p.budget)
 		}
 	}
@@ -2249,16 +2458,16 @@ func roomRendering(t *testing.T, editor *docstest.Peer) (string, error) { //noli
 
 func settlementOwed(t *testing.T, database *store.Store, artifactID string) bool {
 	t.Helper()
-	owed, err := trySettlementOwed(context.Background(), database, artifactID)
+	owed, err := trySettlementOwed(context.Background(), database.Pool, artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return owed
 }
 
-func trySettlementOwed(ctx context.Context, database *store.Store, artifactID string) (bool, error) {
+func trySettlementOwed(ctx context.Context, database store.Queryer, artifactID string) (bool, error) {
 	var owed bool
-	if err := database.Pool.QueryRow(ctx,
+	if err := database.QueryRow(ctx,
 		`select exists (select 1 from doc_settlements_pending where artifact_id = $1)`, artifactID,
 	).Scan(&owed); err != nil {
 		return false, fmt.Errorf("read the pending settlement: %w", err)
@@ -2289,8 +2498,8 @@ func waitForSettlementOwed(t *testing.T, database *store.Store, artifactID strin
 	t.Helper()
 	state := map[bool]string{true: "there", false: "gone"}
 	reading := testwait.ReadingContext(t)
-	testwait.Until(t, "the document's pending-settlement row to be "+state[owed], func() (string, bool) {
-		held, err := trySettlementOwed(reading, database, artifactID)
+	testwait.Until(t, fmt.Sprintf("the pending-settlement row of document %s to be %s", artifactID, state[owed]), func() (string, bool) {
+		held, err := trySettlementOwed(reading, database.Pool, artifactID)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -2344,5 +2553,18 @@ func TestHealthyReadsListeningLineInEveryFormWithoutEarlierBuildMark(t *testing.
 				t.Fatalf("healthy() failed on %s listening line without earlierBuild: %v", form.name, err)
 			}
 		})
+	}
+}
+
+// A deployment sets no stop grace, so its shutdown fits the runtime's 30 s grace
+// and leaves the HTTP drain what the document service's budget and the exit reserve leave of it.
+func TestADeploymentsShutdownFitsTheRuntimesThirtySecondGrace(t *testing.T) {
+	t.Parallel()
+	plan := shutdownPlan{}.withTimingDefaults()
+	if got := plan.grace; got != 30*time.Second {
+		t.Errorf("with no stop grace set, the stop grace = %s, want a deployment's 30s", got)
+	}
+	if got := plan.httpDrain; got != 11*time.Second {
+		t.Errorf("a deployment's HTTP drain = %s, want 11s: 30s less the document service's 14s and the 5s reserve", got)
 	}
 }

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A sandbox launch whose Start got no answer stops waiting for its launcher to connect again
+  when the daemon's worker stream shuts down. Before, the launch waited for that launcher until
+  its boot timeout and termination grace ended, so that it could stop the generation the Start
+  may have begun. A daemon that stopped then waited for that launch until its stop budget of
+  10 s ended. A launcher that connects again while the daemon's API drains can still get the
+  stop while its connection is open.
+time: 2026-12-31T18:43:00Z
+custom:
+  Issue: INFRA-10405

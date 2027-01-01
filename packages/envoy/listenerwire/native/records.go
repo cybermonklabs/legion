@@ -56,6 +56,24 @@ func (r *recordReader) apart() *recordReader {
 	return &recordReader{what: r.what, fields: r.fields, err: new(error), ignoreUnknown: r.ignoreUnknown}
 }
 
+func (r *recordReader) refuseRepeatedMember(raw []byte, apart ...string) {
+	if r.failed() != nil {
+		return
+	}
+	named := map[string]bool{}
+	for _, member := range jsonMembers(raw) {
+		name, found := member.name, named[member.name]
+		if !found && !slices.Contains(apart, name) {
+			name, found = member.repeated, member.repeats
+		}
+		if found {
+			r.fail("repeated member %s", name)
+			return
+		}
+		named[member.name] = true
+	}
+}
+
 func (r *recordReader) failed() error {
 	return *r.err
 }
@@ -149,6 +167,10 @@ func (r *recordReader) text(key string, max int, nonEmpty bool) string {
 		r.fail("%s is empty", key)
 	}
 	return value
+}
+
+func (r *recordReader) word(key string, words []string) string {
+	return oneOf(r, key, words)
 }
 
 func (r *recordReader) matching(key string, valid func(string) bool, what string) string {

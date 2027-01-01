@@ -23,12 +23,16 @@ func projectRefusal(r *http.Request, dispatchPrincipal string, request listenerw
 	if refusal := dispatchFieldRefusal(r, dispatchPrincipal, projectField); refusal != "" {
 		return refusal
 	}
-	if request.Source != "dispatch" {
+	return sendProjectRefusal(request.Source, request.Project)
+}
+
+func sendProjectRefusal(source, project string) string {
+	if source != "dispatch" {
 		return projectField + " is taken only on a send whose source is dispatch"
 	}
-	if request.Project != contracts.NoProject && !projectKey.MatchString(request.Project) {
-		return fmt.Sprintf("%s %q is neither %s, for no project, nor a project key: %s",
-			projectField, request.Project, contracts.NoProject, contracts.ProjectKeyRule)
+	if project != contracts.NoProject && !projectKey.MatchString(project) {
+		return fmt.Sprintf("%s %.100q is neither %s, for no project, nor a project key: %s",
+			projectField, project, contracts.NoProject, contracts.ProjectKeyRule)
 	}
 	return ""
 }
