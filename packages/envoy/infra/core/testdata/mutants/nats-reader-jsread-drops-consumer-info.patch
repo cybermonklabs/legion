@@ -9,6 +9,6 @@
  			jsAPI + "CONSUMER.NAMES.*",
  			jsAPI + "CONSUMER.LIST.*",
 -			jsAPI + "CONSUMER.INFO.*.*",
- 		},
+ 		}, JSReadMessageReads()...),
  		Subscribe: []string{JSReadInbox + ".>"},
  	})
