@@ -156,12 +156,13 @@ test("P2: a linked step keeps its marks, reads its word and count as its name, a
     for (const { count, step, word } of linked) {
       const link = within(phaseRegion()).getByRole("link", { name: `${word} ${count}` });
       const item = link.closest("li");
-      const ownText = [...link.childNodes]
-        .filter((node) => node.nodeType === Node.TEXT_NODE)
-        .map((node) => node.textContent ?? "")
-        .join("")
-        .trim();
       const counts = link.querySelectorAll(`[${AUTHOR_TEXT_ATTRIBUTE}]`);
+      const ownText = [...counts]
+        .reduce(
+          (words, { textContent }) => words.replace(textContent ?? "", ""),
+          link.textContent ?? ""
+        )
+        .trim();
       const helped = [link, ...link.querySelectorAll("*")].filter((element) =>
         element.matches("[title], [aria-label], [aria-describedby]")
       );

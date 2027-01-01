@@ -1,5 +1,5 @@
 import { EmptyState } from "@legion/design/compositions";
-import { Button, Field, Input, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { Button, ChipText, Field, Input, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -87,10 +87,10 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
       <span className="text-xs max-sm:empty:hidden">
         {document.issue_key === null ? null : (
           <Link
-            className={`rounded-full border px-2 py-1 font-medium ${borderDefault} ${surfaceMutedBg} ${linkText} ${linkHoverText}`}
+            className="inline-flex rounded-full"
             to={buildIssuePath({ key: document.issue_key, kind: "issue" })}
           >
-            {document.issue_key}
+            <ChipText label={document.issue_key} linked tone="info" />
           </Link>
         )}
       </span>

@@ -1,14 +1,9 @@
 import type { ReferenceReading } from "@legion/contracts";
+import { ChipText } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useState } from "react";
 
 import { type HeldPress, useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { useSettled } from "../../hooks/useSettled";
-import {
-  badgeMed,
-  controlHoverBorder,
-  referencePillBorder,
-  surfaceRecessedBg,
-} from "../../theme/classes";
 import { DraftNaming } from "../refs/agent-registry";
 import { draftReading, useLoadedEngine } from "../refs/parsed-references";
 import { inLinkWords } from "../refs/party-references";
@@ -121,20 +116,18 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
 function DraftReferencePill({ pill }: { pill: ReferencePill }): ReactNode {
   const [anchor, setAnchor] = useState<HTMLAnchorElement | null>(null);
   return (
-    <a
-      className={`rounded-full border px-2 py-1 text-xs font-medium ${referencePillBorder} ${surfaceRecessedBg} ${badgeMed.text} ${controlHoverBorder}`}
-      href={pill.href}
-      ref={setAnchor}
-    >
-      <RecordIssue.Provider value={pill.issue}>
-        <RefLink
-          address={pill.address}
-          anchor={anchor ?? undefined}
-          reads={pill.reads}
-          route={pill.route}
-          text={pill.text}
-        />
-      </RecordIssue.Provider>
+    <a className="inline-flex max-w-full rounded-full" href={pill.href} ref={setAnchor}>
+      <ChipText linked tone="info" wrap>
+        <RecordIssue.Provider value={pill.issue}>
+          <RefLink
+            address={pill.address}
+            anchor={anchor ?? undefined}
+            reads={pill.reads}
+            route={pill.route}
+            text={pill.text}
+          />
+        </RecordIssue.Provider>
+      </ChipText>
     </a>
   );
 }
