@@ -334,7 +334,7 @@ func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, input docum
 	if !ok {
 		return
 	}
-	input.Summary = pmdoc.LineFeeds(input.Summary)
+	input.Sender, input.Summary = actor, pmdoc.LineFeeds(input.Summary)
 	kind, storedType, err := UploadKind(input, target)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -402,10 +402,6 @@ func (s *Server) WriteUploadDocumentError(w http.ResponseWriter, r *http.Request
 		core.WriteEditPrecondition(w, r, uploadPreconditionBody(stale, version))
 		return
 	}
-	if errors.Is(err, docs.ErrTokenRequired) {
-		s.WriteHandlerError(w, r, documentkit.UploadTokenMissingRefusal("doc", artifactID, name))
-		return
-	}
 	if errors.Is(err, docs.ErrPreconditionUnavailable) {
 		s.WriteUploadNoTokenError(w, r, name)
 		return
@@ -420,13 +416,14 @@ func uploadPreconditionBody(stale *docs.ErrPreconditionFailed, version int) core
 	return body
 }
 
-// FileTokenRefusal refuses an upload of a file for the token that it names, and one that has to name
-// a token for naming none, where the version that stands has one.
-func FileTokenRefusal(kind string, input documentkit.ArtifactUploadInput, artifactID string, standing model.Version) error {
-	if input.NeedsToken && input.Precondition == nil && standing.Token != nil {
-		return documentkit.UploadTokenMissingRefusal(kind, artifactID, input.Name)
+// FileTokenRefusal refuses an upload over a file, whose newest version is standing, for the token that it
+// names, and one that has to name a token for naming none, where that version has one and the sender is not
+// the session that alone made it.
+func FileTokenRefusal(ctx context.Context, input documentkit.ArtifactUploadInput, file model.Artifact, standing model.Version) error {
+	if input.NeedsToken && input.Precondition == nil && standing.Token != nil && !docs.OnlyBy(standing.Authors, input.Sender) {
+		return documentkit.UploadTokenMissingRefusal(ctx, input.Name, file, standing)
 	}
-	return FileBaseRefusal(kind, input.Name, input.Precondition, standing)
+	return FileBaseRefusal(file.Kind, input.Name, input.Precondition, standing)
 }
 
 func FileBaseRefusal(kind, name string, base *model.EditPrecondition, standing model.Version) error {
@@ -556,6 +553,7 @@ func (s *Server) storeArtifact(
 		return
 	}
 	defer tx.Rollback(r.Context())
+	input.Name = destination.Name
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	if personScoped {
@@ -578,6 +576,12 @@ func (s *Server) storeArtifact(
 			return
 		}
 	case converted:
+		if input.NeedsToken {
+			if err := FileTokenRefusal(r.Context(), input, destination.Artifact, destination.Standing()); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+		}
 		if err := core.QueueExec(ledger, `update artifacts set kind = 'doc', role = $2 where id = $1 and kind <> 'doc'`, artifact.ID, *destination.Role); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -609,20 +613,24 @@ func (s *Server) storeArtifact(
 	var documentReadBack *pmdoc.Node
 	var documentChanges model.ReferenceChanges
 	var indexedBlocks graphstore.Uncaused
+	var documentToken string
 	var repaired bool
 	if kind == "doc" {
 		if input.NeedsToken {
 			documentCtx = docs.RequiringToken(documentCtx)
 		}
 		written, err := docs.WriteDocumentText(documentCtx, s.Deps.Docs, artifact.ID, string(input.Content), actor, documentSummary, created || converted, DocumentPrecondition(input.Precondition, input.DeleteCount))
+		if errors.Is(err, docs.ErrTokenRequired) {
+			err = documentkit.UploadTokenMissingRefusal(r.Context(), input.Name, artifact, destination.Standing())
+		}
 		if err != nil {
 			s.WriteUploadDocumentError(w, r, tx, err, input.Name, artifact.ID)
 			return
 		}
 		documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks
-		repaired = written.Repaired
+		documentToken, repaired = written.Token, written.Repaired
 	} else {
-		if err := FileTokenRefusal(kind, input, artifact.ID, destination.Standing()); err != nil {
+		if err := FileTokenRefusal(r.Context(), input, artifact, destination.Standing()); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -720,9 +728,13 @@ func (s *Server) storeArtifact(
 		)
 	}
 	s.PublishFirst(r.Context(), ledger, published...)
+	answered := version
+	if documentToken != "" {
+		answered.Token = &documentToken
+	}
 	var responsePayload any
 	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		responsePayload, err = answer(ctx, tx, artifact, version)
+		responsePayload, err = answer(ctx, tx, artifact, answered)
 		return err
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)

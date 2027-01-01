@@ -18,6 +18,11 @@ type createArtifactV2Query struct {
 	Agent       string `query:"agent"`
 	DryRun      bool   `query:"dry_run"`
 	NewDocument bool   `query:"new_document"`
+	FreeName    bool   `query:"free_name"`
+}
+
+type uploadNameQuery struct {
+	FreeName bool `query:"free_name"`
 }
 
 type ownerlessDryRunQuery struct {
@@ -32,10 +37,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPost, Pattern: "/artifacts", Versions: core.OnlyV2ForAPI,
 		Description: "Upload a document, a file or an image to exactly one owner, which the query names, so that an upload the caller may not make is refused " +
 			"before its body is read: issue=<key>, project=<key> for what no issue holds, or agent=<session id> for a conversation, which holds files and images only and " +
-			"which a session's own credential reaches as its own alone. " + ArtifactUploadText + " " + replacementTokenText + " " + artifactUploadRoleText + " " +
+			"which a session's own credential reaches as its own alone. " + ArtifactUploadText + " " + replacementTokenText + " " + freeNameText + " " + artifactUploadRoleText + " " +
 			ArtifactUploadAnswerText + " " + ArtifactUploadRefusals("") + " " + DocumentLiveRefusalText +
 			" 409 ISSUE_CLOSED for a closed issue, 404 ISSUE_NOT_FOUND for an issue and 404 PROJECT_NOT_FOUND for a project that does not exist or that the caller may not see. " +
-			fmt.Sprintf("dry_run=true writes nothing and answers 200 with what the same upload would store: kind, with the markdown of a document (doc), or the mime type of a file or an image. "+
+			fmt.Sprintf("dry_run=true writes nothing and answers 200 with what the same upload would store: kind, with the markdown of a document (doc), or the mime type of a file or an image, and with free_name=true the name that the upload would take. "+
 				"It needs no owner, and then no name, and a credential that may only compute may ask it. Without an owner, new_document=true judges the text as that of a new document, and otherwise "+
 				"as the most permissive replacement, one over a document that already holds what the text holds. With an owner, the name decides that, and the dry run is refused as the upload is for a "+
 				"closed issue, for the name, for precondition and delete_count, and for a caller who may not write the issue's plan; new_document is refused there. Each refusal of a document's text carries the response header %s, valued %s, and no other refusal does.", contracts.TextRefusalHeader, documentkit.TextRefusalMark),
@@ -69,6 +74,7 @@ type overItsToken struct{}
 
 func overTheTokenRead(row core.RouteRow) core.RouteRow {
 	upload := row.Handler
+	row.Query = uploadNameQuery{}
 	row.Handler = func(w http.ResponseWriter, r *http.Request) {
 		upload(w, r.WithContext(context.WithValue(r.Context(), overItsToken{}, true)))
 	}
@@ -110,19 +116,19 @@ var uploadNameRefusals = []apicode.Refusal{
 func (s *Server) issueDryRunRow() core.RouteRow {
 	row := artifactDryRunRow("/issues/{key}/artifact-dry-runs", "an issue", core.PlanDocumentWriteRefusals(append(uploadNameRefusals, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
 		roleDocumentNameRefusal, apicode.Refusal{Condition: apicode.IssueDocumentNamedDecisions, Code: apicode.DecisionsAreNodes})...)...)
-	row.Handler, row.Sight, row.RefusesClosedOwner = s.dryRunIssueUpload, core.SightPathForAPI, true
+	row.Handler, row.Query, row.Sight, row.RefusesClosedOwner = s.dryRunIssueUpload, uploadNameQuery{}, core.SightPathForAPI, true
 	return row
 }
 
 func (s *Server) projectDryRunRow() core.RouteRow {
 	row := artifactDryRunRow("/projects/{key}/artifact-dry-runs", "a project", append(uploadNameRefusals, core.ProjectMissingRefusal)...)
-	row.Handler, row.Sight = s.dryRunProjectUpload, core.SightPathForAPI
+	row.Handler, row.Query, row.Sight = s.dryRunProjectUpload, uploadNameQuery{}, core.SightPathForAPI
 	return row
 }
 
 func (s *Server) agentDryRunRow() core.RouteRow {
 	row := artifactDryRunRow("/agents/{session_id}/artifact-dry-runs", "an agent's conversation", append(uploadNameRefusals, core.SessionIDMalformedRefusal)...)
-	row.Handler, row.Sight, row.ProjectOf = s.dryRunAgentUpload, core.SightPathForAPI, core.ProjectPathSessionForAPI
+	row.Handler, row.Query, row.Sight, row.ProjectOf = s.dryRunAgentUpload, uploadNameQuery{}, core.SightPathForAPI, core.ProjectPathSessionForAPI
 	return row
 }
 
