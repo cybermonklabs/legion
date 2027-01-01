@@ -45,6 +45,7 @@ import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
+import type { VersionsRead } from "./version-hold";
 
 interface DecisionQuestionPlaceProps {
   readonly slot: HTMLElement | null;
@@ -111,7 +112,7 @@ interface AskCardParts {
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
-  approvalHold?: string | null;
+  approvalRead?: VersionsRead | undefined;
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
@@ -149,7 +150,7 @@ export const AskCard = memo(function AskCard({
   documentLoading = false,
   documents,
   approvalFoot,
-  approvalHold = null,
+  approvalRead,
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -178,7 +179,7 @@ export const AskCard = memo(function AskCard({
     onChangeEnd,
     readThread: nearScreen && !documentLoading,
     takeInitialChangeFocus,
-    versionHeld: approvalFoot !== undefined && approvalHold !== null,
+    versionsRead: approvalFoot === undefined ? undefined : approvalRead,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
   const [referencesOpen, setReferencesOpen] = useState(false);
@@ -316,7 +317,6 @@ export const AskCard = memo(function AskCard({
       documentPanel={documentPanel}
       documents={documents}
       approvalFoot={approvalFoot}
-      approvalHold={approvalHold}
       holdsFoot={paneHoldsFoot && head !== undefined && completed === null}
       documentLink={documentLink}
       form={form}

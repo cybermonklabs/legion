@@ -3,8 +3,11 @@ package github
 import (
 	"context"
 	"log/slog"
-
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const gitHubSnippetEvictionRetry = time.Second
@@ -15,27 +18,23 @@ func (s *Server) RunGitHubSnippetEvictions(ctx context.Context, wake <-chan stru
 		slog.Warn("dispatch: the GitHub snippet eviction loop has no database and does not run", "error", err)
 		return
 	}
-	var retry <-chan time.Time
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-wake:
-		case <-retry:
-		}
-		retry = nil
+	duty.RunWoken(ctx, s.gitHubSnippetEvictions(pool, wake, s.Clock()))
+}
+
+func (s *Server) gitHubSnippetEvictions(pool *store.Pool, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
+	return duty.WokenLoop{Wake: wake, Clock: c, Pass: func(ctx context.Context) time.Time {
 		removed, err := s.GithubSnippets.EvictInvalidated(ctx, pool)
 		if err != nil {
 			if ctx.Err() != nil {
-				return
+				return time.Time{}
 			}
 			slog.Warn("dispatch: read the GitHub repository generations to remove hot snippet copies; reading again", "error", err,
 				"retry_after", gitHubSnippetEvictionRetry)
-			retry = time.After(gitHubSnippetEvictionRetry)
-			continue
+			return c.Now().Add(gitHubSnippetEvictionRetry)
 		}
 		if len(removed) > 0 {
 			slog.Info("dispatch: removed the hot snippet copies of repositories whose authority a GitHub event ended", "repositories", removed)
 		}
-	}
+		return time.Time{}
+	}}
 }

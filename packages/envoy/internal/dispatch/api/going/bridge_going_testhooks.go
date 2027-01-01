@@ -25,8 +25,6 @@ const GoingCallSlotsForTest = goingCallSlots
 
 type GoingCancellationForTest = goingCancellation
 
-type GoingCatalogueBodyForTest = goingCatalogueBody
-
 type GoingContextInputForTest = goingContextInput
 
 const GoingEventsAfterForTest = goingEventsAfter
@@ -145,10 +143,3 @@ func NewGoingAnswerItemsForTest(f core.GoingAnswerItemsFieldsForTest) *goingAnsw
 }
 
 var PlanBackendAskForTest = (*PlanBackend).ask
-
-// What the tests of going alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
-type GoingToolRouteForTest = goingToolRoute
-
-var GoingToolRoutesForTest = goingToolRoutes

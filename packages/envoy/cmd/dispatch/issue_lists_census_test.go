@@ -1,25 +1,26 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
 
 func TestTheIssueListsCensusNamesTheRowsEachTableMissesOrMisstates(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const root, child, priority = "CEN-1", "CEN-2", "census-priority"
-	execV1(t, database, "write the project", `insert into projects (key, name, default_assignee) values ('CEN', 'Census', 'alice')`)
-	execV1(t, database, "write an issue and its child", `
+	execCensusSeed(t, database, "write the project", `insert into projects (key, name, default_assignee) values ('CEN', 'Census', 'alice')`)
+	execCensusSeed(t, database, "write an issue and its child", `
 		insert into issues (key, project_key, number, title, created_by, rank, parent_key, priority)
 		values ($1, 'CEN', 1, 'Root', '{"kind":"user","id":"alice"}', 'a', null, 1), ($2, 'CEN', 2, 'Child', '{"kind":"user","id":"alice"}', 'b', $1, null)`, root, child)
-	writeV1Priority(t, database, priority, root)
+	writeCensusPriority(t, database, priority, root)
 
 	const clean, noneGone = "missing=0 differing=0 unexpected=0", "fields_differing=0 issue_gone=0"
 	require := func(stage string, code int, resolved, members, fields string) {
@@ -47,16 +48,18 @@ func TestTheIssueListsCensusNamesTheRowsEachTableMissesOrMisstates(t *testing.T)
 		{"a row of priority_members left without its issue", `insert into priority_members select (jsonb_populate_record(m, jsonb_build_object('issue_key', 'CEN-9'))).* from priority_members m where m.issue_key = $1`,
 			clean, "missing=0 differing=0 unexpected=1", "fields_differing=0 issue_gone=1"},
 	} {
-		seedV1(t, database, fault.name, func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+		if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
 				return err
 			}
-			written, err := tx.Exec(ctx, fault.statement, child)
+			written, err := tx.Exec(t.Context(), fault.statement, child)
 			if err == nil && written.RowsAffected() != 1 {
 				err = fmt.Errorf("%d rows written, want 1", written.RowsAffected())
 			}
 			return err
-		})
+		}); err != nil {
+			t.Fatalf("%s: %v", fault.name, err)
+		}
 		require(fault.name, 1, fault.resolved, fault.members, fault.fields)
 		for _, repair := range []string{
 			`delete from issue_resolved r where not exists (select from issues i where i.key = r.issue_key)`,
@@ -64,8 +67,34 @@ func TestTheIssueListsCensusNamesTheRowsEachTableMissesOrMisstates(t *testing.T)
 			`select issue_resolved_recompute(array(select key from issues), false)`,
 			`select priority_members_recompute(array(select key from issues), null, false)`,
 		} {
-			execV1(t, database, "repair both tables", repair)
+			execCensusSeed(t, database, "repair both tables", repair)
 		}
 		require(fault.name+", then written again", 0, clean, clean, noneGone)
 	}
+}
+
+func execCensusSeed(t *testing.T, database *store.Store, what, statement string, arguments ...any) {
+	t.Helper()
+	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), statement, arguments...)
+		return err
+	}); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
+func writeCensusPriority(t *testing.T, database *store.Store, id, advancedBy string) {
+	t.Helper()
+	execCensusSeed(t, database, "write the priority "+id, `
+		insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('priority', $1, 'priority', 'project', 'live', jsonb_build_object('title', $1::text, 'owner', 'person-0', 'rank', $1::text, 'description', ''),
+		        $2, '{"kind":"user","id":"person-0"}'::jsonb, 0)`, id, issuelistseed.Epoch)
+	execCensusSeed(t, database, "write the state of "+id+" and the issue that advances it", `
+		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select from_kind, from_id, kind, to_kind, to_id, $2::timestamptz, '{"kind":"user","id":"person-0"}'::jsonb, 0
+		from (
+			select 'priority' as from_kind, $1::text as from_id, 'state' as kind, 'value' as to_kind, 'live' as to_id
+			union all
+			select 'issue', $3::text, 'advances', 'priority', $1
+		) stated`, id, issuelistseed.Epoch, advancedBy)
 }
