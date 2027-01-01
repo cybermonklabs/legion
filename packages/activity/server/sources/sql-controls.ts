@@ -24,6 +24,7 @@ import {
   readLabelMemberships,
 } from "./experiments";
 import { createSources } from "./index";
+import { NativeReads, nativeReadTimeoutMs } from "./native-reads";
 import { queries } from "./queries";
 import {
   at,
@@ -1162,93 +1163,6 @@ export async function verifyCutGuard(
   console.log(
     "cut guard control: no-baseline member and link hosts, an open load waited for until the cut's age bound, a same-count restore, and each session change after the cut, from ClickHouse"
   );
-}
-
-const nativeReadTimeoutMs = 25_000;
-
-async function readClickHouseAttempt(tq: string, sql: string, signal: AbortSignal) {
-  signal.throwIfAborted();
-  const child = Bun.spawn(
-    [
-      tq,
-      "sql",
-      "--format",
-      "JSONEachRow",
-      `${sql} SETTINGS max_execution_time=10,max_memory_usage=1500000000`,
-    ],
-    { stdout: "pipe", stderr: "pipe" }
-  );
-  let escalation: NodeJS.Timeout | undefined;
-  const terminate = () => {
-    if (escalation !== undefined || child.exitCode !== null || child.signalCode !== null) return;
-    child.kill("SIGTERM");
-    escalation = setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    }, 250);
-  };
-  let timedOut = false;
-  const timeout = setTimeout(() => {
-    timedOut = true;
-    terminate();
-  }, nativeReadTimeoutMs);
-  signal.addEventListener("abort", terminate, { once: true });
-  try {
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    assert(
-      !timedOut,
-      `Synthetic ClickHouse read timed out after ${nativeReadTimeoutMs} ms (${code}): ${stderr}`
-    );
-    return { stdout, stderr, code, signalCode: child.signalCode };
-  } finally {
-    clearTimeout(timeout);
-    signal.removeEventListener("abort", terminate);
-    terminate();
-    await Promise.allSettled([child.exited]);
-    clearTimeout(escalation);
-  }
-}
-
-async function readClickHouse(tq: string, sql: string, signal: AbortSignal) {
-  for (let attempt = 1; ; attempt++) {
-    const { stdout, stderr, code, signalCode } = await readClickHouseAttempt(tq, sql, signal);
-    signal.throwIfAborted();
-    if (code === 0) return stdout;
-    const transient = signalCode === "SIGTERM" || /ClickHouse 50[234]\b/.test(stderr);
-    assert(
-      transient && attempt < 3,
-      `Synthetic ClickHouse read failed (${code ?? signalCode}): ${stderr}\n${sql.slice(0, 300)}`
-    );
-  }
-}
-
-class NativeReads {
-  private readonly controller = new AbortController();
-  private readonly pending = new Set<Promise<string>>();
-
-  constructor(private readonly tq: string) {}
-
-  read(sql: string, signal?: AbortSignal) {
-    const read = readClickHouse(
-      this.tq,
-      sql,
-      signal ? AbortSignal.any([this.controller.signal, signal]) : this.controller.signal
-    );
-    this.pending.add(read);
-    return read.finally(() => this.pending.delete(read));
-  }
-
-  async close() {
-    this.controller.abort();
-    await Promise.allSettled(this.pending);
-  }
-
-  async [Symbol.asyncDispose]() {
-    await this.close();
-  }
 }
 
 /** Exercise the transcript snapshot and child page SQL against inline fixture rows. */

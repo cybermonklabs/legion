@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
 
+// A stand-in for `tq sql --format JSONEachRow SQL` in sql-controls.test.ts, run in the row's
+// directory. The read `SELECT 'resists SIGTERM'` notes a SIGTERM in `term` and keeps running; the
+// read `SELECT 'engine error'` fails as ClickHouse does once the row writes `fail`.
+
 async function waitForEngineError() {
   const fail = Promise.withResolvers<void>();
   const changes = watch(".", () => {
@@ -20,11 +24,7 @@ async function waitForEngineError() {
 
 const [subcommand, option, format, sql] = process.argv.slice(2);
 assert(subcommand === "sql" && option === "--format" && format === "JSONEachRow" && sql);
-const cut = Number(process.env.FIXTURE_CERTIFICATION_CUT);
-const revisionAt = (at: number) =>
-  sql.includes("AS unproven_batches") &&
-  sql.includes(`l.loaded_at >= fromUnixTimestamp64Milli(CAST(${at}, 'Int64'), 'UTC')`);
-if (revisionAt(cut - 1)) {
+if (sql.startsWith("SELECT 'resists SIGTERM'")) {
   const pid = String(process.pid);
   process.on("SIGTERM", () => writeFileSync("term", pid));
   writeFileSync("starting", pid);
@@ -34,11 +34,11 @@ if (revisionAt(cut - 1)) {
     writeFileSync("emergency-exit", pid);
     process.exit(47);
   }, 1_500);
-} else if (revisionAt(cut)) {
+} else if (sql.startsWith("SELECT 'engine error'")) {
   await waitForEngineError();
   assert(process.kill(Number(readFileSync("ready", "utf8")), 0));
   process.stderr.write("fixture engine error\n");
   process.exitCode = 46;
 } else {
-  setTimeout(() => process.exit(47), 8_000);
+  throw new Error(`The fixture has no read for ${sql}`);
 }
