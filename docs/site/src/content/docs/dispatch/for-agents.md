@@ -382,6 +382,7 @@ Should we ship the migration this week?
 ```
 
 The block becomes an ask in the person's Inbox, and their answer lands next to its context.
+Where the person it would wait on can't read the document's project, no ask opens and the block says why: assign the issue to somebody who can, then edit the document again.
 
 A choice you made yourself is a `decision` block in the spec's `## Decisions` part: the choice
 first, then its reason and the options you weighed. Its attributes are `shaped`, the spec blocks

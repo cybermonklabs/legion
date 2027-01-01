@@ -101,15 +101,18 @@ func (u Unread) Error() string {
 	return "the person whom the ask would wait on does not read its project"
 }
 
-// GuardedSQL says that a project is private or somebody is limited, so that an ask may wait on a person who does not read
-// its project. Its callers read it in a statement that they send anyway, and call RefuseUnread only where it holds.
-const GuardedSQL = `public.dispatch_privacy_active() or ` + store.MayHideSQL
+// EveryoneReadsSQL says that no project is private and nobody is limited, so that no ask waits on a person who does not read
+// its project. Where it holds, its callers leave RefuseUnread out.
+const EveryoneReadsSQL = `not (public.dispatch_privacy_active() or ` + store.MayHideSQL + `)`
 
 // RefuseUnread fails with Unread where the ask waits on a person who does not read its project, as access.Answer says it:
 // somebody who never signed in reads a public project.
 func RefuseUnread(ctx context.Context, q store.Queryer, ask Ask) error {
-	person, err := WaitsOn(ctx, q, ask)
-	if err != nil {
+	var person string
+	var err error
+	if ask.AskedOf != nil {
+		person = *ask.AskedOf
+	} else if person, err = WaitsOn(ctx, q, ask); err != nil {
 		return err
 	}
 	project, _, err := graphstore.ScopeOf(ctx, q, ask.IssueKey, ask.ArtifactID)
@@ -131,35 +134,35 @@ func RefuseUnread(ctx context.Context, q store.Queryer, ask Ask) error {
 
 // RefuseUnread refuses the new ask as the function RefuseUnread does. A question that opens with agents waits on nobody.
 func (n New) RefuseUnread(ctx context.Context, q store.Queryer) error {
-	if !n.guarded || openingTurn(n) != nil {
+	if n.everyoneReads || openingTurn(n) != nil {
 		return nil
 	}
 	return RefuseUnread(ctx, q, Ask{IssueKey: n.IssueKey, ArtifactID: n.ArtifactID, AskedOf: n.AskedOf})
 }
 
 // RefuseUnreadOpening refuses the ask that opening would open as New.RefuseUnread refuses it, for a dry run, which
-// starts no ask: it reads GuardedSQL itself. The opening names the ask's owner, its author, whom it asks and whether it
-// is written under a node of its issue's conversation (Under).
+// starts no ask: it reads EveryoneReadsSQL itself. The opening names the ask's owner, its author, whom it asks and
+// whether it is written under a node of its issue's conversation (Under).
 func RefuseUnreadOpening(ctx context.Context, q store.Queryer, opening New) error {
 	if openingTurn(opening) != nil {
 		return nil
 	}
-	return refuseUnreadGuarded(ctx, q, Ask{IssueKey: opening.IssueKey, ArtifactID: opening.ArtifactID, AskedOf: opening.AskedOf})
+	return refuseUnreadUnlessEveryoneReads(ctx, q, Ask{IssueKey: opening.IssueKey, ArtifactID: opening.ArtifactID, AskedOf: opening.AskedOf})
 }
 
 // RefuseUnreadHandOn refuses handing the stored ask on to login as HandTo refuses it, for a dry run: it reads
-// GuardedSQL itself.
+// EveryoneReadsSQL itself.
 func RefuseUnreadHandOn(ctx context.Context, q store.Queryer, ask Ask, login string) error {
 	ask.AskedOf = &login
-	return refuseUnreadGuarded(ctx, q, ask)
+	return refuseUnreadUnlessEveryoneReads(ctx, q, ask)
 }
 
-func refuseUnreadGuarded(ctx context.Context, q store.Queryer, ask Ask) error {
-	var guarded bool
-	if err := q.QueryRow(ctx, `select `+GuardedSQL).Scan(&guarded); err != nil {
+func refuseUnreadUnlessEveryoneReads(ctx context.Context, q store.Queryer, ask Ask) error {
+	var everyoneReads bool
+	if err := q.QueryRow(ctx, `select `+EveryoneReadsSQL).Scan(&everyoneReads); err != nil {
 		return fmt.Errorf("read whether an ask may wait on a person who does not read its project: %w", err)
 	}
-	if !guarded {
+	if everyoneReads {
 		return nil
 	}
 	return RefuseUnread(ctx, q, ask)
