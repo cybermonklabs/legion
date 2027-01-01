@@ -2229,16 +2229,9 @@ The rule leaves three cases, each reached only where an operator step was skippe
 - **A hub move with a writer running:** a restore whose snapshot lacks the copy settles the reference while only the source hub holds the copy; the move stops every writer first ([the same users](../infra/docs/nats-hub.md#the-same-users)).
 - **The same-epoch paths:** in the receipt race, a stale answer at the reference's own epoch with the sequence below its first counts as a gone body, and so does a stale GET that finds an older message at that sequence; both come from the same-epoch proof and the copy's own checks, not from the newer-epoch proof.
 
-Dispatch's interior CI receipt recovery uses the same bus batch proof.
-Its recorded stream epoch and each selected receipt's tail requirement are checked on that same final detailed response before any GitHub repair read or debt claim.
-An epoch change on that response leaves the selected receipts unresolved.
-Processing stops at the first unresolved selected debt without advancing its cursor past that position.
-The independent prefix-recovery path keeps its own coverage proof.
-An unknown receipt alone authorizes no credentials, object request, claim, answer, or recovery-checked mark.
-Once a proven-deleted receipt or independent prefix loss authorizes a canonical object read, its claim may include matching debts through the read-start boundary.
+Dispatch's receipt recovery does not use this proof: a retained receipt alone authorizes no credentials, object request, claim, answer, or recovery-checked mark.
+Once a lost prefix of the copy stream authorizes a canonical object read, its claim may include matching debts through the read-start boundary.
 Only a matching usable answer applied by the CI intake covers those debts.
-For example, proven-deleted sequence 4 can authorize one canonical read at boundary 9 that covers the same object's unreadable sequence-6 debt after intake applies the answer.
-Sequence 6's raw copy remains unknown: canonical coverage proves neither its absence nor its delivery.
 Repository, head, kind, object, context, attempt, raw stream, epoch, and boundary still limit coverage; another object or a debt above the boundary receives none.
 A claim, sent request, failed read, unusable answer, or unpublished answer is not success.
 Canonical recovery does not reconstruct every historical webhook field or promise event-history equivalence.

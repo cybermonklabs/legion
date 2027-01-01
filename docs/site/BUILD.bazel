@@ -190,6 +190,15 @@ exports_files(
 
 exports_files(
     [
+        "src/content/docs/dispatch/server/ci-repair.md",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/duty:__pkg__",
+    ],
+)
+
+exports_files(
+    [
         "src/content/docs/dispatch/server/past-block-texts.md",
     ],
     visibility = [
