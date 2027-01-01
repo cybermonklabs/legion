@@ -345,6 +345,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(g.r.recoveries.close)
+	t.Cleanup(g.r.stopFailedStarts)
 	g.resolve = g.r.LauncherResolver()
 	return g
 }

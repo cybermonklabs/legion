@@ -430,7 +430,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "launch_failure_limit", RequiredBy: "no",
-			Description: "How many failed launches, and deaths of a ready agent while it had work outstanding, a claim takes before the daemon fails it.",
+			Description: "How many failed launches, and deaths of a ready agent while it had work outstanding, a claim takes before the daemon fails it. Under `runtime: actors` a run of failed launches first goes on, each after its backoff, for the 15 minutes after which the owner alerts on an agent's failed starts.",
 			Positive:    &positiveKey{Value: 3, Count: func(c *Config) *int { return &c.LaunchFailureLimit }},
 		},
 		{

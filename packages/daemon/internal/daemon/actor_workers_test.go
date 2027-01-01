@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/workers"
 )
@@ -52,5 +53,17 @@ func TestTheDaemonGivesTheActorRuntimeTheWorkerClustersStopProof(t *testing.T) {
 	missing := cfgOf(&config.ActorWorkers{Kubeconfig: filepath.Join(t.TempDir(), "missing"), Namespaces: []string{"ate-workers"}})
 	if _, err := readActors(missing); err == nil {
 		t.Fatal("a workers block whose kubeconfig is missing was taken")
+	}
+}
+
+// Under `runtime: actors` the daemon starts an agent whose launches fail again, with backoff, for
+// the 15 minutes after which the owner alerts, before launch_failure_limit can fail its claim.
+func TestUnderActorsFailedLaunchesGoOnUntilTheFailedStartsAlert(t *testing.T) {
+	t.Parallel()
+	if got := launchFailuresFor(config.Config{Runtime: config.Runtime{Name: config.RuntimeActors}}); got != actors.FailedStartsAlertAfter {
+		t.Fatalf("under runtime actors failed launches go on for %v, want %v", got, actors.FailedStartsAlertAfter)
+	}
+	if got := launchFailuresFor(config.Config{Runtime: config.Runtime{Name: "kubernetes"}}); got != 0 {
+		t.Fatalf("under runtime kubernetes failed launches go on for %v, want the limit at once", got)
 	}
 }

@@ -581,6 +581,77 @@ func TestChargedLaunchFailuresAreSpacedByTheBackoff(t *testing.T) {
 	}
 }
 
+// Under LaunchFailuresFor, failed launches go on past launch_failure_limit, each after a wait in
+// [step/2, step] with step = LaunchBackoff<<min(failures-1, 5), which the machine logs with the wait
+// and the count. The first failure at or after LaunchFailuresFor from the run's first ends the
+// claim, and a daemon restart in the run keeps the run's first failure.
+func TestFailedLaunchesGoOnWithCappedBackoffForLaunchFailuresFor(t *testing.T) {
+	t.Parallel()
+	const lasting = 15 * time.Minute
+	h := newBareHarness(t)
+	h.deps.Limits.LaunchFailuresFor = lasting
+	h.clock.mu.Lock()
+	h.clock.sleepRuns = true
+	h.clock.mu.Unlock()
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		t.Fatal(err)
+	}
+	h.start(queuedClaim())
+	refusals := make([]fake.SpawnResult, 64)
+	for i := range refusals {
+		refusals[i] = fake.SpawnResult{Err: errBoom}
+	}
+	h.rt.ScriptSpawn(refusals...)
+	stopping, stop := context.WithCancel(h.ctx)
+	defer stop()
+	const restartAt = 5
+	h.store.onPut = func(c Claim) {
+		if c.Budgets.LaunchFailures == restartAt {
+			stop()
+		}
+	}
+	if err := h.m.Handle(stopping, RequestSpawn{Claim: testToken}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("spawn that the daemon stop cut short = %v, want the stop's context error", err)
+	}
+	h.store.onPut = nil
+	h.wantState(StateLaunching)
+	h.restart()
+	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, errBoom) {
+		t.Fatalf("spawn after the restart = %v, want the runtime's last refusal", err)
+	}
+
+	h.wantState(StateExhausted)
+	times := h.store.load(testToken).LaunchFailureTimes
+	if spawns := len(h.calls("Spawn")); spawns <= testLimits().LaunchFailures || len(times) != spawns {
+		t.Fatalf("%d spawns with %d failure times recorded, want more spawns than the limit of %d and a time for each",
+			spawns, len(times), testLimits().LaunchFailures)
+	}
+	if first := times[0]; !first.Equal(epoch) {
+		t.Fatalf("the run's first failure is recorded at %v, not %v, when the claim's first launch failed", first, epoch)
+	}
+	if lasted, before := times[len(times)-1].Sub(times[0]), times[len(times)-2].Sub(times[0]); lasted < lasting || before >= lasting {
+		t.Fatalf("the claim ended at the failure %v after the run's first, and the one before was %v after it; want the first failure at or after %v",
+			lasted, before, lasting)
+	}
+	waits := h.records.of("supervise: waiting before the next launch")
+	if len(waits) < len(times)-1 {
+		t.Fatalf("%d waits logged for %d failed launches", len(waits), len(times))
+	}
+	capped := false
+	for i, wait := range waits {
+		after, _ := wait.attr("after")
+		failures, _ := wait.attr("launchFailures")
+		step := testLaunchBackoff << min(max(failures.Int64()-1, 0), 5)
+		if got := after.Duration(); got < step/2 || got > step {
+			t.Fatalf("wait %d after %d failures was %v, want between %v and %v", i, failures.Int64(), got, step/2, step)
+		}
+		capped = capped || failures.Int64() > 6
+	}
+	if !capped {
+		t.Fatal("no wait came after more than 6 failures, so the cap on the backoff was not reached")
+	}
+}
+
 func TestAChargeOutlivesADaemonStopDuringTheBackoff(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

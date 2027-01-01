@@ -94,7 +94,6 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	defer r.lock(key)()
 	var started Owner
 	defer func() {
-		r.startEnded(string(spec.Claim), key, spec.Generation, failed != nil)
 		if started.UID != "" {
 			r.recordAgentStart(context.WithoutCancel(ctx), started, string(slot), spec.Generation, failed != nil)
 		}

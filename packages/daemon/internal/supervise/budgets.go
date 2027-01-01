@@ -22,10 +22,16 @@ type Budgets struct {
 	PromptRetires  int
 }
 
+// Limits are the limits of a claim's budgets. LaunchFailuresFor is how long a run of failed launches
+// goes on, each after its capped, jittered backoff, before LaunchFailures can fail the claim or hold
+// it for the hour; zero lets LaunchFailures act at once. Under `runtime: actors` it is the 15
+// minutes after which the owner alerts on an agent's failed starts, so the daemon starts the agent
+// again for at least that long.
 type Limits struct {
-	LaunchFailures int
-	PromptFailures int
-	PromptRetires  int
+	LaunchFailures    int
+	LaunchFailuresFor time.Duration
+	PromptFailures    int
+	PromptRetires     int
 }
 
 func (b Budgets) Spent(l Limits) bool {
@@ -147,15 +153,34 @@ func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 	return m.launchBudgetSpent()
 }
 
-const launchFailureWindow = time.Hour
+const (
+	launchFailureWindow  = time.Hour
+	launchFailureTimesAt = 256
+)
 
 func (m *Machine) recordLaunchFailure() {
 	now := m.deps.Clock.Now()
 	kept := append(launchFailuresWithin(m.claim.LaunchFailureTimes, now), now)
-	if limit := m.deps.Limits.LaunchFailures; limit > 0 && len(kept) > limit {
+	limit := m.deps.Limits.LaunchFailures
+	if m.deps.Limits.LaunchFailuresFor > 0 {
+		limit = launchFailureTimesAt
+	}
+	if limit > 0 && len(kept) > limit {
 		kept = kept[len(kept)-limit:]
 	}
 	m.claim.LaunchFailureTimes = kept
+}
+
+func (m *Machine) launchFailuresLasted() bool {
+	return launchFailuresLastedAt(m.claim.LaunchFailureTimes, m.deps.Limits.LaunchFailuresFor, m.deps.Clock.Now())
+}
+
+func launchFailuresLastedAt(times []time.Time, lasting time.Duration, now time.Time) bool {
+	if lasting <= 0 {
+		return true
+	}
+	within := launchFailuresWithin(times, now)
+	return len(within) > 0 && now.Sub(within[0]) >= lasting
 }
 
 func launchFailuresWithin(times []time.Time, now time.Time) []time.Time {
@@ -170,11 +195,12 @@ func launchFailuresWithin(times []time.Time, now time.Time) []time.Time {
 }
 
 func (m *Machine) launchFailuresFull() (time.Time, bool) {
-	return launchFailuresFullAt(m.claim.LaunchFailureTimes, m.deps.Limits.LaunchFailures, m.deps.Clock.Now())
+	return launchFailuresFullAt(m.claim.LaunchFailureTimes, m.deps.Limits, m.deps.Clock.Now())
 }
 
-func launchFailuresFullAt(times []time.Time, limit int, now time.Time) (time.Time, bool) {
-	if limit <= 0 {
+func launchFailuresFullAt(times []time.Time, limits Limits, now time.Time) (time.Time, bool) {
+	limit := limits.LaunchFailures
+	if limit <= 0 || !launchFailuresLastedAt(times, limits.LaunchFailuresFor, now) {
 		return time.Time{}, false
 	}
 	within := launchFailuresWithin(times, now)
@@ -189,7 +215,7 @@ func LaunchHeldForFailures(deps *Deps, c *Claim, charging bool) bool {
 	if charging {
 		times = append(slices.Clone(times), now)
 	}
-	_, full := launchFailuresFullAt(times, deps.Limits.LaunchFailures, now)
+	_, full := launchFailuresFullAt(times, deps.Limits, now)
 	return full
 }
 
@@ -603,7 +629,7 @@ func (m *Machine) launchBudgetSpent() bool {
 }
 
 func (m *Machine) launchBudgetSpentAt(failures int) bool {
-	return m.exhausts() && failures >= m.deps.Limits.LaunchFailures
+	return m.exhausts() && failures >= m.deps.Limits.LaunchFailures && m.launchFailuresLasted()
 }
 
 func (m *Machine) relaunchSpends(o runtime.Outcome) bool {

@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -92,6 +93,13 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 
 // actorWorkerStream is the worker stream's address as an actor dials it: WSS to the stream's DNS
 // name, at the TLS port the egress gateway passes through.
+func launchFailuresFor(cfg config.Config) time.Duration {
+	if cfg.Runtime.Name == config.RuntimeActors {
+		return actors.FailedStartsAlertAfter
+	}
+	return 0
+}
+
 func actorWorkerStream(block *config.Actors) string {
 	return "wss://" + net.JoinHostPort(block.WorkerStreamHost, strconv.Itoa(443)) + transport.Path
 }

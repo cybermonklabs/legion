@@ -286,9 +286,10 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Worker:                  func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 		BoundWrite:              pg.BoundAfterAcquire,
 		Limits: supervise.Limits{
-			LaunchFailures: cfg.LaunchFailureLimit,
-			PromptFailures: cfg.PromptFailureLimit,
-			PromptRetires:  cfg.PromptRetireLimit,
+			LaunchFailures:    cfg.LaunchFailureLimit,
+			LaunchFailuresFor: launchFailuresFor(cfg),
+			PromptFailures:    cfg.PromptFailureLimit,
+			PromptRetires:     cfg.PromptRetireLimit,
 		},
 		ControllerSessionMaxAge: cfg.ControllerSessionMaxAge,
 		Timeouts: supervise.Timeouts{

@@ -136,7 +136,7 @@ type Runtime struct {
 	loaded   bool                      // whether known holds every live record, read at the daemon's start
 	observer *observer
 
-	failingSince map[string]failingStarts
+	failedStarts map[string]*failedStarts
 	recoveries   *recoveries
 }
 
@@ -178,7 +178,7 @@ func New(opts Options) (*Runtime, error) {
 		start: opts.Start, stopGrace: opts.StopGrace,
 		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
 		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, rescue: opts.Rescue, log: opts.Log, now: opts.Now,
-		stopProof: opts.StopProof, linkGrace: opts.LinkGrace, recoveryRetry: opts.RecoveryRetry, failingSince: map[string]failingStarts{},
+		stopProof: opts.StopProof, linkGrace: opts.LinkGrace, recoveryRetry: opts.RecoveryRetry, failedStarts: map[string]*failedStarts{},
 		links: launcherconn.NewLinks(), recoveries: newRecoveries(),
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
 		orphans: map[claim.Token]time.Time{}, known: map[string]Owner{},
@@ -556,7 +556,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	}
 	r.mu.Unlock()
 	if grace == 0 {
-		errs = append(errs, r.alertUnowned(ctx), r.MoveReleased(ctx))
+		errs = append(errs, r.alertUnowned(ctx), r.MoveReleased(ctx), r.watchRecordedFailedStarts(ctx))
 	}
 	return errors.Join(errs...)
 }

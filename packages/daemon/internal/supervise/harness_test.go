@@ -46,11 +46,15 @@ type fakeClock struct {
 	stood     *sync.Cond
 	posted    int
 	settling  int
+	sleepRuns bool
 }
 
 func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) error {
 	c.mu.Lock()
 	c.slept = append(c.slept, d)
+	if c.sleepRuns && ctx.Err() == nil {
+		c.now = c.now.Add(d)
+	}
 	c.mu.Unlock()
 	return ctx.Err()
 }

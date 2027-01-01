@@ -644,7 +644,7 @@ func TestFailedAgentStartsAlertAfterFifteenMinutesAndEachRestartIsRecorded(t *te
 	starts := []struct {
 		after  time.Duration
 		alerts int
-	}{{0, 0}, {5 * time.Minute, 0}, {15*time.Minute - time.Second, 0}, {15 * time.Minute, 1}, {20 * time.Minute, 1}}
+	}{{0, 0}, {5 * time.Minute, 0}, {15*time.Minute - 10*time.Second, 0}, {15 * time.Minute, 1}, {20 * time.Minute, 1}}
 	for i, step := range starts {
 		clock.set(start.Add(step.after))
 		generation := uint64(i + 2)
@@ -668,6 +668,35 @@ func TestFailedAgentStartsAlertAfterFifteenMinutesAndEachRestartIsRecorded(t *te
 		if restart.Generation != uint64(i+2) || !restart.Failed || restart.Role == "" {
 			t.Fatalf("agent restart %d is %+v", i, restart)
 		}
+	}
+}
+
+// The failed-starts alert comes 15 minutes after the first failed start that the owner record
+// holds, with no start after it, and a daemon that starts again takes that first failed start
+// from the record.
+func TestTheFailedStartsAlertComesOnItsOwnAndAfterARestartFromTheRecord(t *testing.T) {
+	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	clock := &testClock{at: start}
+	g, owners, _ := newRecoveryRig(t, func(o *Options) { o.Now = clock.now })
+	spawnTester(t, g, owners)
+	g.refuseStart.Store(true)
+	for i, after := range []time.Duration{0, FailedStartsAlertAfter - 300*time.Millisecond} {
+		clock.set(start.Add(after))
+		if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, uint64(i+2))); err == nil {
+			t.Fatalf("the start of generation %d succeeded, and the launcher refused it", i+2)
+		}
+	}
+	if alerts := alertsOf(g, "actor-agent-failed-starts"); len(alerts) != 0 {
+		t.Fatalf("a failed-starts alert before 15 minutes: %q", alerts)
+	}
+	untilTrue(t, "the failed-starts alert with no later start", func() bool { return len(alertsOf(g, "actor-agent-failed-starts")) == 1 })
+	g.r.stopFailedStarts()
+	if err := g.r.watchRecordedFailedStarts(g.ctx); err != nil {
+		t.Fatal(err)
+	}
+	untilTrue(t, "the failed-starts alert after a restart", func() bool { return len(alertsOf(g, "actor-agent-failed-starts")) == 2 })
+	if alerts := alertsOf(g, "actor-agent-failed-starts"); !strings.Contains(alerts[1], start.Format(time.RFC3339)) {
+		t.Fatalf("the alert after the restart names no first failed start at %s: %q", start.Format(time.RFC3339), alerts[1])
 	}
 }
 

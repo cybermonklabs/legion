@@ -50,7 +50,9 @@ const (
 
 const maxRestarts = 200
 
-const failedStartsAlertAfter = 15 * time.Minute
+// FailedStartsAlertAfter is how long an agent's starts in a running actor fail before the owner
+// alerts; the daemon starts the agent again with backoff for at least that long.
+const FailedStartsAlertAfter = 15 * time.Minute
 
 // Worker is the worker that the owner let the actor's activation run on, as it recorded it from the
 // ResumeActor answer: the activation, the template it ran under, its placement, the node's UID and
@@ -586,32 +588,138 @@ func (r *Runtime) linkClosed(uid string) {
 	})
 }
 
-func (r *Runtime) startEnded(token, issue string, generation uint64, failed bool) {
+func failingRun(restarts []Restart, role string) (time.Time, uint64, bool) {
+	var since time.Time
+	var generation uint64
+	failing := false
+	for _, restart := range restarts {
+		switch {
+		case restart.Role != role:
+		case !restart.Failed:
+			since, failing = time.Time{}, false
+		default:
+			if !failing {
+				since, failing = restart.At, true
+			}
+			generation = restart.Generation
+		}
+	}
+	return since, generation, failing
+}
+
+type failedStarts struct {
+	since   time.Time
+	alerted bool
+	timer   *time.Timer
+}
+
+func (r *Runtime) watchFailedStarts(owner Owner, role string, restarts []Restart) {
+	since, generation, failing := failingRun(restarts, role)
+	key := owner.UID + "/" + role
 	now := r.now()
 	r.mu.Lock()
-	if !failed {
-		delete(r.failingSince, token)
+	watch := r.failedStarts[key]
+	if watch != nil && (!failing || !watch.since.Equal(since)) {
+		watch.timer.Stop()
+		delete(r.failedStarts, key)
+		watch = nil
+	}
+	if !failing {
 		r.mu.Unlock()
 		return
 	}
-	since, ok := r.failingSince[token]
-	if !ok {
-		since = failingStarts{since: now}
+	if watch == nil {
+		watch = &failedStarts{since: since}
+		r.failedStarts[key] = watch
 	}
-	fire := !since.alerted && now.Sub(since.since) >= failedStartsAlertAfter
-	since.alerted = since.alerted || fire
-	r.failingSince[token] = since
+	due := !watch.alerted && now.Sub(since) >= FailedStartsAlertAfter
+	watch.alerted = watch.alerted || due
+	if watch.timer != nil {
+		watch.timer.Stop()
+	}
+	if !watch.alerted {
+		watch.timer = time.AfterFunc(since.Add(FailedStartsAlertAfter).Sub(now), func() { r.failedStartsDue(owner, role, since) })
+	}
 	r.mu.Unlock()
-	if fire {
-		r.alert(context.Background(), "actor-agent-failed-starts", issue, "actor-agent-failed-starts/"+token+"/"+strconv.FormatInt(since.since.UnixNano(), 36),
-			fmt.Sprintf("The starts of %s have failed for %s, since %s; the last was generation %d: the owner keeps starting it with backoff.",
-				token, now.Sub(since.since).Round(time.Second), since.since.UTC().Format(time.RFC3339), generation))
+	if due {
+		r.alertFailedStarts(owner, role, since, generation, now)
 	}
 }
 
-type failingStarts struct {
-	since   time.Time
-	alerted bool
+func (r *Runtime) failedStartsDue(owner Owner, role string, since time.Time) {
+	ctx, cancel := context.WithTimeout(context.Background(), helloBound)
+	defer cancel()
+	records, ok := r.recoveryRecords()
+	if !ok {
+		return
+	}
+	current, _, rec, err := records.Recovery(ctx, owner.UID)
+	if err != nil {
+		r.log.Warn("actor runtime: the record of an agent whose starts fail could not be read; no alert is sent for it now", "actor", owner.Name, "role", role, "error", err)
+		return
+	}
+	recorded, generation, failing := failingRun(rec.Restarts, role)
+	if !failing || !recorded.Equal(since) {
+		return
+	}
+	key := owner.UID + "/" + role
+	r.mu.Lock()
+	watch := r.failedStarts[key]
+	due := watch != nil && watch.since.Equal(since) && !watch.alerted
+	if due {
+		watch.alerted = true
+	}
+	r.mu.Unlock()
+	if due {
+		r.alertFailedStarts(current, role, since, generation, r.now())
+	}
+}
+
+func (r *Runtime) alertFailedStarts(owner Owner, role string, since time.Time, generation uint64, now time.Time) {
+	r.alert(context.Background(), "actor-agent-failed-starts", owner.Key, "actor-agent-failed-starts/"+owner.UID+"/"+role+"/"+strconv.FormatInt(since.UnixNano(), 36),
+		fmt.Sprintf("The starts of the %s agent of actor %s have failed for %s, since %s; the last was generation %d: the daemon keeps starting it with backoff.",
+			role, owner.Name, now.Sub(since).Round(time.Second), since.UTC().Format(time.RFC3339), generation))
+}
+
+func (r *Runtime) watchRecordedFailedStarts(ctx context.Context) error {
+	records, ok := r.recoveryRecords()
+	if !ok {
+		return nil
+	}
+	owners, err := r.owners.List(ctx)
+	if err != nil {
+		return fmt.Errorf("read the owner records: %w", err)
+	}
+	var errs []error
+	for _, listed := range owners {
+		if listed.UID == "" || listed.Deleting() {
+			continue
+		}
+		owner, _, rec, err := records.Recovery(ctx, listed.UID)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		roles := map[string]bool{}
+		for _, restart := range rec.Restarts {
+			if restart.Role != "" && !roles[restart.Role] {
+				roles[restart.Role] = true
+				r.watchFailedStarts(owner, restart.Role, rec.Restarts)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (r *Runtime) stopFailedStarts() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for key, watch := range r.failedStarts {
+		if watch.timer != nil {
+			watch.timer.Stop()
+		}
+		delete(r.failedStarts, key)
+	}
 }
 
 func (r *Runtime) recordAgentStart(ctx context.Context, owner Owner, role string, generation uint64, failed bool) {
@@ -627,7 +735,9 @@ func (r *Runtime) recordAgentStart(ctx context.Context, owner Owner, role string
 	rec = rec.restarted(Restart{Cause: CauseAgentExited, Role: role, Generation: generation, Failed: failed, At: r.now()})
 	if err := r.writeRecovery(ctx, records, &owner, sleep, rec); err != nil {
 		r.log.Warn("actor runtime: the restart of an agent could not be recorded", "actor", owner.Name, "role", role, "error", err)
+		return
 	}
+	r.watchFailedStarts(owner, role, rec.Restarts)
 }
 
 func (r *Runtime) ownPhase(ctx context.Context, owner Owner) string {
