@@ -295,6 +295,38 @@ func TestARefusalStillQueuedDeniesARead(t *testing.T) {
 	}
 }
 
+// TestAReadWhoseReplySubscriptionIsRefusedIsDenied gives the hub's login the right to send a read and
+// no right to subscribe under natsgrant.SessionMoveInbox, where the hub's answers come. The read goes
+// unanswered on the hub's connection, and its second send, on a connection of its own, finds its reply
+// subscription refused, which is the read's own refusal: sessionmove.ErrDenied. It catches a hub that
+// denies a read only for a refused publish, so that a move whose login may not hear its answers reads
+// again until its caller ends.
+func TestAReadWhoseReplySubscriptionIsRefusedIsDenied(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.STREAM.INFO.LATE"
+	server := testnats.StartGranted(t, testnats.GrantedUser{User: natscred.ServiceUser, Password: lateRefusalToken, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{"$JS.API.INFO", subject}},
+		Subscribe: testnats.GrantRules{Allow: []string{natsgrant.ReplyRoot + "._another_tool.>"}},
+	}})
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte(lateRefusalToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hub, err := Open([]string{server.URL()}, natscred.ServiceFile(file, "--token-file"), clock.Real())
+	if err != nil {
+		t.Fatalf("open the hub: %v", err)
+	}
+	t.Cleanup(hub.Close)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 4*time.Second)
+	defer cancel()
+	if reply, err := hub.Request(ctx, &nats.Msg{Subject: subject}); !errors.Is(err, sessionmove.ErrDenied) {
+		t.Fatalf("the read whose reply subscription the grant refuses answered %v, %v, want sessionmove.ErrDenied", reply, err)
+	}
+	if last := hub.conn.LastError(); last == nil || !strings.Contains(last.Error(), `Subscription to "`+natsgrant.SessionMoveInbox+".") {
+		t.Fatalf("the hub's connection read no refusal of a subscription under %s (its last error is %v), so the test proves nothing", natsgrant.SessionMoveInbox, last)
+	}
+}
+
 // TestAChunkedReadSendsEachRequestAgainAlone reads two keys from a bucket's leader in one read of the
 // hub's, as a record in chunks is read, while an earlier request's refusal of the reads' subject comes
 // in during the first request. Only that request is uncertain, so only it goes out again on a

@@ -57,6 +57,7 @@ go_test(
 
 # keep
 _REPEATS = [
+    "TestLiveACloseOnAConnectionOfOldStyleRequestsGetsItsDeletesAnswer",
     "TestLiveACreateAnsweredOnlyOnAConnectionOfItsOwnOpensTheReaderOnThatConsumer",
     "TestLiveACreateWhoseRepeatIsUnansweredTooKeepsItsName",
     "TestLiveAProbeEndsWithTheReadersClose",

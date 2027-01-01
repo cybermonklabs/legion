@@ -290,7 +290,10 @@ func (r *Reader) Close() error {
 
 func (r *Reader) deleteConsumer(ctx context.Context, name string) error {
 	conn := r.js.Conn()
-	reply := conn.NewInbox() + "." + nuid.Next()
+	reply := conn.NewInbox()
+	if !conn.Opts.UseOldRequestStyle {
+		reply += "." + nuid.Next()
+	}
 	replies, err := conn.SubscribeSync(reply)
 	if err != nil {
 		return err

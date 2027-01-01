@@ -456,6 +456,35 @@ func TestADefiniteAskTakesAReplySubjectThatAGrantOfRequestRepliesAdmits(t *testi
 	}
 }
 
+// TestADefiniteAskOnAConnectionOfOldStyleRequestsTakesTheirReplySubject asks on a connection that sends
+// requests of the old style (nats.UseOldRequestStyle), whose user may subscribe to _INBOX.* alone of the
+// inbox, the form of those requests' replies. A request of that user gets its answer, and so must the
+// ask. It catches an ask whose reply subject has the form of a new style request's reply, whose
+// subscription that grant refuses.
+func TestADefiniteAskOnAConnectionOfOldStyleRequestsTakesTheirReplySubject(t *testing.T) {
+	t.Parallel()
+	seed, user := testnats.User(t)
+	_, url := testnats.StartNkeyUsers(t, testnats.NkeyUser{Public: user, Permissions: `{ subscribe: { allow: ["_INBOX.*", "definite.old"] } }`})
+	responder, err := natsconn.Connect(url, testnats.SeedOption(t, seed), nats.UseOldRequestStyle())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(responder.Close)
+	if _, err := responder.Subscribe("definite.old", func(msg *nats.Msg) { _ = msg.Respond([]byte("old")) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := responder.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := responder.Request("definite.old", nil, connectBudget); err != nil || string(reply.Data) != "old" {
+		t.Fatalf("an old style request of the user answered %v, %v, want its answer, so the test proves nothing", reply, err)
+	}
+	got := definiteWithin(t, connectBudget, DialWith(url, testnats.SeedOption(t, seed), nats.UseOldRequestStyle()), askFor("definite.old"))
+	if got.err != nil || got.reply == nil || string(got.reply.Data) != "old" {
+		t.Fatalf("the definite ask of the user answered %v, %v, want its answer", got.reply, got.err)
+	}
+}
+
 // TestADefinitePullTakesTheReplySubjectOfAFetch pulls on a connection whose user may subscribe to
 // _INBOX.*.* alone of the inbox, which refuses the reply subscription of a JetStream fetch (an inbox of two
 // tokens). The pull ends with the refusal of its reply subscription. It catches a pull whose reply subject

@@ -314,6 +314,33 @@ func TestLiveAnOpenWhoseCallerEndsDuringItsCreateSendsTheDeleteBeforeItReturns(t
 	})
 }
 
+// TestLiveACloseOnAConnectionOfOldStyleRequestsGetsItsDeletesAnswer closes a reader whose connection sends
+// requests of the old style (nats.UseOldRequestStyle), whose user may subscribe to _INBOX.* alone of the
+// inbox, the form of those requests' replies. Close gets the delete's answer, and the stream holds no
+// consumer. It catches a delete whose reply subject has the form of a new style request's reply, whose
+// subscription that grant refuses, so that Close waits out the JetStream client's timeout and fails
+// after the server deleted the consumer.
+func TestLiveACloseOnAConnectionOfOldStyleRequestsGetsItsDeletesAnswer(t *testing.T) {
+	t.Parallel()
+	seed, user := testnats.User(t)
+	_, url := testnats.StartNkeyUsers(t, testnats.NkeyUser{Public: user, Permissions: `{ subscribe: { allow: ["_INBOX.*"] } }`})
+	rig := rigOn(t, testnats.Connect(t, url, testnats.SeedOption(t, seed), nats.UseOldRequestStyle()))
+	js, err := jetstream.New(rig.conn, jetstream.WithDefaultTimeout(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := openReader(t, liveRig{js: js, conn: rig.conn, stream: rig.stream}, 1)
+	if names := consumersOf(t, rig); len(names) != 1 {
+		t.Fatalf("the stream holds consumers %v after Open, want one, so the test proves nothing", names)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("Close: %v, want the delete's answer", err)
+	}
+	if names := consumersOf(t, rig); len(names) != 0 {
+		t.Fatalf("the stream holds consumers %v after Close, want none", names)
+	}
+}
+
 // TestLiveAnOpenWhoseCreateRepeatFailsDeletesTheConsumerItsCreateMade loses the answer to a reader's
 // create of its consumer, which the server makes all the same, and has the create's repeat on a
 // connection of its own refused by the server or answered with a JetStream error, as a limit that the
