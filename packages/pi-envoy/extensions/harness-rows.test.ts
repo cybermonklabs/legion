@@ -108,6 +108,36 @@ async function failedUnfollow(
   return String(details.registration_error ?? "");
 }
 
+async function followedBefore(
+  scheduler: Scheduler,
+  listener: ListenerModel,
+  host: PiHost,
+  topics: readonly string[]
+): Promise<number> {
+  const [first] = topics;
+  const follow = (named: readonly string[]) => () =>
+    host.tool("envoy_subscribe", { topics: named });
+  const calls: Promise<unknown>[] = [];
+  const held =
+    first === undefined || topics.length === 1
+      ? undefined
+      : listener.holdNext(
+          (arrival) => arrival.op === "subscribe" && arrival.topics.includes(first),
+          "before-apply"
+        );
+  if (first !== undefined && held !== undefined) {
+    calls.push((await act(scheduler, host, "open-follow", follow([first]))).pending);
+    await scheduler.settled("the open follow", held.reached);
+  }
+  calls.push((await act(scheduler, host, "follow-again", follow(topics))).pending);
+  await scheduler.advance(3_000);
+  const at = host.process.now();
+  await scheduler.advance(3_000);
+  held?.release();
+  await scheduler.settled("the follows", Promise.all(calls));
+  return at;
+}
+
 describe("a follow made while the process is on its way through another session", () => {
   test("it is the other session's: that session follows the topic, and the first one does not", async () => {
     const sessionID = "ses_rows_away";
@@ -2720,6 +2750,91 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
     }
   });
 
+  test("an unfollow that waits for a start's own removal leaves a topic that was followed again in its other spelling before the start brought it back", async () => {
+    const sessionID = "ses_rows_followed_opening";
+    const [old, full] = [
+      "notifications.dispatch.issue.INFRA-81",
+      "notifications.dispatch.issue.INFRA.INFRA-81",
+    ];
+    const listener = createListenerModel();
+    listener.seedRow(sessionID, [`notifications.agent.${sessionID}`, FIRST, old, full]);
+    const processes = useSimProcesses(listener, entry, { seed: 185 });
+    const { scheduler } = processes;
+    const ending = listener.holdNext(removes(FIRST), "before-apply");
+    const entries: unknown[] = [
+      recordEntry(sessionID, "follow-change", {
+        operation: "replace",
+        topics: [old],
+        asked: [old],
+        rowTaken: true,
+      }),
+    ];
+    const { host, started } = await booted(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+      controller: true,
+    });
+    await scheduler.settled("the start's removal", ending.reached);
+    const { pending: removing } = await act(scheduler, host, "unfollow", () =>
+      host.tool("envoy_unsubscribe", { topics: [FIRST, old] })
+    );
+    const { pending: following } = await act(scheduler, host, "follow", () =>
+      host.tool("envoy_subscribe", { topics: [full] })
+    );
+    ending.release();
+    try {
+      await scheduler.settled("p1's calls", Promise.all([started, removing, following]));
+      expect(await seenOf(processes, listener, host, entries, [full])).toEqual({ [full]: STAYS });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
+  test.each([
+    ["is stopped", GONE],
+    ["runs", STAYS],
+  ] as const)(
+    "a topic that is followed again while its unfollow saves goes by that follow, which waits and then %s",
+    async (end, seen) => {
+      const sessionID = `ses_rows_followed_while_saving_${end.length}`;
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 186 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID,
+        entries,
+      });
+      const stop = new AbortController();
+      const follow = (topics: readonly string[], signal?: AbortSignal) =>
+        host.tool("envoy_subscribe", { topics }, signal);
+      try {
+        await acted(scheduler, host, "follow", () => follow([TOPIC]));
+        const held = listener.holdNext(
+          ({ op, topics }) => op === "subscribe" && topics.includes(FIRST),
+          "after-apply"
+        );
+        const { pending: first } = await act(scheduler, host, "first", () => follow([FIRST]));
+        await scheduler.settled("the open follow", held.reached);
+        const { pending: both } = await act(scheduler, host, "unfollow-and-follow", () =>
+          Promise.all([
+            host.tool("envoy_unsubscribe", { topics: [TOPIC] }),
+            follow([FIRST, TOPIC], stop.signal),
+          ])
+        );
+        if (end === "is stopped") stop.abort(new Error("stopped by the person"));
+        await scheduler.settle();
+        held.release();
+        await scheduler.settled("p1's calls", Promise.all([first, both]));
+        expect(await seenOf(processes, listener, host, entries, [TOPIC])).toEqual({
+          [TOPIC]: seen,
+        });
+      } finally {
+        await scheduler.settled("p1's shutdown", host.shutdown());
+      }
+    }
+  );
+
   test("an unfollow that waits for a start's own removal ends a topic that the start brings back meanwhile", async () => {
     const sessionID = "ses_rows_unfollow_opening";
     const listener = createListenerModel();
@@ -3029,37 +3144,48 @@ describe("a topic that a session and its task subagent both follow", () => {
     }
   });
 
-  test("a person's removal ends a topic that the subagent followed again before it, though the clock was set back before that follow", async () => {
-    const sessionID = "ses_rows_subagent_clock_back";
-    const topic = "notifications.dispatch.issue.INFRA-95";
-    const listener = createListenerModel();
-    const processes = useSimProcesses(listener, entry, { seed: 181 });
-    const { scheduler } = processes;
-    const { process, parent, child, did } = await bootedPair(processes, sessionID);
-    const follow = () => child.tool("envoy_subscribe", { topics: [topic] });
-    try {
-      await did(parent, "start", () => parent.handle("session_start"));
-      await did(child, "child-start", () => child.handle("session_start"));
-      await did(child, "follow", follow);
-      await scheduler.lag(process, -60_000);
-      await did(child, "follow-again", follow);
-      await scheduler.advance(5_000);
-      await scheduler.inject("p1:removal", () =>
-        dispatchRemoval(parent, "rows-subagent-clock-back", 9, process.now(), [topic])
-      );
-      await takeEveryFrame(scheduler, parent);
-      await scheduler.settle();
-      expect({
-        told: child.fixture.deliveries.filter((delivery) =>
-          JSON.stringify(delivery).includes(`ended your subscription to ${topic}`)
-        ).length,
-        row: registered(listener, sessionID, topic),
-      }).toEqual({ told: 1, row: false });
-    } finally {
-      await scheduler.settled("the child's shutdown", child.shutdown());
-      await scheduler.settled("the parent's shutdown", parent.shutdown());
+  test.each([
+    ["was carried out at once", false],
+    ["waited until after it", true],
+  ] as const)(
+    "a person's removal ends a topic that the subagent followed again before it, though the clock was set back before that follow, which %s",
+    async (_, waits) => {
+      const sessionID = `ses_rows_subagent_clock_back_${waits}`;
+      const topic = "notifications.dispatch.issue.INFRA-95";
+      const other = "notifications.team.rows-subagent-first";
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 181 });
+      const { scheduler } = processes;
+      const { process, parent, child, did } = await bootedPair(processes, sessionID);
+      const follow = () => child.tool("envoy_subscribe", { topics: [topic] });
+      try {
+        await did(parent, "start", () => parent.handle("session_start"));
+        await did(child, "child-start", () => child.handle("session_start"));
+        await did(child, "follow", follow);
+        await scheduler.lag(process, -60_000);
+        const removedAt = await followedBefore(
+          scheduler,
+          listener,
+          child,
+          waits ? [other, topic] : [topic]
+        );
+        await scheduler.inject("p1:removal", () =>
+          dispatchRemoval(parent, "rows-subagent-clock-back", 9, removedAt, [topic])
+        );
+        await takeEveryFrame(scheduler, parent);
+        await scheduler.settle();
+        expect({
+          told: child.fixture.deliveries.filter((delivery) =>
+            JSON.stringify(delivery).includes(`ended your subscription to ${topic}`)
+          ).length,
+          row: registered(listener, sessionID, topic),
+        }).toEqual({ told: 1, row: false });
+      } finally {
+        await scheduler.settled("the child's shutdown", child.shutdown());
+        await scheduler.settled("the parent's shutdown", parent.shutdown());
+      }
     }
-  });
+  );
 
   test.each(["is stopped", "runs", "is on its way to the listener"] as const)(
     "a person's request ends a subagent's follow, unless a newer one is carried out: one that waits then, which %s",
@@ -3568,35 +3694,46 @@ describe("the saved time of a follow", () => {
     }
   });
 
-  test("a person's removal ends a topic that the agent followed again before it, though the clock was set back before that follow", async () => {
-    const sessionID = "ses_rows_clock_back";
-    const listener = createListenerModel();
-    const processes = useSimProcesses(listener, entry, { seed: 175 });
-    const { scheduler } = processes;
-    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
-      sessionID,
-      entries: [],
-    });
-    const follow = (what: string) =>
-      acted(scheduler, host, what, () => host.tool("envoy_subscribe", { topics: [topic] }));
-    try {
-      await follow("follow");
-      await scheduler.lag(host.process, -2_000);
-      await follow("follow-again");
-      await scheduler.inject("p1:removal", () =>
-        dispatchRemoval(host, "rows-clock-back", 9, host.process.now(), [topic])
-      );
-      await takeEveryFrame(scheduler, host);
-      await scheduler.settle();
-      const followed = await scheduler.settled("p1's followed topics", host.followed());
-      expect({
-        followed: followed.includes(topic),
-        row: registered(listener, sessionID, topic),
-      }).toEqual({ followed: false, row: false });
-    } finally {
-      await scheduler.settled("p1's shutdown", host.shutdown());
+  test.each([
+    ["was carried out at once", false],
+    ["waited until after it", true],
+  ] as const)(
+    "a person's removal ends a topic that the agent followed again before it, though the clock was set back before that follow, which %s",
+    async (_, waits) => {
+      const sessionID = `ses_rows_clock_back_${waits}`;
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 175 });
+      const { scheduler } = processes;
+      const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID,
+        entries: [],
+      });
+      try {
+        await acted(scheduler, host, "follow", () =>
+          host.tool("envoy_subscribe", { topics: [topic] })
+        );
+        await scheduler.lag(host.process, -60_000);
+        const removedAt = await followedBefore(
+          scheduler,
+          listener,
+          host,
+          waits ? [other, topic] : [topic]
+        );
+        await scheduler.inject("p1:removal", () =>
+          dispatchRemoval(host, "rows-clock-back", 9, removedAt, [topic])
+        );
+        await takeEveryFrame(scheduler, host);
+        await scheduler.settle();
+        const followed = await scheduler.settled("p1's followed topics", host.followed());
+        expect({
+          followed: followed.includes(topic),
+          row: registered(listener, sessionID, topic),
+        }).toEqual({ followed: false, row: false });
+      } finally {
+        await scheduler.settled("p1's shutdown", host.shutdown());
+      }
     }
-  });
+  );
 
   test.each([
     ["clearly older", -3_000, true],

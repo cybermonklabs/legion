@@ -251,7 +251,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The agent then sees the removal as a message after the answer to its follow, and a later follow stays.
   Where the event names no readable time after 1970, the time at which its frame was stored counts.
   The two spellings of a topic share the later of their two times, and each task subagent's follow has its own.
-  A time that lies ahead of the clock counts as now at the next follow of its topic, since the clock can have been set back.
+  The agent's own follow counts from its ask, also where the topic had a later time before, since the clock can have been set back.
+  Where a start or a role follows the topic once more, the later of the two times counts, and one that lies ahead of the clock counts as now.
   A move to another session, but not a fork, forgets the times of the follows (`forgetFollowTimes`), since the next session restores its own.
 
 - Handled identities stay for the conversation's lifetime without count eviction.
@@ -341,6 +342,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A follow from before the unfollow that still waits loses the topic, unless the unfollow names only `<topic>.>` and the follow names `<topic>`.
   The unfollow leaves `<topic>` to such a follow and to each newer one that waits: the topic stays on the listener's row, so no mail is lost while the follow waits, but the saved list leaves it out.
   Where that follow is stopped before its turn, `<topic>` goes on to each other follow that still waits for it, and with none of them it is unfollowed then.
+  A follow that begins to wait only while the unfollow saves keeps nothing: the unsubscribe goes out, and that follow registers the topic anew at its turn.
   Where the process stops or is killed before that turn, or the session is left before the follow is registered, the session's next start takes `<topic>` out of the row.
   The same function decides what a person's removal ends, but there only follows that were carried out count, since Dispatch lists only the topics that match an event of the page and so names `<topic>.>` alone.
   The step that saves the request asks it with the names in the records at that moment (`claimIn` in `src/host/removals.ts`), so a name that another process of the session saved or dropped counts, and a restart or a second process ends the saved topics and no others.

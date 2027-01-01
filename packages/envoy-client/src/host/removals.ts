@@ -199,9 +199,6 @@ interface SessionTurns {
   readonly lateCallsUntil: Map<string, number>;
 }
 
-export const latestFollowTime = (before: number, at: number, now: number): number =>
-  Math.max(Math.min(before, now), at);
-
 export function createTopicTurns(now: () => number = Date.now): TopicTurns {
   const sessions = new Map<string, SessionTurns>();
   const turnsOf = (sessionID: string): SessionTurns => {
@@ -285,12 +282,13 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     follow(topics, at = now(), asked = 0) {
       turn += 1;
       for (const topic of topics) {
-        const { asked: askedBefore = 0, removed, followedAt = at } = wishFor(topic);
+        const { asked: askedBefore = 0, followed, removed, followedAt = at } = wishFor(topic);
+        const latest = followed > asked ? now() : at;
         open.wishes.set(interestOf(topic), {
           followed: turn,
           asked: Math.max(askedBefore, asked),
           removed,
-          followedAt: latestFollowTime(followedAt, at, now()),
+          followedAt: Math.max(Math.min(followedAt, latest), at),
         });
       }
     },
