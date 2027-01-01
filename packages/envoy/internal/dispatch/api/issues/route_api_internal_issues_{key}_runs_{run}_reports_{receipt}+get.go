@@ -17,8 +17,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight:    routing.SightPath, Read: core.ReadNoHistory,
 		Description: "Read one report of a run in its current state, by its receipt. " +
 			"The receipt latest is the run's newest accepted, returned or applied report if it has one, or its newest historical report. " +
-			"A run with no report answers latest with 404 RUN_HAS_NO_REPORT. A receipt that the run does not hold is 404 RUN_REPORT_NOT_FOUND. " +
 			"Only the issue's own proven daemon or the report's proven worker can read it. " +
+			"A run with no report answers latest with 404 RUN_HAS_NO_REPORT, and a receipt that the run does not hold is 404 RUN_REPORT_NOT_FOUND: " +
+			"both to a caller who sees the project or is its daemon, and 403 to any other. " +
+			"For an issue that the caller sees, a token that does not cover its project gets 403, whether or not the run has a report. " +
 			"With Dispatch-Trees: 1, field_trees holds the display trees of the body.",
 		Handler: (&Server{Server: s}).getNamedOrLatestRunReport, Resource: "reports", Kind: routing.KindItem, Key: "{run}/{receipt}",
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.RunReportRead{}}, NoCommand: "program-only:run-report",
@@ -39,5 +41,5 @@ func (s *Server) getNamedOrLatestRunReport(w http.ResponseWriter, r *http.Reques
 	if receipt == latestReceipt {
 		receipt, missing = "", errRunHasNoReport
 	}
-	s.readRunReportNaming(w, r, receipt, missing, core.RunReportRecovery{})
+	s.readRunReport(w, r, receipt, missing, core.RunReportRecovery{})
 }

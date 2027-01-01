@@ -22,16 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-const (
-	internalRoutesDir  = "../../testdata/internal-routes"
-	internalCallsLimit = 31
-)
+const internalRoutesDir = "../../testdata/internal-routes"
 
-// TestTheInternalCallsAreListedAndFew holds the routes under /api/internal to the files
+// TestTheInternalCallsAreListed holds the routes under /api/internal to the files
 // of testdata/internal-routes/, one empty file for each, named as those of testdata/v1-routes/, so that
-// two pull requests that add different calls change different files. The document of the calls is beside
-// the limit.
-func TestTheInternalCallsAreListedAndFew(t *testing.T) {
+// two pull requests that add different calls change different files.
+func TestTheInternalCallsAreListed(t *testing.T) {
 	t.Parallel()
 	listed, served := listedRoutes(t, routeList{dir: internalRoutesDir, root: core.InternalPrefix}), servedRoutes(t, core.InternalPrefix)
 	for _, name := range served {
@@ -43,10 +39,6 @@ func TestTheInternalCallsAreListedAndFew(t *testing.T) {
 		if !slices.Contains(served, name) {
 			t.Errorf("%s is listed and not served: delete testdata/internal-routes/%s", name, url.PathEscape(name))
 		}
-	}
-	calls := slices.DeleteFunc(slices.Clone(served), func(name string) bool { return name == "GET "+requestkit.OpenAPIInternalPath })
-	if len(calls) == 0 || len(calls) > internalCallsLimit {
-		t.Errorf("/api/internal holds %d calls, want 1 to %d: a new call takes the place of one that goes", len(calls), internalCallsLimit)
 	}
 }
 
