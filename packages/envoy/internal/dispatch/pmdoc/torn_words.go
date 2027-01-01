@@ -115,12 +115,12 @@ func (t *tornWords) take(words, standing string) bool {
 			}
 		}
 	}
-	left, taken := words, false
-	if standing != "" {
+	left, taken, cut := words, false, standing != "" && strings.Contains(words, standing)
+	if cut {
 		left = strings.Replace(words, standing, cutOut, 1)
 	}
 	for index, text := range t.texts {
-		if text != "" && text != words && !t.own[index] && strings.Contains(left, text) && !strings.Contains(standing, text) {
+		if text != "" && text != words && !t.own[index] && strings.Contains(left, text) && (cut || !strings.Contains(standing, text)) {
 			left, taken, t.own[index] = strings.Replace(left, text, cutOut, 1), true, true
 		}
 	}

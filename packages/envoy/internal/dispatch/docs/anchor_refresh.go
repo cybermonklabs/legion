@@ -284,7 +284,8 @@ const (
 	// and whose own event it appends after them. The refresh updates the row's anchor and the clear's
 	// record and appends no event: the row's writer appends the refresh after its own event
 	// (model.AnchorRefreshOf of the anchor it registered and the one the ledger holds,
-	// Ledger.RefreshedAnchor).
+	// Ledger.RefreshedAnchor). A refresh that changes nothing but the record of torn words writes
+	// every row this way, since no event tells that record.
 	RefreshWritesRow
 	// RefreshWritesNothing is for an ask that its transaction opens after its document writes. The
 	// refresh moves the anchor the ledger holds for the ask (Ledger.RefreshedAnchor) and writes
@@ -530,7 +531,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		left := anchor.refresh.Anchor
 		if !anchor.comment {
 			quotes = append(quotes, asks.RefreshedAnchor{
-				ID: anchor.mark.id, Quote: left.Quote, Orphaned: left.Orphaned, BlockID: left.BlockID, TornParts: left.TornParts, Quiet: anchor.quiet,
+				ID: anchor.mark.id, Quote: left.Quote, Orphaned: left.Orphaned, BlockID: left.BlockID, TornParts: left.TornParts,
 			})
 			continue
 		}

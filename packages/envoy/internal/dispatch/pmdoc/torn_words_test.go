@@ -68,6 +68,8 @@ func TestTornWordsBelongToTheirRowByTheirBlockOrTheirWords(t *testing.T) {
 		{"the other part in another block", "own:[blue]|x:x|z:[sky]", "blue", halves, "own:[blue]|x:x|z:sky", "blue", []string{"sky"}, "own=blue|z=sky"},
 		{"the other part torn again", "own:[red]|x:x|y:[blue]|w:w|z:[ sky]", "red", "own=red|y=blue sky", "own:[red]|x:x|y:blue|w:w|z: sky", "red", []string{"blue", " sky"}, "own=red|y=blue|z=sky"},
 		{"the other part torn again, and a piece of it is the quote", "own:[blue]|x:x|y:[ sky]|w:w|z:[blue]", "blue", "own=blue|y=sky blue", "own:[blue]|x:x|y: sky|w:w|z:blue", "blue", []string{" sky", "blue"}, "own=blue|y=sky|z=blue"},
+		{"the other part torn again, and its last piece is the quote and stands in the other piece too", "own:[a]|x:x|y:[ banan]|w:w|z:[a]", "a", "own=a|y=banana", "own:[a]|x:x|y: banan|w:w|z:a", "a", []string{" banan", "a"}, "own=a|y=banan|z=a"},
+		{"parted, and the id of the other block holds a character that the database stores in no text", "own:[blue]|x:x|y\x00:[ sky]", "blue sky", "", "own:[blue]|x:x|y\x00: sky", "blue", []string{" sky"}, "own=blue|=sky"},
 		{"the other part is edited until it is the quote", "own>a:[pump]|x:x|b:[pump]", "pump", "a=pump|b=pump twice", "own>a:[pump]|x:x|b:pump", "pump", []string{"pump"}, "a=pump|b=pump"},
 		{"a copy of the quote, which the other part holds too", "own>a:[pump]|x:x|b:[pump twice]|z:[pump]", "pump", "a=pump|b=pump twice", "own>a:[pump]|x:x|b:pump twice|z:pump", "pump", []string{"pump twice"}, "a=pump|b=pump twice"},
 		{"the parts change places", "own>b:[pump twice]|x:x|a:[pump]", "pump", "a=pump|b=pump twice", "own>b:pump twice|x:x|a:[pump]", "pump", []string{"pump twice"}, "b=pump twice|a=pump"},

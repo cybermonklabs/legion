@@ -18,6 +18,7 @@ body: |-
   A resolved comment or an answered question says that it is an orphan once its text is gone. An accepted or rejected suggestion does not, because its decision takes the mark off.
   Closing an issue brings the quote of a comment up to date also where a block of the document has no id of its own yet, as after Enter in a paragraph. Before, the quote kept the words from before the last edit.
   A document that an earlier release stored with a comment on two places is settled before a page's next edit too, where an agent's open write kept the settlement from the first.
+  Where a torn half of a suggestion was itself torn apart before the next settlement, the accept is refused also where one piece reads like a part of the other. Before, that piece stayed out of the suggestion, and an accept could leave it in the text.
   Deleting a suggestion to insert text takes its words out of the database also where they stood torn apart in two paragraphs.
 time: 2026-12-31T22:00:00Z
 custom:

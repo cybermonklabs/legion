@@ -124,7 +124,11 @@ type unreadNode struct {
 func (f *PlaceFinder) note(node *Node, pos, end int) {
 	addSpanOf(node, pos, end, f.named, f.spans)
 	if isTextblock(node.Type) {
-		f.textblocks = append(f.textblocks, node.ID())
+		id, storable := storedBlockID(node)
+		if !storable {
+			id = ""
+		}
+		f.textblocks = append(f.textblocks, id)
 	}
 	at := Range{From: pos, To: end}
 	switch {
@@ -228,7 +232,7 @@ func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.spans[row.B
 // Where the row has a record of torn words, marked text belongs to it that stands in a recorded block, that is the words of a
 // recorded block without marked text, or that is a piece of recorded words that no longer stand whole. An id that two blocks
 // with marked text have is that of none. White space never belongs to it, and no text of another row of the mark. Where any
-// text belongs to the row, the place is such text alone, with all of it that stands directly beside the place, and no such
+// text belongs to the row, the place is such text, with all of it that stands directly beside the place, and no such
 // text is a copy. All other marked text stands beside the place, also where it touches it.
 // Where two blocks have the named id and both hold marked text, the row names none.
 func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
