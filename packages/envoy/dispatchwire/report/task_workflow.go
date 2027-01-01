@@ -123,7 +123,7 @@ type TaskLifecycleEvent struct {
 	BySeq        int64              `json:"by_seq,omitempty"`
 	Actor        TaskLifecycleActor `json:"actor"`
 	WriterRole   string             `json:"writer_role,omitempty"`
-	Status       string             `json:"status,omitempty"`
+	Status       string             `json:"status,omitempty" closedset:"issue_status"`
 	Parent       string             `json:"parent,omitempty"`
 	Labeled      bool               `json:"labeled"`
 	StopProof    int64              `json:"todo_after_stop,omitempty"`
