@@ -21,7 +21,6 @@ const tornAccepted = "Intro. | A green. | Other. | Tail."
 
 type tornWrite func(*testing.T, *onePlaceDocument)
 
-// A step that wants no text is not settled: the accept follows its writes directly.
 type tornStep struct {
 	writes []tornWrite
 	want   onePlaceWant
@@ -86,7 +85,7 @@ func runTornRows(t *testing.T, rows []tornRow) {
 				for _, write := range step.writes {
 					write(t, d)
 				}
-				if step.want.drawn == "" {
+				if settled := step.want.drawn != ""; !settled {
 					break
 				}
 				d.settle(t)
