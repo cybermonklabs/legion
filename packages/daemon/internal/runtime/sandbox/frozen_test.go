@@ -207,7 +207,6 @@ func TestAFrozenPodThatEndedBeforeTheNextLookIsStillTheCauseOfItsAgentsEnd(t *te
 			pod, deleted := podObject(name, recorded, sandboxUID, labels, runningStatus()), metav1.NewTime(rigNow)
 			pod.DeletionTimestamp, pod.Status.Phase = &deleted, tc.phase
 			g := newRig(t, []k8sruntime.Object{s, pod}, withoutController())
-			g.awaitEndReading(recorded)
 
 			obs := g.observed(rolesLocator(workerToken, recorded))
 
