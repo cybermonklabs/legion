@@ -28,9 +28,31 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
+var operatorRefusalsDispatchNeverGets = map[string][]string{
+	"GET /v1/person-signins":                                {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
+	"POST /v1/person-signins/{id}/revoke":                   {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
+	"GET /v1/launcher-credentials":                          {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
+	"POST /v1/launcher-credentials/{id}/revoke-by-approver": {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
+}
+
+func (r brokerReference) leaveOutWhatDispatchNeverGets(t *testing.T) {
+	t.Helper()
+	for route, refusals := range operatorRefusalsDispatchNeverGets {
+		for _, refusal := range refusals {
+			if !r.Refusals[route][refusal] {
+				t.Errorf("%s no longer answers %s, which only the broker's operator got and Dispatch's documents leave out: take it out of operatorRefusalsDispatchNeverGets", route, refusal)
+			}
+			delete(r.Refusals[route], refusal)
+			_, code, _ := strings.Cut(refusal, " ")
+			maps.DeleteFunc(r.Members[route], func(carried string, _ bool) bool { return strings.HasPrefix(carried, code+" ") })
+		}
+	}
+}
+
 func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	t.Parallel()
 	reference := readBrokerReference(t)
+	reference.leaveOutWhatDispatchNeverGets(t)
 	var calls []access.BrokerCallForTest
 	for _, route := range slices.Sorted(maps.Keys(testserver.V2BrokerCalls)) {
 		for _, call := range testserver.V2BrokerCalls[route] {
