@@ -261,11 +261,12 @@ function toolRows(): HTMLElement[] {
 }
 
 test("a tool call's row reads the publisher's title for it, else its tool's name, then how it ended", () => {
-  expect(toolRows().map((row) => [...row.children].map((part) => part.textContent))).toEqual([
-    ["", "", RUN_TESTS, "done"],
-    ["", "", RUN_TESTS, "failed"],
-    ["", "", RUN_TESTS, "running"],
-    ["", "", "bash", "done"],
+  const drawn = (part: Element) => part.getAttribute("data-kind-mark") ?? part.textContent;
+  expect(toolRows().map((row) => [...row.children].map(drawn))).toEqual([
+    ["", "other", RUN_TESTS, "done"],
+    ["", "other", RUN_TESTS, "failed"],
+    ["", "other", RUN_TESTS, "running"],
+    ["", "other", "bash", "done"],
   ]);
 });
 

@@ -95,9 +95,7 @@ export function readPresses(
       return true;
     };
     const drawn = (element: Element) =>
-      element.getClientRects().length > 0 &&
-      getComputedStyle(element).visibility === "visible" &&
-      element.closest('[hidden="until-found"]') === null;
+      element.getClientRects().length > 0 && element.checkVisibility({ visibilityProperty: true });
     const freeOf = (control: Element, area: Area, room: PressRead["press"]) => {
       const fits = ({ height, width }: PressRead["press"]) =>
         Math.min(1, height / room.height, width / room.width);

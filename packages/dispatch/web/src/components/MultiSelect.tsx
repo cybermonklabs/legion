@@ -1,4 +1,5 @@
 import {
+  Icon,
   type IconName,
   Listbox,
   type ListboxSearchProps,
@@ -32,7 +33,6 @@ import {
   surfaceMutedBg,
   textSecondaryOnCanvas,
 } from "../theme/shell-classes";
-import { ChevronIcon } from "./ChevronIcon";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "./field-list";
 import { armHeldControl, armPickFrom, focusLost, keepRepeatsAway } from "./focus-place";
@@ -656,7 +656,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                   {triggerText}
                 </span>
               )}
-              <ChevronIcon expanded={open} />
+              <span className={open ? "rotate-180" : undefined}>
+                <Icon name="chevron-down" />
+              </span>
             </span>
           ) : single ? (
             <span

@@ -306,6 +306,12 @@ test("by touch, each fold in a session, of tool calls, a reasoning, notices, a c
           await expect(fold).toHaveAttribute("aria-expanded", `${open}`);
         }
         await expectClearPresses(folds, `at ${width} px, open: ${open}`);
+        const besideFold = await folds.evaluateAll((all) =>
+          all
+            .filter((fold) => fold.hasAttribute("data-design-dense"))
+            .map((fold) => (fold.parentElement?.clientWidth ?? 0) - fold.clientWidth)
+        );
+        expect(besideFold, "px of each line beside its fold").toEqual([0, 0, 0, 0, 0, 0]);
       }
     }
   } finally {

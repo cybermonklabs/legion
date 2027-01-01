@@ -20,7 +20,7 @@ import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { AgentImagesPart } from "./agent-images-part";
 import { BackgroundResult } from "./BackgroundResult";
 import { AGENT_EVENT_PART, AGENT_IMAGES_PART, type AgentEventData } from "./conversation";
-import { FOLD_LINE } from "./fold-line";
+import { FOLD_LINE, SESSION_LINE } from "./fold-line";
 
 const EVENT_PREVIEW_CHARS = 480;
 const EVENT_PREVIEW_LINES = 6;
@@ -143,9 +143,7 @@ function CompactionDivider({ body, source }: { body: string; source: string }): 
   }
   return (
     <>
-      <div
-        className={`flex min-h-8 items-center gap-2 text-xs any-pointer-coarse:min-h-11 ${textMutedOnCanvas}`}
-      >
+      <div className={`flex gap-2 ${SESSION_LINE} ${textMutedOnCanvas}`}>
         {rule}
         <span className="flex min-w-0">
           <DisclosureButton
