@@ -278,7 +278,7 @@ describe("a block a peer gave an id that is no id", () => {
       expect(view.state.doc.child(0).attrs.blockId).toBe("");
       const beta = startOfWords(view.state.doc, "gamma");
 
-      expect(placementOf(view.state.doc, { from: beta, to: beta + 5 }, "gamma")).toEqual({
+      expect(placementOf(view.state.doc, [{ from: beta, to: beta + 5 }], "gamma")).toEqual({
         blockId: null,
         prefix: "Beta ",
         readings: 1,
