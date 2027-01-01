@@ -22,9 +22,10 @@
 // order. A record whose bit 31 stays set had a writer that was killed: a reader steps over it and counts it as lost.
 //
 //   r w b                  a file opened to read, to write anew, or to change (for both, or to append), after the call,
-//                          and r also what could not be opened to read. A directory that was opened is an l (or a y);
-//                          w only where it worked. w is also the new name of a rename or a link, after the call, where
+//                          and r also what could not be opened to read, if it is no u. A directory that was opened is an
+//                          l (or a y); w only where it worked. w is also the new name of a rename or a link, after the call, where
 //                          it worked. A truncate is w where it cut to nothing, else b
+//   u                      a file that could not be opened to read, since nothing is there (ENOENT, ENOTDIR), after the call
 //   h                      the old name of a rename or a link that worked: what is in the file goes on under the new one
 //   H <old>\0<new>         two names of one file, after a link that worked, also where Python announced it
 //   d                      a directory listed, after the call; by fts, as fts_read gives the directory. Also one that a
@@ -1258,7 +1259,10 @@ static long opened_as(long answer, long fd, int flags, int dir, const char *path
         failed_at(error, 0, what, dir, path, from);
     else if (fd >= 0 && KIND(flags) == 'r' && listening() && !K2(SYS_fstat, fd, &s) && S_ISDIR(s.st_mode))
         took(answer, 'l', what, dir, path, from);
-    else if (!through_link(fd, flags, dir, path, from)) took(answer, KIND(flags), what, dir, path, from);
+    else if (!through_link(fd, flags, dir, path, from)) {
+        int is_nothing = answer < 0 && KIND(flags) == 'r' && (error == ENOENT || error == ENOTDIR);
+        took(answer, is_nothing ? 'u' : KIND(flags), what, dir, path, from);
+    }
     return answer;
 }
 

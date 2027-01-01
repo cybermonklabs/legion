@@ -123,6 +123,60 @@ def compiled(where: pathlib.Path, text: str, *flags: str) -> str:
     return str(where / "made")
 
 
+CAT = "import subprocess; subprocess.run(['cat', {}], capture_output=True)\n"
+
+
+def test_a_file_that_a_program_could_not_read_as_nothing_is_there_is_said(stages: Stages) -> None:
+    """Else who has the record can take it for a file that was there, and that is gone now."""
+    names = ["maybe.txt", "no/such/folder.txt"]
+    (record,) = stages(CAT.format(", ".join(map(repr, [*names, "words.txt"]))))
+    assert record["files"] == [*names, "words.txt"]
+    assert record["got"] == dict.fromkeys(names)
+
+
+LOOKS = {
+    "read by a program": CAT.format("'words.txt'"),
+    "asked for by a program": "import subprocess; subprocess.run(['test', '-e', 'words.txt'])\n",
+    "read": "open('words.txt').close()\n",
+    "asked for": "import os; os.path.exists('words.txt')\n",
+}
+
+
+@pytest.mark.parametrize("look", LOOKS)
+@pytest.mark.parametrize("is_first", [True, False])
+def test_a_file_that_was_there_at_one_look_is_not_said_to_be_nothing(
+    is_first: bool, look: str, root: pathlib.Path, library: str
+) -> None:
+    """Somebody else puts it there or takes it away in between, and it is not there at the end."""
+    signs, file = root.parent / "signs", root / "words.txt"
+    signs.mkdir()
+    turn = f"""
+import os, time
+open({str(signs)!r} + "/asks-{{0}}", "w").close()
+while not os.path.exists({str(signs)!r} + "/done-{{0}}"):
+    time.sleep(0.01)
+"""
+    steps = [LOOKS[look], turn.format(0), CAT.format("'words.txt'"), turn.format(1)]
+    if not is_first:
+        file.unlink()
+        steps = [CAT.format("'words.txt'"), turn.format(0), LOOKS[look], turn.format(1)]
+
+    def others() -> None:
+        for number, changes in enumerate(["take", ""] if is_first else ["put", "take"]):
+            while not (signs / f"asks-{number}").exists():
+                time.sleep(0.01)
+            if changes:
+                file.write_text("new") if changes == "put" else file.unlink()
+            (signs / f"done-{number}").touch()
+
+    other = threading.Thread(target=others, daemon=True)
+    other.start()
+    (record,), _ = do(root, library, "".join(steps))
+    other.join()
+    assert "words.txt" in [*record["files"], *record["links"]] and not file.exists()
+    assert "words.txt" not in record["got"]
+
+
 @pytest.mark.parametrize("left", ["half", "nothing", "zeros"])
 def test_a_library_that_is_not_there_whole_is_replaced(
     left: str, library: str, tmp_path: pathlib.Path

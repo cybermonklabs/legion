@@ -280,6 +280,8 @@ class Seen:
         self.is_heard = False  # and then, whether it is known what code runs there
         self.takes: list[Left] = []  # what of that which earlier stages left it could get
         self.handed: list[Left] = []  # what the host can hand it from the time before it
+        # Those of `reads` where C code or a program found nothing, and so did each other look.
+        self.unfound: set[str] = set()
         # That it looked for, and where, each with the names that it had to look in.
         self.modules: dict[tuple[str, str], list[Collection[str] | None]] = {}
         self.got: dict[str, int] = {}  # what the looks at a path found, as for `Listener.found`
@@ -334,6 +336,7 @@ class Seen:
             if len(mine) > count:
                 getattr(late, what).update({key: mine[key] for key in [*mine][count:]})
         late.hollow = self.hollow & late.reads.keys()
+        late.unfound = self.unfound & late.reads.keys()
         late.of_project = self.of_project & late.variables.keys()
         late.named_in = self.named_in & late.variables.keys()
         late.untold.update({path: self.untold[path] for path in late.lists})
@@ -351,6 +354,11 @@ class Seen:
             path
             for path in self.hollow | other.hollow
             if all(path in one.hollow for one in both if path in one.reads)
+        }
+        self.unfound = {
+            path
+            for path in self.unfound | other.unfound
+            if all(one.found_nothing(path) for one in both if path in one.reads)
         }
         whole = "reads", "links", "lists", "variables", "before_python", "missed", "unheard", "ways"
         for what in whole:
@@ -386,6 +394,7 @@ class Seen:
     def read(self, path: str, *, is_to_change: bool = False) -> None:
         self._looks_at_own(path, is_to_change=is_to_change)
         self.hollow.discard(path)
+        self.unfound.discard(path)
         if path not in self.wrote:
             _find_askers(path)
         if path in self.wrote:
@@ -401,6 +410,19 @@ class Seen:
                 self.read_at[path] = _stamp(at)
         if self.got.get(path) == _hooks.NOTHING and there(path) is not None:
             self.found(path, _hooks.SOMETHING)
+
+    def read_nothing(self, path: str) -> None:
+        """C code or a program could not read it, since nothing was there."""
+        is_first = path not in self.reads and path not in self.links
+        is_unfound = is_first or self.found_nothing(path)
+        self.read(path)
+        if is_unfound:
+            self.unfound.add(path)
+
+    def found_nothing(self, path: str) -> bool:
+        """Whether that is known of each look there."""
+        known = _hooks.NOTHING if path in self.unfound else _hooks.SOMETHING
+        return self.got.get(path, known) == _hooks.NOTHING
 
     def read_if_filled(self, path: str) -> None:
         is_first = path not in self.reads and path not in self.links and path not in self.changed()
@@ -1601,6 +1623,8 @@ def _hear_change(seen: Seen, kind: str, path: str) -> None:
         _hear_right(seen, kind, path)
     if kind == "r":
         seen.read(path)
+    elif kind == "u":
+        seen.read_nothing(path)
     elif kind == "h":
         if path not in seen.wrote:
             seen.read(path)
@@ -1649,7 +1673,7 @@ def _hear_change(seen: Seen, kind: str, path: str) -> None:
     else:
         seen.ask(path)
         seen.found(path, _FOUND.get(kind, _hooks.SOMETHING))
-    if kind in "wabrh" and (path in seen.wrote or path in seen.removed):
+    if kind in "wabruh" and (path in seen.wrote or path in seen.removed):
         # C code or a program read or changed it, and its note comes only now: in which order that
         # was beside what Python heard, nobody knows
         seen.from_nothing.discard(path)
@@ -2176,7 +2200,10 @@ def _got(seen: Seen, files: list[str], links: list[str]) -> Iterator[tuple[str, 
     for path in (*files, *links):
         # A look of which nobody knows what it found can have found something else.
         looks = [one for one in (seen, _earlier) if path in one.links or path in one.reads]
-        found = {one.got.get(path, _hooks.SOMETHING) for one in looks}
+        found = {
+            _hooks.NOTHING if one.found_nothing(path) else one.got.get(path, _hooks.SOMETHING)
+            for one in looks
+        }
         if len(found) != 1:
             continue
         what = found.pop()
