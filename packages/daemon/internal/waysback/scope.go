@@ -285,6 +285,74 @@ func named(t lexeme) bool {
 	return !t.quoted && identifierStart(t.text[0]) && !slices.Contains([]string{"only", "from", "where", "set", "as", "using"}, t.text)
 }
 
+// implicitOperators are the operators that PostgreSQL finds by name where a text names none: IN,
+// ANY and ALL compare with = or <>, a simple CASE with =, LIKE and ILIKE with ~~, ~~*, !~~ and
+// !~~*, and a BETWEEN or a comparison of rows with <, >, <= and >=.
+var implicitOperators = []string{"=", "<>", "<", ">", "<=", ">=", "~~", "~~*", "!~~", "!~~*"}
+
+// names returns what tokens, the text of a statement or of a PL/pgSQL body, name that PostgreSQL
+// finds by the search path: the last part of each name before a parenthesis (calls), keywords
+// among them; its operators, with implicitOperators; the type of each cast (::type) and of each
+// typed string (type 'text'); and each relation it reads (fromList). A type or a relation keeps
+// the schema the text gives it. Each list is sorted, without repeats.
+func names(tokens []lexeme) (calls, operators, types, reads []string) {
+	operators = slices.Clone(implicitOperators)
+	for i, t := range tokens {
+		switch {
+		case t.quoted:
+		case strings.IndexByte(operatorBytes, t.text[0]) >= 0:
+			operators = append(operators, t.text)
+		case t == word("from") || t == word("join"):
+			reads = append(reads, fromList(tokens[i+1:])...)
+		case identifierStart(t.text[0]) && (i == 0 || tokens[i-1] != word(".")):
+			name, last := t.text, i
+			for last+2 < len(tokens) && tokens[last+1] == word(".") && named(tokens[last+2]) {
+				last += 2
+				name += "." + tokens[last].text
+			}
+			cast := i >= 2 && tokens[i-1] == word(":") && tokens[i-2] == word(":")
+			switch {
+			case last+1 < len(tokens) && tokens[last+1] == word("("):
+				calls = append(calls, tokens[last].text)
+			case cast || last+1 < len(tokens) && tokens[last+1].quoted:
+				types = append(types, name)
+			}
+		}
+	}
+	sorted := func(s []string) []string { return slices.Compact(slices.Sorted(slices.Values(s))) }
+	return sorted(calls), sorted(operators), sorted(types), sorted(reads)
+}
+
+// fromList returns the relations that tokens, the text after a FROM or a JOIN, read: each name,
+// with the schema the text gives it, of a list of items joined by commas, each item a name and an
+// alias (fromItem), up to the first item that is no plain name or that a parenthesis follows, as
+// one follows a function.
+func fromList(tokens []lexeme) []string {
+	var reads []string
+	for j := 0; j < len(tokens); j++ {
+		if tokens[j] == word("only") {
+			j++
+		}
+		if j >= len(tokens) || !named(tokens[j]) {
+			break
+		}
+		name := tokens[j].text
+		for j+2 < len(tokens) && tokens[j+1] == word(".") && named(tokens[j+2]) {
+			j += 2
+			name += "." + tokens[j].text
+		}
+		if j+1 < len(tokens) && tokens[j+1] == word("(") {
+			break
+		}
+		reads = append(reads, name)
+		_, n := fromItem(tokens[j:])
+		if j += n; j >= len(tokens) || tokens[j] != word(",") {
+			break
+		}
+	}
+	return reads
+}
+
 // topLevel returns the places, from start on, of each word text outside every parenthesis and
 // bracket of tokens.
 func topLevel(tokens []lexeme, start int, text string) []int {

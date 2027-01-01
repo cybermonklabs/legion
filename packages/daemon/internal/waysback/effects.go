@@ -2,6 +2,8 @@ package waysback
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -10,9 +12,12 @@ import (
 
 // fenceText is what the runner reads, from the migration 20261222035058_tree_fence that this
 // release embeds, of the functions of the fence triggers (fenceBodies): the body of
-// legion_tree_fence, and of legion_fence_cascades where the first calls it.
+// legion_tree_fence, and of legion_fence_cascades where the first calls it; and the names in them
+// that PostgreSQL finds by the search path (names): the functions they call but those two, the
+// operators they use, and the relations they read.
 type fenceText struct {
-	body, cascades string
+	body, cascades          string
+	calls, operators, reads []string
 }
 
 // A check asks the database one question about a change of a way back whose text holds it to one
@@ -29,7 +34,9 @@ type check struct {
 var checks = []check{
 	{tableCheck, func(c change, _ fenceText) []any { return []any{c.table} }},
 	{foreignKeyCheck, func(c change, _ fenceText) []any { return []any{c.table, c.delete} }},
-	{triggerCheck, func(c change, f fenceText) []any { return []any{c.table, c.delete, f.body, f.cascades} }},
+	{triggerCheck, func(c change, f fenceText) []any {
+		return []any{c.table, c.delete, f.body, f.cascades, f.calls, f.operators, f.reads}
+	}},
 	{ruleCheck, func(c change, _ fenceText) []any { return []any{c.table, c.delete} }},
 }
 
@@ -69,8 +76,12 @@ const foreignKeyCheck = `select coalesce(
 // legion_fence_cascades is so with body $4. That function reads and raises LGT01 or returns null,
 // and writes no row: a raise aborts the way back, so no row of another project changes. A WHEN
 // condition is an expression PostgreSQL runs on each row, which can call any function. $3 ""
-// exempts no trigger.
-const triggerCheck = `with fence as (
+// exempts no trigger. Each name in the two bodies is found by the search path of the runner's
+// session, pg_catalog first, so a fence trigger is also no fence where a schema after pg_catalog
+// on that path holds a function with the name of one the bodies call ($5), which PostgreSQL
+// chooses where its arguments match closer, or an operator with the name of one they use ($6), or
+// where a relation they read ($7) runs code the runner cannot read (readsReason).
+var triggerCheck = `with fence as (
 	select $3::text <> '' and ($4::text = '' or (
 		select count(*) = 1 and coalesce(bool_and(l.lanname = 'plpgsql' and not p.prosecdef and p.proconfig is null
 			and p.prosrc = $4::text), false)
@@ -90,6 +101,18 @@ select coalesce(
 			when not coalesce(l.lanname = 'plpgsql' and not p.prosecdef and p.proconfig is null and p.prosrc = $3::text
 				and (select sound from fence), false)
 				then 'its legion_tree_fence or legion_fence_cascades is not the one that 20261222035058_tree_fence creates'
+			else coalesce(
+				(select format('%s, a function outside pg_catalog, has the name of one that legion_tree_fence or legion_fence_cascades calls',
+						` + functionName + `)
+					from pg_proc f join pg_namespace n on n.oid = f.pronamespace
+					where f.proname = any ($5::text[]) and ` + onThePath + `
+					order by 1 limit 1),
+				(select format('%s, an operator outside pg_catalog, has the name of one that legion_tree_fence or legion_fence_cascades uses',
+						` + operatorName + `)
+					from pg_operator o join pg_namespace n on n.oid = o.oprnamespace
+					where o.oprname = any ($6::text[]) and ` + onThePath + `
+					order by 1 limit 1),
+				` + readsReason("$7", "'legion_tree_fence or legion_fence_cascades'") + `)
 			end as reason) r
 		where tg.tgrelid = to_regclass($1::text) and not tg.tgisinternal
 			and (tg.tgtype::int & (case when $2::bool then 8 else 16 end)) <> 0 and r.reason is not null
@@ -105,6 +128,70 @@ const ruleCheck = `select coalesce(
 		where ru.ev_class = to_regclass($1::text) and ru.ev_type = (case when $2::bool then '4' else '2' end)::"char"
 		order by ru.rulename limit 1),
 	'')`
+
+// onThePath holds for a schema n (pg_namespace) of the search path other than pg_catalog: one whose
+// function, operator or type PostgreSQL can find by name in place of pg_catalog's.
+const onThePath = `n.nspname <> 'pg_catalog' and n.nspname = any (current_schemas(false))`
+
+// functionName is the function f (pg_proc) in schema n, as schema.name(argument types), and
+// operatorName the operator o (pg_operator) in schema n, as schema.name(left type, right type).
+const (
+	functionName = `format('%s.%s(%s)', quote_ident(n.nspname), quote_ident(f.proname), pg_get_function_identity_arguments(f.oid))`
+	operatorName = `format('%s.%s(%s, %s)', quote_ident(n.nspname), o.oprname, o.oprleft::regtype, o.oprright::regtype)`
+)
+
+// safeTags are the nodes of a stored expression that run no code of their own: a column, a
+// constant, a call of a function or an operator, which userCode reads, and the nodes of logic,
+// null tests, CASE, COALESCE, arrays, rows, fields and subscripts of builtin types. Every other
+// node can run code the runner cannot read: a subquery, an aggregate, a coercion to a domain,
+// which runs its checks, or by input and output functions, which run a domain's or a row's.
+var safeTags = []string{"VAR", "CONST", "OPEXPR", "DISTINCTEXPR", "NULLIFEXPR", "SCALARARRAYOPEXPR", "FUNCEXPR",
+	"NAMEDARGEXPR", "BOOLEXPR", "NULLTEST", "BOOLEANTEST", "RELABELTYPE", "ARRAYCOERCEEXPR", "ARRAYEXPR", "ROWEXPR",
+	"FIELDSELECT", "CASEEXPR", "CASEWHEN", "CASETESTEXPR", "COALESCEEXPR", "COLLATEEXPR", "SQLVALUEFUNCTION",
+	"SUBSCRIPTINGREF"}
+
+// userCode is a condition that holds where expr, a stored expression (pg_node_tree), can run code
+// the runner cannot read: a node outside safeTags, a function that is not pg_catalog's and
+// immutable, or an operator outside pg_catalog or whose function is not pg_catalog's and
+// immutable. A function of the store's schema can write the rows of every project, and so can
+// an immutable one that calls one that writes; a stable or volatile builtin can run SQL it is
+// given (query_to_xml) or a cast of a user's type (to_jsonb). It reads the text of the tree by
+// patterns with no backslash, whose meaning standard_conforming_strings does not change.
+func userCode(expr string) string {
+	return fmt.Sprintf(`(exists (select from regexp_matches(%[1]s::text, '[{]([A-Z0-9_]+)', 'g') m (tag)
+			where m.tag[1] <> all (array['%[2]s']))
+		or exists (select from regexp_matches(%[1]s::text, ':(funcid|opfuncid|hashfuncid|negfuncid) ([0-9]+)', 'g') m (id)
+			left join pg_proc p on p.oid = m.id[2]::oid
+			where m.id[2] <> '0' and not coalesce(p.pronamespace = 'pg_catalog'::regnamespace and p.provolatile = 'i', false))
+		or exists (select from regexp_matches(%[1]s::text, ':opno ([0-9]+)', 'g') m (id)
+			left join pg_operator o on o.oid = m.id[1]::oid
+			left join pg_proc p on p.oid = o.oprcode
+			where not coalesce(o.oprnamespace = 'pg_catalog'::regnamespace and p.pronamespace = 'pg_catalog'::regnamespace
+				and p.provolatile = 'i', false)))`, expr, strings.Join(safeTags, "', '"))
+}
+
+// readsReason is a query that says why reading a relation that names lists (a text[]), by the name
+// that reader's text gives it, as who (an SQL string), can run code the runner cannot read, for
+// the first that can; null where none can: the relation is no plain table (a view runs its query),
+// it applies a row security policy that holds an expression that can (userCode), or it has a
+// column of a type outside pg_catalog, whose casts and input can. A name that finds no relation
+// reads none: a statement that reads it fails.
+func readsReason(names, who string) string {
+	return `(select format('%s reads %s, which %s', ` + who + `, r.name, w.why)
+		from unnest(` + names + `::text[]) with ordinality r (name, n)
+		join pg_class c on c.oid = to_regclass(r.name)
+		cross join lateral (select case
+			when c.relkind <> 'r' then 'is no plain table'
+			when c.relrowsecurity and exists (select from pg_policy pol where pol.polrelid = c.oid
+					and (` + userCode("pol.polqual") + ` or ` + userCode("pol.polwithcheck") + `))
+				then 'applies a row security policy that holds an expression, and the runner cannot tell what it writes'
+			when exists (select from pg_attribute a join pg_type t on t.oid = a.atttypid
+					where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and t.typnamespace <> 'pg_catalog'::regnamespace)
+				then 'has a column of a type outside pg_catalog, and the runner cannot tell what its casts write'
+			end as why) w
+		where w.why is not null
+		order by r.n limit 1)`
+}
 
 // treeFence is the migration that creates legion_tree_fence, the function of the fence triggers,
 // and legion_fence_cascades, which it calls.
@@ -132,8 +219,9 @@ func widens(ctx context.Context, tx *pg.MigrationTx, changes []change) (string, 
 }
 
 // fenceBodies returns the body of legion_tree_fence, and of legion_fence_cascades where the first
-// calls it, as the migration 20261222035058_tree_fence that this release embeds creates them; a
-// fence with no body where the runner cannot read them, so that no trigger is a fence trigger.
+// calls it, as the migration 20261222035058_tree_fence that this release embeds creates them, and
+// the names in them; a fence with no body where the runner cannot read them, or cannot read a
+// body in full (lex), so that no trigger is a fence trigger.
 func fenceBodies() fenceText {
 	all, err := migrations.All()
 	if err != nil {
@@ -147,14 +235,26 @@ func fenceBodies() fenceText {
 		if !ok {
 			return fenceText{}
 		}
-		if !strings.Contains(body, "legion_fence_cascades(") {
-			return fenceText{body: body}
+		f := fenceText{body: body}
+		if strings.Contains(body, "legion_fence_cascades(") {
+			if f.cascades, ok = dollarBody(m.SQL, "create function legion_fence_cascades(relid oid, kind text, columns text[], seen oid[] default '{}')\nreturns boolean language plpgsql stable as $$"); !ok {
+				return fenceText{}
+			}
 		}
-		cascades, ok := dollarBody(m.SQL, "create function legion_fence_cascades(relid oid, kind text, columns text[], seen oid[] default '{}')\nreturns boolean language plpgsql stable as $$")
-		if !ok {
-			return fenceText{}
+		for _, text := range []string{f.body, f.cascades} {
+			tokens, ok := lex(text)
+			if !ok {
+				return fenceText{}
+			}
+			calls, operators, _, reads := names(tokens)
+			f.calls = append(f.calls, calls...)
+			f.operators = append(f.operators, operators...)
+			f.reads = append(f.reads, reads...)
 		}
-		return fenceText{body: body, cascades: cascades}
+		f.calls = slices.DeleteFunc(f.calls, func(call string) bool {
+			return call == "legion_tree_fence" || call == "legion_fence_cascades"
+		})
+		return f
 	}
 	return fenceText{}
 }
