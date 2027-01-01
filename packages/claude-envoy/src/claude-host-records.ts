@@ -68,6 +68,7 @@ export interface ClaudeHostRecordsOptions {
 interface ClaudeLegacyRow {
   readonly row: RowReference
   readonly identity: HandledIdentity
+  readonly markedAt?: number
 }
 export interface ClaudeHostRecords extends HostFileRecords {
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
@@ -424,7 +425,10 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     const read = requestedRows(snapshot.value)
     const cards = read.flatMap((row): ClaudeLegacyRow[] => {
       const card = cardOf(row, posts)
-      return card === undefined ? [] : [{ row: row.reference, identity: card.identity }]
+      if (card === undefined) return []
+      const markedAt = row.marks === undefined || row.isCopy ? undefined : row.at
+      const legacy = { row: row.reference, identity: card.identity }
+      return [markedAt === undefined ? legacy : { ...legacy, markedAt }]
     })
     return { kind: "found" as const, value: { cards, read, view } }
   }
