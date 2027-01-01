@@ -487,6 +487,13 @@ type filteredWorld struct {
 func newFilteredWorld(t *testing.T) *filteredWorld {
 	t.Helper()
 	database := storetest.OpenFilled(t, filteredBaseFilled(t))
+	if t.Name() == "TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead" || strings.HasPrefix(t.Name(), "TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead/") {
+		database.Pool = storetest.Traced(t, database.Pool, nil, map[string]string{
+			"pg_stat_statements.track":          "top",
+			"pg_stat_statements.track_planning": "on",
+		})
+		apitest.SeedExec(t, database, "enable filtered search planning statistics", `create extension if not exists pg_stat_statements`)
+	}
 	markMeaningVectorGraphsResident(t, database)
 	w := &filteredWorld{database: database, registry: metrics.New(), clock: clocktest.New(time.Now()), depth: filteredDepth}
 	options := filteredServerOptions(t, database)
