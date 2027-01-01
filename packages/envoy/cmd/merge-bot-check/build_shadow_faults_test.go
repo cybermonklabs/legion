@@ -47,7 +47,8 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		"report-with-missing-output-and-no-result":                {2, "one line for each member"},
 		"second-run-has-no-result-of-a-named-target": {4, "the report of //a:a_test claims a result and output that the part lacks (2 lines), and with no " +
 			"result no failure is left, so the train's new failure is on one side only"},
-		"github-tester-group-beside-an-unread-planted-day":        {2, "the unread day that would hold the planted staging reads UNKNOWN beside the group's FAIL"},
+		"github-tester-group-beside-an-unread-planted-day": {3, "the unread day that would hold the planted staging reads UNKNOWN beside the group's FAIL, and with the group " +
+			"tested by GitHub the build service's run rules judged no staging"},
 		"merge-call-beside-an-unread-journal-day":                 {2, "the unread journal day reads UNKNOWN beside the merge call on a day that was read"},
 		"group-in-land-mode-beside-an-unread-group-day":           {2, "the unread group day reads UNKNOWN beside the mode read on the start day"},
 		"part-json-at-another-commit-beside-an-unread-test-xml":   {2, "the unread test.xml reads UNKNOWN beside the part.json that was read"},
