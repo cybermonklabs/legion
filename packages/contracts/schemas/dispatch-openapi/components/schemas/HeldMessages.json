@@ -6,7 +6,8 @@
     },
     "reason": {
       "enum": [
-        "record_unsaved"
+        "record_unsaved",
+        "turn_running"
       ],
       "type": "string"
     }
