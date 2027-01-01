@@ -3,14 +3,19 @@
 package access_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -56,7 +61,23 @@ const (
 // again, and everybody then reads every message whole, but the limited member the conversation of their own agent alone.
 func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	profileDir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if profileDir == "" {
+		t.Fatal("the direct-message diagnostic needs TEST_UNDECLARED_OUTPUTS_DIR")
+	}
+	profile, err := os.Create(filepath.Join(profileDir, "direct-message.cpu.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer profile.Close()
+	if err := pprof.StartCPUProfile(profile); err != nil {
+		t.Fatal(err)
+	}
+	defer pprof.StopCPUProfile()
+	pprof.SetGoroutineLabels(pprof.WithLabels(t.Context(), pprof.Labels("case", t.Name())))
+	defer pprof.SetGoroutineLabels(t.Context())
+
+	tour := testserver.NewRouteTourTracingServing(t, apptest.RegisterModules, apitest.RequestTracer{})
 	f := testserver.SightFixtureOn(t, sightTourRig(tour), nil)
 	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, visiblePerson, "full", "")
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agents in SEEN", `insert into session_projects (session_id, project_key) select unnest($1::text[]), $2`,
@@ -252,6 +273,22 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	}
 
 	readers := []messageCaller{member, hidden, visible, outsider, person(visiblePerson), listed, asking, limited}
+	traceRead := func(request *http.Request, phase, version, reader, kind string, sample bool) *httptest.ResponseRecorder {
+		if !sample {
+			return serve(request)
+		}
+		trace := &apitest.RequestTrace{}
+		started := time.Now()
+		response := serve(request.WithContext(context.WithValue(request.Context(), apitest.RequestTraceKey{}, trace)))
+		elapsed := time.Since(started)
+		statements := trace.Read()
+		t.Logf("direct-message-query phase=%q version=%s reader=%q kind=%s status=%d elapsed_ns=%d statements=%d",
+			phase, version, reader, kind, response.Code, elapsed.Nanoseconds(), len(statements))
+		for _, statement := range statements {
+			t.Logf("direct-message-sql %.160s", strings.Join(strings.Fields(statement.Sql), " "))
+		}
+		return response
+	}
 	read := func(when string, want func(messageConversation, messageCaller) []string) {
 		t.Helper()
 		for _, conversation := range conversations {
@@ -260,7 +297,9 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 				for at, id := range []string{conversation.ids[0], conversation.ids[conversation.hidden], conversation.ids[len(conversation.ids)-1]} {
 					for _, version := range []string{"v1", "v2"} {
 						path := "/api/" + version + "/messages/"
-						response, missing := serve(reader.request(t, http.MethodGet, path+id, nil)), serve(reader.request(t, http.MethodGet, path+uuid.NewString(), nil))
+						sample := conversation.word == begunByHidden.word && at == 0 && (reader.who == member.who || reader.who == hidden.who)
+						response := traceRead(reader.request(t, http.MethodGet, path+id, nil), when, version, reader.who, "stored", sample)
+						missing := traceRead(reader.request(t, http.MethodGet, path+uuid.NewString(), nil), when, version, reader.who, "absent", sample)
 						got := whole
 						switch held := strings.Contains(response.Body.String(), conversation.word); {
 						case response.Code == http.StatusOK && !held:
