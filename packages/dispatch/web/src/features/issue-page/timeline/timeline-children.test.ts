@@ -1,0 +1,121 @@
+import { expect, test } from "bun:test";
+
+import { HOUR } from "./timeline-arithmetic";
+import {
+  childGroup,
+  childGroups,
+  childTimes,
+  closeDays,
+  inStatusSince,
+  longInStatus,
+  STATUS_LIMIT,
+  statusSpans,
+} from "./timeline-children";
+import { childIssue, hoursFromNow, TIMELINE_NOW as NOW, statusSpan } from "./timeline-fixture";
+import { wallClock } from "./timeline-time";
+
+const at = (hours: number): number => NOW + hours * HOUR;
+
+test("a child in progress, testing or needs review moves, todo, backlog, triage and icebox have not started, and every other status has finished", () => {
+  expect(["in_progress", "testing", "needs_review"].map((status) => childGroup(status))).toEqual([
+    "moving",
+    "moving",
+    "moving",
+  ]);
+  expect(["todo", "backlog", "triage", "icebox"].map((status) => childGroup(status))).toEqual([
+    "waiting",
+    "waiting",
+    "waiting",
+    "waiting",
+  ]);
+  expect(["done", "retro", "anything"].map((status) => childGroup(status))).toEqual([
+    "finished",
+    "finished",
+    "finished",
+  ]);
+});
+
+test("moving children go longest in their present status first, the ones without a time last by key as numbers; not started go todo, backlog, triage, icebox; finished go newest close first", () => {
+  const children = [
+    childIssue("A-2", "needs_review", { spans: [statusSpan("needs_review", -30, null)] }),
+    childIssue("A-10", "in_progress"),
+    childIssue("A-1", "testing", {
+      spans: [statusSpan("in_progress", -400, -300), statusSpan("testing", -300, null)],
+    }),
+    childIssue("A-3", "in_progress", { spans: null }),
+    childIssue("B-3", "icebox"),
+    childIssue("B-1", "backlog"),
+    childIssue("B-4", "triage"),
+    childIssue("B-2", "todo"),
+    childIssue("C-3", "retro"),
+    childIssue("C-2", "done", { closed_at: hoursFromNow(-50) }),
+    childIssue("C-10", "done", { closed_at: hoursFromNow(-5) }),
+    childIssue("C-1", "done", { closed_at: hoursFromNow(-5) }),
+  ];
+  const groups = childGroups(children, NOW);
+  expect(groups.moving.map((child) => child.key)).toEqual(["A-1", "A-2", "A-3", "A-10"]);
+  expect(groups.waiting.map((child) => child.key)).toEqual(["B-2", "B-1", "B-4", "B-3"]);
+  expect(groups.finished.map((child) => child.key)).toEqual(["C-1", "C-10", "C-2", "C-3"]);
+  expect([...childTimes(groups, NOW)].sort((one, other) => one - other)).toEqual([
+    at(-400),
+    at(-300),
+    at(-50),
+    at(-30),
+    at(-5),
+    at(-5),
+  ]);
+});
+
+test("the time in the present status starts at the last span of that status, an open span ends now, and no span of it gives no time", () => {
+  const back = childIssue("A-1", "testing", {
+    spans: [
+      statusSpan("testing", -100, -90),
+      statusSpan("needs_review", -90, -80),
+      statusSpan("testing", -80, null),
+    ],
+  });
+  expect(inStatusSince(back, NOW)).toBe(at(-80));
+  expect(statusSpans(back, NOW).map((span) => [span.from, span.to, span.open])).toEqual([
+    [at(-100), at(-90), false],
+    [at(-90), at(-80), false],
+    [at(-80), NOW, true],
+  ]);
+  const other = childIssue("A-2", "needs_review", {
+    spans: [statusSpan("in_progress", -10, null)],
+  });
+  expect(inStatusSince(other, NOW)).toBeUndefined();
+  expect(inStatusSince(childIssue("A-3", "testing", { spans: null }), NOW)).toBeUndefined();
+  expect(statusSpans(childIssue("A-3", "testing", { spans: null }), NOW)).toEqual([]);
+});
+
+test("close days count the finished children closed on each local day, from the first day on, and skip the ones with no close", () => {
+  const days = closeDays(
+    [
+      childIssue("C-1", "done", { closed_at: hoursFromNow(-5) }),
+      childIssue("C-2", "done", { closed_at: hoursFromNow(-50) }),
+      childIssue("C-3", "retro"),
+      childIssue("C-4", "done", { closed_at: hoursFromNow(-18) }),
+    ],
+    wallClock("UTC")
+  );
+  expect(days.map((day) => [new Date(day.from).toISOString(), day.count])).toEqual([
+    ["2026-11-22T00:00:00.000Z", 1],
+    ["2026-11-24T00:00:00.000Z", 2],
+  ]);
+  expect(days.map((day) => day.to - day.from)).toEqual([24 * HOUR, 24 * HOUR]);
+});
+
+test("a moving child is long in its status past 4 days in it, not at exactly 4 days, and a child not moving or without a time never is", () => {
+  const since = (hours: number, status = "testing") =>
+    childIssue("A-1", status, { spans: [statusSpan(status, hours, null)] });
+  expect(STATUS_LIMIT).toBe(96 * HOUR);
+  expect(longInStatus(since(-96.5), NOW)).toBe(true);
+  expect(longInStatus(since(-96), NOW)).toBe(false);
+  expect(longInStatus(since(-200, "needs_review"), NOW)).toBe(true);
+  expect(longInStatus(since(-200, "in_progress"), NOW)).toBe(true);
+  expect(
+    longInStatus(childIssue("B-1", "todo", { spans: [statusSpan("testing", -200, -150)] }), NOW)
+  ).toBe(false);
+  expect(longInStatus(childIssue("A-2", "testing", { spans: null }), NOW)).toBe(false);
+  expect(longInStatus(childIssue("A-3", "testing"), NOW)).toBe(false);
+});

@@ -954,39 +954,17 @@ test("forecasts, the late chain, arrows and what waits end on a circle across is
   ]);
 });
 
-test("more than five tasks of one child issue fold into one with its issue, five or fewer stay, a run of idle tasks takes in no child task, and a closed child task is no row with work", () => {
-  const child = (issue: string, count: number, extra = {}) =>
-    Array.from({ length: count }, (_unused, index) => childTask(issue, `c${index}`, extra));
-  const idle = Array.from({ length: 6 }, (_unused, index) =>
-    timelineTask(`i${index}`, { estimate_minutes: null })
-  );
+test("child tasks count toward none of the own task counts", () => {
   const tasks = timelineTasks({
     issue_key: "ROOT-1",
     tasks: [
       timelineTask("a", { runs: [timelineRun("implement", -2, -1)] }),
-      ...idle,
-      ...child("CHILD-2", 6, { estimate_minutes: null }),
-      ...child("CHILD-3", 5),
-      ...child("CHILD-4", 6, { issue_closed_at: hoursFromNow(-1), issue_status: "done" }),
+      timelineTask("b"),
+      childTask("CHILD-2", "c0"),
+      childTask("CHILD-4", "c0", { issue_closed_at: hoursFromNow(-1), issue_status: "done" }),
     ],
   });
-  const rows = foldRuns(tasks);
-  expect(
-    rows.map((row) =>
-      "tasks" in row ? `${row.key}:${row.tasks.length}:${row.issue?.status ?? ""}` : row.key
-    )
-  ).toEqual([
-    "a",
-    "+i0:6:",
-    "+CHILD-2/c0:6:in_progress",
-    "CHILD-3/c0",
-    "CHILD-3/c1",
-    "CHILD-3/c2",
-    "CHILD-3/c3",
-    "CHILD-3/c4",
-    "+CHILD-4/c0:6:done",
-  ]);
-  expect(taskCounts(tasks)).toEqual({ done: 0, notStarted: 6, underWay: 1 });
+  expect(taskCounts(tasks)).toEqual({ done: 0, notStarted: 1, underWay: 1 });
 });
 
 test("the finish runs the same forecast with the quartile ratios, with the same tasks at once, for its early and late ends", () => {

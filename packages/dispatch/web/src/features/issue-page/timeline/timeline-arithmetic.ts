@@ -201,7 +201,6 @@ export function outputColumns(
 export const FOLD_AFTER = 5;
 
 export interface Fold {
-  readonly issue?: { readonly key: string; readonly status: string };
   readonly key: string;
   readonly tasks: readonly TimelineTask[];
 }
@@ -213,32 +212,22 @@ export function foldRuns(tasks: readonly TimelineTask[]): readonly (TimelineTask
   const close = () => {
     const first = run[0];
     if (first === undefined || run.length <= FOLD_AFTER) rows.push(...run);
-    else
-      rows.push({
-        key: `+${first.key}`,
-        tasks: run,
-        ...(isChild(first)
-          ? { issue: { key: first.issue_key ?? "", status: first.issue_status ?? "" } }
-          : {}),
-      });
+    else rows.push({ key: `+${first.key}`, tasks: run });
     run = [];
   };
   for (const task of tasks) {
-    const group = isChild(task)
-      ? task.issue_key
-      : task.estimate_minutes === null && taskState(task) === "not_started"
-        ? ""
-        : undefined;
+    const group =
+      task.estimate_minutes === null && taskState(task) === "not_started" ? "" : undefined;
     if (group !== held) close();
     held = group;
     if (group === undefined) rows.push(task);
     else run.push(task);
   }
   close();
-  const idleFold = (row: TimelineTask | Fold) => "tasks" in row && row.issue === undefined;
+  const idleFold = (row: TimelineTask | Fold) => "tasks" in row;
   let worked = -1;
   rows.forEach((row, index) => {
-    if (!("tasks" in row) && !isChild(row) && taskState(row) !== "not_started") worked = index;
+    if (!("tasks" in row) && taskState(row) !== "not_started") worked = index;
   });
   const before = rows.slice(0, worked + 1);
   return [

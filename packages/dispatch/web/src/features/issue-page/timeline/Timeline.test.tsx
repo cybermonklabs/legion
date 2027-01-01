@@ -26,11 +26,20 @@ import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { PLAN_WORDS } from "../page-words";
 import { Timeline, type TimelineProps } from "./Timeline";
-import { childHref, DOCUMENT_LOOK, LATE_LOOK, MERGED_LOOK } from "./TimelineRows";
 import {
+  CLOSED_LOOK,
+  childIssueHref,
+  DOCUMENT_LOOK,
+  LATE_LOOK,
+  MERGED_LOOK,
+  ROLE_LOOK,
+} from "./TimelineRows";
+import {
+  childIssue,
   childTask,
   hoursFromNow,
   pullRequest,
+  statusSpan,
   TIMELINE_KEY,
   TIMELINE_NOW,
   timelineDocument,
@@ -1260,7 +1269,7 @@ test("a task's name is the first sentence of its line as plain words, in its row
   }
 });
 
-test("one line under the switches says when the issue is expected to finish, with no history one date that is late once past the due date, and how many tasks have no estimate", () => {
+test("one line under the switches says when the issue is expected to finish, with no history one date that is late once past the due date, its late words never broken, and how many tasks have no estimate", () => {
   const tasks = [
     timelineTask("a", { estimate_minutes: 30 * 60 }),
     timelineTask("b", { estimate_minutes: 24 * 60, needs: ["a"] }),
@@ -1279,6 +1288,8 @@ test("one line under the switches says when the issue is expected to finish, wit
       for (const hidden of seen?.querySelectorAll(".sr-only") ?? []) hidden.remove();
       return {
         late: line?.querySelector(".text-page-failed")?.textContent ?? null,
+        unbroken:
+          line?.querySelector(".text-page-failed")?.classList.contains("whitespace-nowrap") ?? null,
         place: [
           lines?.previousElementSibling?.querySelector('[role="group"], button') !== null &&
             (lines?.firstElementChild?.hasAttribute("data-timeline-counts") ?? false),
@@ -1296,6 +1307,7 @@ test("one line under the switches says when the issue is expected to finish, wit
   expect(lineOf(timelineRead(tasks, { due_date: dueDay(end - 2 * 24 * HOUR) }))).toEqual({
     late: TIMELINE_WORDS.finish_late(before),
     place: [true, true],
+    unbroken: true,
     words: `${TIMELINE_WORDS.finish(day(end))}. ${TIMELINE_WORDS.finish_late(before)} ${TIMELINE_WORDS.finish_unestimated(1)}`,
   });
   expect(lineOf(timelineRead(tasks, { due_date: dueDay(end) }))).toMatchObject({
@@ -2449,59 +2461,172 @@ test("on a phone the key waits behind a Key button that opens and closes it", as
   }
 });
 
-test("a child issue's task is a row with its issue and status, its name, what it waits for and its size, with no bar, date or state, and counts toward nothing", async () => {
+test("a moving child issue is a row with its title as a link, its time in its status, its key, its tasks from two on, and a bar per span in its status colour with gaps empty; more than 4 days in one status is an orange line of its own, counted on the top line; child tasks have no rows", async () => {
   const view = renderTimeline(
-    timelineRead([
-      timelineTask("a", { runs: [timelineRun("implement", -1, null)] }),
-      timelineTask("b", { estimate_minutes: null }),
-      childTask("INFRA-3571", "t1", {
-        estimate_minutes: 120,
-        label: "Prove the parser.",
-        needs: ["t2", `${TIMELINE_KEY}/a`],
-      }),
-      childTask("INFRA-3571", "t2", { estimate_minutes: null, label: "Write the lemma." }),
-      timelineTask("c", { estimate_minutes: 60, needs: ["INFRA-3571/t1"] }),
-    ])
+    timelineRead(
+      [
+        timelineTask("a", { runs: [timelineRun("implement", -1, null)] }),
+        timelineTask("b", { estimate_minutes: null }),
+        childTask("INFRA-3571", "t1", {
+          estimate_minutes: 120,
+          label: "Prove the parser.",
+          needs: ["t2", `${TIMELINE_KEY}/a`],
+        }),
+        childTask("INFRA-3571", "t2", { estimate_minutes: null, label: "Write the lemma." }),
+        timelineTask("c", { estimate_minutes: 60, needs: ["INFRA-3571/t1"] }),
+      ],
+      {
+        child_issues: [
+          childIssue("INFRA-3571", "testing", {
+            spans: [statusSpan("in_progress", -60, -30), statusSpan("testing", -20, null)],
+            tasks: 2,
+            title: "Parser proofs",
+          }),
+          childIssue("INFRA-3573", "in_progress"),
+          childIssue("INFRA-3572", "needs_review", {
+            spans: [statusSpan("needs_review", -300, null)],
+          }),
+        ],
+      }
+    )
   );
   try {
     await waitFor(() =>
-      expect(rowOf(view, "INFRA-3571/t1").textContent).toContain("Prove the parser.")
-    );
-    const row = rowOf(view, "INFRA-3571/t1");
-    expect(row.getAttribute("data-timeline-child")).toBe("INFRA-3571");
-    expect(row.querySelector("[data-timeline-facts]")?.textContent).toBe(
-      "INFRA-3571 · In progress · 2h estimate"
-    );
-    expect(row.querySelector("a[data-timeline-issue]")?.getAttribute("href")).toBe(
-      childHref(childTask("INFRA-3571", "t1")) ?? "no link"
+      expect(rowOf(view, "c").querySelector("[data-timeline-undated]")?.textContent).toBe(
+        TIMELINE_WORDS.no_date_child("Prove the parser.", "INFRA-3571")
+      )
     );
     expect(
-      [...row.querySelectorAll("[data-timeline-detail] li")].map((need) => need.textContent)
-    ).toEqual(["Write the lemma", "Task a"]);
-    expect(row.querySelectorAll('[role="img"]')).toHaveLength(0);
-    expect(rowOf(view, "INFRA-3571/t2").querySelector("[data-timeline-facts]")?.textContent).toBe(
-      "INFRA-3571 · In progress"
+      [...view.container.querySelectorAll("[data-timeline-task]")].map((row) =>
+        row.getAttribute("data-timeline-task")
+      )
+    ).toEqual(["a", "b", "c", "#INFRA-3572", "#INFRA-3571", "#INFRA-3573"]);
+    const row = rowOf(view, "#INFRA-3571");
+    expect(row.getAttribute("data-timeline-child")).toBe("INFRA-3571");
+    const link = row.querySelector("a[data-timeline-issue]");
+    expect([link?.textContent, link?.getAttribute("href")]).toEqual([
+      "Parser proofs",
+      childIssueHref("INFRA-3571") ?? "no link",
+    ]);
+    expect(row.querySelector("[data-timeline-facts]")?.textContent).toBe(
+      "Testing for 20 hours · INFRA-3571 · 2 tasks"
     );
-    for (const key of ["INFRA-3571/t1", "INFRA-3571/t2"]) {
-      expect(rowOf(view, key).textContent).not.toMatch(/not started|no estimate|no date|by \d/i);
-    }
-    expect(rowOf(view, "c").querySelector("[data-timeline-undated]")?.textContent).toBe(
-      TIMELINE_WORDS.no_date_child("Prove the parser.", "INFRA-3571")
+    expect(row.querySelector("[data-timeline-long]")).toBeNull();
+    const spans = [...row.querySelectorAll<HTMLElement>("[data-timeline-span]")];
+    expect(spans.map((span) => span.getAttribute("aria-label"))).toEqual([
+      "In progress from 22 Nov 07:00 to 23 Nov 13:00",
+      "Testing since 23 Nov 23:00",
+    ]);
+    expect(spans.map((span) => span.className.includes(ROLE_LOOK.implement))).toEqual([
+      true,
+      false,
+    ]);
+    expect(spans[1]?.className).toContain(ROLE_LOOK.test);
+    expect(Number.parseFloat(spans[1]?.style.left ?? "0")).toBeGreaterThan(
+      Number.parseFloat(spans[0]?.style.left ?? "0") +
+        Number.parseFloat(spans[0]?.style.width ?? "0")
     );
+    expect(
+      [...row.querySelectorAll("[data-timeline-detail] li")].map((line) => line.textContent)
+    ).toEqual([
+      "Prove the parser · 2h estimate · waits for Write the lemma and 1 more",
+      "Write the lemma",
+    ]);
+    const stuck = rowOf(view, "#INFRA-3572");
+    const long = stuck.querySelector("[data-timeline-long]");
+    expect([long?.textContent, long?.className]).toEqual([
+      "Needs review for 12 days",
+      "text-page-waiting-text",
+    ]);
+    expect(stuck.querySelector("[data-timeline-facts]")?.textContent).toBe("INFRA-3572");
+    expect(stuck.querySelector("[data-timeline-span]")?.className).toContain(ROLE_LOOK.review);
+    expect(stuck.querySelector("[data-timeline-detail]")).toBeNull();
+    const fresh = rowOf(view, "#INFRA-3573");
+    expect(fresh.querySelector("[data-timeline-facts]")?.textContent).toBe(
+      "In progress · INFRA-3573"
+    );
+    expect(fresh.querySelectorAll("[data-timeline-span]")).toHaveLength(0);
+    expect(view.container.querySelector('[data-timeline-task="INFRA-3571/t1"]')).toBeNull();
     expect(view.container.querySelector("[data-timeline-counts]")?.textContent).toBe(
-      "1 being worked on, 2 not started."
+      "Tasks: 1 being worked on, 2 not started. Child issues: 3 being worked on. 1 has been in the same status for more than 4 days."
     );
-    expect(view.container.querySelector("[data-timeline-finish]")?.textContent).toContain(
-      TIMELINE_WORDS.finish_unestimated(1)
+    expect(
+      [...view.container.querySelectorAll("[data-timeline-key] li")].map(
+        (entry) => entry.textContent
+      )
+    ).toEqual(expect.arrayContaining(["In progress", "Testing", "Needs review"]));
+    expect(view.container.querySelector("[data-timeline-key]")?.textContent).not.toContain(
+      TIMELINE_WORDS.closed_key
     );
   } finally {
     view.unmount();
   }
 });
 
-test("a press on a child task's name or Enter on its row opens the child issue", async () => {
+test("the children not started fold into one row, the finished into one row with their close days and a mark per day as high as its count, and each opens to its rows, the finished newest first", async () => {
   const user = userEvent.setup();
-  const task = childTask("INFRA-3571", "t1", { label: "Prove the parser." });
+  const read = timelineRead([], {
+    child_issues: [
+      childIssue("B-2", "backlog"),
+      childIssue("B-1", "todo"),
+      childIssue("C-2", "done", { closed_at: hoursFromNow(-50) }),
+      childIssue("C-3", "done", { closed_at: hoursFromNow(-5) }),
+      childIssue("C-1", "done", { closed_at: hoursFromNow(-5) }),
+    ],
+  });
+  const view = renderTimeline(read);
+  try {
+    expect(rowOf(view, "+#not_started").textContent).toBe("2 child issues not started");
+    const finished = rowOf(view, "+#finished");
+    expect(finished.textContent).toBe("3 child issues finished, 22 Nov to 24 Nov");
+    const marks = [...finished.querySelectorAll<HTMLElement>("[data-timeline-closed]")];
+    expect(
+      marks.map((mark) => [
+        mark.getAttribute("title"),
+        mark.style.height,
+        mark.className.includes(CLOSED_LOOK),
+      ])
+    ).toEqual([
+      ["22 Nov: 1 finished", "50%", true],
+      ["24 Nov: 2 finished", "100%", true],
+    ]);
+    expect(view.container.querySelector("[data-timeline-key]")?.textContent).toContain(
+      TIMELINE_WORDS.closed_key
+    );
+    expect(view.container.querySelector("[data-timeline-counts]")?.textContent).toBe(
+      "Child issues: 2 not started, 3 finished."
+    );
+    await user.click(finished);
+    expect(
+      [...view.container.querySelectorAll("[data-timeline-task]")].map((row) =>
+        row.getAttribute("data-timeline-task")
+      )
+    ).toEqual(["+#not_started", "#C-1", "#C-3", "#C-2"]);
+    expect(focusedRow()).toBe("#C-1");
+    expect(rowOf(view, "#C-1").querySelector("[data-timeline-facts]")?.textContent).toBe(
+      "Done 24 Nov · C-1"
+    );
+    expect(rowOf(view, "#C-1").querySelectorAll("[data-timeline-span]")).toHaveLength(0);
+  } finally {
+    view.unmount();
+  }
+  const entered = renderTimeline(read);
+  try {
+    act(() => rowOf(entered, "+#not_started").focus());
+    await user.keyboard("{Enter}");
+    expect(focusedRow()).toBe("#B-1");
+    expect(
+      ["#B-1", "#B-2"].map(
+        (key) => rowOf(entered, key).querySelector("[data-timeline-facts]")?.textContent
+      )
+    ).toEqual(["Todo · B-1", "Backlog · B-2"]);
+  } finally {
+    entered.unmount();
+  }
+});
+
+test("a press on a child's row focuses it to show its tasks, and a press on its title or Enter on its row opens the child issue", async () => {
+  const user = userEvent.setup();
   function Where(): ReactNode {
     return <output data-where="">{useLocation().pathname}</output>;
   }
@@ -2511,7 +2636,10 @@ test("a press on a child task's name or Enter on its row opens the child issue",
     });
     client.setQueryData(
       issueTimelineQuery(TIMELINE_KEY).queryKey,
-      timelineRead([timelineTask("a"), task])
+      timelineRead(
+        [timelineTask("a"), childTask("INFRA-3571", "t1", { label: "Prove the parser." })],
+        { child_issues: [childIssue("INFRA-3571", "testing", { tasks: 1 })] }
+      )
     );
     return render(
       <MemoryRouter>
@@ -2529,36 +2657,96 @@ test("a press on a child task's name or Enter on its row opens the child issue",
     view.container.querySelector("[data-where]")?.textContent ?? null;
   const pressed = drawn();
   try {
+    const row = rowOf(pressed, "#INFRA-3571");
+    const facts = row.querySelector("[data-timeline-facts]");
+    if (facts !== null) await user.click(facts);
+    expect(focusedRow()).toBe("#INFRA-3571");
+    expect(where(pressed)).toBe("/");
     await waitFor(() =>
-      expect(rowOf(pressed, "INFRA-3571/t1").textContent).toContain("Prove the parser.")
+      expect(row.querySelector("[data-timeline-detail] li")?.textContent).toBe(
+        "Prove the parser · 1h estimate"
+      )
     );
-    const name = rowOf(pressed, "INFRA-3571/t1").querySelector("[data-author-text]");
-    if (name !== null) await user.click(name);
-    expect(where(pressed)).toBe(childHref(task) ?? "no link");
+    const link = row.querySelector("a[data-timeline-issue]");
+    if (link !== null) await user.click(link);
+    expect(where(pressed)).toBe(childIssueHref("INFRA-3571") ?? "no link");
   } finally {
     pressed.unmount();
   }
   const entered = drawn();
   try {
-    await user.tab();
-    await user.keyboard("j");
-    expect(focusedRow()).toBe("INFRA-3571/t1");
+    act(() => rowOf(entered, "#INFRA-3571").focus());
     await user.keyboard("{Enter}");
-    expect(where(entered)).toBe(childHref(task) ?? "no link");
+    expect(where(entered)).toBe(childIssueHref("INFRA-3571") ?? "no link");
   } finally {
     entered.unmount();
   }
 });
 
-test("more than five tasks of one child issue fold into one row naming the issue, how many tasks and its status", () => {
+test("with only children the counts line names them, says how many the read left out and once that their times could not be read, the rows then have no bars, and a filtered chart shows no child", () => {
+  const read = timelineRead([], {
+    child_issues: [
+      childIssue("A-1", "testing", { spans: null }),
+      childIssue("C-1", "done", { closed_at: hoursFromNow(-3), spans: null }),
+    ],
+    omitted_child_issues: 4,
+  });
+  const view = renderTimeline(read);
+  try {
+    expect(view.container.querySelector("[data-timeline-counts]")?.textContent).toBe(
+      "Child issues: 1 being worked on, 1 finished. 4 more child issues are left out. The times of the child issues could not be read."
+    );
+    const row = rowOf(view, "#A-1");
+    expect(row.querySelector("[data-timeline-facts]")?.textContent).toBe("Testing · A-1");
+    expect(row.querySelectorAll("[data-timeline-span]")).toHaveLength(0);
+  } finally {
+    view.unmount();
+  }
+  const filtered = renderTimeline(read, { only: new Set(["a"]) });
+  try {
+    expect(
+      filtered.container.querySelector("[data-timeline-child], [data-timeline-children]")
+    ).toBeNull();
+  } finally {
+    filtered.unmount();
+  }
+  expect([
+    TIMELINE_WORDS.children_omitted(1),
+    TIMELINE_WORDS.children_not_started(1),
+    TIMELINE_WORDS.children_finished(1, "3 Dec", "3 Dec"),
+    TIMELINE_WORDS.children_finished(2, undefined, undefined),
+    TIMELINE_WORDS.in_status_for("Testing", 90),
+    TIMELINE_WORDS.in_status_for("Testing", 30),
+    TIMELINE_WORDS.in_status_for("Testing", 24 * 60),
+    TIMELINE_WORDS.children_long(12, 4),
+  ]).toEqual([
+    "1 more child issue is left out.",
+    "1 child issue not started",
+    "1 child issue finished, 3 Dec",
+    "2 child issues finished",
+    "Testing for 1 hour",
+    "Testing for under an hour",
+    "Testing for 1 day",
+    "12 have been in the same status for more than 4 days.",
+  ]);
+});
+
+test("the axis starts at the first child span when it is earlier than every own run, and a window switch cuts the child bars too", async () => {
+  const user = userEvent.setup();
   const view = renderTimeline(
-    timelineRead([
-      timelineTask("a"),
-      ...Array.from({ length: 7 }, (_unused, index) => childTask("INFRA-3571", `t${index}`)),
-    ])
+    timelineRead([timelineTask("a", { runs: [timelineRun("implement", -2, -1)] })], {
+      child_issues: [childIssue("A-1", "testing", { spans: [statusSpan("testing", -300, null)] })],
+    })
   );
   try {
-    expect(rowOf(view, "+INFRA-3571/t0").textContent).toBe("INFRA-3571: 7 tasks, in progress");
+    const left = () =>
+      Number.parseFloat(
+        rowOf(view, "#A-1").querySelector<HTMLElement>("[data-timeline-span]")?.style.left ?? "-1"
+      );
+    expect(left()).toBeGreaterThan(0);
+    expect(left()).toBeLessThan(5);
+    await user.click(view.getByRole("button", { name: TIMELINE_WORDS.zooms.four_days }));
+    expect(left()).toBe(0);
   } finally {
     view.unmount();
   }

@@ -3,7 +3,12 @@ import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "reac
 import { useNavigate } from "react-router-dom";
 
 import { issueTimelineQuery } from "../../../api/queries";
-import type { IssueTimeline, TimelineOutput, TimelineTask } from "../../../api/types";
+import type {
+  IssueTimeline,
+  TimelineChildIssue,
+  TimelineOutput,
+  TimelineTask,
+} from "../../../api/types";
 import { SegmentedControl } from "../../../components/SegmentedControl";
 import { pageGanttLink, pageGanttPlanned, pageTimelineArrow } from "../../../theme/classes";
 import { focusVisibleRing } from "../../../theme/shell-classes";
@@ -13,8 +18,10 @@ import { FailedReadLine } from "../slots/failed-read-line";
 import { useDispatchMinute } from "./minute-clock";
 import {
   AgentsRow,
-  ChildRow,
-  childHref,
+  ChildIssueRow,
+  CLOSED_LOOK,
+  CloseMarks,
+  childIssueHref,
   DOCUMENT_LOOK,
   FoldRow,
   type Frame,
@@ -35,6 +42,7 @@ import { useTaskNames } from "./task-names";
 import {
   agentsAtOnce,
   changedAfter,
+  DAY,
   type Fold,
   finishOf,
   firstZoom,
@@ -65,6 +73,15 @@ import {
   waitsFor,
   type Zoom,
 } from "./timeline-arithmetic";
+import {
+  CHILD_STATUSES,
+  childGroups,
+  childTimes,
+  closeDays,
+  longInStatus,
+  STATUS_LIMIT,
+  STATUS_ROLES,
+} from "./timeline-children";
 import { useTimelineKeys } from "./timeline-keys";
 import { axisOf, dayEnd, wallClock } from "./timeline-time";
 import { TIMELINE_WORDS } from "./timeline-words";
@@ -215,7 +232,8 @@ function keyOf(
   columns: readonly OutputColumn[] | undefined,
   planned: boolean,
   late: boolean,
-  now: number
+  now: number,
+  children: { readonly closes: boolean; readonly statuses: ReadonlySet<string> }
 ): readonly { readonly look: string; readonly words: string }[] {
   const runs = tasks.flatMap((task) => task.runs);
   const every = [
@@ -232,6 +250,16 @@ function keyOf(
       shown: runs.some((run) => run.role === role),
       words: TIMELINE_WORDS.roles[role],
     })),
+    ...CHILD_STATUSES.map((status) => ({
+      look: ROLE_LOOK[STATUS_ROLES[status] ?? "implement"],
+      shown: children.statuses.has(status),
+      words: issueStatusWord(status),
+    })),
+    {
+      look: `w-1.5! h-2.5! ${CLOSED_LOOK}`,
+      shown: children.closes,
+      words: TIMELINE_WORDS.closed_key,
+    },
     {
       look: `${ROLE_LOOK.review} ${SENT_BACK_LOOK}`,
       shown: sentBack,
@@ -274,6 +302,26 @@ function keyOf(
       words: TIMELINE_WORDS.document_key,
     },
   ].filter((entry) => entry.shown);
+}
+
+interface ChildItem {
+  readonly child: TimelineChildIssue;
+  readonly key: string;
+}
+
+interface ChildFold {
+  readonly children: readonly TimelineChildIssue[];
+  readonly group: "finished" | "not_started";
+  readonly key: string;
+}
+
+type Row = ChildFold | ChildItem | Fold | TimelineTask;
+
+const WAITING_FOLD = "+#not_started";
+const FINISHED_FOLD = "+#finished";
+
+function childItem(child: TimelineChildIssue): ChildItem {
+  return { child, key: `#${child.key}` };
 }
 
 function TimelineChart({
@@ -343,8 +391,8 @@ function TimelineChart({
   const waits = useMemo(() => waitsFor(all, planned), [all, planned]);
   const { names, reads: nameReads } = useTaskNames(all, read.issue_key);
   const navigate = useNavigate();
-  const openChild = (task: TimelineTask) => {
-    const href = childHref(task);
+  const openChild = (key: string) => {
+    const href = childIssueHref(key);
     if (href !== undefined) navigate(href);
   };
   const tasks = useMemo(() => {
@@ -356,6 +404,21 @@ function TimelineChart({
     return [...shown].sort((one, other) => rank(one) - rank(other));
   }, [all, only, order]);
   const outputs = only === undefined ? read.outputs : [];
+  const own = useMemo(() => tasks.filter((task) => !isChild(task)), [tasks]);
+  const children = useMemo(
+    () => (only === undefined ? (read.child_issues ?? []) : []),
+    [only, read.child_issues]
+  );
+  const groups = useMemo(() => childGroups(children, now), [children, now]);
+  const closes = useMemo(() => closeDays(groups.finished, clock), [clock, groups.finished]);
+  const childTasks = useMemo(() => {
+    const byIssue = new Map<string, TimelineTask[]>();
+    for (const task of all) {
+      if (task.issue_key === undefined) continue;
+      byIssue.set(task.issue_key, [...(byIssue.get(task.issue_key) ?? []), task]);
+    }
+    return byIssue;
+  }, [all]);
   const due = read.due_date === null ? undefined : dayEnd(read.due_date, clock);
   const finish = useMemo(
     () => (closed === undefined ? finishOf(all, planned, due, now, ratio) : undefined),
@@ -366,9 +429,9 @@ function TimelineChart({
     [all, due, finish, now, planned]
   );
   const span = timeWindow(
-    [...tasks.filter((task) => !isChild(task)).flatMap(taskTimes), ...outputs.flatMap(outputTimes)],
+    [...own.flatMap(taskTimes), ...outputs.flatMap(outputTimes), ...childTimes(groups, now)],
     [
-      ...tasks.flatMap((task) => planned.get(task.key)?.to ?? []),
+      ...own.flatMap((task) => planned.get(task.key)?.to ?? []),
       ...(due === undefined || closed !== undefined ? [] : [due]),
     ],
     now,
@@ -420,6 +483,28 @@ function TimelineChart({
     TIMELINE_WORDS.finish_at_once(most),
   ].join(" ");
   const counts = taskCounts(all);
+  const owned = counts.done + counts.underWay + counts.notStarted;
+  const omittedChildren = read.omitted_child_issues ?? 0;
+  const longChildren = groups.moving.filter((child) => longInStatus(child, now)).length;
+  const ownCounts = TIMELINE_WORDS.counts(counts.done, counts.underWay, counts.notStarted);
+  const countsLine = [
+    ...(owned === 0
+      ? []
+      : [children.length === 0 ? ownCounts : `${TIMELINE_WORDS.tasks}: ${ownCounts}`]),
+    ...(read.omitted_tasks > 0 ? [TIMELINE_WORDS.omitted(read.omitted_tasks)] : []),
+    ...(children.length === 0
+      ? []
+      : [
+          TIMELINE_WORDS.children_counts(
+            groups.moving.length,
+            groups.waiting.length,
+            groups.finished.length
+          ),
+        ]),
+    ...(longChildren === 0 ? [] : [TIMELINE_WORDS.children_long(longChildren, STATUS_LIMIT / DAY)]),
+    ...(omittedChildren > 0 ? [TIMELINE_WORDS.children_omitted(omittedChildren)] : []),
+    ...(children.some((child) => child.spans === null) ? [TIMELINE_WORDS.child_times_failed] : []),
+  ].join(" ");
   const columnsEnd = Math.min(axis.to, now);
   const columns =
     outputs.length === 0 || columnsEnd <= axis.from
@@ -433,14 +518,14 @@ function TimelineChart({
   const agents = agentsAtOnce(tasks, axis.from, Math.min(now, axis.to), now);
   const [pointed, setPointed] = useState<string | undefined>(undefined);
   const [within, setWithin] = useState<string | undefined>(undefined);
-  const arrows = needArrows(tasks, planned, pointed ?? within);
+  const arrows = needArrows(own, planned, pointed ?? within);
   const box = useRef<HTMLDivElement | null>(null);
   const head = useRef<HTMLDivElement | null>(null);
   const list = useRef<HTMLDivElement | null>(null);
   const [focused, setFocused] = useState<string | undefined>(undefined);
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const [reveal, setReveal] = useState<string | undefined>(undefined);
-  const folds = useMemo(() => foldRuns(tasks), [tasks]);
+  const folds = useMemo(() => foldRuns(own), [own]);
   const landFold =
     land === undefined
       ? undefined
@@ -449,29 +534,43 @@ function TimelineChart({
     if (landFold === undefined) return;
     setOpened((held) => (held.has(landFold) ? held : new Set(held).add(landFold)));
   }, [landFold]);
-  const rows = useMemo(
-    () =>
-      folds.flatMap((row): readonly (TimelineTask | Fold)[] =>
+  const rows = useMemo((): readonly Row[] => {
+    const childFolds: readonly ChildFold[] = [
+      ...(groups.waiting.length === 0
+        ? []
+        : [{ children: groups.waiting, group: "not_started" as const, key: WAITING_FOLD }]),
+      ...(groups.finished.length === 0
+        ? []
+        : [{ children: groups.finished, group: "finished" as const, key: FINISHED_FOLD }]),
+    ];
+    return [
+      ...folds.flatMap((row): readonly Row[] =>
         "tasks" in row && (opened.has(row.key) || row.key === landFold) ? row.tasks : [row]
       ),
-    [folds, landFold, opened]
-  );
+      ...groups.moving.map(childItem),
+      ...childFolds.flatMap((fold): readonly Row[] =>
+        opened.has(fold.key) ? fold.children.map(childItem) : [fold]
+      ),
+    ];
+  }, [folds, groups, landFold, opened]);
   const stop = [land, focused].find((key) => rows.some((row) => row.key === key)) ?? rows[0]?.key;
   const open = (key: string) => {
     const fold = rows.find((row) => row.key === key);
-    if (fold === undefined || !("tasks" in fold)) return;
+    if (fold === undefined || !("tasks" in fold || "children" in fold)) return;
     setOpened((held) => new Set([...held, key]));
-    setReveal(fold.tasks[0]?.key);
+    const first = "tasks" in fold ? fold.tasks[0] : fold.children[0];
+    setReveal(first === undefined ? undefined : "tasks" in fold ? first.key : `#${first.key}`);
   };
   useTimelineKeys({
     holdsEscape,
     list,
     pageKeys,
     onEnter: (key) => {
-      const task = tasks.find((one) => one.key === key);
-      if (task === undefined) open(key);
-      else if (isChild(task)) openChild(task);
-      else onEnterRow?.(task);
+      const row = rows.find((one) => one.key === key);
+      if (row === undefined) return;
+      if ("child" in row) openChild(row.child.key);
+      else if ("tasks" in row || "children" in row) open(key);
+      else onEnterRow?.(row);
     },
   });
   useLayoutEffect(() => {
@@ -590,14 +689,27 @@ function TimelineChart({
   const shownTicks = axis.ticks.filter((tick) => !covered(share(axis, tick.at)));
   const label = "absolute bottom-2 -translate-x-1/2 text-[11px] leading-4 whitespace-nowrap";
   const key = keyOf(
-    tasks,
+    own,
     outputs,
     columns,
-    tasks.some((task) => planned.has(task.key)),
-    tasks.some((task) => late.has(task.key)),
-    now
+    own.some((task) => planned.has(task.key)),
+    own.some((task) => late.has(task.key)),
+    now,
+    {
+      closes: closes.length > 0,
+      statuses: new Set(
+        groups.moving.flatMap((child) => (child.spans ?? []).map((span) => span.status))
+      ),
+    }
   );
-  if (tasks.length === 0 && outputs.length === 0) return null;
+  const firstClose = closes[0];
+  const lastClose = closes[closes.length - 1];
+  const finishedWords = TIMELINE_WORDS.children_finished(
+    groups.finished.length,
+    firstClose === undefined ? undefined : day(firstClose.from),
+    lastClose === undefined ? undefined : day(lastClose.from)
+  );
+  if (own.length === 0 && outputs.length === 0 && children.length === 0) return null;
   return (
     <section aria-label={TIMELINE_WORDS.chart} className="min-w-0 text-page-ink" data-timeline="">
       <div className="mb-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 text-sm text-page-quiet">
@@ -620,10 +732,9 @@ function TimelineChart({
         </span>
       </div>
       <div className="mb-2 empty:hidden">
-        {read.tasks.length === 0 ? null : (
+        {countsLine === "" ? null : (
           <p className="m-0 text-sm" data-timeline-counts="" {...pageChrome}>
-            {TIMELINE_WORDS.counts(counts.done, counts.underWay, counts.notStarted)}
-            {read.omitted_tasks > 0 ? ` ${TIMELINE_WORDS.omitted(read.omitted_tasks)}` : null}
+            {countsLine}
           </p>
         )}
         {finish === undefined ? null : (
@@ -645,7 +756,9 @@ function TimelineChart({
                 {finish.lateness === "late" ? (
                   <>
                     {" "}
-                    <span className="text-page-failed">{TIMELINE_WORDS.finish_late(dueDay)}</span>
+                    <span className="whitespace-nowrap text-page-failed">
+                      {TIMELINE_WORDS.finish_late(dueDay)}
+                    </span>
                   </>
                 ) : null}
               </button>
@@ -767,7 +880,38 @@ function TimelineChart({
         )}
         <div aria-label={TIMELINE_WORDS.tasks} ref={list} role="tree">
           {rows.map((task) =>
-            "tasks" in task ? (
+            "children" in task ? (
+              <FoldRow
+                count={task.children.length}
+                frame={frame}
+                group={task.group}
+                key={task.key}
+                onFocus={setFocused}
+                onOpen={open}
+                rowKey={task.key}
+                stop={task.key === stop}
+                words={
+                  task.group === "not_started"
+                    ? TIMELINE_WORDS.children_not_started(task.children.length)
+                    : finishedWords
+                }
+              >
+                {task.group === "finished" && closes.length > 0 ? (
+                  <CloseMarks days={closes} frame={frame} />
+                ) : undefined}
+              </FoldRow>
+            ) : "child" in task ? (
+              <ChildIssueRow
+                child={task.child}
+                frame={frame}
+                key={task.key}
+                needsOf={needsOf}
+                onFocus={setFocused}
+                rowKey={task.key}
+                stop={task.key === stop}
+                tasks={childTasks.get(task.child.key) ?? []}
+              />
+            ) : "tasks" in task ? (
               <FoldRow
                 count={task.tasks.length}
                 frame={frame}
@@ -776,25 +920,6 @@ function TimelineChart({
                 onOpen={open}
                 rowKey={task.key}
                 stop={task.key === stop}
-                words={
-                  task.issue === undefined
-                    ? undefined
-                    : TIMELINE_WORDS.child_folded(
-                        task.issue.key,
-                        task.tasks.length,
-                        issueStatusWord(task.issue.status)
-                      )
-                }
-              />
-            ) : isChild(task) ? (
-              <ChildRow
-                frame={frame}
-                key={task.key}
-                needs={needsOf.get(task.key) ?? []}
-                onFocus={setFocused}
-                onOpen={openChild}
-                stop={task.key === stop}
-                task={task}
               />
             ) : (
               <TaskRow

@@ -43,8 +43,42 @@ export const TIMELINE_WORDS = {
   expected_history_failed: "The history could not be read.",
   expected_written: (hours: string) => `The agent wrote ${hours}.`,
   folded: (count: number) => `${count} tasks, not started, no estimate`,
-  child_folded: (issue: string, count: number, status: string) =>
-    `${issue}: ${count} tasks, ${status.toLowerCase()}`,
+  child_closed: (status: string, day: string | undefined) =>
+    day === undefined ? status : `${status} ${day}`,
+  child_tasks: (count: number) => `${count} tasks`,
+  child_tasks_all: "Tasks:",
+  child_times_failed: "The times of the child issues could not be read.",
+  children_counts: (moving: number, waiting: number, finished: number) =>
+    `Child issues: ${[
+      ...(moving === 0 ? [] : [`${moving} being worked on`]),
+      ...(waiting === 0 ? [] : [`${waiting} not started`]),
+      ...(finished === 0 ? [] : [`${finished} finished`]),
+    ].join(", ")}.`,
+  children_finished: (count: number, first: string | undefined, last: string | undefined) =>
+    `${count} ${count === 1 ? "child issue" : "child issues"} finished${
+      first === undefined || last === undefined
+        ? ""
+        : first === last
+          ? `, ${first}`
+          : `, ${first} to ${last}`
+    }`,
+  children_long: (count: number, days: number) =>
+    `${count} ${count === 1 ? "has" : "have"} been in the same status for more than ${days} days.`,
+  children_not_started: (count: number) =>
+    `${count} ${count === 1 ? "child issue" : "child issues"} not started`,
+  children_omitted: (count: number) =>
+    `${count} more ${count === 1 ? "child issue is" : "child issues are"} left out.`,
+  closed_day: (day: string, count: number) => `${day}: ${count} finished`,
+  closed_key: "Child issues finished",
+  in_status_for: (status: string, minutes: number) => {
+    const days = Math.floor(minutes / (24 * 60));
+    const hours = Math.floor(minutes / 60);
+    if (days > 0) return `${status} for ${days} ${days === 1 ? "day" : "days"}`;
+    if (hours > 0) return `${status} for ${hours} ${hours === 1 ? "hour" : "hours"}`;
+    return `${status} for under an hour`;
+  },
+  status_span: (status: string, from: string, to: string | null) =>
+    to === null ? `${status} since ${from}` : `${status} from ${from} to ${to}`,
   counts: (done: number, underWay: number, notStarted: number) =>
     `${[
       ...(done === 0 ? [] : [`${done} finished`]),

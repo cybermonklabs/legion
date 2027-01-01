@@ -14,6 +14,7 @@ import {
 import { Link } from "react-router-dom";
 
 import type {
+  TimelineChildIssue,
   TimelineEstimateRatio,
   TimelineOutput,
   TimelinePullRequest,
@@ -27,6 +28,7 @@ import { safeExternalHref } from "../../../lib/external-href";
 import {
   pageGanttNow,
   pageGanttPlanned,
+  pageTimelineClosed,
   pageTimelineDocument,
   pageTimelineLate,
   pageTimelineMeter,
@@ -67,6 +69,15 @@ import {
   type Undated,
   type Waits,
 } from "./timeline-arithmetic";
+import {
+  CLOSE_CAP,
+  type CloseDay,
+  childGroup,
+  inStatusSince,
+  longInStatus,
+  STATUS_ROLES,
+  statusSpans,
+} from "./timeline-children";
 import type { TimeAxis } from "./timeline-time";
 import { TIMELINE_WORDS } from "./timeline-words";
 
@@ -523,16 +534,20 @@ function undatedWords(undated: Undated, names: ReadonlyMap<string, TaskName>): s
 }
 
 export function FoldRow({
+  children,
   count,
   frame,
+  group,
   onFocus,
   onOpen,
   rowKey,
   stop,
   words,
 }: {
+  children?: ReactNode;
   count: number;
   frame: Frame;
+  group?: string | undefined;
   onFocus: (key: string) => void;
   onOpen: (key: string) => void;
   rowKey: string;
@@ -543,6 +558,7 @@ export function FoldRow({
     <div
       aria-expanded={false}
       className={`${ROW} cursor-pointer rounded-xs ${focusVisibleRing}`}
+      data-timeline-children={group}
       data-timeline-fold=""
       data-timeline-task={rowKey}
       onClick={() => onOpen(rowKey)}
@@ -560,9 +576,16 @@ export function FoldRow({
       <div className={`${NAME} text-page-muted`} {...pageChrome}>
         {words ?? TIMELINE_WORDS.folded(count)}
       </div>
-      <div className={`${TRACK} min-h-8 max-[761px]:hidden`}>
-        <Lines frame={frame} />
-      </div>
+      {children === undefined ? (
+        <div className={`${TRACK} min-h-8 max-[761px]:hidden`}>
+          <Lines frame={frame} />
+        </div>
+      ) : (
+        <div className={`${TRACK} min-h-10 max-[761px]:min-h-[26px]`}>
+          <Lines frame={frame} />
+          {children}
+        </div>
+      )}
     </div>
   );
 }
@@ -898,52 +921,65 @@ export function TaskRow({
   );
 }
 
-export function childHref(task: TimelineTask): string | undefined {
-  const route = parseDispatchReference(`dispatch://${task.issue_key ?? ""}`);
+export function childIssueHref(key: string): string | undefined {
+  const route = parseDispatchReference(`dispatch://${key}`);
   return route === undefined ? undefined : referenceHref(route);
 }
 
-export function ChildRow({
+export const CLOSED_LOOK = pageTimelineClosed;
+
+export function ChildIssueRow({
+  child,
   frame,
-  needs,
+  needsOf,
   onFocus,
-  onOpen,
+  rowKey,
   stop,
-  task,
+  tasks,
 }: {
+  child: TimelineChildIssue;
   frame: Frame;
-  needs: readonly string[];
+  needsOf: ReadonlyMap<string, readonly string[]>;
   onFocus: (key: string) => void;
-  onOpen: (task: TimelineTask) => void;
+  rowKey: string;
   stop: boolean;
-  task: TimelineTask;
+  tasks: readonly TimelineTask[];
 }): ReactNode {
-  const issue = task.issue_key ?? "";
-  const status = task.issue_status ?? "";
-  const href = childHref(task);
-  const name = frame.names.get(task.key);
-  const needRows = needs.flatMap((key) => {
-    const need = frame.names.get(key)?.name;
-    return need === undefined ? [] : [{ key, name: TIMELINE_WORDS.need(need) }];
+  const group = childGroup(child.status);
+  const status = issueStatusWord(child.status);
+  const since = group === "moving" ? inStatusSince(child, frame.now) : undefined;
+  const closed = instant(child.closed_at);
+  const standing =
+    group === "finished"
+      ? TIMELINE_WORDS.child_closed(status, closed === undefined ? undefined : frame.day(closed))
+      : since === undefined
+        ? status
+        : TIMELINE_WORDS.in_status_for(status, Math.max(0, (frame.now - since) / MINUTE));
+  const long = longInStatus(child, frame.now);
+  const href = childIssueHref(child.key);
+  const spans = group === "moving" ? statusSpans(child, frame.now) : [];
+  const lines = tasks.map((task) => {
+    const needs = (needsOf.get(task.key) ?? []).flatMap((key) => frame.names.get(key)?.name ?? []);
+    const first = needs[0];
+    const name = frame.names.get(task.key)?.name;
+    return {
+      facts: [
+        ...(name === undefined ? [] : [TIMELINE_WORDS.need(name)]),
+        ...(task.estimate_minutes === null
+          ? []
+          : [TIMELINE_WORDS.size(hoursWords(task.estimate_minutes * MINUTE))]),
+        ...(first === undefined ? [] : [TIMELINE_WORDS.waits_for(first, needs.length - 1)]),
+      ].join(" · "),
+      key: task.key,
+    };
   });
-  const size =
-    task.estimate_minutes === null
-      ? undefined
-      : TIMELINE_WORDS.size(hoursWords(task.estimate_minutes * MINUTE));
-  const press = useNamePress(() => onOpen(task));
   return (
     <div
       className={`group/row ${ROW} rounded-xs ${focusVisibleRing}`}
-      data-timeline-child={issue}
-      data-timeline-task={task.key}
-      {...press}
+      data-timeline-child={child.key}
+      data-timeline-task={rowKey}
       onFocus={(event) => {
-        if (event.target === event.currentTarget) onFocus(task.key);
-      }}
-      onKeyDown={(event) => {
-        if (event.key !== " " || event.target !== event.currentTarget) return;
-        event.preventDefault();
-        onOpen(task);
+        if (event.target === event.currentTarget) onFocus(rowKey);
       }}
       role="treeitem"
       tabIndex={stop ? 0 : -1}
@@ -951,60 +987,122 @@ export function ChildRow({
       <div className={`${NAME} cursor-pointer`} data-timeline-name="">
         <span
           aria-hidden="true"
-          className={`absolute top-2 left-0 inline-flex size-[15px] ${statusTone(status)}`}
+          className={`absolute top-2 left-0 inline-flex size-[15px] ${statusTone(child.status)}`}
         >
-          <StatusGlyph decorative status={status} testId={false} />
+          <StatusGlyph decorative status={child.status} testId={false} />
         </span>
-        <span
-          className="line-clamp-2 font-semibold underline-offset-2 hover:underline"
-          title={
-            name === undefined
-              ? undefined
-              : [
-                  name.line,
-                  ...(needRows.length === 0 ? [] : [TIMELINE_WORDS.waits_for_all]),
-                  ...needRows.map((need) => need.name),
-                ].join("\n")
-          }
-          {...authorText}
-        >
-          {name?.name}
-        </span>
-        <span className={`${FACTS} truncate`} data-timeline-facts="" {...pageChrome}>
-          {href === undefined ? (
-            issue
-          ) : (
-            <Link
-              className={`rounded-xs underline underline-offset-2 ${focusVisibleRing}`}
-              data-timeline-issue=""
-              tabIndex={-1}
-              to={href}
+        {href === undefined ? (
+          <span className="line-clamp-2 font-semibold" {...authorText}>
+            {child.title}
+          </span>
+        ) : (
+          <Link
+            className={`line-clamp-2 rounded-xs font-semibold underline-offset-2 hover:underline ${focusVisibleRing}`}
+            data-timeline-issue=""
+            tabIndex={-1}
+            to={href}
+            {...authorText}
+          >
+            {child.title}
+          </Link>
+        )}
+        {long ? (
+          <span className="block truncate text-xs" {...pageChrome}>
+            <span
+              className={frame.closed ? "text-page-muted" : "text-page-waiting-text"}
+              data-timeline-long=""
             >
-              {issue}
-            </Link>
-          )}
-          {` · ${issueStatusWord(status)}`}
-          {size === undefined ? null : ` · ${size}`}
+              {standing}
+            </span>
+          </span>
+        ) : null}
+        <span className={`${FACTS} truncate`} data-timeline-facts="" {...pageChrome}>
+          {[
+            ...(long ? [] : [standing]),
+            child.key,
+            ...(child.tasks < 2 ? [] : [TIMELINE_WORDS.child_tasks(child.tasks)]),
+          ].join(" · ")}
         </span>
-        {needRows.length === 0 ? null : (
+        {lines.length === 0 ? null : (
           <div
             className={`sr-only group-focus-within/row:not-sr-only ${FACTS}`}
             data-timeline-detail=""
             {...pageChrome}
           >
-            <span className="block">{TIMELINE_WORDS.waits_for_all}</span>
+            <span className="block">{TIMELINE_WORDS.child_tasks_all}</span>
             <ul className="m-0 list-none p-0">
-              {needRows.map((need) => (
-                <li key={need.key}>{need.name}</li>
+              {lines.map((line) => (
+                <li key={line.key} {...authorText}>
+                  {line.facts}
+                </li>
               ))}
             </ul>
           </div>
         )}
       </div>
-      <div className={`${TRACK} min-h-8 max-[761px]:hidden`}>
-        <Lines frame={frame} />
-      </div>
+      {group === "moving" ? (
+        <div className={`${TRACK} min-h-10 max-[761px]:min-h-[26px]`} data-timeline-track="">
+          <Lines frame={frame} />
+          {spans.map((span) => {
+            const role = STATUS_ROLES[span.status];
+            const style = spanStyle(frame.axis, span);
+            if (role === undefined || style === undefined) return null;
+            const name = TIMELINE_WORDS.status_span(
+              issueStatusWord(span.status),
+              frame.when(span.from),
+              span.open ? null : frame.when(span.to)
+            );
+            return (
+              <span
+                aria-label={name}
+                className={`absolute top-[13px] block h-2.5 rounded-[1px] max-[761px]:top-1 ${ROLE_LOOK[role]}`}
+                data-timeline-span={span.status}
+                key={`${span.status} ${span.from}`}
+                role="img"
+                style={style}
+                title={name}
+              />
+            );
+          })}
+        </div>
+      ) : (
+        <div className={`${TRACK} min-h-8 max-[761px]:hidden`}>
+          <Lines frame={frame} />
+        </div>
+      )}
     </div>
+  );
+}
+
+export function CloseMarks({
+  days,
+  frame,
+}: {
+  days: readonly CloseDay[];
+  frame: Frame;
+}): ReactNode {
+  const most = Math.min(CLOSE_CAP, Math.max(1, ...days.map((closeDay) => closeDay.count)));
+  return (
+    <span aria-hidden="true" className="absolute inset-x-0 top-1 bottom-1 block">
+      {days.map((closeDay) => {
+        const style = atStyle(frame.axis, (closeDay.from + closeDay.to) / 2);
+        if (style === undefined) return null;
+        const name = TIMELINE_WORDS.closed_day(frame.day(closeDay.from), closeDay.count);
+        return (
+          <span
+            className={`absolute bottom-0 -ml-[3px] block w-1.5 ${CLOSED_LOOK}`}
+            data-timeline-closed={closeDay.count}
+            key={closeDay.from}
+            style={{
+              ...style,
+              height: `${(100 * Math.min(closeDay.count, CLOSE_CAP)) / most}%`,
+              minHeight: "2px",
+            }}
+            title={name}
+          />
+        );
+      })}
+    </span>
   );
 }
 

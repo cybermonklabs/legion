@@ -788,6 +788,7 @@ export const pageGanttPlanned = "border-page-step bg-page-step-tint";
 export const pageGanttNow = "bg-page-ink forced-colors:bg-[CanvasText]";
 export const pageGanttLink = "stroke-page-quiet";
 export const pageTimelineArrow = "forced-colors:stroke-[CanvasText]";
+export const pageTimelineClosed = "bg-page-passed forced-colors:bg-[CanvasText]";
 export const pageTimelineDocument = "bg-page-muted forced-colors:bg-[CanvasText]";
 export const pageTimelineLate = "bg-page-failed forced-colors:bg-[Highlight]";
 export const pageTimelineMeter =

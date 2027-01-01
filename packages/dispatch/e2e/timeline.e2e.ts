@@ -15,6 +15,7 @@ import { TIMELINE_WORDS } from "../web/src/features/issue-page/timeline/timeline
 import { pageGanttLink, pageGanttNow, pageTimelinePullOpen } from "../web/src/theme/classes";
 import {
   baseUrl,
+  changeIssueStatus,
   createIssue,
   createIssueArtifact,
   createProject,
@@ -902,12 +903,17 @@ test("a run that starts while the timeline is open shows on its row without a re
 
 // SLOW(>=2s): seeds an issue with one task that waits for a task of its child issue, and reads
 // the timeline once.
-test("a child issue's tasks are rows that name the issue and its status, and a press opens the child", async ({
+test("a moving child issue is a row with its title, its time in its status and a bar, its tasks show in its detail, the children not started fold, and a press on the title opens the child", async ({
   browser,
 }) => {
   await createProject({ key: "TLJ", name: "Timeline children" });
   const parent = await createIssue({ project: "TLJ", title: "Build the assembly" });
   const child = await createIssue({ parent: parent.key, project: "TLJ", title: "Build a part" });
+  const waiting = await createIssue({
+    parent: parent.key,
+    project: "TLJ",
+    title: "Paint the frame",
+  });
   await createIssueArtifact(child.key, {
     content:
       ':::plan_task{#c1 size="90"}\nCut the bracket\n:::\n\n:::plan_task{#c2}\nDrill the holes\n:::\n',
@@ -920,6 +926,11 @@ test("a child issue's tasks are rows that name the issue and its status, and a p
       name: "plan.md",
     })
   );
+  await changeIssueStatus(
+    child.key,
+    { status: "in_progress" },
+    { idempotencyKey: `tlj-moves-${child.key}` }
+  );
 
   const { context, page } = await readerOn(browser, "alice");
   try {
@@ -929,23 +940,38 @@ test("a child issue's tasks are rows that name the issue and its status, and a p
       [child.key, "c1"],
       [child.key, "c2"],
     ]);
-    expect(read.tasks.map((task) => task.issue_status ?? null)).toEqual([null, "triage", "triage"]);
-    const first = row(page, `${child.key}/c1`);
-    await expect(first).toHaveAttribute("data-timeline-child", child.key);
-    await expect(first.locator("[data-timeline-facts]")).toHaveText(
-      `${child.key} · ${issueStatusWord("triage")} · ${TIMELINE_WORDS.size("1.5h")}`
+    const children = read.child_issues ?? [];
+    expect(children.map((one) => [one.key, one.status, one.tasks])).toEqual([
+      [child.key, "in_progress", 2],
+      [waiting.key, "triage", 0],
+    ]);
+    expect(children[0]?.spans?.map((span) => [span.status, span.ended_at])).toEqual([
+      ["in_progress", null],
+    ]);
+    expect(children[1]?.spans).toEqual([]);
+    const moving = row(page, `#${child.key}`);
+    await expect(moving).toHaveAttribute("data-timeline-child", child.key);
+    await expect(moving.locator("a[data-timeline-issue]")).toHaveText("Build a part");
+    await expect(moving.locator("[data-timeline-facts]")).toHaveText(
+      `${TIMELINE_WORDS.in_status_for(issueStatusWord("in_progress"), 0)} · ${child.key} · ${TIMELINE_WORDS.child_tasks(2)}`
     );
-    await expect(row(page, `${child.key}/c2`).locator("[data-timeline-facts]")).toHaveText(
-      `${child.key} · ${issueStatusWord("triage")}`
-    );
-    await expect(first).not.toContainText(TIMELINE_WORDS.states.not_started);
+    await expect(moving.locator('[data-timeline-span="in_progress"]')).toBeVisible();
+    await expect(row(page, "+#not_started")).toHaveText(TIMELINE_WORDS.children_not_started(1));
+    await expect(timeline(page).locator(`[data-timeline-task="${child.key}/c1"]`)).toHaveCount(0);
     await expect(row(page, "t1").locator("[data-timeline-undated]")).toHaveText(
       TIMELINE_WORDS.no_date_child("Cut the bracket", child.key)
     );
     await expect(timeline(page).locator("[data-timeline-counts]")).toHaveText(
-      TIMELINE_WORDS.counts(0, 0, 1)
+      `${TIMELINE_WORDS.tasks}: ${TIMELINE_WORDS.counts(0, 0, 1)} ${TIMELINE_WORDS.children_counts(1, 1, 0)}`
     );
-    await first.locator("[data-author-text]").click();
+    await moving.locator("[data-timeline-facts]").click();
+    await expect(moving).toBeFocused();
+    await expect(moving.locator("[data-timeline-detail] li")).toHaveText([
+      `Cut the bracket · ${TIMELINE_WORDS.size("1.5h")}`,
+      "Drill the holes",
+    ]);
+    await expect(moving.locator("[data-timeline-detail]")).toBeVisible();
+    await moving.locator("a[data-timeline-issue]").click();
     await expect(page).toHaveURL(new RegExp(`/${child.key}(?:[/?#]|$)`));
   } finally {
     await context.close();

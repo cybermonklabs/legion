@@ -1,5 +1,7 @@
 import type {
   IssueTimeline,
+  TimelineChildIssue,
+  TimelineChildStatusSpan,
   TimelineDocument,
   TimelinePullRequest,
   TimelineRun,
@@ -95,13 +97,44 @@ export function timelineRead(
 ): IssueTimeline {
   return {
     as_of: new Date(TIMELINE_NOW).toISOString(),
+    child_issues: [],
     closed_at: null,
     due_date: null,
     estimate_ratio: null,
     issue_key: TIMELINE_KEY,
+    omitted_child_issues: 0,
     omitted_tasks: 0,
     outputs: [],
     tasks: [...tasks],
     ...extra,
+  };
+}
+
+export function childIssue(
+  key: string,
+  status: string,
+  extra: Partial<TimelineChildIssue> = {}
+): TimelineChildIssue {
+  return {
+    closed_at: null,
+    key,
+    parent: TIMELINE_KEY,
+    spans: [],
+    status,
+    tasks: 0,
+    title: `Title of ${key}`,
+    ...extra,
+  };
+}
+
+export function statusSpan(
+  status: string,
+  from: number,
+  to: number | null
+): TimelineChildStatusSpan {
+  return {
+    ended_at: to === null ? null : hoursFromNow(to),
+    started_at: hoursFromNow(from),
+    status,
   };
 }
