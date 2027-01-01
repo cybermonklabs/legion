@@ -94,10 +94,10 @@ export async function prioritiesCommand(context: CommandContext): Promise<Dispat
     ...(response.work_under_no_priority.issues ?? []),
     ...(response.priority_work_parked.issues ?? []),
   ];
-  const holders = sessionsOf(...faulted.map((row) => row.claim?.actor));
+  const holders = sessionsOf(faulted.map((row) => row.claim?.actor));
   const agents = await liveAgents(
     client,
-    holders.length === 0 ? [] : [...holders, ...sessionsOf(...faulted.map((row) => row.moved_by))]
+    holders.length === 0 ? [] : [...holders, ...sessionsOf(faulted.map((row) => row.moved_by))]
   );
   return {
     text: formatPriorities(response, agents),

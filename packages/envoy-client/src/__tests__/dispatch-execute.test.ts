@@ -4490,7 +4490,8 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v2/agents/states") {
         return agentStates(
           { session_id: "s1", title: "Implementer", state: "unresponsive", last_seen: stalledAt },
-          { session_id: "s2", title: "Reviewer" }
+          { session_id: "s2", title: "Reviewer" },
+          { session_id: "s3", title: "Planner", state: "unresponsive", last_seen: 0 }
         );
       }
       return response({
@@ -4510,6 +4511,27 @@ describe("executeDispatchTool", () => {
             progress: { tasks: null, children: null },
             claim: {
               actor: { kind: "session", id: "s1", origin: { session_title: "Stamped" } },
+              at: "2026-09-24T06:00:00Z",
+            },
+            route: null,
+            route_status: null,
+            route_holder: null,
+          },
+          {
+            key: "ACME-3",
+            title: "Stalled at no known time",
+            status: "doing",
+            priority: null,
+            rank: "a",
+            labels: [],
+            parent: null,
+            assignee: null,
+            updated_at: "2026-09-24T06:00:00Z",
+            last_seq: 1,
+            open_asks: 0,
+            progress: { tasks: null, children: null },
+            claim: {
+              actor: { kind: "session", id: "s3", origin: { session_title: "Stamped" } },
               at: "2026-09-24T06:00:00Z",
             },
             route: null,
@@ -4538,7 +4560,7 @@ describe("executeDispatchTool", () => {
             route_holder: null,
           },
         ],
-        total: 2,
+        total: 3,
         limit: 50,
         offset: 0,
       });
@@ -4558,6 +4580,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain(
       "claimed by Implementer since 2026-09-24T06:00:00Z · unresponsive since 2026-09-24T06:30:00.000Z, takeable at 2026-09-24T06:50:00.000Z"
     );
+    expect(result.text).toContain("claimed by Planner since 2026-09-24T06:00:00Z · unresponsive\n");
     expect(result.text).toEndWith("claimed by Reviewer since 2026-09-24T06:00:00Z");
     expect(result.text).not.toContain("not running");
   });

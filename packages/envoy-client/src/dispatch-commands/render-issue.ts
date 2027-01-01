@@ -172,11 +172,11 @@ export async function liveAgents(
 function agentLiveness(agent: AgentStateRow): ClaimHolderLiveness {
   return {
     holder_state: agent.state,
-    ...(agent.last_seen === null ? {} : { last_seen: new Date(agent.last_seen).toISOString() }),
+    ...(agent.last_seen ? { last_seen: new Date(agent.last_seen).toISOString() } : {}),
   };
 }
 
-export function sessionsOf(...actors: readonly (Actor | null | undefined)[]): readonly string[] {
+export function sessionsOf(actors: readonly (Actor | null | undefined)[]): readonly string[] {
   return actors.flatMap((actor) => (actor?.kind === "session" ? [actor.id] : []));
 }
 
@@ -192,7 +192,7 @@ function routeHeldBySession(issue: RoutedIssue): boolean {
 }
 
 export function sessionsNamedBy(issue: RoutedIssue & Pick<Issue, "claim">): readonly string[] {
-  const holders = sessionsOf(issue.claim?.actor);
+  const holders = sessionsOf([issue.claim?.actor]);
   if (holders.length === 0 && !routeHeldBySession(issue)) return [];
   return issue.route_holder == null ? holders : [...holders, issue.route_holder];
 }

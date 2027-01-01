@@ -878,7 +878,7 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
   if (printsJson(args)) {
     return { text: JSON.stringify(listing), details: listing };
   }
-  const agents = await liveAgents(client, sessionsOf(...issues.map((row) => row.claim?.actor)));
+  const agents = await liveAgents(client, sessionsOf(issues.map((row) => row.claim?.actor)));
   const isPartial = offset !== 0 || issues.length !== total;
   const showing = !isPartial
     ? ""
