@@ -465,6 +465,44 @@ func TestAClockTimeTakesAZoneOnlyWhereEverySourceGivesItTheSameZone(t *testing.T
 	}
 }
 
+func TestATimeTheAnswerTakesFromItsSourcesCarriesItsInstantAndSaysHowLongAgoUnlessTheWordsAskWhen(t *testing.T) {
+	now := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
+	sources := []string{"30 December, 08:30 UTC status changed by chen", "created 2 March 2025, 10:05 UTC"}
+	for _, tc := range []struct {
+		written, want string
+		exact         bool
+	}{
+		{"It moved on 30 December, 08:30 UTC.", "It moved on [30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z?ago).", false},
+		{"It moved on 30 December, 08:30 UTC.", "It moved on [30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z).", true},
+		{"It was made on 2 March 2025, 10:05 UTC.", "It was made on [2 March 2025, 10:05 UTC](dispatch-time:2025-03-02T10:05:00Z?ago).", false},
+		{"It closed on 29 December, 07:00 UTC.", "It closed on 29 December, 07:00 UTC.", false},
+		{"See [30 December, 08:30 UTC](dispatch://DEMO-7).", "See [30 December, 08:30 UTC](dispatch://DEMO-7).", false},
+		{"It wrote \"30 December, 08:30 UTC\".", "It wrote \"30 December, 08:30 UTC\".", false},
+	} {
+		if got := timeLinks(tc.written, sources, now, tc.exact); got != tc.want {
+			t.Errorf("%q (exact %t) is written as %q, want %q", tc.written, tc.exact, got, tc.want)
+		}
+	}
+}
+
+func TestATitleWrittenBesideTheChipThatShowsItIsLeftOut(t *testing.T) {
+	titles := map[string]string{"dispatch://DEMO-7": "Board: drag to reorder columns"}
+	for written, want := range map[string]string{
+		"[DEMO-7](dispatch://DEMO-7) (Board: drag to reorder columns) is in review.":    "[DEMO-7](dispatch://DEMO-7) is in review.",
+		"[DEMO-7](dispatch://DEMO-7): board: drag to reorder columns, in review.":       "[DEMO-7](dispatch://DEMO-7), in review.",
+		"[DEMO-7](dispatch://DEMO-7) \u201cBoard: drag to reorder columns\u201d waits.": "[DEMO-7](dispatch://DEMO-7) waits.",
+		"[DEMO-7](dispatch://DEMO-7) (the board work) is in review.":                    "[DEMO-7](dispatch://DEMO-7) (the board work) is in review.",
+		"[DEMO-8](dispatch://DEMO-8) (Board: drag to reorder columns) is in review.":    "[DEMO-8](dispatch://DEMO-8) (Board: drag to reorder columns) is in review.",
+		"Board: drag to reorder columns ([DEMO-7](dispatch://DEMO-7)) is in review.":    "[DEMO-7](dispatch://DEMO-7) is in review.",
+		"The new board: drag to reorder columns ([DEMO-7](dispatch://DEMO-7)) waits.":   "The new [DEMO-7](dispatch://DEMO-7) waits.",
+		"Reboard: drag to reorder columns ([DEMO-7](dispatch://DEMO-7)) waits.":         "Reboard: drag to reorder columns ([DEMO-7](dispatch://DEMO-7)) waits.",
+	} {
+		if got := untitled(written, titles); got != want {
+			t.Errorf("%q is written as %q, want %q", written, got, want)
+		}
+	}
+}
+
 func TestAWeekInABlocksRowsIsGivenAsTheDayAPersonWrites(t *testing.T) {
 	rows := []map[string]any{{"week": "2026-09-28", "issues": 2}}
 	if got, want := rowsText(rows, time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)), "issues 2, week 28 September"; got != want {

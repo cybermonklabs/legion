@@ -233,3 +233,66 @@ test("a run stopped at its level's time limit is a grey pause that counts what i
   expect(carryOn).toHaveBeenCalledTimes(1);
   expect(inDeep).toHaveBeenCalledTimes(1);
 });
+
+function rowOf(turn: HTMLElement, row: number): HTMLElement {
+  const found = turn.querySelector<HTMLElement>(`[data-plan-row="${row}"]`);
+  if (found === null) throw new Error(`row ${row} is not drawn`);
+  return found;
+}
+
+test('a row whose needed change is unticked says "Needs the change above", and no row counts its place', () => {
+  const rows = [planRow(0), planRow(1, { issue: "DEMO-16", item: "DEMO-16", needs: [0] })];
+  const unticked = drawn(
+    turnModel({ phase: "review", plan: changePlan(rows), ticks: { 0: false, 1: false } })
+  );
+  expect(rowOf(unticked, 1).textContent).toContain("Needs the change above");
+  expect(rowOf(unticked, 1).textContent).not.toMatch(/after 1/u);
+  cleanup();
+  const ticked = drawn(
+    turnModel({ phase: "review", plan: changePlan(rows), ticks: { 0: true, 1: true } })
+  );
+  expect(rowOf(ticked, 1).textContent).not.toContain("Needs the change above");
+  expect(rowOf(ticked, 1).textContent).not.toMatch(/after 1/u);
+});
+
+test("a row whose item changed since the plan names the value now", () => {
+  const turn = drawn(
+    turnModel({
+      changed: new Set([0]),
+      phase: "review",
+      plan: changePlan([
+        planRow(0, { before: { priority: 3, priority_from: null, resolved_priority: 3 } }),
+      ]),
+    })
+  );
+  expect(rowOf(turn, 0).textContent).toContain("Changed since the plan: now P3");
+});
+
+test("in Auto-review a row that ran says it passed review, and a row that waits says why in words", () => {
+  const rows = [
+    planRow(0, { review: { outcome: "passed", reason: "asked" }, state: "done" }),
+    planRow(1, {
+      issue: "DEMO-16",
+      item: "DEMO-16",
+      review: { outcome: "waits", reason: "agent_session" },
+    }),
+    planRow(2, {
+      issue: "DEMO-17",
+      item: "DEMO-17",
+      needs: [1],
+      review: { needs_row: 1, outcome: "waits", reason: "needs" },
+    }),
+  ];
+  const turn = drawn(turnModel({ phase: "review", plan: changePlan(rows) }));
+  expect(rowOf(turn, 0).textContent).toContain("Ran · passed review");
+  expect(rowOf(turn, 1).textContent).toContain(
+    "Waits for you: an agent session holds this issue or would be told of the change"
+  );
+  expect(rowOf(turn, 2).textContent).toContain("Waits for you: it needs change 2, which waits");
+});
+
+test("in Ask every row waits and no row gives a reason", () => {
+  const turn = drawn(turnModel({ phase: "review", plan: changePlan([planRow(0)]) }));
+  expect(turn.textContent).not.toContain("Waits for you");
+  expect(turn.textContent).not.toContain("passed review");
+});

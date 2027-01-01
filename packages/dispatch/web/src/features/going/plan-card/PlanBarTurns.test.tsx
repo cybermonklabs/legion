@@ -2458,7 +2458,7 @@ test("a follow-up that waited for a stop that failed comes back before the words
   const bar = openBar();
   const held = Promise.withResolvers<void>();
   try {
-    await startRun(bar);
+    await planSeen(bar);
     bar.answers.set(`PUT ${stateOf("run-1")}`, async () => {
       await held.promise;
       throw new ApiError(409, { code: "GOING_RUN_BUSY", error: "the run could not stop now" });
