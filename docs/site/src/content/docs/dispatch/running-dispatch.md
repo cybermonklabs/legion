@@ -1933,7 +1933,8 @@ This version does none of the work that they finish, and reads what that work wr
 
    - its `envoy-dispatch migrate`, or with the step off its start, writes the newest event of each issue, the version count of each document, and the rows of each person's answers and replies;
    - its servers queue the search words of each title, document name and slug that holds a `/`, once every running server serves that release;
-   - its servers pin the content hash of each review, and send the event of each check state that no event carried.
+   - its servers pin the content hash of each review, and send the event of each check state that no event carried;
+   - a server whose roles include `worker` stores, for each document version without it, where each plan task's run began, and then logs `dispatch: no stored document version owes its task run starts`.
 
    It is done once each server answers `/readyz` with `200`, `/healthz` names the commit of the release that serves as `fleet_commit`, and this query answers `0`:
 
@@ -1942,10 +1943,32 @@ This version does none of the work that they finish, and reads what that work wr
             where content_sha256 is null and artifact_version_text_sha256(artifact_id, version) is not null)
         + (select count(*) from check_states where event_seq = 0)
         + (select count(*) from check_state_sets where event_seq = 0)
+        + (select count(*) from artifact_versions v
+             left join artifact_version_forms f on f.version_id = v.id
+            where f.task_run_starts is null
+              and (v.markdown is not null or f.text_form is not null)
+              and (not exists (select from task_run_starts_fill_unreadable u where u.version_id = v.id)
+                or not exists (select from artifact_versions n where n.artifact_id = v.artifact_id and n.number > v.number)))
         + case when exists (select from release_pass_receipts where pass = 'search-names-split-at-slash') then 0 else 1 end as unfinished;
    ```
 
-   Without it, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
+   A document version that no release can read keeps no task run starts, and the query counts it only where it is the newest version of its document.
+   If the log has the line above and the query still does not answer `0`, look for such a document:
+
+   ```sql
+   select v.artifact_id, v.number
+   from artifact_versions v
+   join task_run_starts_fill_unreadable u on u.version_id = v.id
+   left join artifact_version_forms f on f.version_id = v.id
+   where f.task_run_starts is null
+     and not exists (select from artifact_versions n where n.artifact_id = v.artifact_id and n.number > v.number);
+   ```
+
+   Change each document that it names and save it, so that it has a newer version.
+   Then start a server whose roles include `worker` again, and run the first query again.
+
+   Without this work, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
+   A read of a plan's task identities can also answer `409` with the code `DOC_SCHEMA`, and then Legion cannot register that plan.
 
 5. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
 
@@ -2341,21 +2364,17 @@ Migration `20261230125920_one_process_maintenance` gives Dispatch's database the
 To undo it, first roll back to a release without this migration, then run its `.down.sql` by hand, as the same role in the same database.
 A release that carries it sets the default again.
 
-Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving.
+Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving.
 The leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
 The overdue check starts earlier, while a step-on server waits for release prerequisites.
-Three repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `fill-task-run-starts` and `seed-event-delivery-state`.
+Two repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens` and `seed-event-delivery-state`.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
-doubles up to 64 minutes, and each adds up to a tenth more at random. An attempt of
-`fill-task-run-starts` that stores a value or records an unreadable version makes the next wait
-the first wait again. So does an attempt of `seed-event-delivery-state` in which a page returns without
-an error, or which gets past an event that another transaction held, so a large history is copied in
-attempts of up to 30 seconds with about a minute between them. What a repair committed
-stays written (tokens, event delivery state in batches of 500, task run starts in batches
-of 128 versions), so a server that takes over after another dies starts from what is left.
+doubles up to 64 minutes, and each adds up to a tenth more at random.
+An attempt of `seed-event-delivery-state` in which a page returns without an error, or which gets past an event that another transaction held, makes the next wait the first wait again, so a large history is copied in attempts of up to 30 seconds with about a minute between them.
+What a repair committed stays written (tokens, event delivery state in batches of 500), so a server that takes over after another dies starts from what is left.
 The delivery-state seed persists its cursor below the safe event horizon and keeps reads available through legacy fallback views until it finishes.
 `event_delivery_rollout` reports `cursor_id`, the migration's fixed `through_id` watermark, `seeded` and `legacy_writes`; this release keeps legacy writes enabled.
 
@@ -2374,93 +2393,10 @@ The delivery-state seed persists its cursor below the safe event horizon and kee
   Each `a sign-in replaced a refresh token the pool did not revoke` line names a person whose
   old token must be revoked at the issuer.
   The repair cannot revoke a token that a sign-in or logout already removed from `people`.
-- The task run starts fill stores, for each stored document version that owes it, where each plan
-  task's run began (`artifact_version_forms.task_run_starts`); neither `migrate` nor `/readyz`
-  waits for it. A version owes it while it has a text, an empty one included, and no stored value,
-  is not recorded as unreadable, and is in a schema version that this build reads: a version in a
-  newer schema is left, uncounted, to a build that reads it. The fill stores the value that a save
-  of the version stores, except at a version whose text does not parse (below), and never writes
-  over a stored value: the runs of a version continue from the stored value of the version before
-  it, whether or not that version's text reads, and start again where the version before it holds
-  no stored value because it is unreadable or has no text.
-  After an unreadable version that holds no value, a save of a version with a plan task stores no
-  value, and the fill stores one. Each attempt selects the owed versions in the order of their
-  document and number. A server keeps in memory where its last attempt's 30 seconds ended: just
-  before the first version of the batch that the end rolled back, or, where that batch read no
-  version, the last version its selections reached. Its next attempt starts there, and otherwise
-  at the first document; an attempt that started past the first document goes on, once it has read
-  the last owed version, from the first document up to where it started. Until an attempt has
-  stored or recorded a version, each read takes one version and is stored before the next read
-  starts. After that each read takes twice as many versions as the read before it, up to 16, while
-  twice the attempt's longest read is less than 5 seconds.
-  A batch covers at most 128 versions and stores its values and records in one transaction before
-  a read that would leave less than 5 seconds and the attempt's longest read; from then on the
-  attempt reads and stores one version at a time until its 30 seconds end. So a server killed in a
-  batch loses that batch alone, and the next attempt reads no version that holds its value. A
-  batch's write stores a value row for each version that the batch gives a value, and holds, with
-  no value, the row of each unreadable version with no value after which the batch starts again
-  the runs of a version with a plan task. The batch runs again when a deadlock ends it, and when
-  its write finds that, before the write, another writer stored a value for a version that the
-  write gives a value or holds, or deleted such a version.
-  A version whose text the build cannot get, or whose text does not parse, is recorded in
-  `task_run_starts_fill_unreadable` with the class of its error rather than its text: the SQLSTATE
-  where the build cannot get the text, and otherwise the class of the parse error, or
-  `unclassified`. The log names the first such version of each document that an attempt records
-  (`dispatch: record a version whose task run starts cannot be read`). A text that does not parse
-  and holds no `plan_task` is recorded too, though a save stores an empty value for it: a server
-  of an earlier build reads the task identities of the version after it only while that version
-  holds no value. A text without `plan_task` that parses stores an empty value. An attempt's
-  first read comes from its first
-  selection, with no version read or skipped before it in that selection; it takes one version
-  alone. A read from a later selection is not a first read: one in a rerun of a batch, one after a
-  selection that found no version to read, such as at the wrap past the last document, and one
-  after a skip of a version that the server passed over or remembers waiting for a value (below).
-  The next attempt starts just before the first version of a batch that an end cut, as above, and
-  reads that version first unless it skips it as one it passed over or remembers waiting for a
-  value.
-  When an attempt's 30 seconds end, before it commits, the run of the batch in which the attempt
-  made its first read, and that read did not find the version waiting for a value (below), that
-  version stays owed: the log names it with the time spent (`dispatch: a task run starts pass ended
-  before the batch of its first read, of one version alone, committed`), and that server passes
-  over that version and the later versions of its document while that version is owed, so that the
-  other documents are filled. It still fills the earlier versions of that document, and once another
-  writer stores that version's value it fills the later ones. An attempt whose end cuts any other
-  run of a batch, a rerun of the batch in which it made its first read included, passes over
-  nothing, and a later attempt stores or records that version unless a later attempt passes it over
-  by that rule. A version that stores no value because the version before
-  it has a text and no value is read once: the server remembers it as soon as a read finds it, even
-  when its batch then ends without a commit, and its later attempts leave it unread until the
-  version before it holds a value; each selection after one that skipped such versions takes twice
-  as many more, up to 128. An attempt that finds only versions it cannot fill stores nothing, and
-  the repair waits before its next attempt. An attempt that has gone through the owed versions from
-  the first document to the last reads whether any version is still owed, such as one that an
-  earlier build wrote during a roll or after a rollback, or one written behind the attempt. That
-  read is the fill's end. To count the versions that are owed, run the query below. It counts them
-  by the schema version of their stored text, and the server leaves a version in a newer schema
-  than it reads to a build that reads it.
-
-  ```sql
-  select coalesce(f.schema_version, 0) as schema_version, count(*) as owed
-  from artifact_versions v
-  left join artifact_version_forms f on f.version_id = v.id
-  where f.task_run_starts is null
-    and (v.markdown is not null or f.text_form is not null)
-    and not exists (select from task_run_starts_fill_unreadable u where u.version_id = v.id)
-  group by 1 order by 1;
-  ```
-
-  Only the rows up to the schema version that the running build reads are owed to it.
-  Each server writes that version to `server_processes.schema_version`.
-  The `schema_version` of `/healthz` is another number: the newest applied migration.
-
-  The repair logs
-  `dispatch: no stored document version owes its task run starts` once none is owed, and a process
-  that has logged it does not run the repair again: a version that an older build writes after
-  that is filled at the next start of a server whose roles include `worker`.
-- The fourth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
+- The third, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
-- A step-on server's fifth, the parent status repair, reopens each listed issue that a server of
+- A step-on server's fourth, the parent status repair, reopens each listed issue that a server of
   the earlier list closed over an open one after `migrate` repaired them and before this run, as
   the release pass does
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one

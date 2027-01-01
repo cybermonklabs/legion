@@ -158,7 +158,6 @@ var workerTakeovers = []workerTakeover{
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
-	{name: "fill-task-run-starts", otherTest: bootRepairTakeoverTest},
 	{name: "seed-event-delivery-state", otherTest: bootRepairTakeoverTest},
 }
 

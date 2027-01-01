@@ -563,7 +563,7 @@ const kept: Readonly<Record<string, Kept>> = {
   task_run_starts_fill_unreadable: {
     class: "server",
     reason:
-      "the versions the task run starts fill could not read, which only that fill and the load-card-corpus command write and the owed read leaves out; a reset empties the versions they name, so they name nothing a scenario writes",
+      "the versions an earlier release's task run starts fill could not read, which this release neither reads nor writes; a reset empties the versions they name, so they name nothing a scenario writes",
   },
   text_tree_rebuild: {
     class: "server",
