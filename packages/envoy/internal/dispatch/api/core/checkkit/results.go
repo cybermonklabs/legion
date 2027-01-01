@@ -446,6 +446,9 @@ func (s *Server) VerificationDocumentOfRead(ctx context.Context, issueKey string
 
 func ValidCICheck(check displaymodel.CheckBlock, hasOrdinaryResult bool) bool {
 	attributes := docs.CheckAttributesOfBlock(check)
+	if _, _, staging := docs.StagingTargetSelector(attributes.CICheck); staging {
+		return false
+	}
 	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !hasOrdinaryResult
 }
 

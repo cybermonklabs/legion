@@ -170,6 +170,13 @@ embedding_window_states link content
 embeddings link content
 embeddings_rate_limit none content
 embeddings_write_counts none content
+event_delivery asker content
+event_delivery_outstanding asker content
+event_delivery_publications server content
+event_delivery_published asker content
+event_delivery_queue server content
+event_delivery_rollout none content
+event_delivery_state server content
 event_horizon none content
 event_recipients server content
 event_recipients_catch_up server content
@@ -253,6 +260,7 @@ meaning_vectors_repeat_queue server content
 meaning_vectors_residency server content
 meaning_vectors_residency_epochs none content
 meaning_vectors_stale_sweep server content
+merge_bot_build_journal owned repositories
 merge_bot_groups owned repositories
 merge_bot_judgements server repositories
 merge_bot_marks server repositories
@@ -272,6 +280,7 @@ merge_bot_staging_left link repositories
 merge_bot_staging_prefixes server repositories
 merge_bot_staging_pushes owned repositories
 merge_bot_stagings owned repositories
+merge_bot_target_report_chunks owned repositories
 merge_bot_tells link repositories
 merge_bot_tree_checks link repositories
 merge_bot_tree_claims server repositories

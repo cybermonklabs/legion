@@ -238,6 +238,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261225163003_delivery_views_security_invoker":                     {},
 		"20261225163004_request_projection_owners":                           {},
 		"20261225163005_role_for_build_function":                             {},
+		"20261230110130_merge_bot_staging_departure_issues":                  {},
 		"20261225163012_ci_repair_needs_security_invoker":                    {},
 		"20261225163013_ci_lane_serving_security_invoker":                    {},
 		"20261225163014_pull_request_serving_window_checks_security_invoker": {},
@@ -270,13 +271,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261229101900_drop_issues_open_notify": {
 			"issues": {"AccessExclusiveLock"},
 		},
-		"20261229230807_workflow_step_aggregate_views":      {},
+		"20261229230807_workflow_step_aggregate_views": {},
+		// Only rights of functions change, so a writer of events waits for neither.
+		"20261230085000_delivery_trigger_functions_closed":  {},
+		"20261230085001_delivery_trigger_owners":            {},
 		"20261230225200_embedding_window_membership_repair": {},
 		"20261230232000_search_upkeep_switch_functions":     {},
 		"20261230225300_embedding_queue_by_owner":           {},
 		"20261230170000_comments_direct_posts": {
 			"comments": {"AccessExclusiveLock"},
 		},
+		"20261230231800_merge_window_repairs_read_owed": {},
 		"20261231110458_graph_tuples_person_nodes_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
