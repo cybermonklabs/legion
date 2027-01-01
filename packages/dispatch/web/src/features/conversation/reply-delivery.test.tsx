@@ -100,6 +100,7 @@ test.each([
       accepted_as: sent.accepted_as ?? null,
       accepted_at: sent.accepted_at ?? null,
       message_id: messageId,
+      requested_by: sent.requested_by ?? null,
     };
     expect(wordsOf({ deliveries: [delivery], id: messageId, in_reply_to: "old-1", target })).toBe(
       words
