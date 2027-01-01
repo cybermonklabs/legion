@@ -1,0 +1,16 @@
+diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -12723,11 +12723,7 @@
+   const mailboxAttached = (): boolean => {
+     const native = nativeOf(vars);
+     if (native !== undefined)
+-      return (
+-        native.isAttached &&
+-        native.session.hasRights() &&
+-        vars.way?.transport.status().kind === "connected"
+-      );
++      return native.isAttached && native.session.hasRights();
+     const { relay: owner, connection } = vars;
+     return (
+       owner !== undefined &&

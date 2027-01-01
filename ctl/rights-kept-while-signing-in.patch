@@ -1,0 +1,11 @@
+diff --git a/packages/envoy-client/src/host/session-transport.ts b/packages/envoy-client/src/host/session-transport.ts
+--- a/packages/envoy-client/src/host/session-transport.ts
++++ b/packages/envoy-client/src/host/session-transport.ts
+@@ -358,7 +358,6 @@
+       refuseAfterLeaving();
+       const signIn = setup.signIn(given.tokens, given.servers);
+       const signInForRights: SignIn = async (signal, need) => {
+-        hasRights = false;
+         const signedIn = await signIn(signal, need);
+         hasRights = signedIn.rights !== undefined;
+         return signedIn;
