@@ -1,0 +1,14 @@
+# nats-people-ends-answers-out-of-order: the logins that share a read get the answers of each other.
+# package: ./internal/cipher/ends/
+# must fail: TestLoginsThatShareAReadEachGetTheirOwnAnswerOfAReadThatBeganAfterThem
+--- a/packages/envoy/internal/cipher/ends/ends.go
++++ b/packages/envoy/internal/cipher/ends/ends.go
+@@ -210,7 +210,7 @@
+ func (s Store) selectIsEnded() string {
+ 	return `select coalesce((select true from ` + s.table("nats_ended") + ` where kind = 'pod' and record = asked.pod), false)
+ 		or coalesce((select ended_at >= asked.issued from ` + s.table("nats_ended") + ` where kind = 'service' and record = asked.account), false)
+-		from unnest($1::text[], $2::text[], $3::timestamptz[]) with ordinality as asked (pod, account, issued, place) order by place`
++		from unnest($1::text[], $2::text[], $3::timestamptz[]) with ordinality as asked (pod, account, issued, place) order by place desc`
+ }
+ 
+ // PrepareIsEnded prepares the statement of IsEnded on conn, so that a login waits for one answer on it: pgx
