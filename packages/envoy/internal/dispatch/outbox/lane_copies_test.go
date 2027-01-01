@@ -239,13 +239,16 @@ func TestACopyThatTheSessionFormPlacesGoesInItsLanesBatch(t *testing.T) {
 		onForm                        bool
 	}{
 		{"on the form", laneReader, laneReadsOn(true).subject, contracts.AgentSubject("TT", laneReader), true},
-		{"for a session that the form cannot name", unnameable, contracts.LegacyAgentSubject(unnameable), contracts.LegacyAgentSubject(unnameable), false},
+		{"for a session that the form cannot name, of an event that records no recipient", unnameable, contracts.LegacyAgentSubject(unnameable), contracts.LegacyAgentSubject(unnameable), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logged logtest.Recorder
 			logtest.SetDefault(t, &logged)
 			scene := newLaneScene(t)
 			scene.outbox.deps.SessionCopyForm = true
+			if !tc.onForm {
+				scene.broker.LeaveRecipients()
+			}
 			written := scene.appendCopiedTo(t, tc.session, 8)
 			copies := laneCopies{subject: tc.subject, topics: laneSubjects(), key: laneEventKey}
 
