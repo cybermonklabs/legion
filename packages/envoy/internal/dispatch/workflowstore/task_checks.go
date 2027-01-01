@@ -740,6 +740,8 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 		if pending := w.Attempt(slot.Attempt); pending != nil && pending.Report == nil && pending.FixCheck != "" &&
 			slices.Contains(active.Members, pending.ID) && !slices.Contains(active.Released, pending.ID) {
 			fix = pending.ID
+		} else if released := w.releasedFix(slot); released != nil && slices.Contains(active.Members, released.ID) {
+			fix = released.ID
 		}
 		break
 	}
