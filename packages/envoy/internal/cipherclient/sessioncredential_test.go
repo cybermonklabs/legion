@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/jws"
 	"github.com/sjawhar/envoy/internal/dpopproof"
+	"github.com/sjawhar/envoy/internal/googleidentity"
 )
 
 func credentialFixture(t *testing.T, cfg SessionCredentialConfig) *SessionCredential {
@@ -417,6 +418,81 @@ func TestSessionCredentialEndsTheEnrollmentWaitWithinTheAttemptBudget(t *testing
 	if status != 0 || !errors.Is(err, context.DeadlineExceeded) || elapsed < budget || elapsed > budget+slack || len(trades) != 0 {
 		t.Fatalf("behind a pending enrollment with an enrollment wait of 1h, the request returned status %d after %s on a %s attempt budget, deadline exceeded %t, %d trades; want the deadline within %s of the budget and no trade",
 			status, elapsed, budget, errors.Is(err, context.DeadlineExceeded), len(trades), slack)
+	}
+}
+
+// Not parallel: sets the process-wide metadata host.
+func TestHeldTokenIsNotServedAfterARouteSettingChanges(t *testing.T) {
+	type route struct {
+		env            map[string]string
+		first, changed *metadataFixture
+		newBroker      string
+		newTrades      chan cacheAuditTrade
+	}
+	for _, arm := range []struct {
+		name   string
+		change func(*testing.T, *route)
+	}{
+		{"no route setting", nil},
+		{"the broker URL", func(t *testing.T, r *route) {
+			r.newBroker, r.newTrades = cacheAuditBroker(t, nil)
+			r.env[BrokerURLVar] = r.newBroker
+		}},
+		{"the session name", func(_ *testing.T, r *route) { r.env[SessionVar] = "second-session" }},
+		{"the metadata host", func(t *testing.T, r *route) {
+			r.changed = newMetadataFixture(t)
+			r.changed.mode.Store(metadataFails)
+			r.env[googleidentity.MetadataHostVar] = r.changed.host
+		}},
+		{"the machine audience", func(_ *testing.T, r *route) { r.env[MachineAudienceVar] = "https://second-audience.example" }},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			r := &route{first: newMetadataFixture(t)}
+			broker, trades := cacheAuditBroker(t, nil)
+			r.env = metadataSessionEnv(t, broker, r.first)
+			r.env[SessionVar] = "first-session"
+			r.changed, r.newTrades = r.first, trades
+			const origin = "https://example.test"
+			credential := mustSessionCredential(t, SessionCredentialConfig{Origin: origin, Getenv: getenvOf(r.env)})
+			var sent []string
+			transport := credential.Transport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				sent = append(sent, req.Header.Get("Authorization"))
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			}))
+			request := func() (int, error) {
+				return credentialCall(watchdogContext(t, 10*time.Second, "the request"), transport, origin+"/service")
+			}
+			if status, err := request(); err != nil || status != http.StatusOK || len(trades) != 1 {
+				t.Fatalf("setup request returned status %d with error %t after %d trades, want 200 from one trade", status, err != nil, len(trades))
+			}
+			held := sent[0]
+			credential.held.token.renewsAt = time.Time{}
+			r.first.mode.Store(metadataFails)
+			if arm.change != nil {
+				arm.change(t, r)
+			}
+			reads, newTrades := r.changed.calls.Load(), len(r.newTrades)
+			status, err := request()
+			read := r.changed.calls.Load() > reads
+			if arm.change == nil {
+				if err != nil || status != http.StatusOK || len(sent) != 2 || sent[1] != held || len(trades) != 1 || !read {
+					t.Fatalf("at refill with no route setting changed, status %d with error %t, %d sends (the held token %t), %d trades, identity read %t; want 200 with the held token after one failed identity read",
+						status, err != nil, len(sent)-1, len(sent) == 2 && sent[1] == held, len(trades), read)
+				}
+				return
+			}
+			if err == nil || len(sent) != 1 || len(trades) != 1 || len(r.newTrades) != newTrades || !read {
+				t.Fatalf("at refill after changing %s, status %d with error %t, %d sends (the held token %t), %d trades at the first broker and %d more on the changed route, identity read %t; want a refusal after one failed identity read, with no send and no trade",
+					arm.name, status, err != nil, len(sent)-1, len(sent) == 2 && sent[1] == held, len(trades), len(r.newTrades)-newTrades, read)
+			}
+
+			r.changed.mode.Store(metadataUp)
+			before := len(r.newTrades)
+			if status, err := request(); err != nil || status != http.StatusOK || len(sent) != 2 || sent[1] == held || len(r.newTrades) != before+1 {
+				t.Errorf("once the changed route's identity could be read, status %d with error %t, %d new trades at its broker, a new token %t; want 200 with a token from one trade on the changed route",
+					status, err != nil, len(r.newTrades)-before, len(sent) == 2 && sent[1] != held)
+			}
+		})
 	}
 }
 
