@@ -23,6 +23,10 @@ export function isIssueStatus(value: string): value is IssueStatus {
   return (issueStatuses as readonly string[]).includes(value);
 }
 
+export function statusRank(status: string): number {
+  return isIssueStatus(status) ? issueStatuses.indexOf(status) : issueStatuses.length;
+}
+
 export function statusLabel(status: IssueStatus): string {
   return statusLabels[status];
 }

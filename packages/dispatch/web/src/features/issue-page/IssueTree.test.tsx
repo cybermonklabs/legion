@@ -5820,74 +5820,6 @@ test("Left on a child of the row the tree is zoomed to says the tree is zoomed t
   expect(rowReport(view.container)).toBeUndefined();
 });
 
-function childrenTree(): TreeNode {
-  return node({
-    children: [
-      node({
-        children: [node({ id: "comment-1a", text: "Under the first.", type: "comment" })],
-        held: 1,
-        id: "comment-1",
-        text: "The first words.",
-        type: "comment",
-      }),
-      node({ id: "CORE-2", text: "The first child", type: "child_issue" }),
-      node({ id: "CORE-3", text: "The second child", type: "child_issue" }),
-    ],
-    id: KEY,
-    type: "issue",
-  });
-}
-
-test("t h puts the focus on the first child's row, and again after the reader moved on", async () => {
-  setViewport(1440);
-  const user = userEvent.setup();
-  const view = renderTree(childrenTree());
-  await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
-
-  await user.keyboard("th");
-  await waitFor(() => expect(focusedRow(view.container)).toBe("CORE-2"));
-  expect(view.address()).toBe(buildIssuePath({ key: KEY, kind: "children" }));
-  await user.keyboard("j");
-  await waitFor(() => expect(focusedRow(view.container)).toBe("CORE-3"));
-  await user.keyboard("th");
-  await waitFor(() => expect(focusedRow(view.container)).toBe("CORE-2"));
-});
-
-test("t h from a zoom into a node puts the focus on the first child's row", async () => {
-  setViewport(1440);
-  const user = userEvent.setup();
-  const view = renderTree(childrenTree());
-  await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
-  await user.keyboard(".");
-  await waitFor(() => expect(view.container.querySelector(`[data-crumb="${KEY}"]`)).not.toBeNull());
-  expect(rowsFor(view.container, "CORE-2")).toHaveLength(0);
-
-  await user.keyboard("th");
-  await waitFor(() => expect(focusedRow(view.container)).toBe("CORE-2"));
-  expect(view.container.querySelector("[data-crumb]")).toBeNull();
-});
-
-test("t h on an issue with no children changes nothing", async () => {
-  setViewport(1440);
-  const user = userEvent.setup();
-  const root = node({
-    children: [
-      node({ id: "comment-1", text: "The first words.", type: "comment" }),
-      node({ id: "comment-2", text: "The second words.", type: "comment" }),
-    ],
-    id: KEY,
-    type: "issue",
-  });
-  const view = renderTree(root);
-  await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
-  const before = view.address();
-
-  await user.keyboard("th");
-  expect(view.address()).toBe(before);
-  expect(focusedRow(view.container)).toBe("comment-1");
-  expect(rowReport(view.container)).toBeUndefined();
-});
-
 test(". zooms into the focused node while the tree is read one node at a time", async () => {
   setViewport(1000);
   const user = userEvent.setup();
@@ -11632,7 +11564,7 @@ test("under a view whose slot is filled, an item's address beside the view's dra
   }
 });
 
-test("a block or the children an address names that the tree holds none of draw a line saying so, with the focus on it", async () => {
+test("a block an address names that the tree holds none of draws a line saying so, with the focus on it", async () => {
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   try {
@@ -11641,11 +11573,6 @@ test("a block or the children an address names that the tree holds none of draw 
         `/issues/${KEY}#b-no-such-block`,
         "No row for this block",
         `That link names no row of ${KEY}'s outline.`,
-      ],
-      [
-        buildIssuePath({ key: KEY, kind: "children" }),
-        "No child issues",
-        `That link names the child issues of ${KEY}, which has none.`,
       ],
     ] as const) {
       (document.activeElement as HTMLElement | null)?.blur();
@@ -11664,47 +11591,6 @@ test("a block or the children an address names that the tree holds none of draw 
       body.view.unmount();
     }
   } finally {
-    names.mockRestore();
-  }
-});
-
-test("the line that the issue has no children stays drawn, with the focus on it, while a document added to the issue has its blocks read", async () => {
-  setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  const blocksOut = Promise.withResolvers<never[]>();
-  const blocks = spyOn(api, "getArtifactBlocks").mockReturnValue(blocksOut.promise as never);
-  try {
-    const body = renderAddressedBody(buildIssuePath({ key: KEY, kind: "children" }), TWO_THREADS);
-    const heading = await waitFor(() =>
-      body.view.getByRole("heading", { name: "No child issues" })
-    );
-    await waitFor(() =>
-      expect(document.activeElement, "the children's line does not hold the focus").toBe(heading)
-    );
-
-    body.redraw(issueDetails());
-    await waitFor(() =>
-      expect(blocks, "the added documents' blocks were never read").toHaveBeenCalled()
-    );
-    await nextFrame();
-    expect(
-      heading.isConnected,
-      "the children's line left the page while the added documents' blocks were read"
-    ).toBe(true);
-    expect(
-      document.activeElement,
-      "the focus left the children's line while the added documents' blocks were read"
-    ).toBe(heading);
-
-    await act(async () => blocksOut.resolve([]));
-    await nextFrame();
-    expect(
-      heading.isConnected,
-      "the children's line was drawn anew once the added documents' blocks answered"
-    ).toBe(true);
-    expect(document.activeElement, "the focus left the children's line").toBe(heading);
-  } finally {
-    blocks.mockRestore();
     names.mockRestore();
   }
 });

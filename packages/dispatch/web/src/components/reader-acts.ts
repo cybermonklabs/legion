@@ -51,10 +51,12 @@ export function useFocusGrant(): FocusGrant {
   );
 }
 
-export function useDelayedFocus(): (
+export type DelayedFocus = (
   destination: (into: Node) => boolean,
   following?: AbortSignal
-) => AbortController {
+) => AbortController;
+
+export function useDelayedFocus(): DelayedFocus {
   const pending = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => pending.current?.abort(), []);
   return useCallback((destination, following) => {
