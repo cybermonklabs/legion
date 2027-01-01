@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 )
 
 const madeUpTitled = testserver.MadeUpReadingOfMine + " (titled)"
@@ -102,8 +103,8 @@ func TestTheCallersWalkNamesACaseAsTheTableDoes(t *testing.T) {
 	t.Parallel()
 	cases := 0
 	for _, route := range slices.Concat(apptest.Table(true), madeUpTrials()) {
-		for _, mount := range callerMountsOf(route) {
-			held := mount.route
+		for _, mount := range callerfixture.CallerMountsOf(route) {
+			held := mount.Route
 			held.OtherForm = held.Ref.Entry
 			if held.OtherForm {
 				cases++
