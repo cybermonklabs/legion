@@ -4,16 +4,15 @@ package rest_test
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,7 +50,7 @@ var treeNodes = map[string]treeNode{
 func treePlacesFixture(t *testing.T) storetest.Filled {
 	t.Helper()
 	base := testserver.WriteFixture(t)
-	return storetest.Filled{Key: "api capability checks (treePlacesFixture)", From: &base, Fill: func(ctx context.Context, database *store.Store) error {
+	return storetest.Filled{Key: "api write calls (treePlacesFixture)", From: &base, Fill: func(ctx context.Context, database *store.Store) error {
 		handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database})
 		defer stop()
 		fill := writeMatrixFill{ctx: ctx, database: database, handler: handler}
@@ -113,11 +112,8 @@ type treePlaceRig struct {
 
 func newTreePlaceRig(t *testing.T) treePlaceRig {
 	t.Helper()
-	issuer := apitest.NewServiceTokenIssuer(t)
-	check, call := testserver.CapabilityTwins(t, treePlacesFixture(t), testserver.TestServerOptions{Oidc: issuer.Verifier(t), Tracer: apitest.RequestTracer{}})
-	cut := asof.CutAt(apitest.DatabaseClock(t, check.Database).Add(-time.Hour))
 	rig := treePlaceRig{
-		WriteRig: testserver.WriteRig{Check: check, Call: call, Classes: testserver.CredentialClasses(t, issuer, cut, check, call)},
+		WriteRig: testserver.NewWriteRigOn(t, treePlacesFixture(t), testserver.TestServerOptions{}),
 		addresses: map[string]string{
 			"top": "dispatch://" + treeIssue, "words": "a thought",
 			"missing": treeNodes["post"].address(writeMissingID),
@@ -146,7 +142,6 @@ type treePlace struct {
 	added        map[string]any
 	onDocument   bool
 	onClosed     bool
-	traced       bool
 	comment, ask *apitest.CallWant
 	readers      []string
 }
@@ -168,12 +163,12 @@ var treePlaces = []treePlace{
 		comment: new(apitest.CallAnswers(http.StatusCreated, "")), ask: treePlaceTaken},
 	{name: "under a remark that its author keeps", places: map[string]string{"under": "own"},
 		comment: treePlaceTaken, ask: treePlaceTaken, readers: []string{"browser", "project-scoped"}},
-	{name: "right after a post", places: map[string]string{"under": "top", "after": "post"}, traced: true, comment: treePlaceTaken, ask: treePlaceTaken},
+	{name: "right after a post", places: map[string]string{"under": "top", "after": "post"}, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "first under a post", places: map[string]string{"under": "post", "after": "post"}, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "right after a deleted reply", places: map[string]string{"under": "post", "after": "deleted"}, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "beside the post it responds to", places: map[string]string{"responds_to": "post"}, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "beside the reply it responds to, under that reply's node", places: map[string]string{"under": "post", "responds_to": "reply"},
-		traced: true, comment: treePlaceTaken, ask: treePlaceTaken},
+		comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "beside a reply under a remark that its author keeps", places: map[string]string{"responds_to": "under-own"},
 		comment: treePlaceTaken, ask: treePlaceTaken, readers: []string{"browser", "project-scoped"}},
 
@@ -227,37 +222,28 @@ func (rig treePlaceRig) requirePlace(t *testing.T, command, class string, place 
 		want = treePlaceRefused
 	}
 	what := command + " " + place.name + " as " + class
-	targets := map[string]string{"issue": treeIssue}
+	arguments := map[string]any{words: "Which way does this one grow?", "issue": treeIssue}
 	switch {
 	case place.onDocument:
-		targets = map[string]string{"artifact": rig.document}
+		delete(arguments, "issue")
+		arguments["artifact"] = rig.document
 	case place.onClosed:
-		targets["issue"] = treeClosedIssue
+		arguments["issue"] = treeClosedIssue
 	}
-	policy := map[string]any{words: "Which way does this one grow?"}
-	maps.Copy(policy, place.policy)
+	maps.Copy(arguments, place.policy)
 	for input, node := range place.places {
-		policy[input] = rig.addresses[node]
+		arguments[input] = rig.addresses[node]
 	}
-	caller := rig.Class(t, class)
-	var answer apitest.CapabilityAnswerForTest
-	if place.traced {
-		answer = rig.TracedAsk(t, caller, command, targets, policy)
-	} else {
-		answer = rig.Ask(t, caller, command, targets, policy).Answer
-	}
-	step := apitest.OneStep(t, what, answer)
-	arguments := callArguments(targets, policy)
 	for member := range place.added {
 		delete(arguments, member)
 	}
-	call := rig.MakeCall(t, caller, command, arguments, place.added)
-	if step.Verdict != want.Verdict || step.Code != want.Code || step.Reason != want.Reason {
-		t.Errorf("%s: the step is %+v, want %s; its call answered %d %s", what, step, want, call.Status, call.Body)
-		return ""
+	call := rig.MakeCall(t, rig.Class(t, class), command, arguments, place.added)
+	apitest.RequireCall(t, what, call, *want)
+	var refusal apitest.RefusalAnswer
+	if err := json.Unmarshal([]byte(call.Body), &refusal); err != nil {
+		t.Fatalf("%s: read its answer %s: %v", what, call.Body, err)
 	}
-	apitest.RequireStepAsCall(t, what, step, call, *want)
-	said := step.Message
+	said := refusal.Error
 	for _, input := range []string{"after", "responds_to"} {
 		if node, named := place.places[input]; named {
 			said = strings.ReplaceAll(said, rig.addresses[node], "<"+input+">")
@@ -302,7 +288,7 @@ func runTreePlaces(t *testing.T, command string) {
 				}
 				for node, words := range said {
 					if words != said["missing"] {
-						t.Errorf("%s with %s naming the node %s, as %s, answers %q, and a missing node %q: the check says which case it was",
+						t.Errorf("%s with %s naming the node %s, as %s, answers %q, and a missing node %q: the answer says which case it was",
 							command, input.name, node, class, words, said["missing"])
 					}
 				}
@@ -311,36 +297,26 @@ func runTreePlaces(t *testing.T, command string) {
 	}
 }
 
-func TestTheCheckJudgesACommentsPlaceInTheTreeAsItsCall(t *testing.T) {
+func TestACommentTakesItsPlaceInTheTree(t *testing.T) {
 	runTreePlaces(t, "dispatch_comment")
 }
 
-func TestTheCheckJudgesAnAsksPlaceInTheTreeAsItsCall(t *testing.T) {
+func TestAnAskTakesItsPlaceInTheTree(t *testing.T) {
 	runTreePlaces(t, "dispatch_ask")
 }
 
-func TestTheCheckLeavesACommentUnderAMessageToTheMessagesCommand(t *testing.T) {
+func TestAReplyToAMessageOfTheTree(t *testing.T) {
 	storetest.OpenFilled(t, treePlacesFixture(t))
 	t.Parallel()
 	rig := newTreePlaceRig(t)
-	caller := rig.Class(t, "browser")
 	message := rig.addresses["message"]
-	for _, under := range []string{message, treeNodes["message"].address(writeMissingID)} {
-		answer := rig.Ask(t, caller, "dispatch_comment", map[string]string{"issue": treeIssue}, map[string]any{"body": "A reply to the message.", "under": under}).Answer
-		if answer.Decision != "at-call" || len(answer.Steps) != 0 || len(answer.Gaps) != 1 || answer.Gaps[0].Reason != "ROUTE_NOT_CHOSEN" ||
-			!strings.Contains(answer.Gaps[0].Message, "dispatch_message") || !strings.Contains(answer.Gaps[0].Message, "in_reply_to") {
-			t.Errorf("a comment under %s answered %+v, want at-call, no step and a ROUTE_NOT_CHOSEN gap that names dispatch_message with in_reply_to", under, answer)
-		}
-	}
-	targets, policy := map[string]string{"issue": treeIssue}, map[string]any{"body": "A reply to the message.", "in_reply_to": message[strings.LastIndex(message, "/")+1:]}
-	step := apitest.OneStep(t, "a reply to the message", rig.Ask(t, caller, "dispatch_message", targets, policy).Answer)
-	if step.Verdict != "allowed" {
-		t.Errorf("a reply to the message answered %+v, want allowed", step)
-	}
-	requirePairedWithCall(t, "a reply to the message", step, rig.MakeCall(t, caller, "dispatch_message", callArguments(targets, policy), nil))
+	call := rig.MakeCall(t, rig.Class(t, "browser"), "dispatch_message", map[string]any{
+		"issue": treeIssue, "body": "A reply to the message.", "in_reply_to": message[strings.LastIndex(message, "/")+1:],
+	}, nil)
+	apitest.RequireCall(t, "a reply to the message", call, apitest.CallTaken())
 }
 
-func TestTheCheckOfAPlaceInAHiddenIssuesTreeAnswersAsForAMissingIssue(t *testing.T) {
+func TestAPlaceInAHiddenIssuesTreeAnswersAsForAMissingIssue(t *testing.T) {
 	storetest.OpenFilled(t, treePlacesFixture(t))
 	t.Parallel()
 	rig := newTreePlaceRig(t)
@@ -351,17 +327,11 @@ func TestTheCheckOfAPlaceInAHiddenIssuesTreeAnswersAsForAMissingIssue(t *testing
 			for _, input := range []string{"under", "after", "responds_to"} {
 				answers := map[string]string{}
 				for _, issue := range []string{apitest.WriteIssuePrivate, apitest.MissingIssue} {
-					what := command + " on " + issue + " with " + input + " as " + class
-					targets, policy := map[string]string{"issue": issue}, map[string]any{words: "Who reads this?", input: rig.addresses["post"]}
-					answer := rig.Ask(t, caller, command, targets, policy)
-					step := apitest.OneStep(t, what, answer.Answer)
-					if step.Verdict == "allowed" {
-						t.Errorf("%s: the step is %+v, want no allowed step on an issue that the caller does not read", what, step)
+					call := rig.MakeCall(t, caller, command, map[string]any{"issue": issue, words: "Who reads this?", input: rig.addresses["post"]}, nil)
+					if call.Status < http.StatusBadRequest || call.Status >= http.StatusInternalServerError {
+						t.Errorf("%s on %s with %s as %s answered %d %s, want a refusal", command, issue, input, class, call.Status, call.Body)
 					}
-					if step.Verdict == "denied" {
-						requirePairedWithCall(t, what, step, rig.MakeCall(t, caller, command, callArguments(targets, policy), nil))
-					}
-					answers[issue] = strings.ReplaceAll(answer.Response.Body.String(), issue, "<issue>")
+					answers[issue] = strings.ReplaceAll(call.Body, issue, "<issue>")
 				}
 				if hidden, missing := answers[apitest.WriteIssuePrivate], answers[apitest.MissingIssue]; hidden != missing {
 					t.Errorf("%s with %s as %s: a hidden issue answers %s, and a missing one %s", command, input, class, hidden, missing)

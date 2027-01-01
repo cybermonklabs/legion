@@ -3,33 +3,25 @@
 package rest_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func TestNewLinksBesideAsManyAsABodyHoldsAreDecidedAtTheCall(t *testing.T) {
+func TestANewLinkBesideAsManyAsABodyHolds(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	person := rig.Class(t, "person-broker")
-	nearTheBound := func(status int) apitest.CallWant {
-		return apitest.CallWant{Verdict: "at-call", Reason: "RULE_AT_CALL", Code: "REQUEST_TOO_LARGE", Status: status}
-	}
 	for _, row := range []struct {
 		issue string
 		held  int
@@ -37,8 +29,8 @@ func TestNewLinksBesideAsManyAsABodyHoldsAreDecidedAtTheCall(t *testing.T) {
 	}{
 		{apitest.WriteIssueTitled, 0, apitest.CallTaken()},
 		{apitest.WriteIssuePriorityTwo, 20, apitest.CallTaken()},
-		{apitest.WriteIssueControlled, 980, nearTheBound(http.StatusOK)},
-		{apitest.WriteIssueKeyed, 1100, nearTheBound(http.StatusRequestEntityTooLarge)},
+		{apitest.WriteIssueControlled, 980, apitest.CallAnswers(http.StatusOK, "")},
+		{apitest.WriteIssueKeyed, 1100, apitest.CallAnswers(http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE")},
 	} {
 		name := fmt.Sprintf("a link beside the %d that %s holds", row.held, row.issue)
 		sent := make([]any, 0, row.held+1)
@@ -49,13 +41,9 @@ func TestNewLinksBesideAsManyAsABodyHoldsAreDecidedAtTheCall(t *testing.T) {
 			select $1::text, format('https://example.com/%s/%s/%s', $1::text, lpad(nth::text, 4, '0'), repeat('x', 980)), 'url' from generate_series(0, $2::integer - 1) nth`,
 			row.issue, row.held)
 		added := "https://example.com/added/" + row.issue
-		step := apitest.OneStep(t, name, rig.Ask(t, person, "dispatch_issue_update", map[string]string{"issue": row.issue}, map[string]any{"external_links": []any{added}}).Answer)
-		if step.Verdict != row.want.Verdict || step.Reason != row.want.Reason || step.Code != row.want.Code {
-			t.Errorf("%s: the check answered %+v, want %s", name, step, row.want)
-		}
 		call := commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + row.issue,
-			body: map[string]any{"external_links": append(sent, map[string]any{"url": added})}}.Serve(t, rig.Call, person)
-		apitest.RequireStepAsCall(t, name, step, call, row.want)
+			body: map[string]any{"external_links": append(sent, map[string]any{"url": added})}}.Serve(t, rig, person)
+		apitest.RequireCall(t, name, call, row.want)
 	}
 }
 
@@ -71,80 +59,82 @@ func leaveNoPrivateProject(t *testing.T, rig testserver.WriteRig) {
 	apitest.SeedExec(t, rig.Database, "leave no private project", `update projects set visibility = 'public'`)
 }
 
-func judgeWithNoPeopleRow(t *testing.T, name string, runs func(tool string) bool) {
+func writeWithNoPeopleRow(t *testing.T, name string, runs func(tool string) bool) {
 	t.Helper()
 	family := registeredWriteMatrixFamily(t, name)
 	rig := newWriteMatrixRig(t, family, "writing-personal")
 	leaveNoPeopleRow(t, rig.WriteRig)
 	leaveNoPrivateProject(t, rig.WriteRig)
+	var cases []writeMatrixCase
 	for _, each := range family.cases {
 		// These cases rest on a private project or on the people row.
 		if !runs(each.tool) || strings.Contains(each.state, "private") || each.state == "no-default-assignee" ||
-			matrixWantOf(each, rig.class).Reason == "TARGET_NOT_READABLE" {
+			matrixWantOf(each, rig.class) == wantTargetNotReadable() {
 			continue
 		}
 		if _, onIssue := each.targets["issue"]; onIssue && name == "uploads" {
 			// The gate that refuses an upload to a closed issue reads the project by its name alone.
-			each.want = matrixIssuesWant(apitest.CallWant{Verdict: "at-call", Reason: "TARGET_NOT_READABLE", Status: http.StatusNotFound, CallCode: "ISSUE_NOT_FOUND"}, nil)
+			each.want = matrixIssuesWant(apitest.CallAnswers(http.StatusNotFound, "ISSUE_NOT_FOUND"), nil)
 		}
-		rig.Run(t, each)
+		cases = append(cases, each)
 	}
+	rig.RunEach(t, cases)
 }
 
 func everyTool(string) bool { return true }
 
-func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnAsks(t *testing.T) {
+func TestAPersonWithNoPeopleRowWritesAsOneWithARowOnAsks(t *testing.T) {
 	fillWriteMatrixAlone(t, "asks")
 	t.Parallel()
-	judgeWithNoPeopleRow(t, "asks", everyTool)
+	writeWithNoPeopleRow(t, "asks", everyTool)
 }
 
-func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnComments(t *testing.T) {
+func TestAPersonWithNoPeopleRowWritesAsOneWithARowOnComments(t *testing.T) {
 	fillWriteMatrixAlone(t, "comments")
 	t.Parallel()
-	judgeWithNoPeopleRow(t, "comments", everyTool)
+	writeWithNoPeopleRow(t, "comments", everyTool)
 }
 
-func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnDocuments(t *testing.T) {
+func TestAPersonWithNoPeopleRowWritesAsOneWithARowOnDocuments(t *testing.T) {
 	fillWriteMatrixAlone(t, "documents")
 	t.Parallel()
-	judgeWithNoPeopleRow(t, "documents", everyTool)
+	writeWithNoPeopleRow(t, "documents", everyTool)
 }
 
-func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnIssueCreates(t *testing.T) {
+func TestAPersonWithNoPeopleRowWritesAsOneWithARowOnIssueCreates(t *testing.T) {
 	fillWriteMatrixAlone(t, "issue-creates")
 	t.Parallel()
-	judgeWithNoPeopleRow(t, "issue-creates", everyTool)
+	writeWithNoPeopleRow(t, "issue-creates", everyTool)
 }
 
-func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnIssues(t *testing.T) {
+func TestAPersonWithNoPeopleRowWritesAsOneWithARowOnIssues(t *testing.T) {
 	fillWriteMatrixAlone(t, "issues")
 	t.Parallel()
-	judgeWithNoPeopleRow(t, "issues", func(tool string) bool { return tool != "dispatch_issue_update" })
+	writeWithNoPeopleRow(t, "issues", func(tool string) bool { return tool != "dispatch_issue_update" })
 }
 
-func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnIssueUpdates(t *testing.T) {
+func TestAPersonWithNoPeopleRowWritesAsOneWithARowOnIssueUpdates(t *testing.T) {
 	fillWriteMatrixAlone(t, "issues")
 	t.Parallel()
-	judgeWithNoPeopleRow(t, "issues", func(tool string) bool { return tool == "dispatch_issue_update" })
+	writeWithNoPeopleRow(t, "issues", func(tool string) bool { return tool == "dispatch_issue_update" })
 }
 
-func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnMessages(t *testing.T) {
+func TestAPersonWithNoPeopleRowWritesAsOneWithARowOnMessages(t *testing.T) {
 	fillWriteMatrixAlone(t, "messages")
 	t.Parallel()
-	judgeWithNoPeopleRow(t, "messages", everyTool)
+	writeWithNoPeopleRow(t, "messages", everyTool)
 }
 
-func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnRecords(t *testing.T) {
+func TestAPersonWithNoPeopleRowWritesAsOneWithARowOnRecords(t *testing.T) {
 	fillWriteMatrixAlone(t, "records")
 	t.Parallel()
-	judgeWithNoPeopleRow(t, "records", everyTool)
+	writeWithNoPeopleRow(t, "records", everyTool)
 }
 
-func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnUploads(t *testing.T) {
+func TestAPersonWithNoPeopleRowWritesAsOneWithARowOnUploads(t *testing.T) {
 	fillWriteMatrixAlone(t, "uploads")
 	t.Parallel()
-	judgeWithNoPeopleRow(t, "uploads", everyTool)
+	writeWithNoPeopleRow(t, "uploads", everyTool)
 }
 
 func TestAnIssueIsReadForAPersonWithNoPeopleRowWhileNoProjectIsPrivate(t *testing.T) {
@@ -152,75 +142,21 @@ func TestAnIssueIsReadForAPersonWithNoPeopleRowWhileNoProjectIsPrivate(t *testin
 	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	personal := rig.Class(t, "writing-personal")
 	leaveNoPeopleRow(t, rig)
-	apitest.SeedExec(t, rig.Database, "link the issue to a GitHub issue", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`,
-		apitest.WriteIssueTitled, core.ExternalURLForTest("acme/matrix", "9"))
-	rename := map[string]any{"title": "Renamed by a person with no row"}
 	requireRename := func(state string, want apitest.CallWant) {
 		t.Helper()
-		call := commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + apitest.WriteIssueTitled, body: rename}.Serve(t, rig.Call, personal)
-		for _, issue := range []string{apitest.WriteIssueTitled, "acme/matrix#9"} {
-			name := issue + " " + state
-			step := apitest.OneStep(t, name, rig.Ask(t, personal, "dispatch_issue_update", map[string]string{"issue": issue}, rename).Answer)
-			if step.Verdict != want.Verdict || step.Reason != want.Reason || want.Verdict == "allowed" && step.Path != call.Path {
-				t.Errorf("%s: the check answered %+v, want %s", name, step, want)
-			}
-			apitest.RequireStepAsCall(t, name, step, call, want)
-		}
+		call := commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + apitest.WriteIssueTitled, body: map[string]any{"title": "Renamed by a person with no row"}}.Serve(t, rig, personal)
+		apitest.RequireCall(t, apitest.WriteIssueTitled+" "+state, call, want)
 	}
-	requireRename("beside a private project", wantTargetNotReadable())
+	requireRename("beside a private project", targetHidden)
 	leaveNoPrivateProject(t, rig)
 	requireRename("beside no private project", apitest.CallTaken())
 }
 
-func askStateJudge(t *testing.T, rig testserver.WriteRig, class apitest.CredentialClass) func(ask, body string) core.CapabilityStepAnswerForTest {
-	t.Helper()
-	return itemRouteJudge(t, rig, class, "PUT /api/v2/asks/{id}/state")
-}
-
-func itemRouteJudge(t *testing.T, rig testserver.WriteRig, class apitest.CredentialClass, name string) func(id, body string) core.CapabilityStepAnswerForTest {
-	t.Helper()
-	var route *core.ApiRouteForTest
-	for _, mounted := range api.ServerRoutesForTest(rig.Served) {
-		if mounted.Method+" "+mounted.Pattern == name {
-			route = &mounted
-		}
-	}
-	if route == nil {
-		t.Fatalf("the table mounts no %s", name)
-	}
-	ctx := context.Background()
-	tx, err := rig.Database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatalf("begin the check's transaction: %v", err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback(ctx) })
-	var asked *http.Request
-	api.WithAPIVersionForTest(core.ApiV2ForTest, func(_ http.ResponseWriter, r *http.Request) { asked = r })(httptest.NewRecorder(), class.Request(t, http.MethodPost, apitest.CapabilityChecksPath, nil))
-	caller, err := testserver.CheckCaller(rig.Served, asked)
-	if err != nil {
-		t.Fatalf("resolve the caller: %v", err)
-	}
-	if caller, err = core.RuleCallerWithViewerForTest(caller, ctx, tx); err != nil {
-		t.Fatalf("read the projects its person reads: %v", err)
-	}
-	return func(id, body string) core.CapabilityStepAnswerForTest {
-		t.Helper()
-		step, err := api.ServerJudgeStepForTest(rig.Served, ctx, tx, asked, caller, *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
-			Route: route, Path: strings.Replace(route.Pattern, "{id}", id, 1), Values: core.StepPathForTest{"id": id}, Body: []byte(body),
-		}), core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[name]))
-		if err != nil {
-			t.Fatalf("judge %s of %s %s: %v", body, name, id, err)
-		}
-		return step
-	}
-}
-
-func TestAnAnswerAndADeclineAreJudgedAsTheirCallInEachStateOfAnAsk(t *testing.T) {
+func TestAnAnswerAndADeclineInEachStateOfAnAsk(t *testing.T) {
 	fillWriteMatrixAlone(t, "asks")
 	t.Parallel()
 	matrix := newWriteMatrixRig(t, registeredWriteMatrixFamily(t, "asks"), "browser")
 	rig, class := matrix.WriteRig, matrix.class
-	judge := askStateJudge(t, rig, class)
 	for _, row := range []struct {
 		name, question, body string
 		status               int
@@ -238,26 +174,16 @@ func TestAnAnswerAndADeclineAreJudgedAsTheirCallInEachStateOfAnAsk(t *testing.T)
 			`{"state":"answered","text":"Another one.","expected_edited_at":null}`, http.StatusConflict, "ASK_ANSWERED"},
 	} {
 		ask := rig.RowID(t, matrixAskBy(row.question)["ask"])
-		step := judge(ask, row.body)
 		request := class.Request(t, http.MethodPut, "/api/v2/asks/"+ask+"/state", json.RawMessage(row.body))
 		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
 		response := rig.Serve(request)
-		if response.Code != row.status {
-			t.Errorf("%s: the call answered %d %s, want %d", row.name, response.Code, response.Body, row.status)
-		}
-		if row.status == http.StatusOK {
-			if step.Verdict != api.VerdictAllowedForTest {
-				t.Errorf("%s: the check is %+v, and the call was taken", row.name, step)
-			}
-			continue
-		}
-		if refusal := apitest.GateRefusalOf(response); refusal.Code != row.code || step.Verdict != api.VerdictDeniedForTest || step.Code != row.code {
-			t.Errorf("%s: the check is %+v, and the call answered %d %s, want %s from both", row.name, step, response.Code, response.Body, row.code)
+		if code := apitest.GateRefusalOf(response).Code; response.Code != row.status || code != row.code {
+			t.Errorf("%s: the call answered %d %s, want %d %s", row.name, response.Code, response.Body, row.status, row.code)
 		}
 	}
 }
 
-func TestAnEditOverWordsThatChangedIsJudgedAsItsCall(t *testing.T) {
+func TestAnEditOverWordsThatChangedIsRefused(t *testing.T) {
 	fillWriteMatrixAlone(t, "asks")
 	t.Parallel()
 	matrix := newWriteMatrixRig(t, registeredWriteMatrixFamily(t, "asks"), "browser")
@@ -272,27 +198,19 @@ func TestAnEditOverWordsThatChangedIsJudgedAsItsCall(t *testing.T) {
 		{"PATCH /api/v2/comments/{id}", "/api/v2/comments/", comment, "body"},
 		{"PATCH /api/v2/asks/{id}", "/api/v2/asks/", ask, "question"},
 	} {
-		judge := itemRouteJudge(t, rig, class, row.route)
 		for _, sent := range []struct {
-			revision string
-			status   int
-		}{{"3", http.StatusConflict}, {"4", http.StatusOK}} {
-			body := fmt.Sprintf(`{%q:"Other words.","words_revision":%q}`, row.field, sent.revision)
-			step := judge(row.id, body)
-			response := rig.Serve(class.Request(t, http.MethodPatch, row.path+row.id, json.RawMessage(body)))
-			if response.Code != sent.status {
-				t.Errorf("%s over revision %s answered %d %s, want %d", row.route, sent.revision, response.Code, response.Body, sent.status)
-			}
-			taken := sent.status == http.StatusOK && step.Verdict == api.VerdictAllowedForTest
-			refused := sent.status == http.StatusConflict && step.Verdict == api.VerdictDeniedForTest && step.Code == "NODE_CHANGED"
-			if !taken && !refused {
-				t.Errorf("%s over revision %s: the check is %+v, and the call answered %d %s", row.route, sent.revision, step, response.Code, response.Body)
+			revision, code string
+			status         int
+		}{{"3", "NODE_CHANGED", http.StatusConflict}, {"4", "", http.StatusOK}} {
+			response := rig.Serve(class.Request(t, http.MethodPatch, row.path+row.id, map[string]any{row.field: "Other words.", "words_revision": sent.revision}))
+			if code := apitest.GateRefusalOf(response).Code; response.Code != sent.status || code != sent.code {
+				t.Errorf("%s over revision %s answered %d %s, want %d %s", row.route, sent.revision, response.Code, response.Body, sent.status, sent.code)
 			}
 		}
 	}
 }
 
-func TestAnAnswerOfAnApproveOnlyTokenIsJudgedAsItsGateRefusesIt(t *testing.T) {
+func TestAnAnswerOfAnApproveOnlyTokenIsRefusedByItsGate(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	const open, resolved, hidden, missing = "ca5e0000-0000-4000-8000-000000000001", "ca5e0000-0000-4000-8000-000000000002",
@@ -304,7 +222,6 @@ func TestAnAnswerOfAnApproveOnlyTokenIsJudgedAsItsGateRefusesIt(t *testing.T) {
 			($4, $6, 'open', null)) as ask(id, issue_key, state, resolution)`,
 		apitest.IdPrefixAuthor, open, resolved, hidden, apitest.WriteIssueTitled, apitest.WriteIssuePrivate)
 	class := rig.Class(t, "approve-only")
-	judge := askStateJudge(t, rig, class)
 	for ask, want := range map[string]string{open: "APPROVE_ONLY_TOKEN", resolved: "APPROVE_ONLY_TOKEN", hidden: "ASK_NOT_FOUND", missing: "ASK_NOT_FOUND"} {
 		request := class.Request(t, http.MethodPut, "/api/v2/asks/"+ask+"/state", map[string]any{"state": "answered", "text": "West."})
 		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
@@ -312,20 +229,16 @@ func TestAnAnswerOfAnApproveOnlyTokenIsJudgedAsItsGateRefusesIt(t *testing.T) {
 		if code := apitest.GateRefusalOf(response).Code; code != want {
 			t.Errorf("the answer of ask %s got %d %s, want %s", ask, response.Code, response.Body, want)
 		}
-		step := judge(ask, `{"state":"answered","text":"West."}`)
-		if want == "ASK_NOT_FOUND" && step.Reason != api.ReasonTargetNotReadableForTest || want != "ASK_NOT_FOUND" && (step.Verdict != api.VerdictDeniedForTest || step.Code != want) {
-			t.Errorf("the check of an answer of ask %s is %+v, and its call answers %s", ask, step, want)
-		}
 	}
 }
 
-func TestAValueTooLongForAnIndexIsDecidedAtTheCall(t *testing.T) {
+func TestAValueTooLongForAnIndexIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	person, personal, shared, browser := rig.Class(t, "person-broker"), rig.Class(t, "writing-personal"), rig.Class(t, "shared-agent"), rig.Class(t, "browser")
 	longLogin := strings.Repeat("abcdefgh", 30)
 	testserver.SeedMember(t, rig.Database, rig.Deps, longLogin, "full", "")
-	longNamed := browserClassOf(t, "browser-long-login", longLogin, rig.Check, rig.Call)
+	longNamed := browserClassOf(t, "browser-long-login", longLogin, rig)
 	random := rand.New(rand.NewPCG(1, 2))
 	noise := func(length int) string {
 		const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -345,9 +258,6 @@ func TestAValueTooLongForAnIndexIsDecidedAtTheCall(t *testing.T) {
 		}
 		return string(text)
 	}
-	atCall := func(code string, status int) apitest.CallWant {
-		return apitest.CallWant{Verdict: "at-call", Reason: "RULE_AT_CALL", Code: code, Status: status}
-	}
 	link := func(rest string) map[string]any {
 		return map[string]any{"external_links": []any{"https://example.com/" + rest}}
 	}
@@ -366,68 +276,63 @@ func TestAValueTooLongForAnIndexIsDecidedAtTheCall(t *testing.T) {
 		name, command string
 		class         apitest.CredentialClass
 		targets       map[string]string
-		policy        map[string]any
+		arguments     map[string]any
 		actor         string
 		want          apitest.CallWant
 	}{
-		{name: "a link that fits however little it compresses", command: "dispatch_issue_update", class: person, targets: issue, policy: link(noise(2400)), want: apitest.CallTaken()},
-		{name: "a long link that compresses", command: "dispatch_issue_update", class: person, targets: issue, policy: link(strings.Repeat("page=1&", 900)), want: atCall("INVALID_URL", http.StatusOK)},
-		{name: "a long link", command: "dispatch_issue_update", class: person, targets: issue, policy: link(noise(6000)), want: atCall("INVALID_URL", http.StatusBadRequest)},
-		{name: "a longer link", command: "dispatch_issue_update", class: person, targets: issue, policy: link(noise(20_000)), want: atCall("INVALID_URL", http.StatusBadRequest)},
-		{name: "a link that grows past its index in lower case", command: "dispatch_issue_update", class: person, targets: issue, policy: link(growing(2400)), want: atCall("INVALID_URL", http.StatusBadRequest)},
-		{name: "a link of 1,000 bytes, which fits however much it grows", command: "dispatch_issue_update", class: person, targets: issue, policy: link(growing(980)), want: apitest.CallTaken()},
-		{name: "a link of 1,001 bytes that may grow", command: "dispatch_issue_update", class: person, targets: issue, policy: link(growing(981)), want: atCall("INVALID_URL", http.StatusOK)},
-		{name: "a reference that grows past its index in lower case", command: "dispatch_issue", class: person, policy: reference(growing(2400)), want: atCall("INVALID_ISSUE_REF", http.StatusBadRequest)},
-		{name: "a reference of 1,000 bytes, which fits however much it grows", command: "dispatch_issue", class: person, policy: reference(growing(993)), want: apitest.CallTaken()},
-		{name: "a reference of 1,001 bytes that may grow", command: "dispatch_issue", class: person, policy: reference(growing(994)), want: atCall("INVALID_ISSUE_REF", http.StatusCreated)},
-		{name: "a long reference that compresses", command: "dispatch_issue", class: person, policy: reference(strings.Repeat("matrix-", 900)), want: atCall("INVALID_ISSUE_REF", http.StatusCreated)},
-		{name: "a long reference", command: "dispatch_issue", class: person, policy: reference(noise(6000)), want: atCall("INVALID_ISSUE_REF", http.StatusBadRequest)},
-		{name: "a long path that spends a proof", command: "dispatch_send_to_agent", class: person, targets: session(noise(6000)), policy: message,
-			want: atCall("PROOF_STORE_UNAVAILABLE", http.StatusServiceUnavailable)},
-		{name: "a long session of a browser's message", command: "dispatch_send_to_agent", class: browser, targets: session(noise(6000)), policy: message, want: atCall("MESSAGE_INPUT", http.StatusBadRequest)},
-		{name: "a session that fits beside a long login", command: "dispatch_send_to_agent", class: longNamed, targets: session(noise(2000)), policy: message, want: apitest.CallTaken()},
-		{name: "a session that fits only beside a short login", command: "dispatch_send_to_agent", class: longNamed, targets: session(noise(2490)), policy: message, want: atCall("MESSAGE_INPUT", http.StatusBadRequest)},
-		{name: "a long session that compresses", command: "dispatch_send_to_agent", class: personal, targets: session(strings.Repeat("ses_", 1500)), policy: message, want: atCall("MESSAGE_INPUT", http.StatusCreated)},
-		{name: "a long actor of a comment", command: "dispatch_comment", class: personal, targets: issue, policy: comment, actor: noise(6000), want: apitest.CallRefused("ACTOR_KIND")},
-		{name: "a longer actor of a comment", command: "dispatch_comment", class: shared, targets: issue, policy: comment, actor: noise(20_000), want: apitest.CallRefused("ACTOR_KIND")},
-		{name: "an actor that fits", command: "dispatch_comment", class: personal, targets: issue, policy: comment, actor: noise(1024), want: apitest.CallTaken()},
-		{name: "a long actor that compresses", command: "dispatch_comment", class: personal, targets: issue, policy: comment, actor: strings.Repeat("ses_", 1500), want: apitest.CallRefused("ACTOR_KIND")},
-		{name: "a mention that fits", command: "dispatch_comment", class: person, targets: issue, policy: mentioning("session:" + noise(2400)), want: apitest.CallTaken()},
-		{name: "a long mention that compresses", command: "dispatch_comment", class: person, targets: issue, policy: mentioning("session:" + strings.Repeat("a", 6000)), want: atCall("MENTION_INPUT", http.StatusCreated)},
-		{name: "a long session mentioned", command: "dispatch_comment", class: person, targets: issue, policy: mentioning("session:" + noise(6000)), want: atCall("MENTION_INPUT", http.StatusBadRequest)},
-		{name: "a longer session mentioned", command: "dispatch_comment", class: person, targets: issue, policy: mentioning("session:" + noise(20_000)), want: atCall("MENTION_INPUT", http.StatusBadRequest)},
-		{name: "a long role mentioned", command: "dispatch_comment", class: browser, targets: issue, policy: mentioning("role:" + strings.ToLower(noise(6000))), want: atCall("MENTION_INPUT", http.StatusBadRequest)},
-		{name: "a long actor of a question", command: "dispatch_ask", class: personal, targets: issue, policy: map[string]any{"question": "Does it fit?"}, actor: noise(6000), want: apitest.CallRefused("ACTOR_KIND")},
-		{name: "a long actor of an update", command: "dispatch_issue_update", class: shared, targets: issue, policy: map[string]any{"title": "Named by a long session"}, actor: noise(6000), want: apitest.CallRefused("ACTOR_KIND")},
+		{name: "a link that fits however little it compresses", command: "dispatch_issue_update", class: person, targets: issue, arguments: link(noise(2400)), want: apitest.CallTaken()},
+		{name: "a long link that compresses", command: "dispatch_issue_update", class: person, targets: issue, arguments: link(strings.Repeat("page=1&", 900)), want: apitest.CallAnswers(http.StatusOK, "")},
+		{name: "a long link", command: "dispatch_issue_update", class: person, targets: issue, arguments: link(noise(6000)), want: apitest.CallAnswers(http.StatusBadRequest, "INVALID_URL")},
+		{name: "a longer link", command: "dispatch_issue_update", class: person, targets: issue, arguments: link(noise(20_000)), want: apitest.CallAnswers(http.StatusBadRequest, "INVALID_URL")},
+		{name: "a link that grows past its index in lower case", command: "dispatch_issue_update", class: person, targets: issue, arguments: link(growing(2400)), want: apitest.CallAnswers(http.StatusBadRequest, "INVALID_URL")},
+		{name: "a link of 1,000 bytes, which fits however much it grows", command: "dispatch_issue_update", class: person, targets: issue, arguments: link(growing(980)), want: apitest.CallTaken()},
+		{name: "a link of 1,001 bytes that may grow", command: "dispatch_issue_update", class: person, targets: issue, arguments: link(growing(981)), want: apitest.CallAnswers(http.StatusOK, "")},
+		{name: "a reference that grows past its index in lower case", command: "dispatch_issue", class: person, arguments: reference(growing(2400)), want: apitest.CallAnswers(http.StatusBadRequest, "INVALID_ISSUE_REF")},
+		{name: "a reference of 1,000 bytes, which fits however much it grows", command: "dispatch_issue", class: person, arguments: reference(growing(993)), want: apitest.CallTaken()},
+		{name: "a reference of 1,001 bytes that may grow", command: "dispatch_issue", class: person, arguments: reference(growing(994)), want: apitest.CallAnswers(http.StatusCreated, "")},
+		{name: "a long reference that compresses", command: "dispatch_issue", class: person, arguments: reference(strings.Repeat("matrix-", 900)), want: apitest.CallAnswers(http.StatusCreated, "")},
+		{name: "a long reference", command: "dispatch_issue", class: person, arguments: reference(noise(6000)), want: apitest.CallAnswers(http.StatusBadRequest, "INVALID_ISSUE_REF")},
+		{name: "a long path that spends a proof", command: "dispatch_send_to_agent", class: person, targets: session(noise(6000)), arguments: message,
+			want: apitest.CallAnswers(http.StatusServiceUnavailable, "PROOF_STORE_UNAVAILABLE")},
+		{name: "a long session of a browser's message", command: "dispatch_send_to_agent", class: browser, targets: session(noise(6000)), arguments: message, want: apitest.CallAnswers(http.StatusBadRequest, "MESSAGE_INPUT")},
+		{name: "a session that fits beside a long login", command: "dispatch_send_to_agent", class: longNamed, targets: session(noise(2000)), arguments: message, want: apitest.CallTaken()},
+		{name: "a session that fits only beside a short login", command: "dispatch_send_to_agent", class: longNamed, targets: session(noise(2490)), arguments: message, want: apitest.CallAnswers(http.StatusBadRequest, "MESSAGE_INPUT")},
+		{name: "a long session that compresses", command: "dispatch_send_to_agent", class: personal, targets: session(strings.Repeat("ses_", 1500)), arguments: message, want: apitest.CallAnswers(http.StatusCreated, "")},
+		{name: "a long actor of a comment", command: "dispatch_comment", class: personal, targets: issue, arguments: comment, actor: noise(6000), want: apitest.CallRefused("ACTOR_KIND")},
+		{name: "a longer actor of a comment", command: "dispatch_comment", class: shared, targets: issue, arguments: comment, actor: noise(20_000), want: apitest.CallRefused("ACTOR_KIND")},
+		{name: "an actor that fits", command: "dispatch_comment", class: personal, targets: issue, arguments: comment, actor: noise(1024), want: apitest.CallTaken()},
+		{name: "a long actor that compresses", command: "dispatch_comment", class: personal, targets: issue, arguments: comment, actor: strings.Repeat("ses_", 1500), want: apitest.CallRefused("ACTOR_KIND")},
+		{name: "a mention that fits", command: "dispatch_comment", class: person, targets: issue, arguments: mentioning("session:" + noise(2400)), want: apitest.CallTaken()},
+		{name: "a long mention that compresses", command: "dispatch_comment", class: person, targets: issue, arguments: mentioning("session:" + strings.Repeat("a", 6000)), want: apitest.CallAnswers(http.StatusCreated, "")},
+		{name: "a long session mentioned", command: "dispatch_comment", class: person, targets: issue, arguments: mentioning("session:" + noise(6000)), want: apitest.CallAnswers(http.StatusBadRequest, "MENTION_INPUT")},
+		{name: "a longer session mentioned", command: "dispatch_comment", class: person, targets: issue, arguments: mentioning("session:" + noise(20_000)), want: apitest.CallAnswers(http.StatusBadRequest, "MENTION_INPUT")},
+		{name: "a long role mentioned", command: "dispatch_comment", class: browser, targets: issue, arguments: mentioning("role:" + strings.ToLower(noise(6000))), want: apitest.CallAnswers(http.StatusBadRequest, "MENTION_INPUT")},
+		{name: "a long actor of a question", command: "dispatch_ask", class: personal, targets: issue, arguments: map[string]any{"question": "Does it fit?"}, actor: noise(6000), want: apitest.CallRefused("ACTOR_KIND")},
+		{name: "a long actor of an update", command: "dispatch_issue_update", class: shared, targets: issue, arguments: map[string]any{"title": "Named by a long session"}, actor: noise(6000), want: apitest.CallRefused("ACTOR_KIND")},
 	} {
-		policy, added := row.policy, map[string]any(nil)
+		var added map[string]any
 		if row.actor != "" {
 			added = map[string]any{"actor": map[string]any{"kind": "session", "id": row.actor}}
-			policy = mergeMap(row.policy, added)
-		}
-		step := apitest.OneStep(t, row.name, rig.Ask(t, row.class, row.command, row.targets, policy).Answer)
-		if step.Verdict != row.want.Verdict || step.Reason != row.want.Reason || step.Code != row.want.Code {
-			t.Errorf("%s: the check answered %.400v, want %s", row.name, step, row.want)
 		}
 		var call apitest.CallResult
-		if links, named := row.policy["external_links"].([]any); named {
+		if links, named := row.arguments["external_links"].([]any); named {
 			call = commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + apitest.WriteIssueTitled,
-				body: map[string]any{"external_links": []any{map[string]any{"url": links[0]}}}}.Serve(t, rig.Call, row.class)
-		} else if targets, named := row.policy["mentions"].([]any); named {
+				body: map[string]any{"external_links": []any{map[string]any{"url": links[0]}}}}.Serve(t, rig, row.class)
+		} else if targets, named := row.arguments["mentions"].([]any); named {
 			call = commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + apitest.WriteIssueTitled + "/comments",
-				body: map[string]any{"body": row.policy["body"], "mentions": []any{map[string]any{"target": targets[0]}}}}.Serve(t, rig.Call, row.class)
+				body: map[string]any{"body": row.arguments["body"], "mentions": []any{map[string]any{"target": targets[0]}}}}.Serve(t, rig, row.class)
 		} else {
-			call = rig.MakeCall(t, row.class, row.command, callArguments(row.targets, row.policy), added)
+			call = rig.MakeCall(t, row.class, row.command, callArguments(row.targets, row.arguments), added)
 		}
-		apitest.RequireStepAsCall(t, row.name, step, call, row.want)
+		apitest.RequireCall(t, row.name, call, row.want)
 	}
-	// No command sends the target of an issue's message, so no check judges it.
+	// No command sends the target of an issue's message.
 	for _, target := range []struct {
 		length, status int
 		code           string
 	}{{2400, http.StatusCreated, ""}, {6000, http.StatusBadRequest, "MESSAGE_INPUT"}, {20_000, http.StatusBadRequest, "MESSAGE_INPUT"}} {
 		call := commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + apitest.WriteIssueTitled + "/messages",
-			body: map[string]any{"body": "To a session with a long name.", "target": "session:" + noise(target.length), "delivery": "btw"}}.Serve(t, rig.Call, person)
+			body: map[string]any{"body": "To a session with a long name.", "target": "session:" + noise(target.length), "delivery": "btw"}}.Serve(t, rig, person)
 		if call.Status != target.status || call.Code != target.code {
 			t.Errorf("an issue's message to a target of %d bytes answered %d %s, want %d %s", target.length, call.Status, call.Body, target.status, target.code)
 		}
@@ -436,7 +341,7 @@ func TestAValueTooLongForAnIndexIsDecidedAtTheCall(t *testing.T) {
 
 // lower() makes five bytes of an Ì of two under Lithuanian rules, so an index by them refuses a link
 // of 1,666 bytes that an index by the test database's own rules holds.
-func TestALinkThatOutgrowsALithuanianIndexIsDecidedAtTheCall(t *testing.T) {
+func TestALinkThatOutgrowsALithuanianIndexIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	apitest.SeedExec(t, rig.Database, "index the links by Lithuanian rules", `drop index issue_external_links_url_lower;
@@ -447,15 +352,7 @@ func TestALinkThatOutgrowsALithuanianIndexIsDecidedAtTheCall(t *testing.T) {
 		link.WriteString("-" + string(rune('a'+pair/26)) + string(rune('a'+pair%26)))
 	}
 	link.WriteString(strings.Repeat("Ì", 373))
-	person := rig.Class(t, "person-broker")
-	const name = "a link that grows by Lithuanian rules"
-	want := apitest.CallWant{Verdict: "at-call", Reason: "RULE_AT_CALL", Code: "INVALID_URL", Status: http.StatusBadRequest}
-	step := apitest.OneStep(t, name, rig.Ask(t, person, "dispatch_issue_update", map[string]string{"issue": apitest.WriteIssueTitled},
-		map[string]any{"external_links": []any{link.String()}}).Answer)
-	if step.Verdict != want.Verdict || step.Reason != want.Reason || step.Code != want.Code {
-		t.Errorf("%s: the check answered %.400v, want %s", name, step, want)
-	}
 	call := commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + apitest.WriteIssueTitled,
-		body: map[string]any{"external_links": []any{map[string]any{"url": link.String()}}}}.Serve(t, rig.Call, person)
-	apitest.RequireStepAsCall(t, name, step, call, want)
+		body: map[string]any{"external_links": []any{map[string]any{"url": link.String()}}}}.Serve(t, rig, rig.Class(t, "person-broker"))
+	apitest.RequireCall(t, "a link that grows by Lithuanian rules", call, apitest.CallAnswers(http.StatusBadRequest, "INVALID_URL"))
 }

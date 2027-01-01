@@ -30,12 +30,8 @@ func TestAStatusChangeOutsideTheRulesProjects(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("file %s under %s: %d %s", apitest.WriteIssuePriorityTwo, apitest.WriteIssueTitled, response.Code, response.Body)
 			}
-			targets, policy := map[string]string{"issue": apitest.WriteIssueTitled}, map[string]any{"status": "done", "include_children": true}
-			step := apitest.OneStep(t, row.name, rig.Ask(t, writer, "dispatch_issue_update", targets, policy).Answer)
-			t.Logf("%s: the step is %+v", row.name, step)
-			call := rig.MakeCall(t, writer, "dispatch_issue_update", callArguments(targets, policy), nil)
-			t.Logf("%s: the call answered %d %s", row.name, call.Status, call.Body)
-			requirePairedWithCall(t, row.name, step, call)
+			call := rig.MakeCall(t, writer, "dispatch_issue_update", map[string]any{"issue": apitest.WriteIssueTitled, "status": "done", "include_children": true}, nil)
+			apitest.RequireCall(t, row.name, call, apitest.CallRefused("PARENT_STATUS_CONFLICT"))
 		})
 	}
 }

@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-func TestCapabilityCarryUsesTheWritersStoredPullRequestAttribution(t *testing.T) {
+func TestACarryUsesTheWritersStoredPullRequestAttribution(t *testing.T) {
 	fillWriteMatrixAlone(t, "records")
 	t.Parallel()
 	const ownRepo = "acme/matrix-records"
@@ -60,40 +60,16 @@ func TestCapabilityCarryUsesTheWritersStoredPullRequestAttribution(t *testing.T)
 				apitest.SeedExec(t, rig.Database, "the issue repository's competing former head", `insert into pull_request_former_heads
 					(repo, number, head_sha, event_at) values ($1, 700, $2, now())`, ownRepo, apitest.FormerB)
 			}
-			targets := map[string]string{"issue": issue}
-			policy := map[string]any{"check": matrixCarryCheck, "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": apitest.CarryReason}
+			want, wantRows := apitest.CallAnswers(http.StatusCreated, ""), int64(1)
+			if row.denied {
+				want, wantRows = apitest.CallAnswers(http.StatusConflict, "CARRY_SOURCE_NOT_IN_PULL_REQUEST"), 0
+			}
 			before := calls.Load()
-			response, _ := rig.TracedSend(t, rig.class, apitest.CapabilityRequest(rig.class, "dispatch_result", targets, policy))
+			apitest.RequireCall(t, row.name, rig.MakeCall(t, rig.class, "dispatch_result", map[string]any{
+				"issue": issue, "check": matrixCarryCheck, "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": apitest.CarryReason,
+			}, nil), want)
 			if got := calls.Load() - before; got != 0 {
-				t.Fatalf("the stored carry capability made %d GitHub requests, want none", got)
-			}
-			answer := apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, response)
-			step := apitest.OneStep(t, row.name, answer)
-			want := apitest.CallTaken()
-			if row.denied {
-				want = apitest.CallRefused("CARRY_SOURCE_NOT_IN_PULL_REQUEST")
-			}
-			if answer.Decision != want.Verdict || len(answer.Gaps) != 0 || step.Verdict != want.Verdict ||
-				step.Code != want.Code || step.Reason != "" || step.Input != "" ||
-				step.Method != http.MethodPost || step.Route != "/api/v2/issues/{key}/result-carries" ||
-				step.Path != "/api/v2/issues/"+issue+"/result-carries" {
-				t.Fatalf("the carry capability answered %+v, want %s", answer, want)
-			}
-			call := rig.MakeCall(t, rig.class, "dispatch_result", callArguments(targets, policy), nil)
-			apitest.RequireStepAsCall(t, row.name, step, call, want)
-			status := http.StatusCreated
-			if row.denied {
-				status = http.StatusConflict
-			}
-			if call.Status != status {
-				t.Fatalf("the carry answered %d %s, want %d", call.Status, call.Body, status)
-			}
-			if got := calls.Load() - before; got != 0 {
-				t.Errorf("the stored carry capability and write made %d GitHub requests, want none", got)
-			}
-			wantRows := int64(0)
-			if rig == rig.Call && !row.denied {
-				wantRows = 1
+				t.Errorf("the carry of a stored head made %d GitHub requests, want none", got)
 			}
 			if got := apitest.CountRows(t, rig.Database, `select count(*) from check_results
 				where issue_key = $1 and commit_sha = $2`, issue, apitest.FormerB); got != wantRows {

@@ -81,6 +81,8 @@ const InvocationStateRecoveredForTest = invocationStateRecovered
 
 func LayerJudgementMarkedForTest(v *layerJudgement) context.Context { return v.marked }
 
+func LayerJudgementUndecidedForTest(v *layerJudgement) bool { return v.undecided }
+
 var LiveSocketPathForTest = liveSocketPath
 
 func NewAskKitForTest(f AskKitFieldsForTest) *core.AskKit {

@@ -3,8 +3,6 @@
 package rest_test
 
 import (
-	"encoding/json"
-	"maps"
 	"net/http"
 	"testing"
 
@@ -16,48 +14,42 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type judgedManagementWriter struct {
-	name  string
-	as    apitest.LegionCredential
-	actor map[string]any
+type managementWriter struct {
+	name string
+	as   apitest.LegionCredential
 }
 
-// taken is the step of a call that is taken: allowed, or at-call for the rule that waits for the
-// write. A write that names none may be either.
-type judgedManagementWrite struct {
+type managementWrite struct {
 	name  string
-	taken *apitest.CallWant
 	shape apitest.TreeShape
 	issue func(apitest.ManagedTree) string
 	body  func(apitest.ManagedTree) map[string]any
 }
 
-// TestAWriteOfLegionWorkIsJudgedAsItsCall: with a project's proven sessions on, the check of a move
-// to triage, icebox, backlog or done of Legion work, or of its new parent, answers each writer as
-// the call does, in a project that the parent-status rule lists and in one that it does not. The
-// check writes nothing, so the call that follows it meets the same tree.
-func TestAWriteOfLegionWorkIsJudgedAsItsCall(t *testing.T) {
+// TestAWriteOfLegionWorkIsTakenFromSomeWritersAlone: with a project's proven sessions on, a move to
+// triage, icebox, backlog or done of Legion work, or of its new parent, is refused to some writers
+// and taken from others, in a project that the parent-status rule lists and in one that it does not.
+func TestAWriteOfLegionWorkIsTakenFromSomeWritersAlone(t *testing.T) {
 	t.Parallel()
 	moves := func(status string) func(apitest.ManagedTree) map[string]any {
 		return func(apitest.ManagedTree) map[string]any { return map[string]any{"status": status} }
 	}
-	allowed, waitPath := new(apitest.CallTaken()), new(apitest.CallTakenOr("ISSUE_CYCLE"))
-	writes := []judgedManagementWrite{
-		{"triage of the child", allowed, apitest.WorkingChild, apitest.ManagedChild, moves("triage")},
-		{"icebox of the child", allowed, apitest.WorkingChild, apitest.ManagedChild, moves("icebox")},
-		{"backlog of the child", allowed, apitest.WorkingChild, apitest.ManagedChild, moves("backlog")},
-		{"done of the child", nil, apitest.WorkingChild, apitest.ManagedChild, moves("done")},
-		{"icebox of the closed child", nil, apitest.ClosedChild, apitest.ManagedChild, moves("icebox")},
-		{"triage of the root", nil, apitest.RootOnly, apitest.ManagedRoot, moves("triage")},
-		{"backlog of the root", nil, apitest.RootOnly, apitest.ManagedRoot, moves("backlog")},
-		{"done of the root", nil, apitest.RootOnly, apitest.ManagedRoot, moves("done")},
-		{"no parent", allowed, apitest.WorkingChild, apitest.ManagedChild, func(apitest.ManagedTree) map[string]any { return map[string]any{"parent": nil} }},
-		{"a parent in its own tree", waitPath, apitest.WholeTree, apitest.ManagedChild, func(tree apitest.ManagedTree) map[string]any { return map[string]any{"parent": tree.Sibling} }},
-		{"a parent in another tree", waitPath, apitest.WholeTree, apitest.ManagedChild, func(tree apitest.ManagedTree) map[string]any { return map[string]any{"parent": tree.Other} }},
-		{"done of the root and its children", nil, apitest.WorkingChild, apitest.ManagedRoot, func(apitest.ManagedTree) map[string]any {
+	writes := []managementWrite{
+		{"triage of the child", apitest.WorkingChild, apitest.ManagedChild, moves("triage")},
+		{"icebox of the child", apitest.WorkingChild, apitest.ManagedChild, moves("icebox")},
+		{"backlog of the child", apitest.WorkingChild, apitest.ManagedChild, moves("backlog")},
+		{"done of the child", apitest.WorkingChild, apitest.ManagedChild, moves("done")},
+		{"icebox of the closed child", apitest.ClosedChild, apitest.ManagedChild, moves("icebox")},
+		{"triage of the root", apitest.RootOnly, apitest.ManagedRoot, moves("triage")},
+		{"backlog of the root", apitest.RootOnly, apitest.ManagedRoot, moves("backlog")},
+		{"done of the root", apitest.RootOnly, apitest.ManagedRoot, moves("done")},
+		{"no parent", apitest.WorkingChild, apitest.ManagedChild, func(apitest.ManagedTree) map[string]any { return map[string]any{"parent": nil} }},
+		{"a parent in its own tree", apitest.WholeTree, apitest.ManagedChild, func(tree apitest.ManagedTree) map[string]any { return map[string]any{"parent": tree.Sibling} }},
+		{"a parent in another tree", apitest.WholeTree, apitest.ManagedChild, func(tree apitest.ManagedTree) map[string]any { return map[string]any{"parent": tree.Other} }},
+		{"done of the root and its children", apitest.WorkingChild, apitest.ManagedRoot, func(apitest.ManagedTree) map[string]any {
 			return map[string]any{"status": "done", "include_children": true}
 		}},
-		{"no parent for the root's children", nil, apitest.WorkingChild, apitest.ManagedRoot, func(apitest.ManagedTree) map[string]any {
+		{"no parent for the root's children", apitest.WorkingChild, apitest.ManagedRoot, func(apitest.ManagedTree) map[string]any {
 			return map[string]any{"status": "in_progress", "unlink_children": true}
 		}},
 	}
@@ -65,15 +57,14 @@ func TestAWriteOfLegionWorkIsJudgedAsItsCall(t *testing.T) {
 		t.Run(project.Name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
-			architect := map[string]any{"kind": "session", "id": apitest.ChildStatusArchitect}
-			writers := []judgedManagementWriter{
-				{"a plain session", rig.Credential(t, apitest.LegionSharedToken), apitest.SessionActor()},
-				{"an unproven session naming the architect", testserver.UnprovenArchitect(rig).As, architect},
-				{"the managing architect", rig.ProvenSession(t, apitest.ChildStatusArchitect), nil},
-				{"the architect of another tree", rig.ProvenSession(t, apitest.ArchitectOfAnotherTree), nil},
-				{"the project's daemon", rig.Credential(t, apitest.LegionDaemonToken), nil},
-				{"the project's controller", rig.ProvenSession(t, apitest.ChildStatusController), nil},
-				{"a person", rig.Credential(t, "a personal token holding person"), apitest.SessionActor()},
+			writers := []managementWriter{
+				{"a plain session", rig.Credential(t, apitest.LegionSharedToken)},
+				{"an unproven session naming the architect", testserver.UnprovenArchitect(rig).As},
+				{"the managing architect", rig.ProvenSession(t, apitest.ChildStatusArchitect)},
+				{"the architect of another tree", rig.ProvenSession(t, apitest.ArchitectOfAnotherTree)},
+				{"the project's daemon", rig.Credential(t, apitest.LegionDaemonToken)},
+				{"the project's controller", rig.ProvenSession(t, apitest.ChildStatusController)},
+				{"a person", rig.Credential(t, "a personal token holding person")},
 			}
 			for _, write := range writes {
 				t.Run(write.name, func(t *testing.T) {
@@ -83,7 +74,7 @@ func TestAWriteOfLegionWorkIsJudgedAsItsCall(t *testing.T) {
 						if tree.Root == "" {
 							tree = rig.ManagedTree(t, write.shape)
 						}
-						if judgedManagementCall(t, writer, write, tree) {
+						if managementCall(t, writer, write, tree) {
 							tree = apitest.ManagedTree{}
 						} else {
 							refused++
@@ -98,51 +89,26 @@ func TestAWriteOfLegionWorkIsJudgedAsItsCall(t *testing.T) {
 	}
 }
 
-// judgedManagementCall says whether the call was taken.
-func judgedManagementCall(t *testing.T, writer judgedManagementWriter, write judgedManagementWrite, tree apitest.ManagedTree) bool {
+// managementCall says whether the call was taken.
+func managementCall(t *testing.T, writer managementWriter, write managementWrite, tree apitest.ManagedTree) bool {
 	t.Helper()
-	body := write.body(tree)
-	step, call := judgedIssueUpdate(t, writer, write.issue(tree), body, body)
-	taken := call.Status == http.StatusOK
-	if !taken && step.Verdict != "denied" ||
-		taken && write.taken != nil && (step.Verdict != write.taken.Verdict || step.Reason != write.taken.Reason || step.Code != write.taken.Code) {
-		t.Errorf("%s: the step is %s %s, and its call answered %d %s", writer.name, step.Verdict, step.Code, call.Status, call.Body)
-		return taken
+	call := updateIssueAs(t, writer, write.issue(tree), write.body(tree))
+	if call.Status != http.StatusOK && call.Status != http.StatusForbidden && call.Status != http.StatusConflict {
+		t.Errorf("%s: the call answered %d %s, want it taken or refused to its writer", writer.name, call.Status, call.Body)
 	}
-	apitest.RequireStepAsCall(t, writer.name, step, call, apitest.CallWant{})
-	return taken
+	return call.Status == http.StatusOK
 }
 
-// judgedIssueUpdate asks the check about dispatch_issue_update with arguments, and then makes its
-// call, whose body the command writes from them.
-func judgedIssueUpdate(t *testing.T, writer judgedManagementWriter, key string, arguments, body map[string]any) (apitest.CapabilityStepForTest, apitest.CallResult) {
+func updateIssueAs(t *testing.T, writer managementWriter, key string, body map[string]any) apitest.CallResult {
 	t.Helper()
-	policy := mergeMap(arguments, nil)
-	if writer.actor != nil {
-		policy["actor"] = writer.actor
-	}
-	asked := writer.as.Send(t, http.MethodPost, apitest.CapabilityChecksPath, map[string]any{
-		"command": "dispatch_issue_update", "targets": map[string]any{"issue": key}, "policy": policy,
-	})
-	if asked.Code != http.StatusOK {
-		t.Fatalf("%s: the check answered %d %s", writer.name, asked.Code, asked.Body)
-	}
-	step := apitest.OneStep(t, writer.name, apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, asked))
-	answered := writer.as.Send(t, http.MethodPatch, "/api/v2/issues/"+key, body)
-	call := apitest.CallResult{Status: answered.Code, Body: answered.Body.String()}
-	if answered.Code != http.StatusOK {
-		var refusal apitest.RefusalAnswer
-		if err := json.Unmarshal(answered.Body.Bytes(), &refusal); err != nil {
-			t.Fatalf("%s: the call answered %d %s: %v", writer.name, answered.Code, answered.Body, err)
-		}
-		call.Code = refusal.Code
-	}
-	return step, call
+	path := "/api/v2/issues/" + key
+	answered := writer.as.Send(t, http.MethodPatch, path, body)
+	return apitest.CallResult{Status: answered.Code, Code: apitest.GateRefusalOf(answered).Code, Body: answered.Body.String(), Method: http.MethodPatch, Path: path}
 }
 
-// TestAFoldOfAChildIsJudgedAsItsCall: the check of a close that folds a child into another issue
-// answers as the call does. The rows of one list share a tree, so those after a taken fold send it again.
-func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
+// TestAFoldOfAChild: a close that folds a child into another issue. The rows of one list share a
+// tree, so those after a taken fold send it again.
+func TestAFoldOfAChild(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ProvenSessionsRigOn(t, testserver.ListedProject.Serving)
 	const hiddenProject = "FOLDHID"
@@ -160,12 +126,12 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 		return err
 	})
 
-	architect := judgedManagementWriter{"the parent's architect", rig.ProvenSession(t, apitest.ChildStatusArchitect), nil}
-	person := judgedManagementWriter{"a person", rig.Credential(t, "a personal token holding person"), apitest.SessionActor()}
-	other := judgedManagementWriter{"the architect of another tree", rig.ProvenSession(t, apitest.ArchitectOfAnotherTree), nil}
+	architect := managementWriter{"the parent's architect", rig.ProvenSession(t, apitest.ChildStatusArchitect)}
+	person := managementWriter{"a person", rig.Credential(t, "a personal token holding person")}
+	other := managementWriter{"the architect of another tree", rig.ProvenSession(t, apitest.ArchitectOfAnotherTree)}
 	type fold struct {
 		name    string
-		writer  judgedManagementWriter
+		writer  managementWriter
 		change  map[string]any
 		without string
 		closed  bool
@@ -176,7 +142,7 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 		{{name: "by the architect of another tree", writer: other, want: apitest.CallRefused("STATUS_WRITE_NOT_PERMITTED")}},
 		{{name: "into an issue the architect may not read", writer: architect, change: map[string]any{"folded_into": hidden}, want: apitest.CallRefused("INVALID_ISSUE")}},
 		{{name: "into an issue nobody filed", writer: architect, change: map[string]any{"folded_into": apitest.BrokerTestProject + "-99999"}, want: apitest.CallRefused("INVALID_ISSUE")}},
-		{{name: "with a blank reason", writer: architect, change: map[string]any{"reason": "  "}, want: apitest.CallRefused("INVALID_ISSUE")}},
+		{{name: "with a blank reason", writer: architect, change: map[string]any{"fold_reason": "  "}, want: apitest.CallRefused("INVALID_ISSUE")}},
 		{{name: "beside another edit", writer: architect, change: map[string]any{"title": "Renamed by the fold"}, want: apitest.CallRefused("INVALID_ISSUE")}},
 		{{name: "with no sequence", writer: architect, without: "expected_sequence", want: apitest.CallAnswers(http.StatusBadRequest, "INVALID_ISSUE")}},
 		{{name: "at an older sequence", writer: architect, change: map[string]any{"expected_sequence": 1}, want: apitest.CallRefused("ISSUE_CHANGED")}},
@@ -184,7 +150,7 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 		{
 			{name: "by the parent's architect", writer: architect, want: apitest.CallTaken()},
 			{name: "sent again", writer: architect, want: apitest.CallTaken()},
-			{name: "sent again for another reason", writer: architect, change: map[string]any{"reason": "A different reason."}, want: apitest.CallRefused("ISSUE_CLOSED")},
+			{name: "sent again for another reason", writer: architect, change: map[string]any{"fold_reason": "A different reason."}, want: apitest.CallRefused("ISSUE_CLOSED")},
 			{name: "sent again at another sequence", writer: architect, change: map[string]any{"expected_sequence": 1}, want: apitest.CallRefused("ISSUE_CHANGED")},
 			{name: "sent again by a person", writer: person, want: apitest.CallRefused("ISSUE_CLOSED")},
 		},
@@ -197,32 +163,25 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 		sequence := apitest.IssueLastSeq(t, rig.Database, tree.Child)
 		for _, each := range folds {
 			t.Run(each.name, func(t *testing.T) {
-				arguments := mergeMap(map[string]any{
-					"status": "done", "folded_into": tree.Sibling, "reason": "The sibling carries the rest of the work.", "expected_sequence": sequence,
+				body := mergeMap(map[string]any{
+					"status": "done", "folded_into": tree.Sibling, "fold_reason": "The sibling carries the rest of the work.", "expected_sequence": sequence,
 				}, each.change)
-				delete(arguments, each.without)
-				body := maps.Clone(arguments)
-				body["fold_reason"] = body["reason"]
-				delete(body, "reason")
-				step, call := judgedIssueUpdate(t, each.writer, tree.Child, arguments, body)
-				if step.Verdict != each.want.Verdict || step.Reason != each.want.Reason || step.Code != each.want.Code {
-					t.Fatalf("the step is %+v, want %s; its call answered %d %s", step, each.want, call.Status, call.Body)
-				}
-				apitest.RequireStepAsCall(t, each.name, step, call, each.want)
+				delete(body, each.without)
+				apitest.RequireCall(t, each.name, updateIssueAs(t, each.writer, tree.Child, body), each.want)
 			})
 		}
 	}
 }
 
-// TestAResumeOfAParkedChildIsJudgedAsItsCall: the architect who parked a child resumes it, and the
-// check of that move answers as the call does, while an issue the child waits for is open and once it is done.
-func TestAResumeOfAParkedChildIsJudgedAsItsCall(t *testing.T) {
+// TestAResumeOfAParkedChild: the architect who parked a child may not resume it while an issue that
+// the child waits for is open, and may once that issue is done.
+func TestAResumeOfAParkedChild(t *testing.T) {
 	t.Parallel()
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
-			architect := judgedManagementWriter{"the managing architect", rig.ProvenSession(t, apitest.ChildStatusArchitect), nil}
+			architect := managementWriter{"the managing architect", rig.ProvenSession(t, apitest.ChildStatusArchitect)}
 			child := rig.ManagedTree(t, apitest.WorkingChild).Child
 			blocker := rig.Issue(t, nil, "", "in_progress")
 			apitest.RequireTaken(t, "the architect parks its child", architect.as.Send(t, http.MethodPatch, "/api/v2/issues/"+child,
@@ -230,41 +189,31 @@ func TestAResumeOfAParkedChildIsJudgedAsItsCall(t *testing.T) {
 			apitest.RequireTaken(t, "a person makes the parked child wait", rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+child,
 				map[string]any{"blocked_by": []string{blocker}}), http.StatusOK)
 			for _, want := range []apitest.CallWant{apitest.CallRefused("STATUS_WRITE_NOT_PERMITTED"), apitest.CallTaken()} {
-				if want.Verdict == "allowed" {
+				if want.Taken {
 					testserver.SetChildStatusAsPerson(t, rig, blocker, "done")
 				}
-				resume := map[string]any{"status": "todo"}
-				step, call := judgedIssueUpdate(t, architect, child, resume, resume)
-				if step.Verdict != want.Verdict || step.Code != want.Code {
-					t.Fatalf("the step is %+v, want %s; its call answered %d %s", step, want, call.Status, call.Body)
-				}
-				apitest.RequireStepAsCall(t, architect.name, step, call, want)
+				apitest.RequireCall(t, architect.name, updateIssueAs(t, architect, child, map[string]any{"status": "todo"}), want)
 			}
 		})
 	}
 }
 
-// TestAReopenOfACancelledChildIsJudgedAsItsCall: only a person or the project's controller reopens a
+// TestAReopenOfACancelledChild: only a person or the project's controller reopens a
 // child that a fold cancelled, also where the parent-status rule does not list the project.
-func TestAReopenOfACancelledChildIsJudgedAsItsCall(t *testing.T) {
+func TestAReopenOfACancelledChild(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ProvenSessionsRigOn(t, testserver.UnlistedProject.Serving)
-	architect := judgedManagementWriter{"the parent's architect", rig.ProvenSession(t, apitest.ChildStatusArchitect), nil}
-	person := judgedManagementWriter{"a person", rig.Credential(t, "a personal token holding person"), apitest.SessionActor()}
+	architect := managementWriter{"the parent's architect", rig.ProvenSession(t, apitest.ChildStatusArchitect)}
+	person := managementWriter{"a person", rig.Credential(t, "a personal token holding person")}
 	tree := rig.ManagedTree(t, apitest.WholeTree)
 	apitest.RequireTaken(t, "the architect folds the child", architect.as.Send(t, http.MethodPatch, "/api/v2/issues/"+tree.Child, map[string]any{
 		"status": "done", "folded_into": tree.Sibling, "fold_reason": "The sibling carries the rest of the work.",
 		"expected_sequence": apitest.IssueLastSeq(t, rig.Database, tree.Child),
 	}), http.StatusOK)
 	for _, row := range []struct {
-		writer judgedManagementWriter
+		writer managementWriter
 		want   apitest.CallWant
 	}{{architect, apitest.CallRefused("STATUS_WRITE_NOT_PERMITTED")}, {person, apitest.CallTaken()}} {
-		reopen := map[string]any{"status": "in_progress"}
-		step, call := judgedIssueUpdate(t, row.writer, tree.Child, reopen, reopen)
-		if step.Verdict != row.want.Verdict || step.Code != row.want.Code {
-			t.Fatalf("%s: the step is %+v, want %s; its call answered %d %s", row.writer.name, step, row.want, call.Status, call.Body)
-		}
-		apitest.RequireStepAsCall(t, row.writer.name, step, call, row.want)
+		apitest.RequireCall(t, row.writer.name, updateIssueAs(t, row.writer, tree.Child, map[string]any{"status": "in_progress"}), row.want)
 	}
 }

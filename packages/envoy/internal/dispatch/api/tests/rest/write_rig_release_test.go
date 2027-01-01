@@ -8,7 +8,6 @@ import (
 	"weak"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -20,9 +19,8 @@ func TestAWriteRigsServerGoesWhenItsCaseEnds(t *testing.T) {
 	var served weak.Pointer[api.ServerForTest]
 	t.Run("the case", func(t *testing.T) {
 		rig := testserver.NewWriteServingRig(t, testserver.TestServerOptions{
-			Store:  storetest.OpenFilled(t, testserver.WriteFixture(t)),
-			Tracer: apitest.RequestTracer{},
-		}, true)
+			Store: storetest.OpenFilled(t, testserver.WriteFixture(t)),
+		})
 		ended, served = t, weak.Make(rig.Served)
 	})
 	testwait.Eventually(t, "the server of the ended case to be collected while its test is still held", func() bool {
