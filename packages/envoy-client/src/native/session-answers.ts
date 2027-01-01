@@ -83,8 +83,10 @@ function settle(
     outdate(turn, (attempt) => attempt.kind === "receipt" && attempt.call < call);
   const pace = turn.state.lanes[kind];
   if (!canClear) return;
-  if (!turn.state.attempts.some((attempt) => attempt.kind === kind && attempt.call > call))
-    lane(turn, kind, opened(pace, turn.now));
+  const { wait } = pace;
+  const newer = turn.state.attempts.filter((one) => one.kind === kind && one.call > call);
+  const isPauseOver = wait?.call !== undefined && !newer.some((one) => one.call === wait.call);
+  if (newer.length === 0 || isPauseOver) lane(turn, kind, opened(pace, turn.now));
   else lane(turn, kind, answered(pace, turn.now));
 }
 
@@ -369,22 +371,25 @@ function listAnswered(
 }
 
 function countNotices(turn: Turn, { notices }: ListCall, result: SessionListResult): void {
-  const { tries, newest: before } = turn.state.confirming;
-  const { saved } = turn.state.follows;
-  const isAgain = (topic: string, notice: number) =>
-    result.status === "stored" && saved.get(topic) === notice;
-  const settled = [...notices].filter(([topic, notice]) => !isAgain(topic, notice));
-  const newest = Math.max(before, ...settled.map(([, notice]) => notice));
+  const { tries, newest: before, again: known } = turn.state.confirming;
+  const isAgain = ([topic, notice]: readonly [string, number]) =>
+    notices.has(topic)
+      ? result.status === "stored" && notices.get(topic) === notice
+      : known?.has(topic) === true;
+  const again = new Set([...turn.state.follows.saved].filter(isAgain).map(([topic]) => topic));
+  const newest = Math.max(before, ...notices.values());
   if (result.status === "stored" && result.list.taken_off.size + result.added.length === 0)
     update(turn, { confirming: { tries: 0, newest } });
-  else if (newest > before || settled.length < notices.size)
+  else if (newest > before || [...notices.keys()].some((topic) => again.has(topic)))
     update(turn, {
       confirming: {
         tries: tries + 1,
         newest,
+        again,
         pace: overtaken({}, tries + 2, turn.now, turn.random),
       },
     });
+  else update(turn, { confirming: { ...turn.state.confirming, again } });
 }
 
 function owesRead(turn: Turn): void {

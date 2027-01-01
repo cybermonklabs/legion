@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type WindowTail struct {
@@ -29,8 +30,8 @@ type TailEntry struct {
 	AgainstHeld bool   `json:"against_held"`
 }
 
-func ReadWindowTail(ctx context.Context, db windowStore, repo string, caps mergewindow.QueueCaps, now time.Time) (WindowTail, error) {
-	tx, err := db.BeginTx(ctx, windowSnapshotTx)
+func ReadWindowTail(ctx context.Context, db store.Snapshots, repo string, caps mergewindow.QueueCaps, now time.Time) (WindowTail, error) {
+	tx, err := db.Snapshot(ctx)
 	if err != nil {
 		return WindowTail{}, fmt.Errorf("open the read-only transaction: %w", err)
 	}

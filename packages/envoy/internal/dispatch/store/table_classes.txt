@@ -20,6 +20,7 @@
 # repositories (with deliveries, workflows, references and priorities) and operations.
 access_group_members none issues
 access_groups none issues
+access_losses server issues
 agent_read_tokens none issues
 agent_sessions owned content
 agent_tokens server issues
@@ -384,6 +385,7 @@ search_items server content
 search_items_bm25_terms server content
 search_items_bm25_terms_fill server content
 search_items_queue server content
+search_items_unwritten server content
 search_opened_hits link content
 search_records link content
 search_term_queue server content

@@ -14,6 +14,10 @@ func (e *Evaluator) PassSnapshot(ctx context.Context, repo string, now time.Time
 	return e.snapshot(ctx, repo, now)
 }
 
+func (e *Evaluator) Pass(ctx context.Context) time.Time {
+	return e.PassUnder(ctx, e.Pool, 2*time.Second)
+}
+
 var (
 	FingerprintOf = fingerprintOf
 	AdmissionLog  = admissionLog
@@ -33,15 +37,6 @@ func AddBotRefusal(t testing.TB, refusal BotRefusal, holds func(PullRequest) boo
 		holds   func(PullRequest) bool
 	}{refusal, holds})
 	t.Cleanup(func() { botRefusals = kept })
-}
-
-// EvaluateJudged is Evaluate without render's publication of a base-settled run as a conflict
-// with the default branch (window.judgedOnly): the verdicts and admissions the window judged, for
-// the tests that compare them with what it publishes.
-func EvaluateJudged(s Snapshot, a Answers) Evaluation {
-	w := newWindow(s)
-	w.judgedOnly = true
-	return w.evaluate(a)
 }
 
 // ConfirmedHoldersForTest returns the holders proved beside unread facts in the judgment.

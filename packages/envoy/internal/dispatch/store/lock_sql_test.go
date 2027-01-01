@@ -62,7 +62,7 @@ func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 		}
 	}
 	for _, sql := range []string{
-		ownerLock, PullRequestHeadLock, PullRequestHeadsLock, PullRequestHeadRowsLock, SessionOwnersLock,
+		ownerLock, PullRequestHeadsLock, PullRequestHeadRowsLock, SessionOwnersLock,
 		`select pg_catalog.pg_advisory_lock($1)`,
 		`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1))`,
 		`select locked_key from public.owner_lock('exclusive', $1, $2::pg_catalog.text[], 0, 0) as owner_lock`,
@@ -188,6 +188,26 @@ func TestLockSQLRecognitionKeepsItsTokenAndDepthBounds(t *testing.T) {
 			`1` + strings.Repeat(")", row.nested) + `)`
 		if got := mayDependOnRelation(sql); got != row.depends {
 			t.Errorf("the depth-%d scalar expression requires a split=%t, want %t", row.nested+1, got, row.depends)
+		}
+	}
+}
+
+func TestAPullRequestHasOneLockWhateverTheSpellingOfItsRepository(t *testing.T) {
+	t.Parallel()
+	const capitals, small, number = "Acme/Widgets", "acme/widgets", 501
+	if PullRequestHeadLockOf(capitals, number) != PullRequestHeadLockOf(small, number) {
+		t.Errorf("%s and %s have two locks in the queue: %+v and %+v", capitals, small, PullRequestHeadLockOf(capitals, number), PullRequestHeadLockOf(small, number))
+	}
+	database := openTestStore(t)
+	for _, repo := range []string{capitals, small} {
+		var inOne bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select (select `+PullRequestHeadLockKey+` from (values ($2::bigint)) as pr(number)) = (select `+
+			strings.ReplaceAll(PullRequestHeadAdvisoryKey, "$1", "$3::text")+`)`, repo, number, PullRequestHeadLockArg(repo, number)).Scan(&inOne); err != nil {
+			t.Fatalf("read the keys of %s#%d: %v", repo, number, err)
+		}
+		if !inOne {
+			t.Errorf("a list of heads and a single head of %s#%d take two different locks", repo, number)
 		}
 	}
 }

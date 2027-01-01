@@ -662,7 +662,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		// Before the reservation: once launch 1 is saved, a later pass reads the attempt as launched and only
 		// repeats the old failure.
 		if exists && newAttempt {
-			if err := m.TakeNewTaskAttempt(ctx); err != nil {
+			position, err := w.bootStore.TaskTakePosition(ctx, snapshot.Issue, slot.Key, attempt.TeamRun, attempt.ID)
+			if err != nil {
+				return err
+			}
+			if err := m.TakeNewTaskAttempt(ctx, position); err != nil {
 				return err
 			}
 		}
@@ -1943,6 +1947,9 @@ func (w *workflowRuntime) issueStoppedBetween(ctx context.Context, issue string,
 
 func (w *workflowRuntime) releaseTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team, releaseID string) error {
 	if slot.ClosedAt == nil {
+		if slot.Cancelled {
+			return nil
+		}
 		closed, err := client.CloseTaskRelease(ctx, snapshot.Issue, slot.Key, dispatch.TaskReleaseClose{
 			TeamRun: team, Attempt: slot.Attempt, ReleaseID: releaseID,
 		})

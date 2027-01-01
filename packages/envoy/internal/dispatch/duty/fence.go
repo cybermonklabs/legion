@@ -91,45 +91,54 @@ func BeginFenced(ctx context.Context, db Writer, options pgx.TxOptions) (pgx.Tx,
 	if err != nil {
 		return nil, err
 	}
-	held := fencesOf(ctx)
-	if len(held) == 0 {
-		return tx, nil
-	}
-	names := make([]string, len(held))
-	idle := held[0].idle
-	for i, fence := range held {
-		names[i] = fence.name
-		idle = min(idle, fence.idle)
-	}
-	generations := map[string]int64{}
-	rows, err := tx.Query(ctx, `
-		select name, generation, set_config('idle_in_transaction_session_timeout', $2, true)
-		from duty_lease_generations where name = any($1::text[]) order by name for share`,
-		names, strconv.FormatInt(idle.Milliseconds(), 10))
-	if err == nil {
-		var name string
-		var generation int64
-		_, err = pgx.ForEachRow(rows, []any{&name, &generation, nil}, func() error {
-			generations[name] = generation
-			return nil
-		})
-	}
-	if err != nil {
+	if err := CheckFence(ctx, tx); err != nil {
 		rollback(ctx, tx)
-		return nil, fmt.Errorf("read the generations of the leases %v: %w", names, err)
-	}
-	var moved error
-	for _, fence := range held {
-		if generation, found := generations[fence.name]; !found || generation != fence.generation {
-			fence.end(ErrFenced)
-			moved = cmp.Or(moved, fmt.Errorf("%w: %s is at %d, this holder's is %d", ErrFenced, fence.name, generation, fence.generation))
-		}
-	}
-	if moved != nil {
-		rollback(ctx, tx)
-		return nil, moved
+		return nil, err
 	}
 	return tx, nil
+}
+
+type rowLocker interface {
+	LockRow(ctx context.Context, sql string, args []any, dest ...any) error
+}
+
+const readGeneration = `
+	select generation, set_config('idle_in_transaction_session_timeout', $2, true)
+	from duty_lease_generations where name = $1 for share`
+
+// CheckFence is BeginFenced's check for a transaction that is open already: it holds the generation
+// of each fence that ctx carries to the end of tx, in name order, or answers ErrFenced and ends the
+// context of each fence whose generation moved. A caller whose check fails rolls tx back.
+func CheckFence(ctx context.Context, tx pgx.Tx) error {
+	held := slices.SortedFunc(slices.Values(fencesOf(ctx)), func(a, b heldFence) int { return cmp.Compare(a.name, b.name) })
+	if len(held) == 0 {
+		return nil
+	}
+	idle := held[0].idle
+	for _, fence := range held {
+		idle = min(idle, fence.idle)
+	}
+	locker, locks := tx.(rowLocker)
+	var moved error
+	for _, fence := range held {
+		var generation int64
+		args := []any{fence.name, strconv.FormatInt(idle.Milliseconds(), 10)}
+		var err error
+		if locks {
+			err = locker.LockRow(ctx, readGeneration, args, &generation, nil)
+		} else {
+			err = tx.QueryRow(ctx, readGeneration, args...).Scan(&generation, nil)
+		}
+		if err == nil && generation == fence.generation {
+			continue
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("read the generation of the lease %s: %w", fence.name, err)
+		}
+		fence.end(ErrFenced)
+		moved = cmp.Or(moved, fmt.Errorf("%w: %s is at %d, this holder's is %d", ErrFenced, fence.name, generation, fence.generation))
+	}
+	return moved
 }
 
 // WriteFenced runs write in a transaction BeginFenced opens with options, and commits it where

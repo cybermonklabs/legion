@@ -406,7 +406,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 		return locks, rows.Err()
 	}
-	controlLocks, err := readRelationLocks(int32(control.Conn().PgConn().PID()))
+	controlLocks, err := readRelationLocks(int32(BackendPID(control)))
 	if err != nil {
 		t.Fatal(err)
 	}

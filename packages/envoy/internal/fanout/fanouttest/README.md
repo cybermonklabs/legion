@@ -143,7 +143,7 @@ With `-steady-p99=<time>` the servers start only after one whole minute in which
 
 `-lead=<server>` gives one server, `n1` to `n3`, the lead of the log, the mailboxes and fan-out's bucket before anything is written. Before the first message `pace run` looks again. It plays nothing where that server lacks a lead. A lead that moves during the play gives no result, but a lost or doubled copy stays a miss. With or without the flag the record says who led each stream and since when: once the streams were made, before the first message, at the window's start and after the replica's end. It also names the server of each slice's reader of the log.
 Nor does it play anything where a server started again since the run began, since such a server reads the old blocks of filled stores anew.
-Servers on other machines than the loader get no play either where their clocks can differ by more than 20 ms just before the first message.
+Servers on other machines than the loader get no play either where their clocks can differ by more than `-steady-clocks` allows, 20 ms unless it is set, just before the first message.
 
 - `TestNoPlayStartsWithoutItsLeads` fails under `faults/play-without-its-leads.patch`.
 - `TestNoPlayStartsOnceAServerRestarted` fails under `faults/play-after-a-restart.patch`.
@@ -228,12 +228,13 @@ A slice waits them out: it asks again after a pause that grows from 10 to 250 ms
 - After each wait the slice reads its owner's key at the leader, and writes only if its own process stands there. After a refused row, place or mark it does the same. A slice that lost its claim writes nothing more. A slice renews its own claim only between its writes under it, since the new number would refuse them.
 - A refused row's number is read before the owner's key. So a new owner that takes the slice in between and writes the row makes the late write a refused one; if it has not written the row yet, its own next write is refused, and it reads the row again.
 - After a place or a mark without an answer the slice first writes its owner's key anew. The old write then can no longer land on a later one.
-- The record has each slice's `notes` with their times: each wait with its kind and length, each request that ended at its limit, each new start of a log reader and each unknown error. `owner_reads` counts the reads of the owner's key. The summary has one line of their numbers.
+- The record has each slice's `notes` with their times: each wait with its kind and length, each request that ended at its limit, each new start of a log reader and each unknown error. `owner_reads` counts the reads of the owner's key. The summary has one line of their numbers. The waits before the replica's first message are in none of them: it asks again there too, for its streams, its bucket, its claims and its readers.
 
 A copy that is late because of such a wait counts as late.
 
 - `TestAReplicaGoesOnAfterAServerIsKilled` kills the server that leads the metadata, and the one that leads the three stores.
   Nobody else writes to its log, so a number that the log refuses shows that an earlier try is stored. Each store elects its new leader by itself, so which writes meet the gap differs from run to run.
+- `TestAReplicaTakesASliceAndOpensItsLogOnceTheServersAnswer` fails under `faults/slice-asked-for-once.patch`.
 - `TestAWriteIsSentAgainForAsLongAsNoServerAnswers` fails under `faults/missing-answer-counts.patch`.
 - `TestALateWriteCannotUndoANewerOne` fails under `faults/mark-under-the-old-claim.patch`.
 - `TestAnOldOwnerWritesNoRowOverTheNewOwners` fails under `faults/claim-not-looked-at.patch`.

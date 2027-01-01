@@ -52,7 +52,7 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 		`create index below_threshold_cosine on freeze_inventory.below_threshold
 			using hnsw (embedding vector_cosine_ops)`,
 	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+		if err := storetest.RunScript(ctx, database.Pool, statement); err != nil {
 			t.Fatalf("stage the HNSW inventory fixture: %v", err)
 		}
 	}
