@@ -555,7 +555,106 @@ func TestARunThatAContinuedImportBroughtIsItsOldRecordAtAPastTime(t *testing.T) 
 	if len(then) != 2 || then[1].(map[string]any)["id"] != again || then[1].(map[string]any)["attempt"] != float64(2) {
 		t.Fatalf("after the task is taken again the runs are %v, want %s as the second attempt", then, again)
 	}
-	requireRunsOfThen(t, then, runs(rig.Issue.Key, cutNow()), map[string][]string{again: {"result"}})
+	if result := then[0].(map[string]any)["result"]; result != "stopped" {
+		t.Errorf("the continued run that its task let go has the result %q, want stopped", result)
+	}
+	requireRunsOfThen(t, then, runs(rig.Issue.Key, cutNow()), map[string][]string{run: {"result"}, again: {"result"}})
+}
+
+func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
+	t.Parallel()
+	type answer = map[string]any
+	rig := testserver.NewTaskWorkflowRig(t)
+	runs, cutNow := runsAndCutsOf(t, rig.RouteTour)
+	const session = "session-0123456789abcdef"
+	worker := rig.Worker(t, session)
+	continued := testserver.PrepareTaskContinuation(t, rig, worker.Token, testserver.TesterWithEmptyPlan)
+	id := continued.Attempt["id"].(string)
+	launch := continued.Attempt["launches"].([]map[string]any)[0]
+	launch["placement"].(map[string]any)["repository"] = apitest.SettlementRepo
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, continued.Body(continued.Attempt)),
+		continued.Import, continued.Plan, 1)
+	runOf := func(what string, records []any) answer {
+		t.Helper()
+		for _, record := range records {
+			if run := record.(answer); run["id"] == id {
+				return run
+			}
+		}
+		t.Fatalf("%s holds no run %s: %v", what, id, records)
+		return nil
+	}
+	stepsOf := func(tasks []any) (steps []any) {
+		for _, task := range tasks {
+			steps = append(steps, task.(answer)["steps"].([]any)...)
+		}
+		return steps
+	}
+	reads := map[string]func() answer{
+		"the runs": func() answer { return runOf("the runs", runs(rig.Issue.Key, "")) },
+		"the steps of /api/v1": func() answer {
+			return runOf("the steps of /api/v1", stepsOf(readAs[answer](t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key+"/steps", "alice")["tasks"].([]any)))
+		},
+		"the steps of /api/v2": func() answer {
+			return runOf("the steps of /api/v2", readAs[answer](t, rig.Handler, "/api/v2/issues/"+rig.Issue.Key+"/steps", "alice")["items"].([]any))
+		},
+		"the list with its steps": func() answer {
+			for _, item := range readAs[answer](t, rig.Handler, "/api/v2/issues?include=steps&limit=20", "alice")["items"].([]any) {
+				if issue := item.(answer); issue["key"] == rig.Issue.Key {
+					return runOf("the list with its steps", issue["steps"].([]any))
+				}
+			}
+			t.Fatalf("the list holds no issue %s", rig.Issue.Key)
+			return nil
+		},
+	}
+	before := map[string]answer{}
+	for name, read := range reads {
+		before[name] = read()
+		if before[name]["result"] != "" || before[name]["ended_at"] != nil {
+			t.Errorf("%s: the continued run has the result %v and the end %v before its report, want neither", name, before[name]["result"], before[name]["ended_at"])
+		}
+	}
+	then, unreported := runs(rig.Issue.Key, ""), cutNow()
+	failTheCheckAt(t, rig, apitest.SettlementRepo, apitest.TaskWorkflowHead)
+	reported := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "report the continued run", rig.Submit(t, id, launch["binding_id"].(string), worker,
+		report.Facts{Summary: "Tested to the end", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: `{"tested":"HEAD"}`}), http.StatusOK))
+
+	for name, read := range reads {
+		got, want := read(), before[name]
+		want["result"], want["report"], want["end_commit"] = "failed", reported.HandoffID, apitest.TaskWorkflowHead
+		want["session"] = session
+		if got["ended_at"] == nil {
+			t.Errorf("%s: the continued run has no end after its report", name)
+		}
+		want["ended_at"] = got["ended_at"]
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: the continued run is %v after its report, want %v", name, got, want)
+		}
+	}
+	requireRunsOfThen(t, then, runs(rig.Issue.Key, unreported), nil)
+	now, undated := runs(rig.Issue.Key, ""), map[string][]string{}
+	for _, run := range now {
+		undated[run.(answer)["id"].(string)] = []string{"result"}
+	}
+	requireRunsOfThen(t, now, runs(rig.Issue.Key, cutNow()), undated)
+}
+
+func failTheCheckAt(t *testing.T, rig testserver.TaskWorkflowRig, repo, head string) {
+	t.Helper()
+	if _, err := rig.Database.Pool.Exec(t.Context(), `
+		with state as (
+			insert into check_states (issue_key, repo, head_sha, check_block_id, check_artifact_id, check_version, state, reason, roles, event_seq)
+			values ($1, $2, $3, 'proof', $4, 1, 'no', 'fail', '{tester}', 1)
+		), serial as (
+			insert into check_state_serials (issue_key, serial, verification_serial) values ($1, 1, 1)
+			on conflict (issue_key) do update set serial = excluded.serial, verification_serial = excluded.verification_serial
+		)
+		insert into check_state_sets (issue_key, repo, head_sha, check_artifact_id, checks, event_seq, verification_serial)
+		values ($1, $2, $3, $4, '{proof}', 1, 1)
+	`, rig.Issue.Key, repo, head, rig.Issue.Document); err != nil {
+		t.Fatalf("store a failed check at %s: %v", head, err)
+	}
 }
 
 func TestTheTakenRunsOfAnIssueAtAPastTimeNameWhatNoRecordGives(t *testing.T) {

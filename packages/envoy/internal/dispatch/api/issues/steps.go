@@ -581,6 +581,7 @@ func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (mod
 	if err != nil {
 		return model.IssueSteps{}, err
 	}
+	steps, _ = workflowstore.WithNativeEnds(steps, native)
 	read := IssueStepTasks(key, versions, steps)
 	if len(native) != 0 {
 		recorded := make(map[string]bool, len(steps))
@@ -642,6 +643,9 @@ func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string,
 	}
 	runs, err := workflowstore.IssuesFirstStepReads(ctx, q, keys, planned, limit, counts, visibleProjects)
 	if err != nil {
+		return nil, err
+	}
+	if err := nativeReader.WithEnds(ctx, q, runs); err != nil {
 		return nil, err
 	}
 	tasksByIssue := make(map[string][]model.StepTask, len(keys))

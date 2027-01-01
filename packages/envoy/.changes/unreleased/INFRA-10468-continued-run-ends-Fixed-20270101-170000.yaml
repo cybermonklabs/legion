@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A step that an import moved to the new workflow while it ran now ends. Before, the new workflow alone held its end, and the issue's runs and steps showed the step as running for ever.
+  - `GET /api/v2/issues/{key}/runs`, the two reads of an issue's steps, `step-tasks` and the issue lists with `include=steps` give the step its end, its result, its report and its commits once Dispatch accepted the report.
+  - A step whose task is let go reads `stopped`.
+time: 2027-01-01T17:00:00Z
+custom:
+  Issue: INFRA-10468
