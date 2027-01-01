@@ -380,6 +380,8 @@ The keyword-history fill's lease-pool reservations keep a batch from waiting beh
 
 A row of `search_text_versions` stores when its version stopped holding (`ended_at`), so that a search at a past time does not look for a newer version of each text that it finds.
 Write that table only in a transaction that holds the row of `search_text_versions_fill` for update: the trigger that writes the ends does not see a version that another transaction has not committed, and would leave two versions of one text open.
+A message can become the comment with its id: the rows of both kinds with that id are then the versions of one text, and the trigger ends them together.
+An end never moves later, so a second trigger keeps the stored end where a write would set a later one, as the fill's write of the ends does for such a text, because it reads one kind at a time.
 The fill writes the ends of the rows stored before the column in batches, and then sets `ends_written`; until then a search looks for the newer version.
 That fill rests after each batch until the cluster's write-ahead log is back at `DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND`, because a row that leaves its page writes each of its words to the word index again.
 After a batch that gave way or ran out of its time, the rest does not count the log that the batch wrote.
@@ -620,7 +622,7 @@ Nor is a search of a bare run ID, one number of at least 10 digits with no kind 
 A word such as `SAIL 1`, `sail1`, `sha256` or `phase 2` is no key, and neither is `SHA-256` where no project `SHA` exists or `PRIV-1` for a caller who cannot read `PRIV`: a project hidden from the caller reads as one that does not exist.
 An issue search (`kind=issue` alone) is the exception: there `SAIL 1` and `sail1` name the issue `SAIL-1`, as `SAIL-1` does, when its caller can read `SAIL`, and the search answers from that key before the reranker is asked, so it is not reranked either.
 The statement that reads the search's query tests the keys' projects, and only for a search that could be reranked and whose every word has a key's form, so that test adds no statement of its own; its time counts in the request's access time.
-Where it finds a key whose project the caller cannot read, the transaction that answers the search sends one more small statement, which tests the keys' projects again as that transaction sees them: a project given to the caller between the two reads makes the search one of keys alone, and it is not reranked.
+Where it finds a key whose project the caller cannot read, the transaction that answers the search sends one more small statement, which tests the keys' projects again as that transaction sees them, and whose time counts in the request's access time too: a project given to the caller between the two reads makes the search one of keys alone, and it is not reranked.
 Hits that score alike are ordered by recency and id, so that consecutive offsets walk one ranking once while neither the corpus nor its ranking changes.
 A reranked search is the exception: each page makes its own reranker call, so when one call fails or orders the hits otherwise, an item can stand on two pages or on none.
 A page that another reading answers, such as keywords alone, has another ranking, so a hit can repeat or be missed between it and the next.

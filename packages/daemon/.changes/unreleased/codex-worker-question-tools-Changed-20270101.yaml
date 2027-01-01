@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Legion starts its Codex worker with `tools.experimental_request_user_input` off, so the model is no
+  longer offered `request_user_input` and `request_user_input_async`. The worker asks a person with
+  `dispatch ask` alone.
+time: 2027-01-01T16:05:42Z
+custom:
+  Issue: LINUX-2501

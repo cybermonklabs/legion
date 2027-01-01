@@ -373,6 +373,10 @@ func TestACorrectedReportCountsOnceAtBothItsAddresses(t *testing.T) {
 			if receipt == returned.ID {
 				t.Errorf("the correction answered the receipt %s of the report that it corrects, want its own", receipt)
 			}
+			newest := rig.Serve(callers.send(t, http.MethodGet, http.MethodGet, worker, nil, "")(core.InternalPrefix + reports + "/latest"))
+			if read := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "read the newest report", newest, http.StatusOK)).ID; read != receipt {
+				t.Errorf("latest answered the receipt %s of a run whose newest report is the correction %s", read, receipt)
+			}
 			if stored := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports where issue_key = $1 and run_id = $2 and after_receipt = $3`, rig.Issue.Key, run, returned.ID); stored != 1 {
 				t.Errorf("the repeats left %d receipts of the correction, want one", stored)
 			}

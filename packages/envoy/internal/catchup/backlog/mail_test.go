@@ -11,7 +11,7 @@ import (
 func TestPageKeepsOriginalFirstOnResend(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1000, 0)
-	m := New[fullText](0, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](0, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("first")
 	var pages []Answer[fullText]
 	answer := func(page Answer[fullText]) { pages = append(pages, page) }
@@ -39,7 +39,7 @@ func TestPageKeepsOriginalFirstOnResend(t *testing.T) {
 func TestForeignQuestionCannotChangeMailbox(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1000, 0)
-	m := New[fullText](100, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](100, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("current")
 	request := Request{SID: "one", Listed: []uint64{10}, Whole: true, Old: 20, Last: 10, Mailbox: "current"}
 	var page Answer[fullText]
@@ -65,7 +65,7 @@ func TestForeignQuestionCannotChangeMailbox(t *testing.T) {
 func TestMailboxChangeDropsOldWorkAndLookups(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1000, 0)
-	m := New[fullText](100, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](100, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("first")
 	var answers []Answer[fullText]
 	m.Ask(now, 1, Request{SID: "one", Listed: []uint64{10}, Whole: true, Old: 20, Last: 10, Mailbox: "first"}, func(answer Answer[fullText]) { answers = append(answers, answer) })
@@ -100,7 +100,7 @@ func TestMailboxChangeDropsOldWorkAndLookups(t *testing.T) {
 func TestPagesReleaseCopiesAtTheLimit(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1000, 0)
-	m := New[fullText](2, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](2, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("first")
 	for id := 1; id <= 3; id++ {
 		m.Ask(now, id, Request{SID: playSID(id), Listed: []uint64{uint64(id)}, Whole: true, Old: 4, Last: 3, Mailbox: "first"}, func(Answer[fullText]) {})
@@ -143,7 +143,7 @@ func TestPageReleaseThreshold(t *testing.T) {
 func TestOnlyOldCopiesEnterTheReader(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1000, 0)
-	m := New[fullText](0, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](0, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("first")
 	var page Answer[fullText]
 	m.Ask(now, 1, Request{SID: "one", Listed: []uint64{12, 9, 3}, Whole: true, Old: 10, Last: 12, Mailbox: "first"}, func(answer Answer[fullText]) { page = answer })
@@ -160,7 +160,7 @@ func TestOnlyOldCopiesEnterTheReader(t *testing.T) {
 func TestQuestionWithoutOldCopiesWaits(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1000, 0)
-	m := New[fullText](0, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](0, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("first")
 	var page Answer[fullText]
 	m.Ask(now, 1, Request{SID: "one", Listed: []uint64{12, 10}, Whole: true, Old: 10, Last: 12, Mailbox: "first"}, func(answer Answer[fullText]) { page = answer })
