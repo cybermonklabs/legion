@@ -20,18 +20,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/modelreplay"
@@ -300,7 +300,7 @@ func newDeliveryModelReplay(t *testing.T, mode string, seen map[string]int) *del
 		r.configureMailbox()
 	}
 	if mode == "wake-plan" {
-		r.box.deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeysOfSources
+		r.box.deps.TaskPlanDependents = readDeliveryPlanDependents
 	}
 	r.box.holdClock = clocktest.New(time.Now())
 	if r.hold, _ = r.box.tryHold(t.Context()); r.hold == nil {
@@ -358,7 +358,7 @@ func (r *deliveryModelReplay) commit(number int, modelOwner string) model.Event 
 			event.Type, event.Payload = report.TaskChangedEvent, report.TaskChanged{Task: "work"}
 		}
 		if r.mode == "wake-joined" {
-			event.Type, event.Actor = delivery.FinalizedEventType, delivery.FinalizedEventActor
+			event.Type, event.Actor = "pull_request.finalized", model.Actor{Kind: "system", ID: "pull-request-finalized"}
 			event.Payload = model.PullRequestFinalizedEventPayload{
 				Repository: "acme/delivery-model", Number: 2, Head: strings.Repeat("2", 40), Merge: strings.Repeat("3", 40),
 				State: "merged", Base: "main", Protected: true,
@@ -426,6 +426,31 @@ func (r *deliveryModelReplay) commit(number int, modelOwner string) model.Event 
 	return written
 }
 
+func readDeliveryPlanDependents(ctx context.Context, q store.Queryer, sources []string) (map[string][]string, error) {
+	rows, err := q.Query(ctx, `
+		select source.key, membership.to_id
+		from unnest($1::text[]) as source(key)
+		join workflow_nodes plan on plan.kind = 'plan'
+			and plan.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
+				'qualified_needs', jsonb_build_array(jsonb_build_object('issue', source.key)))))
+		join workflow_tuples membership on membership.from_kind = plan.kind and membership.from_id = plan.id
+			and membership.kind = 'part_of' and membership.to_kind = 'issue' and membership.asserted
+		order by source.key, membership.to_id
+	`, sources)
+	if err != nil {
+		return nil, err
+	}
+	dependents := map[string][]string{}
+	var source, issue string
+	if _, err := pgx.ForEachRow(rows, []any{&source, &issue}, func() error {
+		dependents[source] = append(dependents[source], issue)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return dependents, nil
+}
+
 func (r *deliveryModelReplay) readWakes() error {
 	switch r.mode {
 	case "wake-plan":
@@ -434,16 +459,20 @@ func (r *deliveryModelReplay) readWakes() error {
 			return err
 		}
 		defer tx.Rollback(context.Background())
-		_, _, err = workflowstore.PutPlan(r.t.Context(), tx, workflowstore.PlanWrite{
-			ID: "144aecc1-74c2-44b0-84f8-b0db21e1a8b1", Issue: "T-2", Project: new("TT"),
-			Generation: new(int64(1)), Source: new(workflowstore.PlanSourceDefault),
-			Tasks: []workflowstore.PlanTask{{
-				ID: "consume", Role: "implementer", Needs: new([]string{"T-1"}),
-				QualifiedNeeds: []workflowstore.TaskNeed{{Reference: "T-1", Issue: "T-1"}},
-			}},
-		}, model.Actor{Kind: "system", ID: "delivery-model"}, roleRigNow())
-		if err != nil {
-			return err
+		for _, statement := range []string{
+			`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			 values ('plan', '144aecc1-74c2-44b0-84f8-b0db21e1a8b1', 'plan', 'project', 'live',
+			         '{"issue":"T-2","project":"TT","generation":1,"source":"default","artifact_id":"","version":0,
+			           "tasks":[{"id":"consume","role":"implementer","needs":["T-1"],
+			                     "qualified_needs":[{"reference":"T-1","issue":"T-1"}]}]}',
+			         now(), '{"kind":"system","id":"delivery-model"}', 0)`,
+			`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			 select kind, id, 'part_of', 'issue', attributes->>'issue', made_at, made_by, source_event
+			 from workflow_nodes where kind = 'plan' and id = '144aecc1-74c2-44b0-84f8-b0db21e1a8b1'`,
+		} {
+			if _, err := tx.Exec(r.t.Context(), statement); err != nil {
+				return err
+			}
 		}
 		return tx.Commit(r.t.Context())
 	case "wake-grant":
@@ -458,26 +487,13 @@ func (r *deliveryModelReplay) readWakes() error {
 		`)
 		return err
 	case "wake-joined":
-		at := time.Now().UTC()
-		for _, row := range []struct {
-			number int
-			issue  string
-			head   string
-			merge  string
-		}{
-			{1, "T-2", strings.Repeat("1", 40), strings.Repeat("2", 40)},
-			{2, "T-1", strings.Repeat("2", 40), strings.Repeat("3", 40)},
-		} {
-			if err := delivery.UpsertPullRequestHead(r.t.Context(), r.database.Pool, nil, delivery.PullRequestHead{
-				Repo: "acme/delivery-model", Number: row.number, HeadSHA: row.head, MergeCommitSHA: row.merge,
-				BaseRef: "main", State: "merged", IssueKey: new(row.issue), AttributionComplete: true, AttributionSource: "title",
-				PullRepositoryID: 7177, PullRequestID: int64(7177000 + row.number),
-				VerifiedHeadRepository: "acme/delivery-model", EventAt: &at, MergedAt: &at,
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
+		_, err := r.database.Pool.Exec(r.t.Context(), `
+			insert into pull_request_heads (repo, number, head_sha, base_ref, state, issue_key, attribution_source, attribution_complete,
+				merge_commit_sha, event_at, merged_at, pull_repository_id, pull_request_id)
+			values ('acme/delivery-model', 1, repeat('1', 40), 'main', 'merged', 'T-2', 'title', true, repeat('2', 40), now(), now(), 7177, 7177001),
+			       ('acme/delivery-model', 2, repeat('2', 40), 'main', 'merged', 'T-1', 'title', true, repeat('3', 40), now(), now(), 7177, 7177002)
+		`)
+		return err
 	default:
 		_, err := r.database.Pool.Exec(r.t.Context(), `update issues set parent_key = 'T-2' where key = 'T-1'`)
 		return err
