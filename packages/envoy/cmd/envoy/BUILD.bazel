@@ -317,6 +317,7 @@ go_test(
         "ops_test.go",
         "reference_test.go",
         "scenarios_test.go",
+        "schema_members_test.go",
         "seam_release_test.go",
         "session_broadcast_test.go",
         "session_list_test.go",
