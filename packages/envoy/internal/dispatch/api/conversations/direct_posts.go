@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -158,7 +159,8 @@ func (s *Server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return "", false
 	}
-	direct, owner, head, _, err := core.DirectPostOwner(r.Context(), s.Database(), r.PathValue("id"))
+	id := r.PathValue("id")
+	direct, owner, head, _, err := core.DirectPostOwner(r.Context(), s.Database(), id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return "", false
@@ -184,7 +186,7 @@ func (s *Server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
-	in, successor, err := s.SeenInDirectConversation(r, owner, head, session)
+	in, successor, err := s.SeenInDirectConversation(r, owner, head, session, id, 0)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return "", false
@@ -258,6 +260,7 @@ func AnsweredBySession(ctx context.Context, q core.Queryer, id string, viewer mo
 
 type deliveryAnswer struct {
 	Actor    *model.Actor    `json:"actor"`
+	Attempt  json.RawMessage `json:"attempt"`
 	Mentions json.RawMessage `json:"mentions"`
 }
 
@@ -269,6 +272,18 @@ func readDeliveryAnswer(r *http.Request) (deliveryAnswer, error) {
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	return answer, nil
+}
+
+func (answer deliveryAnswer) namedAttempt(route core.ApiRoute, inPath string) int {
+	named := inPath
+	if core.AnswersSideQuestion(route) {
+		named = string(answer.Attempt)
+	}
+	number, err := strconv.Atoi(named)
+	if err != nil || number < 1 || !core.FitsIntegerColumn(number) {
+		return 0
+	}
+	return number
 }
 
 func (answer deliveryAnswer) namesMentions() bool {
@@ -321,7 +336,7 @@ func (s *Server) GateDeliveryAnswer(route core.ApiRoute, next http.HandlerFunc) 
 		if !ok {
 			return
 		}
-		in, _, err := s.InDirectConversation(r, owner, head, actor.ID)
+		in, _, err := s.SeenInDirectConversation(r, owner, head, actor.ID, id, answer.namedAttempt(route, r.PathValue("attempt")))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -350,10 +365,12 @@ func (answer deliveryAnswer) mentionsRefusal(route core.ApiRoute) error {
 	return refusal
 }
 
-// judgeDeliveryAnswer judges gateDeliveryAnswer. A session that neither owns the conversation nor
-// wrote in it answers there only as the owner's successor, which the listener alone knows.
+// JudgeDeliveryAnswer judges GateDeliveryAnswer. A session that does not own the conversation, and that
+// SeenToSpeakInDirectConversation does not pass, answers there only as the owner's successor, which the
+// listener alone knows.
 func (s *Server) JudgeDeliveryAnswer(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, body []byte) (LayerJudgement, error) {
-	direct, owner, head, _, err := core.DirectPostOwner(ctx, q, step.Path.PathValue("id"))
+	id := step.Path.PathValue("id")
+	direct, owner, head, _, err := core.DirectPostOwner(ctx, q, id)
 	if err != nil || !direct {
 		return LayerJudgement{}, err
 	}
@@ -365,7 +382,8 @@ func (s *Server) JudgeDeliveryAnswer(ctx context.Context, q core.Queryer, caller
 	if err != nil {
 		return LayerJudgement{Refusal: err}, nil
 	}
-	spoke, err := core.SpokeInDirectConversation(ctx, q, owner, head, writer.Actor.ID)
+	spoke, err := core.SeenToSpeakInDirectConversation(ctx, q, owner, head, writer.Actor.ID,
+		id, answer.namedAttempt(*step.Route, step.Path.PathValue("attempt")), caller.Viewer)
 	if err != nil {
 		return LayerJudgement{}, err
 	}

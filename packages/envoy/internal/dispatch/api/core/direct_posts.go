@@ -166,7 +166,11 @@ const spokeInDirectConversation = `
 
 const spokeInDirectConversationStatement = spokeInDirectConversation + `)`
 
-var seenToSpeakInDirectConversationStatement = spokeInDirectConversation + ` and ` + access.PostClause("comments", "$3") + `)`
+var seenToSpeakInDirectConversationStatement = spokeInDirectConversation + `
+			  and (` + access.PostClause("comments", "$3") + ` or exists (
+				select 1 from comment_deliveries named
+				where named.comment_id = $4 and named.attempt = $5
+				  and (named.target = 'session:' || $2 or named.session_id = $2))))`
 
 func SpokeInDirectConversation(ctx context.Context, q Queryer, owner, head, session string) (bool, error) {
 	if owner == session {
@@ -174,6 +178,21 @@ func SpokeInDirectConversation(ctx context.Context, q Queryer, owner, head, sess
 	}
 	var wrote bool
 	err := q.QueryRow(ctx, spokeInDirectConversationStatement, head, session).Scan(&wrote)
+	return wrote, err
+}
+
+// SeenToSpeakInDirectConversation is SpokeInDirectConversation by the posts that viewer may read, or by
+// every post where the attempt of post with that number is addressed to session or taken by it.
+// Attempt 0 is no attempt.
+func SeenToSpeakInDirectConversation(
+	ctx context.Context, q Queryer, owner, head, session, post string, attempt int, viewer model.Viewer,
+) (bool, error) {
+	if owner == session || access.SeesEveryRow(viewer) {
+		return SpokeInDirectConversation(ctx, q, owner, head, session)
+	}
+	var wrote bool
+	err := q.QueryRow(ctx, seenToSpeakInDirectConversationStatement,
+		head, session, access.VisibilityArgument(viewer), post, attempt).Scan(&wrote)
 	return wrote, err
 }
 
@@ -185,21 +204,19 @@ func (s *Server) InDirectConversation(r *http.Request, owner, head, session stri
 	return s.succeedsInDirectConversation(r, owner, session)
 }
 
-// SeenInDirectConversation is InDirectConversation by the posts that the request's caller may read, so a caller who may not see a
-// session does not learn that it wrote in the conversation.
-func (s *Server) SeenInDirectConversation(r *http.Request, owner, head, session string) (in, successor bool, err error) {
+// SeenInDirectConversation is InDirectConversation by what SeenToSpeakInDirectConversation answers for
+// the request's viewer.
+func (s *Server) SeenInDirectConversation(
+	r *http.Request, owner, head, session, post string, attempt int,
+) (in, successor bool, err error) {
 	ctx := r.Context()
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return false, false, ViewerReadRefusal(err)
 	}
-	if owner == session || access.SeesEveryRow(viewer) {
-		return s.InDirectConversation(r, owner, head, session)
-	}
 	defer AuthTimeOf(ctx).Span()()
-	var wrote bool
-	if err := s.Database().QueryRow(ctx, seenToSpeakInDirectConversationStatement, head, session, access.VisibilityArgument(viewer)).Scan(&wrote); err != nil || wrote {
-		return wrote, false, err
+	if spoke, err := SeenToSpeakInDirectConversation(ctx, s.Database(), owner, head, session, post, attempt, viewer); err != nil || spoke {
+		return spoke, false, err
 	}
 	return s.succeedsInDirectConversation(r, owner, session)
 }
@@ -255,7 +272,7 @@ func (s *Server) sessionReadsDirectPost(r *http.Request, id, session string) (bo
 	if err != nil || !direct {
 		return false, err
 	}
-	if in, _, err := s.InDirectConversation(r, owner, head, session); err != nil || !in {
+	if in, _, err := s.SeenInDirectConversation(r, owner, head, session, id, 0); err != nil || !in {
 		return false, err
 	}
 	_, viewer, resolved, err := s.RequestViewerOf(r)

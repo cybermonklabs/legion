@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type plantedReply struct {
@@ -745,5 +747,104 @@ func TestNoAttemptNamesAReplyThatItsReaderMayNotRead(t *testing.T) {
 	named("its repeat once HIDDEN is private", repeated, http.StatusCreated, false)
 	if want := strings.Replace(kept.Body.String(), `"`+reply+`"`, "null", 1); repeated.Body.String() != want {
 		t.Errorf("the repeat answers %s, want the kept answer without its reply: %s", repeated.Body.String(), want)
+	}
+}
+
+// TestNoDeliveryEventNamesAReplyThatItsReaderMayNotRead: an agent of HIDDEN replaces a visible agent
+// and answers an attempt while the listener holds its send, so the relay records the event of an
+// attempt that is answered already. The event of a direct post names no reply, for a person off the
+// project's list and for one on it, and nothing in the log that the first one reads holds the reply's
+// id. The control is the event of an issue's comment answered in the same way: it names its reply.
+func TestNoDeliveryEventNamesAReplyThatItsReaderMayNotRead(t *testing.T) {
+	t.Parallel()
+	const asked = "session-that-a-hidden-one-replaces"
+	listener := apitest.NewRoleRouteListener(t)
+	var f *testserver.SightFixture
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+			var post string
+			if err := f.Rig.Database.Pool.QueryRow(r.Context(),
+				`select comment_id::text from comment_deliveries where session_id = $1 and state = 'pending'`, asked).Scan(&post); err != nil {
+				t.Errorf("read the post whose attempt is being sent: %v", err)
+			} else {
+				answered <- apitest.BearerRequest(t, f.Rig.Handler, http.MethodPost, "/api/v2/comments/"+post+"/replies", map[string]any{
+					"actor": apitest.SessionActorOf(f.HiddenSession), "attempt": 1, "target": "session:" + asked, "body": "It is this one."})
+			}
+		}
+		listener.Serve(w, r)
+	}))
+	testcleanup.Add(t, front.Close)
+	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+		Register: apptest.RegisterModules, EnvoyURL: front.URL, EnvoyTimeout: apitest.PastAnyRun, Relay: true,
+	}), nil)
+	apitest.SeedExec(t, f.Rig.Database, "place the visible agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, asked, apitest.SightSeen)
+	listener.Replace(asked, f.HiddenSession)
+
+	type receipt struct {
+		CommentID string  `json:"comment_id"`
+		State     string  `json:"state"`
+		ReplyID   *string `json:"reply_id"`
+	}
+	since := apitest.EventHead(t, f.Rig.Database)
+	for _, row := range []struct {
+		name, path string
+		body       map[string]any
+		direct     bool
+	}{
+		{"a direct post", "/api/v2/agents/" + asked + "/comments", map[string]any{"body": "Which one is it?", "delivery": "steer"}, true},
+		{"a comment on an issue", "/api/v2/issues/" + f.Seen.Issue + "/comments", map[string]any{
+			"body": "Which one is it?", "mentions": []map[string]any{{"target": "session:" + asked}}}, false},
+	} {
+		post := testserver.PostID(t, apitest.WantStatus(t, row.name,
+			apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, row.path, row.body, apitest.SightOutsider), http.StatusCreated))
+		reply := testserver.PostID(t, apitest.WantStatus(t, "the hidden agent's answer to "+row.name,
+			testwait.Receive(t, "the hidden agent's answer to "+row.name, answered), http.StatusCreated))
+		testserver.AwaitIntentsSettled(t, f.Rig.Database, post)
+		var recorded string
+		if err := f.Rig.Database.Pool.QueryRow(t.Context(),
+			`select coalesce(reply_id::text, '') from comment_deliveries where comment_id = $1`, post).Scan(&recorded); err != nil || recorded != reply {
+			t.Fatalf("the attempt of %s holds the reply %q (%v), want %s", row.name, recorded, err, reply)
+		}
+		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+			for _, route := range []string{"/api/v1/events/log", "/api/v2/events"} {
+				path := fmt.Sprintf("%s?after=%d&limit=200", route, since)
+				var log string
+				event := testwait.Until(t, "the delivery event of "+row.name+" at "+path+" for "+login, func() (receipt, bool) {
+					response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, login)
+					apitest.RequireTaken(t, path, response, http.StatusOK)
+					log = response.Body.String()
+					for _, item := range eventItems(t, path, response) {
+						var event struct {
+							Type    string          `json:"type"`
+							Payload json.RawMessage `json:"payload"`
+						}
+						var read receipt
+						if err := json.Unmarshal(item, &event); err != nil {
+							t.Fatal(err)
+						}
+						if event.Type != model.CommentDeliveryEvent.Type() {
+							continue
+						}
+						if err := json.Unmarshal(event.Payload, &read); err != nil {
+							t.Fatal(err)
+						}
+						if read.CommentID == post {
+							return read, true
+						}
+					}
+					return receipt{}, false
+				})
+				if event.State != model.DeliveryStateSent {
+					t.Errorf("%s gives %s the event of %s in state %s, want sent", path, login, row.name, event.State)
+				}
+				if names := event.ReplyID != nil && *event.ReplyID == reply; names == row.direct || row.direct && event.ReplyID != nil {
+					t.Errorf("%s gives %s the event of %s, which names the reply: %t, want %t", path, login, row.name, names, !row.direct)
+				}
+				if row.direct && login == apitest.SightOutsider && strings.Contains(log, reply) {
+					t.Errorf("%s gives %s the id of the reply %s that they may not read: %s", path, login, reply, log)
+				}
+			}
+		}
 	}
 }

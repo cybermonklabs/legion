@@ -4,6 +4,7 @@ package access_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,12 +15,15 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -33,6 +37,7 @@ const (
 	directHiddenPeer   = "0b7f3c52-5f0e-4d1b-9c39-6a4f2f3f8b02"
 	directSeenAgent    = "0b7f3c52-5f0e-4d1b-9c39-6a4f2f3f8b03"
 	directUnknownAgent = "0b7f3c52-5f0e-4d1b-9c39-6a4f2f3f8b04"
+	directHiddenWriter = "0b7f3c52-5f0e-4d1b-9c39-6a4f2f3f8b05"
 
 	directHiddenWord = "zebraquill"
 	directSeenWord   = "meadowlark"
@@ -587,8 +592,9 @@ func TestAStoredMessageOfAPrivateProjectsAgentIsHiddenAtEachStepOfTheCopy(t *tes
 // repeat holds the settled error.
 //
 // Production changes that fail it: writeDirectPost answering the settled attempt or the recipients
-// of an agent that agentRosterVisibility leaves out, repeatedDirectPost doing so at the repeat, and
-// a reply whose parent is not held to seesNamedDirectPost.
+// of an agent that agentRosterVisibility leaves out, the repeat answering the settled attempt, which
+// takes two changes, since directPostAsItsWriterSees and core's withholdAttempts each hide it, and a
+// reply whose parent is not held to seesNamedDirectPost.
 func TestADirectPostToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnows(t *testing.T) {
 	t.Parallel()
 	f := newDirectPostSight(t)
@@ -780,5 +786,294 @@ func TestAnAnswerAndATakeOfAPrivateProjectsDirectPostAreRefusedAsOfAPostNobodyHo
 			}
 			apitest.WantStatus(t, "the agent the post is addressed to", as(directHiddenAgent, apitest.BrokerTestPerson, fresh), write.want)
 		})
+	}
+}
+
+func (f *directPostSight) placeHiddenWriter(t *testing.T) {
+	t.Helper()
+	apitest.SeedExec(t, f.Rig.Database, "place the named agent", `insert into session_projects (session_id, project_key) values ($1, $2)`,
+		directHiddenWriter, apitest.SightHidden)
+	if err := access.TieSession(t.Context(), f.Rig.Database.Pool, directHiddenWriter, apitest.SightControl); err != nil {
+		t.Fatalf("tie %s to %s: %v", directHiddenWriter, apitest.SightControl, err)
+	}
+}
+
+func (f *directPostSight) hiddenWriterWrites(t *testing.T, post string) {
+	t.Helper()
+	apitest.SeedExec(t, f.Rig.Database, "the named agent's post", `
+		insert into comments (id, direct_session_id, reply_to, author, body)
+		values ($1, $2, $3, jsonb_build_object('kind', 'session', 'id', $4::text), $5)`,
+		uuid.NewString(), directSeenAgent, post, directHiddenWriter, directHiddenWord+" wrote here.")
+}
+
+func (f *directPostSight) answerRoutes(t *testing.T) []testserver.GatedRoute {
+	t.Helper()
+	var routes []testserver.GatedRoute
+	for _, route := range api.ServerRoutesForTest(f.Rig.Served) {
+		if !conversations.AnswersDeliveryForTest(route) {
+			continue
+		}
+		gated := testserver.GatedRoute{ApiRouteForTest: route, Answers: core.AnswersSideQuestionForTest(route), Forbidden: "REPLY_FORBIDDEN"}
+		if !gated.Answers {
+			gated.Forbidden = "ACCEPT_FORBIDDEN"
+		}
+		routes = append(routes, gated)
+	}
+	if len(routes) == 0 {
+		t.Fatal("no route answers a direct post")
+	}
+	return routes
+}
+
+func bearerClass(name, token string) apitest.CredentialClass {
+	return apitest.CredentialClass{Name: name, Acting: true, Request: apitest.UnreadableStateBearer(token)}
+}
+
+func (f *directPostSight) listingClass(t *testing.T, name string, projects ...string) apitest.CredentialClass {
+	t.Helper()
+	return bearerClass(name, apitest.MintListingToken(t, f.Rig.Handler, apitest.SightControl, name, projects))
+}
+
+func hiddenWriterAnswer(route testserver.GatedRoute, attempt any) map[string]any {
+	answer := route.BodyMethod("body", "An answer.", 0)
+	answer["actor"] = apitest.SessionActorOf(directHiddenWriter)
+	if route.Answers {
+		answer["attempt"] = attempt
+	}
+	return answer
+}
+
+func (f *directPostSight) answerAsHiddenWriter(
+	t *testing.T, caller apitest.CredentialClass, route testserver.GatedRoute, post string, attempt any,
+) *httptest.ResponseRecorder {
+	t.Helper()
+	path := strings.NewReplacer("{id}", post, "{attempt}", fmt.Sprint(attempt)).Replace(route.Pattern)
+	return f.Rig.Serve(caller.Request(t, route.Method, path, hiddenWriterAnswer(route, attempt)))
+}
+
+func (f *directPostSight) leftToTheCall(
+	t *testing.T, caller apitest.CredentialClass, route testserver.GatedRoute, post string, attempt any,
+) string {
+	t.Helper()
+	sent, err := json.Marshal(hiddenWriterAnswer(route, attempt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := ""
+	testserver.WithCallerTx(t, f.Rig, caller, func(ctx context.Context, tx pgx.Tx, asking core.RuleCallerForTest) {
+		judged, err := api.ServerJudgeDeliveryAnswerForTest(f.Rig.Served, ctx, tx, asking, core.NewRuleStepForTest(core.RuleStepFieldsForTest{
+			Route: &route.ApiRouteForTest, Path: core.StepPathForTest{"id": post, "attempt": fmt.Sprint(attempt)}}), sent)
+		if err != nil || judged.Refusal != nil {
+			t.Fatalf("the judge of attempt %v of %s answers the refusal %v and the error %v, want neither", attempt, post, judged.Refusal, err)
+		}
+		if atCall := conversations.LayerJudgementAtCallForTest(&judged); atCall != nil {
+			left = atCall.Code.Name()
+		}
+	})
+	return left
+}
+
+// TestAnAnswerInTheNameOfAHiddenSessionIsRefusedAlikeWhereverItWrote: a caller names in actor an agent
+// of a private project that is hidden from them, in two conversations with an agent of the public
+// project, whose first posts they read. The named agent wrote in one of them alone. Each route that
+// answers or takes a direct post, of /comments and of /messages, refuses both with the same 403 in the
+// same words, for an attempt that the post has, for one that it has not and for a value that is no
+// number, and the capability check's judge leaves each to the call. In the body of a v2 answer, a value
+// that is no number is the same 400 for both. A comment on an issue or a document whose reply_to names
+// the first post is refused with the same 400 for both. Nothing is stored.
+//
+// Only a credential that proves no session of its own can name another one: here the shared agent
+// token, and a personal token, which names a session that no other person's credential proved. The
+// personal token is of a member who sees the private project, and lists the public one alone.
+//
+// The control is a token of the same member that lists both projects. Where the named agent wrote, its
+// answer passes the gate and is 404 for the attempt that the post has not, its take of an attempt that
+// is no number is 404 too, the judge leaves nothing to the call, and the comment is told how to answer
+// the post.
+//
+// Production changes that fail it: GateDeliveryAnswer or sessionReadsDirectPost asking
+// InDirectConversation, and JudgeDeliveryAnswer asking SpokeInDirectConversation.
+func TestAnAnswerInTheNameOfAHiddenSessionIsRefusedAlikeWhereverItWrote(t *testing.T) {
+	t.Parallel()
+	f := newDirectPostSight(t)
+	f.placeHiddenWriter(t)
+	fresh := func(name string) string {
+		t.Helper()
+		post := testserver.PostID(t, apitest.WantStatus(t, name, f.send(t, "/api/v2/agents/"+directSeenAgent+"/comments", apitest.BrokerTestPerson,
+			uuid.NewString(), map[string]any{"body": directSeenWord + " " + name, "delivery": "steer"}), http.StatusCreated))
+		testserver.AwaitIntentsSettled(t, f.Rig.Database, post)
+		return post
+	}
+	written, unwritten := fresh("a post where the named agent writes"), fresh("a post where it does not")
+	f.hiddenWriterWrites(t, written)
+	requireAlike := func(t *testing.T, what string, send func(post string) *httptest.ResponseRecorder, status int, code string) {
+		t.Helper()
+		wrote, other := send(written), send(unwritten)
+		apitest.RequireDirectRefusal(t, what+" where the named agent wrote", wrote, status, code, directHiddenWord)
+		apitest.RequireDirectRefusal(t, what+" where it did not write", other, status, code, "")
+		if got, want := strings.ReplaceAll(wrote.Body.String(), written, unwritten), other.Body.String(); got != want {
+			t.Errorf("%s: %s where the named agent wrote and %s where it did not, want the same words", what, got, want)
+		}
+	}
+
+	before := f.stored(t)
+	const held, missing, noNumber = 1, 7, "none"
+	routes := f.answerRoutes(t)
+	for _, caller := range []struct {
+		apitest.CredentialClass
+		sees bool
+	}{
+		{bearerClass("the shared agent token", "agent-token"), false},
+		{f.listingClass(t, "a member's token of the public project", apitest.SightSeen), false},
+		{f.listingClass(t, "a member's token of both projects", apitest.SightSeen, apitest.SightHidden), true},
+	} {
+		for _, route := range routes {
+			t.Run(caller.Name+"/"+route.Name(), func(t *testing.T) {
+				if caller.sees {
+					passed := f.answerAsHiddenWriter(t, caller.CredentialClass, route, written, missing)
+					if passed.Code != http.StatusNotFound {
+						t.Errorf("an attempt that the post has not, where the named agent wrote: %d %s, want 404", passed.Code, passed.Body)
+					}
+					apitest.RequireDirectRefusal(t, "an attempt that the post has not, where the named agent did not write",
+						f.answerAsHiddenWriter(t, caller.CredentialClass, route, unwritten, missing), http.StatusForbidden, route.Forbidden, "")
+					if route.Answers {
+						return
+					}
+					passed = f.answerAsHiddenWriter(t, caller.CredentialClass, route, written, noNumber)
+					if passed.Code != http.StatusNotFound || !strings.Contains(passed.Body.String(), "has no delivery attempt "+noNumber) {
+						t.Errorf("an attempt that is no number, where the named agent wrote: %d %s, want 404 that names it", passed.Code, passed.Body)
+					}
+					return
+				}
+				for _, attempt := range []any{held, missing, noNumber} {
+					status, code := http.StatusForbidden, route.Forbidden
+					if attempt == noNumber && route.Answers && strings.HasPrefix(route.Pattern, "/api/v2/") {
+						status, code = http.StatusBadRequest, "INVALID_JSON"
+					}
+					requireAlike(t, fmt.Sprintf("attempt %v", attempt), func(post string) *httptest.ResponseRecorder {
+						return f.answerAsHiddenWriter(t, caller.CredentialClass, route, post, attempt)
+					}, status, code)
+				}
+			})
+			t.Run(caller.Name+"/the judge of "+route.Name(), func(t *testing.T) {
+				for _, attempt := range []any{held, missing, noNumber} {
+					want := route.Forbidden
+					if left := f.leftToTheCall(t, caller.CredentialClass, route, unwritten, attempt); left != want {
+						t.Errorf("attempt %v where the named agent did not write: the judge leaves %q to the call, want %q", attempt, left, want)
+					}
+					if caller.sees {
+						want = ""
+					}
+					if left := f.leftToTheCall(t, caller.CredentialClass, route, written, attempt); left != want {
+						t.Errorf("attempt %v where the named agent wrote: the judge leaves %q to the call, want %q", attempt, left, want)
+					}
+				}
+			})
+		}
+		for _, path := range []string{
+			"/api/v1/issues/" + f.Seen.Issue + "/comments", "/api/v2/issues/" + f.Seen.Issue + "/comments", "/api/v2/artifacts/" + f.Seen.Document + "/comments",
+		} {
+			t.Run(caller.Name+"/a comment at "+path, func(t *testing.T) {
+				send := func(post string) *httptest.ResponseRecorder {
+					return f.Rig.Serve(caller.Request(t, http.MethodPost, path,
+						map[string]any{"body": "An answer.", "reply_to": post, "actor": apitest.SessionActorOf(directHiddenWriter)}))
+				}
+				if !caller.sees {
+					requireAlike(t, "a comment that names the post", send, http.StatusBadRequest, "INVALID_COMMENT")
+					return
+				}
+				const told = " is a direct post to your session"
+				wrote, other := send(written), send(unwritten)
+				apitest.RequireDirectRefusal(t, "a comment that names the post where the named agent wrote", wrote, http.StatusBadRequest, "INVALID_COMMENT", "")
+				apitest.RequireDirectRefusal(t, "a comment that names the post where it did not write", other, http.StatusBadRequest, "INVALID_COMMENT", told)
+				if !strings.Contains(wrote.Body.String(), written+told) {
+					t.Errorf("a comment that names the post where the named agent wrote: %s, want it told how to answer the post", wrote.Body)
+				}
+			})
+		}
+	}
+	if after := f.stored(t); after != before {
+		t.Errorf("the refused requests changed what is stored:\n%s\nwas\n%s", after, before)
+	}
+}
+
+// TestAHiddenSessionAnswersTheAttemptThatIsItsOwn: an agent of a private project that is hidden from
+// the caller wrote in a conversation with an agent of the public project, and an attempt there is
+// addressed to it or was taken by it. Each route that answers a direct post stores the answer that the
+// caller sends in its name, for that attempt. Each route that takes one takes the attempt that is
+// addressed to it, and gives the other the 409 of a post that is written to another session. The
+// capability check's judge leaves nothing of these to the call. An attempt that the post has not is the
+// 403 of a session outside the conversation, and the judge leaves it to the call.
+func TestAHiddenSessionAnswersTheAttemptThatIsItsOwn(t *testing.T) {
+	t.Parallel()
+	f := newDirectPostSight(t)
+	f.placeHiddenWriter(t)
+	plant := func(t *testing.T, addressed bool) string {
+		t.Helper()
+		seed := func(what, statement string, args ...any) {
+			t.Helper()
+			apitest.SeedExec(t, f.Rig.Database, what, statement, args...)
+		}
+		post, target, state, taker := uuid.NewString(), "session:"+directSeenAgent, model.DeliveryStateSent, any(directHiddenWriter)
+		if addressed {
+			target, state, taker = "session:"+directHiddenWriter, model.DeliveryStatePending, nil
+		}
+		seed("the post", `
+			insert into comments (id, direct_session_id, author, body) values ($1, $2, jsonb_build_object('kind', 'user', 'id', $3::text), $4)`,
+			post, directSeenAgent, apitest.BrokerTestPerson, directSeenWord+" in the conversation of another.")
+		f.hiddenWriterWrites(t, post)
+		seed("the post's mention", `insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')`, post, target)
+		if addressed {
+			seed("the intent of the attempt, which no relay sends yet", `
+				insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, next_attempt_at)
+				values ($1, $2, $3, 1, $4, 'direct', 'steer', gen_random_uuid()::text, now() + interval '1 hour')`,
+				model.IntentPostComment, post, target, directHiddenWriter)
+		}
+		seed("the attempt", `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, requested_by)
+			values ($1, $2, 1, 'steer', $3, $4, now(), jsonb_build_object('kind', 'user', 'id', $5::text))`,
+			post, target, taker, state, apitest.BrokerTestPerson)
+		return post
+	}
+
+	const own, missing = 1, 7
+	routes := f.answerRoutes(t)
+	for _, caller := range []apitest.CredentialClass{
+		bearerClass("the shared agent token", "agent-token"),
+		f.listingClass(t, "a member's token of the public project", apitest.SightSeen),
+	} {
+		for _, route := range routes {
+			for name, addressed := range map[string]bool{"addressed to it": true, "taken by it": false} {
+				t.Run(caller.Name+"/"+route.Name()+"/an attempt "+name, func(t *testing.T) {
+					post := plant(t, addressed)
+					if left := f.leftToTheCall(t, caller, route, post, own); left != "" {
+						t.Errorf("the judge leaves %q to the call, want nothing", left)
+					}
+					if left := f.leftToTheCall(t, caller, route, post, missing); left != route.Forbidden {
+						t.Errorf("the judge leaves %q of an attempt that the post has not, want %q", left, route.Forbidden)
+					}
+					apitest.RequireDirectRefusal(t, "an attempt that the post has not", f.answerAsHiddenWriter(t, caller, route, post, missing),
+						http.StatusForbidden, route.Forbidden, "")
+
+					answer, by := f.answerAsHiddenWriter(t, caller, route, post, own), ""
+					switch {
+					case route.Answers:
+						apitest.WantStatus(t, "the answer", answer, http.StatusCreated)
+						by = f.read(t, "who wrote the stored answer", `
+							select coalesce((select author->>'id' from comments where id = d.reply_id), '') from comment_deliveries d where d.comment_id = $1`, post)
+					case addressed:
+						apitest.WantStatus(t, "the take", answer, http.StatusOK)
+						by = f.read(t, "who took the attempt", `
+							select coalesce(session_id, '') from comment_deliveries where comment_id = $1 and accepted_at is not null`, post)
+					default:
+						apitest.RequireDirectRefusal(t, "the take", answer, http.StatusConflict, "ACCEPT_NOT_DIRECT", "")
+						return
+					}
+					if by != directHiddenWriter {
+						t.Errorf("what is stored is by %q, want %s", by, directHiddenWriter)
+					}
+				})
+			}
+		}
 	}
 }

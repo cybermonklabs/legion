@@ -440,16 +440,16 @@ func (s *Server) claimCommentDeliveryAttempt(
 func commentDeliveryReceipt(
 	comment model.Comment, actor model.Actor, attempt model.CommentDelivery,
 ) model.Event {
-	return model.CommentDeliveryEvent.New(
-		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(actor),
-		actor,
-		model.CommentDeliveryEventPayload{
-			CommentID: comment.ID, AskID: comment.AskID, Target: attempt.Target,
-			Attempt: attempt.Attempt, Delivery: attempt.Delivery, SessionID: attempt.SessionID,
-			State: attempt.State, Duplicate: attempt.Duplicate, Error: receiptError(attempt.Error),
-			ReplyID: attempt.ReplyID, DirectSessionID: comment.DirectSessionID,
-		},
-	)
+	receipt := model.CommentDeliveryEventPayload{
+		CommentID: comment.ID, AskID: comment.AskID, Target: attempt.Target,
+		Attempt: attempt.Attempt, Delivery: attempt.Delivery, SessionID: attempt.SessionID,
+		State: attempt.State, Duplicate: attempt.Duplicate, Error: receiptError(attempt.Error),
+		DirectSessionID: comment.DirectSessionID,
+	}
+	if comment.DirectSessionID == nil {
+		receipt.ReplyID = attempt.ReplyID
+	}
+	return model.CommentDeliveryEvent.New(core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(actor), actor, receipt)
 }
 
 func mentionSupersededText(comment model.Comment, untried bool) string {
