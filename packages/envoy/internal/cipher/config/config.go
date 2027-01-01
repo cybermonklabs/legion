@@ -1262,6 +1262,10 @@ type Config struct {
 	// records of moves, reads the stores that a move is decided on and subscribes its own inbox
 	// (natsgrant.SessionMove): its entry takes no machine id and requires *, and what runs under its
 	// account can write any session's record, so only an administrator may be able to start it;
+	// cutover-operator, the deployment's one cutover operator, whose grant makes the cutover's
+	// requests to one Dispatch worker and reads their answers (natsgrant.ControllerCutoverOperator):
+	// its entry takes no machine id, requires * and refuses a second entry of its kind, and a release
+	// from before this kind refuses to start on it;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
