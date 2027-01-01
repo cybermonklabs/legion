@@ -339,7 +339,11 @@ describe("visibleInputs", () => {
 });
 
 describe("visibleInputs: names in any form", () => {
-  const hidden = { projects: new Set(["PRIV"]), repositories: new Set(["secret/repo"]) };
+  const hidden = {
+    projects: new Set(["PRIV"]),
+    wordProjects: new Set<string>(),
+    repositories: new Set(["secret/repo"]),
+  };
   // Fails if a form of a hidden key or repository passes as shown. The controls: shown names in
   // the same forms pass, and so do words that only look like keys.
   test("a text that names a hidden key or repository in any form is not shown", () => {
@@ -380,6 +384,12 @@ describe("visibleInputs: names in any form", () => {
       "Use UTF8 and a repository",
     ])
       expect([text, textShown(shown, text, hidden)]).toEqual([text, true]);
+    // A key in any case right after a letter is another word: `data-1` names no hidden project A.
+    const a = { ...hidden, projects: new Set(["A"]), repositories: new Set<string>() };
+    for (const text of ["host data-1", "beta-2 notes", "Plan the reader"])
+      expect([text, textShown(shown, text, a)]).toEqual([text, true]);
+    for (const text of ["a-1 notes", "v2a-1", "port-a-1-md", "A board"])
+      expect([text, textShown(shown, text, a)]).toEqual([text, false]);
   });
 
   // Fails if the read's hidden names miss a project or repository the records name, or if a
@@ -387,6 +397,7 @@ describe("visibleInputs: names in any form", () => {
   test("the hidden names are those the records name that are not shown", () => {
     expect(hiddenNames(records(), shown)).toEqual({
       projects: new Set(["PRIV"]),
+      wordProjects: new Set(),
       repositories: new Set(["secret/repo"]),
     });
     expect(namedRepositories(records())).toEqual(["acme/app", "secret/repo"]);
@@ -409,7 +420,8 @@ describe("visibleInputs: names in any form", () => {
     });
     const changed = { ...input, issues };
     expect(hiddenNames(changed, shown)).toEqual({
-      projects: new Set(["PRIV", "ZED"]),
+      projects: new Set(["PRIV"]),
+      wordProjects: new Set(["ZED"]),
       repositories: new Set(["secret/repo", "acme/other", "acme/third"]),
     });
     expect(namedRepositories(changed)).toEqual([
@@ -424,6 +436,85 @@ describe("visibleInputs: names in any form", () => {
     issues.set("PUB-1", { ...(issues.get("PUB-1") as IssueRecord), title: "Title of PUB-1" });
     const plain = visibleInputs({ ...input, issues }, shown).issues.get("PUB-1")?.artifacts ?? [];
     expect(plain.map((artifact) => artifact.title)).toEqual(["zed-9 review.md", "other#5 notes"]);
+  });
+
+  // Fails if a project that only the records' words name hides more than its key at a word's
+  // start: its key alone ("A chart"), its slug word ("a-plan-md"), or a key inside another word
+  // ("beta-2", "data-1"). "Read UTF-8 names" stays hidden, as any capital key of a project not
+  // shown does, and the project UTF then hides only its key: "UTF fix" shows. The controls: the
+  // key at a word's start, in any case, is still hidden, and "a-1 notes.md" shows when no record
+  // names A-1.
+  test("a project only the records' words name hides only its key at a word's start", () => {
+    const input = (rootTitle: string): ReadRecords => ({
+      ...records(),
+      issues: new Map([
+        [
+          "PUB-1",
+          issue("PUB-1", {
+            title: rootTitle,
+            children: ["PUB-3"],
+            sessions: [
+              { id: s(1), times: [h(1)], host: "beta-2", title: "A tester · PUB-1" },
+              { id: s(2), times: [h(1)], host: "data-1", title: "Legion tester · UTF fix" },
+              { id: s(3), times: [h(1)], host: "box-a", title: "Read UTF-8 names" },
+            ],
+            artifacts: [
+              { slug: "a-plan-md", title: "A plan.md", at: h(1), ref: ref("p"), by: null },
+              {
+                slug: "notes-on-utf8-md",
+                title: "notes on utf8.md",
+                at: h(1),
+                ref: ref("u"),
+                by: null,
+              },
+              { slug: "a-1-notes-md", title: "a-1 notes.md", at: h(1), ref: ref("a"), by: null },
+              {
+                slug: "utf-8-notes-md",
+                title: "utf-8 notes.md",
+                at: h(1),
+                ref: ref("v"),
+                by: null,
+              },
+            ],
+          }),
+        ],
+        ["PUB-3", issue("PUB-3", { parent: "PUB-1", title: "A chart" })],
+      ]),
+      pulls: new Map(),
+      texts: [],
+      tasks: [],
+      milestones: null,
+      unknowns: [],
+    });
+    const look = (rootTitle: string) => {
+      const visible = visibleInputs(input(rootTitle), shown);
+      const root = visible.issues.get("PUB-1") as IssueRecord;
+      return {
+        chart: visible.issues.get("PUB-3")?.title,
+        sessions: root.sessions.map((session) => [session.title ?? null, session.host ?? null]),
+        documents: (root.artifacts ?? []).map((artifact) => artifact.title),
+      };
+    };
+    expect(hiddenNames(input("Option A-1"), shown)).toEqual({
+      projects: new Set(),
+      wordProjects: new Set(["A", "UTF"]),
+      repositories: new Set(),
+    });
+    expect(look("Option A-1")).toEqual({
+      chart: "A chart",
+      sessions: [
+        ["A tester · PUB-1", "beta-2"],
+        ["Legion tester · UTF fix", "data-1"],
+        [null, "box-a"],
+      ],
+      documents: ["A plan.md", "notes on utf8.md", "A document", "A document"],
+    });
+    expect(look("Option one").documents).toEqual([
+      "A plan.md",
+      "notes on utf8.md",
+      "a-1 notes.md",
+      "A document",
+    ]);
   });
 
   // Fails if a document whose title or slug names something hidden keeps its slug in the key or
@@ -583,6 +674,21 @@ describe("visibleInputs: names in any form", () => {
     // The controls: with every project shown, each deploy shows; with everything shown, each link.
     expect(visibleInputs(input, { ...shown, projects: null }).deploys).toHaveLength(5);
     expect(JSON.stringify(rowsOf(input))).toContain("github.com/secret/repo/actions/runs/1");
+    // A link to another repository is asked about, so that it stays for a reader who sees it, and
+    // gives way for one who does not. That repository is no hidden name: it hides no other text.
+    const ops = {
+      ...records(),
+      deploys: [deploy("app", "https://github.com/acme/ops/actions/runs/3")],
+    };
+    expect(namedRepositories(ops)).toEqual(["acme/app", "acme/ops", "secret/repo"]);
+    expect(hiddenNames(ops, shown).repositories).toEqual(new Set(["secret/repo"]));
+    const opsShown = { ...shown, repositories: new Set(["acme/app", "acme/ops"]) };
+    expect(visibleInputs(ops, opsShown).deploys?.map((item) => item.href)).toEqual([
+      "https://github.com/acme/ops/actions/runs/3",
+    ]);
+    expect(visibleInputs(ops, shown).deploys?.map((item) => item.href)).toEqual([
+      `https://github.com/acme/app/commit/${"a".repeat(40)}`,
+    ]);
   });
 
   // Fails if a plan task id or milestone id that names something hidden is sent as a parent or a
@@ -654,27 +760,28 @@ describe("visibleInputs: names in any form", () => {
   });
 
   // Fails if the fixed words about repositories left out say that only an issue left out named
-  // one: that tells the reader something of the issues left out.
+  // one, in a link or in a comment on it: that tells the reader something of the issues left out.
   test("the words about repositories left out come from the records the reader sees", () => {
-    const only = (rootPulls: string[]): ReadRecords => ({
+    const only = (rootPulls: string[], comments: CommentText[] = []): ReadRecords => ({
       ...records(),
       issues: new Map([
         ["PUB-1", issue("PUB-1", { children: ["PRIV-2"], pulls: rootPulls.map(link) })],
         ["PRIV-2", issue("PRIV-2", { parent: "PUB-1", pulls: [link("secret/repo#7")] })],
       ]),
       pulls: new Map([["secret/repo#7", pull("secret/repo#7")]]),
-      texts: [],
+      texts: comments,
       tasks: [],
       milestones: null,
       unknowns: [],
     });
+    const line = "Records of repositories Activity does not show";
     const words = (input: ReadRecords) =>
       (visibleInputs(input, shown).unknowns ?? []).map((item) => item.what);
-    expect(words(only([]))).not.toContain("Records of repositories Activity does not show");
-    // The control: the shown root names it too.
-    expect(words(only(["secret/repo#7"]))).toContain(
-      "Records of repositories Activity does not show"
-    );
+    expect(words(only([]))).not.toContain(line);
+    expect(words(only([], [text(s(2), "PRIV-2", 5, ["secret/repo#8"])]))).not.toContain(line);
+    // The controls: the shown root names it too, in a link or in a comment on it.
+    expect(words(only(["secret/repo#7"]))).toContain(line);
+    expect(words(only([], [text(s(1), "PUB-1", 5, ["secret/repo#8"])]))).toContain(line);
   });
 
   // Fails if a session's title from its events that names something hidden reaches the rows, or a
@@ -716,7 +823,7 @@ describe("visibleInputs: names in any form", () => {
               state: "active" as const,
             },
             {
-              from: new Date(h(2.5)).toISOString(),
+              from: new Date(h(3)).toISOString(),
               to: new Date(h(3.5)).toISOString(),
               state: "active" as const,
             },
@@ -729,10 +836,10 @@ describe("visibleInputs: names in any form", () => {
         ],
       ]),
     };
-    // Session 1 wrote on PUB-1 at h1 and h2 and on PRIV-2 at h3: the second span holds only the
+    // Session 1 wrote on PUB-1 at h1 and h2 and on PRIV-2 at h3: the second span starts at the
     // PRIV-2 record, and the third holds none, after it.
     expect(rowsOf(visibleInputs(input, shown)).attribution.active_hours).toBe(1);
-    expect(rowsOf(input).attribution.active_hours).toBe(2.3);
+    expect(rowsOf(input).attribution.active_hours).toBe(1.8);
   });
 
   // Fails if a transcript span that holds work on a shown issue and then on a hidden one counts
@@ -761,7 +868,7 @@ describe("visibleInputs: names in any form", () => {
           s(1),
           [
             {
-              from: new Date(h(2.5)).toISOString(),
+              from: new Date(h(3)).toISOString(),
               to: new Date(h(3.5)).toISOString(),
               state: "active" as const,
             },
@@ -776,5 +883,128 @@ describe("visibleInputs: names in any form", () => {
     expect(words).toStartWith("No span of their own messages falls on the issues shown:");
     // The words say that the session's messages were not read only as one of two cases.
     expect(words).not.toContain("Their own messages were not read");
+  });
+
+  // Fails if a session's id is read as words: a UUID holds runs such as `a-0` or `fab-3` that read
+  // as a key in any case, so a key in a shown title, in a hidden issue's title or of a hidden issue
+  // would drop a shown session with its row and hours. The control for service ids is the test of
+  // service ids above.
+  test("a session's id is never read as words", () => {
+    const tree = (rootTitle: string, child: string, childTitle: string, session: string) => ({
+      ...records(),
+      issues: new Map([
+        [
+          "PUB-1",
+          issue("PUB-1", {
+            title: rootTitle,
+            children: [child],
+            sessions: [{ id: session, times: [h(1), h(2)] }],
+          }),
+        ],
+        [
+          child,
+          issue(child, {
+            parent: "PUB-1",
+            title: childTitle,
+            sessions: [{ id: s(2), times: [h(3)] }],
+          }),
+        ],
+      ]),
+      pulls: new Map(),
+      texts: [],
+      tasks: [],
+      milestones: null,
+      unknowns: [],
+      sessionSpans: new Map([
+        [
+          session,
+          [
+            {
+              from: new Date(h(1)).toISOString(),
+              to: new Date(h(3)).toISOString(),
+              state: "active" as const,
+            },
+          ],
+        ],
+      ]),
+    });
+    for (const [rootTitle, child, childTitle, session] of [
+      ["Option A-1", "PRIV-2", "Title of PRIV-2", "0000000a-0000-4000-8000-000000000001"],
+      ["Option one", "PRIV-2", "Plan B-2", "0000000b-0000-4000-8000-000000000001"],
+      ["Option one", "FAB-2", "Title of FAB-2", "00000fab-3000-4000-8000-000000000001"],
+    ] as const) {
+      const rows = rowsOf(visibleInputs(tree(rootTitle, child, childTitle, session), shown));
+      const agents = rows.rows.filter((row) => row.kind === "agent").map((row) => row.key);
+      expect([rootTitle, childTitle, agents, rows.attribution.active_hours]).toEqual([
+        rootTitle,
+        childTitle,
+        [session],
+        2,
+      ]);
+    }
+  });
+
+  // Fails if the stretch of a span before its first record goes with that record when a record
+  // before the span started it, or if records at one instant count by the order of the issues.
+  test("the stretch before a span's first record goes with the last record before the span", () => {
+    const spanCase = (
+      pubAt: number[],
+      privAt: number[],
+      spans: [number, number][],
+      privFirst = false
+    ) => {
+      const pub: [string, IssueRecord] = [
+        "PUB-1",
+        issue("PUB-1", { children: ["PRIV-2"], sessions: [{ id: s(1), times: pubAt.map(h) }] }),
+      ];
+      const priv: [string, IssueRecord] = [
+        "PRIV-2",
+        issue("PRIV-2", { parent: "PUB-1", sessions: [{ id: s(1), times: privAt.map(h) }] }),
+      ];
+      return {
+        ...records(),
+        issues: new Map(privFirst ? [priv, pub] : [pub, priv]),
+        pulls: new Map(),
+        texts: [],
+        tasks: [],
+        milestones: null,
+        unknowns: [],
+        sessionSpans: new Map([
+          [
+            s(1),
+            spans.map(([from, to]) => ({
+              from: new Date(h(from)).toISOString(),
+              to: new Date(h(to)).toISOString(),
+              state: "active" as const,
+            })),
+          ],
+        ]),
+      };
+    };
+    const hours = (input: ReturnType<typeof spanCase>) =>
+      rowsOf(visibleInputs(input, shown)).attribution.active_hours;
+    // A hidden record at h0 starts the span [1, 6]'s first stretch, up to the shown record at h5.
+    expect(hours(spanCase([5], [0], [[1, 6]]))).toBe(1);
+    // A shown record at h0 starts it, up to the hidden record at h5.
+    expect(hours(spanCase([0], [5], [[1, 6]]))).toBe(4);
+    // The span [5, 7] starts after the shown record at h2, up to the hidden record at h6.
+    expect(
+      hours(
+        spanCase(
+          [2],
+          [6],
+          [
+            [1, 3],
+            [5, 7],
+          ]
+        )
+      )
+    ).toBe(3);
+    // At h3 a shown and a hidden record: the hidden one starts the stretch after it, in either
+    // order of the issues.
+    expect(hours(spanCase([1, 3], [3], [[1, 6]]))).toBe(2);
+    expect(hours(spanCase([1, 3], [3], [[1, 6]], true))).toBe(2);
+    // The controls: with every project shown, each span counts whole.
+    expect(rowsOf(spanCase([5], [0], [[1, 6]])).attribution.active_hours).toBe(5);
   });
 });

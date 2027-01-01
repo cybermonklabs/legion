@@ -59,7 +59,7 @@ export type RowsInput = {
 };
 
 /** An agent session's id as Dispatch records it; a service (such as a daemon) has another form. */
-const sessionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const sessionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
  * The role a Legion session's title names (`Legion implementer · KEY`), in the chart's words. An
