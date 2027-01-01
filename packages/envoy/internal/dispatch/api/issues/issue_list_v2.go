@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -86,7 +87,7 @@ func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 		}
 		reader.Resolve()
 	}
-	core.WriteJSON(w, http.StatusOK, page)
+	routing.WriteJSON(w, http.StatusOK, page)
 }
 
 const issueListViewerArgument = 18
@@ -126,7 +127,7 @@ func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV
 	for index, item := range items {
 		keys[index] = item.Key
 	}
-	read, err := issuesFirstStepRecords(ctx, tx, keys, core.MaxListLimitForAPI, core.SeenProjects(ctx, nil))
+	read, err := issuesFirstStepRecords(ctx, tx, keys, routing.MaxListLimit, core.SeenProjects(ctx, nil))
 	if err != nil {
 		return fmt.Errorf("read the steps of the listed issues: %w", err)
 	}
@@ -1021,11 +1022,7 @@ func issueKeyedSummaryJoinsReading(progress, revisions string) string {
 	` + IssueMovedJoin
 }
 
-var issueProgressLateralV2 = `
-	left join lateral (
-		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from issues c where c.parent_key = i.key and ` + issueSeenV2("$19")("c") + `
-	) progress on true`
+var issueProgressLateralV2 = issuekit.IssueProgressLateralOf(false, issuekit.IssueChildSeen("$19"))
 
 func issueFilteredSubjectsSeed(f v2IssueFilterSet) string {
 	if f.Ancestor {
