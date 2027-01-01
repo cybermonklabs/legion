@@ -320,6 +320,18 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterO
 	holdCutScenario(t, true, 2)
 }
 
+func searchWindowPhase(t *testing.T, phase string) func() {
+	t.Helper()
+	if !strings.HasPrefix(t.Name(), "TestASearchAtACutKeepsMainsWindowsAndAnswers") {
+		return func() {}
+	}
+	start := time.Now()
+	return func() {
+		t.Logf("search-window-phase case=%s phase=%s start_ns=%d elapsed_ns=%d",
+			t.Name(), phase, start.UnixNano(), time.Since(start).Nanoseconds())
+	}
+}
+
 func holdCutScenario(t *testing.T, crossing bool, every int) {
 	t.Helper()
 	t.Run(cutScenarioName(crossing), func(t *testing.T) {
@@ -340,7 +352,11 @@ func cutScenarioName(crossing bool) string {
 }
 
 func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
+	t.Cleanup(searchWindowPhase(t, "reader"))
+	done := searchWindowPhase(t, "acquire-filled")
 	database := storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
+	done()
+	done = searchWindowPhase(t, "prepare-routes")
 	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database, crossing)
 	cut, documentAsk, eventless := written.cut, written.documentAsk, written.eventless
@@ -391,13 +407,19 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 			others[at].routes = newRoutes()
 		}
 	}
+	done()
+	done = searchWindowPhase(t, "write-reader-changes")
 	cutReadsCaseChanges(t, database, c)
+	done()
 	sampler := cutReadsSampler{database: database}
 	if !crossing {
+		fenceDone := searchWindowPhase(t, "planner-fence")
 		sampler = holdCutPlannerInputs(t, database)
+		fenceDone()
 	}
 	label := cutScenarioName(crossing) + " " + c.label()
 	holdScoped := func(t *testing.T) {
+		defer searchWindowPhase(t, "scoped-checks")()
 		arms, pages := cutSearchHolds(t, database, cut, scoped, label)
 		switch {
 		case controls && crossing:
@@ -435,6 +457,7 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	for _, other := range others {
 		t.Run(other.name, func(t *testing.T) {
 			t.Parallel()
+			defer searchWindowPhase(t, "other-checks")()
 			caseLabel := label + " " + other.name
 			arms, _ := cutSearchHolds(t, database, cut, other, caseLabel)
 			statusFiltered := other.query.Get("status") != ""
@@ -460,6 +483,7 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 	corpus := cutReadsCorpusFilled(t, counts, true, false)
 	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing),
 		Fill: func(ctx context.Context, database *store.Store) error {
+			defer searchWindowPhase(t, "fill-template")()
 			if err := corpus.Fill(ctx, database); err != nil {
 				return err
 			}
@@ -468,11 +492,13 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
 			defer stop()
 			cutNow := func() asof.Cut {
+				defer searchWindowPhase(t, "drain-and-take-cut")()
 				awaitBackgroundWrites(t, served)
 				safeHorizon(t, served)
 				stop()
 				return cutReadsCutNowWith(t, database, fillOfflineTextVersionsPast)
 			}
+			writeDone := searchWindowPhase(t, "scenario-writes-and-cut")
 			written := cutScenarioWrites{documentAsk: cutReadsDocumentAsk(t, database, handler, served, embedder, project)}
 			if crossing {
 				written.cut = cutReadsCrossingFixture(t, database, handler, embedder, project, cutNow)
@@ -480,7 +506,10 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 				written.eventless = cutReadsEventlessIssue(t, database, handler, served, embedder, project)
 				written.cut = cutNow()
 			}
+			writeDone()
+			indexDone := searchWindowPhase(t, "finish-indexes-and-analyze")
 			asOfSyntheticFinish(t, database, "128MB", 0)
+			indexDone()
 			if retiredGraphStands(t, database) {
 				t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
 			}
@@ -645,7 +674,9 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	search := cutSearch{name: name, query: query,
 		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args}}
 	if _, found := rawByProject[parameters.project]; !found {
+		done := searchWindowPhase(t, "raw-window-counts")
 		rawByProject[parameters.project] = cutWalkRawCounts(t, database, cut, search.live)
+		done()
 	}
 	search.raw = rawByProject[parameters.project]
 	return search
@@ -653,7 +684,13 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 
 func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cutSearch, label string) (map[string]cutWalkArm, []cutRoutedPage) {
 	t.Helper()
-	head, main := cutSideReadOf(t, database, cutUnpaged(t, search.live)), cutSideReadOf(t, database, cutEveryRow(search.main))
+	done := searchWindowPhase(t, "head-stages")
+	head := cutSideReadOf(t, database, cutUnpaged(t, search.live))
+	done()
+	done = searchWindowPhase(t, "frozen-stages")
+	main := cutSideReadOf(t, database, cutEveryRow(search.main))
+	done()
+	done = searchWindowPhase(t, "walk-comparison")
 	arms := cutWalksHold(t, database, search.raw, search.main, head.sides, main.sides, label)
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 		cutStageHolds(t, fmt.Sprintf("%s representative windows of the %s arm", label, kind),
@@ -662,6 +699,7 @@ func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cu
 	for at, stage := range cutStageReads {
 		cutStageHolds(t, label+" "+stage.name, head.stages[at], main.stages[at])
 	}
+	done()
 	pages := cutRoutedPages(t, database, search.routes, cut, search.live, main.rows, search.query, label)
 	for _, page := range pages {
 		cutStageHolds(t, label+" "+page.stage, cutResponseRows(t, page.head), cutResponseRows(t, page.main))
@@ -1182,9 +1220,11 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 
 func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut asof.Cut, live explaintest.Statement, mainRows displaymodel.SearchResponse, query url.Values, label string) []cutRoutedPage {
 	t.Helper()
+	defer searchWindowPhase(t, "routed-pages")()
 	capture := &cutCapture{handler: routes.handler}
 	var pages []cutRoutedPage
 	for offset := 0; ; offset += searchDefaultLimit {
+		done := searchWindowPhase(t, fmt.Sprintf("routed-page-%d", offset))
 		paged := maps.Clone(query)
 		if offset > 0 {
 			paged.Set("offset", strconv.Itoa(offset))
@@ -1210,6 +1250,7 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 				label, page.stage, cutIdentities(page.head), page.head.Total, page.head.Reachable, cutIdentities(answered), answered.Total, answered.Reachable)
 		}
 		pages = append(pages, page)
+		done()
 		if offset+searchDefaultLimit >= max(page.head.Reachable, page.main.Reachable) {
 			return pages
 		}
@@ -1729,8 +1770,12 @@ func holdCutPlannerInputs(t *testing.T, database *store.Store) cutReadsSampler {
 
 func cutReadsHold(t *testing.T, sampler cutReadsSampler, live, main explaintest.Statement, label string) (headReads, mainReads map[string]cutReadsArm) {
 	t.Helper()
+	done := searchWindowPhase(t, "frozen-buffers")
 	mainReads = sampler.armBlocks(t, main)
+	done()
+	done = searchWindowPhase(t, "head-buffers")
 	headReads = sampler.armBlocks(t, live)
+	done()
 	problems := cutReadsCostProblems(t, headReads, mainReads, label)
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 		if problem, found := problems[kind]; found {
@@ -1742,6 +1787,7 @@ func cutReadsHold(t *testing.T, sampler cutReadsSampler, live, main explaintest.
 
 func cutControlReadsMainAsHead(t *testing.T, sampler cutReadsSampler, main explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
 	t.Helper()
+	defer searchWindowPhase(t, "self-buffer-control")()
 	label += " control of rule 6 with main's statement as the head's"
 	again := sampler.armBlocks(t, main)
 	problems := cutReadsCostProblems(t, again, mainReads, label)
@@ -1773,6 +1819,7 @@ const cutReadsPlantedRead = "(select count(*) from public.projects planted) >= 0
 
 func cutControlReadsPlantedRead(t *testing.T, sampler cutReadsSampler, main explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
 	t.Helper()
+	defer searchWindowPhase(t, "planted-read-control")()
 	label += ", with a read of projects planted in each arm's walk"
 	planted := main
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
@@ -1799,6 +1846,7 @@ const cutReadsPlantedScan = "(select count(*) from public.embeddings planted whe
 
 func cutControlReadsExtraScan(t *testing.T, sampler cutReadsSampler, head explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
 	t.Helper()
+	defer searchWindowPhase(t, "extra-scan-control")()
 	label += " control of rule 6 with an extra scan of embeddings in each arm's walk"
 	planted := head
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
@@ -1817,6 +1865,7 @@ func cutControlReadsExtraScan(t *testing.T, sampler cutReadsSampler, head explai
 
 func cutControlReadsDoubledCheck(t *testing.T, sampler cutReadsSampler, head explaintest.Statement, headReads map[string]cutReadsArm, label string) {
 	t.Helper()
+	defer searchWindowPhase(t, "doubled-check-control")()
 	label += " control of the read count with the issue arm's check made twice for each window"
 	visibility := searchAsOfVisibleItem("issue", "e.id", searchMeaningSeenParam)
 	_, after, _ := strings.Cut(head.SQL, cutReadsCheckAnchor(visibility))
@@ -1838,6 +1887,7 @@ func cutControlReadsDoubledCheck(t *testing.T, sampler cutReadsSampler, head exp
 
 func cutControlReadsVersion(t *testing.T, sampler cutReadsSampler, head explaintest.Statement, cut asof.Cut, label string) {
 	t.Helper()
+	defer searchWindowPhase(t, "early-version-control")()
 	label += " control with the issue's version read before the row filters"
 	visibility := searchAsOfVisibleItem("issue", "e.id", searchMeaningSeenParam)
 	probe := searchAsOfVersionAt("issue", "e.id", "n.body", cut.Literal())

@@ -448,12 +448,16 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	if _, err := tx.Exec(ctx, `truncate public.embeddings`); err != nil {
 		t.Fatalf("truncate embeddings before the load of the windows: %v", err)
 	}
+	done := searchWindowPhase(t, "copy-and-commit-windows")
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows); err != nil {
 		t.Fatalf("load the windows: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the load of the windows: %v", err)
 	}
+	done()
+	done = searchWindowPhase(t, "rewrite-windows")
+	defer done()
 	if _, err := database.Pool.Exec(ctx, `vacuum full public.embeddings`); err != nil {
 		t.Fatalf("rewrite embeddings after the load of the windows: %v", err)
 	}
@@ -503,13 +507,18 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 
 func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties, indexed bool) {
 	t.Helper()
+	defer searchWindowPhase(t, "fill-base-corpus")()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = asOfReachMargin
 	corpus := newAsOfSyntheticCorpus(t, counts.scaled(1))
+	done := searchWindowPhase(t, "copy-events")
 	corpus.copyEvents(t, database)
+	done()
+	done = searchWindowPhase(t, "derive-current-rows")
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
+	done()
 	var project string
 	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the most issues: %v", err)
@@ -530,7 +539,9 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
 	// Nothing serves the template while it fills, so the production rest would protect no readers.
+	done = searchWindowPhase(t, "fill-historical-text")
 	fillOfflineTextVersionsPast(t, database, cut)
+	done()
 	if indexed {
 		asOfSyntheticFinish(t, database, "128MB", 0)
 	}
@@ -559,6 +570,8 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	if !indexed {
 		maintenance += " public.embeddings, public.search_text_versions"
 	}
+	done = searchWindowPhase(t, "vacuum-template")
+	defer done()
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, maintenance); err != nil {
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
