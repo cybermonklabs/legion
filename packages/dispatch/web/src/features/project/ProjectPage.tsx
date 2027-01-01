@@ -1,4 +1,4 @@
-import { Button, ToolbarButton } from "@legion/design/ui";
+import { Button, TabPanel, Tabs, ToolbarButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
@@ -25,7 +25,7 @@ import { useReadPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useReadAgainFocus } from "../../components/read-again-focus";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
-import { type TabDefinition, Tabs } from "../../components/Tabs";
+import { type TabDefinition, TabRow } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { useUserPreference } from "../../hooks/userPreference";
 import { pressNow } from "../../lib/first-load";
@@ -295,7 +295,7 @@ function ProjectPageContent({
   };
 
   return (
-    <section>
+    <Tabs onValueChange={selectTab} value={activeTab}>
       <header className="flex flex-wrap items-center gap-2 md:min-h-12 md:any-pointer-coarse:mb-1 md:any-pointer-coarse:gap-y-4">
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1
@@ -317,12 +317,9 @@ function ProjectPageContent({
         <BlockedOnYou className="shrink-0 md:order-last" count={blockedOnYou} />
         <div aria-hidden className="basis-full md:hidden" />
         <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
-          <Tabs
-            activeTab={activeTab}
+          <TabRow
             ariaLabel="Project"
             compact
-            idPrefix="project"
-            onSelect={selectTab}
             tabs={hasSource ? [architectureTab, ...tabs] : tabs}
           />
           {}
@@ -374,77 +371,38 @@ function ProjectPageContent({
           </div>
         ) : null}
       </header>
-      {hasSource ? (
-        <div
-          aria-hidden={activeTab !== "architecture"}
-          aria-labelledby="project-architecture-tab"
-          className="mt-3"
-          hidden={activeTab !== "architecture"}
-          id="project-architecture-panel"
-          role="tabpanel"
-        >
-          {activeTab === "architecture" ? <ArchitecturePage project={route.project} /> : null}
-        </div>
-      ) : null}
-      <div
-        aria-hidden={activeTab !== "issues"}
-        aria-labelledby="project-issues-tab"
+      <TabPanel
         className="mt-3"
-        hidden={activeTab !== "issues"}
-        id="project-issues-panel"
-        role="tabpanel"
+        id="project-architecture-panel"
+        tabIndex={null}
+        value="architecture"
       >
-        {activeTab === "issues" ? (
-          issueView === "list" ? (
-            <Suspense fallback={<p className={textMutedOnCanvas}>Loading issues…</p>}>
-              <IssuesTable key={route.project} listing={{ project: route.project }} />
-            </Suspense>
-          ) : (
-            <IssueBoard
-              key={route.project}
-              lanes={lanes}
-              openedBy={boardPress}
-              project={route.project}
-              showEdges={showEdges}
-            />
-          )
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "documents"}
-        aria-labelledby="project-documents-tab"
-        hidden={activeTab !== "documents"}
-        id="project-documents-panel"
-        role="tabpanel"
-      >
-        {activeTab === "documents" ? (
-          <DocumentList key={route.project} project={route.project} />
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "access"}
-        aria-labelledby="project-access-tab"
-        className="mt-3"
-        hidden={activeTab !== "access"}
-        id="project-access-panel"
-        role="tabpanel"
-      >
-        {activeTab === "access" ? (
-          <LateAccessPanel key={route.project} project={route.project} />
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "finished"}
-        aria-labelledby="project-finished-tab"
-        className="mt-3"
-        hidden={activeTab !== "finished"}
-        id="project-finished-panel"
-        role="tabpanel"
-      >
-        {activeTab === "finished" && finishedPages !== undefined ? (
-          <ProjectFinishedIssues {...finishedPages} />
-        ) : null}
-      </div>
-    </section>
+        <ArchitecturePage project={route.project} />
+      </TabPanel>
+      <TabPanel className="mt-3" id="project-issues-panel" tabIndex={null} value="issues">
+        {issueView === "list" ? (
+          <Suspense fallback={<p className={textMutedOnCanvas}>Loading issues…</p>}>
+            <IssuesTable key={route.project} listing={{ project: route.project }} />
+          </Suspense>
+        ) : (
+          <IssueBoard
+            key={route.project}
+            lanes={lanes}
+            openedBy={boardPress}
+            project={route.project}
+            showEdges={showEdges}
+          />
+        )}
+      </TabPanel>
+      <TabPanel id="project-documents-panel" tabIndex={null} value="documents">
+        <DocumentList key={route.project} project={route.project} />
+      </TabPanel>
+      <TabPanel className="mt-3" id="project-access-panel" tabIndex={null} value="access">
+        <LateAccessPanel key={route.project} project={route.project} />
+      </TabPanel>
+      <TabPanel className="mt-3" id="project-finished-panel" tabIndex={null} value="finished">
+        {finishedPages === undefined ? null : <ProjectFinishedIssues {...finishedPages} />}
+      </TabPanel>
+    </Tabs>
   );
 }

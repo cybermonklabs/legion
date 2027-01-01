@@ -57,9 +57,18 @@ test("a tab's panel is a Tab stop unless the page says otherwise", () => {
           A form with its own stops
         </TabPanel>
       </Tabs>
+      <Tabs value="overview">
+        <TabPanel tabIndex={null} value="overview">
+          A page that a press on its ground leaves without the focus
+        </TabPanel>
+      </Tabs>
     </>
   );
-  expect(screen.getAllByRole("tabpanel").map((panel) => panel.tabIndex)).toEqual([0, -1]);
+  expect(screen.getAllByRole("tabpanel").map((panel) => panel.getAttribute("tabindex"))).toEqual([
+    "0",
+    "-1",
+    null,
+  ]);
 });
 
 test("a key that the page has handled on a tab does not move the focus again", () => {
