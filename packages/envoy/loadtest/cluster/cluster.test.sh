@@ -2702,6 +2702,7 @@ case $verb in
       # input.
       "touch /work/"*) mkdir -p "$FAKE_DIR/runner${cmd[1]%/*}" && : >>"$FAKE_DIR/runner${cmd[1]}" ;;
       "sh -c cat >>/work/"*) cat >>"$FAKE_DIR/runner${cmd[2]#cat >>}" ;;
+      "mkdir -p /work/steps/shape") mkdir -p "$FAKE_DIR/runner/work/steps/shape" ;;
       chmod* | mkdir*) ;;
       # The stored-order check: the runner's own script, on the fake runner's /work (where cp put
       # the fake envoy-dispatch), with this call's standard input and its exit status.
