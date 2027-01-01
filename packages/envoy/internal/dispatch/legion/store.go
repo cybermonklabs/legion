@@ -103,9 +103,10 @@ func ProjectsOfSignals(ctx context.Context, q store.Queryer, payloads []string) 
 // the lock to its commit.
 //
 // Every insert this build makes into legion_observations takes the lock immediately before it
-// draws its ids, and holds it to its commit. It is the change log's lock in shape
-// (advisorystore.DeliveryChangeLog, (6900, 0)) under the next key, which no other lock of the
-// module takes. An id this build draws is therefore drawn only once every row of this build below
+// draws its ids and holds it until commit. This includes recordObservations, recordEvents and
+// clearBootGenerations. The history and load-test seeds also take it. Its key follows the
+// change log's key (advisorystore.DeliveryChangeLog, (6900, 0)). No other lock in the module
+// uses this key. An id this build draws is therefore drawn only once every row of this build below
 // it has committed or rolled back, so a reader that pages the table by id never meets a row of
 // this build below one it has read. Without it the intake's runners, one per project, insert at
 // once, and a row of one project could commit after a higher id of another project that a reader
@@ -116,14 +117,13 @@ func ProjectsOfSignals(ctx context.Context, q store.Queryer, payloads []string) 
 // go only once no process of such a release can serve beside this build and no rollback can start
 // one.
 //
-// After it a writer locks only what no transaction waiting for it holds, so the lock closes no
-// cycle: its project's legion_current rows (the insert's trigger), which nothing but an insert into
-// legion_observations writes, and so nothing before this lock; its project's cursor row and held
-// parts, which an intake writer locked as its transaction began (lockPosition), and which no
-// transaction writes without that cursor row, so two writers of one project take turns on it before
-// either reaches this lock; FOR KEY SHARE on its projects row (its inserts' foreign keys), which
-// waits only for FOR UPDATE, a delete or a change of the key, none of which a writer takes; and the
-// notification queue's lock, which a transaction takes only as it commits.
+// A writer can take the lock without creating a cycle. It writes its project's legion_current
+// rows only after taking this lock. It locked its project's cursor row and held parts when
+// its transaction began (lockPosition). No transaction writes those parts without the cursor
+// row, so two writers of one project take turns on it before either reaches this lock.
+// The inserts' foreign keys take FOR KEY SHARE on the project row, which waits only for
+// FOR UPDATE, a delete or a key change. No writer takes those locks. A transaction takes
+// the notification queue's lock only as it commits.
 func QueueLockObservations(batch *pgx.Batch, locks *advisorystore.Batch) {
 	take := advisorystore.LockLegionObservations()
 	sql, args := take.SQL()
@@ -148,6 +148,15 @@ func insertObservations(ctx context.Context, tx pgx.Tx, insert string, args ...a
 	}
 	return inserted, nil
 }
+
+const projectObservations = `
+	insert into legion_current as kept (project, issue_key, field, value, observed_at, changed_at)
+	select project, issue_key, field, value, observed_at, coalesce(changed_at, observed_at)
+	from written
+	on conflict (project, issue_key, field) do update
+	set value = excluded.value, observed_at = excluded.observed_at, changed_at = excluded.changed_at
+	where excluded.observed_at > kept.observed_at
+`
 
 // scanSettings decodes one settingsColumns row.
 func scanSettings(row pgx.Row) (Settings, error) {
@@ -413,11 +422,6 @@ func PruneReads(ctx context.Context, pool *store.Pool) (int64, error) {
 // board's cards (ReadCurrent) read a field the read no longer carries as absent, and the record
 // keeps when it left, which is where the metrics' observed timeline ends the issue's phase.
 //
-// The newest rows it compares against are legion_current's: the trigger of migration
-// 20261117022936 keeps that table in the same transaction as every insert here, so the comparison
-// reads one row per field rather than the project's whole history. A field whose newest row is
-// `null` compares as `null`, as a field with no row does.
-//
 // Every row is observed at one moment: the read's time, or 1 µs after the project's newest row
 // where that is later, the `null` rows included. So a read's rows are always their fields' newest,
 // and legion_current, which moves only forward, holds them; and every row of the read shares its
@@ -449,15 +453,16 @@ func recordObservations(ctx context.Context, tx pgx.Tx, project string, at time.
 			select greatest($5::timestamptz, max(observed_at) + interval '1 microsecond') as at
 			from legion_current
 			where project = $1
-		)
-		insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
-		select $1, coalesce(found.issue_key, newest.issue_key), coalesce(found.field, newest.field),
-			coalesce(found.value, 'null'::jsonb), moment.at, $5::timestamptz
-		from found
-		full join newest on newest.issue_key = found.issue_key and newest.field = found.field
-		cross join moment
-		where coalesce(newest.value, 'null'::jsonb) is distinct from coalesce(found.value, 'null'::jsonb)
-	`, project, issueKeys, fields, values, at)
+		), written as (
+			insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
+			select $1, coalesce(found.issue_key, newest.issue_key), coalesce(found.field, newest.field),
+				coalesce(found.value, 'null'::jsonb), moment.at, $5::timestamptz
+			from found
+			full join newest on newest.issue_key = found.issue_key and newest.field = found.field
+			cross join moment
+			where coalesce(newest.value, 'null'::jsonb) is distinct from coalesce(found.value, 'null'::jsonb)
+			returning project, issue_key, field, value, observed_at, changed_at
+		)`+projectObservations, project, issueKeys, fields, values, at)
 	if err != nil {
 		return 0, fmt.Errorf("store the Legion observations of %s: %w", project, err)
 	}
