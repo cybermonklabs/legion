@@ -37,6 +37,7 @@ func TestAnAnswerIsTheLeadersExactlyWhenItNamesALeaderAndNoPeerOfThatName(t *tes
 		{name: "no cluster in the answer", cluster: nil},
 		{name: "a member answering while the stream has no leader, listing itself", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Replicas: peers("n1", "n2", "n3")}, copies: 3},
 		{name: "the preferred member of a scale-up, naming the real leader among the peers", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1", Replicas: peers("n1", "n3")}, copies: 3},
+		{name: "a member that follows, naming the real leader and its term among the peers", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1", LeaderSince: &elected, Replicas: peers("n1", "n3")}, copies: 3},
 		{name: "a member with no Raft node yet, naming itself alone", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n2"}, copies: 3},
 		{name: "the leader, naming itself and every other peer", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1", LeaderSince: &elected, Replicas: peers("n2", "n3")}, copies: 3, leader: true},
 		{name: "the member that holds a stream's only copy, naming itself", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n2"}, copies: 1, leader: true},
@@ -58,7 +59,11 @@ func TestTwoReadsNameOneLeaderOnlyWhereTheySayItIsOneTerm(t *testing.T) {
 	elsewhere := elected.In(time.FixedZone("elsewhere", 3600))
 	peers := []*jetstream.PeerInfo{{Name: "n2"}, {Name: "n3"}}
 	led := func(name string, since *time.Time, peers []*jetstream.PeerInfo) StreamLeader {
-		return leaderStreamInfo{Cluster: &jetstream.ClusterInfo{Leader: name, LeaderSince: since, Replicas: peers}}.leader()
+		return leaderStreamInfo{Config: &leaderStreamConfig{}, Cluster: &jetstream.ClusterInfo{Leader: name, LeaderSince: since, Replicas: peers}}.leader()
+	}
+	of := func(identity string) StreamLeader {
+		config := &leaderStreamConfig{Metadata: map[string]string{StreamIDMetadataKey: identity}}
+		return leaderStreamInfo{Config: config, Cluster: &jetstream.ClusterInfo{Leader: "n1"}}.leader()
 	}
 	for _, tc := range []struct {
 		name        string
@@ -70,6 +75,7 @@ func TestTwoReadsNameOneLeaderOnlyWhereTheySayItIsOneTerm(t *testing.T) {
 		{name: "two servers", first: led("n1", &elected, peers), next: led("n2", &elected, peers)},
 		{name: "a replicated stream whose leader gives no time", first: led("n1", nil, peers), next: led("n1", nil, peers)},
 		{name: "the stream's only copy", first: led("n1", nil, nil), next: led("n1", nil, nil), one: true},
+		{name: "the only copy of a stream, before and after its recovery", first: of("before"), next: of("after")},
 		{name: "no leader read", first: StreamLeader{}, next: StreamLeader{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -431,12 +431,14 @@ describe("EnvoyClient", () => {
       topics: ["notifications.agent.ses_sender"],
     };
     const key = { stream_id: "lost-stream", sequence: 12 };
-    expect(
-      parseSubscribeAnswer({
-        ...interest,
-        delivery: { ...CONSUMER, gap: true, gap_key: key },
-      }).delivery
-    ).toMatchObject({ gap: true, gap_key: key });
+    for (const gap_key of [key, { stream_id: "front:start:s", sequence: 1798696800123456 }]) {
+      expect(
+        parseSubscribeAnswer({
+          ...interest,
+          delivery: { ...CONSUMER, gap: true, gap_key },
+        }).delivery
+      ).toMatchObject({ gap: true, gap_key });
+    }
     for (const gap_key of [
       { sequence: 12 },
       { stream_id: "", sequence: 12 },

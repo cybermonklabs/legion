@@ -16,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -556,15 +557,15 @@ func TestTheRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t *testing.T)
 	ctx := t.Context()
 	apitest.DrainSearchItems(t, ctx, database)
 	documents, _ := search.ParseSearchKindsForTest([]string{"document"})
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "tidal chart -draft", Kinds: documents, Limit: core.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "tidal chart -draft", Kinds: documents, Limit: searchkit.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	read, path := testserver.Bm25ReadOf(t, database, parameters)
 	titles := func(read string) []string {
 		answer := bm25ReadAnswerOf(t, ctx, database, read, path, parameters)
 		var listed []string
-		for at, list := range core.SearchBM25ReadListsForTest(&answer) {
-			if list == core.SearchListTitleForTest {
-				listed = append(listed, core.SearchBM25ReadKindsForTest(&answer)[at]+"/"+core.SearchBM25ReadIdsForTest(&answer)[at])
+		for at, list := range searchkit.SearchBM25ReadListsForTest(&answer) {
+			if list == searchkit.SearchListTitleForTest {
+				listed = append(listed, searchkit.SearchBM25ReadKindsForTest(&answer)[at]+"/"+searchkit.SearchBM25ReadIdsForTest(&answer)[at])
 			}
 		}
 		return listed

@@ -173,7 +173,7 @@ func TestAQueuedStreamReadStartsAt250MillisecondsWhileTheFirstReadIsLost(t *test
 	if err != nil {
 		t.Fatalf("read the stream's identity: %v", err)
 	}
-	want := sessionStreamState{id: info.Config.Metadata[StreamIDMetadataKey], firstSeq: stored, lastSeq: stored}
+	want := sessionStreamState{id: info.Config.Metadata[StreamIDMetadataKey], firstSeq: stored, lastSeq: stored, copies: info.Config.Replicas, epoch: StreamEpoch(info.Created)}
 	if want.id == "" || stored == 0 {
 		t.Fatalf("the stream has identity %q and stored sequence %d, want a nonempty identity and a stored message", want.id, stored)
 	}
@@ -246,7 +246,8 @@ func TestAQueuedStreamReadStartsAt250MillisecondsWhileTheFirstReadIsLost(t *test
 	requireNothingYet(t, first.done, "the first lost stream read after the second wire request")
 	testwait.Receive(t, "the queued second stream read to complete at 250 ms", second.done)
 	state, err := second.wait(testwait.Context(t))
-	if err != nil || state != want {
+	want.at, want.stored = state.at, state.stored
+	if err != nil || state.at.IsZero() || state != want {
 		t.Fatalf("the queued second read returned %+v, %v, want the real stream state %+v", state, err, want)
 	}
 	consumers.streamMu.Lock()
@@ -363,8 +364,11 @@ func TestTheStreamStateReadsItsNumberOfHoles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode the captured answer: %v", err)
 	}
-	want := sessionStreamState{id: captured.Config.Metadata[StreamIDMetadataKey], firstSeq: fixture.Stored[0], lastSeq: fixture.Stored[2], numDeleted: 1}
-	if state.id == "" || state != want {
+	want := sessionStreamState{
+		id: captured.Config.Metadata[StreamIDMetadataKey], firstSeq: fixture.Stored[0], lastSeq: fixture.Stored[2], numDeleted: 1,
+		copies: captured.Config.Replicas, epoch: StreamEpoch(captured.Created), at: state.at,
+	}
+	if state.id == "" || state.at.IsZero() || state != want {
 		t.Fatalf("the captured answer decodes as %+v, want %+v with the stream's identity", state, want)
 	}
 }

@@ -170,9 +170,8 @@ func (r *WindowReconcile) readUncomputedMergeability(ctx context.Context, repo w
 					left = append(left, target)
 					continue
 				}
-				p := windowGitHubPull{Number: target.number, State: "OPEN", Head: target.head, BaseRef: target.base, Mergeable: a.mergeable}
-				if answered.owed[target.number].canReuseMergeability(p) {
-					answered.record(repo, p, a.readAt)
+				if a.mergeable == "MERGEABLE" || a.mergeable == "CONFLICTING" {
+					answered.record(repo, windowGitHubPull{Number: target.number, State: "OPEN", Head: target.head, BaseRef: target.base, Mergeable: a.mergeable}, a.readAt)
 				}
 			}
 		}
@@ -276,7 +275,7 @@ func (r *WindowReconcile) writeMergeableTarget(ctx context.Context, target windo
 		if err := writeWindowMergeableRead(ctx, tx, target.repo, target.number, target.head, target.base, answer, started); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, target.repo); err != nil {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, mergewindow.MergeWindowChannel); err != nil {
 			return err
 		}
 	}
