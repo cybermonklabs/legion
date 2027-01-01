@@ -9,8 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -165,6 +169,164 @@ func TestOneSourceFactsAskFollowsFollowTheGraphWhereTheTableDiffers(t *testing.T
 	}
 }
 
+func TestFollowFromTheGraph(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	facts.LetRowsDiffer(t, database.Pool)
+	ask := seedAsk(t, database, question("Who follows?"))
+	const session = "reader"
+	change := func(make func(context.Context, *Unsent, store.OwnerLock, string, string, model.Actor, time.Time) (Following, error)) bool {
+		t.Helper()
+		x := begin(t, database)
+		following, err := make(ctx, x.unsent, x.lock, ask, session, alice, followLockAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if following.Changed {
+			x.wrote(Ask{}, following.Event(), nil)
+		}
+		x.commit()
+		return following.Changed
+	}
+	requireFollowers := func(when string, want ...string) {
+		t.Helper()
+		follows, err := FollowsUnchecked(ctx, database.Pool, ask, session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wanted := slices.Contains(want, session); follows != wanted {
+			t.Errorf("%s: the session follows the question: %t, want %t", when, follows, wanted)
+		}
+		alone, err := FollowersUnchecked(ctx, database.Pool, ask)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var queued []model.AskFollower
+		b := &pgx.Batch{}
+		QueueFollowersUnchecked(b, ask, &queued)
+		histories := (&Reads{db: database.Pool}).QueueHistoriesUnchecked(ctx, b, []string{ask}, false)
+		if err := database.Pool.SendBatch(ctx, b).Close(); err != nil {
+			t.Fatal(err)
+		}
+		var shared []string
+		if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(f.session_id order by f.since, f.session_id), '{}') from `+
+			rows.FollowersUnchecked+` f where f.ask_id = $1`, ask).Scan(&shared); err != nil {
+			t.Fatal(err)
+		}
+		for read, listed := range map[string][]string{
+			"the read of one question": followerSessions(alone), "the read in a batch": followerSessions(queued),
+			"the read of its history": followerSessions(histories()[ask].Followers), "the select that the lists share": shared,
+		} {
+			if !slices.Equal(listed, want) {
+				t.Errorf("%s: %s lists %q, want %q", when, read, listed, want)
+			}
+		}
+	}
+	byHand := func(statement string) {
+		t.Helper()
+		if changed, err := database.Pool.Exec(ctx, statement, ask, session); err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("%s: %d rows changed, %v", statement, changed.RowsAffected(), err)
+		}
+	}
+
+	if !change(Follow) {
+		t.Error("the first follow changed nothing")
+	}
+	byHand(`delete from ask_followers where ask_id = $1::text::uuid and session_id = $2`)
+	requireFollowers("a follow whose row is gone", worker.ID, session)
+	if !change(Unfollow) {
+		t.Error("the unfollow of a session whose row is gone changed nothing")
+	}
+	byHand(`insert into ask_followers (ask_id, session_id, node_kind, node_address) values ($1::text::uuid, $2, 'ask', $1::text)`)
+	requireFollowers("a row whose follow has ended", worker.ID)
+	if change(Unfollow) {
+		t.Error("the unfollow of a session that has only a row changed the graph")
+	}
+}
+
+func TestAFollowWritesItsRowAsTheGraphHasIt(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	facts.LetRowsDiffer(t, database.Pool)
+	ask := seedAsk(t, database, question("Who follows?"))
+	const session = "reader"
+	follow := func(what string, changes bool) {
+		t.Helper()
+		changeFollow(t, database, what, func(ctx context.Context, x transaction) (Following, error) {
+			following, err := Follow(ctx, x.unsent, x.lock, ask, session, alice, followLockAt)
+			if err == nil && following.Changed != changes {
+				t.Errorf("%s: changed is %t, want %t", what, following.Changed, changes)
+			}
+			if err == nil && !following.Changed {
+				err = x.writes.Queue(func(b *store.WriteBatch) error {
+					following.QueueCaused(b, graphstore.NoEvent)
+					return nil
+				})
+			}
+			return following, err
+		})
+	}
+	read := func(what string) (row string, facts int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce((select concat_ws(' ', f.node_kind, f.node_address = f.ask_id::text, f.since, f.xmin) from ask_followers f
+			                 where f.ask_id = $1::text::uuid and f.session_id = $2), ''),
+			       (select count(*) from graph_tuples t where t.from_kind = 'ask' and t.from_id = $1 and t.kind = 'followed_by' and t.to_id = $2)
+		`, ask, session).Scan(&row, &facts); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return row, facts
+	}
+
+	follow("the first follow", true)
+	listed := requireFollowsOfGraph(t, database, "the first follow")
+	written, stated := read("the first follow")
+	follow("a follow of a session that follows", false)
+	if row, facts := read("a follow of a session that follows"); row != written || facts != stated {
+		t.Errorf("a follow of a session that follows left the row %q with %d facts, and before it the row was %q with %d", row, facts, written, stated)
+	}
+	for _, differs := range []struct{ name, statement string }{
+		{"a row that is gone", `delete from ask_followers where ask_id = $1::text::uuid and session_id = $2`},
+		{"a row of another time", `update ask_followers set since = since - interval '1 day' where ask_id = $1::text::uuid and session_id = $2`},
+		{"a row with no node", `update ask_followers set node_kind = null, node_address = null where ask_id = $1::text::uuid and session_id = $2`},
+	} {
+		if changed, err := database.Pool.Exec(ctx, differs.statement, ask, session); err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("%s: %d rows changed, %v", differs.name, changed.RowsAffected(), err)
+		}
+		follow(differs.name, false)
+		if now := requireFollowsOfGraph(t, database, "a follow over "+differs.name); !slices.Equal(now, listed) {
+			t.Errorf("a follow over %s: the graph lists %q, and before it %q", differs.name, now, listed)
+		}
+		if row, facts := read(differs.name); !strings.HasPrefix(row, "ask t ") || facts != stated {
+			t.Errorf("a follow over %s left the row %q with %d facts, want the ask's node and %d facts", differs.name, row, facts, stated)
+		}
+	}
+
+	changeFollow(t, database, "an unfollow", func(ctx context.Context, x transaction) (Following, error) {
+		return Unfollow(ctx, x.unsent, x.lock, ask, session, alice, followLockAt)
+	})
+	if _, err := database.Pool.Exec(ctx, `insert into ask_followers (ask_id, session_id, since) values ($1::text::uuid, $2, $3)`, ask, session, followLockAt); err != nil {
+		t.Fatal(err)
+	}
+	follow("a follow over a row whose follow has ended", true)
+	if now := requireFollowsOfGraph(t, database, "a follow over a row whose follow has ended"); slices.Equal(now, listed) {
+		t.Errorf("a follow after an unfollow lists %q, with the time of the follow that ended", now)
+	}
+	if row, facts := read("a follow over a row whose follow has ended"); !strings.HasPrefix(row, "ask t ") || facts != stated+2 {
+		t.Errorf("a follow over a row whose follow has ended left the row %q with %d facts, want the ask's node and %d facts", row, facts, stated+2)
+	}
+}
+
+func followerSessions(followers []model.AskFollower) []string {
+	sessions := make([]string, len(followers))
+	for index, follower := range followers {
+		sessions[index] = follower.SessionID
+	}
+	return sessions
+}
+
 func TestOneSourceFactsAskFollowsReadEachFollowOfASessionAlone(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -302,6 +464,10 @@ func TestOneSourceFactsAskFollowsReadTheirQuestionOrTheirSessionAlone(t *testing
 		}{
 			{"question", `select session_id, since from ask_follows where ask_id = $1::text::uuid`, "text", "'" + questions[0] + "'", questions[0]},
 			{"questions", `select ask_id, session_id, since from ask_follows where ask_id = any($1::uuid[])`, "uuid[]", list(questions), questions},
+			{"list", rows.FollowersOfUnchecked("$1::uuid[]"), "uuid[]", list(questions), questions},
+			{"inbox", `with page_asks as materialized (select $1::uuid[] as ids)
+				select array(select row(f.*) from (` + rows.FollowersOfUnchecked(`(select ids from page_asks)::uuid[]`) + `) f)`, "uuid[]", list(questions), questions},
+			{"recipients", recipients.Followers(rows.FollowersUnchecked, "$1::uuid[]"), "uuid[]", list(questions), questions},
 			{"session", `select ask_id from ask_follows where session_id = $1`, "text", "'follower-7'", "follower-7"},
 			{"unknown", `
 				select asked.id from unnest($1::text[]) asked (id)
