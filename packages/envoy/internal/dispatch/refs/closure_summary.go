@@ -38,9 +38,9 @@ func ClosureSummary(ctx context.Context, q store.Queryer, who model.Actor, issue
 	return summarizeClosure(ctx, q, who, issueKey, seen, timedClosureLinks, mentions, origins)
 }
 
-// ClosureDeliberate is ClosureSummary over the links other than mentions alone, which it reads
-// without reading a mention. So a node that both kinds of link join to issueKey has here the kinds,
-// the Via, the AlsoReferences and the direction of the links other than mentions.
+// ClosureDeliberate is ClosureSummary over the links other than mentions alone. So a node that both
+// kinds of link join to issueKey has here the kinds, the Via, the AlsoReferences and the direction
+// of the links other than mentions.
 func ClosureDeliberate(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, origins text.Origins) (out, in []SummaryLink, err error) {
 	outgoing, incoming, err := summarizeClosure(ctx, q, who, issueKey, seen, deliberateClosureLinks, 0, origins)
 	return outgoing.Deliberate, incoming.Deliberate, err

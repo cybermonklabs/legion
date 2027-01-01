@@ -22071,11 +22071,10 @@ describe("executeDispatchTool", () => {
     test.each(refusedCases)(
       "after a refused references read prints the refusal, the edges set on purpose into the issue from one read of those kinds, and that it read no link from text (%s)",
       async (_case, edgesInto, setOnPurpose) => {
-        const timedOut = { code: "REFERENCES_TIMEOUT", error: refusal };
         const { graphIn, referenceReads, sections } = await readIssue(
           {
-            [summaryPath]: response(timedOut, 503),
-            [`${summaryPath}?mentions=false`]: response(timedOut, 503),
+            [summaryPath]: response({ code: "REFERENCES_TIMEOUT", error: refusal }, 503),
+            [`${summaryPath}?mentions=false`]: response({ code: "INTERNAL", error: "later" }, 500),
           },
           edgesInto
         );
@@ -22109,7 +22108,7 @@ describe("executeDispatchTool", () => {
         []
       );
       const unread = (direction: string) =>
-        `- mentions: not read, the whole list took too long. A mention can join a node listed here too. To read them: dispatch read --issue DSP-42 --references ${direction} --offset 0`;
+        `- mentions: not read, the whole list took too long. A mention can join a node listed here too. This command reads the nodes that only a mention joins, under the same time limit, so it can fail too: dispatch read --issue DSP-42 --references ${direction} --offset 0`;
 
       expect(sections).toBe(
         [

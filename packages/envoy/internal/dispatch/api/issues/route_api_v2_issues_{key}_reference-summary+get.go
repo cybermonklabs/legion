@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"id, and the count of all. GET /api/v2/issues/{key}/references?relation=mentions_out, or mentions_in, answers the " +
 			"rest in that order. Each row is {node, name, kinds, via}, as that route answers it. A node that links to the issue " +
 			"and is linked from it is a row of links alone, with also_references true. " +
-			"mentions=false reads no mention and answers mentions null: the answer then says nothing of them, neither that there are any nor that " +
+			"mentions=false answers no mention, and mentions is null: the answer then says nothing of them, neither that there are any nor that " +
 			"there are none. Its rows are of the links set on purpose alone, so a node that a mention joins too is the same row " +
 			"but for four things: kinds leaves mentions out, via is where a link set on purpose stands, also_references is true " +
 			"only when such a link points each way, and a node the issue only mentions, that links to it on purpose, is a row of linked_from. " +

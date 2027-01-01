@@ -132,7 +132,7 @@ const (
 	onPurpose = ` and r.kind <> 'mentions'`
 )
 
-var onPurposeIndexes = map[string]string{"refs": "refs_to_on_purpose", "comment_block_refs": "comment_block_refs_to_on_purpose"}
+var onPurposeIndexed = []string{"refs", "comment_block_refs"}
 
 var (
 	linksOutQuery    = sync.OnceValue(func() string { return linksOut(noLinkTime, everyKind) })
@@ -249,7 +249,7 @@ func linksIn(viewer func() string, created, kinds string) string {
 	ranges := []string{`select 'block', ` + nodeIDRange(`o.ref_key`) + `, 'artifact', o.ref_key from own_documents o where o.visible`}
 	byKeys := func(table, columns, from, names string) string {
 		id := `r.to_id`
-		if onPurposeIndexes[table] != "" && kinds == onPurpose {
+		if kinds == onPurpose && slices.Contains(onPurposeIndexed, table) {
 			id += ` collate "C"`
 		}
 		return `select r.*, r.to_kind, r.to_id

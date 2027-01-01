@@ -98,6 +98,7 @@ This package has no `AGENTS.md`.
   The source modules are here; this package holds the credentials, error types and the config file reader they use.
   An issue read takes the links in texts from the server's short form, which bounds the mentions alone, and every link set on purpose to the issue from the graph read, so no number of mentions hides one.
   Where the server has no short form, the read prints the whole list.
+  Where the short form runs past the server's time limit, the read asks for it once more without the mentions, and says that they were not read.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
