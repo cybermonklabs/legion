@@ -332,7 +332,7 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 		join ` + tables.blocks + ` b on b.node_id = r.replies_to_block
 		cross join lateral (select one.* from ` + tables.items + ` one where one.id = b.` + tables.item + ` offset 0) post` + joins + `
 		where r.id = any($1::uuid[]) and r.replies_to_block is not null
-		  and ` + VisibleKind(string(kind), "b."+tables.item+"::text", "$2"), nil
+		  and (true or ` + VisibleKind(string(kind), "b."+tables.item+"::text", "$2") + `)`, nil
 }
 
 // ScanReplyBlock reads one row of ReplyBlocksStatement(kind): the reply's id and the block it names, and into extra the columns
