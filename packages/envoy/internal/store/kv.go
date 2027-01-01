@@ -192,13 +192,13 @@ func (r *Registry) GuardRoles(guard bus.KeyGuard, elsewhere HolderElsewhere) {
 	r.roleGuard, r.holderElsewhere = guard, elsewhere
 }
 
-// RoleFreeing is what a program does before its registry frees a role that nobody then holds. Each of its
-// functions gets the role and the session that holds it. Where it answers an error, the claim stays.
+// RoleFreeing is what a program does before its registry frees a role that nobody then holds. Each
+// function gets the role and the session that holds it. Where it answers an error, the claim stays.
+// Release runs once in each release that frees a role, before the release's first delete of the claim.
+// Reap begins a pass of the reaper and answers what the pass runs before it deletes a claim.
 type RoleFreeing struct {
-	// Release runs once in each release that frees a role, before the release's first delete of the claim.
 	Release func(ctx context.Context, role, holder string) error
-	// Reap begins a pass of the reaper and answers what the pass runs before it deletes a claim.
-	Reap func() func(ctx context.Context, role, holder string) error
+	Reap    func() func(ctx context.Context, role, holder string) error
 }
 
 // BeforeRolesAreFreed has freeing run before each release and each reap of a role's claim from now on. A

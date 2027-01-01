@@ -108,8 +108,6 @@ func (rig *crashRig) requireHeldBy(want, when string) {
 	}
 }
 
-// nextHolderGets has another session claim the role and runs both passes that a record without a known
-// place needs, so a message that is not on the kept lane then is lost.
 func (rig *crashRig) nextHolderGets(what string, want ...string) {
 	rig.t.Helper()
 	next := rig.relayed(freedNext, answerDone)
@@ -143,7 +141,8 @@ func requireReleaseUnrecorded(t *testing.T, answer *httptest.ResponseRecorder, c
 
 // TestTheNextHolderGetsWhatTheFormerHolderOfAFreedRoleDidNotRead: a session holds a role, and a message
 // to it is unread. The role is freed without a new holder, and the session stops cleanly before the
-// message comes again, so no relay can copy it. The session that claims the role next gets it once.
+// message comes again, so no relay can copy it. The session that claims the role next gets it once. The
+// kept lane is read after two sweeps, since a record of a holder that left no place needs both.
 func TestTheNextHolderGetsWhatTheFormerHolderOfAFreedRoleDidNotRead(t *testing.T) {
 	t.Parallel()
 	type row struct {
@@ -448,9 +447,6 @@ func (g *roleGiveBackRig) requireKeptCopies(t *testing.T, forward roleGiveBackFo
 	}
 }
 
-// givenBackMessage leaves the holder with a role of PRIV, a scope of INFRA alone and a message to the
-// role that its relay gave back. A direct message that reaches the holder after it shows that the relay
-// is past the role's message, which comes again only after the longest delay.
 func givenBackMessage(t *testing.T) (*roleGiveBackRig, roleGiveBackForward) {
 	t.Helper()
 	rig := newPrivateRigWith(t, privateRigOptions{nakDelay: relayNakDelayMax})
@@ -475,7 +471,8 @@ func givenBackMessage(t *testing.T) (*roleGiveBackRig, roleGiveBackForward) {
 
 // TestTheNextHolderGetsWhatARegistrationTookFromItsFormerHolder: the relay gave a role's message back,
 // and a registration of the session releases the role. The session stops cleanly before the message
-// comes again. The next holder gets the message once.
+// comes again. The next holder gets the message once. A direct message that reaches the holder first
+// shows that the relay is past the role's message, which comes again only after the longest delay.
 func TestTheNextHolderGetsWhatARegistrationTookFromItsFormerHolder(t *testing.T) {
 	t.Parallel()
 	for _, way := range registrationWays {

@@ -267,6 +267,10 @@ type RoleClaimSweep struct {
 // already, over the very claim it hands on). The renewal and the mark are read off the record
 // the scan carried, so no test costs the pass a bucket call of its own.
 //
+// Right before such a release the pass runs what the program set for it (RoleFreeing.Reap), which
+// the listener uses to record what the former holder left unread. Where that fails, the claim stays
+// and counts as a release that failed.
+//
 // Every bucket call the pass makes after its scan - each release, and the delete of a key this
 // build cannot read - waits no longer than ctx (bus.BoundedOn), which is the reaper loop's own
 // context (StartRoleClaimReaper): the end of the listener's receive term, which its shutdown
@@ -293,7 +297,8 @@ type RoleClaimSweep struct {
 // anything is sent, so its delete leaves nothing in flight to land at all.
 //
 // A pass is that one streamed read of the role bucket, which carries each record's value and
-// revision, and then nothing per role but the deletes it owes: no Get of its own per key. One
+// revision, and then nothing per role but the deletes it owes and what RoleFreeing.Reap does before
+// each release: no Get of its own per key. One
 // role's undecodable record, failed delete or failed release costs that one role: it is logged
 // in a line of its own, counted in Skipped, and the pass goes on. This reaper is the backstop
 // for the claim a deregistration left standing - the one its interest record did not name and its
@@ -308,8 +313,8 @@ type RoleClaimSweep struct {
 // Two failures still end the pass. The scan, because a pass over part of the bucket is not the
 // pass over every role its counts would claim it was, and because there is no per-role read
 // failure left to isolate from it: the one read either completes or fails wholly. And a bucket
-// call of the pass that failed once ctx has ended - a release, or the delete of a key it cannot
-// read - because every call the pass has left would fail the same way: it returns the counts it
+// call of the pass that failed once ctx has ended - a release with what runs before it, or the
+// delete of a key it cannot read - because every call the pass has left would fail the same way: it returns the counts it
 // had reached and ctx's error, and StartRoleClaimReaper writes that in one line, where a pass
 // that went on would write a WARN for each of the thousands of roles behind this one - what a
 // shutdown, or a bus outage under a deadline, would otherwise cost.
@@ -328,8 +333,8 @@ type RoleClaimSweep struct {
 // record in the bucket, never one per role left: a pass that ends early on an ended ctx warns for
 // none of the malformed records past the point where it ended.
 //
-// An expired claim costs one bucket call of its own, the conditional delete, on top of the
-// pass's one scan: the release is handed the claim that scan carried
+// An expired claim costs one bucket call of its own, the conditional delete, on top of what
+// RoleFreeing.Reap does and the pass's one scan: the release is handed the claim that scan carried
 // (releaseReadExpiredRoleClaim) rather than reading it again, because a pass runs over the whole
 // bucket on every interval.
 //

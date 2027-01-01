@@ -3437,7 +3437,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Mail uses the oldest original Dispatch project check that Cipher supplied with that registration or landed role claim, and that check counts for nine minutes.
   While it counts, private frames of a project the session may not receive are dropped; once it no longer counts, or where there is none, every private frame is given back and waits.
   The one exception is a message on a role that the session still holds, whose own project is private and not one the session receives: it is given back, not dropped, until the session's next registration releases the role and the takeover copies it to the role's kept lane (`sessionRelays.judgeCheckedFrame`).
-  Such a message can still be lost: where the role is released and the session stops cleanly before the message comes again, up to 30 seconds later, nothing copies it.
+  The registration writes a takeover record before it releases the role, so the message reaches the role's kept lane also where the session stops cleanly before the message comes again, up to 30 seconds later.
   One reading of the session's entry and of the list of private projects decides both that the message is withheld and that it is given back, since an entry that changes between two readings would drop it (`privateCheckedWithholds`).
   An entry recorded without a broker token names no project and needs no check, so its private frames are dropped.
   A cache hit, heartbeat, preliminary role refresh or renewal starts no new project-check age, and a refusal keeps its own time.
@@ -3446,6 +3446,29 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A stopped session whose last credential was no broker token, or of which nothing is recorded, is woken as a running one without a token is given its mail: by public projects alone.
   An unknown private list or unreadable stopped-session scope postpones an undecidable wake until redelivery; the original message remains in the session's consumer.
   The listener beside Dispatch raises no followed-topic wake; shared listeners see the stopped rows and judge them with their private lists.
+
+- A listener that is not an edge writes a takeover record before it frees a role that it serves and that nobody then holds: in a release, in a registration that releases a role, and in a pass of the role claim reaper (`recordFreedRoles`, `cmd/listener/role_release_record.go`, and `store.Registry.BeforeRolesAreFreed`).
+  The sweep then copies to the role's kept lane what the former holder had not read, as it does after a claim that takes a role from another session.
+  Without the record such a message is lost when the former holder stops cleanly, since no relay of that session then reads it.
+  Where the record does not store, the role stays with its holder.
+  A registration and a release then answer `503` with `Retry-After: 1`, and the reaper counts the claim as skipped and comes back to it at its next pass.
+  That error gives its cause in words alone, except for a full stream, so that no route takes a refused write of the record for the store's own answer to the release (`releaseUnrecordedError`).
+  A release writes one record for all its conditional deletes, since each of them frees the same grant of the same holder.
+  A release that frees nothing writes none.
+  A record whose release then fails copies nothing while the former holder holds the role, and neither does the record of a holder that claims the role again.
+
+  The reaper first looks whether the holder left a message of the role unread, since each record costs the sweep passes until the record ends, and a holder that read everything needs none.
+  It lists the mail of all sessions once in a pass that frees a role, and reads the former holder's own subjects from that holder's read floor on.
+  Where nothing says how far the holder had read, each message of the role on those subjects that is still inside its keep time counts as unread.
+  A look that fails, or that does not end within 30 seconds, counts as an unread message too.
+  After a list that failed, or a look that ran out of time, the pass looks no more and writes a record for each later role, so a bus that does not answer cannot hold the pass for 30 seconds at each role.
+
+  Three kinds of message get no copy.
+  The first is one of a role that an edge listener frees, since an edge listener writes no takeover record.
+  The second is one whose keep time is over.
+  The third is one of a claim that the reaper cannot read and deletes, since such a claim names no holder.
+  A role message that is stored after the reaper's look and before its delete of the claim gets no record from that pass either.
+  That concerns only a claim that a live session handed back, since a message to the role of a holder that went silent is kept and not forwarded.
 
 - The listener filters automatic sender metadata before storage by the destination's allowed private projects.
   A copy stored for a successor or daemon can remove more of the existing stamp for that destination, and never restores details the original stamp did not have.
