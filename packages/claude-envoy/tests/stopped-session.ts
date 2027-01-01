@@ -61,6 +61,7 @@ import {
 } from "./channel-session-harness"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
+import { wholeLines } from "./whole-lines"
 
 export const SESSION = "33333333-3333-4333-8333-333333333333"
 export const MESSAGE = "44444444-4444-4444-8444-444444444444"
@@ -151,17 +152,16 @@ export class Machine {
 
   async row(session: string, uuid: string, content: unknown): Promise<void> {
     const path = this.transcript(session)
-    const last = (await readFile(path, "utf8")).trimEnd().split("\n").at(-1) ?? ""
-    const parentUuid = last === "" ? null : (JSON.parse(last) as { readonly uuid: string }).uuid
+    const last = (await wholeLines(path)).at(-1)
+    const parentUuid =
+      last === undefined ? null : (JSON.parse(last) as { readonly uuid: string }).uuid
     const message = { role: "user", content }
     const row = { type: "user", sessionId: session, uuid, parentUuid, message }
     await appendFile(path, `${JSON.stringify(row)}\n`)
   }
 
   async texts(session = SESSION): Promise<readonly string[]> {
-    return (await readFile(this.transcript(session), "utf8"))
-      .split("\n")
-      .filter((line) => line !== "")
+    return (await wholeLines(this.transcript(session)))
       .map((line) => JSON.parse(line) as { readonly message: { readonly content: unknown } })
       .map(({ message }) => claudeRowText(message.content))
   }
