@@ -3,7 +3,6 @@ package graph
 import (
 	"fmt"
 	"net/http"
-	"time"
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -24,5 +23,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor: core.SuccessorIs(http.MethodGet, "/nodes?person={login}"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: PersonNodes{}, Params: apiaccess.MyAnswersQuery{}},
-	Deadline:  80 * time.Second,
+	Deadline:  personNodesReadBound,
 })

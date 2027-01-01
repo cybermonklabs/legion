@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 )
 
 var (
@@ -33,6 +34,7 @@ type referencesV2 struct {
 }
 
 func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
+	httpanswer.DeclareReadBound(w, referencesReadBound)
 	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return

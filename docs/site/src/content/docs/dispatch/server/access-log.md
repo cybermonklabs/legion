@@ -270,19 +270,21 @@ A route declares its own bound where its code bounds the work before its answer 
 | the streamed issue listing, `GET /api/v1/issues` without a page | its own bound plus 10 s | the start of its own bound; with `pinned=true`, also before the read of who is asking |
 | the streamed document listing, `GET /api/v1/projects/{key}/artifacts` | its own bound plus 10 s | the start of its own bound, after the read of the project |
 
-A route whose answers production's access log showed reaching their header after more than 20 s declares at least twice its longest such time, before its first database read:
+A route whose answers production's access log showed reaching their header after more than 20 s declares at least twice its longest such time, before its first database read.
+The `/api/v2` route that makes the same read declares the same bound.
+So does `GET /api/v2/issues/{key}/close`, which compares the issue's checks with GitHub as the results read does:
 
 | Read | Declared bound |
 | --- | --- |
-| `GET /api/v1/issues/{key}` | 90 s |
+| `GET /api/v1/issues/{key}` and `GET /api/v2/issues/{key}` | 90 s |
 | `GET /api/v1/issues` at a past time | 77 s |
 | `GET /api/v1/issues/{key}/comments` at a past time | 118 s |
-| `GET /api/v1/issues/{key}/results` | 208 s |
-| `GET /api/v1/people/{login}/nodes` | 80 s |
-| `GET /api/v1/references` | 80 s |
+| `GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks` and `GET /api/v2/issues/{key}/close` | 208 s |
+| `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes` | 80 s |
+| `GET /api/v1/references` and `GET /api/v2/references` | 80 s |
 | `GET /api/v2/merge-bot/shadow` | 130 s |
-| `GET /api/v1/artifacts/{id}/text` at a past time | 80 s |
-| `GET /api/v1/artifacts/{id}/versions/{number}` | 100 s |
+| `GET /api/v1/artifacts/{id}/text` and `GET /api/v2/artifacts/{id}` at a past time | 80 s |
+| `GET /api/v1/artifacts/{id}/versions/{number}` and `GET /api/v2/artifacts/{id}/versions/{number}` | 100 s |
 | `GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}` | 80 s |
 
 A declaration after the deadline has passed changes nothing: the handler's answer, download, stream or upgrade gets the 503 in its place.
