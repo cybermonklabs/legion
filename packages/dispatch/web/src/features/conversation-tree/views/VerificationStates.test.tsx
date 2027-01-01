@@ -304,7 +304,7 @@ test("the filter shows only the statements in the chosen state, says when none i
   }
 });
 
-test("a check shows its newest result with no author or time, and one press opens the earlier results with both", async () => {
+test("a check says its newest verdict once, in its state word; the newest result has its commit and what was observed, and one press opens the earlier results with verdict, author and time", async () => {
   const nodes = [
     statement(1, "Tested twice."),
     checkNode(11, [address("requirement", uuid(1))], "Runs twice."),
@@ -324,8 +324,15 @@ test("a check shows its newest result with no author or time, and one press open
     const results = view.part(`${inRow("check", 11)} [data-view-results]`);
     const lines = () => [...results.querySelectorAll("[data-view-result]")];
     expect(lines().map((line) => line.getAttribute("data-view-result"))).toEqual(["new"]);
-    expect(wordsOf(lines()[0] as HTMLElement)).toContain(shortCommit(COMMIT));
-    expect(wordsOf(lines()[0] as HTMLElement)).toContain("Observed for new.");
+    const newest = lines()[0] as HTMLElement;
+    expect(wordsOf(newest)).toContain(shortCommit(COMMIT));
+    expect(wordsOf(newest)).toContain("Observed for new.");
+    expect(wordsOf(newest)).not.toContain(VIEW_WORDS.verdicts.pass ?? "");
+    const check = view.part(inRow("check", 11));
+    expect(
+      wordsOf(check).match(/\bPass/gu)?.length,
+      "the verdict is said once: Passed, and no Pass under it"
+    ).toBe(1);
     expect(results.querySelector("[data-view-result-told]")).toBeNull();
     const press = view.part("[data-view-earlier]");
     expect(press.textContent).toBe(VIEW_WORDS.earlier(1));
@@ -333,6 +340,7 @@ test("a check shows its newest result with no author or time, and one press open
     await userEvent.setup().click(press);
     expect(lines().map((line) => line.getAttribute("data-view-result"))).toEqual(["new", "old"]);
     expect(lines()[1]?.querySelector("[data-view-result-told]")).not.toBeNull();
+    expect(wordsOf(lines()[1] as HTMLElement)).toContain(VIEW_WORDS.verdicts.fail ?? "");
     expect(lines()[0]?.querySelector("[data-view-result-told]")).toBeNull();
   } finally {
     view.page.unmount();

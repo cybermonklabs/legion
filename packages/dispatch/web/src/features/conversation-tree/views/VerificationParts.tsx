@@ -1,6 +1,6 @@
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { Fragment, type ReactNode, useState } from "react";
 
 import { checkHistoryQuery } from "../../../api/queries";
 import type { CheckResult } from "../../../api/types";
@@ -84,36 +84,57 @@ export function CheckMark({ state }: { readonly state: CheckState }): ReactNode 
   );
 }
 
+/**
+ * One result. The newest result stands under the check's state word, which already says its
+ * verdict, so only an earlier result says its own verdict, with its author and time.
+ */
 function ResultLine({
   result,
-  told,
+  earlier,
 }: {
   readonly result: CheckResult;
-  readonly told: boolean;
+  readonly earlier: boolean;
 }): ReactNode {
-  const verdict = VIEW_WORDS.verdicts[result.verdict] ?? result.verdict;
+  const head: ReactNode[] = [];
+  const add = (key: string, part: ReactNode): void => {
+    head.push(
+      <Fragment key={key}>
+        {head.length === 0 ? null : " · "}
+        {part}
+      </Fragment>
+    );
+  };
+  if (earlier) {
+    add(
+      "verdict",
+      <span className={result.verdict === "pass" ? "text-page-passed" : "text-page-failed"}>
+        {VIEW_WORDS.verdicts[result.verdict] ?? result.verdict}
+      </span>
+    );
+  }
+  if (result.commit_sha !== "") {
+    add("commit", <code className="font-mono">{shortCommit(result.commit_sha)}</code>);
+  }
+  if (result.retracted !== undefined) add("retracted", VIEW_WORDS.retracted);
+  if (earlier) {
+    add(
+      "told",
+      <span data-view-result-told="">
+        <AgentName actor={result.actor} inline />
+        {" · "}
+        <Timestamp at={result.created_at} />
+      </span>
+    );
+  }
   return (
     <div className="mt-1 text-xs text-page-muted" data-view-result={result.id}>
-      <span className={result.verdict === "pass" ? "text-page-passed" : "text-page-failed"}>
-        {verdict}
-      </span>
-      {result.commit_sha === "" ? null : (
-        <>
-          {" · "}
-          <code className="font-mono">{shortCommit(result.commit_sha)}</code>
-        </>
-      )}
-      {result.retracted === undefined ? null : ` · ${VIEW_WORDS.retracted}`}
-      {told ? (
-        <span data-view-result-told="">
-          {" · "}
-          <AgentName actor={result.actor} inline />
-          {" · "}
-          <Timestamp at={result.created_at} />
-        </span>
-      ) : null}
+      {head}
       {result.observed.trim() === "" ? null : (
-        <div className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{result.observed}</div>
+        <div
+          className={`${head.length === 0 ? "" : "mt-1 "}whitespace-pre-wrap [overflow-wrap:anywhere]`}
+        >
+          {result.observed}
+        </div>
       )}
     </div>
   );
@@ -154,7 +175,7 @@ export function CheckResults({ reading }: { readonly reading: CheckReading }): R
   const waiting = open && reading.count > reading.results.length && read === undefined;
   return (
     <div data-view-results="">
-      <ResultLine result={latest} told={false} />
+      <ResultLine earlier={false} result={latest} />
       {earlier <= 0 ? null : (
         <PaletteScope name="page">
           <div className="mt-1 text-xs text-page-quiet">
@@ -169,7 +190,7 @@ export function CheckResults({ reading }: { readonly reading: CheckReading }): R
           {history.isError ? VIEW_WORDS.earlierFailed : VIEW_WORDS.earlierLoading}
         </div>
       ) : (
-        results.slice(1).map((result) => <ResultLine key={result.id} result={result} told />)
+        results.slice(1).map((result) => <ResultLine earlier key={result.id} result={result} />)
       )}
     </div>
   );

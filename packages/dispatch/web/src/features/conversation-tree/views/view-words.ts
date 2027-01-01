@@ -37,7 +37,6 @@ export const VIEW_WORDS = {
   open: (words: string) => `Open in the conversation: ${words}`,
   openStep: (words: string) => `Open in the plan: ${words}`,
   passedOf: (passed: number, planned: number) => `${passed} of ${planned} passed`,
-  proposed: TREE_WORDS.states.proposed,
   resultsAt: (commit: string) => `Results at ${commit}`,
   resultsFailed: "Could not load the checks' results.",
   retracted: "Retracted",
@@ -58,5 +57,4 @@ export const VIEW_WORDS = {
     fail: "Fail",
     pass: "Pass",
   } as Readonly<Record<string, string>>,
-  waits: TREE_WORDS.waits,
 } as const;

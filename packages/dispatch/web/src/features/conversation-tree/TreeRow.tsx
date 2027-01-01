@@ -30,7 +30,7 @@ import { ROW_ATTRIBUTE } from "./row-name";
 import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import { TreeMentionFailures } from "./TreeMentionFailures";
-import { ACT_BOX, closedKind, TreeRowLabel } from "./TreeRowLabel";
+import { ACT_BOX, actsStand, closedKind, TreeRowLabel } from "./TreeRowLabel";
 import { kindsUnder } from "./tree-lines";
 import { NodeActor } from "./tree-names";
 import { stateWord, TREE_WORDS } from "./tree-words";
@@ -511,7 +511,7 @@ function TreeRowView({
   const hasChildren = row.children.length > 0;
   const colour = bulletColour(row);
   const hollow = isProposalKind(row.kind) && row.state === "proposed";
-  const waits = hollow && maySettle;
+  const waits = actsStand(row, maySettle);
   const decided = row.kind === "question" && row.node.answer !== undefined;
   const closed = closedOf(row);
   const acts = waits ? (

@@ -134,10 +134,41 @@ function stateOf(
 ): RowLabelState | undefined {
   if (row.kind === "question" && !isRemoved(row.state))
     return questionState(row, askedBack, reader);
+  return rowStateOf(row);
+}
+
+function rowStateOf(row: Row): RowLabelState | undefined {
   const word = stateWord(row.kind, row.state);
   if (word === "") return undefined;
   const tone = row.state === "proposed" ? "waiting" : "quiet";
   return { tone, value: row.state, word: sentenceCase(word) };
+}
+
+/** While the reader may settle a proposed row, the tree draws its acts where its state stands. */
+export function actsStand(row: Row, maySettle: boolean): boolean {
+  return isProposalKind(row.kind) && row.state === "proposed" && maySettle;
+}
+
+/** A view outside the tree draws a proposed row's state word only where the tree's label shows it. */
+export function proposedWordShown(row: Row, maySettle: boolean): boolean {
+  return (
+    row.state === "proposed" &&
+    row.kind !== "question" &&
+    !actsStand(row, maySettle) &&
+    rowStateOf(row) !== undefined
+  );
+}
+
+/** The proposed row's state word, in the form of the tree's label, where that label shows one. */
+export function ProposedStateWord({
+  row,
+  maySettle,
+}: {
+  readonly row: Row;
+  readonly maySettle: boolean;
+}): ReactNode {
+  const state = proposedWordShown(row, maySettle) ? rowStateOf(row) : undefined;
+  return state === undefined ? null : <StateWord state={state} />;
 }
 
 function RoomWord({ word, glyph }: { readonly word: string; readonly glyph: boolean }): ReactNode {

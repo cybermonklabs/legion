@@ -311,23 +311,24 @@ test("a further source whose words link to a row of the tree reads that row's wo
   }
 });
 
-test("a waiting requirement is marked as waiting and an accepted one is not", () => {
+test("a proposed requirement says no word where the tree draws its acts, and the tree's state word where the tree shows one", () => {
   const view = drawView("spec");
   try {
-    const waiting = view.part("data-view-requirement", VIEW_ROWS.r1);
-    expect(waiting.querySelector("[data-view-waits]")?.textContent).toBe(VIEW_WORDS.waits);
-    expect(
-      view.part("data-view-requirement", VIEW_ROWS.r2).querySelector("[data-view-waits]")
-    ).toBeNull();
+    const proposed = view.part("data-view-requirement", VIEW_ROWS.r1);
+    expect(words(proposed)).not.toContain("waits for you");
+    expect(proposed.querySelector("[data-view-state-word]")).toBeNull();
   } finally {
     view.unmount();
   }
   const reader = drawView("spec", { maySettle: false, nodes: viewNodes() });
   try {
+    const word = reader
+      .part("data-view-requirement", VIEW_ROWS.r1)
+      .querySelector("[data-view-state-word]");
+    expect(word?.textContent).toBe("Proposed");
     expect(
-      reader.part("data-view-requirement", VIEW_ROWS.r1).querySelector("[data-view-waits]")
-        ?.textContent
-    ).toBe(VIEW_WORDS.proposed);
+      reader.part("data-view-requirement", VIEW_ROWS.r2).querySelector("[data-view-state-word]")
+    ).toBeNull();
   } finally {
     reader.unmount();
   }

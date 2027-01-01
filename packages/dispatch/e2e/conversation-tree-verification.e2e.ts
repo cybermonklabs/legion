@@ -81,7 +81,10 @@ function resultOf(
     id,
     issue_key: key,
     negative_control: "",
-    observed: `Read back ${verdict === "pass" ? "the same" : "different"} words at ${at}.`,
+    observed:
+      verdict === "pass"
+        ? "The words read back were the words typed."
+        : "The words read back differed from the words typed.",
     role: "tester",
     run: "",
     screenshots: [],
@@ -209,15 +212,15 @@ test("Spec's check count opens Verification at its statement, Verification draws
     await page.waitForTimeout(1000);
     await verification.screenshot({ path: join(place, `verification-${width}.png`) });
   }
-  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.setViewportSize({ height: 900, width: 390 });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.goto(`/issues/${key}/spec?conversation=tree`);
   await expect(spec.locator("[data-view-requirement]")).toHaveCount(4);
-  await spec.screenshot({ path: join(place, "spec-1440-dark.png") });
+  await spec.screenshot({ path: join(place, "spec-390-dark.png") });
   await page.goto(`/issues/${key}/verification?conversation=tree`);
   await expect(verification.locator("[data-view-requirement]")).toHaveCount(4);
   await page.waitForTimeout(1000);
-  await verification.screenshot({ path: join(place, "verification-1440-dark.png") });
+  await verification.screenshot({ path: join(place, "verification-390-dark.png") });
   await page.emulateMedia({ colorScheme: "light" });
 
   const soft = expect.configure({ soft: true });
@@ -237,6 +240,9 @@ test("Spec's check count opens Verification at its statement, Verification draws
     );
     await soft(count(quiet), `${width}: a statement with no check`).toHaveText(
       "No check · Unknown"
+    );
+    soft(await spec.innerText(), `${width}: "waits for you" on a Spec row`).not.toContain(
+      "waits for you"
     );
     const link = spec.locator(`[data-view-verify="${tabs}"]`);
     await link.scrollIntoViewIfNeeded();
@@ -293,6 +299,31 @@ test("Spec's check count opens Verification at its statement, Verification draws
     await soft(checkState(reload)).toHaveText("Passed");
     await soft(checkState(twoTabs)).toHaveText("Failed");
     await soft(checkState(slow)).toHaveText("No result");
+    soft(await verification.innerText(), `${width}: "waits for you" on a row`).not.toContain(
+      "waits for you"
+    );
+    soft(
+      await verification.locator(`[data-view-check="${reload}"]`).innerText(),
+      `${width}: the verdict said under the state word`
+    ).not.toMatch(/\bPass\b/u);
+    soft(
+      await verification.evaluate((view) => {
+        const gap = view.querySelector("[data-view-no-check]");
+        if (gap === null) return ["no gap drawn"];
+        const colour = getComputedStyle(gap).color;
+        return [...view.querySelectorAll<HTMLElement>("*")]
+          .filter(
+            (each) =>
+              !gap.contains(each) &&
+              [...each.childNodes].some(
+                (child) => child.nodeType === Node.TEXT_NODE && child.textContent?.trim()
+              ) &&
+              getComputedStyle(each).color === colour
+          )
+          .map((each) => each.textContent?.trim() ?? "");
+      }),
+      `${width}: words other than the no-check gap in the gap's colour`
+    ).toEqual([]);
     soft(
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
       `${width}: the page is wider than the window`

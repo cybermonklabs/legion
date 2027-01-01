@@ -8,6 +8,7 @@ import type { StepTaskRows } from "../../steps/steps-model";
 import { type AssembledTree, firstLineIn, isProposalKind, type TreeRow } from "../assemble";
 import { ChosenLabels } from "../ChosenLabels";
 import { BULLET, rowDomId, TreeRowMarkdown } from "../TreeRow";
+import { ProposedStateWord, proposedWordShown } from "../TreeRowLabel";
 import { type PlanEntry, type PlanStep, stands } from "./tree-views";
 import { VIEW_WORDS } from "./view-words";
 
@@ -272,18 +273,20 @@ export function Words({
   );
 }
 
+/** A proposed row's state word: only where the tree's label shows one, in its form. */
 export function WaitMark({ row }: { readonly row: TreeRow }): ReactNode {
   const { maySettle } = useView();
-  if (row.state !== "proposed") return null;
+  if (!proposedWordShown(row, maySettle)) return null;
   return (
-    <span className="text-page-waiting-text" data-view-waits="">
-      {maySettle ? VIEW_WORDS.waits : VIEW_WORDS.proposed}
+    <span data-view-state-word={row.state}>
+      <ProposedStateWord maySettle={maySettle} row={row} />
     </span>
   );
 }
 
 export function WaitLine({ row }: { readonly row: TreeRow }): ReactNode {
-  if (row.state !== "proposed") return null;
+  const { maySettle } = useView();
+  if (!proposedWordShown(row, maySettle)) return null;
   return (
     <div className="mt-1 text-xs">
       <WaitMark row={row} />
