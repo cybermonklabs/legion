@@ -841,7 +841,7 @@ func TestOutsideLaunchesCannotBothBindTheSameRoleGeneration(t *testing.T) {
 	}
 	answers := make(chan error, len(launches))
 	for _, launch := range launches {
-		go func() { answers <- st.BindTaskProcessAt(ctx, launch, loc) }()
+		go func() { answers <- st.BindTaskProcessAt(ctx, launch, loc.Sandbox.Generation, &loc) }()
 	}
 	bound, refused := 0, 0
 	for range launches {

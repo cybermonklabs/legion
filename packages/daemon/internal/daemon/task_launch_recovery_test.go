@@ -163,7 +163,7 @@ func newOutsideStart(t *testing.T, state supervise.ClaimState, generation uint64
 }
 
 func (r *outsideStart) bind(ctx context.Context) error {
-	return r.st.BindTaskProcessAt(ctx, r.launch, r.loc)
+	return r.st.BindTaskProcessAt(ctx, r.launch, r.loc.Sandbox.Generation, &r.loc)
 }
 
 func (r *outsideStart) saved() (store.SavedTaskLaunch, supervise.Claim) {
@@ -389,7 +389,7 @@ func TestTheArchitectHearsOnceOfAnEndThatStaysUnproved(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := r.st.BindTaskProcessAt(ctx, held, r.loc); err != nil {
+				if err := r.st.BindTaskProcessAt(ctx, held, r.loc.Sandbox.Generation, &r.loc); err != nil {
 					t.Fatal(err)
 				}
 			}
