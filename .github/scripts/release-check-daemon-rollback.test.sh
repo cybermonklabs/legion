@@ -180,8 +180,10 @@ LEGION_TEST_PG_DSN='' DOCKER_RM_FAILS=1 WANT_DOCKER=$docker_calls expect 'a pass
   $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
 
 # The case fails unless the check exits with the status, prints exactly one no-verdict line that names the reason,
-# prints exactly one annotation of any kind (::error::, ::warning:: or ::notice::, with or without parameters), which
-# is the ::error:: no-verdict line with the reason, and runs the checker as WANT_CALLS says (by default, not at all).
+# prints exactly one annotation, which is the ::error:: no-verdict line with the reason, and runs the checker as
+# WANT_CALLS says (by default, not at all). The count takes ::error, ::warning and ::notice followed by :: or a space
+# (with or without parameters), after any spaces or tabs at the start of the line, and ##[error, ##[warning and
+# ##[notice followed by ] or a space, anywhere in the line; each in any letter case, as the Actions runner reads them.
 expect_no_verdict() {
   local name=$1 want_status=$2 reason=$3 lines errors calls
   shift 3
@@ -193,7 +195,7 @@ expect_no_verdict() {
     failures=$((failures + 1))
   fi
   lines=$(awk -v prefix="$no_verdict" 'index($0, prefix) == 1' "$work/output")
-  errors=$(awk '/^::(error|warning|notice)(::| )/' "$work/output")
+  errors=$(awk 'tolower($0) ~ /^[ \t]*::(error|warning|notice)(::| )|##\[(error|warning|notice)[] ]/' "$work/output")
   if [[ -z $lines || $lines == *$'\n'* || $lines != *"$reason"* ]]; then
     printf 'FAIL %s: the output lacks exactly one line that starts %q and names %q\n%s\n' \
       "$name" "$no_verdict" "$reason" "$(<"$work/output")"
