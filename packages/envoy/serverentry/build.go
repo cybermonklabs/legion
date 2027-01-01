@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"strings"
+	"unicode/utf8"
 )
 
 // BuildIdentity is the version of a program's build. VersionText is the version that --version
@@ -25,12 +26,13 @@ const DevelopmentVersion = "development"
 
 // ResolveBuildIdentity returns the identity of the running build. A production identity, one whose
 // VersionText and Metadata are both set, is returned as it is, whatever Go's build information
-// holds. A production identity with either field set is checked whole: a blank field, a VersionText
-// with a line break, or Metadata that is not a JSON object is an error. With neither field set, the
-// identity comes from Go's build information: the main module's release version where Go recorded
-// one, otherwise the recorded VCS revision and whether the tree was modified, otherwise
-// DevelopmentVersion. A pseudo-version or a version that Go marked dirty is not a release. It
-// invents no release and runs no git.
+// holds. A production identity with either field set is checked whole: a blank field, a field that
+// is not UTF-8, a VersionText with a line break, or Metadata that is not a JSON object is an error.
+// With neither field set, the identity comes from Go's build information: the main module's
+// release version where Go recorded one, otherwise the recorded VCS revision and whether the tree
+// was modified, otherwise DevelopmentVersion with the recorded modified state when Go recorded one.
+// A pseudo-version or a version that Go marked dirty is not a release. It invents no release and
+// runs no git.
 func ResolveBuildIdentity(production BuildIdentity) (BuildIdentity, error) {
 	return resolveBuildIdentity(production, debug.ReadBuildInfo)
 }
@@ -42,6 +44,9 @@ func resolveBuildIdentity(production BuildIdentity, read func() (*debug.BuildInf
 		if strings.TrimSpace(production.VersionText) == "" || len(bytes.TrimSpace(production.Metadata)) == 0 {
 			return BuildIdentity{}, errors.New("the production build identity is incomplete: it needs both the version text and the metadata")
 		}
+		if !utf8.ValidString(production.VersionText) || !utf8.Valid(production.Metadata) {
+			return BuildIdentity{}, errors.New("the production build identity is not UTF-8")
+		}
 		if strings.ContainsAny(production.VersionText, "\r\n") {
 			return BuildIdentity{}, errors.New("the production build identity's version text holds a line break")
 		}
@@ -51,19 +56,21 @@ func resolveBuildIdentity(production BuildIdentity, read func() (*debug.BuildInf
 		}
 		return production, nil
 	}
+	development := map[string]any{"source": "development"}
+	text := DevelopmentVersion
 	info, ok := read()
 	if ok && info != nil {
 		if release(info.Main.Version) {
 			return goIdentity(info.Main.Version, map[string]any{"source": "go-build-info", "module": info.Main.Path, "version": info.Main.Version}), nil
 		}
 		var revision string
-		var modified bool
+		var modified, recorded bool
 		for _, setting := range info.Settings {
 			switch setting.Key {
 			case "vcs.revision":
 				revision = setting.Value
 			case "vcs.modified":
-				modified = setting.Value == "true"
+				modified, recorded = setting.Value == "true", true
 			}
 		}
 		if revision != "" {
@@ -73,8 +80,14 @@ func resolveBuildIdentity(production BuildIdentity, read func() (*debug.BuildInf
 			}
 			return goIdentity(text, map[string]any{"source": "go-build-info", "module": info.Main.Path, "revision": revision, "modified": modified}), nil
 		}
+		if recorded {
+			development["modified"] = modified
+			if modified {
+				text += " (modified)"
+			}
+		}
 	}
-	return goIdentity(DevelopmentVersion, map[string]any{"source": "development"}), nil
+	return goIdentity(text, development), nil
 }
 
 func release(version string) bool {

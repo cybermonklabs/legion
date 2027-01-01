@@ -81,12 +81,12 @@ func (s Server) Run(args []string, stdout, stderr io.Writer, start func() int) i
 	err := options.Parse(args)
 	switch {
 	case errors.Is(err, flag.ErrHelp):
-		if !s.helpEndsOptions(args) {
+		if last := args[len(args)-1]; options.NArg() > 0 || last != "-h" && last != "--help" {
 			return s.refuse(stderr, "help is -h or --help, with no value and no word after it")
 		}
 		return s.printHelp(stdout, stderr)
 	case err != nil:
-		return s.refuse(stderr, optionProblem(options, args, err))
+		return s.refuse(stderr, optionProblem(options, err))
 	case options.NArg() > 0:
 		return s.refuse(stderr, wordsProblem(options.NArg()))
 	}
@@ -139,45 +139,43 @@ func (s Server) options() *flag.FlagSet {
 	return options
 }
 
-func (s Server) helpEndsOptions(args []string) bool {
-	if last := args[len(args)-1]; last != "-h" && last != "--help" {
-		return false
-	}
-	options := s.options()
-	return options.Parse(args[:len(args)-1]) == nil && options.NArg() == 0
-}
-
 var optionInError = regexp.MustCompile(`(?:for flag -|for -|invalid boolean flag )([^\s:=]+)`)
 
-func optionProblem(options *flag.FlagSet, args []string, err error) string {
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if len(arg) < 2 || arg[0] != '-' || arg == "--" {
-			break
-		}
-		name := strings.TrimPrefix(arg[1:], "-")
-		if name == "" || name[0] == '-' || name[0] == '=' {
-			return "an option is not well formed"
-		}
-		name, _, hasValue := strings.Cut(name, "=")
-		declared := options.Lookup(name)
-		if declared == nil {
-			return "an option is not one that it declares"
-		}
-		if boolean, ok := declared.Value.(interface{ IsBoolFlag() bool }); ok && boolean.IsBoolFlag() || hasValue {
-			continue
-		}
-		if i+1 == len(args) {
+func optionProblem(options *flag.FlagSet, err error) string {
+	text := err.Error()
+	switch {
+	case strings.HasPrefix(text, "flag provided but not defined: "):
+		return "an option is not one that it declares"
+	case strings.HasPrefix(text, "bad flag syntax: "):
+		return "an option is not well formed"
+	case strings.HasPrefix(text, "flag needs an argument: -"):
+		if name := strings.TrimPrefix(text, "flag needs an argument: -"); options.Lookup(name) != nil {
 			return "-" + name + " needs a value"
 		}
-		i++
+		return "an option needs a value"
 	}
-	for _, match := range optionInError.FindAllStringSubmatch(err.Error(), -1) {
+	named := map[string]bool{}
+	for _, match := range optionInError.FindAllStringSubmatch(text, -1) {
 		if options.Lookup(match[1]) != nil {
-			return "the value of -" + match[1] + " is not valid"
+			named[match[1]] = true
+		}
+	}
+	if len(named) == 1 {
+		for name := range named {
+			return "the value of -" + name + " is not valid"
 		}
 	}
 	return "an option's value is not valid"
+}
+
+var zeroDefaults = map[string]string{
+	"*flag.boolValue":     "false",
+	"*flag.intValue":      "0",
+	"*flag.int64Value":    "0",
+	"*flag.uintValue":     "0",
+	"*flag.uint64Value":   "0",
+	"*flag.float64Value":  "0",
+	"*flag.durationValue": "0s",
 }
 
 func wordsProblem(n int) string {
@@ -244,7 +242,7 @@ func writeOption(b *strings.Builder, option *flag.Flag) {
 	}
 	fmt.Fprintf(b, "\n    \t%s", strings.ReplaceAll(usage, "\n", "\n    \t"))
 	switch {
-	case option.DefValue == "" || option.DefValue == "0" || option.DefValue == "false" || option.DefValue == "0s":
+	case option.DefValue == "" || option.DefValue == zeroDefaults[valueType]:
 	case valueType == "*flag.stringValue":
 		fmt.Fprintf(b, " (default %q)", option.DefValue)
 	default:

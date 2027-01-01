@@ -52,6 +52,8 @@ func TestVersionBuildInfo(t *testing.T) {
 			"blank metadata":     {VersionText: "v1", Metadata: json.RawMessage(" \n")},
 			"blank text alone":   {VersionText: " "},
 			"blank meta alone":   {Metadata: json.RawMessage(" ")},
+			"metadata not UTF-8": {VersionText: "v1", Metadata: json.RawMessage("{\"release\":\"v1\xff\"}")},
+			"text not UTF-8":     {VersionText: "v1\xff", Metadata: json.RawMessage(`{}`)},
 		} {
 			if got, err := serverentry.ResolveBuildIdentityFrom(id, buildInfo("v9.9.9")); err == nil {
 				t.Fatalf("%s: got %q %s; want an error, not Go's or a development identity", name, got.VersionText, got.Metadata)
@@ -75,7 +77,8 @@ func TestVersionBuildInfo(t *testing.T) {
 		{"tagged pre-release with a timestamp", "v1.2.3-20261231120000-0123456789ab", []string{"vcs.revision", revision}, "v1.2.3-20261231120000-0123456789ab", map[string]any{"source": "go-build-info", "module": "example.test/server", "version": "v1.2.3-20261231120000-0123456789ab"}},
 		{"devel with revision", "(devel)", []string{"vcs.revision", revision}, "revision " + revision, map[string]any{"source": "go-build-info", "module": "example.test/server", "revision": revision, "modified": false}},
 		{"devel alone", "(devel)", nil, serverentry.DevelopmentVersion, map[string]any{"source": "development"}},
-		{"no version", "", []string{"vcs.modified", "true"}, serverentry.DevelopmentVersion, map[string]any{"source": "development"}},
+		{"modified before the first commit", "", []string{"vcs.modified", "true"}, serverentry.DevelopmentVersion + " (modified)", map[string]any{"source": "development", "modified": true}},
+		{"unmodified before the first commit", "(devel)", []string{"vcs.modified", "false"}, serverentry.DevelopmentVersion, map[string]any{"source": "development", "modified": false}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := serverentry.ResolveBuildIdentityFrom(serverentry.BuildIdentity{}, buildInfo(c.version, c.settings...))
