@@ -32,7 +32,14 @@ import {
 } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 import { NEXT_SESSION, start, startAgain, useNativeRows } from "../test/native-rows";
-import { issueComment, names, type RecordedTestHost, settlement } from "../test/recorded-rows";
+import {
+  holdRequest,
+  issueComment,
+  names,
+  type RecordedTestHost,
+  settlement,
+  WORDS,
+} from "../test/recorded-rows";
 import { StandInEnvoy } from "../test/stand-in-envoy";
 import { completionsIn, followsIn, nativeNewsIn } from "../test/stored-records";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "./envoy-session";
@@ -937,6 +944,54 @@ describe("a move from the relay to the native path", () => {
         expect(asked).toBe(1);
         expect(host.dispatch.replies.map(({ body }) => body.error)).toEqual([undefined]);
       })()
+  );
+
+  const waitingAtTheMove = async (
+    label: string,
+    words: string,
+    options: RecordedHostOptions = {}
+  ): Promise<RecordedTestHost> => {
+    const envoy = new StandInEnvoy("legacy");
+    const { host } = await start(label, envoy, options);
+    const picture = holdRequest(host.dispatch, "first-shot");
+    const raw = personMail({
+      body: `${words}\n\n![first-shot.png](dispatch://LEGION-1/artifact/first-shot@v1)`,
+    });
+    host.relay(1, raw);
+    await until("the picture to be asked for", rowProbe(picture.isAsked));
+    await envoy.moveToNative();
+    await until(
+      "the session to open its mail",
+      rowProbe(() => envoy.libraries.length > 0)
+    );
+    picture.letGo();
+    expect(await envoy.library.give("m-1", raw)).toBe("handled");
+    await settle();
+    return host;
+  };
+
+  test(
+    "an accepted message that waits for its picture as the path moves is the person's turn once, and nobody reads that the session closed",
+    inRow(async () => {
+      const host = await waitingAtTheMove("accepted-at-the-move", WORDS);
+      expect(host.typed.map(({ tag }) => tag)).toEqual([RECORDED_MESSAGE]);
+      expect(host.dispatch.replies).toEqual([]);
+    })
+  );
+
+  test(
+    "a slash command that waits for its picture as the path moves runs once, and its person reads one answer",
+    inRow(async () => {
+      let runs = 0;
+      const host = await waitingAtTheMove("slash-command-at-the-move", "/branch", {
+        sendUserInput: async () => {
+          runs += 1;
+          return { handled: "command", output: "main" };
+        },
+      });
+      expect(runs).toBe(1);
+      expect(host.dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["ran"]);
+    })
   );
 
   test(

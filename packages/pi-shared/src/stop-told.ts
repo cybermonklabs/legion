@@ -201,6 +201,7 @@ export interface StoppedUserTurn {
 interface StopAwareAcceptOptions extends UserTurnAcceptOptions {
   readonly frame: (UserTurnAcceptFrame & Pick<ConsumerFrame, "late">) | undefined;
   readonly stoppedAt: () => number | undefined;
+  readonly resumesTake?: boolean;
 }
 
 export function isBeforeStop(madeAt: number | undefined, stoppedAt: number | undefined): boolean {
@@ -237,8 +238,14 @@ export async function acceptUnlessStopped(
     if (client === undefined) throw new Error("the session no longer has Dispatch settings");
     return client;
   };
-  const stopped = await readStopOutcome(dispatch, options.actorId, refused.delivery);
+  const { delivery } = refused;
+  const shown = await readAttempt(dispatch, options.actorId, delivery);
+  const stopped = shown && stopOutcome(shown, options.actorId, delivery);
   if (stopped !== undefined) return { stopped };
+  if (options.resumesTake === true && shown?.delivery.accepted_at != null) {
+    const mode = delivery.mode === "aside" ? "aside" : "steer";
+    return { delivery, turn: { body: shown.body, messageId: delivery.id, mode } };
+  }
   options.warn(refused);
   return undefined;
 }
