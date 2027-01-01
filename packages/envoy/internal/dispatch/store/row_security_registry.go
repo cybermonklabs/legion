@@ -178,10 +178,18 @@ func (l RowSecurityList) propagationSteps(parent string, installed []string) []p
 		steps = append(steps, step)
 	}
 	for _, changed := range changes {
-		steps = append(steps, propagationStep{table: changed.Table, on: changed.On, edges: from{changed}, above: true, inserted: changed.On})
+		step := propagationStep{table: changed.Table, on: changed.On, edges: from{changed}, above: true}
+		if l[parent].passesAtInsert(changed) {
+			step.inserted = changed.On
+		}
+		steps = append(steps, step)
 	}
 	slices.SortStableFunc(steps, func(a, b propagationStep) int { return cmp.Compare(l[a.table].place(), l[b.table].place()) })
 	return steps
+}
+
+func (t RowSecurityTable) passesAtInsert(changed RowSecurityParent) bool {
+	return changed.Late || !t.NarrowInsert
 }
 
 func (t RowSecurityTable) place() int { return cmp.Or(t.LockOrder, math.MaxInt) }

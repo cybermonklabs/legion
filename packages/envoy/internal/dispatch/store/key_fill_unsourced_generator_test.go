@@ -119,8 +119,17 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 	}
 }
 
+func (c oldCatalog) names(t *testing.T, name string, edge RowSecurityParent) (found bool) {
+	t.Helper()
+	if err := c.database.Pool.QueryRow(t.Context(), `select exists (select from public.`+name+` t, public.`+edge.Table+` p where `+edge.On+`)`).Scan(&found); err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
 // TestARowWithoutItsSourceIsClosedUntilTheSourceComes loses each table's sources in turn. Required sources close the row;
-// a row with an independent home keeps that home. A source's insert reaches only its Late and Changes dependencies.
+// a row with an independent home keeps that home. A source's insert reaches only its Late and Changes dependencies, and of
+// a table with rows of several kinds those whose own kind is Late.
 func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 	t.Parallel()
 	catalog := openOldCatalog(t)
@@ -137,9 +146,9 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 		for _, source := range sources {
 			afterInsert = afterInsert || source == "agent_sessions" ||
 				slices.ContainsFunc(RowSecurityClasses[name].edges(), func(edge RowSecurityParent) bool {
-					return edge.Table == source && edge.Late
+					return edge.Table == source && edge.Late && catalog.names(t, name, edge)
 				}) || slices.ContainsFunc(RowSecurityClasses[source].Changes, func(edge RowSecurityParent) bool {
-				return edge.Table == name
+				return edge.Table == name && RowSecurityClasses[source].passesAtInsert(edge)
 			})
 		}
 		own := map[string]catalogRows{

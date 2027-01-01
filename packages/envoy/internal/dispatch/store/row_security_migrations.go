@@ -334,8 +334,14 @@ func contentSQLRegistry() RowSecurityList {
 	return contentOnlyRegistry(contentMigrationRegistry())
 }
 
+// contentFinalRegistry is what the files up to 20261229080306_doc_room_state_keys install.
 func contentFinalRegistry() RowSecurityList {
 	return contentOnlyRegistry(contentInstalledRegistry())
+}
+
+// contentNewestRegistry is what every file together installs. The joined stage has no file yet.
+func contentNewestRegistry() RowSecurityList {
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(RowSecurityClasses)))
 }
 
 func activePropagationTables(classes RowSecurityList) []string {
@@ -593,7 +599,10 @@ func contentMigrationRegistry() RowSecurityList {
 }
 
 func beforeLaterStages(source RowSecurityList) RowSecurityList {
-	classes := beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(beforeOnePlan(source))))
+	return withDeclaredSurfaces(beforeInsertPass(beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(beforeOnePlan(source))))))
+}
+
+func withDeclaredSurfaces(classes RowSecurityList) RowSecurityList {
 	for _, name := range relationshipRelations {
 		if table, found := classes[name]; found {
 			table.Surface = declaredRowSecurityClasses[name].Surface
