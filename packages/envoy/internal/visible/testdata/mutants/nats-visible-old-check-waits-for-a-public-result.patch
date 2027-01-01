@@ -8,7 +8,7 @@
 # must fail: TestThePrivateFrameVerdict
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -365,8 +365,6 @@
+@@ -486,8 +486,6 @@
  		return seen
  	case public && project != "" && (r.NoToken || slices.Contains(r.TokenProjects, project)):
  		return seen

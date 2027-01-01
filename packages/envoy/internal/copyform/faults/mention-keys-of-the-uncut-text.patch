@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
 --- a/packages/envoy/internal/copyform/copyform.go
 +++ b/packages/envoy/internal/copyform/copyform.go
-@@ -142,7 +142,7 @@
+@@ -141,7 +141,7 @@
  	if tooLarge {
  		return f.word(text, size, envelope)
  	}
