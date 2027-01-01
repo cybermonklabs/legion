@@ -1,4 +1,5 @@
 import type { InboxRow } from "@legion/contracts";
+import { EmptyState } from "@legion/design/compositions";
 import { Button, IconButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -17,7 +18,6 @@ import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
-import { EmptyState } from "../../components/EmptyState";
 import {
   armAtRowMarks,
   firstFocusableIn,
