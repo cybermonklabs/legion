@@ -67,19 +67,17 @@ type Config struct {
 	AdmissionP0Bound        *int
 	FactScope               string
 
-	DaemonURL               string
-	OmpInvocation           string
-	OmpLaunchPrefix         []string
-	ProviderKeys            []ProviderKey
-	ModelKeyCommand         string
-	InstructionsPath        string
-	instructionsUnshaped    bool
-	PlanGuidancePath        string
-	planGuidanceUnshaped    bool
-	PrivateNameRulesFile    string
-	PrivateNameRulesNamedBy string
-	GitOrigin               workspace.GitOrigin
-	WorkerStreamPort        int
+	DaemonURL            string
+	OmpInvocation        string
+	OmpLaunchPrefix      []string
+	ProviderKeys         []ProviderKey
+	ModelKeyCommand      string
+	InstructionsPath     string
+	instructionsUnshaped bool
+	PlanGuidancePath     string
+	planGuidanceUnshaped bool
+	GitOrigin            workspace.GitOrigin
+	WorkerStreamPort     int
 
 	WorkerBootTimeout                       time.Duration
 	WorkerBootRegistrationDeadlineIntervals int
@@ -185,6 +183,7 @@ var warnedKeys = map[string]string{
 	"production_check_hours":     "a production check has no bound and no last look, so no look is held to any hours; remove production_check_hours from legion.yaml (SAMI-1)",
 	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md.",
 	"roles":                      "Legion ignores the setting and defines no role from it. Remove roles from legion.yaml. A role comes from the issue's plan, each a plan_role block of it, and from the issue repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own (INFRA-3570)",
+	"private_name_rules_file":    "the leak guard runs no private-name rules, so the daemon reads no file this key names and hands none to a launch; remove private_name_rules_file from legion.yaml",
 
 	"worker_stall_backstop_hours":   "the daemon ends no worker's turn for the time since its last step: a worker's status comes from its process, its turns and its transcript; remove worker_stall_backstop_hours from legion.yaml",
 	"controller_turn_bound_minutes": "the daemon ends no turn of the controller for its length: the controller's status comes from its process, its turns and its transcript; remove controller_turn_bound_minutes from legion.yaml",
@@ -230,7 +229,6 @@ type fileConfig struct {
 	WorkerWakesPerMinute        *int
 	OperatorTokenFile           *string
 	StateTokenFile              *string
-	PrivateNameRulesFile        *string
 	EnvoyURL                    *string
 	NatsURLs                    []string
 	EnvoyTokenFile              *string
@@ -927,7 +925,12 @@ func underConfig(path, configDir string) string {
 	return filepath.Join(configDir, path)
 }
 
+const retiredRulesFileVar = "LEGION_PRIVATE_NAME_RULES_FILE"
+
 func resolve(file fileConfig, env func(string) string, configDir string) (Config, error) {
+	if env(retiredRulesFileVar) != "" {
+		file.Warnings = append(file.Warnings, retiredRulesFileVar+" in the daemon's environment changes nothing: the leak guard runs no private-name rules, so the daemon reads no file it names and hands none to a launch; remove it, and the rule file it names, from the daemon's environment")
+	}
 	cfg := Config{
 		Port:                    defaultPort,
 		Bind:                    defaultBind,
@@ -979,12 +982,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 
-	if named := env(leakguard.RulesFileVar); named != "" {
-		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = named, leakguard.RulesFileVar
-	}
-	if file.PrivateNameRulesFile != nil {
-		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = underConfig(*file.PrivateNameRulesFile, configDir), "private_name_rules_file"
-	}
 	if err := resolveGitOrigin(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}

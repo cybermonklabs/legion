@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The links to the documents in an approval request's question open each document at the version the request names, not at its newest version.
+time: 2026-12-31T09:00:05Z
+custom:
+  Issue: INFRA-6758

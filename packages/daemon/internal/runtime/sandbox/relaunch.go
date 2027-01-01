@@ -515,7 +515,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		old, err := r.awaitPodGone(bounded, s, replacement == "")
 		if err != nil {
-			r.podFailed(s, r.storedPod(s.Name), spec.Claim, false, err)
+			r.podFailed(ctx, s, r.storedPod(s.Name), spec.Claim, err)
 			return fail("wait out its previous pod", err)
 		}
 		if replacement != "" {
@@ -568,7 +568,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		pod, err = r.awaitNewPod(bounded, running, old)
 		if err != nil {
-			r.podFailed(running, r.storedPod(s.Name), spec.Claim, false, err)
+			r.podFailed(ctx, running, r.storedPod(s.Name), spec.Claim, err)
 			r.suspendFailedLaunch(ctx, spec.Claim, s)
 			return fail("wait for its new pod", err)
 		}
@@ -585,7 +585,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, s)
 	if err != nil {
 		if !podServes(r.storedPod(s.Name)) {
-			r.podFailed(s, r.storedPod(s.Name), spec.Claim, false, err)
+			r.podFailed(ctx, s, r.storedPod(s.Name), spec.Claim, err)
 		}
 		return fail("wait for its role launcher", errors.Join(err, r.endAfterFailedStart(ctx, loc)))
 	}
@@ -593,7 +593,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	defer cancel()
 	if ended {
 		if cause := endedInStart(r.storedPod(s.Name), loc.Sandbox.PodUID); cause != nil {
-			r.podFailed(s, r.storedPod(s.Name), spec.Claim, false, cause)
+			r.podFailed(ctx, s, r.storedPod(s.Name), spec.Claim, cause)
 		}
 		if taskPod {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
@@ -1158,7 +1158,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 	ended := false
 	unserved := ""
 	backstop := launcherBackstop(start, r.bootTimeout, provisionBound)
-	err := r.await(ctx, backstop, what, func(context.Context) (bool, error) {
+	err := r.awaitChange(ctx, backstop, what, true, func(context.Context) (bool, error) {
 		view, err := r.view(loc.Sandbox.Name)
 		if fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 			return false, nil
