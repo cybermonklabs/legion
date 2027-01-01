@@ -98,6 +98,18 @@ func TestNATSCalloutSettings(t *testing.T) {
 			t.Fatalf("read %+v, want %+v with the services %s", cfg.NATS, want, e["BROKER_NATS_SERVICES"])
 		}
 	})
+	t.Run("an operator that is also Dispatch", func(t *testing.T) {
+		const shared, own = "system:serviceaccount:example-ns:example-dispatch", "system:serviceaccount:example-ns:example-operator"
+		for operator, refused := range map[string]bool{shared: true, own: false} {
+			e := full()
+			e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"], e["BROKER_NATS_K8S_AUDIENCE"] = "https://issuer.example", "broker", "envoy-nats"
+			e["BROKER_API_ACCOUNTS"], e["BROKER_NATS_SERVICES"] = "dispatch="+shared, "operator/-/*="+operator
+			_, err := Load(env(e))
+			if refused != (err != nil && strings.Contains(err.Error(), "BROKER_API_ACCOUNTS: give each an account of its own")) || !refused && err != nil {
+				t.Errorf("the operator %s beside Dispatch's %s: %v, want it refused %t", operator, shared, err, refused)
+			}
+		}
+	})
 	longest := strings.Repeat("e", 64)
 	for raw, want := range map[string]string{"$G": GlobalNATSAccount, "ENVOY": "ENVOY", " ENVOY ": "ENVOY", "envoy_clients-2": "envoy_clients-2", longest: longest} {
 		t.Run("the account "+strconv.Quote(raw), func(t *testing.T) {

@@ -424,7 +424,7 @@ func TestARevokedSignInTradesNothingSoItsBoxReachesNoEnrollment(t *testing.T) {
 	if err := svc.Store.Pool.QueryRow(ctx, `select key_thumbprint from launcher_credentials where id=$1`, cred.ID).Scan(&thumbprint); err != nil {
 		t.Fatalf("read the box key's thumbprint: %v", err)
 	}
-	if _, err := svc.RevokePersonSignIn(ctx, signIn, "ada@example.com", "human:ada@example.com"); err != nil {
+	if _, err := svc.RevokePersonSignIn(ctx, signIn, "ada@example.com", ""); err != nil {
 		t.Fatalf("RevokePersonSignIn: %v", err)
 	}
 

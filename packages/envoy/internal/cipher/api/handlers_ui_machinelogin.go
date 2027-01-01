@@ -192,7 +192,7 @@ func (s *server) revokeLauncherCredential(w http.ResponseWriter, r *http.Request
 	if !requireApprover(w, body.Approver) {
 		return
 	}
-	slog.Info("machine login revocation relayed", answer.ClipFields([]any{"caller", callerName, "approver", body.Approver, "credential", id})...)
+	slog.Info("machine login revocation requested", answer.ClipFields([]any{"caller", callerName, "approver", body.Approver, "credential", id})...)
 	revoke := s.deps.Enroll.RevokeCredential
 	if s.machineLoginsOwnOnly(r, body.Approver, "revoke") {
 		revoke = s.deps.Enroll.RevokeOwnCredential
