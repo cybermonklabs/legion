@@ -137,11 +137,13 @@ type StackPlace struct {
 // facts are then its own unread fact, which names that time, and no other pull request's.
 //
 // HandTrunk is, of a layer of a chain made by hand, the branch that chain lands on (HandChains): a
-// pull request whose stack was read now, in no GitHub stack, based on the head branch of another
-// pull request of the window, whose layers below reach the default branch or a GitHub stack's
-// trunk. The merge bot makes a GitHub stack of such a chain right before it merges it, so the
-// layer lands where its chain does, and its trunk's rules are the ones it is judged by. It is
-// empty for any other pull request.
+// pull request from the repository itself whose stack was read now, in no GitHub stack, based on the
+// head branch of another pull request of the window, whose layers below reach the default branch or
+// a GitHub stack's trunk, each on a branch no other pull request from the repository is based on.
+// The merge bot makes a GitHub stack of such a chain right before it merges it, so the layer lands
+// where its chain does, and its trunk's rules are the ones it is judged by. GitHub gives its review
+// decision under its own base branch's rules until then, so that decision never counts
+// (Readiness.AwaitsGitHubStack). It is empty for any other pull request.
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
@@ -195,11 +197,16 @@ type CheckRun struct {
 // GitHub's observation does not establish a ready-since time.
 // Copied is whether Basis, Unread or Reason copies text that others choose: the name of a check or
 // a branch. Such text can name any pull request.
+// AwaitsGitHubStack marks the unread review decision of a layer of a chain made by hand (HandTrunk)
+// whose trunk's rules require a review and whose other facts pass: GitHub answers a pull request's
+// review decision under the rules of its own base branch, so the layer's decision under its trunk's
+// rules is read only once the layer is in a GitHub stack, which the merge bot makes of the chain.
 type Readiness struct {
 	Ready, Copied                      bool
 	Basis, Unread, Fact, Cause, Reason string
 	Failed                             string
 	Since                              time.Time
+	AwaitsGitHubStack                  bool
 }
 
 // QueueEntry is one entry of a repository's merge queue as the reconcile's last read of the

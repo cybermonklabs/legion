@@ -53,9 +53,12 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   ready with every layer below it ready, bottom first; each layer counts one place, and no group
   boundary splits a unit. A stack is a GitHub stack, or a chain made by hand: pull requests in no
   GitHub stack, each based on the head branch of the one below, the lowest based on the default
-  branch or on a GitHub stack's layer. A branch that two open pull requests are based on forks a
-  chain: no pull request above the fork is a layer of a chain made by hand, so a GitHub stack keeps
-  the layers GitHub shows. Until the stack of a layer is read, a pull request above it in no GitHub
+  branch or on a GitHub stack's layer. A branch that two open pull requests from the repository are
+  based on forks a chain: no pull request above the fork is a layer of a chain made by hand, so a
+  GitHub stack keeps the layers GitHub shows. A pull request from a fork is never a layer, so it
+  forks no chain. Every layer of a chain has its trunk however long the chain is, but a unit holds
+  at most 30 layers: a layer above the 30th goes with a later group, once layers below it merge.
+  Until the stack of a layer is read, a pull request above it in no GitHub
   stack has no known trunk and waits for that stack. A plain pull request goes in while the group
   then holds at most N, a unit of more layers while it then holds at most N plus half of N
   (12 at N = 8), and a larger unit is a group of its own. A unit that does not fit is skipped, and
@@ -169,6 +172,13 @@ and tells its issue, where it has one.
 GitHub's `APPROVED` decision passes the review condition. `REVIEW_REQUIRED` and `CHANGES_REQUESTED`
 do not. An explicit null passes only when the effective rule requires no general approvals.
 It does not prove code-owner approval. Dispatch does not count votes or resolve code owners.
+GitHub gives a pull request's review decision under the rules of its own base branch. So for a
+layer of a chain made by hand, whose base branch is the head branch of the layer below, Dispatch
+never counts that decision. Where the trunk's rules require an approval or a code owner's review,
+the layer is not ready until it is a layer of a GitHub stack and GitHub gives its decision under
+the trunk's rules; while its other facts pass, the window reads that decision as unread and the
+bot knows that only the GitHub stack gives it. Where the trunk's rules require no review, the
+layer's checks decide.
 
 Each required context must pass with the producer GitHub's rules identify. A check run passes
 with each conclusion GitHub accepts for a required check, `success`, `neutral` or `skipped`, and a

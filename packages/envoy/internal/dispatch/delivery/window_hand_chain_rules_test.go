@@ -15,7 +15,10 @@ import (
 // head branch of another open pull request, a layer of a chain made by hand that the merge bot
 // makes a GitHub stack before it merges it, under the trunk's rules, as a layer of a GitHub stack
 // is; a pull request based on any other branch is read under that branch's rules. The trunk is the
-// default branch of the repository's row, which the window takes too.
+// default branch of the repository's row, which the window takes too. GitHub answers a layer's
+// review decision under its base branch's rules, which the window never counts, so that decision
+// keeps no layer from a full read, and a decision that requires a review or requests changes does
+// not complete a layer's read without its trunk's rules; it does for any other pull request.
 func TestAChainMadeByHandIsReadUnderItsTrunksRules(t *testing.T) {
 	ctx := t.Context()
 	r, _ := newReadinessTestReconcile(t)
@@ -37,29 +40,40 @@ func TestAChainMadeByHandIsReadUnderItsTrunksRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	approved := json.RawMessage(`"APPROVED"`)
 	for _, row := range []struct {
 		name      string
 		pull      windowGitHubPull
 		ref       string
 		candidate bool
+		hand      bool
 	}{
-		{"on the trunk", windowGitHubPull{Number: 1, State: "OPEN", BaseRef: "main"}, "main", true},
-		{"on another open pull request's head branch", windowGitHubPull{Number: 2, State: "OPEN", BaseRef: "lower"}, "main", true},
-		{"on a closed pull request's head branch", windowGitHubPull{Number: 4, State: "OPEN", BaseRef: "gone"}, "gone", false},
-		{"on a branch no pull request heads", windowGitHubPull{Number: 5, State: "OPEN", BaseRef: "release"}, "release", false},
-		{"in a GitHub stack", windowGitHubPull{Number: 6, State: "OPEN", BaseRef: "upper", Stack: &windowStack{Number: 9, BaseRef: "main"}}, "main", true},
-		{"whose stack is not read", windowGitHubPull{Number: 7, State: "OPEN", BaseRef: "lower", StackUnread: true}, "", false},
+		{"on the trunk", windowGitHubPull{Number: 1, State: "OPEN", BaseRef: "main"}, "main", true, false},
+		{"on another open pull request's head branch", windowGitHubPull{Number: 2, State: "OPEN", BaseRef: "lower"}, "main", true, true},
+		{"on a closed pull request's head branch", windowGitHubPull{Number: 4, State: "OPEN", BaseRef: "gone"}, "gone", false, false},
+		{"on a branch no pull request heads", windowGitHubPull{Number: 5, State: "OPEN", BaseRef: "release"}, "release", false, false},
+		{"in a GitHub stack", windowGitHubPull{Number: 6, State: "OPEN", BaseRef: "upper", Stack: &windowStack{Number: 9, BaseRef: "main"}}, "main", true, false},
+		{"whose stack is not read", windowGitHubPull{Number: 7, State: "OPEN", BaseRef: "lower", StackUnread: true}, "", false, false},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			row.pull.ReviewDecision = approved
-			if ref := scope.rulesRef(row.pull); ref != row.ref {
-				t.Fatalf("#%d is read under the rules of %q, want %q", row.pull.Number, ref, row.ref)
-			}
-			if candidate := scope.candidate(row.pull); candidate != row.candidate {
-				t.Fatalf("#%d is a candidate for a full read: %t, want %t", row.pull.Number, candidate, row.candidate)
-			}
-		})
+		for _, decision := range []string{`"APPROVED"`, `null`, `"REVIEW_REQUIRED"`, `"CHANGES_REQUESTED"`} {
+			review := windowReviewDecision(json.RawMessage(decision))
+			t.Run(row.name+", "+review, func(t *testing.T) {
+				row.pull.ReviewDecision, row.pull.Mergeable = json.RawMessage(decision), "MERGEABLE"
+				if ref := scope.rulesRef(row.pull); ref != row.ref {
+					t.Fatalf("#%d is read under the rules of %q, want %q", row.pull.Number, ref, row.ref)
+				}
+				judged := review == "APPROVED" || review == "NONE"
+				if candidate := scope.candidate(row.pull); candidate != (row.candidate && (judged || row.hand)) {
+					t.Fatalf("#%d, read %s, is a candidate for a full read: %t, want %t", row.pull.Number, review, candidate, !candidate)
+				}
+				if judged {
+					return
+				}
+				facts := &mergewindow.GitHubReadiness{Review: review, Conflict: "MERGEABLE"}
+				if covered := scope.covered(row.pull, facts); covered == row.hand {
+					t.Fatalf("#%d, read %s with no rules, has its read completed: %t, want %t", row.pull.Number, review, covered, !covered)
+				}
+			})
+		}
 	}
 }
 
@@ -67,9 +81,10 @@ func TestAChainMadeByHandIsReadUnderItsTrunksRules(t *testing.T) {
 // and the window on the same stored facts of a repository's open pull requests. For each pull
 // request, delivery reads the rules (rulesRef) of the trunk the window judges it on
 // (mergewindow.Trunks of the snapshot delivery gives the window): a chain made by hand to the
-// default branch, one above a GitHub stack on another trunk, one that a sibling forks, one above a
-// branch a fork or a pull request from a repository not read heads too, one above a layer whose
-// stack is not read, and one above a closed pull request. A pull request whose own stack was read
+// default branch, one above a GitHub stack on another trunk, one that a sibling forks, one beside a
+// pull request from a fork on the same branch, which forks nothing, one above a branch a fork or a
+// pull request from a repository not read heads too, one above a layer whose stack is not read, and
+// one above a closed pull request. A pull request whose own stack was read
 // but whose trunk the window does not know, since a layer below it is not read, is judged under the
 // rules of its base branch until that layer reads. Each open pull request names the trunk of its
 // GitHub stack in stack, "?" where its stack is not read, and the repository of its head branch in
@@ -97,6 +112,9 @@ func TestDeliveryReadsTheRulesOfTheTrunkTheWindowGivesAChainMadeByHand(t *testin
 		{"beside a sibling on the same branch",
 			[]open{{n: 1, head: "l1", base: "main"}, {n: 2, head: "l2", base: "l1"}, {n: 3, head: "l3", base: "l1"}},
 			map[int]string{1: "main", 2: "l1", 3: "l1"}},
+		{"beside a pull request from a fork on the same branch",
+			[]open{{n: 1, head: "l1", base: "main"}, {n: 2, head: "l2", base: "l1"}, {n: 3, head: "patch", base: "l1", from: "stranger/widgets"}},
+			map[int]string{1: "main", 2: "main", 3: "l1"}},
 		{"above a branch a fork heads too",
 			[]open{{n: 1, head: "l1", base: "main", from: "acme/widgets"}, {n: 2, head: "l1", base: "release", from: "stranger/widgets"}, {n: 3, head: "l2", base: "l1"}},
 			map[int]string{1: "main", 2: "release", 3: "main"}},
@@ -267,69 +285,98 @@ func TestAStatusOfACheckTheTrunksRulesRequireMakesAHandLayersReadDue(t *testing.
 	}
 }
 
-// TestATaskOwnedLayerOfAChainMadeByHandIsReadyUnderItsTrunksRules reads the workflow of the task
-// that owns #2, a layer of a chain made by hand, approved and fully read under the rules of its
-// chain's trunk, main, which delivery reads for it. The task reads it ready, as it reads a layer of
-// a GitHub stack read under its trunk's rules.
-func TestATaskOwnedLayerOfAChainMadeByHandIsReadyUnderItsTrunksRules(t *testing.T) {
+// TestATaskOwnedLayerOfAChainMadeByHandIsReadUnderItsTrunksRules reads the workflow of the task
+// that owns #2, a layer of a chain made by hand, fully read under the rules of its chain's trunk,
+// main, which delivery reads for it, with the GitHub identities of the pull request on its head row
+// and on its facts. GitHub answers #2's review decision under its base branch's rules, so that
+// decision never counts: where main's rules require an approval, the task does not read #2 ready
+// until it is a layer of a GitHub stack, whose decision GitHub gives under main's rules; where main's
+// rules require no review, it reads #2 ready whatever its base branch's decision.
+func TestATaskOwnedLayerOfAChainMadeByHandIsReadUnderItsTrunksRules(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	r, _ := newReadinessTestReconcile(t)
-	seedWindowRepository(t, ctx, r.pool)
-	if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{"acme/widgets"}); err != nil {
-		t.Fatal(err)
-	}
-	seedLinkIssues(t, ctx, r.pool, 1)
-	const issue = "LINK-1"
-	seedHandLayer(t, r, &mergewindow.GitHubReadiness{Head: "head-2", BaseRef: "l1", Base: "head-1", Review: "APPROVED", Conflict: "MERGEABLE",
-		ReadAt: windowTestStart, HeadApprovals: 1, OpenReviewRequests: new(0),
-		Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Checks: mergewindow.BranchRules{Read: true}, Reviews: mergewindow.ReviewRules{Approvals: 1}}})
-	if _, err := r.pool.Exec(ctx, `update pull_request_heads
-		set issue_key = $1, attribution_complete = true, event_at = now(), verified_repository_head_sha = head_sha,
-			verified_head_repository = repo, verified_repository_event_at = now()
-		where repo = 'acme/widgets' and number = 2`, issue); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(ctx, `insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at)
-		values ('acme/widgets', 'l1', 'head-1', now())
-		on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at`); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	generation, source := int64(1), workflowstore.PlanSourceDefault
-	plan, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
-		ID: "5b0c4a8e-2f7d-4c1e-9a36-8d2e7f1b4c05", Issue: issue, Generation: &generation, Source: &source,
-		Tasks: []workflowstore.PlanTask{
-			{ID: "work", Role: "implementer"},
-			{ID: "review", Role: "reviewer", Needs: &[]string{"work"}},
-		},
-	}, model.Actor{Kind: "system", ID: "test"}, windowTestStart)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := workflowstore.SyncTaskPlan(ctx, tx, issue, nil, &plan, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
-		values ('acme/widgets', 2, $1, 'default/work')`, issue); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, r.pool, issue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pull := workflow.Pull("acme/widgets", 2)
-	if pull == nil || pull.Head != "head-2" || pull.Base != "l1" {
-		t.Fatalf("UNKNOWN: the task reads #2 as %+v, want it at head-2 on l1", pull)
-	}
-	if got := pull.GitHubReadiness; got == nil || got.State != "YES" || got.Head != "head-2" {
-		t.Fatalf("the task reads #2's GitHub readiness %+v, want YES at head-2", got)
+	for _, row := range []struct {
+		name      string
+		review    string
+		approvals int
+		reviews   mergewindow.ReviewRules
+		stack     bool
+		want      string
+	}{
+		{"approved under its base branch's rules, where main's rules require an approval", "APPROVED", 1, mergewindow.ReviewRules{Approvals: 1}, false, "UNKNOWN"},
+		{"with a review required under its base branch's rules, where main's rules require none", "REVIEW_REQUIRED", 0, mergewindow.ReviewRules{}, false, "YES"},
+		{"approved in a GitHub stack on main, whose rules require an approval", "APPROVED", 1, mergewindow.ReviewRules{Approvals: 1}, true, "YES"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, _ := newReadinessTestReconcile(t)
+			seedWindowRepository(t, ctx, r.pool)
+			if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{"acme/widgets"}); err != nil {
+				t.Fatal(err)
+			}
+			seedLinkIssues(t, ctx, r.pool, 1)
+			const issue = "LINK-1"
+			repositoryID, pullID := testRepositoryID("acme/widgets"), testPullRequestID("acme/widgets", 2)
+			seedHandLayer(t, r, &mergewindow.GitHubReadiness{Head: "head-2", BaseRef: "l1", Base: "head-1", Review: row.review, Conflict: "MERGEABLE",
+				RepositoryID: repositoryID, PullID: pullID, ReadAt: windowTestStart, HeadApprovals: row.approvals, OpenReviewRequests: new(0),
+				Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Checks: mergewindow.BranchRules{Read: true}, Reviews: row.reviews}})
+			if row.stack {
+				if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set stack_number = 9, stack_base_ref = 'main'
+					where repo = 'acme/widgets' and number = 2`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := r.pool.Exec(ctx, `update pull_request_heads
+				set issue_key = $1, attribution_complete = true, event_at = now(), verified_repository_head_sha = head_sha,
+					verified_head_repository = repo, verified_repository_event_at = now(),
+					pull_repository_id = $2, pull_request_id = $3,
+					verified_repository_pull_repository_id = $2, verified_repository_pull_request_id = $3
+				where repo = 'acme/widgets' and number = 2`, issue, repositoryID, pullID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.pool.Exec(ctx, `insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at)
+				values ('acme/widgets', 'l1', 'head-1', now())
+				on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at`); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := r.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			generation, source := int64(1), workflowstore.PlanSourceDefault
+			plan, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+				ID: "5b0c4a8e-2f7d-4c1e-9a36-8d2e7f1b4c05", Issue: issue, Generation: &generation, Source: &source,
+				Tasks: []workflowstore.PlanTask{
+					{ID: "work", Role: "implementer"},
+					{ID: "review", Role: "reviewer", Needs: &[]string{"work"}},
+				},
+			}, model.Actor{Kind: "system", ID: "test"}, windowTestStart)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := workflowstore.SyncTaskPlan(ctx, tx, issue, nil, &plan, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, `insert into workflow_task_pull_requests
+				(repo, number, issue_key, task_key, original_repository_id, original_pull_request_id)
+				values ('acme/widgets', 2, $1, 'default/work', $2, $3)`, issue, repositoryID, pullID); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			workflow, err := workflowstore.ReadTaskWorkflow(ctx, r.pool, issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pull := workflow.Pull("acme/widgets", 2)
+			if pull == nil || pull.Head != "head-2" || pull.Base != "l1" || pull.RepositoryID != repositoryID || pull.PullID != pullID {
+				t.Fatalf("UNKNOWN: the task reads #2 as %+v, want it at head-2 on l1 with its GitHub identities", pull)
+			}
+			if got := pull.GitHubReadiness; got == nil || got.State != row.want || got.Head != "head-2" {
+				t.Fatalf("the task reads #2's GitHub readiness %+v, want %s at head-2", got, row.want)
+			}
+		})
 	}
 }

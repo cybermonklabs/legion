@@ -476,6 +476,9 @@ func TestQueueCapReplaysAnUnreadContendingStack(t *testing.T) {
 	s.PullRequests[2].StackKnown = true
 	requireKind(t, evaluate(s).Heads, 1, mergewindow.WaitsForCap, "")
 	s.PullRequests[2].Stack = nil
+	requireKind(t, evaluate(s).Heads, 1, mergewindow.NotJudged,
+		"Not judged: #1 waits for the review decision of #2 under main's rules, which GitHub gives once #2 is a layer of a GitHub stack")
+	s.PullRequests[2].GitHubReadiness.Rules.Reviews = mergewindow.ReviewRules{}
 	requireKind(t, evaluate(s).Heads, 1, mergewindow.WaitsForCap, "")
 	s.PullRequests[2].BaseRef, s.PullRequests[2].GitHubReadiness.BaseRef = "feature", "feature"
 	requireKind(t, evaluate(s).Heads, 1, mergewindow.Free, freeTitle(1))

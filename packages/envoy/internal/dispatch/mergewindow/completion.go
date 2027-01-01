@@ -506,7 +506,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 	return &v, a
 }
 
-func (w *window) stackCompletions(relevant []bool, count int) []StackPlace {
+func (w *window) stackCompletions(facts []replayFact, relevant []bool) []StackPlace {
 	var stacks []StackPlace
 	for i, needed := range relevant {
 		if needed {
@@ -515,8 +515,23 @@ func (w *window) stackCompletions(relevant []bool, count int) []StackPlace {
 			}
 		}
 	}
-	for i := range count {
-		stacks = append(stacks, StackPlace{Number: -i - 1, Trunk: w.s.DefaultBranch})
+	var bases []string
+	synthetic := 0
+	for _, f := range facts {
+		if f.key.kind != replayStack {
+			continue
+		}
+		synthetic++
+		stacks = append(stacks, StackPlace{Number: -synthetic, Trunk: w.s.DefaultBranch})
+		for _, i := range f.members {
+			if base := w.prs[i].BaseRef; base != "" && base != w.s.DefaultBranch && !slices.Contains(bases, base) {
+				bases = append(bases, base)
+			}
+		}
+	}
+	for _, base := range bases {
+		synthetic++
+		stacks = append(stacks, StackPlace{Number: -synthetic, Trunk: base})
 	}
 	return stacks
 }
@@ -535,7 +550,7 @@ func (w *window) eachCompletion(facts []replayFact, relevant []bool, a Answers, 
 	}
 	var stacks []StackPlace
 	if stackCount != 0 {
-		stacks = w.stackCompletions(relevant, stackCount)
+		stacks = w.stackCompletions(facts, relevant)
 	}
 	for i, f := range facts {
 		switch f.key.kind {

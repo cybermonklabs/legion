@@ -100,7 +100,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		conflictInvalidatedAt *time.Time
 		rulesRef              string
 
-		configured, baseCurrent, rulesRefCurrent, hand, latestIdentity bool
+		configured, baseCurrent, rulesRefCurrent, hand, handLayer, latestIdentity bool
 	}
 	var read []taskPullRow
 	for rows.Next() {
@@ -123,7 +123,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	hands := map[string]mergewindow.HandTopology{}
 	for i := range read {
 		r := &read[i]
-		if r.facts.namedObservationOnly || !r.hand || r.rulesRef == "" {
+		if r.facts.namedObservationOnly || !r.hand {
 			continue
 		}
 		repo := strings.ToLower(r.p.Repository)
@@ -135,6 +135,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			hands[repo] = topology
 		}
 		want := topology.TrunkOf(mergewindow.PullRequest{Number: r.p.Number, BaseRef: r.p.Base, StackKnown: true})
+		r.handLayer = want != ""
 		if want == "" {
 			want = r.p.Base
 		}
@@ -150,7 +151,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			readiness.Head == p.Head && readiness.BaseRef == p.Base && !readiness.ReadAt.IsZero() &&
 			facts.repositoryID > 0 && facts.pullRequestID > 0 &&
 			readiness.RepositoryID == facts.repositoryID && readiness.PullID == facts.pullRequestID
-		p.GitHubReadiness = readiness.forPull(p, r.configured, sameReadinessSubject, r.baseCurrent, r.rulesRefCurrent)
+		p.GitHubReadiness = readiness.forPull(p, r.configured, sameReadinessSubject, r.baseCurrent, r.rulesRefCurrent, r.handLayer)
 		facts.currentConflict = sameReadinessSubject && r.latestIdentity && r.baseCurrent &&
 			(r.conflictInvalidatedAt == nil || readiness.ReadAt.After(*r.conflictInvalidatedAt)) && readiness.Conflict == "CONFLICTING"
 		if sameReadinessSubject && r.rulesRefCurrent &&
