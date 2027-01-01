@@ -1,0 +1,96 @@
+//go:build testhooks
+
+package routes_test
+
+import (
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+func TestEachCallerWritesAHandoffAtBothAddressesAlike(t *testing.T) {
+	t.Parallel()
+	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
+	for _, server := range []callerServer{{}, {public: true}} {
+		t.Run(server.String(), func(t *testing.T) {
+			t.Parallel()
+			w := newCallerWrites(t, server, service, iap, callerQuiet)
+			issue := w.tour.Issue(t).Key
+			project := core.LegionProjectOfForTest(issue)
+			w.privatize(t)
+			target := callerTarget{project: project, projects: []string{project}, session: w.session}
+			written := map[string]bool{}
+			for _, sent := range []struct {
+				name string
+				body map[string]any
+			}{
+				{"naming no writer", map[string]any{}},
+				{"naming a session as its writer", map[string]any{"actor": map[string]any{"kind": "session", "id": w.session}}},
+				{"naming the session of a step", map[string]any{"step_session": "ses_caller_step0001"}},
+			} {
+				for _, kind := range capturedCallers {
+					if kind.only != nil {
+						continue
+					}
+					write := func(inBody bool) (callerReply, string, string) {
+						body := maps.Clone(sent.body)
+						body["phase"], body["body"] = "plan", `{"plan":"a caller's"}`
+						mount := callerMount{method: http.MethodPost, pattern: "/api/v2/issues/{key}/handoffs"}
+						send := callerSend{method: http.MethodPost, target: "/api/v2/issues/" + issue + "/handoffs", body: body,
+							header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}
+						if inBody {
+							body["issue"], mount.pattern, send.target = issue, "/api/v2/handoffs", "/api/v2/handoffs"
+						}
+						request := kind.present(t, w, send, target)
+						answer := httptest.NewRecorder()
+						w.handler.ServeHTTP(answer, request)
+						said := ""
+						if answer.Code >= http.StatusBadRequest {
+							said = strings.ReplaceAll(answer.Body.String(), request.Header.Get(contracts.IdempotencyKeyHeader), "the key")
+						}
+						return callerReplyOf(t, mount.Name(), answer.Code, answer.Result().Header, answer.Body, request.Header.Get(contracts.IdempotencyKeyHeader)),
+							said, strings.Join(w.strings(t, `
+								delete from handoffs where issue_key = $1
+								returning concat_ws(' ', phase, version, body, author::text, step_session)`, issue), "\n")
+					}
+					write(false)
+					oldReply, oldSaid, oldRow := write(false)
+					reply, said, row := write(true)
+					if reply != oldReply || said != oldSaid {
+						t.Errorf("%s, %s: /handoffs answers %s\n\t%s\nwant the answer of the issue's address, %s\n\t%s", kind.id, sent.name, reply, said, oldReply, oldSaid)
+					}
+					if row != oldRow {
+						t.Errorf("%s, %s: /handoffs stores %q, want what the issue's address stores, %q", kind.id, sent.name, row, oldRow)
+					}
+					if (oldRow != "") != (oldReply.status == http.StatusCreated) {
+						t.Errorf("%s, %s: the issue's address answers %s and stores %q", kind.id, sent.name, oldReply, oldRow)
+					}
+					written[kind.id+", "+sent.name] = oldRow != ""
+				}
+			}
+			for call, want := range map[string]bool{
+				"daemon, naming no writer":                     true,
+				"daemon, naming the session of a step":         true,
+				"session-own, naming no writer":                true,
+				"shared, naming a session as its writer":       server.public,
+				"session-own, naming the session of a step":    false,
+				"daemon-other, naming the session of a step":   false,
+				"cookie, naming no writer":                     false,
+				"none, naming a session as its writer":         false,
+				"approve-only, naming a session as its writer": false,
+			} {
+				if written[call] != want {
+					t.Errorf("%s: a handoff was stored: %t, want %t", call, written[call], want)
+				}
+			}
+		})
+	}
+}
