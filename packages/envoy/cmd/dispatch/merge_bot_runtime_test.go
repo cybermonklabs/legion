@@ -96,7 +96,7 @@ var runtimeControls = map[string]runtimeControl{
 		"case false && answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:\n\t\treturn \"earlier attempts not recorded\", true"}}},
 	"results-any-app-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI,
 		"at.answers, at.read.ByID = CiSelect(recorded, s.Deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)",
-		"ciMap := ciMaps[refs.RepoKey(head.Repo)]\n\t\tapps := map[string]int64{}\n\t\tmaps.Copy(apps, ciMap.Apps)\n\t\tfor _, run := range recorded.Runs {\n\t\t\tapps[run.Name] = run.AppID\n\t\t}\n\t\tciMap.Apps = apps\n\t\tat.answers, at.read.byID = CiSelect(recorded, s.Deps.DispatchChecks, ciMap, asked, ciOpenCurrent(head, attributed), head)"}}},
+		"ciMap := ciMaps[refs.RepoKey(head.Repo)]\n\t\tapps := map[string]int64{}\n\t\tmaps.Copy(apps, ciMap.Apps)\n\t\tfor _, run := range recorded.Runs {\n\t\t\tapps[run.Name] = run.AppID\n\t\t}\n\t\tciMap.Apps = apps\n\t\tat.answers, at.read.ByID = CiSelect(recorded, s.Deps.DispatchChecks, ciMap, asked, ciOpenCurrent(head, attributed), head)"}}},
 	"results-no-map-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "CiSelect(recorded, s.Deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked",
 		"CiSelect(recorded, s.Deps.DispatchChecks, cichecks.Map{AppID: ciMaps[refs.RepoKey(head.Repo)].AppID}, asked"}}},
 	"results-gap-read-failed": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI,
@@ -180,8 +180,8 @@ var runtimeControls = map[string]runtimeControl{
 					if err != nil {
 						return nil, err
 					}
-					ci, result := ciAnswerOf(*check, job.Name, head, &core.CiRun{id: job.CheckRunID, name: job.Name, status: job.Status,
-						conclusion: job.Conclusion, completedAt: job.CompletedAt, app: core.CiApp{id: 15368, slug: "github-actions"}}, false, words)
+					ci, result := ciAnswerOf(*check, job.Name, head, &core.CiRun{Id: job.CheckRunID, Name: job.Name, Status: job.Status,
+						Conclusion: job.Conclusion, CompletedAt: job.CompletedAt, App: core.CiApp{Id: 15368, Slug: "github-actions"}}, false, words)
 					if result != nil {
 						check.CI = ci
 						check.Results = append(check.Results, *result)

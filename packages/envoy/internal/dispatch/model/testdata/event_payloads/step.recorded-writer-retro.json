@@ -31,9 +31,6 @@
     "fix_check": null,
     "repo": null,
     "pull_request": null,
-    "changed": [
-      "rating",
-      "rating_reason"
-    ]
+    "changed": ["rating", "rating_reason"]
   }
 }

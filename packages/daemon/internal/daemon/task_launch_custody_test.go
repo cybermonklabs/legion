@@ -531,6 +531,127 @@ func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open boo
 	}
 }
 
+// formerAgentInAPodOfAnotherName has the issue run in another pod than the one of the former agent, as
+// after the issue has taken a warm pod.
+func formerAgentInAPodOfAnotherName(t *testing.T, st *store.Store, api *issueSandboxAPI, tasks *workflowRuntime,
+	snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch, loc runtime.Locator, next claim.Token) {
+	t.Helper()
+	ctx := t.Context()
+	record := func(loc runtime.Locator) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `update task_agent_launches set process_locator = $2 where binding_id = $1`, launch.BindingID, loc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer record(loc)
+	const name = "legion-warm-7"
+	set := func(change func()) {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		change()
+	}
+	other, sandbox := loc, *loc.Sandbox
+	set(func() {
+		owner := map[string]any{"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "Sandbox",
+			"metadata": map[string]any{"name": name, "uid": "warm-sandbox"}, "spec": api.objects["sandboxes"][loc.Sandbox.Name]["spec"]}
+		api.putLocked("sandboxes", name, owner)
+		sandbox.Name, sandbox.PodUID = name, api.createPodLocked(name, owner)
+	})
+	other.Sandbox, other.Incarnation = &sandbox, runtime.SandboxIncarnation(sandbox.PodUID, sandbox.Generation)
+	record(other)
+	now := time.Now()
+	tasks.now = func() time.Time { return now }
+	defer func() { tasks.now = nil }()
+	free := func() (bool, error) {
+		t.Helper()
+		return tasks.endFormerTaskAgents(ctx, snapshot, launch.Task, next)
+	}
+	lives := func() {
+		t.Helper()
+		if uid := api.podUIDOf(name); uid != sandbox.PodUID {
+			t.Fatalf("control: the former agent's pod is %q, want %q alive", uid, sandbox.PodUID)
+		}
+	}
+	if free, err := free(); free || !errors.Is(err, wait.ErrWaiting) {
+		t.Errorf("another agent may have the task: %t, %v; the former agent's pod has another name than the issue's, and lives", free, err)
+	}
+	now = now.Add(formerAgentNoticeAfter)
+	if free, err := free(); free || !errors.Is(err, wait.ErrWaiting) {
+		t.Errorf("another agent may have the task: %t, %v; its architect has heard of the wait, and the former agent's pod lives", free, err)
+	}
+	lives()
+	heard := noticesOfKind(t, st.Pool(), snapshot.Issue, "message-refused")
+	// The architect can read the notice after the wait has ended. Its name is then the next pod's.
+	wayOut := "If the task still waits, and the pod legion/" + name + " still has the UID " + sandbox.PodUID + ", delete that pod"
+	if len(heard) != 1 || !strings.Contains(heard[0].Reason, wayOut) || !strings.Contains(heard[0].Reason, "This was so at "+now.UTC().Format(time.RFC3339)) {
+		t.Errorf("the notices are %+v, want one of %s that says %q", heard, now.UTC().Format(time.RFC3339), wayOut)
+	}
+	// The former agent starts again. The launcher that holds what its last process left is in the warm
+	// pod, and its next process starts in the issue's pod of today.
+	claimRan := func(at runtime.Locator, ended bool) {
+		t.Helper()
+		end := ""
+		if ended {
+			end = at.Incarnation
+		}
+		if _, err := st.Pool().Exec(ctx, `update claims set locator = $2, process_ended_incarnation = $3 where token = $1`, launch.Claim, at, end); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer claimRan(loc, true)
+	startAgain := func() error {
+		t.Helper()
+		c, found, err := st.ReadClaim(ctx, launch.Claim)
+		if err != nil || !found {
+			t.Fatalf("read the former agent's claim: %t, %v", found, err)
+		}
+		return tasks.checkProcessStart(ctx, c)
+	}
+	claimRan(other, false)
+	if err := startAgain(); err != nil {
+		t.Errorf("the start of the former agent is held while its process runs: %v", err)
+	}
+	claimRan(other, true)
+	if err := startAgain(); !errors.Is(err, errOwnProcessStays) || !errors.Is(err, supervise.ErrLaunchWaits) {
+		t.Errorf("the former agent may start again: %v; its last process ran in a pod of another name than the issue's, and that pod lives", err)
+	}
+	// Each pass of the task asks its former agents first. That does not forget since when the agent's own
+	// start has waited, or its architect would never hear of that wait.
+	since, waits := tasks.formerWaits.Load(ownStartWait{launch.TaskLaunch})
+	if free, err := tasks.endFormerTaskAgents(ctx, snapshot, launch.Task, launch.Claim); !free || err != nil {
+		t.Errorf("the former agent may not have its task again: %t, %v; its start waits, not the task", free, err)
+	}
+	if still, kept := tasks.formerWaits.Load(ownStartWait{launch.TaskLaunch}); !waits || !kept || still != since {
+		t.Errorf("the wait of the agent's start began at %v (%t), and after a pass of the task at %v (%t)", since, waits, still, kept)
+	}
+	lives()
+	claimRan(loc, true)
+	set(func() { api.unread = map[string]bool{name: true} })
+	if free, err := free(); free || err == nil {
+		t.Errorf("another agent may have the task: %t, %v; the cluster does not let the daemon read the former agent's pod", free, err)
+	}
+	lives()
+	set(func() {
+		api.unread = nil
+		delete(api.objects["sandboxes"], name)
+		delete(api.objects["pods"], name)
+	})
+	if free, err := free(); !free || err != nil {
+		t.Errorf("another agent may have the task: %t, %v; the former agent's pod is gone", free, err)
+	}
+	claimRan(other, true)
+	if err := startAgain(); err != nil {
+		t.Errorf("the start of the former agent is held: %v; the pod of its last process is gone", err)
+	}
+	claimRan(loc, true)
+	if _, err := st.Pool().Exec(ctx, `update task_agent_launches set ended_at = null where binding_id = $1`, launch.BindingID); err != nil {
+		t.Fatal(err)
+	}
+	if free, err := free(); !free || err != nil {
+		t.Errorf("another agent may have the task: %t, %v; the former agent's pod is gone, and no end was recorded before", free, err)
+	}
+}
+
 func suspendAfterNativeProcessEnd(t *testing.T, r *issueRig, st *store.Store, launch store.SavedTaskLaunch, c supervise.Claim,
 	closing store.IssueClose, snapshot dispatch.WorkflowSnapshot) {
 	t.Helper()
@@ -609,6 +730,70 @@ func suspendAfterNativeProcessEnd(t *testing.T, r *issueRig, st *store.Store, la
 		dispatch: nativeScopeSnapshotClient{snapshot: &snapshot}}
 	row := record.OutboxRow{Issue: closing.Issue, ID: closing.Row}
 	value := record.IssueSuspend{Tree: closing.Tree, Generation: closing.IssueGeneration, TreeGeneration: closing.TreeGeneration}
+	next := mustClaimToken(t, snapshot.Issue, claim.RoleReviewer)
+	tasks := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: snapshot.Project, projectID: r.project, outbox: runner}
+	if free, err := tasks.endFormerTaskAgents(ctx, snapshot, launch.Task, next); free || !errors.Is(err, wait.ErrWaiting) {
+		t.Errorf("another agent may have the task: %t, %v; the former agent's program has exited, and its launcher still holds what the program left", free, err)
+	}
+	// The former agent's own next start waits as well. Its machine makes the check under its lock, before
+	// it lets the last process go: the claim keeps its generation and the locator of that process.
+	errStartChecked := errors.New("the check before the start passed")
+	startOnMachine := func() error {
+		t.Helper()
+		deps := r.sup.deps
+		deps.CheckProcessStart = func(ctx context.Context, c supervise.Claim) error {
+			if err := tasks.checkProcessStart(ctx, c); err != nil {
+				return err
+			}
+			return errStartChecked
+		}
+		held := stored
+		held.StoppedStartRow, held.Over = 0, false
+		m, err := supervise.NewMachine(ctx, deps, held)
+		if err != nil {
+			t.Fatalf("build the former agent's machine: %v", err)
+		}
+		err = m.StartTaskProcess(ctx, "", nil)
+		if after := m.Claim(); after.Generation != held.Generation || !reflect.DeepEqual(after.Locator, held.Locator) {
+			t.Errorf("the start moved the claim from generation %d at %+v to generation %d at %+v", held.Generation, held.Locator, after.Generation, after.Locator)
+		}
+		return err
+	}
+	if err := startOnMachine(); !errors.Is(err, errOwnProcessStays) {
+		t.Errorf("the former agent may start again: %v; its program has exited, and its launcher still holds what the program left", err)
+	}
+	// A start of the former agent for another task counts its claim up before any launcher takes it.
+	countUp := func(by int) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `update claims set generation = generation + $2 where token = $1`, c.Token, by); err != nil {
+			t.Fatal(err)
+		}
+	}
+	countUp(1)
+	if free, err := tasks.endFormerTaskAgents(ctx, snapshot, launch.Task, next); free || !errors.Is(err, wait.ErrWaiting) {
+		t.Errorf("another agent may have the task: %t, %v; a newer start of the former agent hid what its launcher still holds", free, err)
+	}
+	countUp(-1)
+	// The daemon itself retires a launch whose program has exited, before it starts the next one.
+	retired := snapshot
+	retired.Attempts = slices.Clone(snapshot.Attempts)
+	retired.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: launch.Launch, Retired: true}}
+	if free, err := tasks.endFormerTaskAgents(ctx, retired, launch.Task, next); free || !errors.Is(err, wait.ErrWaiting) {
+		t.Errorf("another agent may have the task: %t, %v; the launch is retired, and its launcher still holds what the program left", free, err)
+	}
+	// A checkout that failed takes the generation from the launch and leaves its locator.
+	recordGeneration := func(generation uint64) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `update task_agent_launches set process_generation = $2 where binding_id = $1`, launch.BindingID, generation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recordGeneration(0)
+	if free, err := tasks.endFormerTaskAgents(ctx, snapshot, launch.Task, next); free || !errors.Is(err, wait.ErrWaiting) {
+		t.Errorf("another agent may have the task: %t, %v; the launch keeps no generation, and its launcher still holds what the program left", free, err)
+	}
+	recordGeneration(c.Generation)
+	formerAgentInAPodOfAnotherName(t, st, api, tasks, snapshot, launch, loc, next)
 	err = runner.suspendIssue(ctx, row, value)
 	if got := api.podUIDOf(name); got != pod {
 		t.Errorf("suspension changed original Pod %q to %q while its native task scope was unsettled", pod, got)
@@ -628,6 +813,15 @@ func suspendAfterNativeProcessEnd(t *testing.T, r *issueRig, st *store.Store, la
 	})
 	if waiting, err := work.closedTaskGrantWait(ctx, snapshot, snapshot.Tasks[0]); waiting != "" || err != nil {
 		t.Fatalf("the released task may not open after its agent and the work it left ended: waiting %q, error %v", waiting, err)
+	}
+	for _, generation := range []uint64{0, c.Generation} {
+		recordGeneration(generation)
+		if free, err := tasks.endFormerTaskAgents(ctx, snapshot, launch.Task, next); !free || err != nil {
+			t.Errorf("another agent may have the task after the former agent's end: %t, %v; the launch keeps the generation %d", free, err, generation)
+		}
+	}
+	if err := startOnMachine(); !errors.Is(err, errStartChecked) {
+		t.Errorf("the start of the former agent did not pass its check after the end of what its program left: %v", err)
 	}
 	if err := runner.suspendIssue(ctx, row, value); err != nil {
 		t.Fatalf("suspend after the original native scope drained: %v", err)

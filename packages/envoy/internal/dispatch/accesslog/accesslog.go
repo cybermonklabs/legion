@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -96,10 +97,14 @@ func SetOutput(w io.Writer) (restore func()) {
 // (Refused), as an unmatched path's line names the router's own "unmatched".
 const RefusedRoute = "refused"
 
-// LiveSocketRoute is the route of the page's live socket (GET /ws/live), the one route whose line
-// reads the page's build off the query (pageBuild), since a browser sets no header on a websocket.
-// Package api mounts the socket under it.
-const LiveSocketRoute = "/ws/live"
+// LiveSocketRoute is the route of the page's live socket (GET /ws/live) and DocumentSocketRoute the
+// route of a document's socket, the two routes whose line reads what the page names of itself off the
+// query (webPageOf), since a browser sets no header on a websocket. Package api mounts each socket
+// under its route.
+const (
+	LiveSocketRoute     = "/ws/live"
+	DocumentSocketRoute = "/ws/doc/{room}"
+)
 
 const fieldBytes = 256
 
@@ -158,6 +163,7 @@ type startCallerKey struct{}
 type recorder struct {
 	http.ResponseWriter
 	route                  string
+	shown                  func(path string) string
 	mu                     sync.Mutex
 	caller                 callerFacts
 	logID                  string
@@ -602,8 +608,9 @@ func (rec *recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
 // lines there too.
 func HandlerOn(route string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) http.Handler {
 	clk = cmp.Or[clock.Clock](clk, clock.Real())
+	shown := func(path string) string { return logform.Path(route, path) }
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveLogged(w, r, route, auth.ForwardedAddress, next, clk, logger, shares)
+		serveLogged(w, r, route, shown, auth.ForwardedAddress, next, clk, logger, shares)
 	})
 }
 
@@ -618,14 +625,23 @@ func HandlerFuncOn(route string, next http.HandlerFunc, clk clock.Clock, logger 
 	return handler.ServeHTTP
 }
 
+// Unserved is HandlerFunc for an address that no route serves. Its line's path keeps the words of
+// known, and hides every other part.
+func Unserved(route string, known *logform.Words, next http.HandlerFunc, shares *Shares) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		serveLogged(w, r, route, known.Path, auth.ForwardedAddress, next, clock.Real(), nil, shares)
+	}
+}
+
 // Refused answers r with refuse, written before any route of the server read r, and logs the
 // request as HandlerOn logs a route's, so the line holds the same fields and each request's database
 // time is charged on shares as a route's is: the middleware around the router refuses there a
 // request from a trusted proxy whose X-Forwarded-For that proxy could not have written, and no
 // route's handler ever sees it. Its route is RefusedRoute, and its address is the connection's
-// own: the header that would name another is the one refused.
-func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, shares *Shares) {
-	serveLogged(w, r, RefusedRoute, auth.PeerAddress, refuse, clock.Real(), nil, shares)
+// own: the header that would name another is the one refused. Its path keeps the words of known, as
+// Unserved's does.
+func Refused(w http.ResponseWriter, r *http.Request, known *logform.Words, refuse http.HandlerFunc, shares *Shares) {
+	serveLogged(w, r, RefusedRoute, known.Path, auth.PeerAddress, refuse, clock.Real(), nil, shares)
 }
 
 // BufferBeforeChunkingSize is how many body bytes net/http buffers before it chunks an answer: an
@@ -645,7 +661,7 @@ func commitOf(ctx context.Context) string {
 	return commit
 }
 
-func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) {
+func serveLogged(w http.ResponseWriter, r *http.Request, route string, shown func(path string) string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) {
 	start := clk.Now()
 	caller, resolved := r.Context().Value(startCallerKey{}).(callerFacts)
 	if !resolved {
@@ -662,6 +678,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	rec := &recorder{
 		ResponseWriter: w,
 		route:          route,
+		shown:          shown,
 		caller:         caller,
 		request:        r.Context(),
 		head:           r.Method == http.MethodHead,
@@ -1247,13 +1264,13 @@ func NoteReadShape(ctx context.Context, shape string) {
 
 const unmatchedMember = "unmatched"
 
-// NoteMemberRoute counts on its request's line one member of a read of several single reads (api's
-// listReferenceReads), under the route that serves that single read: the line names each route once
+// NoteMemberRoute counts on its request's line one member of a read of several single reads (graph's
+// ReferenceRead), under the route that serves that single read: the line names each route once
 // with its count, as member_routes, since a member that answered below 500 writes no line of its own
-// (Member). route is the route's method and registered pattern, or "" for a member no route serves,
-// which counts as unmatched. The line writes route as it is given, so it must hold no text of the
-// request. Then the field is no longer than the routes are many, however many members a request
-// names.
+// (Member). route is the registered pattern without its method, which is always GET, as Member takes
+// it, or "" for a member that no route serves or that the request does not take, which counts as
+// unmatched. The line writes route as it is given, so it must hold no text of the request. Then the
+// field is no longer than the routes are many, however many members a request names.
 func NoteMemberRoute(ctx context.Context, route string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -1743,8 +1760,8 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// Member writes the line of one member of a read of several single reads (api's
-// listReferenceReads) whose single read answered a server fault (5xx), beside the line of the
+// Member writes the line of one member of a read of several single reads (graph's
+// ReferenceRead) whose single read answered a server fault (5xx), beside the line of the
 // request it is a member of, which reads 200: the route and status that single read's own line
 // would read had it been sent alone, so a reader of the log's statuses still sees the fault. r is
 // that request, whose line names it as member_of and whose caller, host, address, peer and user
@@ -1775,7 +1792,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 	attrs = append(attrs,
 		slog.String(fieldMethod, http.MethodGet),
 		slog.String(fieldRoute, route),
-		slog.String(fieldPath, ClipShown(path)),
+		slog.String(fieldPath, ClipShown(logform.Path(route, path))),
 		slog.String(fieldCallerKind, kind),
 		slog.String(fieldCaller, shownID(id)),
 		slog.String(fieldHost, ClipShown(r.Host)),
@@ -1869,7 +1886,11 @@ const (
 
 	fieldWriteMS = "write_ms"
 
-	fieldWebBuild = "web_build"
+	fieldWebBuild   = "web_build"
+	fieldWebBrowser = "web_browser"
+	fieldWebTab     = "web_tab"
+	fieldWebRead    = "web_read"
+	fieldStartedAt  = "started_at"
 
 	fieldQueryKeys = "query_keys"
 
@@ -2011,7 +2032,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	attrs = append(attrs,
 		slog.String(fieldMethod, ClipShown(r.Method)),
 		slog.String(fieldRoute, rec.route),
-		slog.String(fieldPath, ClipShown(r.URL.EscapedPath())),
+		slog.String(fieldPath, ClipShown(rec.shown(r.URL.EscapedPath()))),
 		slog.String(fieldCallerKind, lineKind),
 		slog.String(fieldCaller, shownID(lineID)),
 		slog.String(fieldHost, ClipShown(r.Host)),
@@ -2079,9 +2100,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if hasWriteMS {
 		attrs = append(attrs, slog.Int64(fieldWriteMS, writeMS))
 	}
-	if build := pageBuild(rec.route, r); build != "" {
-		attrs = append(attrs, slog.String(fieldWebBuild, ClipShown(build)))
-	}
+	attrs = webPageOf(rec.route, r).attrs(attrs, rec.start)
 	var query url.Values
 	if r.Method == http.MethodGet && r.URL.RawQuery != "" && slices.Contains(issueListRoutes, rec.route) {
 		query = r.URL.Query()
@@ -2218,11 +2237,64 @@ func wantsBrowserTiming(r *http.Request, route string) bool {
 	return contracts.AllowsDispatchTiming(r.Method, route)
 }
 
-func pageBuild(route string, r *http.Request) string {
-	if build := r.Header.Get(contracts.DispatchWebBuildHeader); build != "" || route != LiveSocketRoute {
-		return build
+const (
+	webIdentifierBytes = 64
+	startedAtLayout    = "2006-01-02T15:04:05.000Z07:00"
+)
+
+type webPage struct{ build, browser, tab, read string }
+
+func webPageOf(route string, r *http.Request) webPage {
+	page := webPage{
+		build:   r.Header.Get(contracts.DispatchWebBuildHeader),
+		browser: r.Header.Get(contracts.DispatchWebBrowserHeader),
+		tab:     r.Header.Get(contracts.DispatchWebTabHeader),
+		read:    r.Header.Get(contracts.DispatchWebReadHeader),
 	}
-	return r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
+	if route == LiveSocketRoute || route == DocumentSocketRoute {
+		query := r.URL.Query()
+		page.build = cmp.Or(page.build, query.Get(contracts.LiveSocketWebBuildParam))
+		page.browser = cmp.Or(page.browser, query.Get(contracts.SocketWebBrowserParam))
+		page.tab = cmp.Or(page.tab, query.Get(contracts.SocketWebTabParam))
+	}
+	page.build = ClipShown(page.build)
+	page.browser = webIdentifier(page.browser)
+	page.tab = webIdentifier(page.tab)
+	if !slices.Contains(contracts.DispatchWebReads, page.read) {
+		page.read = ""
+	}
+	return page
+}
+
+func (page webPage) attrs(attrs []slog.Attr, start time.Time) []slog.Attr {
+	if page == (webPage{}) {
+		return attrs
+	}
+	for _, field := range [...]struct{ key, value string }{
+		{fieldWebBuild, page.build},
+		{fieldWebBrowser, page.browser},
+		{fieldWebTab, page.tab},
+		{fieldWebRead, page.read},
+	} {
+		if field.value != "" {
+			attrs = append(attrs, slog.String(field.key, field.value))
+		}
+	}
+	return append(attrs, slog.String(fieldStartedAt, start.UTC().Format(startedAtLayout)))
+}
+
+func webIdentifier(sent string) string {
+	if len(sent) > webIdentifierBytes {
+		return ""
+	}
+	for _, letter := range []byte(sent) {
+		switch {
+		case '0' <= letter && letter <= '9', 'a' <= letter && letter <= 'z', 'A' <= letter && letter <= 'Z', letter == '-':
+		default:
+			return ""
+		}
+	}
+	return sent
 }
 
 // ClipID cuts an id that a caller wrote to fieldBytes, dropping a rune the cut splits. Whatever tells

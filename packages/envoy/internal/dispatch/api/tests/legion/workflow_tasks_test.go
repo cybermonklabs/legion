@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -919,10 +919,11 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 	}
 	aAgain := check("a-again", "a")
 	aAgain["needs"] = []string{"joined"}
+	aReviewed := apitest.WithFields(check("a-reviewed", "a"), map[string]any{"role": "architect"})
 	rig.SetPlan(t, map[string]any{"id": "a", "role": "implementer", "merges": false},
 		map[string]any{"id": "b", "role": "implementer", "merges": false},
 		map[string]any{"id": "joined", "role": "joiner", "needs": []string{"a", "b"}, "merges": true},
-		aAgain, check("b-reviewed", "b"), check("joined-reviewed", "joined"), check("a-aliased", "a"), check("a-reviewed", "a"))
+		aAgain, check("b-reviewed", "b"), check("joined-reviewed", "joined"), check("a-aliased", "a"), aReviewed)
 	team := uuid.NewString()
 	run := func(task, agent, session, commit, verdict string, pullNumber int) {
 		t.Helper()
@@ -945,7 +946,7 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 			t.Fatalf("confirm %s at %s#%d head %s base %s: %+v, placement=%+v", task, repo, pullNumber, commit, base, confirmed, place)
 		}
 		body := "{}"
-		if task == "joined" {
+		if task == "joined" || task == "a-reviewed" {
 			body = ""
 		}
 		apitest.WantStatus(t, "report "+task, rig.Submit(t, attempt, binding, worker,
@@ -957,7 +958,7 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 	run("a-again", "owner", "session-a-reconnected", a, "pass", aPull)
 	run("b-reviewed", "reviewer-b", "session-review-b", b, "pass", bPull)
 	run("joined-reviewed", "reviewer-j", "session-review-j", head, "pass", joinedPull)
-	gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
+	gate := apidelivery.NewGateReader(deps, h.Evaluator.Worker)
 	failing, err := gate.ResultsAt(t.Context(), rig.Issue.Key, head, repo, base, joinedPull)
 	if err != nil || !failing.Read || !slices.Equal(failing.Failing, []string{"task_check:a-aliased", "task_check:a-reviewed", "independent_pass:a"}) {
 		t.Fatalf("merge before an independent pass of A: %+v, err=%v", failing, err)
@@ -967,7 +968,7 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 	if err != nil || !aliased.Read || !slices.Equal(aliased.Failing, []string{"task_check:a-reviewed", "independent_pass:a"}) {
 		t.Fatalf("the same architect under both historical keys made its own contribution independent: %+v, err=%v", aliased, err)
 	}
-	run("a-reviewed", "reviewer-a", "session-review-a", a, "pass", aPull)
+	run("a-reviewed", "architect-checker-a", "session-review-a", a, "pass", aPull)
 	passing, err := gate.ResultsAt(t.Context(), rig.Issue.Key, head, repo, base, joinedPull)
 	if err != nil || !passing.Read || passing.EvidenceHead != head || len(passing.Failing) != 0 {
 		t.Fatalf("merge with an independent pass for each contribution: %+v, err=%v", passing, err)
@@ -1001,7 +1002,7 @@ func TestAnAdoptedImplementationNeedsAnIndependentPassAtItsRevision(t *testing.T
 	}
 	work, authored := outside("work", "implementer", "session-outside-author", report.Facts{Summary: "Implemented the change", Commit: head, Body: "{}"})
 	own, attested := outside("own-review", "reviewer", "session-outside-author-again", report.Facts{Summary: "My own change passes", Verdict: "pass", Commit: head, Body: "{}"})
-	gate := apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(source.Served)), nil)
+	gate := apidelivery.NewGateReader((*api.ServerDepsForTest(source.Served)), nil)
 	merge := func() []string {
 		t.Helper()
 		result, err := gate.ResultsAt(t.Context(), source.Issue.Key, head, apitest.SettlementRepo, "", apitest.SettlementPull)
