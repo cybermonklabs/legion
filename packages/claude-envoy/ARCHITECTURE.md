@@ -524,6 +524,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The agent's is asked for again by the next heartbeat and the next start, but only while the row still names the topic.
   A topic that the row holds and the session does not have is owed nowhere, since each start and each heartbeat compares the two and takes it out.
   Only the first start whose saved list has no mark `rowTaken` follows such a topic instead (`packages/envoy-client/ARCHITECTURE.md`).
+  Where `envoy-agent` brought the session's messages before this start, the saved list is made new first, from the row and from what the agent asked of that program (`ENVOY_ASKED_FILE`, same document).
   The fallback server saves nothing: a new process begins with an empty list.
   It changes that list one tool call at a time (`inOrder` in `src/fallback-server.ts`), since each subscribe sends the whole list and a refused one takes its topics back.
   The session takes over the topics of its registry row before it opens the relay, since its consumer can deliver at once and a post on a topic that the session does not know is answered `done` and never shown.

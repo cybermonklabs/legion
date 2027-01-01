@@ -29,7 +29,6 @@ var sightEchoedProject = []string{"GET /api/v1/related-checks", "GET /api/v2/rel
 
 var sightBlindExempt = map[string]string{
 	"GET /api/v1":                                        "the list of the server's routes, no project's row",
-	"GET /api/v1/asks/{id}/rewrites/stream":              "it says something only while a model rewords a question; TestARequestForAPrivateProjectsAskAnswersAsAMissingOne shows that a hidden question's stream answers as a missing one",
 	"GET /api/v1/credential-grants":                      "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
 	"GET /api/v1/credential-requests":                    "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
 	"GET /api/v1/credentials/capabilities":               "the server's own setup, the same for every caller: no project's row",
