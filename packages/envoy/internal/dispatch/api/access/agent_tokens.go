@@ -98,32 +98,35 @@ func agentTokenInReach(every, own, sees string) string {
 	return `(` + every + `::boolean or id::text = ` + own + `::text or projects <@ ` + sees + `::text[])`
 }
 
+func (s *Server) holdsAgentToken(ctx context.Context, id, owner string, reach agentTokenReach) (bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
+	var held bool
+	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select exists (
+			select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`
+			union all
+			select 1 from agent_read_tokens where id = $1 and owner = $2
+		)`, id, owner, reach.every, reach.own, reach.sees).Scan(&held)
+	})
+	if err != nil {
+		return false, fmt.Errorf("read whether the agent token exists: %w", err)
+	}
+	return held, nil
+}
+
 func (s *Server) requireAgentToken(w http.ResponseWriter, r *http.Request, owner string, missing error) (agentTokenReach, bool) {
 	reach, err := s.agentTokenReachOf(r)
+	held, id := false, r.PathValue("id")
+	if err == nil && uuid.Validate(id) == nil {
+		held, err = s.holdsAgentToken(r.Context(), id, owner, reach)
+	}
+	if err == nil && !held {
+		err = missing
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return reach, false
 	}
-	held, id := false, r.PathValue("id")
-	if _, err := uuid.Parse(id); err == nil {
-		stop := core.AuthTimeOf(r.Context()).Span()
-		err := store.AsOwnerIn(r.Context(), s.Deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
-			return q.QueryRow(r.Context(), `select exists (
-				select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`
-				union all
-				select 1 from agent_read_tokens where id = $1 and owner = $2
-			)`, id, owner, reach.every, reach.own, reach.sees).Scan(&held)
-		})
-		stop()
-		if err != nil {
-			s.WriteHandlerError(w, r, fmt.Errorf("read whether the agent token exists: %w", err))
-			return reach, false
-		}
-	}
-	if !held {
-		s.WriteHandlerError(w, r, missing)
-	}
-	return reach, held
+	return reach, err == nil
 }
 
 func (s *Server) authorizeStoredAgentToken(w http.ResponseWriter, r *http.Request, missing error) bool {
@@ -499,14 +502,6 @@ func callerScopes(actor model.Actor) []string {
 // own check holds the column to.
 const maxTokenProjects = 16
 
-// tokenProjects is the list a mint gives a token: the projects requested names, sorted and each
-// named once, and [] for none. It writes its own refusal and answers false for a list the token
-// may not hold, judged against what the request's own credential sees (callerViewer), so a token
-// never lists a project its maker could not read: a list of more than maxTokenProjects, or one
-// naming a project the credential does not see, which is answered as one no project holds, 400
-// TOKEN_PROJECTS_INPUT; any list on a read-only token, whose table keeps none, 400
-// TOKEN_PROJECTS_INPUT; and no list from a restricted member, 400 PROJECTS_REQUIRED, since such a
-// token reads only the projects it lists (access.CredentialCovers).
 func (s *Server) tokenProjects(w http.ResponseWriter, r *http.Request, requested []string, readOnly bool) ([]string, bool) {
 	viewer, err := s.CallerViewer(r)
 	if err != nil {
@@ -582,12 +577,6 @@ func (s *Server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// revokeAgentTokenOf marks the token id names revoked, where rule lets by end it in the request's reach,
-// and reports whether that is so. A token revoked already keeps its first revoked_at and
-// revoked_by and still counts as held. The update runs in a transaction of the shared pool, so a keyed
-// DELETE of /api/v2 marks its key committed with it (MarkRequestKeyCommitted). Once the revoke commits
-// it drops the token's entry from the process's identity cache, so this process refuses the token at its
-// next request; another process refuses it once its own entry ends.
 func (s *Server) revokeAgentTokenOf(ctx context.Context, rule store.OwnerRule, id, by string, reach agentTokenReach) (bool, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {

@@ -89,8 +89,8 @@ var whatIsNoGate = map[string][]string{
 // two of GateCallerScopes, the ones of RefuseLimitedToken, HoldJudgeToQueries and PresentedCredential,
 // which hold only work in memory and what OptionalActor's own timer holds, and the one of
 // ReadGitHubReader, whose two reads each have a timer of their own.
-// requireAgentToken, refuseLimitedToken and GateCallerScopes stopping their timers after their
-// refusals each fail the row of a request they refuse.
+// refuseLimitedToken and GateCallerScopes stopping their timers after their refusals each fail the
+// row of a request they refuse.
 func TestEachAccessReadOfARequestIsOnItsOpenTimer(t *testing.T) {
 	t.Parallel()
 	gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
@@ -399,8 +399,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			Send: byPersonal(token, http.MethodPost, issue+"/comments", map[string]any{"body": "As a session.", "actor": apitest.NamedSession("ses-seen")})},
 		{What: "a person's check of whether they may comment on an issue", Gate: "access.issueMissingOrUnseen", Status: http.StatusOK, Send: asPerson(http.MethodPost, "/api/v2/me/capability-checks",
 			map[string]any{"command": "dispatch_comment", "targets": map[string]string{"issue": own.Issue}, "policy": map[string]any{"body": "A comment."}})},
-		{What: "a person's change of their token's scopes", Gate: "access.(*Server).requireAgentToken", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/agent-tokens/"+token.ID, scopes)},
-		{What: "a person's revocation of another person's token", Gate: "access.(*Server).requireAgentToken", Status: http.StatusNotFound, Send: asPerson(http.MethodDelete, "/api/v2/me/agent-tokens/"+another.ID, nil)},
+		{What: "a person's change of their token's scopes", Gate: "access.(*Server).holdsAgentToken", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/agent-tokens/"+token.ID, scopes)},
+		{What: "a person's revocation of another person's token", Gate: "access.(*Server).holdsAgentToken", Status: http.StatusNotFound, Send: asPerson(http.MethodDelete, "/api/v2/me/agent-tokens/"+another.ID, nil)},
 		{What: "a person's change of their read-only token's scopes", Gate: "access.(*Server).updateAgentTokenScopesFrom", Status: http.StatusBadRequest, Send: asPerson(http.MethodPatch, "/api/v2/me/agent-tokens/"+readOnly.ID, scopes)},
 		{What: "a person's read of the session for new issues", Gate: "issues.(*Server).withholdNewIssueSession", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			if _, err := rig.Database.Pool.Exec(t.Context(), `insert into new_issue_settings (singleton, label, session, updated_by) values (true, '', 'ses-seen', '{"kind":"user","id":"alice"}')`); err != nil {
