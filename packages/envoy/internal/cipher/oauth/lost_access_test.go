@@ -463,6 +463,11 @@ func TestAHoldNoteStopsNewTokensWhileDispatchCannotBeAsked(t *testing.T) {
 	key := newKey(t)
 	status, body := f.exchange(t, form, key)
 	expectTrade(t, "the trade before the hold note", status, body, http.StatusOK, "", "")
+	token := accessTokenOf(t, status, body)
+	if before := f.introspectedAs(t, token); !before.Active || before.Held || before.Person != person || before.Session != agentSession {
+		t.Fatal("the token before the hold note was not active, unheld, and bound to the expected person and session")
+	}
+	tokens := f.count(t, "oauth_access_tokens")
 	awaitKept(t, d)
 	standing, found, err := standingStore.PersonStanding(t.Context(), person)
 	if err != nil || !found || standing.Held {
@@ -470,7 +475,6 @@ func TestAHoldNoteStopsNewTokensWhileDispatchCannotBeAsked(t *testing.T) {
 	}
 
 	f.loses(t, wire.AccessLoss{Person: person, Held: true})
-	f.expectNoGoodToken(t, agentSession)
 	heldStanding, found, err := standingStore.PersonStanding(t.Context(), person)
 	if err != nil || !found || !heldStanding.Held || heldStanding.AsOf.Before(standing.AsOf) {
 		t.Errorf("standing after the hold note = %+v (found %t, %v), want a saved hold dated at least %v", heldStanding, found, err, standing.AsOf)
@@ -488,7 +492,12 @@ func TestAHoldNoteStopsNewTokensWhileDispatchCannotBeAsked(t *testing.T) {
 		status, body := row.broker.exchange(t, form, key)
 		expectTrade(t, "the trade "+row.name+" after the note and outage", status, body,
 			http.StatusBadRequest, oauthwire.MembershipHeld, heldWords(person))
-		f.expectNoGoodToken(t, agentSession)
+		if got := f.count(t, "oauth_access_tokens"); got != tokens {
+			t.Errorf("the refused trade %s left %d stored tokens, want %d", row.name, got, tokens)
+		}
+	}
+	if held := f.introspectedAs(t, token); !held.Active || !held.Held {
+		t.Errorf("the existing token during the hold is active=%t held=%t, want active and held", held.Active, held.Held)
 	}
 
 	d.standIn.SetDown(false)
@@ -499,6 +508,9 @@ func TestAHoldNoteStopsNewTokensWhileDispatchCannotBeAsked(t *testing.T) {
 	released, found, err := standingStore.PersonStanding(t.Context(), person)
 	if err != nil || !found || released.Held || !released.AsOf.After(heldStanding.AsOf) {
 		t.Errorf("standing after Dispatch answers not held = %+v (found %t, %v), want a later not-held answer", released, found, err)
+	}
+	if old := f.introspectedAs(t, token); !old.Active || old.Held || old.Person != person || old.Session != agentSession {
+		t.Errorf("the same token after release is active=%t held=%t, want active and unheld under its original person and session", old.Active, old.Held)
 	}
 }
 

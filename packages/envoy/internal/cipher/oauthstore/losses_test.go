@@ -97,6 +97,83 @@ func endsInTheMaking(t *testing.T, loss wire.AccessLoss, claims oauthwire.Claims
 	}
 }
 
+func TestAHoldNoteCutsConnectionsAndPreservesTokensAndGrants(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := pinIssuer(t, s, testwait.Context(t))
+	const ada, bob = "ada@example.com", "bob@example.com"
+	for _, row := range []struct {
+		id, scope string
+		claims    oauthwire.Claims
+	}{
+		{"ada-direct", oauthwire.Scope, oauthwire.Claims{Person: ada}},
+		{"ada-machine", oauthwire.ScopeRead, oauthwire.Claims{HeldFor: ada}},
+		{"bob-direct", oauthwire.Scope, oauthwire.Claims{Person: bob}},
+	} {
+		if err := s.CreateAccessTokenSession(ctx, row.id, claimsRequest(t, s, row.id, row.scope, row.claims)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	adaGrant, bobGrant := resultGrant("ada-hold", now.Add(time.Hour)), resultGrant("bob-loss", now.Add(time.Hour))
+	bobGrant.Claims.Person = bob
+	for _, grant := range []oauthstore.MintedGrant{adaGrant, bobGrant} {
+		if err := s.CreateResultGrant(ctx, grant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	holdID, lossID := uuid.NewString(), uuid.NewString()
+	notes := []wire.AccessLoss{
+		{ID: holdID, Person: ada, Held: true, RecordedAt: now},
+		{ID: lossID, Person: bob, RecordedAt: now},
+	}
+	for range 2 {
+		if err := s.EndLost(ctx, notes); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, row := range []struct {
+		table, id string
+		active    bool
+	}{
+		{"oauth_access_tokens", "ada-direct", true},
+		{"oauth_narrowed_access_tokens", "ada-machine", true},
+		{"oauth_access_tokens", "bob-direct", false},
+	} {
+		var active bool
+		if err := pool.QueryRow(ctx, `select active from `+row.table+` where signature = $1`, row.id).Scan(&active); err != nil || active != row.active {
+			t.Errorf("%s active = %t, %v, want %t", row.id, active, err, row.active)
+		}
+	}
+	if _, err := s.ResultGrants().MintedByID(ctx, adaGrant.ID); err != nil {
+		t.Errorf("the hold removed Ada's live grant: %v", err)
+	}
+	var bobGrantRemains bool
+	if err := pool.QueryRow(ctx, `select exists (select from result_grants where id = $1)`, bobGrant.ID).Scan(&bobGrantRemains); err != nil || bobGrantRemains {
+		t.Errorf("Bob's grant remains after the ordinary loss: %t, %v", bobGrantRemains, err)
+	}
+	adaCount, bobCount := accesscount.Person(ada), accesscount.Person(bob)
+	if counts, err := accesscount.Read(ctx, pool, adaCount, bobCount); err != nil || counts[adaCount] != 1 || counts[bobCount] != 1 {
+		t.Errorf("a hold and an ordinary loss told twice raise the counts to %v, %v, want one each", counts, err)
+	}
+	var held bool
+	var recorded time.Time
+	if err := pool.QueryRow(ctx, `select held, answered_at from person_standing where person = $1`, ada).Scan(&held, &recorded); err != nil || !held || !recorded.Equal(now) {
+		t.Errorf("saved standing = held %t at %v, %v, want held at %v", held, recorded, err, now)
+	}
+	ends, err := s.UnwrittenEnds(ctx)
+	if err != nil || len(ends) != 2 {
+		t.Fatalf("connection cuts = %v, %v, want one entry per note", ends, err)
+	}
+	wantCuts := map[string][]string{holdID: {"ada-direct", "ada-machine"}, lossID: {"bob-direct"}}
+	for _, end := range ends {
+		slices.Sort(end.Tokens)
+		if !slices.Equal(end.Tokens, wantCuts[end.Loss]) {
+			t.Errorf("tokens named by %s = %v, want %v", end.Loss, end.Tokens, wantCuts[end.Loss])
+		}
+	}
+}
+
 func TestALossIsKeptAsTheNoteTellsIt(t *testing.T) {
 	s, pool := newStore(t)
 	ctx := testwait.Context(t)
