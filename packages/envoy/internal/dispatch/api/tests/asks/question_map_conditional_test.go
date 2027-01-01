@@ -670,6 +670,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			where kind = 'artifact' and id = $1
 		`, specARef)
 		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "made_by on non-author node")
+		apitest.SeedExec(t, db, "restore the visibility of both projects", `update projects set visibility = 'public' where key in ('STAY1', 'STAY2')`)
 	})
 
 	t.Run("ineligible shapes answer with no ETag", func(t *testing.T) {
