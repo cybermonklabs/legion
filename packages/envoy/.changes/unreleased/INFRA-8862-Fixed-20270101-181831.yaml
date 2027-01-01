@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A repository's GitHub readiness read now completes where it did not, so the merge window judges it instead of giving way on every pull request ("GitHub not read since ..."). A read of a large repository may run longer: its bound is 6m30s and 0.5 s more for each open pull request Dispatch holds of the repository, and the log line `dispatch: merge window readiness census` names it (`bound`). Each read of theorem-labs/agent-infra, 1,110 open pull requests, ended at a fixed 6m30s. Where a pull request opens or closes while the read confirms the open pull requests, only the confirming list runs again, up to three times, and the full read stays; a read of cybermonklabs/legion threw its full read away in 29 of 61 tries. Where the count moves during each confirming list, a pull request only one of the two lists names is read on its own, the first completion is recorded, each open pull request the read did not read stays not judged until a readiness repair reads it, and the read reports itself incomplete and renews no later completion.
+time: 2027-01-01T18:18:31Z
+custom:
+  Issue: INFRA-8862

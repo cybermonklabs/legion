@@ -356,6 +356,13 @@ There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair
 asks GitHub again 5 seconds later. An observation on another head or target
 branch cannot authorize work. A complete
 sweep can be of any age. Events keep each pull request’s facts current.
+A sweep of one repository may run for 6m30s and 0.5 s more for each open pull
+request Dispatch holds of it. Where pull requests open or close while the sweep
+lists them again to confirm its full read, it lists them again, up to three
+times, and keeps the full read. Where the count still moves, it reads on its own
+each pull request only one list names and records the first complete sweep; each
+open pull request it did not read stays not judged until the readiness repair
+reads it, and such a sweep renews no later completion.
 
 ## Exact groups and staging refs
 
