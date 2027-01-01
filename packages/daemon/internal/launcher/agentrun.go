@@ -629,6 +629,9 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	if state == "" {
 		return agentrun.Settings{}, nil, errors.New("the start carries no XDG_STATE_HOME, which holds the agent's journal and its conversation")
 	}
+	if m.cfg.Actor && filepath.Clean(state) != m.stateHome() {
+		return agentrun.Settings{}, nil, fmt.Errorf("the start's XDG_STATE_HOME is %s, not %s, the state home of role %s, where the actor's launcher lists the saved reports", state, m.stateHome(), m.role)
+	}
 	root := cmp.Or(m.cfg.RolesDir, m.private)
 	socket := onRealRoot(root, filepath.Join(dir, agentSocketFile))
 	roleDir := m.roleDir(command.Generation, dir)

@@ -684,3 +684,32 @@ func TestTheActorLinkAnswersLauncherSavedList(t *testing.T) {
 		t.Errorf("Run = %v", err)
 	}
 }
+
+// An actor's launcher lists the saved reports under its roles' state homes alone, so it refuses an
+// agent start whose XDG_STATE_HOME is another directory: a report saved there would be missed, and
+// the daemon told that the actor holds none. The control is a start at the role's own state home,
+// with or without a trailing slash, which the launcher takes.
+func TestAnActorsAgentStartMustKeepItsRolesStateHome(t *testing.T) {
+	t.Parallel()
+	volume := t.TempDir()
+	roleDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(roleDir, "role.md"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := agentManager(t)
+	m.role, m.cfg.Actor, m.cfg.StateHome = "controller", true, filepath.Join(volume, RoleStateHomeRoot)
+	start := shimwire.LauncherStart{Generation: 1, Agent: &shimwire.LauncherAgentOrder{
+		Program: shimwire.AgentProgramClaudeCode, Role: "controller", RoleTextFile: filepath.Join(roleDir, "role.md"),
+	}}
+	home := filepath.Join(volume, RoleStateHome("controller"))
+	for _, state := range []string{home, home + "/"} {
+		if _, _, err := m.agentSettings(start, []string{"XDG_STATE_HOME=" + state}, roleDir); err != nil {
+			t.Fatalf("control: an actor's start whose XDG_STATE_HOME is its role's state home %s = %v, want it taken", state, err)
+		}
+	}
+	for _, state := range []string{filepath.Join(volume, RoleStateHome("tester")), filepath.Join(volume, "elsewhere", "controller"), filepath.Join(home, "agent")} {
+		if _, _, err := m.agentSettings(start, []string{"XDG_STATE_HOME=" + state}, roleDir); err == nil || !strings.Contains(err.Error(), "XDG_STATE_HOME is "+state) {
+			t.Errorf("an actor's start whose XDG_STATE_HOME is %s = %v, want a refusal naming that XDG_STATE_HOME", state, err)
+		}
+	}
+}
