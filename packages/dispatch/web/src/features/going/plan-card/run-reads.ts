@@ -6,6 +6,8 @@ import { type ChangeRun, readChangeRun, reopenDelay, runGone } from "./run-api";
 
 export const RUN_READS = "going-run";
 
+export const CONVERSATION_READS = "going-conversations";
+
 function undoLeft(data: unknown): data is ChangeRun {
   return (data as ChangeRun | undefined)?.undoable === true;
 }

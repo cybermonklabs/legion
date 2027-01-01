@@ -1,4 +1,4 @@
-import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
+import { onlineManager, type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { ApiError, isRefusal } from "../../../api/client";
@@ -45,7 +45,7 @@ import {
   unanswered,
   undoChangeRun,
 } from "./run-api";
-import { RUN_READS, runQuery } from "./run-reads";
+import { CONVERSATION_READS, RUN_READS, runQuery } from "./run-reads";
 import { keepChoices, keptChoices, subscribeKeptRuns } from "./run-store";
 import { type RunStep, stepKind } from "./step-words";
 
@@ -124,6 +124,10 @@ function freshLocal(id: string | undefined): RunLocal {
     undo: undefined,
     writing: undefined,
   };
+}
+
+function rereadConversations(queryClient: QueryClient): void {
+  void queryClient.invalidateQueries({ queryKey: [CONVERSATION_READS] });
 }
 
 export const PLAN_READ_MS = 600;
@@ -527,6 +531,11 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
           case "end":
             update(() => ({ streamed: true }));
             reread();
+            rereadConversations(queryClient);
+            return;
+          case "plan":
+            reread();
+            rereadConversations(queryClient);
             return;
           default:
             reread();
@@ -611,8 +620,9 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     keepChoices(id, { ...now, ...change(now) });
   };
   const reread = () => {
-    if (id !== undefined)
-      void queryClient.invalidateQueries({ exact: true, queryKey: [RUN_READS, id] });
+    if (id === undefined) return;
+    void queryClient.invalidateQueries({ exact: true, queryKey: [RUN_READS, id] });
+    rereadConversations(queryClient);
   };
   const planKey =
     id === undefined || plan?.state !== "waiting"
