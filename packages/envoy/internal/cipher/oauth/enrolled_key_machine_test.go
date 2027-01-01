@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 )
 
@@ -28,7 +29,7 @@ func newBoxUnder(t *testing.T, holder google.GoogleEntry) boxUnderAMachine {
 	t.Helper()
 	b := boxUnderAMachine{key: newKey(t), session: "machine-session",
 		dispatch: newHoldDispatch(t, map[string]projectaccesstest.Row{project: {Visibility: "public", Listed: []string{person}}}, person, otherPerson)}
-	b.signInFixture = newSignInFixtureWith(t, b.configure, b.listed(holder))
+	b.signInFixture = newSignInFixtureWith(t, b.configure, machinesBeside(holder))
 	b.machineEnrols(t, holder, b.key, b.session)
 	return b
 }
@@ -38,16 +39,21 @@ func (b boxUnderAMachine) configure(c *oauth.Config) {
 	c.Exchange.PaneRegistrars = []identity.Account{{Kind: google.Kind, Address: adasMachine.Account}}
 }
 
-func (boxUnderAMachine) listed(holders ...google.GoogleEntry) func(*identities) {
+func machinesBeside(holders ...google.GoogleEntry) func(*identities) {
 	return listing(nil, nil, append(holders, google.GoogleEntry{Account: signInMachine, Service: signInFleet})...)
+}
+
+func (f *signInFixture) restartedWith(t *testing.T, adjust func(*oauth.Config), holders ...google.GoogleEntry) *exchangeFixture {
+	t.Helper()
+	return f.replicaWith(t, func(c *oauth.Config) {
+		c.Exchange.MachineCredentials, c.Exchange.PersonSignIns = recordCredential, f.record
+		adjust(c)
+	}, machinesBeside(holders...))
 }
 
 func (b boxUnderAMachine) restarted(t *testing.T, holders ...google.GoogleEntry) *exchangeFixture {
 	t.Helper()
-	return b.replicaWith(t, func(c *oauth.Config) {
-		c.Exchange.MachineCredentials, c.Exchange.PersonSignIns = recordCredential, b.record
-		b.configure(c)
-	}, b.listed(holders...))
+	return b.restartedWith(t, b.configure, holders...)
 }
 
 func (b boxUnderAMachine) requireHolder(t *testing.T) {
@@ -163,6 +169,7 @@ func TestAPanesNameIsJudgedByThePersonOfItsRegistration(t *testing.T) {
 			}
 			broker := b.restarted(t, row.now...)
 
+			b.dispatch.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
 			b.dispatch.hold(otherPerson)
 			form := b.boxTrade(t, signInMachine, b.session)
 			form.Set(oauthwire.FormMember, "true")
@@ -170,7 +177,7 @@ func TestAPanesNameIsJudgedByThePersonOfItsRegistration(t *testing.T) {
 			token := accessTokenOf(t, status, body)
 			b.requireHolder(t)
 			broker.requireHeld(t, token, false)
-			requireMember(t, body, nil)
+			requireMember(t, body, "limited")
 
 			b.dispatch.hold(person)
 			broker.requireHeld(t, token, true)

@@ -19,8 +19,7 @@ import (
 // History refuses the read-only credential the general drive traces. Trace a person-scoped
 // request too, so the successful path that receives the host's page cannot write to Postgres.
 // The server's identity cache runs on a clock each version's request moves past the entry the
-// request before it kept (identity.IdentityCacheTTL), so each looks its token up, as the drive's
-// personal pairs do (startPersonalPair).
+// request before it kept (identity.IdentityCacheTTL), so each looks its token up.
 // If this test fails because it is brittle, delete it.
 func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	t.Parallel()

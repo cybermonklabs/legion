@@ -9,14 +9,14 @@ import { conversation, runs, skip, useWatchdogPane } from "../test/stall-watchdo
 
 const { childOf, scratchDir, startPane } = useWatchdogPane();
 const GUARD_MS = 55_000;
-const NATIVE_THRESHOLD_MS = 12_000;
+const STEER = "The spec has changed; read it again.";
 
 const holdShell = `printf '%s' "$$" > "$1"
 while [ ! -f "$2" ]; do sleep 0.05; done
 printf '%s%s:%s\\n' BACKGROUND_ COMPLETED "$$"`;
 
 test.skipIf(skip)(
-  "a worker's held shell backgrounds on the native timer and completes the same job",
+  "a worker's held shell that a message moves to the background completes the same job",
   async () => {
     useRowGuard(GUARD_MS);
     const state = scratchDir("native-background");
@@ -28,12 +28,6 @@ test.skipIf(skip)(
       stateDir: state,
       boundMs: 1_500,
       stepMs: 1_000,
-      config: [
-        "bash:",
-        "  autoBackground:",
-        "    enabled: true",
-        `    thresholdMs: ${NATIVE_THRESHOLD_MS}`,
-      ],
       reply: (index) =>
         index === 1 ? [call("bash", { command, timeout: 0 })] : [{ type: "text", text: "Ready." }],
     });
@@ -53,13 +47,14 @@ test.skipIf(skip)(
           (frame) => frame.type === "tool_execution_end" && frame.toolCallId === start.toolCallId
         );
 
-    await span(7_000, "pass the former tool limit and recovery steps before the native timer");
+    await span(7_000, "pass the former tool limit and recovery steps before the message");
     expect(await runs(worker)).toBe(true);
     expect(await runs(child)).toBe(true);
     expect(foregroundEnds()).toEqual([]);
 
+    pane.steer(STEER);
     const end = await pane.until(
-      "the native timer to return the background job ID",
+      "the message to make the call return the background job ID",
       () => foregroundEnds()[0]
     );
     expect(end.isError).toBe(false);
@@ -86,6 +81,7 @@ test.skipIf(skip)(
     await pane.until("the native completion notice to reach the worker", () =>
       pane.turns().find((turn) => conversation(turn).includes(output))
     );
+    expect(pane.turns().some((turn) => conversation(turn).includes(STEER))).toBe(true);
     expect(foregroundEnds()).toEqual([end]);
     expect(await runs(worker)).toBe(true);
   },

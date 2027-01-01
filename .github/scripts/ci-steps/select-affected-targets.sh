@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# At the build service, Build and test gives the tested checkout's Bazel server an 8 GiB heap (ci-build-and-test.sh).
+# It signs in when it has the BUILD_SERVICE secret (LEGION_TESTED_BUILD_SERVICE, the same switch) and the job may
+# request an OIDC token. The selector's queries in this checkout (ci-required.py's own, or Bazel-diff's here) then give
+# the same startup option, so Bazel keeps the server they start for the tests instead of restarting it.
+head_startup=''
+if [[ ${LEGION_TESTED_BUILD_SERVICE:-} == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} &&
+      -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} ]]; then
+  head_startup=--host_jvm_args=-Xmx8g
+fi
 if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
-  if [[ $LEGION_PACKAGE_TESTS == required && -z ${LEGION_PACKAGE_PARTS:-} ]]; then
+  if [[ $LEGION_PACKAGE_TESTS == required && -z ${LEGION_PACKAGE_PARTS:-} && ${LEGION_ONE_JOB:-} != true ]]; then
     if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != skipped ]]; then
       echo '::error::Expected a successful plan and no package workers.'
       exit 1
@@ -95,7 +104,7 @@ else
   if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
     ci_comparison_verify_bazel
   fi
-  bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
+  bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" ${head_startup:+"--bazelStartupOptions=$head_startup"} \
     "--fineGrainedHashExternalRepos=$fine_grained_repos" \
     --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
     --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"

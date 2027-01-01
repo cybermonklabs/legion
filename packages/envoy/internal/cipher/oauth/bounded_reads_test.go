@@ -51,7 +51,7 @@ func newSilentDispatch(t *testing.T) *silentDispatch {
 		t.Fatalf("open the kept answers' store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, new(false), time.Now().Add(-time.Minute), nil); err != nil {
+	if err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, new(false), time.Now().Add(-time.Minute), nil, 0); err != nil {
 		t.Fatalf("keep %s as a full member who is not held: %v", person, err)
 	}
 	access.Keep(st, nil, nil)

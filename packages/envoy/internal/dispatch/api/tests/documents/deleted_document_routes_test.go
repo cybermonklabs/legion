@@ -103,6 +103,7 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"GET /api/v2/references":                              answerLive,
 	"GET /api/v1/issues/{key}/references":                 answerLive,
 	"GET /api/v2/issues/{key}/references":                 answerLive,
+	"GET /api/v2/issues/{key}/reference-summary":          answerLive,
 	"GET /api/v1/block-links":                             answerLive,
 	"GET /api/v2/block-links":                             answerLive,
 	"GET /api/v1/reference-targets":                       answerLive,
@@ -125,15 +126,12 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"POST /api/v1/projects/{key}/related":                 answerListed,
 	"POST /api/v2/projects/{key}/related-searches":        answerListed,
 
-	// (refuseDeletedDocumentParents); the state, the settle and a pointer out of the document's own
-	// (refuseDeletedStandingDocument).
 	"POST /api/v1/asks/{id}/answer":                 answer410,
 	"POST /api/v1/asks/{id}/decline":                answer410,
 	"POST /api/v1/asks/{id}/resolve":                answer410,
 	"PUT /api/v2/asks/{id}/state":                   answer410,
 	"PATCH /api/v1/asks/{id}":                       answer410,
 	"PATCH /api/v2/asks/{id}":                       answer410,
-	"POST /api/v1/asks/{id}/rewrites":               answer410,
 	"POST /api/v2/asks/{id}/rewrites":               answer410,
 	"POST /api/v1/asks/{id}/instructed-rewrites":    answer410,
 	"POST /api/v2/asks/{id}/instructed-rewrites":    answer410,
@@ -143,9 +141,13 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"POST /api/v2/issues/{key}/asks":                answer410,
 	"POST /api/v1/issues/{key}/lenses":              answer410,
 	"POST /api/v2/issues/{key}/lenses":              answer410,
+	"POST /api/v2/issues/{key}/nodes/{id}/findings": answer410,
 	"POST /api/v1/issues/{key}/nodes/{id}/findings": answer410,
+	"POST /api/v2/issues/{key}/risks":               answer410,
 	"POST /api/v1/issues/{key}/risks":               answer410,
 	"POST /api/v1/issues/{key}/nodes/{id}/state":    answer410,
+	"PUT /api/v2/issues/{key}/nodes/{id}/state":     answer410,
 	"POST /api/v1/issues/{key}/nodes/{id}/settle":   answer410,
+	"POST /api/v2/issues/{key}/nodes/{id}/pointers": answer410,
 	"POST /api/v1/issues/{key}/nodes/{id}/pointers": answer410,
 }

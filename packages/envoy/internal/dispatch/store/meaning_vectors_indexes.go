@@ -79,6 +79,7 @@ func (s *Store) MeaningVectorWorkSettled(ctx context.Context) (bool, error) {
 }
 
 type MeaningGraphBuild struct {
+	Project   string
 	Partition string
 	Kind      MeaningGraphKind
 	Rows      int64
@@ -104,6 +105,9 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context, budget GraphBuild
 	if defaultRows != 0 {
 		slog.Warn("dispatch: meaning vector default partition contains rows; use an exact scan", "rows", defaultRows)
 	}
+	if err := s.clearMeaningGraphFirstTries(ctx); err != nil {
+		return nil, err
+	}
 	if !ready || !pending {
 		return nil, nil
 	}
@@ -117,7 +121,9 @@ func prepareAwaitedMeaningGraphs(ctx context.Context, coordinator *pgx.Conn) ([]
 	}
 	for _, partition := range first {
 		var skip bool
-		if err := coordinator.QueryRow(ctx, `select `+meaningVectorPartitionTakesNoGraph, partition).Scan(&skip); err != nil {
+		if err := coordinatorStatement(ctx, coordinator, 0, func() error {
+			return coordinator.QueryRow(ctx, `select `+meaningVectorPartitionTakesNoGraph, partition).Scan(&skip)
+		}); err != nil {
 			return nil, fmt.Errorf("read whether %s takes a graph: %w", partition, err)
 		}
 		if skip {
@@ -133,8 +139,10 @@ func prepareAwaitedMeaningGraphs(ctx context.Context, coordinator *pgx.Conn) ([]
 		if !slices.ContainsFunc(builds, func(b MeaningGraphBuild) bool { return b.Partition == partition && !meaningSliceExact(b.Kind, b.Rows) }) {
 			continue
 		}
-		if err := analyzeMeaningPartition(ctx, coordinator, partition); err != nil {
-			if ctx.Err() != nil {
+		if err := coordinatorStatement(ctx, coordinator, StatementTimeout(meaningPartitionAnalyzeBound), func() error {
+			return analyzeMeaningPartition(ctx, coordinator, partition)
+		}); err != nil {
+			if ctx.Err() != nil || errors.Is(err, ErrIndexBuildGaveWay) {
 				return nil, fmt.Errorf("analyze %s: %w", partition, err)
 			}
 			slog.Warn(meaningPartitionAnalyzeFailedLine, "partition", partition, "error", err)
@@ -158,20 +166,23 @@ func analyzeMeaningPartition(ctx context.Context, conn *pgx.Conn, partition stri
 }
 
 func awaitedMeaningGraphs(ctx context.Context, conn *pgx.Conn) (builds []MeaningGraphBuild, first []string, err error) {
-	rows, err := conn.Query(ctx, meaningVectorGraphsSQL)
-	if err != nil {
-		return nil, nil, fmt.Errorf("list meaning vector graphs: %w", err)
-	}
 	type graph struct {
 		partition, project, suffix string
 		ready, partitionBuilt      bool
 	}
-	graphs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graph, error) {
-		var g graph
-		err := row.Scan(&g.partition, &g.project, &g.suffix, &g.ready, &g.partitionBuilt)
-		return g, err
-	})
-	if err != nil {
+	var graphs []graph
+	if err := coordinatorStatement(ctx, conn, 0, func() error {
+		rows, err := conn.Query(ctx, meaningVectorGraphsSQL)
+		if err != nil {
+			return err
+		}
+		graphs, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (graph, error) {
+			var g graph
+			err := row.Scan(&g.partition, &g.project, &g.suffix, &g.ready, &g.partitionBuilt)
+			return g, err
+		})
+		return err
+	}); err != nil {
 		return nil, nil, fmt.Errorf("list meaning vector graphs: %w", err)
 	}
 	foundDefault := false
@@ -188,15 +199,17 @@ func awaitedMeaningGraphs(ctx context.Context, conn *pgx.Conn) (builds []Meaning
 				return nil, nil, fmt.Errorf("no graph kind ends %q", g.suffix)
 			}
 			var count int64
-			err := conn.QueryRow(ctx, `select count(*) from `+pgx.Identifier{"public", g.partition}.Sanitize()+` where kind = $1`,
-				kind.VectorKind).Scan(&count)
+			err := coordinatorStatement(ctx, conn, 0, func() error {
+				return conn.QueryRow(ctx, `select count(*) from `+pgx.Identifier{"public", g.partition}.Sanitize()+` where kind = $1`,
+					kind.VectorKind).Scan(&count)
+			})
 			if ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 				continue
 			}
 			if err != nil {
 				return nil, nil, fmt.Errorf("count %s's %s rows: %w", g.partition, kind.VectorKind, err)
 			}
-			builds = append(builds, MeaningGraphBuild{Partition: g.partition, Kind: kind, Rows: count, Index: meaningGraphIndexBuild(g.partition, kind)})
+			builds = append(builds, MeaningGraphBuild{Project: g.project, Partition: g.partition, Kind: kind, Rows: count, Index: meaningGraphIndexBuild(g.partition, kind)})
 			awaiting = append(awaiting, MeaningGraphName(g.partition, kind.Key))
 			if !g.partitionBuilt && (len(first) == 0 || first[len(first)-1] != g.partition) {
 				first = append(first, g.partition)
@@ -226,9 +239,11 @@ const meaningVectorRepeatRanges = 256
 func markPartitionRepeats(ctx context.Context, conn *pgx.Conn, partition string) error {
 	var project string
 	var windows bool
-	if err := conn.QueryRow(ctx, `select p.key, exists (select from `+pgx.Identifier{"public", partition}.Sanitize()+`
-			where kind in ('document_block', 'comment_block'))
-		from public.projects p where public.meaning_vectors_partition_name(p.key) = $1`, partition).Scan(&project, &windows); err != nil {
+	if err := coordinatorStatement(ctx, conn, 0, func() error {
+		return conn.QueryRow(ctx, `select p.key, exists (select from `+pgx.Identifier{"public", partition}.Sanitize()+`
+				where kind in ('document_block', 'comment_block'))
+			from public.projects p where public.meaning_vectors_partition_name(p.key) = $1`, partition).Scan(&project, &windows)
+	}); err != nil {
 		return fmt.Errorf("read %s's windows: %w", partition, err)
 	}
 	if !windows {
@@ -246,7 +261,7 @@ func markPartitionRepeats(ctx context.Context, conn *pgx.Conn, partition string)
 			hi = &next
 		}
 		for {
-			err := markRepeatRange(ctx, conn, project, lo, hi)
+			err := coordinatorStatement(ctx, conn, 0, func() error { return markRepeatRange(ctx, conn, project, lo, hi) })
 			if err == nil {
 				break
 			}

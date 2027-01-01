@@ -255,6 +255,16 @@ test("the Legion tool omits guidance for the retired rerun_child operation", () 
   expect(description).not.toContain("rerun_child");
 });
 
+test("the Legion tool tells a controller that a pod update asks no role and has no bound", () => {
+  const { description } = toolFor(CONTROLLER_SESSION);
+  expect(description).toContain("Legion asks no role to answer.");
+  expect(description).toContain(
+    "The round replaces the pod once nothing holds it, with no time limit"
+  );
+  expect(description).not.toContain("update-stalled");
+  expect(description).not.toContain("its bound");
+});
+
 test("the schema exposed to Oh My Pi includes the phase operation fields", () => {
   const schema = z.toJSONSchema(toolFor(claimSession("implementer")).parameters as z.ZodType);
   const fields = Object.keys(schema.properties ?? {});
@@ -1017,8 +1027,8 @@ const basisCall = {
   reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
 };
 
-const ROOT_READ = "/api/v1/issues/LEGION-208?referenced_by_count=none";
-const ANCESTOR_READ = "/api/v1/issues/LEGION-100?referenced_by_count=none";
+const ROOT_READ = "/api/v1/issues/LEGION-208?referenced_by_count=none&versions=latest";
+const ANCESTOR_READ = "/api/v1/issues/LEGION-100?referenced_by_count=none&versions=latest";
 
 function treeDispatch(block?: AskBlock) {
   const document = (id: string, slug: string, name: string, primary: boolean, latest: number) => ({
@@ -1146,7 +1156,7 @@ test("register_gate takes the document reference the Dispatch tools take, and re
   expect(paths).toEqual([
     ROOT_READ,
     ROOT_READ,
-    "/api/v1/issues/LEGION-208/artifacts?include_deleted=true",
+    "/api/v1/issues/LEGION-208/artifacts?include_deleted=true&versions=latest",
   ]);
 });
 
@@ -1267,7 +1277,7 @@ test("register_gate refuses a basis reference whose artifact id is no document o
     ROOT_READ,
     `/api/v2/artifacts/${ROOT_SPEC}?include=blocks`,
     ANCESTOR_READ,
-    "/api/v1/issues/LEGION-100/artifacts?include_deleted=true",
+    "/api/v1/issues/LEGION-100/artifacts?include_deleted=true&versions=latest",
   ]);
 
   await expect(register(`dispatch://LEGION-100/artifact/${ANCESTOR_SPEC}`)).resolves.toMatchObject({
@@ -4445,9 +4455,7 @@ test("read_state's summary prints the pause's line while the project is paused a
   );
   const pausedLine =
     "paused: pause 1 since 2126-09-22T09:18:00Z by the controller (session ses_controller): " +
-    "the model provider is refusing every turn; waits on 8 claims — LEGION-207 implementer, " +
-    "LEGION-208 architect, LEGION-208 implementer, LEGION-218 implementer, LEGION-218 reviewer, " +
-    "LEGION-219 implementer, LEGION-219 reviewer, LEGION-220 implementer; holds 2 rows";
+    "the model provider is refusing every turn; waits on no claim; holds 2 rows";
   expect(pauseLines(paused)).toEqual([pausedLine]);
   expect(
     pauseLines(await summaryLinesOf(goldenDaemon({ "/legion/v1/state": "state.json" }).daemon))

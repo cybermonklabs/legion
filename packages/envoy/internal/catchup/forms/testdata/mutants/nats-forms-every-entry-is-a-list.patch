@@ -1,0 +1,18 @@
+# nats-forms-every-entry-is-a-list: an end or a handover goes back into the log as a list.
+# package: ./internal/catchup/forms/
+# must fail: TestAnEntryGoesBackAsWhatItWas
+--- a/packages/envoy/internal/catchup/forms/list.go
++++ b/packages/envoy/internal/catchup/forms/list.go
+@@ -264,11 +264,7 @@
+ 		list.FirstSeq = &entry.FirstNumber
+ 	}
+ 	list.SignIn = stored.SignIn && entry.FirstWrite == ""
+-	if stored.Handover != nil {
+-		handover := *stored.Handover
+-		handover.OfList, handover.OfWrite = entry.OfList, entry.OfWrite
+-		list.Handover = &handover
+-	}
++	list.Handover, list.Ended = nil, ""
+ 	if stored.CameBack != nil && entry.LogID != logID {
+ 		came := *stored.CameBack
+ 		came.After = 0

@@ -291,7 +291,7 @@ func validateAttributeValue(typeName, name string, attr BlockAttributeSchema, va
 		if !ok {
 			return fmt.Errorf("must be an array of block references, got %T", value)
 		}
-		if err := validateBlockPointerValues(items, planNeedAttribute(typeName, name, attr)); err != nil {
+		if err := validateBlockPointerValues(items, planNeedAttribute(typeName, name, attr), planServesAttribute(typeName, name)); err != nil {
 			return err
 		}
 		return parentCount(name, items)
@@ -330,11 +330,7 @@ func validateIssueReference(value string) error {
 	return nil
 }
 
-func ParseBlockPointerValue(raw string) ([]string, error) {
-	return parseBlockPointerValue(raw, false)
-}
-
-func parseBlockPointerValue(raw string, allowIssueNeeds bool) ([]string, error) {
+func parseBlockPointerValue(raw string, allowIssueNeeds, allowRequirementNodes bool) ([]string, error) {
 	if raw == "" {
 		return []string{}, nil
 	}
@@ -342,13 +338,15 @@ func parseBlockPointerValue(raw string, allowIssueNeeds bool) ([]string, error) 
 		return nil, fmt.Errorf("%q must be block references separated by exactly one space, with none leading or trailing", raw)
 	}
 	values := strings.Split(raw, " ")
-	if err := validateBlockPointerValues(values, allowIssueNeeds); err != nil {
+	if err := validateBlockPointerValues(values, allowIssueNeeds, allowRequirementNodes); err != nil {
 		return nil, err
 	}
 	return values, nil
 }
 
-func validateBlockPointerValues(values []string, allowIssueNeeds bool) error {
+const blockReferenceForms = "dispatch://<ISSUE>/spec#b-<id>, or dispatch://<ISSUE or PROJECT>/artifact/<slug>#b-<id>, the id percent-encoded in upper-case hex except ASCII letters, digits and -, optionally pinned @v<N>"
+
+func validateBlockPointerValues(values []string, allowIssueNeeds, allowRequirementNodes bool) error {
 	seen := make(map[string]struct{}, len(values))
 	for _, value := range values {
 		if ref, ok := text.ParseRef(value, text.Origins{}); ok && ref.Kind == "block" && ref.Item != "" {
@@ -359,12 +357,17 @@ func validateBlockPointerValues(values []string, allowIssueNeeds bool) error {
 			return fmt.Errorf("%q is a block of %s %s: a block[] attribute points only at a block of a document", value, article, ref.Item)
 		}
 		if _, block := text.CanonicalBlockRef(value); !block {
-			if allowIssueNeeds {
+			_, node := RequirementNodeID(value)
+			switch {
+			case allowRequirementNodes && node:
+			case allowRequirementNodes:
+				return fmt.Errorf("%q is not a block reference as Dispatch writes one: %s, nor a requirement of an issue's conversation tree: dispatch://requirement/<uuid>, the uuid in lower case", value, blockReferenceForms)
+			case allowIssueNeeds:
 				if _, issue := issuePlanNeedTarget(value); !issue {
 					return fmt.Errorf("%q must name a canonical document block, issue, or default task (dispatch://<ISSUE>/tasks/default/<task>)", value)
 				}
-			} else {
-				return fmt.Errorf("%q is not a block reference as Dispatch writes one: dispatch://<ISSUE>/spec#b-<id>, or dispatch://<ISSUE or PROJECT>/artifact/<slug>#b-<id>, the id percent-encoded in upper-case hex except ASCII letters, digits and -, optionally pinned @v<N>", value)
+			default:
+				return fmt.Errorf("%q is not a block reference as Dispatch writes one: %s", value, blockReferenceForms)
 			}
 		}
 		if _, repeated := seen[value]; repeated {
@@ -431,7 +434,7 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 		}
 		return value, nil
 	case BlockAttributeBlockList:
-		pointers, err := parseBlockPointerValue(text, planNeedAttribute(typeName, name, attr))
+		pointers, err := parseBlockPointerValue(text, planNeedAttribute(typeName, name, attr), planServesAttribute(typeName, name))
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrBlockPointer, err)
 		}

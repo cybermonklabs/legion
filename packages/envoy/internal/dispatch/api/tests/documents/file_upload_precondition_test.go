@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -245,7 +245,7 @@ func TestFileUploadNamingABlocksBaseIsRefused(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{DocumentClock: clocktest.New(time.Now())})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	file := apitest.UploadedFiles[0]
-	path := "/api/v1/issues/" + issue.Key + "/artifacts"
+	path := "/api/v2/issues/" + issue.Key + "/artifacts"
 	if created := apitest.MultipartRequest(t, handler, path, map[string]string{"name": file.Name}, file.Name, file.ContentType, file.First, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("first upload of %s = %d (want 201), body=%s", file.Name, created.Code, created.Body.String())
 	}
@@ -284,7 +284,7 @@ func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	if sample, want := apitest.CounterSampleLine(t, registry, documents.UnguardedReplacementsMetricForTest), documents.UnguardedReplacementsMetricForTest+" 0"; sample != want {
 		t.Fatalf("the documents' counter reads %q, want %q: no document replacement counted", sample, want)
 	}
-	logged := logs.Lines(core.UnguardedFileReplacementMessageForTest)
+	logged := logs.Lines(documents.UnguardedFileReplacementMessageForTest)
 	if strings.Count(logged, "\n") != 1 || !strings.Contains(logged, "artifact="+artifactID) || !strings.Contains(logged, "file="+issue.Key+"/notes-txt") {
 		t.Fatalf("the lines logging the replacement naming no token = %q, want one naming artifact %s and file %s/notes-txt", logged, artifactID, issue.Key)
 	}

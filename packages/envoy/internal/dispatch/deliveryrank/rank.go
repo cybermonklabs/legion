@@ -93,6 +93,6 @@ func compareStanding(a, b Standing) Order {
 	return Same
 }
 
-type Band string
+type Band = string
 
 const All Band = "all"
