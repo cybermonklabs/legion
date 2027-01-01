@@ -50,7 +50,8 @@ func seedStampSources(t *testing.T, database *Store) {
 	seedContentCatalog(t, database, slices.DeleteFunc(stampedTables(), func(name string) bool { return RowSecurityClasses[name].TargetOnly }))
 	dropRowConstraints(t, database)
 	changeRow(t, database, `alter table comment_list_marks disable trigger comment_list_marks_guard;
-		alter table comment_watermarks disable trigger comment_watermarks_guard`)
+		alter table comment_watermarks disable trigger comment_watermarks_guard;
+		alter table graph_tuples alter column who drop not null`)
 	setSessionHistory(t, database, "2026-01-01")
 	for _, statement := range []string{
 		`update agent_sessions set first_at = '2026-02-01', seen_before = false`,
@@ -91,6 +92,7 @@ func seedStampSources(t *testing.T, database *Store) {
 		{"search_text_versions", map[string]any{"event_seq": 2, "project_key": "SEEDB"}},
 		{"events", map[string]any{"id": 900000001, "seq": 900000001, "issue_key": "KEYCASE-2", "project_key": nil, "artifact_id": nil}},
 		{"events", map[string]any{"id": 900000002, "seq": 900000002, "issue_key": "KEYCASE-2", "project_key": nil, "artifact_id": nil}},
+		{"events", map[string]any{"id": 900000003, "seq": 900000003, "actor": json.RawMessage(`{"kind":"session","id":"unplaced-session","project":"SEEDB"}`)}},
 		{"graph_nodes", map[string]any{"kind": "handoff", "id": movedHandoff}},
 		{"graph_nodes", map[string]any{"kind": "person", "id": "stamp-person"}},
 		{"workflow_nodes", map[string]any{"kind": "step", "id": "stamp-node", "made_by": json.RawMessage(writer)}},
@@ -304,6 +306,7 @@ var stampStates = map[string][]string{
 		`to_kind = 'issue', to_id = 'KEYCASE-1', copied_owner_required = true, copied_parties = '{person:carol}'`,
 		namesAuthor,
 		`kind = 'authored_by', asserted = true, to_kind = 'session', to_id = 'unplaced-session', who = '{"kind":"session","id":"unplaced-session","project":"SEEDB"}'`,
+		`kind = 'authored_by', asserted = true, to_kind = 'session', to_id = 'unplaced-session', who = null, source_event = 900000003`,
 	},
 	"workflow_nodes": {`kind = 'step', id = 'stamp-step'`},
 	"workflow_tuples": {

@@ -8,7 +8,7 @@ import (
 
 func TestTheJoinedStageRefusesASourceThatGivesNoKeys(t *testing.T) {
 	t.Parallel()
-	if _, _, err := joinedObjects(RowSecurityClasses); err != nil {
+	if _, _, err := joinedStage(RowSecurityClasses); err != nil {
 		t.Errorf("the registry as it stands: %v", err)
 	}
 	for _, cut := range []struct {
@@ -36,7 +36,7 @@ func TestTheJoinedStageRefusesASourceThatGivesNoKeys(t *testing.T) {
 				t.Errorf("%s: the check names %q, want %q among them", cut.name, missing, want)
 			}
 		}
-		if _, _, err := joinedObjects(classes); err == nil || !strings.Contains(err.Error(), cut.want[0]) {
+		if _, _, err := joinedStage(classes); err == nil || !strings.Contains(err.Error(), cut.want[0]) {
 			t.Errorf("%s: the stage renders with %v, want an error that names %q", cut.name, err, cut.want[0])
 		}
 	}

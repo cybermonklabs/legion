@@ -68,9 +68,6 @@ func createdObjects(sql string) (around string, names []string, texts map[string
 }
 
 func joinedObjects(classes RowSecurityList) ([]string, map[string]string, error) {
-	if err := classes.refuseMissingSources(); err != nil {
-		return nil, nil, err
-	}
 	keys, err := writerKeysSQL(classes)
 	if err != nil {
 		return nil, nil, err
@@ -93,6 +90,13 @@ func joinedObjects(classes RowSecurityList) ([]string, map[string]string, error)
 	}
 	_, names, texts := createdObjects(sql.String())
 	return names, texts, nil
+}
+
+func joinedStage(classes RowSecurityList) ([]string, map[string]string, error) {
+	if err := classes.refuseMissingSources(); err != nil {
+		return nil, nil, err
+	}
+	return joinedObjects(classes)
 }
 
 func changedObjects(names []string, texts, before map[string]string) (up, down string) {
@@ -150,7 +154,7 @@ func RowSecurityJoinedMigrations() ([]RowSecurityMigration, error) {
 	if err != nil {
 		return nil, err
 	}
-	names, texts, err := joinedObjects(RowSecurityClasses)
+	names, texts, err := joinedStage(RowSecurityClasses)
 	if err != nil {
 		return nil, err
 	}

@@ -11,7 +11,7 @@ var graphRowSecurityRelations = []string{
 }
 
 var projectOfAgent = rowOf("projects", `t.asserted and t.to_kind = 'session' and t.kind in ('answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by')
-		and t.who ->> 'id' = t.to_id and p.key = t.who ->> 'project'`)
+		and `+tupleWriter+` ->> 'id' = t.to_id and p.key = `+tupleWriter+` ->> 'project'`)
 
 var questionOfInteraction = RowSecurityParent{
 	Table: "going_requests", On: "t.kind = 'interaction' and " + uuidNamed("id", "t.id"),
