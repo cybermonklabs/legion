@@ -135,8 +135,8 @@ func (c chooser) choose() ([]string, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	route, writes := bestWrite(found["route"])
-	if route == "" || found["route"].Probabilities[noWrite]*nothingMargin > writes {
+	route := chosenWrite(found["route"])
+	if route == "" {
 		return nil, nil, nil
 	}
 	changes := []string{route}
@@ -149,7 +149,7 @@ func (c chooser) choose() ([]string, []string, error) {
 		return nil, nil, err
 	}
 	for number := 2; number <= maxWrites; number++ {
-		if next := later.pick(changeID(number)); next != noRoute {
+		if next := chosenWrite(later[changeID(number)]); next != "" {
 			changes = append(changes, next)
 		}
 	}
@@ -490,6 +490,14 @@ func chosenLikelihood(answer agentloop.Decision) float64 {
 		return answer.Confidence
 	}
 	return answer.Probabilities[answer.Choice]
+}
+
+func chosenWrite(answer agentloop.Decision) string {
+	best, writes := bestWrite(answer)
+	if best == "" || answer.Probabilities[noWrite]*nothingMargin > writes {
+		return ""
+	}
+	return best
 }
 
 func bestWrite(answer agentloop.Decision) (string, float64) {
