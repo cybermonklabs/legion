@@ -302,9 +302,101 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 	return nil
 }
 
+// CarriedSideQuestion is what CarryOwedSideQuestions did with one side question: Answer is delivered
+// or kept where the listener took it, owed where no listener of an earlier release took it and the
+// question stays owed, and unsent where the listener refused it for good; Error is that send's failure.
+type CarriedSideQuestion struct {
+	Definition, Session, Answer, Error string
+}
+
+func carriedSideQuestion(claimBound string) string {
+	return `agent_answer is null and side_question_unavailable_at is not null and side_question_sent_at is null
+		and created_at + ` + sideQuestionIntentDay + ` > now()
+		and (question_owed or side_question_claimed_at + ` + claimBound + ` <= now() or ` + sideQuestionSettledByAnOlderRelease + `)`
+}
+
+// CarryOwedSideQuestions sends, after a way back to an earlier release, each side question this
+// release owes: one whose send failed for want of the routine route, unanswered, unsent, and inside
+// its intent day (model.IntentMaxRetryAge after its creation), whether it is still owed or the
+// earlier release's sweep settled it unsent. It reads the writer and the question from this
+// release's own copy (side_question_writer, side_question_text), which that sweep leaves as they
+// were when it clears writer and agent_question, and sends the question on the send route of the
+// earlier release's listener (dispatchenvoy.SendInput.EarlierRelease). A send the listener took sets
+// side_question_sent_at and logs the definition, the recipient session and whether the listener kept
+// it; a send no listener of an earlier release took leaves the question owed; a send the listener
+// refused for good settles it unsent, as the routine route's refusal does (ResumeSideQuestion).
+func (s *Server) CarryOwedSideQuestions(ctx context.Context) ([]CarriedSideQuestion, error) {
+	rows, err := s.Deps.Store.Pool.Query(ctx, `select id::text from definitions where `+carriedSideQuestion("$1::interval")+`
+		order by created_at`, IntervalOf(SideQuestionClaimBound))
+	if err != nil {
+		return nil, fmt.Errorf("read the side questions owed after a way back: %w", err)
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the side questions owed after a way back: %w", err)
+	}
+	carried := make([]CarriedSideQuestion, 0, len(owed))
+	for _, id := range owed {
+		one, err := s.carrySideQuestion(ctx, id)
+		if one.Definition != "" {
+			carried = append(carried, one)
+		}
+		if err != nil {
+			return carried, err
+		}
+	}
+	return carried, nil
+}
+
+func (s *Server) carrySideQuestion(ctx context.Context, id string) (CarriedSideQuestion, error) {
+	claim := SideQuestionClaim{id: id}
+	err := s.Deps.Store.Pool.QueryRow(ctx, `
+		update definitions set question_owed = false, side_question_claimed_at = clock_timestamp(),
+			writer = side_question_writer, agent_question = side_question_text
+		where id = $1::uuid and `+carriedSideQuestion("$2::interval")+`
+		returning coalesce(writer, ''), coalesce(agent_question, ''), side_question_claimed_at`,
+		id, IntervalOf(SideQuestionClaimBound)).Scan(&claim.writer, &claim.question, &claim.at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CarriedSideQuestion{}, nil
+	}
+	if err != nil {
+		return CarriedSideQuestion{}, fmt.Errorf("claim definition %s's side question: %w", id, err)
+	}
+	frame := sideQuestionFrame(id, claim.writer, claim.question)
+	frame.earlierRelease = true
+	send, cancel := context.WithTimeout(ctx, dispatchenvoy.CallWindow)
+	sent, err := s.sendSystemFrame(send, frame)
+	cancel()
+	carried := CarriedSideQuestion{Definition: id, Session: cmp.Or(sent.Recipient, claim.writer), Answer: "delivered"}
+	switch {
+	case err == nil:
+		if sent.Kept {
+			carried.Answer = "kept"
+		}
+		slog.Info("dispatch: sent a definition's side question", "definition", id, "session", carried.Session,
+			"answer", carried.Answer, "route", "earlier release")
+		err = s.SettleSideQuestion(claim, true)
+	case errors.Is(err, dispatchenvoy.ErrControllerDeliveryUnavailable), errors.Is(err, dispatchenvoy.ErrUnreachable):
+		carried.Answer, carried.Error = "owed", err.Error()
+		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer,
+			"route", "earlier release"}, apirefusal.LogFields(err)...)...)
+		err = s.leaveSideQuestionOwed(claim)
+	default:
+		carried.Answer, carried.Error = "unsent", err.Error()
+		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer,
+			"route", "earlier release"}, apirefusal.LogFields(err)...)...)
+		err = s.SettleSideQuestion(claim, false)
+	}
+	if err != nil {
+		return carried, fmt.Errorf("settle definition %s's side question after its send: %w", id, err)
+	}
+	return carried, nil
+}
+
 type systemFrame struct {
 	id, body, writer, key, mode string
 	expects                     contracts.ExpectsReply
+	earlierRelease              bool
 }
 
 func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) (dispatchenvoy.SendResult, error) {
@@ -325,11 +417,15 @@ func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) (dispat
 		return dispatchenvoy.SendResult{}, fmt.Errorf("encode the frame: %w", err)
 	}
 	carried, _ := model.EventBody(frame.body)
-	return s.Deps.Envoy.Send(ctx, dispatchenvoy.SendInput{
+	input := dispatchenvoy.SendInput{
 		TargetSession: frame.writer, Message: carried, Payload: encoded, IdempotencyKey: frame.key,
 		ExpectsReply: frame.expects, ControllerDelivery: contracts.ControllerDeliveryRoutine,
 		GuardAutomaticDelivery: s.Deps.ControllerDeliveryGate,
-	})
+	}
+	if frame.earlierRelease {
+		input.ControllerDelivery, input.GuardAutomaticDelivery, input.EarlierRelease = "", false, true
+	}
+	return s.Deps.Envoy.Send(ctx, input)
 }
 
 func lineFeedDefinitions(definitions []reviewer.Definition) {
