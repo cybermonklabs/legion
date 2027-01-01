@@ -75,6 +75,9 @@ func TestTheBlockRefProbeRollbackStatesTheViewBeforeIt(t *testing.T) {
 	if _, err := tx.Exec(ctx, down); err != nil {
 		t.Fatalf("run %s.down.sql: %v", probeRestatement, err)
 	}
+	if _, err := tx.Exec(ctx, strings.Replace(down, blockRefProbeKindTest, "", 1)); err != nil {
+		t.Fatalf("install rollback view missing its block-ref kind predicate: %v", err)
+	}
 	rolledBack := graphEdgesDefinition(t, tx)
 	if _, err := tx.Exec(ctx, before); err != nil {
 		t.Fatalf("restate graph_edges as %s states it: %v", storeClassLastRestatement, err)
