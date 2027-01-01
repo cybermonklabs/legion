@@ -102,7 +102,7 @@ var pagedMarksOf = map[string]pagedMarks{
 		from: `from user_agent_comment_thread_dismissed r where r.login = $1`,
 		seen: func(listed, viewer string) string {
 			return `marked as materialized (
-		select id, issue_key, artifact_id, direct_session_id, reply_to, author from comments where id = any(array(select r.comment_id ` + listed + `))
+		` + access.FirstPostsSQL(`select r.comment_id `+listed) + `
 	),
 	` + access.AskedSessions(access.FirstPostSessions("marked"), viewer) + `,
 	seen as materialized (select id from marked where ` + access.ConversationClauseAmongAsked("marked", viewer) + `)`
