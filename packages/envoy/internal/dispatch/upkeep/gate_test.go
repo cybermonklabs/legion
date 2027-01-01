@@ -33,7 +33,7 @@ func TestTheMigrationStartsWithTheGateOffWhereAnOlderProcessIsRegistered(t *test
 	must(t, err)
 	t.Cleanup(db.Pool.Close)
 	must(t, storetest.MigrateThrough(t.Context(), db, beforeUpkeepMigrations))
-	f := &fixture{Store: db}
+	f := &fixture{Store: db, reading: testwait.ReadingContext(t)}
 	older := registerOlder(t, f)
 	must(t, storetest.MigrateWithout(t.Context(), db, upkeepSwitch))
 	exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
@@ -485,7 +485,7 @@ func marksDoNotPileUpBesideAnOlderProcess(t *testing.T, f *fixture, closes bool)
 	}
 	olderGone(t, f, older)
 	testwait.Eventually(t, "the gate to be on once the older process is gone", func() bool {
-		g, err := upkeep.ReadGate(t.Context(), f.Pool)
+		g, err := upkeep.ReadGate(f.reading, f.Pool)
 		must(t, err)
 		return g.On
 	})
