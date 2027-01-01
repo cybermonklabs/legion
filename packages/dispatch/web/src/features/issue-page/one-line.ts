@@ -240,8 +240,17 @@ function useNamedActorsAuthor(
       ]),
     [cached, cited, deleted]
   );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `author` is kept while its generation, `cited`, `deleted` and `actors` stand: `actors` is everything `author` is read for here, and `generation` is the set `author` names in
-  return useMemo(() => author, [actors, cited, deleted, generation]);
+  const [kept, setKept] = useState({ actors, author, cited, deleted, generation });
+  if (
+    kept.actors === actors &&
+    kept.cited === cited &&
+    kept.deleted === deleted &&
+    kept.generation === generation
+  ) {
+    return kept.author;
+  }
+  setKept({ actors, author, cited, deleted, generation });
+  return author;
 }
 
 export function useIssueNames(issueKey: string | undefined): LineNames {
