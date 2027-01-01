@@ -5,8 +5,9 @@ body: |-
   `natsgrant.SessionWatch()`: the create, info, pull and acknowledgements of one durable of
   ENVOY_NOTIFICATIONS, `theorem-session-watch-wake`, filtered on `notifications.legion.wake`, the
   lookup of the private projects bucket (its stream info and message get, and no consumer of it),
-  and replies under `_INBOX_envoy._session_watch`. Each account-layout step places the watch in
-  `CLIENTS`; a hub with no step places it in the account that `BROKER_NATS_ACCOUNT` names.
+  and replies under `_INBOX_envoy._session_watch`. It admits the watch only in `CLIENTS`, where
+  each account-layout step places it, and refuses it on a hub with no step as
+  `session_watch_unplaced`.
   The durable is a protected consumer, so every other grant the auth service issues, and every
   static user a hub builds from `natsgrant`, loses its calls on it, and a new login level, the
   session watch's level, promises that. The order in which the watch goes live is in
