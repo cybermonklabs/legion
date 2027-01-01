@@ -2,8 +2,139 @@ package pmdoc
 
 import (
 	"errors"
+	"fmt"
+	"math/rand/v2"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
+
+type wholeSearch struct{ finder *QuoteFinder }
+
+func newWholeSearch(d ValidDocument) wholeSearch { return wholeSearch{d.QuoteFinder()} }
+
+func (s wholeSearch) step(step quoteStep, kept matchFilter) (matches []quoteMatch, across bool) {
+	text := s.finder.whole()
+	matches = keptMatches(kept, s.finder.doc, text, step.match(text))
+	inside := slices.DeleteFunc(slices.Clone(matches), func(match quoteMatch) bool {
+		at, held := ContainingTextblock(s.finder.doc, match.From)
+		return !held || match.To > at.Content.To
+	})
+	if len(inside) > 0 {
+		return inside, false
+	}
+	return matches, len(matches) > 0
+}
+
+func (s wholeSearch) answers(quote string, occurrence *int) map[string][]any {
+	answers := map[string][]any{}
+	for _, of := range quotesIn(quote) {
+		var matches, spans []quoteMatch
+		for _, read := range of.readings {
+			step, ok := read(of.text)
+			if !ok {
+				continue
+			}
+			found, across := s.step(step, of.kept)
+			if len(found) > 0 && !across {
+				matches = found
+				break
+			}
+			if spans == nil {
+				spans = found
+			}
+		}
+		at := occurrence
+		if matches == nil && spans != nil {
+			matches, at = spans, new(0)
+		}
+		match, err := s.finder.choose(quote, matches, at, nil)
+		answers[of.kind] = []any{placed(matches), match.Range, s.finder.spelling(match), err}
+	}
+	return answers
+}
+
+func editAnswers(finder *QuoteFinder, quote string, occurrence *int) map[string][]any {
+	answers := map[string][]any{}
+	for _, of := range quotesIn(quote) {
+		matches := finder.cascade(of.readings, of.text, of.kept)
+		match, err := finder.choose(quote, matches, occurrence, nil)
+		answers[of.kind] = []any{placed(matches), match.Range, finder.spelling(match), err}
+	}
+	return answers
+}
+
+func placed(matches []quoteMatch) (places []Range) {
+	for _, match := range matches {
+		places = append(places, match.Range)
+	}
+	return places
+}
+
+type quoteIn struct {
+	kind, text string
+	readings   []quoteReading
+	kept       matchFilter
+}
+
+func quotesIn(quote string) []quoteIn {
+	item := ParseListItemQuote(quote)
+	return []quoteIn{
+		{"quote", quote, quoteCascade[:], nil},
+		{"quote as written", quote, writtenCascade, nil},
+		{"heading", strings.TrimPrefix(quote, "# "), quoteCascade[:], wholeHeadingMatches},
+		{"item", item.Text, quoteCascade[:], item.filter()},
+	}
+}
+
+func TestAnEditFinderAnswersAsASearchOfTheWholeText(t *testing.T) {
+	t.Parallel()
+	for seed := range uint64(16) {
+		g := &operationGen{Rand: rand.New(rand.NewPCG(20270101, seed))}
+		valid := validOf(t, g.document())
+		whole, finder := newWholeSearch(valid), valid.EditQuoteFinder()
+		text := []rune(whole.finder.whole().value)
+		for from := range text {
+			for _, length := range []int{1, 2, 3, 6} {
+				quote := string(text[from:min(from+length, len(text))])
+				for _, marked := range []string{quote, "- " + quote} {
+					for _, occurrence := range []*int{nil, new(g.IntN(3))} {
+						got, want := editAnswers(finder, marked, occurrence), whole.answers(marked, occurrence)
+						for kind, want := range want {
+							if !reflect.DeepEqual(got[kind], want) {
+								t.Fatalf("seed %d: the %s %q answers\n%s\nwant\n%s\nover %s", seed, kind, marked, described(got[kind]...), described(want...), described(valid.doc))
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestAnEditFinderCountsTheSpaceBehindATextThatNoTextEnds(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]string{"picture": "![a](https://example.com/i.png)", "footnote mark": "[^n]", "line break": ""} {
+		t.Run(name, func(t *testing.T) {
+			doc := parseFixture(t, fmt.Sprintf("As shown.%s\n\nIt is as shown. Then more.\n\n[^n]: A note.\n", end))
+			if end == "" {
+				doc.Children[0].Children = append(doc.Children[0].Children, &Node{Type: "hardbreak"})
+			}
+			finder := validOf(t, doc).EditQuoteFinder()
+			var ambiguous *ErrTargetAmbiguous
+			if _, err := finder.Find("shown. ", nil, nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
+				t.Fatalf("the quote without an occurrence = %v, want two places", err)
+			}
+			for occurrence := range 2 {
+				got, err := finder.Find("shown. ", &occurrence, nil)
+				if err != nil || got != ambiguous.Candidates[occurrence].Range || (got.To < Size(doc.Children[0])) != (occurrence == 0) {
+					t.Errorf("occurrence %d = %v, %v; want the place in the paragraph %d, %v", occurrence, got, err, occurrence, ambiguous.Candidates[occurrence].Range)
+				}
+			}
+		})
+	}
+}
 
 func TestAnEditFinderCountsNoMatchThatSpansTextblocks(t *testing.T) {
 	t.Parallel()

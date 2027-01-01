@@ -176,7 +176,7 @@ func (w *batchWrite) run(start *batchTree) (editBatch, []model.EditBlockPrecondi
 }
 
 func (w *batchWrite) options() liveWriteOptions {
-	return liveWriteOptions{rendered: &w.written, refuse: w, capRebuild: capRebuildEdit, asRead: &w.asRead, edited: &w.edited}
+	return liveWriteOptions{rendered: &w.written, refuse: w, capRebuild: capRebuildEdit, asRead: &w.asRead}
 }
 
 func (w *batchWrite) measure(written renderedTree) pmdoc.DocumentSize {

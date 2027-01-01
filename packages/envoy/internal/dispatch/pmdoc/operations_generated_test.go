@@ -44,6 +44,13 @@ func (g *operationGen) document() *Node {
 		panic(err)
 	}
 	Walk(doc, func(node *Node) bool {
+		if last := len(node.Children) - 1; (node.Type == "paragraph" || node.Type == "heading") && last >= 0 && node.Children[last].Type == "text" && g.IntN(6) == 0 {
+			node.Children = append(node.Children, []*Node{
+				{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("i.png")}}},
+				{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
+				{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("n")}}},
+			}[g.IntN(3)])
+		}
 		switch {
 		case node.Type == "text":
 			if id := g.one("", "", "", "m1", "m2"); id != "" {
@@ -205,29 +212,16 @@ func placesWalked(doc *Node, a operationArgs) map[string][]any {
 	}
 }
 
-func stepsRead(finder *QuoteFinder, quote string, inOneTextblock func(Range) bool) map[string][]any {
-	item := ParseListItemQuote(quote)
+func stepsRead(quote string, search func(quoteStep, matchFilter) ([]quoteMatch, bool), finder *QuoteFinder) map[string][]any {
 	steps := map[string][]any{}
-	for _, of := range []struct {
-		kind, quote string
-		kept        *matchFilter
-	}{
-		{"quote", quote, nil},
-		{"heading", strings.TrimPrefix(quote, "# "), wholeHeadings},
-		{"item", item.Text, item.filter()},
-	} {
+	for _, of := range quotesIn(quote) {
 		for index, read := range quoteCascade {
-			step, ok := read(of.quote)
+			step, ok := read(of.text)
 			if !ok {
 				continue
 			}
 			name := fmt.Sprintf("step %d of a %s", index, of.kind)
-			all, _ := finder.stepMatches(step, of.kept)
-			matches := slices.DeleteFunc(slices.Clone(all), func(match quoteMatch) bool { return !inOneTextblock(match.Range) })
-			across := len(matches) == 0 && len(all) > 0
-			if across {
-				matches = all
-			}
+			matches, across := search(step, of.kept)
 			steps[name] = []any{across}
 			for _, match := range matches {
 				from, to := finder.unitsOf(match)
@@ -325,7 +319,7 @@ func requireOperationsLikeOnesOfTheirOwn(t *testing.T, seed uint64, done, refuse
 			wantSplits[mark.MarkRef] = mark.Split
 		}
 		same("MarkSplits", all(splits.Of(doc)), all(wantSplits))
-		finder, whole := valid.EditQuoteFinder(), own.QuoteFinder()
+		finder, whole := valid.EditQuoteFinder(), newWholeSearch(own)
 		for range 4 {
 			quote, args := g.quote(doc), g.args(doc, g.one("", "table"))
 			var occurrence *int
@@ -335,10 +329,8 @@ func requireOperationsLikeOnesOfTheirOwn(t *testing.T, seed uint64, done, refuse
 			want := placesOf(own, quote, occurrence, args)
 			maps.Copy(want, placesWalked(own.doc, args))
 			sameEach(fmt.Sprintf("of %q and %+v", quote, args), placesOf(valid, quote, occurrence, args), want)
-			sameEach(fmt.Sprintf("%q", quote), stepsRead(finder, quote, finder.parts.inOneTextblock), stepsRead(whole, quote, func(r Range) bool {
-				at, held := ContainingTextblock(own.doc, r.From)
-				return held && r.To <= at.Content.To
-			}))
+			sameEach(fmt.Sprintf("%q", quote), stepsRead(quote, finder.stepMatches, finder), stepsRead(quote, whole.step, whole.finder))
+			sameEach(fmt.Sprintf("of %q at %v", quote, occurrence), editAnswers(finder, quote, occurrence), whole.answers(quote, occurrence))
 		}
 		index, inside := g.IntN(len(doc.Children)), []*Node{paragraph("x")}
 		for _, added := range []*Node{nil, {Type: "text", Text: "x"}, {Type: "list_item", Children: inside}, {Type: "paragraph", Children: inside}} {
