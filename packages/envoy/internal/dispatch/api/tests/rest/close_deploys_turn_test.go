@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -132,7 +131,7 @@ func TestAnUndoInLineForItsRunAndACloseUnderThatRunBothEnd(t *testing.T) {
 			BeforeIssue: func(ctx context.Context, tx pgx.Tx) error {
 				return errors.Join(going.LockGoingWrites(ctx, tx, run), tx.QueryRow(ctx, `select last_seq from issues where key = $1`, undone).Scan(&sequence))
 			},
-			Keep: func(context.Context, pgx.Tx, *goingplan.Effect, int) error { return nil },
+			Keep: func(context.Context, pgx.Tx, core.GoingKept) error { return nil },
 		}), undoes, undone)
 	})
 	rig.awaitWaiters(t, "the undo to stand in line for its run and the deploys", 1)

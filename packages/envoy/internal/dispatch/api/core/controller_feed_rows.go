@@ -8,17 +8,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ControllerFeed names what a write tells the controllers of projects: the projects in which it
-// creates an issue, the issues it closes, and the issues whose priority, parent or served priorities
-// it changes. A change reaches the projects of all issues below it.
+// ControllerFeed names what the events of a write reach: the projects in which it creates an issue or
+// whose delivery order it can move, the issues it closes, and the issues whose priority, parent or
+// served priorities it changes. A change reaches the projects of all issues below it.
 type ControllerFeed struct {
 	Projects, Closed, Changed []string
 }
 
-// LockProjects takes the row of each project that the feed can number, in the order of the keys. The
-// trigger events_controller_feed_lock takes the same rows when the event is stored, and would wait
-// there with the write's connection and its other locks. It still waits there for a project that the
-// feed comes to reach after this read.
+// LockProjects takes the row of each project whose events the write can number, in one statement and
+// in the order of the keys, as the trigger events_controller_feed_lock does. A row's lock gives the
+// transaction an id, so it stands before the write's first write, and in the opening only when no work
+// on a document follows. The trigger still waits for a project that the feed comes to reach after this read.
 func (feed ControllerFeed) LockProjects(ctx context.Context, tx pgx.Tx) error {
 	if len(feed.Projects)+len(feed.Closed)+len(feed.Changed) == 0 {
 		return nil
@@ -30,9 +30,8 @@ func (feed ControllerFeed) LockProjects(ctx context.Context, tx pgx.Tx) error {
 			select i.key, i.project_key, b.depth + 1 from below b join issues i on i.parent_key = b.key where b.depth < 32
 		)
 		select 1 from projects p
-		where p.key in (
-				select unnest($1::text[])
-				union all select i.project_key from issues i where i.key = any($2::text[])
+		where p.key = any($1::text[]) or p.key in (
+				select i.project_key from issues i where i.key = any($2::text[])
 				union all select b.project_key from below b
 			)
 			and exists (select 1 from project_controllers c where c.project_key = p.key and c.publication_revision is not null)

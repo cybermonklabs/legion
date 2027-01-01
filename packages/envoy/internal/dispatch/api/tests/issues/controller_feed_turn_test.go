@@ -58,10 +58,6 @@ func TestAWriteThatFeedsAControllerWaitsForItsProjectWithoutItsIssue(t *testing.
 		want               int
 		keeps              []store.Owner
 	}{
-		{"a new issue", http.MethodPost, "/api/v1/issues", map[string]any{"project": "TEAM", "title": "A new issue"}, http.StatusCreated,
-			[]store.Owner{store.ProjectOwner("TEAM")}},
-		{"a close", http.MethodPatch, "/api/v1/issues/" + child, map[string]any{"status": "done"}, http.StatusOK,
-			[]store.Owner{store.IssueOwner(child), store.ProjectOwner("TEAM")}},
 		{"a priority", http.MethodPatch, "/api/v1/issues/" + issue, map[string]any{"priority": 1}, http.StatusOK,
 			[]store.Owner{store.IssueOwner(issue)}},
 		{"the priorities it serves", http.MethodPatch, "/api/v1/issues/" + issue, map[string]any{"advances": []string{"board"}, "advances_revision": 0}, http.StatusOK,

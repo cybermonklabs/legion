@@ -435,6 +435,7 @@ type issueWriteOpening struct {
 	named, chain                      []string
 	before                            model.Issue
 	rankProjects                      []string
+	feed                              core.ControllerFeed
 }
 
 func (s *Server) openIssueWrite(
@@ -645,14 +646,16 @@ func (s *Server) openIssueWrite(
 			return opening, err
 		}
 	}
-	var feed core.ControllerFeed
+	feed := core.ControllerFeed{Projects: opening.rankProjects}
 	if closes {
 		feed.Closed = []string{key}
 	}
 	if priorityProvided || input.Advances != nil || parentProvided && !core.StringPointersEqual(before.Parent, parent) {
 		feed.Changed = []string{key}
 	}
-	if err := feed.LockProjects(ctx, tx); err != nil {
+	if closes || reopens || call.Comment != nil {
+		opening.feed = feed
+	} else if err := feed.LockProjects(ctx, tx); err != nil {
 		return opening, err
 	}
 	if input.Rank != nil {
@@ -981,6 +984,9 @@ func (s *Server) prepareOpenedIssue(
 		}
 	}
 	return prepared(func() (IssueWriteResult, error) {
+		if err := opening.feed.LockProjects(ctx, tx); err != nil {
+			return IssueWriteResult{}, err
+		}
 		p0Role, err := RecheckPatchP0(ctx, tx, core.LockProjectP0ControllerMatch, p0Decision, before.Project, key, actor.ID, p0, move)
 		if err != nil {
 			return IssueWriteResult{}, err
