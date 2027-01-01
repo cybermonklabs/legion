@@ -1075,16 +1075,16 @@ swap_seen() {
 }
 
 swap_watch() {
-  local name=$1 left=${2:-} nap
+  local name=$1 end=${2:-} left
   until swap_seen; do
-    if [ -z "$left" ]; then
+    if [ -z "$end" ]; then
       sleep "$SWAP_POLL_SECONDS"
       continue
     fi
+    left=$((end - $(now)))
     ((left > 0)) || return 0
-    nap=$((left < SWAP_POLL_SECONDS ? left : SWAP_POLL_SECONDS))
-    sleep "$nap"
-    left=$((left - nap))
+    sleep $((left < 2 * SWAP_POLL_SECONDS ? left : SWAP_POLL_SECONDS))
+    (($(now) < end)) || return 0
   done
   SWAP_STOPPED_S=$(now)
   runner_exec touch "/work/steps/$name/window-end" || die "replay-mix $name: touching /work/steps/$name/window-end in the runner failed, so the swap's replay would run on after its end"
@@ -1588,15 +1588,15 @@ prewarm_cut_record() {
 }
 
 prewarm_watch() {
-  local name=$1 job=$2 left=$3 got nap
+  local name=$1 job=$2 end=$3 got left
   until prewarm_yielded "$name"; do
     if [ -n "$job" ] && got=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$job.rc" 2>/dev/null) && [[ $got =~ ^[0-9]+$ ]]; then
       return 0
     fi
+    left=$((end - $(now)))
     ((left > 0)) || return 0
-    nap=$((left < SHAPE_PREWARM_POLL_SECONDS ? left : SHAPE_PREWARM_POLL_SECONDS))
-    sleep "$nap"
-    left=$((left - nap))
+    sleep $((left < 2 * SHAPE_PREWARM_POLL_SECONDS ? left : SHAPE_PREWARM_POLL_SECONDS))
+    (($(now) < end)) || return 0
   done
   return 1
 }
@@ -1606,7 +1606,7 @@ prewarm_graph_wait() {
   note "replay-mix $name: waiting up to $rest s, the rest of the step's window, until the meaning graphs are walkable again (loadgen graph-walkable), or until the step's yield file"
   runner_start "$job" sh -c "$(graph_walkable_script "/work/steps/$name/graphs-warm-$id.json" -stall-log "/work/steps/$name/$(prewarm_log_file "$name")" \
     -stall-after "$SHAPE_GRAPH_STALL_AFTER" -timeout "${rest}s")" sh
-  if ! prewarm_watch "$name" "$job" $((rest + 120)); then
+  if ! prewarm_watch "$name" "$job" $(($(now) + rest + 120)); then
     runner_stop "$job" TERM || note "replay-mix $name: the graph wait $job could not be sent its SIGTERM; the wait below stops it"
   fi
   PREWARM_WRC=$(runner_wait "$job" "$RUNNER_STOP_GRACE_SECONDS" "$dir") || PREWARM_WRC="no exit status"
@@ -1767,8 +1767,8 @@ replay_prewarm_stream_stop() {
 }
 
 replay_arm_prewarm() {
-  local name=$1 id=$PREWARM_STEP kind=${PREWARM_KIND[$PREWARM_STEP]} setting=${PREWARM_SETTING[$PREWARM_STEP]} inst returned script out rc=0 rest wrc=0
-  local accepting accepting_out accepting_pid arc=0 took
+  local name=$1 at=$2 id=$PREWARM_STEP kind=${PREWARM_KIND[$PREWARM_STEP]} setting=${PREWARM_SETTING[$PREWARM_STEP]} inst returned script out rc=0 rest wrc=0
+  local accepting accepting_out accepting_pid arc=0 took late
   inst=$(state .cloudsql.instance)
   note "replay-mix $name: the prewarm step $id at its offset: the tool's $([ "$kind" = stop ] && echo 'stop and start' || echo restart) of instance $inst${setting:+, Dispatch serving with ${setting//,/ }}"
   copy_load_state
@@ -1795,6 +1795,7 @@ replay_arm_prewarm() {
   }
   rm -f -- "$accepting_out"
   took=$(awk -v a="$(date -u -d "$PREWARM_ACCEPTING_AT" +%s%3N)" -v q="$(date -u -d "$PREWARM_REQUESTED_AT" +%s%3N)" 'BEGIN { printf "%.3f", (a - q) / 1000 }')
+  late=$(awk -v q="$(date -u -d "$PREWARM_REQUESTED_AT" +%s%3N)" -v at="$at" 'BEGIN { printf "%.3f", q / 1000 - at }')
   # shellcheck disable=SC2016
   PREWARM_STEPS_JSON=$(jq -c --arg st "prewarm-$id" --arg q "$PREWARM_REQUESTED_AT" --arg a "$PREWARM_ACCEPTING_AT" --argjson t "$took" \
     'map(if .step == $st then . + {restart_at: $q, accepting_at: $a, restart_to_accepting_s: $t} else . end)' <<<"$PREWARM_STEPS_JSON") ||
@@ -1822,9 +1823,9 @@ replay_arm_prewarm() {
   [ "$id" != "$SHAPE_PAST_60" ] || shape_past_60_end "$name"
   # shellcheck disable=SC2016
   jq -n --arg id "$id" --arg k "$kind" --argjson s "$(prewarm_settings_json "$setting")" --arg i "$inst" --arg q "$PREWARM_REQUESTED_AT" --arg r "$returned" --arg d "$PREWARM_READY_AT" \
-    --arg a "$PREWARM_ACCEPTING_AT" --argjson t "$took" --argjson w "$rest" --argjson x "$wrc" \
+    --arg a "$PREWARM_ACCEPTING_AT" --argjson t "$took" --argjson w "$rest" --argjson x "$wrc" --arg due "$(hold_at "$at")" --argjson late "$late" \
     '{step: $id, kind: $k, settings: $s,
-      instance: $i, action: (if $k == "stop" then "stop and start" else "restart" end), requested_at: $q, returned_at: $r,
+      instance: $i, action: (if $k == "stop" then "stop and start" else "restart" end), due_at: $due, late_s: $late, requested_at: $q, returned_at: $r,
       restart_at: $q, accepting_at: $a, restart_to_accepting_s: $t,
       ready_at: $d, ready_source: "first accepted connection", graphs_walkable_wait_s: $w, graphs_walkable_exit: $x}' >"$RUN_DIR/steps/$name/prewarm-arm-$id.json" ||
     die "replay-mix $name: writing prewarm-arm-$id.json failed"

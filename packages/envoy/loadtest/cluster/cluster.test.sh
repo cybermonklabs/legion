@@ -7141,7 +7141,7 @@ named_shape_holds() {
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-named-shape
-LOADTEST_RUN_NAME=own7 run_cluster_override "$one_nap_to_restart" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --neighbour-profile "$nprofile" \
+LOADTEST_RUN_NAME=own7 run_cluster_override "$one_look_to_arms" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --neighbour-profile "$nprofile" \
   --prewarm "$1" --prewarm-duration 4m --prewarm-at 33m
 ((RC == 0)) || fail "shape under a name of its own exited $RC: $(cat "$tmp/out")"
 named_calls_hold shape
@@ -10619,8 +10619,10 @@ run_cluster_override() {
   set -e
 }
 # shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
-readonly one_nap_to_restart='eval "polled_$(declare -f prewarm_watch)"
-prewarm_watch() { if [ -n "$2" ]; then polled_prewarm_watch "$@"; else SHAPE_PREWARM_POLL_SECONDS=$3 polled_prewarm_watch "$@"; fi; }'
+readonly one_look_to_arms='eval "polled_$(declare -f prewarm_watch)"
+eval "polled_$(declare -f swap_watch)"
+prewarm_watch() { if [ -n "$2" ]; then polled_prewarm_watch "$@"; else polled_prewarm_watch "$1" "" "$(now)"; fi; }
+swap_watch() { polled_swap_watch "$1" ${2:+"$(now)"}; }'
 # shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
 readonly jq_fault='jq() { local a; for a in "$@"; do [[ $a != *"$CLUSTER_TEST_JQ_FAULT"* ]] || { echo "jq: the read the test fails" >&2; return 5; }; done; command jq "$@"; }'
 
@@ -12681,7 +12683,7 @@ shape_prewarm_run() {
   done
   [ -z "$2" ] || args+=(--headroom "$2" --headroom-duration 1m)
   [ -z "$3" ] || args+=(--prewarm "$3" --prewarm-duration 4m --prewarm-at 33m)
-  FAKE_GRAPH_COLD_PREWARM=stop run_cluster_override "$one_nap_to_restart" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${args[@]}" --neighbour-start-minute 39 "${@:4}"
+  FAKE_GRAPH_COLD_PREWARM=stop run_cluster_override "$one_look_to_arms" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${args[@]}" --neighbour-start-minute 39 "${@:4}"
   ((RC == 0)) || fail "shape exited $RC: $(cat "$tmp/out")"
   run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 }
@@ -12738,10 +12740,11 @@ shape_prewarm_step() {
   jq -e --arg k "$k" --argjson x "$x" --arg st "$st" '.step == $k and .kind == ($k | sub("-[0-9]+$"; ""))
     and .settings == (if $st == "-" then {} else $st | split(",") | map(split("=") | {(.[0]): .[1]}) | add end)
     and .ready_source == "first accepted connection" and (.requested_at | test("^[0-9]{4}-")) and .restart_at == .requested_at
+    and .late_s >= 60 and .late_s < 600 and ((.requested_at | sub("[.][0-9]+Z$"; "Z") | fromdateiso8601) - (.due_at | fromdateiso8601) - .late_s | fabs) <= 1
     and (.accepting_at | test("^[0-9]{4}-")) and .restart_to_accepting_s > 5 and .restart_to_accepting_s < 60
     and (.returned_at | test("^[0-9]{4}-")) and (.ready_at | test("^[0-9]{4}-")) and .graphs_walkable_wait_s > 0 and .graphs_walkable_exit == $x' \
     "$fake/runner/work/steps/prewarm-$k/prewarm-arm-$k.json" >/dev/null ||
-    fail "prewarm-arm-$k.json does not record the step, its kind and settings, the request, the tool's return, the ready time and the graph wait: $(cat "$fake/runner/work/steps/prewarm-$k/prewarm-arm-$k.json" 2>/dev/null)"
+    fail "prewarm-arm-$k.json does not record the step, its kind and settings, when the restart was due and how late it came, the request, the tool's return, the ready time and the graph wait: $(cat "$fake/runner/work/steps/prewarm-$k/prewarm-arm-$k.json" 2>/dev/null)"
 }
 
 readonly prewarm_settings='DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PREWARM_SESSIONS=3'
@@ -12908,7 +12911,7 @@ shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-image-restarts
 jq '.image_migrated = true' "$reuse" >"$reuse.tmp" && mv "$reuse.tmp" "$reuse"
-run_cluster_override "$one_nap_to_restart" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours \
+run_cluster_override "$one_look_to_arms" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours \
   --prewarm restart --prewarm-duration 4m --prewarm-at 33m
 ((RC == 0)) || fail "an image-migrated shape failed: $(cat "$tmp/out")"
 while IFS= read -r line; do
@@ -13260,7 +13263,7 @@ part_shape_void() {
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-cold
-FAKE_GRAPH_COLD=shape run_cluster_override "$one_nap_to_restart" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_args[@]}"
+FAKE_GRAPH_COLD=shape run_cluster_override "$one_look_to_arms" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_args[@]}"
 ((RC == 0)) || fail "shape whose measured step's graphs stayed cold exited $RC, not 0: $(cat "$tmp/out")"
 ! grep -qE '^(replay-mix|pg|neighbour)-' "$fake/runner-starts" || fail "a void step's replay, or a later step's, ran: $(grep -E '^(replay-mix|pg|neighbour)-' "$fake/runner-starts")"
 grep -qxE "shape [^ ]+ graphs-warm.json prewarm-log.txt prewarm-rate.json instance.json" "$fake/job-files-runs" && grep -qxE "shape [^ ]+ verbs.json shape.json run.json" "$fake/job-files-runs" ||
@@ -13285,7 +13288,7 @@ part_shape_late() {
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-late
-FAKE_PREWARM_RATE_NONE=1 FAKE_GRAPH_LATE=shape run_cluster_override "$one_nap_to_restart" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_args[@]}" --pause-after-measured --pause-max 1m
+FAKE_PREWARM_RATE_NONE=1 FAKE_GRAPH_LATE=shape run_cluster_override "$one_look_to_arms" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_args[@]}" --pause-after-measured --pause-max 1m
 ((RC == 0)) || fail "a late shape exited $RC, not 0: $(cat "$tmp/out")"
 ! grep -qE '^(replay-mix|pg|neighbour)-' "$fake/runner-starts" || fail "a late step's replay, or a later step's, ran: $(grep -E '^(replay-mix|pg|neighbour)-' "$fake/runner-starts")"
 grep -qxE "shape [^ ]+ graphs-warm.json prewarm-log.txt prewarm-rate.json instance.json" "$fake/job-files-runs" ||
@@ -13313,7 +13316,7 @@ part_shape_graph_stops() {
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-stall-log
-FAKE_GRAPH_STALL_BAD=shape run_cluster_override "$one_nap_to_restart" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_args[@]}"
+FAKE_GRAPH_STALL_BAD=shape run_cluster_override "$one_look_to_arms" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_args[@]}"
 ((RC == 1)) || fail "a shape whose stall log graph-walkable refused exited $RC, not 1: $(cat "$tmp/out")"
 grep -qF 'loadgen graph-walkable refused its wait (exit 4)' "$tmp/out" && grep -qF 'stall log /work/steps/shape/prewarm-log.txt' "$tmp/out" &&
   grep -qF 'a pass end line without its partitions' "$tmp/out" ||
@@ -13426,7 +13429,7 @@ shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-skip
 mkdir -p "$fake/runner/work/steps/shape" && : >"$fake/runner/work/steps/shape/warmup-done" && : >"$fake/runner/work/steps/resume"
-FAKE_SEARCH_P95=1.6 FAKE_GRAPH_COLD=headroom-1.5 run_cluster_override "$one_nap_to_restart" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_args[@]}" --data-cache --neighbour-conns 96 \
+FAKE_SEARCH_P95=1.6 FAKE_GRAPH_COLD=headroom-1.5 run_cluster_override "$one_look_to_arms" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_args[@]}" --data-cache --neighbour-conns 96 \
   --pause-after-measured --pause-max 1h
 ((RC == 0)) || fail "shape whose search p95 misses its limit exited $RC: $(cat "$tmp/out")"
 grep -q '^replay-mix-headroom-1.2 ' "$fake/runner-starts" || fail "the headroom steps did not run after a missed search p95: $(grep '^replay-mix-' "$fake/runner-starts")"
@@ -13641,7 +13644,7 @@ shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-connection-memory-split
 mkdir -p "$fake/runner/work/steps/memory" && printf '{"states": []}\n' >"$fake/runner$split"
-run_cluster_override "$one_nap_to_restart" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours \
+run_cluster_override "$one_look_to_arms" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours \
   --headroom-duration 1m --prewarm restart --prewarm-duration 4m --prewarm-at 33m --connection-memory-split
 ((RC == 0)) || fail "shape with the split of the sessions' memory before prewarm exited $RC: $(cat "$tmp/out")"
 states=$(grep '^connection-memory-' "$fake/runner-starts" | sed -E 's/^(connection-memory-[a-z_]+) .* -state ([a-z_]+) -states ([^ ]+).*$/\1 \2 \3/')
@@ -13747,7 +13750,7 @@ local rec back replay kill stop reads
 swap_setup
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-swap-index
 printf '%s\n' "$swap_start_line" "$swap_failed_line" "$swap_retry_line" "$swap_built_line" >"$fake/followlog.dispatch-5d9c-r2"
-FAKE_KILL_REPLACES=dispatch-5d9c-r2 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" \
+FAKE_KILL_REPLACES=dispatch-5d9c-r2 run_cluster_override "$one_look_to_arms" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" \
   --swap-index swap --swap-index-bytes 1073741824 --hub-claim-bytes 64424509440
 ((RC == 0)) || fail "shape with the swap exited $RC: $(cat "$tmp/out")"
 rec=$fake/runner/work/steps/shape/swap-index.json
@@ -13784,7 +13787,7 @@ local up rec
 swap_setup
 start_args=("${start_args[@]/#$public_projects/$clock_public_projects}")
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-swap-index-first
-run_cluster_fake_clock shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$fda" --swap-index first-commands
+FAKE_FAST_SLEEP="$FAKE_FAST_SLEEP 20 40 50" run_cluster_fake_clock shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$fda" --swap-index first-commands
 ((RC == 0)) || fail "shape with the swap's first commands exited $RC: $(cat "$tmp/out")"
 rec=$fake/runner/work/steps/shape/swap-index.json
 jq -e --arg r "$swap_main_read" '.mode == "first-commands" and .ended == "first_commands" and (.cut | not) and .index_back.read == $r and .index_back.ok
@@ -15177,16 +15180,17 @@ pass "with a warm-up that ends at a file, the measured replay's timed arm past -
 part_shape_restart_window() {
 
 local kind open setup step=prewarm-restart want got wrong=""
-for kind in restart past-60 minute restart-late past-60-late yield ended; do
+for kind in restart past-60 minute restart-late past-60-late yield ended slow swap; do
   reset_fake
   rm -f -- "$tmp/restarts"
-  mkdir -p "$fake/runner/work/steps/$step" "$fake/graph-jobs"
+  mkdir -p "$fake/runner/work/steps/$step" "$fake/runner/work/steps/swap-index" "$fake/graph-jobs"
   setup=67
   [[ $kind != *-late && $kind != yield ]] || setup=1900
   open=$((setup + 1800))
   [ "$kind" != minute ] || open=$(((clock_start + open) / 60 * 60 + 60 - clock_start))
   want=$((open + 60))
   [[ $kind != yield && $kind != ended ]] || want=""
+  [ "$kind" != swap ] || want=1860
   [ "$kind" != ended ] || echo 1 >"$fake/graph-jobs/replay-mix-$step.rc"
   got=$(
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
@@ -15211,7 +15215,26 @@ for kind in restart past-60 minute restart-late past-60-late yield ended; do
     OPT=([warmup]=1800s) PREWARM_STEP=restart PREWARM_AT=1860 SHAPE_PAST_60="" SHAPE_PREWARM_POLL_SECONDS=120
     [[ $kind != past-60* ]] || SHAPE_PAST_60=restart
     REPLAY_START_S=$clock_start REPLAY_WINDOW_START_S=$((clock_start + 1800)) REPLAY_WINDOW_END_S=$((clock_start + 3600))
-    replay_mix_arms_fire "$step"
+    if [[ $kind == slow || $kind == swap ]]; then
+      SHAPE_PREWARM_POLL_SECONDS=60 SWAP_POLL_SECONDS=60
+      look_takes() { printf '%s\n' "$(($(<"$fake/clock") + $1))" >"$fake/clock"; }
+      eval "quick_$(declare -f kube_read)"
+      kube_read() {
+        look_takes 20
+        quick_kube_read "$@"
+      }
+      swap_seen() {
+        look_takes 40
+        (($(now) >= clock_start + 3600))
+      }
+      replay_arm_kill() { replay_arm_prewarm "$@"; }
+    fi
+    if [ "$kind" = swap ]; then
+      PREWARM_STEP="" OPT[kill-at]=1860s OPT[kill]=dispatch-pod
+      replay_mix_arms_fire "$SWAP_STEP"
+    else
+      replay_mix_arms_fire "$step"
+    fi
     printf '%s\n' "$(($(now) - clock_start))"
   ) || fail "the restart step whose window opened $open s after its start ($kind) failed: $got"
   [ "$(paste -sd' ' "$tmp/restarts" 2>/dev/null)" = "$want" ] ||
@@ -15219,7 +15242,7 @@ for kind in restart past-60 minute restart-late past-60-late yield ended; do
   [ -n "$want" ] || (($(tail -n1 <<<"$got") < 1900)) || wrong+="; $kind, with no window to wait for, went on to $(tail -n1 <<<"$got") s"
 done
 [ -z "$wrong" ] || fail "a restart given 60 s past the warm-up came at another time than 60 s into its step's window: ${wrong#; }"
-pass "a restart step's restart comes as far into the window that loadgen run opened as --prewarm-at is past the warm-up, and so does the step's past 60 minutes, where the load's set-up is longer than that, longer than the warm-up, or the window waits for a full minute; a yield during the set-up and a replay that ended before its window fire no restart"
+pass "a restart step's restart comes as far into the window that loadgen run opened as --prewarm-at is past the warm-up, and so does the step's past 60 minutes, where the load's set-up is longer than that, longer than the warm-up, or the window waits for a full minute; a yield during the set-up and a replay that ended before its window fire no restart; where each look takes 40 s of the clock, the restart, and the kill of the index swap's replay, still come at their second"
 }
 
 part_shape_past_60() {

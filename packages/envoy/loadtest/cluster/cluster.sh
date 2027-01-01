@@ -1398,7 +1398,8 @@
 #       window> -bound 'KIND>N'... -out graphs-warm-<step>.json -graph-kinds graph-kinds.json, a runner job, waits until the meaning
 #       graphs are walkable again (its exit 1, not back by then, the log stalled or the step's yield,
 #       is recorded, not fatal; exit 4 stops the run), and loadgen prewarm-rate reads the log;
-#       prewarm-arm-<step>.json records the times and that exit. After the step, loadgen
+#       prewarm-arm-<step>.json records when the restart was due by the clock (due_at), how many
+#       seconds later it was asked for (late_s), the times and that exit. After the step, loadgen
 #       prewarm-report -step <its directory> -name <step> -restart-at <request time> -ready-at <ready
 #       time> -walkable graphs-warm-<step>.json -out prewarm-<step>.json in the runner, which
 #       job-files ships with the arm's record and graphs-warm-<step>.json. Then the step's other
@@ -9282,7 +9283,7 @@ replay_mix_hooks() {
 }
 
 replay_mix_arms_fire() {
-  local name=$1 lines=() sec kind elapsed=0 least=-1 wait unjudged=""
+  local name=$1 lines=() sec kind elapsed=0 least=-1 at wait unjudged=""
   [ -z "$PREWARM_STEP" ] || [ "$PREWARM_STEP" = "$SHAPE_PAST_60" ] || unjudged=1
   [ -z "${OPT[kill-at]:-}" ] || lines+=("$(duration_seconds "${OPT[kill-at]}") kill")
   [ -z "${OPT[rollout-at]:-}" ] || lines+=("$(duration_seconds "${OPT[rollout-at]}") rollout")
@@ -9298,36 +9299,38 @@ replay_mix_arms_fire() {
     [ -n "$kind" ] || continue
     if ((least >= 0 && sec >= least)); then
       if ((least > elapsed)); then
-        replay_arms_sleep "$name" $((least - elapsed)) || return 0
+        replay_arms_wait "$name" $((least - elapsed)) $((REPLAY_START_S + least)) || return 0
         elapsed=$least
       fi
       replay_window_wait "$name" || {
         note "replay-mix $name: the replay's window did not open, so no timed arm from $sec s on fires"
         return 0
       }
-      wait=$((REPLAY_WINDOW_START_S + sec - least - $(now)))
-      ((wait <= 0)) || replay_arms_sleep "$name" "$wait" || return 0
-    elif ((sec > elapsed)); then
-      replay_arms_sleep "$name" $((sec - elapsed)) || return 0
+      at=$((REPLAY_WINDOW_START_S + sec - least))
+      wait=$((at - $(now)))
+      ((wait <= 0)) || replay_arms_wait "$name" "$wait" "$at" || return 0
+    else
+      at=$((REPLAY_START_S + sec))
+      ((sec <= elapsed)) || replay_arms_wait "$name" $((sec - elapsed)) "$at" || return 0
       elapsed=$sec
     fi
     case $kind in
       kill) replay_arm_kill "$name" ;;
       rollout) replay_arm_rollout "$name" ;;
       drain) replay_arm_drain "$name" ;;
-      prewarm) replay_arm_prewarm "$name" ;;
+      prewarm) replay_arm_prewarm "$name" "$at" ;;
     esac
     replay_logs_follow "$name" "$RUN_DIR/steps/$name"
   done < <(printf '%s\n' "${lines[@]}" | sort -n -k1,1)
-  [ -z "$unjudged" ] || prewarm_watch "$name" "replay-mix-$name" $((REPLAY_WINDOW_END_S - $(now))) || :
+  [ -z "$unjudged" ] || prewarm_watch "$name" "replay-mix-$name" "$REPLAY_WINDOW_END_S" || :
   [ "$name" != "$SWAP_STEP" ] || swap_watch "$name" || :
 }
 
-replay_arms_sleep() {
+replay_arms_wait() {
   if [ -n "$PREWARM_STEP" ] && [ "$PREWARM_STEP" != "$SHAPE_PAST_60" ]; then
-    prewarm_watch "$1" "" "$2"
+    prewarm_watch "$1" "" "$3"
   elif [ "$1" = "$SWAP_STEP" ]; then
-    swap_watch "$1" "$2"
+    swap_watch "$1" "$3"
   else
     sleep "$2"
   fi
@@ -9353,7 +9356,7 @@ replay_window_wait() {
       note "replay-mix $1: the replay's meta.json holds no window $((REPLAY_WINDOW_END_S - REPLAY_START_S)) s after its start, when its planned window ended"
       return 1
     }
-    replay_arms_sleep "$1" "$REPLAY_WINDOW_POLL_SECONDS" || return 1
+    replay_arms_wait "$1" "$REPLAY_WINDOW_POLL_SECONDS" $(($(now) + REPLAY_WINDOW_POLL_SECONDS)) || return 1
   done
 }
 
