@@ -89,7 +89,8 @@ const relayFoundNoConsumer = "session relay found no consumer for the session; i
 
 const relayPausedWithNoConsumer = "session relay paused: the session has no consumer; its next registration creates one"
 
-var missingConsumerLooks = []time.Duration{time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second, relayMissingBound}
+var missingConsumerLooks = []time.Duration{time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second,
+	31 * time.Second, 61 * time.Second, 91 * time.Second, 2 * time.Minute}
 
 func outlastMissingConsumer(t *testing.T, fake *clocktest.Fake, missed time.Time) {
 	t.Helper()
@@ -261,7 +262,7 @@ func TestALateAnswerToAFrameOfAMissingConsumerSettlesNothingOnTheConsumerMadeAga
 	next := m.comeBackBeforeLook(t, 0)
 
 	ctx := testwait.Context(t)
-	pull, err := m.consumers.Pull(ctx, m.sessionID, fixedConsumerName(t, m.sessionID))
+	pull, err := m.consumers.Pull(ctx, m.sessionID, fixedConsumerName(t, m.sessionID), nil)
 	if err != nil {
 		t.Fatalf("pull the consumer made again for %s as another listener does: %v", m.sessionID, err)
 	}
@@ -349,7 +350,7 @@ func TestAConsumerMadeAndLostAgainBeforeTheNextLookIsANewLoss(t *testing.T) {
 func TestARelayThatLooksForItsConsumerEndsAtOnce(t *testing.T) {
 	for name, end := range map[string]func(*testing.T, *missingConsumer){
 		"when its session deregisters": func(t *testing.T, m *missingConsumer) { m.deregister(t, m.sessionID, "") },
-		"when its receive term ends":   func(_ *testing.T, m *missingConsumer) { m.relays.setOwned(false) },
+		"when its receive term ends":   func(_ *testing.T, m *missingConsumer) { m.relays.clearOwned(nil) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

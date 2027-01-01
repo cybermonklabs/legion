@@ -71,7 +71,7 @@ func openDeployStop(t *testing.T, stop int) deployStop {
 	if err != nil {
 		t.Fatalf("read %s: %v", eventRecipientsMigration, err)
 	}
-	if _, err := database.Pool.Exec(ctx, string(recipientTables)); err != nil {
+	if err := storetest.RunScript(ctx, database.Pool, string(recipientTables)); err != nil {
 		t.Fatalf("apply %s at the stop %d: %v", eventRecipientsMigration, stop, err)
 	}
 	rows, err := database.Pool.Query(ctx, `

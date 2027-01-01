@@ -14,11 +14,11 @@ import { DOCUMENT_PAGES } from "./document-pages";
 import { openSpec, placeCaret } from "./editor";
 import { asSession } from "./inbox-threads";
 import { expectClearPresses } from "./press-areas";
-import { hiddenParts, highlightedRow, openFresh, refPicker } from "./ref-picker";
+import { hiddenParts, highlightedRow, isKeywords, openFresh, refPicker } from "./ref-picker";
 import { ANCHOR } from "./reference-surfaces";
 import { resetDatabase } from "./reset";
 import { searchable, searchPath } from "./search";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser, signIn } from "./users";
 
 const crew = ["Ada", "Bea", "Cyd", "Dee", "Eve", "Fay", "Gus", "Hal"].map((title) => ({
@@ -320,28 +320,33 @@ test("by touch each row of the lists over an agent's composer takes a 44 px pres
 test("rows that come late bring the longer list into the window, but not once the reader has scrolled away from it", async ({
   page,
 }) => {
-  const held: (() => void)[] = [];
+  const held: { readonly go: () => void; readonly request: Request }[] = [];
   await page.route(
     (url) => isAgentList(url) || searchPath(url),
     async (route) => {
-      await new Promise<void>((resolve) => held.push(resolve));
+      const { promise, resolve } = Promise.withResolvers<void>();
+      held.push({ go: resolve, request: route.request() });
+      await promise;
       await route.continue().catch(() => undefined);
     }
   );
-  const release = () => {
-    for (const go of held.splice(0)) go();
-  };
   const card = await answerCard(page, LONG_QUESTION);
   const lamps = await createIssue({ project: "CORE", title: "Quayside lamps" });
   await searchable("quayside", "issue", lamps.key);
   await page.setViewportSize({ height: 700, width: 1280 });
   const field = card.getByLabel("Your answer");
-  for (const { away, late, text } of [
-    { away: false, late: "Hal", text: "@" },
-    { away: true, late: "Hal", text: "@" },
-    { away: true, late: lamps.title, text: "#quayside" },
+  for (const { asks, away, late, text } of [
+    { asks: isAgentList, away: false, late: "Hal", text: "@" },
+    { asks: isAgentList, away: true, late: "Hal", text: "@" },
+    {
+      asks: (url: URL) => isKeywords(url.href, "quayside"),
+      away: true,
+      late: lamps.title,
+      text: "#quayside",
+    },
   ]) {
     await page.reload();
+    const asked = page.waitForRequest((request) => asks(new URL(request.url())));
     const list = await openFresh(field, text);
     await expect(list.getByRole("option", { name: late })).toHaveCount(0);
     const opened = await topOf(field);
@@ -352,7 +357,10 @@ test("rows that come late bring the longer list into the window, but not once th
       await expect(list).not.toBeInViewport();
     }
     const rests = await whereItRests(field);
-    release();
+    // The list's read reaches the route a moment after the list opens: let go only once it is held.
+    const read = await asked;
+    await expect.poll(() => held.some(({ request }) => request === read)).toBe(true);
+    for (const { go } of held.splice(0)) go();
     await expect(list.getByRole("option", { name: late })).toBeAttached();
     if (away) expect(await topOf(field), text).toBe(rests);
     else await expect(list).toBeInViewport({ ratio: 0.99 });

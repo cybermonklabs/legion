@@ -11,8 +11,6 @@ import { type IssueStatus, issueStatuses, openIssueStatuses, statusText } from "
 export interface Item {
   readonly issue: IssueSummary;
   readonly queue?: number;
-  readonly epic: string;
-  readonly epicKey?: string;
   readonly author: string;
   readonly claimedBy: string;
   readonly claimFree: boolean;
@@ -56,7 +54,6 @@ export type ColumnId =
   | "key"
   | "title"
   | "status"
-  | "epic"
   | "assignee"
   | "author"
   | "labels"
@@ -158,7 +155,6 @@ export const COLUMNS: readonly ColumnSpec[] = [
       always: issueStatuses,
     },
   },
-  { id: "epic", size: 220, min: 116, filter: one((item) => item.epic) },
   {
     id: "assignee",
     size: 180,
@@ -287,24 +283,15 @@ export function issueQueryStart(query: IssueListQuery): IssueQueryStart {
 export const ISSUE_ROWS_WAIT = "once every issue is in";
 const sortText = (sorting: SortingState) =>
   sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
-const hasLabel = (issue: Pick<IssueSummary, "labels">, label: string) =>
-  (issue.labels ?? []).some((value) => value.toLowerCase() === label);
 export const isQueued = (issue: Pick<IssueSummary, "status" | "labels">) =>
-  issue.status === "todo" && hasLabel(issue, "legion");
-export const isEpic = (issue: Pick<IssueSummary, "parent" | "labels" | "status">) =>
-  issue.parent === null && hasLabel(issue, "epic") && issue.status !== "done";
-export type EpicAncestor = Pick<IssueSummary, "key" | "parent" | "status" | "labels" | "title">;
+  issue.status === "todo" && (issue.labels ?? []).some((label) => label.toLowerCase() === "legion");
 export function buildItems(
   issues: readonly IssueSummary[],
   label: (actor: Actor) => string,
-  ancestors: readonly EpicAncestor[] = [],
   isFree: (issue: IssueSummary) => boolean = (issue) => issue.claim === null
 ): Item[] {
-  const byKey = new Map<string, EpicAncestor>(
-    [...ancestors, ...issues].map((issue) => [issue.key, issue])
-  );
   const queue = issues
-    .filter((issue) => !isEpic(issue) && isQueued(issue))
+    .filter(isQueued)
     .sort((a, b) =>
       a.rank < b.rank
         ? -1
@@ -314,32 +301,17 @@ export function buildItems(
     );
   const positions = new Map(queue.map((issue, index) => [issue.key, index + 1]));
   return issues.map((issue) => {
-    let root: EpicAncestor | undefined = issue;
-    const seen = new Set<string>();
-    while (root?.parent && !seen.has(root.key)) {
-      seen.add(root.key);
-      root = byKey.get(root.parent);
-    }
-    const epic = root && isEpic(root) ? root : undefined;
     const author = issue.created_by ? label(issue.created_by) : "Unknown";
     const claimedBy = issue.claim ? label(issue.claim.actor) : NOBODY_FACET;
-    const epicName = epic
-      ? `${epic.key} · ${epic.title}`
-      : root === undefined || root.parent !== null
-        ? "Unknown epic"
-        : "No epic";
     return {
       issue,
       queue: positions.get(issue.key),
-      epic: epicName,
-      epicKey: epic?.key,
       author,
       claimedBy,
       claimFree: isFree(issue),
       search: [
         issue.key,
         issue.title,
-        epicName,
         issue.assignee ?? "",
         author,
         claimedBy,
@@ -349,23 +321,6 @@ export function buildItems(
   });
 }
 
-export function mergeMembers(issues: readonly IssueSummary[], source: string): string[] {
-  const byKey = new Map(issues.map((issue) => [issue.key, issue]));
-  return issues
-    .filter((issue) => {
-      if (issue.status === "done" || issue.key === source) return false;
-      let parent = issue.parent;
-      const seen = new Set<string>();
-      while (parent !== null && parent !== source && !seen.has(parent)) {
-        seen.add(parent);
-        const intermediate = byKey.get(parent);
-        if (intermediate?.status !== "done") return false;
-        parent = intermediate.parent;
-      }
-      return parent === source;
-    })
-    .map((issue) => issue.key);
-}
 function withinOneEdit(a: string, b: string): boolean {
   if (Math.abs(a.length - b.length) > 1) return false;
   let i = 0,
@@ -422,7 +377,7 @@ export function matchesFilters(item: Item, filters: ColumnFiltersState, except?:
       : facets(item, id).some((entry) => value.includes(entry));
   });
 }
-const EMPTY_GROUPS: readonly string[] = ["No epic", "Unknown epic", NOBODY_FACET, "Unassigned"];
+const EMPTY_GROUPS: readonly string[] = [NOBODY_FACET, "Unassigned"];
 export function compareGroups(id: string, a: string, b: string): number {
   const filter = columnFilterSpec(id);
   if (filter?.kind !== "picks" || filter.group === undefined) return 0;
