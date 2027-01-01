@@ -753,11 +753,11 @@ func TestDedicatedLossRejectsAReplacementReceiptStream(t *testing.T) {
 // the copy whatever order the receipts arrive in. The lowest bound is kept also while the repair
 // has claimed the debt's read or answered it, so a claim given back without a read leaves the debt
 // at the lowest copy any receipt named; a lower bound cannot open an answered debt again, and a
-// receipt of an answered delivery into a replaced copy stream adds no debt.
+// receipt of an answered delivery into a replaced copy stream adds an owed debt there, as main stores it.
 // Mutants: a lower receipt dropped on conflict (the debt keeps copy 8; fails); a higher receipt
 // taken (copy 9 replaces 5; fails); a lower bound refused while the read is claimed (the debt keeps
 // copy 7 after the claim is given back; fails); a lower bound refused once answered (the debt keeps
-// copy 5; fails); an answered delivery given a debt in a replaced copy stream (fails); the move
+// copy 5; fails); an answered delivery given no debt in a replaced copy stream (fails); the move
 // applied to a notification stream copy (fails).
 func TestADeliverysLowestReceiptBoundsItsCopy(t *testing.T) {
 	t.Parallel()
@@ -805,11 +805,11 @@ func TestADeliverysLowestReceiptBoundsItsCopy(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), `select count(*) from ci_receipt_debts where delivery_guid = 'bounded'`).Scan(&debts); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(t.Context(), `select exists (select 1 from ci_receipt_uncovered where delivery_guid = 'bounded')`).Scan(&uncovered); err != nil {
+	if err := pool.QueryRow(t.Context(), `select exists (select 1 from ci_receipt_uncovered where delivery_guid = 'bounded' and stream_epoch = 702)`).Scan(&uncovered); err != nil {
 		t.Fatal(err)
 	}
-	if debts != 1 || uncovered {
-		t.Fatalf("a receipt into a replaced copy stream after the repair answered the delivery left %d debts, uncovered %t; want the one answered debt", debts, uncovered)
+	if debts != 2 || !uncovered {
+		t.Fatalf("a receipt into a replaced copy stream after the repair answered the delivery left %d debts, uncovered %t; want the answered debt and an owed one in the new stream", debts, uncovered)
 	}
 	apply(splitReceipt(t, 96, "claimed", 700, 7, 6, 901))
 	if _, err := pool.Exec(t.Context(), `update ci_receipt_debts set claimed_through = 7 where delivery_guid = 'claimed'`); err != nil {

@@ -19,8 +19,7 @@ body: |-
   acknowledgements and no delivery limit, whose acknowledgement floor never passed a receipt the
   intake did not commit (`ci_receipt_commits`, `ack_unproved_at`) and whose commit ledger starts
   before the stream's first retained receipt (`ledger_from`; after an upgrade, create the receipt
-  durable again or wait out its 72-hour retention), and a receipt of a delivery the repair answered through its copy in another copy stream adds no
-  debt (a row with no accepted copy refuses nothing). The window evidence stamp reads the same gap end (`ci_lane_gap_to`), and a merge-window
+  durable again or wait out its 72-hour retention). The window evidence stamp reads the same gap end (`ci_lane_gap_to`), and a merge-window
   view stamped with a gap end later than the live one is not current, so a covered range that moves
   the gap end back makes the window read the head again. A range whose coverage starts or stops
   clearing its gaps marks every open head owed. Until the stream accepts a copy of a delivery, its

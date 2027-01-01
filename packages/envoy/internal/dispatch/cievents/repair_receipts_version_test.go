@@ -1119,9 +1119,9 @@ func TestARefusedClaimLeavesALaterStatusOfItsContextToTheSamePass(t *testing.T) 
 	}
 }
 
-// A receipt that names a status version, stored at a new stream epoch, must open its delivery again
-// when the delivery's answered row at the old epoch named no version.
-// Mutant: any answered row at another epoch drops the receipt.
+// A receipt that names a status version, stored at a new stream epoch, opens its delivery again, also
+// when the delivery's row at the old epoch is answered, as main stores the receipt of a redelivery.
+// Mutant: any answered row at another epoch drops the receipt (fails).
 func TestAVersionLearntAfterAReplacementReopensTheDelivery(t *testing.T) {
 	for _, versioned := range []bool{false, true} {
 		t.Run(fmt.Sprintf("the earlier receipt versioned %t", versioned), func(t *testing.T) {
@@ -1226,8 +1226,8 @@ func TestTwoReceiptsOfADeliveryAppliedAtOnceLeaveOneRowWithBoth(t *testing.T) {
 // owed. Mutants: need 12 leaves out the context of every uncovered receipt (no read; fails); need 12's answer
 // settles no receipt ("the answer holds the receipt's version" fails); the need-12 answer still counts once a
 // copy is accepted ("the answer holds the receipt's version" reads again after the second gap; fails); need 12's
-// answer settles the row through its bound, answered_through (the receipt in the replaced stream is refused;
-// "the answer holds the receipt's version" fails).
+// answer settles the row through its bound, answered_through (the earlier listener's receipt of copy 2 takes
+// it; "the answer holds the receipt's version" fails).
 func TestAStatusReceiptWhoseCopyWasNeverAcceptedIsReadOnceAfterAGap(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1290,9 +1290,31 @@ func TestAStatusReceiptWhoseCopyWasNeverAcceptedIsReadOnceAfterAGap(t *testing.T
 			if replaced != 1 {
 				t.Errorf("the redelivery's receipt in the replaced copy stream has %d rows, want 1", replaced)
 			}
+			// A receipt of an earlier listener, which names no status version, of another delivery of the context
+			// whose copy 2 is below the row's lower bound takes no answer from the need-12 answer, which covers no
+			// copy: main's need 12 settles no receipt.
+			earlier := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: "earlier-listener",
+				Topic: cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.status.failure",
+				Payload: fmt.Sprintf(`{"repository":{"full_name":%q,"id":%d},"head_sha":%q,"kind":"status","context":"ci/lost",`+
+					`"raw_stream":%q,"raw_sequence":2,"raw_epoch":%d,"receipt_first":true,"copy_accepted":true}`,
+					testRepo, testRepoID, s.sha, cievidence.CopiesStream, s.epoch),
+				DedupeKey: contracts.GitHubCIReceiptDedupeKey("earlier-listener")}, receiptEpoch, 3)
+			earlier.Stream = cievidence.ReceiptsStream
+			if r := applyCommitted(t, s.pool, NewRegistry(), earlier)[0]; r.Refused != "" || r.Parked != "" {
+				t.Fatalf("apply the earlier listener's receipt: %+v", r)
+			}
+			var owed bool
+			if err := s.pool.QueryRow(t.Context(), `select exists (select from ci_receipt_uncovered where delivery_guid = 'earlier-listener')`).
+				Scan(&owed); err != nil {
+				t.Fatal(err)
+			}
+			if !owed {
+				t.Errorf("the earlier listener's receipt of copy 2 took the need-12 answer; want it owed")
+			}
+			s.exec(`delete from ci_receipt_debts where delivery_guid = 'earlier-listener'`)
 			// The delivery comes again and the stream accepts its copy. The row then takes the copy's sequence and
 			// owes the copy, as a copy-first listener's receipt of that copy would, so the next gap reads nothing.
-			receipt(s.epoch, 5, `,"copy_accepted":true`, 3)
+			receipt(s.epoch, 5, `,"copy_accepted":true`, 4)
 			s.gap(s.epoch, s.after(10), true)
 			s.wantPass("after a second gap, with the copy owed", s.after(12), nil,
 				append(started, "INFO ended 0", "INFO started 1"))
@@ -1394,14 +1416,118 @@ func TestAStatusReceiptTakesTheAnswerThatHoldsItsStatus(t *testing.T) {
 	}
 }
 
-// A receipt of a delivery that a row of another copy stream answered through its copy adds no debt. A row
-// whose copy the stream never accepted (copy_seq 0) refuses nothing, also when a need-11 answer reached its
-// lower bound: main holds no receipt for such a copy, so after a drained replacement of the copy stream the
-// redelivery's receipts are stored, as main stores its receipt, and need 12 leaves the context out while
-// the new copy is owed.
-// Mutants: the guard reads a row with no accepted copy (the redelivery of never-copied adds no row; fails);
-// the guard reads no row (the redelivery of copied adds a row; fails).
-func TestOnlyARowAnsweredThroughItsCopyRefusesAReceiptInAReplacedStream(t *testing.T) {
+// A read can answer a status context while the first receipt of a newer status of that context is stored
+// in a transaction not yet committed, so the read's answer cannot settle that receipt's row. The receipt
+// that names the accepted copy, main's one receipt, then gives the row that answer, as main's insert of
+// that receipt takes every answer of its context. Status A's copy 3 is lost; B's first receipt, naming the
+// lower bound 5, waits uncommitted while a read's answer through 10 that holds B's status commits, and B's
+// accepted receipt then leaves B answered through 10. The same order with an answer older than B's status
+// leaves B owed.
+// Mutants: no answer taken at the accepted receipt (B stays owed; fails); every answer taken (the older
+// answer settles B; fails).
+func TestTheAcceptedReceiptTakesTheAnswerItsFirstReceiptMissed(t *testing.T) {
+	t.Parallel()
+	receipt := func(accepted bool, seq uint64) Message {
+		r := &contracts.GitHubCIReceipt{Repository: contracts.GitHubCIReceiptRepository{FullName: testRepo, ID: 1}, HeadSHA: readerSHA,
+			Kind: contracts.GithubStatusKind, Context: "ci/x", DeliveryGUID: "status-b", RawStream: cievidence.CopiesStream,
+			RawSequence: 5, RawEpoch: testEpoch, ReceiptFirst: true, CopyAccepted: accepted,
+			StatusCreatedAt: stamp(40).UTC().Format(time.RFC3339), StatusID: 102}
+		return Message{PublishedAt: time.Now(), StreamSeq: seq, Receipt: r}
+	}
+	for _, tc := range []struct {
+		name     string
+		answerAt time.Time
+		taken    bool
+	}{
+		{"an answer holding B's status", stamp(40), true},
+		{"an answer older than B's status", stamp(20), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := storetest.Open(t).Pool
+			applyEach(t, pool, testStatus{readerSHA, "ci/x", "success", 900, stamp(5), botA}.delivery(t, 2))
+			if _, err := pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt,
+					delivery_guid, stream_epoch, raw_seq, received_at, receipt_seq, raw_stream, copy_seq, status_created_at, status_id)
+				values ('octo-org/octo-repo', 1, $1, 'status', 0, 'ci/x', 0, 'status-a', $2, 3, now(), 1, $3, 3, $4, 101)`,
+				readerSHA, testEpoch, cievidence.CopiesStream, stamp(10)); err != nil {
+				t.Fatal(err)
+			}
+			observed := testStatus{readerSHA, "ci/x", "failure", 0, tc.answerAt, nil}.rest()
+			observed.ID = new(int64(102))
+			readAt := stamp(60)
+			answer := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+				Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: readerSHA,
+				Reason: contracts.RepairColdStart, Boundary: 10, BoundaryEpoch: testEpoch, ReadAt: readAt, BackfillStartedAt: readAt,
+				Status: http.StatusOK, Phase: contracts.RepairPhaseObject,
+				Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{observed}),
+			}), testEpoch+100, 10)
+			answer.Stream = testnatsstream.NotificationsStream
+			first, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := applyReceipt(ctx, first, receipt(false, 1)); err != nil {
+				_ = first.Rollback(ctx)
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				done <- pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+					results, err := ApplyBatch(ctx, tx, NewRegistry(StatusHandler()), []Raw{answer})
+					if err == nil && (results[0].Refused != "" || results[0].Parked != "") {
+						err = fmt.Errorf("the answer was not applied: %+v", results[0])
+					}
+					return err
+				})
+			}()
+			select {
+			case err := <-done:
+				if err != nil {
+					_ = first.Rollback(ctx)
+					t.Fatalf("apply the read's answer: %v", err)
+				}
+			case <-time.After(30 * time.Second):
+				_ = first.Rollback(ctx)
+				t.Fatalf("the read's answer waited on the first receipt's transaction")
+			}
+			if err := first.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			answered := func() (through int64, owed bool) {
+				t.Helper()
+				if err := pool.QueryRow(ctx, `select answered_through, exists (select from ci_receipt_uncovered u
+						where u.delivery_guid = d.delivery_guid and u.stream_epoch = d.stream_epoch)
+					from ci_receipt_debts d where d.delivery_guid = 'status-b'`).Scan(&through, &owed); err != nil {
+					t.Fatal(err)
+				}
+				return through, owed
+			}
+			var a int64
+			if err := pool.QueryRow(ctx, `select answered_through from ci_receipt_debts where delivery_guid = 'status-a'`).Scan(&a); err != nil || a != 10 {
+				t.Fatalf("control: the read answered A through %d, %v; want 10", a, err)
+			}
+			if through, _ := answered(); through != 0 {
+				t.Fatalf("control: B's first receipt took the answer through %d; want none, as the read could not see it", through)
+			}
+			if r := applyCommitted(t, pool, NewRegistry(), statusReceiptRaw(t, "status-b", testEpoch, 5, 2, stamp(40), 102, true))[0]; r.Refused != "" || r.Parked != "" {
+				t.Fatalf("apply B's accepted receipt: %+v", r)
+			}
+			through, owed := answered()
+			if tc.taken && (through != 10 || owed) || !tc.taken && (through != 0 || !owed) {
+				t.Errorf("B's row holds answered through %d, owed %t; want the answer through 10 taken %t", through, owed, tc.taken)
+			}
+		})
+	}
+}
+
+// A row of a delivery in a replaced copy stream refuses no receipt of that delivery in the new stream, also
+// where a need-11 answer reached the row's copy: main stores the redelivery's receipt in the new stream, so
+// the new copy is owed there, and need 12 leaves the context out while it is, as main's rule has it. The new
+// row takes no answer of the old stream.
+// Mutants: a guard on a row answered through its copy (the redelivery of copied adds no row; fails); a guard
+// on any answered row (neither redelivery adds a row; fails).
+func TestAReceiptInAReplacedStreamIsStoredAsMainStoresIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
@@ -1427,14 +1553,16 @@ func TestOnlyARowAnsweredThroughItsCopyRefusesAReceiptInAReplacedStream(t *testi
 			}
 		}
 	}
-	for delivery, want := range map[string]int{"never-copied": 1, "copied": 0} {
+	for _, delivery := range []string{"never-copied", "copied"} {
 		var rows int
-		if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where delivery_guid = $1 and stream_epoch = 701`, delivery).
-			Scan(&rows); err != nil {
+		var owed bool
+		if err := pool.QueryRow(ctx, `select count(*), coalesce(bool_or(exists (select from ci_receipt_uncovered u
+				where u.delivery_guid = d.delivery_guid and u.stream_epoch = d.stream_epoch)), false)
+			from ci_receipt_debts d where d.delivery_guid = $1 and d.stream_epoch = 701`, delivery).Scan(&rows, &owed); err != nil {
 			t.Fatal(err)
 		}
-		if rows != want {
-			t.Errorf("the redelivery of %s in the replaced copy stream has %d rows, want %d", delivery, rows, want)
+		if rows != 1 || !owed {
+			t.Errorf("the redelivery of %s in the replaced copy stream has %d rows, owed %t; want one owed row", delivery, rows, owed)
 		}
 	}
 }
