@@ -464,7 +464,8 @@ func step3Groups(searches []step3Search) [][]step3Search {
 
 func step3Turned(forms []step3Form, at int) []step3Form {
 	forms = slices.Clone(forms)
-	return append(forms[at%len(forms):], forms[:at%len(forms)]...)
+	at = (at%len(forms) + len(forms)) % len(forms)
+	return append(forms[at:], forms[:at]...)
 }
 
 // step3Mixed takes one search of each row after the other, so that the first part of them holds every row. It also gives
@@ -491,8 +492,8 @@ func step3Mixed(searches []step3Search) (mixed []step3Search) {
 
 // alone asks each search of the forms two times, warm, after one that isn't counted; a failed one once. Which form comes
 // first changes from search to search, so that none profits from what another has just read.
-// alone asks each search in all forms, one right after the other. Each form answers once before its runs count. A search that
-// failed in production may take the whole limit each time, so it gets that only in the first round, and one run in place of two.
+// alone asks each search once in all forms, one right after the other. A round below 0 doesn't count: it brings the pages into
+// memory for the rounds after it.
 func (b *step3Bench) alone(searches []step3Search, round int) {
 	b.t.Helper()
 	started := time.Now()
@@ -500,15 +501,7 @@ func (b *step3Bench) alone(searches []step3Search, round int) {
 		for _, form := range step3Ordered(search, round) {
 			b.at = search.in(form)
 			searchkit.UseStep3Form(form.form)
-			counted := 2
-			if search.failed {
-				counted = 1
-			}
-			if !search.failed || round == 0 {
-				b.ask(search, form)
-			}
-			for range counted {
-				run := b.ask(search, form)
+			if run := b.ask(search, form); round >= 0 {
 				run.turn = round
 				b.keep(run)
 			}
@@ -544,7 +537,7 @@ func (b *step3Bench) eight(searches []step3Search, round int, cold bool) {
 	b.t.Helper()
 	started := time.Now()
 	for at, group := range step3Groups(searches) {
-		for _, form := range step3Turned(step3Forms, at+round+1) {
+		for _, form := range step3Turned(step3Forms, at+round) {
 			b.together(group, form, round, at, cold)
 		}
 	}
@@ -580,6 +573,7 @@ func (b *step3Bench) together(searches []step3Search, form step3Form, round, gro
 	workers.Wait()
 }
 
+// differing names the searches that answer otherwise in one of the forms than in today's.
 func (b *step3Bench) differing(searches []step3Search, forms []step3Form) (different []int, answered int) {
 	b.t.Helper()
 	for _, search := range searches {
@@ -613,6 +607,61 @@ func (b *step3Bench) differing(searches []step3Search, forms []step3Form) (diffe
 func step3Middle(values []float64) float64 {
 	values = slices.Sorted(slices.Values(values))
 	return (values[(len(values)-1)/2] + values[len(values)/2]) / 2
+}
+
+const step3Grow = `
+	create schema grown;
+	create unlogged table grown.piece (like proof.piece_@ including all); create unlogged table grown.list (like proof.list_@ including all); create unlogged table grown.words (like proof.words including all);
+	create table grown.drawn as select l.artifact_id, l.number, v.created_at from proof.list_@ l join public.artifact_versions v using (artifact_id, number)
+	 where l.artifact_id in (select artifact_id from (select artifact_id, sum(count(*)) over (order by md5(artifact_id::text)) as so_far from proof.list_@ group by 1) d where so_far <= $1 or so_far = (select min(so_far) from (select sum(count(*)) over (order by md5(artifact_id::text)) as so_far from proof.list_@ group by artifact_id) m));
+	create table grown.born as select d.artifact_id, u.piece, min(d.number) as number from grown.drawn d join proof.list_@ l using (artifact_id, number) cross join lateral unnest(l.pieces) u(piece) group by 1, 2;
+	create index on grown.born (artifact_id, number);
+	create table grown.held as select w.* from proof.words w where w.artifact_id in (select artifact_id from grown.drawn);
+	create index on grown.held (artifact_id, first); create index on grown.held (artifact_id, last);
+	analyze grown.drawn; analyze grown.born; analyze grown.held;
+	create procedure grown.save() language plpgsql as $$
+	declare v record; begin
+	  for v in select * from grown.drawn order by created_at, artifact_id, number loop
+	    insert into grown.piece select p.* from grown.born b join proof.piece_@ p using (artifact_id, piece) where b.artifact_id = v.artifact_id and b.number = v.number;
+	    insert into grown.list select * from proof.list_@ where artifact_id = v.artifact_id and number = v.number;
+	    insert into grown.words select lexeme, artifact_id, first, 2147483647 from grown.held where artifact_id = v.artifact_id and first = v.number;
+	    update grown.words g set last = h.last from grown.held h where h.artifact_id = v.artifact_id and h.last = v.number - 1 and g.artifact_id = h.artifact_id and g.lexeme = h.lexeme;
+	    commit;
+	  end loop;
+	end $$`
+
+// step3Apart names the places where two answers differ, and never what stands there.
+func step3Apart(path string, one, other any) []string {
+	switch one := one.(type) {
+	case map[string]any:
+		if other, is := other.(map[string]any); is {
+			out := []string{}
+			for _, name := range slices.Sorted(maps.Keys(one)) {
+				out = append(out, step3Apart(path+"."+name, one[name], other[name])...)
+			}
+			for _, name := range slices.Sorted(maps.Keys(other)) {
+				if _, is := one[name]; !is {
+					out = append(out, path+"."+name+" is new")
+				}
+			}
+			return out
+		}
+	case []any:
+		if other, is := other.([]any); is {
+			out := []string{}
+			if len(one) != len(other) {
+				out = append(out, fmt.Sprintf("%s has %d and %d", path, len(one), len(other)))
+			}
+			for i := range min(len(one), len(other)) {
+				out = append(out, step3Apart(fmt.Sprintf("%s[%d]", path, i), one[i], other[i])...)
+			}
+			return out
+		}
+	}
+	if !reflect.DeepEqual(one, other) {
+		return []string{path}
+	}
+	return nil
 }
 
 // grow writes the forms of some documents version by version, and compares their size with the same rows written at once.
@@ -1296,6 +1345,7 @@ func step3Measure(t *testing.T) (address string) {
 		}
 		round("the second check of the empty cache", func() { b.warmThenCold(searches) })
 	}
+	round("warm, not counted", func() { b.alone(searches, -1) })
 	for turn := range setting("STEP3_WARM_ROUNDS", 3) {
 		round(fmt.Sprintf("warm, round %d", turn), func() { b.alone(searches, turn) })
 	}
