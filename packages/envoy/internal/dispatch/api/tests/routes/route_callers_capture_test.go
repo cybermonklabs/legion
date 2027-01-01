@@ -489,8 +489,10 @@ func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, b
 			run.bodies[kind.id] = body
 		}
 		untouched = !mount.Writes() || reply.leavesItsTarget()
-		if !sent {
+		if beside {
 			run.beside[kind.id] = reply.String()
+		}
+		if !sent {
 			continue
 		}
 		answer := callerAnswer{

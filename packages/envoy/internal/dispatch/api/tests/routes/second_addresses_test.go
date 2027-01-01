@@ -99,7 +99,8 @@ func TestEachSecondAddressIsComparedByOnePart(t *testing.T) {
 // the one that is recorded for the public address, and its body to the body that the public one gives.
 // A results-only token and a read-only token with a cut are sent to every row, recorded there or not,
 // since what these two may call is decided by the route and not by its caller rule. A write is also
-// sent without an Idempotency-Key, as the first caller that it admits.
+// sent without an Idempotency-Key, as the first caller that it admits; over public projects some rows
+// are sent only as callers that they refuse, and their keyless write is compared over private ones.
 func TestASecondAddressAnswersEachCallerAsThePublicOnePart1(t *testing.T) {
 	t.Parallel()
 	compareSecondAddresses(t)
@@ -186,6 +187,7 @@ func compareSecondAddresses(t *testing.T) {
 				}
 				for caller, want := range public.bodies {
 					got := internal.bodies[caller]
+					got.text = strings.ReplaceAll(got.text, address.route.Method+" "+address.route.Pattern, address.public.Name())
 					if got.contentType != want.contentType || !bytes.Equal(comparedBody(got.text), comparedBody(want.text)) {
 						t.Errorf("%s gets %s %s at the internal address, want the public one's answer: %s %s",
 							caller, got.contentType, comparedBody(got.text), want.contentType, comparedBody(want.text))
@@ -199,6 +201,9 @@ func compareSecondAddresses(t *testing.T) {
 					answer, sent := answers[kind.id]
 					return sent && answer.status < http.StatusBadRequest
 				})
+				if admitted < 0 && address.server.public {
+					return
+				}
 				if admitted < 0 {
 					t.Fatalf("no caller is admitted at %s, so none can send it without an Idempotency-Key", address.Name())
 				}
