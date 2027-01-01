@@ -694,6 +694,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   While the wait stands, the daemon also holds the message that a task waits for this agent, because that message would start a turn and so end the wait.
   It asks Dispatch again every 30 seconds and sends the message when the wait has ended, however it ended.
   State, issue records and the CLI show each standing wait.
+  A wait does not end while a person's stop holds the worker that declared it: neither its time nor the end of its blockers starts a stopped worker.
+  `legion claims retry` queues a start of the worker behind the stop. From then on the stop keeps no wait: the same transaction ends a wait whose time came or whose blockers are done, and the worker hears of it once.
+  So the issue gets back the admission slot that it gave up for the wait, and the start of the retry, which lifts the stop, can need that slot.
+  The word of a wait that ended just before the stop stays in the outbox until then.
   A declared wait belongs to one run.
   The issue releases its admission slot only when every step that takes work has a standing wait.
   Otherwise, releasing the slot would hold starts for tasks that are not waiting.
