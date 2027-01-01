@@ -165,15 +165,18 @@ func TestWebhookIntakeCloudRunKeepsReceiverCapacityWarm(t *testing.T) {
 	template := receiver.Inputs["template"].ObjectValue()
 	require.True(t, template["maxInstanceRequestConcurrency"].IsNumber(), "the component must set the concurrency that its warm capacity requires")
 	slotsPerInstance := template["maxInstanceRequestConcurrency"].NumberValue()
-	const pacedOfferSlots = 108*8 + 2*2.5
-	require.GreaterOrEqual(t, scaling["minInstanceCount"].NumberValue()*slotsPerInstance, float64(pacedOfferSlots+slotsPerInstance),
-		"the warm pool needs capacity for both paced routes through their reply deadlines plus one instance of headroom")
+	const githubWorkSeconds, slackWorkSeconds = 6.5, 1.5
+	const designOfferRate, warmAdmissionSeconds = 1080, 0.5
+	warmSlots := scaling["minInstanceCount"].NumberValue() * slotsPerInstance
+	require.GreaterOrEqual(t, warmSlots, float64(designOfferRate*(githubWorkSeconds-warmAdmissionSeconds)),
+		"the warm fleet must serve the first design-rate refusal wave with room for Slack admission")
 
 	require.True(t, scaling["maxInstanceCount"].IsNumber(), "the component must set its receiver's scale-out limit")
-	const githubWorkSeconds, slackWorkSeconds = 6.5, 1.5
-	const designOfferSlots = 1080 * max(githubWorkSeconds, slackWorkSeconds)
+	const designOfferSlots = designOfferRate * max(githubWorkSeconds, slackWorkSeconds)
 	require.GreaterOrEqual(t, scaling["maxInstanceCount"].NumberValue()*slotsPerInstance, float64(designOfferSlots),
 		"the receiver must be able to admit 1,080 requests per second through its work budgets")
+	require.Greater(t, scaling["maxInstanceCount"].NumberValue()*slotsPerInstance, warmSlots,
+		"the receiver must be able to scale out during a refusal surge")
 
 	container := template["containers"].ArrayValue()[0].ObjectValue()
 	probe := container["startupProbe"].ObjectValue()

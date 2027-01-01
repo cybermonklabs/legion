@@ -203,8 +203,8 @@ They restrict publishing to the receiver and resend roles on the work queues and
 For a signing secret encrypted with a customer-managed key, supply its exact key ARN in `githubWebhookSecretKeyArn` or `slackSigningSecretKeyArn`. The key policy must permit the receiver execution role to decrypt through Secrets Manager.
 The Amazon backlog alarm adds visible and in-flight messages from CloudWatch. The listener's long polls keep empty work queues active. Amazon can take up to 15 minutes to resume these metrics when an empty queue has had no requests for six hours. [Amazon SQS metrics](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/monitoring-using-cloudwatch.html)
 
-The managed Cloud Run receiver keeps at least 12 instances warm, with up to 80 concurrent requests per instance.
-At Oregon (`us-west1`) on-demand request-based rates, 12 idle instances with 1 vCPU and 512 MiB each cost about USD $117 per 30-day month before free-tier credits or discounts. [Cloud Run pricing](https://cloud.google.com/run/pricing#services-requests-based-billing)
+The managed Cloud Run receiver keeps at least 84 instances warm and can scale to 100, with up to 80 concurrent requests per instance.
+At Oregon (`us-west1`) on-demand request-based rates, 84 idle instances with 1 vCPU and 512 MiB each cost about USD $816 per 30-day month before free-tier credits or discounts. [Cloud Run pricing](https://cloud.google.com/run/pricing#services-requests-based-billing)
 
 For a listener running on Google Kubernetes Engine (GKE) with a Cloud Run receiver, set `listenerMember` to its service account's `kubernetes.serviceaccount.uid` principal in the workload identity pool.
 Set `listenerCluster`, `listenerLocation`, `listenerNamespace` and `listenerContainer` to scope the listener alarms to its workload.

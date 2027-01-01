@@ -172,7 +172,7 @@ func newWebhookIntakeCloudRunReceiver(ctx *pulumi.Context, name, receiverName st
 		DeletionProtection: pulumi.Bool(false),
 		Scaling: &cloudrunv2.ServiceScalingArgs{
 			ScalingMode:      pulumi.String("AUTOMATIC"),
-			MinInstanceCount: pulumi.Int(12),
+			MinInstanceCount: pulumi.Int(84),
 			MaxInstanceCount: pulumi.Int(100),
 		},
 		Template: &cloudrunv2.ServiceTemplateArgs{
