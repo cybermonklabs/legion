@@ -167,10 +167,10 @@ func heardFromTheRoleService(t *testing.T, data []byte, sight rolelease.Caller, 
 	}
 	page := engine.Page(t.Context(), by, native.RoleCatchupRequest{HeldRole: native.HeldRole{Role: "reviewer", Project: "ACME", HolderEpoch: held.HolderEpoch}})
 	switch {
-	case page.Result != native.RoleCatchupResultPage:
-		t.Fatalf("the holder reads %+v", page)
-	case len(page.Copies) == 0:
+	case page.Result == native.RoleCatchupResultUnavailable:
 		return heardOfEvent{what: "waits"}
+	case page.Result != native.RoleCatchupResultPage || len(page.Copies) == 0:
+		t.Fatalf("the holder reads %+v", page)
 	case strings.Contains(page.Copies[0].Body, `"dedupe_key":"later"`):
 		return heardOfEvent{what: "keeps back"}
 	}

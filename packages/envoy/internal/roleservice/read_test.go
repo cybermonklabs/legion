@@ -79,6 +79,26 @@ func TestAHolderReadsAMessageWhoseTextNamesItsRole(t *testing.T) {
 	}
 }
 
+func TestAHolderWithFewerRightsReadsAMessageThatNamesNoProject(t *testing.T) {
+	for who, change := range map[string]func(*rolelease.Caller){
+		"a limited session":           func(by *rolelease.Caller) { by.Limited = true },
+		"a session behind a listener": func(by *rolelease.Caller) { by.Ceiling = rolelease.Visibility{Known: true, Projects: []string{"ACME"}} },
+	} {
+		t.Run(who, func(t *testing.T) {
+			s, by := plainScene(t), agent(sessionA)
+			by.Projects = []string{"ACME"}
+			change(&by)
+			s.holds(by)
+			s.send(sender, "m-1", func(ask *roleservice.SendRequest) {
+				ask.Envelope = []byte(strings.Replace(string(ask.Envelope), "notifications.role.ACME.reviewer", "notifications.role.reviewer", 1))
+			})
+			if page := s.page(by, 0); len(page.Copies) != 1 || page.Next != 1 {
+				t.Errorf("the page = %+v, want the message", page)
+			}
+		})
+	}
+}
+
 func TestAnEventIsCutForItsReader(t *testing.T) {
 	const blockers = `{"blocked_by":["SECRET-7","ACME-1"]}`
 	for _, row := range []struct {

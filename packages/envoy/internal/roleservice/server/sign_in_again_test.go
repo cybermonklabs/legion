@@ -15,15 +15,15 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func (p *programs) listenerSignsInAgain(t *testing.T) {
+func TestASendIsStoredOnceWhenTheListenerSignsInAgain(t *testing.T) {
+	t.Parallel()
 	const signIns, roles, most, pause = 4, 9, 64, 2 * time.Millisecond
 	type sent struct {
 		from   sender
 		item   contracts.Envelope
 		answer native.RoleSendAnswer
 	}
-	p.stopListener(t)
-	p.startListener(t)
+	p := startPrograms(t)
 	rows, names, before := p.keptSendings(), make([]string, roles), p.lastSequence(t)
 	for i := range names {
 		names[i] = p.role(openProject)

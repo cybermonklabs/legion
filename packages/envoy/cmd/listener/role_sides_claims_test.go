@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -216,6 +217,50 @@ func TestAHardClaimThatIsOvertakenWhileItsCallerWaitsStillGetsTheRole(t *testing
 			}
 			if lease := rig.lease(t, sidesRole); lease.Holder == nil || lease.Holder.Session != sidesHolder {
 				t.Errorf("the lease is %+v (holder %+v), want %s, who claimed last", lease, lease.Holder, sidesHolder)
+			}
+		})
+	}
+}
+
+func TestAHardClaimGetsTheRoleAtOnceWhileNobodyKnowsWhetherTheHolderRuns(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, session, process string }{
+		{"the holder's own session, from a new process", sidesHolder, "epoch-2"},
+		{"another session", sidesOther, "epoch-1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := onlyService(t)
+			tokens := map[string]string{}
+			for _, session := range []string{sidesHolder, sidesOther} {
+				tokens[session] = rig.register(t, session, "epoch-1", "INFRA")
+			}
+			epoch := rig.takes(t, tokens[sidesHolder], sidesHolder, sidesRole)
+			presence, err := native.PresenceKey(sidesHolder, "epoch-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rolestoretest.Drop(t, rig.admin, native.PresenceBucket, presence)
+			claim := map[string]any{"session_id": row.session, "role": sidesRole, "client_instance_id": row.process}
+			const why = "it cannot say now who holds the role"
+			requireTryAgain(t, rig.claimRole(t, tokens[row.session], "/v1/roles/set-if-holder", claim), "a claim with a condition", listenerwire.CodeRoleClaimNotWritten, "", why)
+			claim["soft"] = true
+			requireTryAgain(t, rig.claimRole(t, tokens[row.session], "/v1/roles/set", claim), "a soft claim", listenerwire.CodeRoleClaimNotWritten, "", why)
+			if held := rig.storedHolder(t, sidesRole); held.session != sidesHolder || held.epoch != epoch {
+				t.Errorf("after both the lease is %+v, want %s with epoch %d", held, sidesHolder, epoch)
+			}
+
+			delete(claim, "soft")
+			calls := rig.watchCalls(t)
+			requireStatus(t, rig.claimRole(t, tokens[row.session], "/v1/roles/set", claim), http.StatusOK, "a hard claim")
+			if claims := rig.claimsAmong(t, calls); len(claims) != 1 || claims[0].Mode != native.RoleClaimModeHard || claims[0].IfEpoch == nil || *claims[0].IfEpoch != epoch {
+				t.Errorf("the service got the claims %+v, want one hard one under epoch %d", claims, epoch)
+			}
+			if held := rig.storedHolder(t, sidesRole); held.session != row.session || held.process != row.process || held.epoch <= epoch {
+				t.Errorf("after the hard claim the lease is %+v, want %s in process %s with an epoch after %d", held, row.session, row.process, epoch)
+			}
+			if follows := rig.follows(t, sidesHolder, contracts.RoleTopicPrefix+sidesRole); follows != (row.session == sidesHolder) {
+				t.Errorf("after the hard claim %s follows the role: %t", sidesHolder, follows)
 			}
 		})
 	}

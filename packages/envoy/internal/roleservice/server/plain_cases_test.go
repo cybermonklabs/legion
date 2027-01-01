@@ -764,7 +764,6 @@ func TestTheBuiltProgramsPassARoleSendOn(t *testing.T) {
 	t.Run("forged-hand-over", p.forgedHandOver)
 	t.Run("beside-dispatch", p.besideDispatch)
 	t.Run("daemon-without-a-live-holder", p.daemonWithoutALiveHolder)
-	t.Run("a-listener-that-signs-in-again", p.listenerSignsInAgain)
 	t.Run("standby", p.standby)
 	t.Run("no-listener", p.noListener)
 }

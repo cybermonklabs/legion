@@ -40,10 +40,6 @@ func (e *roleHeld) Error() string {
 	return (&store.ErrRoleHeld{Role: e.role, Holder: e.holder, HolderEpoch: e.epoch}).Error()
 }
 
-// claimAtService claims under the holder that it has just read, so a claim that is long on its way takes the role
-// from nobody who came later: with that holder's epoch, or soft where the read names nobody. A hard claim takes the
-// role also from a live holder whom its caller may not see, and of such a one neither the read nor the refusal says
-// a word: it goes once more then, with no epoch.
 func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, claim serviceClaim) (serviceGrant, error) {
 	name, err := contracts.RoleClaimOf(claim.role)
 	if err != nil {
@@ -51,11 +47,15 @@ func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, cl
 	}
 	for tested := false; ; {
 		read, err := d.leaseAtService(ctx, &caller, claim.role)
-		if err != nil {
+		unknown := read.Result == native.LeaseResultUnavailable && read.HolderEpoch > 0 && !claim.soft && !claim.conditional
+		if err != nil && !unknown {
 			return serviceGrant{}, err
 		}
 		former := ""
-		if read.Holder != nil {
+		switch {
+		case unknown:
+			former = d.lists.holderOf(ctx, contracts.RoleClaimKey(name.Project, name.Role))
+		case read.Holder != nil:
 			former = read.Holder.Session
 		}
 		if claim.conditional && former != "" && former != claim.session && former != claim.replaced {
@@ -65,7 +65,7 @@ func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, cl
 			Role: name.Role, Project: name.Project, ClientInstanceID: claim.process,
 			Mode: native.RoleClaimModeSoft, PreviousSessionID: claim.replaced,
 		}
-		if former != "" && !claim.soft {
+		if unknown || former != "" && !claim.soft {
 			ask.Mode, ask.IfEpoch = native.RoleClaimModeHard, &read.HolderEpoch
 		}
 		answer, err := d.sides.service.claim(ctx, caller, ask)

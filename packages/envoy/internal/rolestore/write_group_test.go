@@ -97,6 +97,7 @@ func TestAGroupsRecordIsWrittenOutsideAMove(t *testing.T) {
 	t.Run("a change that would move a role", func(t *testing.T) { changeMovesNoRole(t, r) })
 	t.Run("a change while a move is not finished", func(t *testing.T) { changeDuringAMove(t, r) })
 	t.Run("a change where no record counts", func(t *testing.T) { changeOfNothing(t, r) })
+	t.Run("a change where a lower number lies over the highest", func(t *testing.T) { changeOverALowerNumber(t, r) })
 	t.Run("a replace", func(t *testing.T) { replaceKeepsNothing(t, r) })
 	t.Run("two writers at one moment", func(t *testing.T) { twoWriters(t, r) })
 	t.Run("the clocks differ", func(t *testing.T) { clocksDiffer(t, r) })
@@ -296,6 +297,35 @@ func changeOfNothing(t *testing.T, r *rig) {
 	s.writes(copyBucket, small, onListener(4))
 	s.refuses("a side and a list where one of two that do not agree comes from a move",
 		s.changes(rolestore.GroupChange{Side: roles.GroupService, Roles: []string{}}), r.cluster.URL(), nil)
+}
+
+func changeOverALowerNumber(t *testing.T, r *rig) {
+	lost := time.UnixMilli(1_798_000_000_123).UTC()
+	highest := roles.Group{Side: roles.GroupService, LeasesLostAt: lost, Number: uint64(time.Now().Add(time.Hour).Unix())}
+	covered := func(t *testing.T, record roles.Group) *writerScene {
+		s := newWriterScene(t, r)
+		s.writes(firstBucket, small, record)
+		s.writes(firstBucket, small, onListener(7))
+		s.spoil(t, groupsStream, small, "an error")
+		return s
+	}
+	t.Run("the highest is none of a move", func(t *testing.T) {
+		s := covered(t, highest)
+		whole := rolestore.GroupChange{Side: roles.GroupListener, Roles: []string{}}
+		tooLow := whole
+		tooLow.Number = highest.Number
+		s.refuses("a number that was read already", s.changes(tooLow), r.cluster.URL(), nil)
+		got := s.wrote("a side and a list", s.changes(whole), roles.Group{Side: roles.GroupListener, LeasesLostAt: lost}, rolestore.CopyWritten)
+		if got.Number != highest.Number+1 {
+			t.Errorf("the record gets number %d, want %d: one more than the highest that the store has", got.Number, highest.Number+1)
+		}
+	})
+	t.Run("the highest comes from a move", func(t *testing.T) {
+		move := highest
+		move.StartedAt = lost
+		s := covered(t, move)
+		s.refuses("a side and a list", s.changes(rolestore.GroupChange{Side: roles.GroupListener, Roles: []string{}}), r.cluster.URL(), nil)
+	})
 }
 
 func disagree(s *writerScene) {

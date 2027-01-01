@@ -588,7 +588,7 @@ func (r Reader) isAddressedBy(subject string) bool {
 	if owner, ofSubagent := contracts.TaskSubagentTopicOwner(subject); ofSubagent {
 		session = owner
 	}
-	return r.is(session) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
+	return r.is(session) || strings.HasPrefix(subject, contracts.RoleTopicPrefix) || strings.HasPrefix(subject, native.RoleMailboxPrefix)
 }
 
 func (r Reader) is(session string) bool {
