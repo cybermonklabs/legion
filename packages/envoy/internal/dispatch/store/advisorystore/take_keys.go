@@ -186,12 +186,15 @@ func TryKeys(mode Mode, keys ...TakeKey) KeyStatement {
 // of the row's own statements over several keys takes them; a row whose own statement takes several
 // keys in the order of their text (session-owner) has no wait over keys, which could take them in
 // another. A wait takes at most one key exclusive of a row whose transactions take at most one of
-// its keys exclusive (repository-default-branch), or take several of its keys in an order other
-// than their numbers (deploy-program-set exclusive and deploy-program shared, which an issue-state
-// close takes repository by repository in the order of the repositories' names); two spellings of
-// one key are one key. It panics for no keys, for keys of two rows other than the owner rows, for
-// modes of another length than keys, for a row with no wait over keys, for a wait for two keys
-// exclusive that a row allows one of, and for a mode in which the row has no statement that waits.
+// its keys exclusive (repository-default-branch); one key at most of deploy-program-set, of which
+// one issue-state close can hold several keys exclusive, taken in the order of the repositories'
+// names; and two or more keys of deploy-program only all shared, as one exclusive among them could
+// meet a close and a deploy write in 40P01 (each row's Guards say how). Two spellings of one key
+// are one key. It panics for no keys, for keys of two rows other than the owner rows, for modes of
+// another length than keys, for a row with no wait over keys, for a wait for two keys exclusive
+// that a row allows one of, for a wait for two keys of a row that allows one, for a wait for two
+// keys, one of them exclusive, of a row that allows several only shared, and for a mode in which
+// the row has no statement that waits.
 func WaitKeys(keys []TakeKey, modes []Mode) KeyStatement {
 	row := keysRow(keys)
 	if len(modes) != len(keys) {
@@ -202,6 +205,15 @@ func WaitKeys(keys []TakeKey, modes []Mode) KeyStatement {
 		panic("advisorystore: " + row.Name + " has no wait over keys")
 	}
 	s := newKeyStatement(row, sql, keys)
+	if row.waitsForOneKey || row.severalOnlyShared {
+		several := slices.ContainsFunc(keys[1:], func(key TakeKey) bool { return key.member != keys[0].member })
+		switch {
+		case several && row.waitsForOneKey:
+			panic("advisorystore: a wait takes one " + row.Name + " key at most")
+		case several && slices.Contains(modes, Exclusive):
+			panic("advisorystore: a wait over several " + row.Name + " keys takes them shared")
+		}
+	}
 	s.shared = make([]bool, len(keys))
 	var exclusive string
 	seen := false

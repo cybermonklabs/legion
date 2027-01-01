@@ -119,9 +119,11 @@ type StatementCapture struct {
 // row's Tried statement is its exclusive try; a row that is also tried shared, in a statement over
 // its keys (TryKeys), says so in a field of its own, as the owner rows do for store's turn queue. So
 // does a row whose own statement takes several keys in the order of their text rather than their
-// numbers, which a wait over its keys (WaitKeys) would not keep, and a row of which a wait over its
-// keys takes at most one key exclusive: its transactions take at most one of its keys exclusive, or
-// take several of its keys in an order other than their numbers.
+// numbers, which a wait over its keys (WaitKeys) would not keep; a row of which a wait over its keys
+// takes at most one key exclusive, as its transactions take at most one of its keys exclusive; a
+// row of which a wait takes one key at most, and one of which a wait over two or more keys takes
+// them all shared, as the transactions that take its keys could meet any other wait over two of
+// them in 40P01, which the row's Guards explain.
 type Row struct {
 	Name              string
 	Key               Key
@@ -140,6 +142,8 @@ type Row struct {
 	triesShared       bool
 	takesKeysByText   bool
 	oneExclusiveKey   bool
+	waitsForOneKey    bool
+	severalOnlyShared bool
 }
 
 const (
@@ -481,20 +485,20 @@ var (
 	}
 	DeployProgramSet = Row{
 		Name: "deploy-program-set", Key: single(extendedHash("deploy-program-set:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:          "A repository's set of deploy programs: each deploy write holds it shared before its program's lock (deploy-program), and a close whose check of the live deploy names no program holds it exclusive while it compares the repository's current deploys, so no deploy of any of the repository's programs lands between that read and the close. A close asks for each deploy lock in a call of its own, repositories in text order; a wait over several program-set keys in one statement, shared or with one exclusive, could meet such a close in 40P01, so no taker waits for several in one statement, and a change to that order changes the close's and every such taker's at once.",
-		ChanceMeeting:   chance64,
-		KeyCapturedAt:   "993265ea",
-		Statements:      []Statement{{Exclusive, Transaction, deployProgramSetSQL}, {Shared, Transaction, deployProgramSetShared}},
-		oneExclusiveKey: true,
+		Guards:         "A repository's set of deploy programs: each deploy write holds it shared before its program's lock (deploy-program), and a close whose check of the live deploy names no program holds it exclusive while it compares the repository's current deploys, so no deploy of any of the repository's programs lands between that read and the close. A close asks for each deploy lock in a call of its own, repositories in the order of their names, so one close over several repositories holds several set keys exclusive. A wait over two set keys, which takes them in the order of their numbers, in any modes, could hold the one such a close asks for next while it asks for one the close holds, and meet it in 40P01, so a wait over this row's keys takes one key at most.",
+		ChanceMeeting:  chance64,
+		KeyCapturedAt:  "993265ea",
+		Statements:     []Statement{{Exclusive, Transaction, deployProgramSetSQL}, {Shared, Transaction, deployProgramSetShared}},
+		waitsForOneKey: true,
 	}
 	DeployProgram = Row{
 		Name: "deploy-program", Key: single(extendedHash("deploy:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:            "Deploy writes of one program of a repository and the generation each records; two programs of one repository record their deploys side by side. A close whose checks of the live deploy name programs holds each named program's key shared while it compares their current deploys. A close holds program keys only shared, each asked for in a call of its own, repositories in text order, so a wait over several program keys in one statement could meet such a close in 40P01 only with one program key exclusive beside others, through a deploy write that holds a repository's set key and waits for its program's key; no taker waits so.",
+		Guards:            "Deploy writes of one program of a repository and the generation each records; two programs of one repository record their deploys side by side. A close whose checks of the live deploy name programs holds each named program's key shared while it compares their current deploys, each asked for in a call of its own, repositories in the order of their names. No transaction holds two program keys exclusive: the one exclusive take is a deploy write's (internal/dispatch/delivery/deploys.go:78), once in each transaction of RecordDeploy (:123) and of RecordProductionDeploys (:229, which records several deploys of one program under it), and a close takes program keys shared only (:90-94). A wait over two program keys, one of them exclusive, could still meet a close in 40P01: a close over repositories A and B, in that order of names, holds a program key Q of A shared and asks for B's set key exclusive (deploy-program-set); a deploy write of a program P of B holds that set key shared and asks for P exclusive; a wait that holds P and asks for Q exclusive closes the ring. So a wait over two or more of this row's keys takes them all shared. Such a wait meets no ring: only a deploy write, which holds one program key exclusive, can block it, and what that write asks for after its program key, the owner locks of the repository's projects (events' AppendOnProjects), comes later in the published order.",
 		ChanceMeeting:     chance64,
 		KeyCapturedAt:     "87ea56b8",
 		Statements:        []Statement{{Exclusive, Transaction, deployProgramSQL}, {Shared, Transaction, deployProgramShared}},
 		StatementCaptures: []StatementCapture{{Shared, Transaction, "993265ea"}},
-		oneExclusiveKey:   true,
+		severalOnlyShared: true,
 	}
 	DeliverySessionGroups = Row{
 		Name: "delivery-session-groups", Key: single(hashName("delivery-session-groups")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
