@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -129,12 +128,12 @@ func seedProjectionMetricEvents(t *testing.T, database *store.Store, fixture pro
 type projectionMetricResults struct {
 	Facts   map[string]ClosedFacts
 	Filings []IssueFiling
-	Days    map[string][]measures.DayPart
+	Days    map[string][]dayPart
 	Folds   map[Scope][]any
 }
 
 func projectionMetricResultsOf(population *Population) projectionMetricResults {
-	result := projectionMetricResults{Facts: ProjectFactsClosed(population, nil), Filings: ProjectFilings(population), Days: map[string][]measures.DayPart{}, Folds: map[Scope][]any{}}
+	result := projectionMetricResults{Facts: ProjectFactsClosed(population, nil), Filings: ProjectFilings(population), Days: map[string][]dayPart{}, Folds: map[Scope][]any{}}
 	finished := map[time.Time][]IssueFacts{}
 	filed := map[time.Time][]IssueFiling{}
 	for _, key := range population.Keys {
@@ -142,11 +141,11 @@ func projectionMetricResultsOf(population *Population) projectionMetricResults {
 		if !exists || row.ClosedAt == nil {
 			continue
 		}
-		day := measures.Midnight(*row.ClosedAt)
+		day := utcMidnight(*row.ClosedAt)
 		finished[day] = append(finished[day], row.Grown(row.Growth, population.To.Sub(row.AsOf)))
 	}
 	for _, row := range result.Filings {
-		day := measures.Midnight(row.At)
+		day := utcMidnight(row.At)
 		filed[day] = append(filed[day], row)
 	}
 	var days []time.Time

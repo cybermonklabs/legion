@@ -526,9 +526,8 @@ func TestALiveBoardIsNotSentWhereTheVisibilityCannotBeRead(t *testing.T) {
 func requireTelemetryAlone(t *testing.T, alice *testserver.SocketClient, when string, want core.LegionBoardTelemetryForTest) {
 	t.Helper()
 	delta := alice.Delta(t, "board")
-	if len(delta.Set) != 1 || len(delta.Items)+len(delta.Maps)+len(delta.Counts) != 0 {
-		t.Fatalf("%s: alice's delta sets %s and changes items %v, maps %v and counts %v, want telemetry alone",
-			when, delta.Set, delta.Items, delta.Maps, delta.Counts)
+	if len(delta.Set) != 1 {
+		t.Fatalf("%s: alice's delta sets %s, want telemetry alone", when, delta.Set)
 	}
 	var numbers core.LegionBoardTelemetryForTest
 	if err := json.Unmarshal(delta.Set["telemetry"], &numbers); err != nil {

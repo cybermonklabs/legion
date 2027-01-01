@@ -2,19 +2,19 @@ package main
 
 import (
 	"testing"
-	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestViewsAddNoListenConnection reads the LISTEN sessions of one process from Postgres's own list of
-// connections, before and after a page opens fifty delivery views: the views add none. The process
+// connections, before and after a page opens fifty views of issues: the views add none. The process
 // runs alone on its database, and a session is known by its last statement, a LISTEN or the ping
 // that a listener sends while nothing arrives.
 func TestViewsAddNoListenConnection(t *testing.T) {
 	t.Parallel()
 	pair := newPair(t)
-	putDeliverySettings(t, pair.database)
+	issues := legiontest.Seed(t, pair.database.Pool, legiontest.Spec{Trees: 10}).Keys
 	process := pair.startProcess(t, nil)
 	process.waitHealthy(t)
 	listening := func() (sessions int) {
@@ -35,9 +35,8 @@ func TestViewsAddNoListenConnection(t *testing.T) {
 
 	live := process.openLiveFrames(t)
 	views := make([]map[string]any, 50)
-	to := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	for n := range views {
-		views[n] = timelineOf(to.Add(-time.Duration(n+1)*time.Hour), to)
+		views[n] = map[string]any{"kind": "legion_issue", "issue": issues[n]}
 	}
 	subscribeViews(t, live, views)
 	if after := listening(); after != beforeViews {

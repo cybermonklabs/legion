@@ -1,12 +1,9 @@
 {
   "type": "subscribe",
-  "sub": "timeline-1",
+  "sub": "legion-issue-1",
   "view": {
-    "kind": "timeline",
-    "window": {
-      "preset": 7
-    },
-    "query": "repo=acme/widgets"
+    "kind": "legion_issue",
+    "issue": "ACME-2"
   },
   "resume": {
     "seq": "41",
