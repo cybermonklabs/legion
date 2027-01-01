@@ -6,8 +6,8 @@
   "counts": {
     "event_types": 98,
     "production_recordings": 249,
-    "additional_recordings": 189,
-    "total_recordings": 438
+    "additional_recordings": 190,
+    "total_recordings": 439
   },
   "copied_recordings": [
     {
@@ -1941,6 +1941,14 @@
       ],
       "notes": "ask.opened-writer.json with under, which the writer sets for an ask written under a node of the issue's conversation tree. The writer this branch adds (feat/conversation-tree-server); the source path and symbol refer to source_commit.",
       "source_commit": "c4bfd9386e6"
+    },
+    {
+      "file": "ask.opened-writer-withdrawn.json",
+      "event_type": "ask.opened",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/asks/endings.go",
+      "source_symbol": "Settle",
+      "source_commit": "4ff1a5f587dd"
     },
     {
       "file": "ask.opened-writer.json",
@@ -4310,6 +4318,7 @@
         "ask.opened-987.json",
         "ask.opened-writer-restored.json",
         "ask.opened-writer-under.json",
+        "ask.opened-writer-withdrawn.json",
         "ask.opened-writer.json"
       ],
       "payload_members": [
@@ -4344,7 +4353,8 @@
         "state",
         "thread_logins",
         "under",
-        "urgency"
+        "urgency",
+        "withdrawn_answer"
       ]
     },
     {
