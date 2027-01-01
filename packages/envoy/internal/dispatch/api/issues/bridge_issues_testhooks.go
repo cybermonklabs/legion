@@ -380,6 +380,8 @@ type IssueSummaryDocumentForTest = IssueSummaryDocument
 
 type IssueSummaryForTest = IssueSummary
 
+type TimelineTaskForTest = timelineTask
+
 type IssueSummaryRowForTest = IssueSummaryRow
 
 func IssueSummaryRowIssueForTest(v *IssueSummaryRow) *displaymodel.IssueSummary { return &v.Issue }

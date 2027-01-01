@@ -156,16 +156,9 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
 				return nil, err
 			}
 		}
-		if err := w.readMergeInclusions(ctx, q); err != nil {
+		if err := w.deriveSelectedTaskStanding(ctx, q); err != nil {
 			return nil, err
 		}
-		if err := w.ResolveDependencies(ctx, q); err != nil {
-			return nil, err
-		}
-		if w.dependencies == nil {
-			w.dependencies = make(map[string]resolvedTaskDependencies)
-		}
-		w.derive()
 		if err := w.readSelectedDeliveryReadiness(ctx, q); err != nil {
 			return nil, err
 		}
@@ -177,6 +170,20 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
 	}
 	w.PlanCustody.Ready = w.Open && w.PlanCustody.ClosedAt == nil && !w.PlanCustody.Cancelled && w.PlanCustody.Attempt == ""
 	return w, nil
+}
+
+func (w *TaskWorkflow) deriveSelectedTaskStanding(ctx context.Context, q store.Queryer) error {
+	if err := w.readMergeInclusions(ctx, q); err != nil {
+		return err
+	}
+	if err := w.ResolveDependencies(ctx, q); err != nil {
+		return err
+	}
+	if w.dependencies == nil {
+		w.dependencies = make(map[string]resolvedTaskDependencies)
+	}
+	w.derive()
+	return nil
 }
 
 func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (*TaskWorkflow, error) {

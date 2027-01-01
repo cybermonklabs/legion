@@ -118,6 +118,7 @@ go_library(
         "events.go",
         "events_as_of.go",
         "fill_record_read.go",
+        "finished_task_window.go",
         "first_answer.go",
         "forward_merges.go",
         "github_snippet.go",

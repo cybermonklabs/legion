@@ -233,6 +233,7 @@ var plainTextFields = []plainTextField{
 	{model.IssueBlocker{}, "Title", plainIssueTitle},
 	{displaymodel.IssueSummary{}, "Title", plainIssueTitle},
 	{issues.IssueSummaryForTest{}, "Title", plainIssueTitle},
+	{issues.TimelineTaskForTest{}, "Label", "a timeline task's label is the first line of its plan task, or the name the server makes for it, drawn as plain words"},
 	{displaymodel.InboxIssue{}, "Title", plainIssueTitle},
 	{issues.IssueMapHeadForTest{}, "Title", plainIssueTitle},
 	{issues.IssueMapOutsideForTest{}, "Title", plainIssueTitle},

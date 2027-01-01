@@ -19,7 +19,7 @@ type RowDrive struct {
 	Target           string
 	StepReportTarget string
 	Statement        *regexp.Regexp
-	AlsoStatement    *regexp.Regexp
+	AlsoStatements   []*regexp.Regexp
 	FromMemory       string
 	Status           int
 	ReadOnlyRefused  bool

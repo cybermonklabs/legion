@@ -145,6 +145,13 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reader.Resolve()
+	if wants("timeline") {
+		httpanswer.DeclareReadBound(w, apiissues.IssueTimelineReadBound)
+		if err := (&apiissues.Server{Server: s.Server}).ReadIssueTimeline(r, &answer); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	routing.WriteJSON(w, http.StatusOK, answer)
 }
 

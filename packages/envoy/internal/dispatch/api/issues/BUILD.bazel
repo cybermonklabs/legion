@@ -275,6 +275,14 @@ go_library(
         "task_review_comparison.go",
         "task_text.go",
         "text_scopes.go",
+        "timeline.go",
+        "timeline_child_plan.go",
+        "timeline_child_runs.go",
+        "timeline_child_status.go",
+        "timeline_descendants.go",
+        "timeline_done.go",
+        "timeline_estimates.go",
+        "timeline_outputs.go",
         "v2_issues.go",
         "v2_logs.go",
         "v2_nodes.go",
@@ -371,14 +379,20 @@ go_library(
 go_test(
     name = "issues_test",
     size = "small",  # keep
-    srcs = ["server_stand_ins_test.go"],
+    srcs = [
+        "server_stand_ins_test.go",
+        "timeline_child_runs_test.go",
+        "timeline_test.go",
+    ],
     embed = [":issues"],
     shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/graph/graphkit",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/workflowstore",
     ],
 )
 

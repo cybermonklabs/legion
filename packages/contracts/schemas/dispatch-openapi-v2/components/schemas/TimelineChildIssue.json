@@ -1,0 +1,68 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "closed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "key": {
+      "type": "string"
+    },
+    "parent": {
+      "type": "string"
+    },
+    "runs": {
+      "description": "A started child's runs in start order, at most 200; null for a child that is not started, done or closed, and for every child where the children's runs were not read.",
+      "items": {
+        "$ref": "#/components/schemas/TimelineRun"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "spans": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineChildStatusSpan"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
+      "type": "string"
+    },
+    "tasks": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "parent",
+    "title",
+    "status",
+    "closed_at",
+    "tasks",
+    "spans",
+    "runs"
+  ],
+  "type": "object"
+}

@@ -414,8 +414,17 @@ func recordWindowReview(ctx context.Context, db windowDB, e windowEnvelope) (boo
 			if _, err := tx.Exec(ctx, `
 				with stamp as materialized (select clock_timestamp() as written_at)
 				update pull_request_window_facts f
-				set updated_at = stamp.written_at
-				from stamp where f.repo = $1 and f.number = $2`, e.repo, number); err != nil {
+				set updated_at = stamp.written_at, review_seen = true,
+					first_review_at = case
+						when f.first_review_at is not null then least(f.first_review_at, $3)
+						when not f.review_seen and not exists (
+							select 1 from pull_request_reviews r where r.repo = any(array[$1, lower($1)]) and r.number = $2
+						) and not exists (
+							select 1 from pull_request_window_facts o where o.repo = any(array[$1, lower($1)]) and o.number = $2
+								and o.repo <> f.repo and (o.review_seen or o.first_review_at is not null)
+						) then $3
+					end
+				from stamp where f.repo = $1 and f.number = $2`, e.repo, number, submitted); err != nil {
 				return false, err
 			}
 		}

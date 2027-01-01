@@ -1,0 +1,93 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "as_of": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "child_issues": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineChildIssue"
+      },
+      "type": "array"
+    },
+    "closed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "due_date": {
+      "format": "date",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "estimate_ratio": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/TimelineEstimateRatio"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "folded_agent_spans": {
+      "description": "The runs of the children that are not started, done or closed, for counting agents at once: each span is one session's time in one role, its overlapping runs joined. At most 2000, the newest by from, in from order. null where the children's runs were not read.",
+      "items": {
+        "$ref": "#/components/schemas/TimelineAgentSpan"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "omitted_child_issues": {
+      "type": "integer"
+    },
+    "omitted_folded_agent_spans": {
+      "description": "The older spans that the limit of folded_agent_spans left out.",
+      "type": "integer"
+    },
+    "omitted_tasks": {
+      "type": "integer"
+    },
+    "outputs": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineOutput"
+      },
+      "type": "array"
+    },
+    "signs_incomplete": {
+      "description": "At least one estimate or early sign calculation failed or ran out of the shared read budget.",
+      "type": "boolean"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineTask"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "issue_key",
+    "as_of",
+    "due_date",
+    "closed_at",
+    "tasks",
+    "omitted_tasks",
+    "child_issues",
+    "omitted_child_issues",
+    "estimate_ratio",
+    "outputs",
+    "folded_agent_spans",
+    "omitted_folded_agent_spans"
+  ],
+  "type": "object"
+}

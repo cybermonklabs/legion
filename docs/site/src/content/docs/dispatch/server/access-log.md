@@ -292,6 +292,8 @@ So does `GET /api/v2/issues/{key}/close`, which compares the issue's checks with
 | `GET /api/v1/artifacts/{id}/versions/{number}` and `GET /api/v2/artifacts/{id}/versions/{number}` | 100 s |
 | `GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}` | 80 s |
 
+With `include=timeline`, `GET /api/v2/issues/{key}` declares a bound of 20 s again right before it reads the timeline, the last part of its answer.
+
 A declaration after the deadline has passed changes nothing: the handler's answer, download, stream or upgrade gets the 503 in its place.
 So does whatever a handler answers after the deadline, a `200` among them, since the boundary cannot tell a complete answer from one whose reads the deadline cut.
 A handler that does not watch its context runs on until it returns, and the 503 goes out then.

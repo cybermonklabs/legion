@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"net/url"
+	"regexp"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
@@ -63,12 +64,18 @@ var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/issues/{key}/subscribers":   {From: "GET /api/v1/issues/{key}/subscribers"},
 	"GET /api/v2/settings/new-issue":         {From: "GET /api/v1/settings/new-issue"},
 	"GET /api/v2/issues/{key}": {
-		From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion",
-		Change: func(drive *apitest.RowDrive) {
-			drive.AlsoStatement = apitest.StatementOf(`\bfrom\s+workflow_tuples\s+part,\s*lateral\b`)
-		},
+		From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion,timeline",
+		Change: issueReadWithTimeline,
 	},
 	"GET /api/v2/issues/{key}/events":            {From: "GET /api/v1/issues/{key}/events"},
 	"GET /api/v2/issues/{key}/role-holder-set":   {From: "GET /api/v1/issues/{key}/role-holders", Target: "/api/v2/issues/$issue/role-holder-set"},
 	"GET /api/v2/issues/{key}/reference-summary": {From: "GET /api/v1/issues/{key}/references", Target: "/api/v2/issues/$issue/reference-summary"},
 })
+
+func issueReadWithTimeline(drive *apitest.RowDrive) {
+	drive.AlsoStatements = []*regexp.Regexp{
+		apitest.StatementOf(`\bfrom\s+workflow_tuples\s+part,\s*lateral\b`),
+		apitest.StatementOf(`\btransaction_timestamp\(\) from issues where\b`),
+	}
+	drive.Volatile = []apitest.VolatileMember{{Path: "timeline.as_of", Reason: "the timeline dates each read at its database snapshot"}}
+}

@@ -955,6 +955,9 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 			}
 			failed = append(failed, err)
 		}
+		if err := r.markReviewsSeen(ctx, answered.full, pulls.Nodes); err != nil {
+			failed = append(failed, err)
+		}
 		if !pulls.PageInfo.HasNextPage {
 			return seen, nil
 		}
@@ -993,6 +996,36 @@ func (r *WindowReconcile) windowRetained(repo windowRepo) string {
 func windowListPassesOver(pull windowGitHubPull) bool {
 	review := windowReviewDecision(pull.ReviewDecision)
 	return review == "CHANGES_REQUESTED" || review == "REVIEW_REQUIRED"
+}
+
+// markReviewsSeen records, for each of pulls whose read shows an approving, change-requesting or
+// dismissed review, that Dispatch has seen a review of it, on the facts row of each spelling the
+// timeline reads. A read of an approval that leaves the decision at REVIEW_REQUIRED and holds no
+// single opinions shows nothing.
+func (r *WindowReconcile) markReviewsSeen(ctx context.Context, repo string, pulls []windowGitHubPull) error {
+	var numbers []int
+	for i := range pulls {
+		p := &pulls[i]
+		if p.Refused != "" || p.Number <= 0 {
+			continue
+		}
+		switch windowReviewDecision(p.ReviewDecision) {
+		case "APPROVED", "CHANGES_REQUESTED":
+			numbers = append(numbers, p.Number)
+			continue
+		}
+		if slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool {
+			return v.State == "APPROVED" || v.State == "CHANGES_REQUESTED" || v.State == "DISMISSED"
+		}) {
+			numbers = append(numbers, p.Number)
+		}
+	}
+	if len(numbers) == 0 {
+		return nil
+	}
+	_, err := r.pool.Exec(ctx, `update pull_request_window_facts set review_seen = true
+		where repo = any(array[$1, lower($1)]) and number = any($2::int[]) and not review_seen`, repo, numbers)
+	return err
 }
 
 func (r *WindowReconcile) passOverOwed(ctx context.Context, repo windowRepo, nodes []windowGitHubPull, repairs *windowRepairBatch) (map[int]bool, error) {
@@ -1075,6 +1108,7 @@ func (r *WindowReconcile) readDirectWithRepairs(ctx context.Context, repo window
 			failed = append(failed, err)
 			continue
 		}
+		read := make([]windowGitHubPull, 0, len(batch))
 		for i, number := range batch {
 			alias := "p" + strconv.Itoa(i)
 			pull := data.Repository.Pulls[alias]
@@ -1099,6 +1133,7 @@ func (r *WindowReconcile) readDirectWithRepairs(ctx context.Context, repo window
 				err := fmt.Errorf("the direct read of #%d answered #%d", number, pull.Number)
 				return errors.Join(append(failed, err)...)
 			}
+			read = append(read, *pull)
 			if wrote, err := r.readPull(ctx, answered, *pull, started, cost); err != nil {
 				failed = append(failed, err)
 				if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
@@ -1107,6 +1142,9 @@ func (r *WindowReconcile) readDirectWithRepairs(ctx context.Context, repo window
 			} else if wrote {
 				repairs.record(answered, *pull, started)
 			}
+		}
+		if err := r.markReviewsSeen(ctx, answered.full, read); err != nil {
+			failed = append(failed, err)
 		}
 	}
 	return errors.Join(failed...)

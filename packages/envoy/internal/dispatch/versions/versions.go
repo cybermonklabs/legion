@@ -439,6 +439,34 @@ func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadat
 	return metadata, stored, docUpdateVersion, nil
 }
 
+// NewestTexts reads the newest stored version of each named artifact in one statement.
+func NewestTexts(ctx context.Context, q Querier, artifactIDs []string) (map[string]Stored, error) {
+	if len(artifactIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `
+		select `+storedColumns+`, v.artifact_id::text
+		from unnest($1::uuid[]) wanted(id)
+		cross join lateral (
+			select id, artifact_id, number, markdown, renderer_version
+			from artifact_versions where artifact_id = wanted.id order by number desc limit 1
+		) v`, artifactIDs)
+	if err != nil {
+		return nil, wrapReadError(err)
+	}
+	defer rows.Close()
+	stored := make(map[string]Stored, len(artifactIDs))
+	for rows.Next() {
+		var id string
+		version, err := scanStored(rows, &id)
+		if err != nil {
+			return nil, err
+		}
+		stored[id] = version
+	}
+	return stored, wrapReadError(rows.Err())
+}
+
 const MatchStatement = `
 		select (select v.number
 		          from artifact_versions v

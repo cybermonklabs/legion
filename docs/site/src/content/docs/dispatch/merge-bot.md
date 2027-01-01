@@ -1062,6 +1062,11 @@ Database compatibility writes keep the earlier judgement, claim and current-queu
 prunes that repository's reads older than **30 days** when recording a new read.
 `pull_request_window_facts.github_readiness` stores the observed head, target base and readiness;
 the ordinary mergeability fields remain for rollback.
+`pull_request_window_facts` also stores when the pull request got its first approving or change-requesting review (`first_review_at`),
+from the first such review a webhook reports while Dispatch knows of no review of that pull request;
+a later report of an earlier review moves that time back.
+It also stores whether Dispatch has seen such a review at all (`review_seen`), from a webhook or from a reconcile read that shows GitHub's decision approved or changes requested, or a single opinion.
+So Dispatch can know that a review happened without knowing when the first one was: where a reconcile read shows a review before any webhook does, `first_review_at` stays empty, and a later webhook does not fill it.
 
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 `merge_bot_stagings.departure_issues` records the issues selected for departure notices.

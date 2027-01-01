@@ -301,7 +301,7 @@ func TestTheV2IssueReadsRefuseAtACutWhatNoRecordGivesAndNameIt(t *testing.T) {
 			forms[list+sent] = named
 		}
 	}
-	for _, member := range []string{"design_gates", "reach", "referenced_by_count", "legion", "blocker_evidence", "plan_needs", "pull_request", "conversation_nodes"} {
+	for _, member := range []string{"design_gates", "reach", "referenced_by_count", "legion", "blocker_evidence", "plan_needs", "pull_request", "conversation_nodes", "timeline"} {
 		forms["/api/v2/issues/"+issue+"?include=progress,"+member] = "include=" + member
 	}
 	for target, named := range forms {
