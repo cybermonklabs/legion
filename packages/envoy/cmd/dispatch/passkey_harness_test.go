@@ -222,7 +222,7 @@ func (h *passkeyHarness) write(t *testing.T, method, path string, body any, stat
 
 func (h *passkeyHarness) registerMember(t *testing.T, email, kind string) {
 	t.Helper()
-	h.write(t, http.MethodPut, "/api/v2/members/"+url.PathEscape(email), map[string]any{"member_kind": kind}, http.StatusOK)
+	h.write(t, http.MethodPatch, "/api/v2/people/"+url.PathEscape(email), map[string]any{"registration": map[string]any{"member_kind": kind}}, http.StatusOK)
 }
 
 func (h *passkeyHarness) createProject(t *testing.T, key, owner string) {
