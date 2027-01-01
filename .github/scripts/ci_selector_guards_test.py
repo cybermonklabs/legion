@@ -990,7 +990,8 @@ class KeptGraphTest(RequiredFixture):
         answer comes from reaches it, though the change touches no file of its package. #15158 turned both of these red
         at its head 0c6cf6fa, and main went red in the first once it landed."""
         tests = 'packages/envoy/internal/dispatch/api/tests'
-        censuses = {f'//{tests}/issues:no_database_test': 'small', f'//{tests}/access:hidden_targets_test': 'medium'}
+        censuses = {f'//{tests}/issues:no_database_test': 'small', f'//{tests}/access:hidden_targets_test': 'medium',
+                    f'//{tests}/access:no_database_test': 'small', f'//{tests}/routes:no_database_test': 'small'}
         builds = [label[2:].partition(':')[0] + '/BUILD.bazel' for label in censuses]
         for build in builds:
             self.write(build)
