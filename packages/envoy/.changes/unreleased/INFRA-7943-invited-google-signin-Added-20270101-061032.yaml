@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Dispatch's Google sign-in with a domain admits an invited person outside the Workspace with a
+  Google account of their own when DISPATCH_SIGNIN_INVITED=on (off by default): an email a project's
+  access list names, directly or through a group, or that an administrator registered with
+  PUT /api/v2/members/{email}. Only somebody new becomes a restricted member; a Google or passkey
+  sign-in that would make a full member restricted is refused and writes nothing. The hourly
+  confirmation reads the invitation again. DELETE /api/v2/members/{email} removes a registration;
+  removing an outside person's full registration ends their browser sessions, personal tokens,
+  agents' machine logins and unused passkey links, and only a new registration lets them in again.
+  The OAuth consent screen must be External, and the authorization request carries no hd hint.
+  envoy-infra's gcp:Dispatch input signInInvited (false by default) renders
+  DISPATCH_SIGNIN_INVITED=on, and is refused without Google sign-in with a domain.
+time: 2027-01-01T06:10:32Z
+custom:
+    Issue: INFRA-7943

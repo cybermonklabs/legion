@@ -20,7 +20,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPost, Pattern: passkeyLinkPattern, Caller: core.CallerRule{Kind: core.CallerAdminApproveForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOpenOnlyForAPI,
 		Description: "Make an invited email's single-use passkey enrollment link as an administrator. " +
-			"A project must name the email directly, and a Workspace address signs in through Google alone. " +
+			"The email must be invited: a project's access list names it, directly or through a group, or an admin registered it; " +
+			"owning a project invites nobody, and a Workspace address signs in through Google alone. " +
 			"Enrollment links are not yet available in this release. The link uses the canonical address, " +
 			"lasts seven days and ends the email's unused links. Its token is stored only as a hash. " +
 			"The answer is shown once and an Idempotency-Key never keeps it: a repeat is 409 KEY_COMMITTED, " +
@@ -70,12 +71,12 @@ func (s *Server) createPasskeyLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	listed, err := access.Listed(ctx, pool, email)
+	invited, err := access.Invited(ctx, pool, email)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !listed {
+	if !invited {
 		core.WriteError(w, r, apicode.PasskeyLinkNotInvited, identity.ErrNotInvited.Error())
 		return
 	}
@@ -93,7 +94,7 @@ func (s *Server) createPasskeyLink(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		invited, err := access.Listed(ctx, tx, email)
+		invited, err := access.Invited(ctx, tx, email)
 		if err != nil {
 			return err
 		}

@@ -41,17 +41,62 @@ func TestTheFirstPasskeySignInWritesARestrictedMember(t *testing.T) {
 	}
 }
 
-func TestAFirstPasskeyEnrollmentRestrictsAnExistingFullMember(t *testing.T) {
+// Only somebody new becomes a restricted member: the first enrollment of a full member whom no
+// admin registered is refused as PUT /api/v2/members/{email} refuses a restricted kind, and writes
+// nothing.
+func TestAFirstPasskeyEnrollmentRefusesAnExistingFullMember(t *testing.T) {
 	t.Parallel()
 	h := newPasskeyHarness(t)
 	const email = "existing@outside.example"
 	h.createProject(t, "INVITED", passkeyAdmin)
 	h.invite(t, "INVITED", email)
 	h.exec(t, `insert into people (email) values ($1)`, email)
-	_, session := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
-	h.requireMember(t, session, email, "restricted")
+	h.requireFirstEnrollmentRefused(t, email, "RESTRICTED_MEMBER_UNAVAILABLE")
 }
 
+// A passkey sign-in of a full member whom no admin registered is refused as their first enrollment
+// is, and writes nothing. An outside person whose full registration an admin removed keeps a full
+// row and their passkey, and a list still names them; their passkey signs them in again only once an
+// admin registers them again.
+func TestAPasskeySignInRefusesAFullMemberWhomNoAdminRegistered(t *testing.T) {
+	t.Parallel()
+	h := newPasskeyHarness(t)
+	const email = "removed@outside.example"
+	h.createProject(t, "INVITED", passkeyAdmin)
+	h.invite(t, "INVITED", email)
+	h.registerMember(t, email, "full")
+	device, session := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
+	h.requireMember(t, session, email, "full")
+	h.write(t, http.MethodDelete, "/api/v2/members/"+url.PathEscape(email), nil, http.StatusOK)
+	h.requireSessionEnded(t, session)
+	row := func() string {
+		t.Helper()
+		var text string
+		if err := h.database.Pool.QueryRow(testwait.Context(t), `select member_kind || ' ' || (registered_at is null)::text || ' ' || p.xmin::text from people p where email = $1`,
+			email).Scan(&text); err != nil {
+			t.Fatalf("read %s's row: %v", email, err)
+		}
+		return text
+	}
+	before, generation := row(), h.generation(t, email)
+	if !strings.HasPrefix(before, "full true ") {
+		t.Fatalf("%s reads %q after the removal, want a full row with no registration", email, before)
+	}
+	begin, ceremony := beginPasskey(t, h.process, passkeyOrigin, "login", "{}")
+	requirePasskeyRefusal(t, finishPasskey(t, h.process, passkeyOrigin, "login", device.assert(t, begin.body), ceremony),
+		http.StatusConflict, "RESTRICTED_MEMBER_UNAVAILABLE")
+	if after := row(); after != before {
+		t.Errorf("the refused passkey sign-in wrote %s's row: %q, want %q as before", email, after, before)
+	}
+	if after := h.generation(t, email); after != generation {
+		t.Errorf("the refused passkey sign-in moved %s's session generation from %d to %d", email, generation, after)
+	}
+	h.registerMember(t, email, "full")
+	h.requireMember(t, h.login(t, device, passkeyOrigin), email, "full")
+}
+
+// A project's owner is a full member, so their first enrollment is refused as any full member's is
+// whom no admin registered, before it reads what they own.
 func TestAProjectOwnerCannotEnrollTheirFirstPasskey(t *testing.T) {
 	t.Parallel()
 	h := newPasskeyHarness(t)
@@ -59,20 +104,28 @@ func TestAProjectOwnerCannotEnrollTheirFirstPasskey(t *testing.T) {
 	h.exec(t, `insert into people (email) values ($1)`, email)
 	h.createProject(t, "INVITED", email)
 	h.invite(t, "INVITED", email)
+	h.requireFirstEnrollmentRefused(t, email, "RESTRICTED_MEMBER_UNAVAILABLE")
+}
+
+// requireFirstEnrollmentRefused makes a link for email, runs its enrollment, and requires the
+// refusal 409 code, with the link unspent, no enrollment data, no event and email still full.
+func (h *passkeyHarness) requireFirstEnrollmentRefused(t *testing.T, email, code string) {
+	t.Helper()
 	link := h.makeLink(t, email, passkeyOrigin)
 	begin, ceremony := beginPasskey(t, h.process, passkeyOrigin, "register", enrollmentBody(t, link))
 	device := newVirtualAuthenticator(t, passkeyHost(passkeyOrigin), passkeyOrigin)
 	events := h.count(t, "events", "")
 	answer := finishPasskey(t, h.process, passkeyOrigin, "register", device.register(t, begin.body), ceremony)
-	requirePasskeyRefusal(t, answer, http.StatusConflict, "PASSKEY_MEMBER_OWNS")
+	requirePasskeyRefusal(t, answer, http.StatusConflict, code)
 	if h.linkUsed(t, link) || h.count(t, "passkeys", email) != 0 ||
 		h.handles(t, email) != 0 || h.count(t, "user_sessions", email) != 0 ||
 		h.count(t, "events", "") != events {
 		t.Fatal("the refused enrollment spent the link or wrote enrollment data")
 	}
 	var kind string
-	if err := h.database.Pool.QueryRow(t.Context(), `select member_kind from people where email = $1`, email).Scan(&kind); err != nil || kind != "full" {
-		t.Fatalf("the refused enrollment changed the member kind to %q (error %v)", kind, err)
+	var registered bool
+	if err := h.database.Pool.QueryRow(t.Context(), `select member_kind, registered_at is not null from people where email = $1`, email).Scan(&kind, &registered); err != nil || kind != "full" || registered {
+		t.Fatalf("the refused enrollment left the member kind %q, registered %t (error %v), want full and unregistered as before", kind, registered, err)
 	}
 }
 
@@ -350,19 +403,6 @@ func TestAPasskeyLinkStopsOnceTheEmailIsNoLongerInvited(t *testing.T) {
 			})
 		})
 	}
-	t.Run("transferring_the_last_owned_project_ends_the_link", func(t *testing.T) {
-		h := newPasskeyHarness(t)
-		const email = "former-owner@outside.example"
-		h.exec(t, `insert into people (email) values ($1)`, email)
-		h.createProject(t, "OWNED", email)
-		link := h.makeLink(t, email, passkeyOrigin)
-		h.write(t, http.MethodPut, "/api/v2/projects/OWNED/access", map[string]string{"owner": passkeyAdmin}, http.StatusOK)
-		h.invite(t, "OWNED", email)
-		answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, "/auth/passkey/register/begin",
-			enrollmentBody(t, link), nil, "", "")
-		requirePasskeyRefusal(t, answer, http.StatusForbidden, "INVITATION_NOT_LISTED")
-		h.requireNothingEnrolled(t, email, link)
-	})
 }
 
 func TestOnlyAnAdminMakesAPasskeyLink(t *testing.T) {
@@ -457,6 +497,37 @@ func TestNoPasskeyLinkForAnUninvitedEmail(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A passkey link follows the invitation Google's invited sign-in reads (access.Invited): a member of
+// a group that a project's list names, and an email an admin registered, each get a link, and the
+// owner of a project whom no list names gets none, since owning a project is no invitation.
+func TestAPasskeyLinkFollowsTheSignInInvitation(t *testing.T) {
+	t.Parallel()
+	h := newPasskeyHarness(t)
+	h.createProject(t, "INVITED", passkeyAdmin)
+	const grouped, registered, owner = "grouped@outside.example", "registered@outside.example", "owner@outside.example"
+	h.exec(t, `insert into access_groups (name, owner) values ('crew', $1)`, passkeyAdmin)
+	h.exec(t, `insert into access_group_members (group_name, person) values ('crew', $1)`, grouped)
+	h.exec(t, `insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('INVITED', 'group', 'crew', jsonb_build_object('kind', 'user', 'id', $1::text))`, passkeyAdmin)
+	h.registerMember(t, registered, "full")
+	h.exec(t, `insert into projects (key, name, default_assignee) values ('OWNED', 'Owned', $1)`, owner)
+	for _, email := range []string{grouped, registered} {
+		t.Run(email, func(t *testing.T) {
+			h.makeLink(t, email, passkeyOrigin)
+			if links := h.unusedLinks(t, email); links != 1 {
+				t.Fatalf("%s holds %d unused links, want the one made", email, links)
+			}
+		})
+	}
+	t.Run("an_owner_no_list_names", func(t *testing.T) {
+		answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, passkeyLinkPath(owner), "{}", h.admin, "", uuid.NewString())
+		requirePasskeyStatus(t, answer, http.StatusConflict, "PASSKEY_LINK_NOT_INVITED")
+		if links := h.count(t, "passkey_links", owner); links != 0 {
+			t.Fatalf("the refusal %s wrote %d links, want none", answer, links)
+		}
+	})
 }
 
 func TestAPasskeyLinkIsStoredOnlyAsItsHash(t *testing.T) {

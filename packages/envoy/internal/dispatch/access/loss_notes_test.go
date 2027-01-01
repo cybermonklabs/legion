@@ -108,7 +108,16 @@ func TestEachWayToLoseAProjectWritesItsNote(t *testing.T) {
 		{"a member becomes full", "", setKind(bob, model.MemberFull), nil},
 		{"a person who never signed in settles their first passkey sign-in", list + `('PRIV', 'person', 'newbie@example.com', '{}')`,
 			settle(newbie), []lossNote{{Person: newbie, Limited: true}}},
-		{"a full member settles their first passkey sign-in", "", settle(carol), []lossNote{{Person: carol, Limited: true}}},
+		{"a full member's invited sign-in is refused and writes no note", "", func(tx pgx.Tx) error {
+			switch err := settle(carol)(tx); {
+			case errors.Is(err, ErrFullMemberStays):
+				return nil
+			case err == nil:
+				return errors.New("PrepareInvitedMember settled full member carol's invited sign-in, want ErrFullMemberStays")
+			default:
+				return err
+			}
+		}, nil},
 		{"a limited member settles a passkey sign-in", "", settle(bob), nil},
 		{"a project turns private", "", setVisibility("PUB", model.ProjectPrivate), []lossNote{{Project: "PUB"}}},
 		{"a public project is restored as private", "", func(tx pgx.Tx) error {

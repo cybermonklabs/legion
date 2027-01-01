@@ -22,6 +22,11 @@ const refusals: Partial<Record<PasskeyRefusal, CeremonyRefusal>> = {
     message: "Transfer the projects or access groups you own before enrolling a passkey.",
     retry: false,
   },
+  RESTRICTED_MEMBER_UNAVAILABLE: {
+    message:
+      "This email belongs to a full member, and an invitation makes no full member a limited one. Ask an administrator to register it as a full member.",
+    retry: false,
+  },
   NOT_LISTED: {
     message: "This email is no longer invited. Its passkeys have been removed.",
     retry: false,

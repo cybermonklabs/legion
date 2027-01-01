@@ -66,8 +66,8 @@ var (
 	// MemberInputInvalid is a member write naming a person by no email, or a kind that is neither
 	// full nor restricted.
 	MemberInputInvalid = Condition{"member input invalid"}
-	// MemberUnknown is a member write naming an email nobody has signed in with.
-	MemberUnknown = Condition{"member nobody signed in as"}
+	// MemberUnknown is a member removal naming an email no administrator registered.
+	MemberUnknown = Condition{"member no administrator registered"}
 	// MemberStillOwns is a person made restricted while they own a project or an access group.
 	MemberStillOwns = Condition{"member still owns a project or a group"}
 	// AccessAccountMissing is an access answer read by a caller that is no verified service

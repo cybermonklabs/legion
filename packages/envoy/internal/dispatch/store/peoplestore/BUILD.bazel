@@ -11,6 +11,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/peoplestore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/store",
@@ -24,6 +25,7 @@ go_test(
     srcs = [
         "browser_principals_test.go",
         "client_left_test.go",
+        "invited_test.go",
         "lock_waits_test.go",
         "main_test.go",
         "people_name_test.go",
@@ -36,6 +38,7 @@ go_test(
     race = "on",  # keep
     services = ["postgres_dispatch"],
     deps = [
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

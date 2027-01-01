@@ -57,9 +57,6 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, access.ErrPrincipalInput), errors.Is(err, access.ErrMemberKindInput):
 		core.WriteError(w, r, apicode.MemberInput, err.Error())
 		return
-	case errors.Is(err, access.ErrMemberNotFound):
-		core.WriteError(w, r, apicode.MemberNotFound, err.Error())
-		return
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 		return
@@ -69,6 +66,63 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, member)
+}
+
+// deleteMember removes an admin's registration of the email (access.RemoveRegistration), for an
+// outsider (Deps.Outsider) or a colleague. Once the removal commits, it drops what this process's
+// identity cache holds of each token it revoked and of the person's sign-in; another process refuses
+// them once its own entries end.
+func (s *Server) deleteMember(w http.ResponseWriter, r *http.Request) {
+	email, err := access.PersonPrincipal(r.PathValue("email"))
+	if err != nil {
+		core.WriteError(w, r, apicode.MemberInput, err.Error())
+		return
+	}
+	actor, ok := s.ActingPerson(w, r)
+	if !ok {
+		return
+	}
+	outsider := s.Deps.Outsider != nil && s.Deps.Outsider(email)
+	ctx := r.Context()
+	tx, err := s.Begin(ctx)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	removal, err := access.RemoveRegistration(ctx, tx, email, outsider, actor.ID)
+	var owns *access.MemberOwns
+	switch {
+	case errors.As(err, &owns):
+		s.WriteMemberOwns(w, r, owns)
+		return
+	case errors.Is(err, access.ErrPrincipalInput):
+		core.WriteError(w, r, apicode.MemberInput, err.Error())
+		return
+	case errors.Is(err, access.ErrMemberNotRegistered):
+		core.WriteError(w, r, apicode.MemberNotFound, err.Error())
+		return
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	err = tx.Commit(ctx)
+	if removal.LoginsEnded {
+		// A commit that failed may have landed all the same, and a drop costs only a read.
+		for _, id := range removal.RevokedTokens {
+			s.Deps.IdentityCache.ForgetToken(id)
+		}
+		s.Deps.IdentityCache.ForgetLogin(removal.Member.Email)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	answer := memberRemoval{Email: removal.Member.Email, LoginsEnded: removal.LoginsEnded}
+	if removal.Member.MemberKind != string(model.MemberNone) {
+		answer.MemberKind = &removal.Member.MemberKind
+	}
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) WriteMemberOwns(w http.ResponseWriter, r *http.Request, owns *access.MemberOwns) {

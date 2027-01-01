@@ -210,6 +210,13 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	}
 	projects := opts.ProjectsDepsInput
 	projects.WorkspaceAddress = func(email string) bool { return identity.WorkspaceAddress(opts.SignInRule, email) }
+	// Only Google sign-in with a domain has outsiders: an invited email outside the Workspace, which
+	// a sign-in with no registration makes a restricted member.
+	domainRule, googleDomain := opts.SignInRule.(identity.DomainRule)
+	googleDomain = googleDomain && opts.SignIn != nil
+	projects.Outsider = func(email string) bool {
+		return googleDomain && !identity.WorkspaceAddress(domainRule, email)
+	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                    opts.Store,
 		Identity:                 opts.Identity,
@@ -547,15 +554,26 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninFailed, "sign-in failed: the sign-in issuer's answer could not be used")
 		return
 	}
-	email, err := r.ctx.SignInRule.Person(session.Claims)
+	admission, err := identity.Admit(req.Context(), r.ctx.SignInRule, r.ctx.People, session.Claims)
+	email := admission.Email
+	if err != nil && !identity.IsRefusal(err) {
+		if !accesslog.ClosedByClient(w, err) {
+			slog.Error("dispatch: read the invitations of a sign-in failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+		}
+		identity.WriteError(w, req, apirefusal.V1, err)
+		return
+	}
 	if err != nil {
-		slog.Warn("dispatch: sign-in refused", append(r.ctx.SignInRule.RefusalLogFields(session.Claims), "reason", identity.RefusalReason(err))...)
-		writeSignInRefusedPage(w, req.Host, email, pending.Next, err)
+		r.refuseSignIn(w, req, session.Claims, email, pending.Next, err)
 		return
 	}
 	subject := r.ctx.SignInRule.Subject(session.Claims)
-	run, err := r.writeSignIn(req.Context(), email, subject, session)
+	run, err := r.writeSignIn(req.Context(), admission, subject, session)
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
+	if err != nil && identity.IsRefusal(err) {
+		r.refuseSignIn(w, req, session.Claims, email, pending.Next, err)
+		return
+	}
 	if err != nil {
 		if !accesslog.ClosedByClient(w, err) {
 			slog.Error("dispatch: record sign-in failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
@@ -570,8 +588,25 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	http.Redirect(w, req, sanitizeNext(pending.Next), http.StatusFound)
 }
 
-func (r *router) writeSignIn(ctx context.Context, email, subject string, session oidc.Session) (string, error) {
+// refuseSignIn writes the sign-in's refusal: its log line, with the rule's fields and the reason's
+// word, and the 403 page.
+func (r *router) refuseSignIn(w http.ResponseWriter, req *http.Request, claims oidc.Claims, email, next string, err error) {
+	slog.Warn("dispatch: sign-in refused", append(r.ctx.SignInRule.RefusalLogFields(claims), "reason", identity.RefusalReason(err))...)
+	writeSignInRefusedPage(w, req.Host, email, next, err)
+}
+
+// writeSignIn records the sign-in admission names: through the rule where the rule admitted it, or
+// settled under the person's invitation where an invitation did (identity.WriteInvitedSignIn).
+func (r *router) writeSignIn(ctx context.Context, admission identity.Admission, subject string, session oidc.Session) (string, error) {
+	email := admission.Email
 	principal, verified := identity.VerifiedPrincipal(session.Claims)
+	if admission.Invited {
+		var bound *auth.Principal
+		if r.ctx.principals != nil && verified {
+			bound = &principal
+		}
+		return identity.WriteInvitedSignIn(ctx, r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name, bound)
+	}
 	if r.ctx.principals == nil || !verified {
 		return "", r.ctx.SignInRule.WriteSignIn(ctx, r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name)
 	}
@@ -1308,6 +1343,10 @@ func writeSignInRefusedPage(w http.ResponseWriter, host, email, next string, rea
 		message = html.EscapeString(email) + ": email not verified. Google has not verified this account's email address, so Dispatch cannot name you by it."
 	case errors.Is(reason, identity.ErrNoEmail):
 		message = "No email: this sign-in carries no email address Dispatch can name you by. Sign in with your Google Workspace account."
+	case errors.Is(reason, identity.ErrNotInvited):
+		message = html.EscapeString(email) + " is not invited to Dispatch. Ask a project's owner to add this email to the project's access list, or sign in with a different account."
+	case errors.Is(reason, identity.ErrInvitedFullMember):
+		message = html.EscapeString(email) + " is a full member of Dispatch, and a sign-in by invitation makes no full member a limited one. Ask an administrator to register this email as a full member."
 	}
 	setPageHeaders(w.Header(), host, "", framedByNone)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

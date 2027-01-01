@@ -210,6 +210,10 @@ func (f *CodeFlow) Discovered() bool { return f.discovery.done() }
 
 func (f *CodeFlow) Run(ctx context.Context) { f.discovery.run(ctx) }
 
+// AuthURL is Dispatch's authorization request. In domain mode it asks for offline access with
+// prompt=consent, so each exchange carries a refresh token for the hourly membership check, and it
+// names no hd: that hint steers Google's account chooser to the Workspace, and an invited person
+// outside the Workspace signs in with an account of their own. The callback still reads hd.
 func (f *CodeFlow) AuthURL(ctx context.Context, redirectURL, state, nonce string) (string, error) {
 	issuer, err := f.discovery.discover(ctx)
 	if err != nil {
@@ -217,7 +221,7 @@ func (f *CodeFlow) AuthURL(ctx context.Context, redirectURL, state, nonce string
 	}
 	options := append(redirectTo(redirectURL), gooidc.Nonce(nonce))
 	if f.hostedDomain != "" {
-		options = append(options, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"), oauth2.SetAuthURLParam("hd", f.hostedDomain))
+		options = append(options, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"))
 	}
 	return issuer.config.AuthCodeURL(state, options...), nil
 }

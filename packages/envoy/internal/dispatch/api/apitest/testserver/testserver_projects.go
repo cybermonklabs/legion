@@ -20,6 +20,7 @@ type ProjectsTestOptions struct {
 	SessionMoveLegacy        core.SessionMoveLegacy
 	ExclusionRosterReaders   map[string]string
 	PasskeyLinksAvailable    bool
+	Outsider                 func(email string) bool
 }
 
 func projectsTestInput(options ProjectsTestOptions) api.ProjectsDepsInput {
@@ -34,5 +35,6 @@ func projectsTestInput(options ProjectsTestOptions) api.ProjectsDepsInput {
 		SessionMoveLegacy:        options.SessionMoveLegacy,
 		ExclusionRosterReaders:   options.ExclusionRosterReaders,
 		PasskeyLinksAvailable:    options.PasskeyLinksAvailable,
+		Outsider:                 options.Outsider,
 	}
 }

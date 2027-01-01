@@ -8,6 +8,7 @@ go_library(
         "group_rule.go",
         "iap.go",
         "identity.go",
+        "invited_signin.go",
         "membership.go",
         "passkey.go",
         "passkey_confirmation.go",

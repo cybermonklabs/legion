@@ -52,6 +52,7 @@ func checkSignInSettings(boot bootConfig, identityMode string, problems *setting
 	const group = "DISPATCH_SIGNIN_GROUP"
 	const domain = "DISPATCH_SIGNIN_DOMAIN"
 	problems.invalid(issuer, oidc.IssuerRefusal(issuer, boot.SignInIssuer))
+	checkInvitedSignIn(boot, identityMode, problems)
 	if identityModeRefusal(identityMode) != nil {
 		checkSignInSettingsBesideRefusedIdentity(boot, problems)
 		return
@@ -107,6 +108,17 @@ func checkSignInSettings(boot bootConfig, identityMode string, problems *setting
 	}
 	if boot.SignInGroup != "" && boot.SignInIssuer == googleIssuer {
 		problems.add(group, "conflict", fmt.Errorf("DISPATCH_SIGNIN_GROUP is a Cognito pool's group, and a token from %s carries none; set DISPATCH_SIGNIN_DOMAIN instead", googleIssuer))
+	}
+}
+
+// checkInvitedSignIn refuses DISPATCH_SIGNIN_INVITED=on beside any sign-in but Google's with a
+// domain under cookie identity, the one sign-in that admits an invited account.
+func checkInvitedSignIn(boot bootConfig, identityMode string, problems *settingProblems) {
+	if !boot.SignInInvited {
+		return
+	}
+	if boot.SignInDomain == "" || boot.SignInIssuer == "" || identityMode == "iap" || strings.HasPrefix(identityMode, "header:") {
+		problems.add("DISPATCH_SIGNIN_INVITED", "conflict", errors.New("DISPATCH_SIGNIN_INVITED=on needs Google sign-in with DISPATCH_SIGNIN_DOMAIN under cookie identity, the one sign-in that admits an invited account; unset it"))
 	}
 }
 
@@ -258,7 +270,10 @@ func refuseTakenHost(name string, index, count int, origin *url.URL, held []take
 func signInRule(boot bootConfig) identity.SignInRule {
 	switch {
 	case boot.SignInDomain != "":
-		return identity.DomainRule{Domain: boot.SignInDomain}
+		// Only Google sign-in admits an invitation (checkInvitedSignIn); IAP identity names the
+		// Workspace alone.
+		return identity.DomainRule{Domain: boot.SignInDomain, WorkspaceDomains: boot.SignInWorkspaceDomains,
+			InvitedSignIn: boot.SignInInvited}
 	case boot.SignInGroup != "":
 		return identity.GroupRule{Group: boot.SignInGroup}
 	default:

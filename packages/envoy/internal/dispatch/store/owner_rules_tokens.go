@@ -9,3 +9,9 @@ const OwnerManagesPersonalTokens OwnerRule = "manage the acting person's own per
 // of the deployment. The statement names no owner and answers nothing of the row but its id, which
 // the caller named, so a token that lists a project the administrator cannot see is revoked too.
 const OwnerRevokesAnyPersonalToken OwnerRule = "revoke any person's personal token as an administrator"
+
+// OwnerEndsARegistrationsLogins revokes every personal token of one person, for an administrator
+// who removes the full registration of that person, an address outside the Workspace
+// (access.RemoveRegistration). The statement names that person as the owner and answers the ids of
+// the tokens it revoked, so the caller drops them from its identity cache.
+const OwnerEndsARegistrationsLogins OwnerRule = "revoke every personal token of an outside person whose full registration an administrator removes"

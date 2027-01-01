@@ -342,7 +342,7 @@ LENS_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/lenses
 LENS_KIND_REQUIRED 400 # #4193, a lens invocation names a kind from the lens catalogue
 MACHINE_LOGIN_APPROVAL_IN_FLIGHT 409 # INFRA-7414, a removal from an access list waits for no approval the broker has not answered
 MEMBER_INPUT 400 # INFRA-7414, an administrator makes a member full or restricted
-MEMBER_NOT_FOUND 404 # INFRA-7414, an administrator makes a member full or restricted
+MEMBER_NOT_FOUND 404 # INFRA-7943, an administrator removes a registration no administrator made
 MEMBER_OWNS 409 # INFRA-7414, a restricted member owns no project and no group
 NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate
 NEEDS_INPUT 400 # #8958, invalid needs on an issue create or patch

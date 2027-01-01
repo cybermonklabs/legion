@@ -216,6 +216,7 @@ type DispatchSettings struct {
 	ServerURL              string
 	SignInDomain           string
 	SignInWorkspaceDomains []string
+	SignInInvited          bool
 	ConnectionBudget       int
 	ConnectionProcesses    int
 
@@ -247,6 +248,7 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		ServerURL:              s.serverURL(),
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
+		SignInInvited:          s.signInInvited,
 		ConnectionBudget:       budget.budget,
 		ConnectionProcesses:    budget.processes,
 

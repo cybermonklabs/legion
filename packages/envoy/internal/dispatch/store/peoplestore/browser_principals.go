@@ -15,14 +15,14 @@ func (s *PgPeopleStore) SignInPrincipal(ctx context.Context, email, refreshToken
 	if !principal.Valid() {
 		return "", fmt.Errorf("record a verified sign-in: %w", errNoPrincipal)
 	}
-	return s.signIn(ctx, email, nil, refreshToken, name, &principal)
+	return s.signIn(ctx, email, nil, refreshToken, name, &principal, false)
 }
 
 func (s *PgPeopleStore) SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken, name string, principal auth.Principal) (string, error) {
 	if !principal.Valid() {
 		return "", fmt.Errorf("record a verified sign-in: %w", errNoPrincipal)
 	}
-	return s.signIn(ctx, email, &subject, refreshToken, name, &principal)
+	return s.signIn(ctx, email, &subject, refreshToken, name, &principal, false)
 }
 
 var errNoPrincipal = errors.New("the verified sign-in names no issuer and subject")

@@ -550,8 +550,11 @@ func TestWorkspacePasskeyAddressesComeOnlyFromTheDomainRule(t *testing.T) {
 	}{
 		{name: "primary_domain", email: "person@workspace.example", rule: rule, want: true},
 		{name: "canonical_address", email: " PERSON@WORKSPACE.EXAMPLE ", rule: rule, want: true},
-		{name: "subdomain_is_outside", email: "person@sub.workspace.example", rule: rule},
+		{name: "subdomain_is_the_workspaces", email: "person@sub.workspace.example", rule: rule, want: true},
 		{name: "another_domain_is_outside", email: "person@other.example", rule: rule},
+		{name: "a_named_workspace_domain", email: "person@sub.other.example", want: true,
+			rule: DomainRule{Domain: "workspace.example", WorkspaceDomains: []string{"other.example"}}},
+		{name: "a_lookalike_of_the_domain_is_outside", email: "person@notworkspace.example", rule: rule},
 		{name: "group_rule_has_no_workspace", email: "person@workspace.example", rule: GroupRule{Group: memberGroup}},
 		{name: "nil_rule_has_no_workspace", email: "person@workspace.example"},
 	} {

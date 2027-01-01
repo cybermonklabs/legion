@@ -232,7 +232,8 @@ func (s *Server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 // it: the work of POST /api/v1/me/agent-tokens and POST /api/v2/me/agent-tokens once each has read
 // its body. An expires_at that is not after the database's now, or that is more than 366 days
 // after it, is 400 AGENT_TOKEN_INPUT, and nothing is minted; the insert's own statement judges it
-// (agentTokenInsertNamingExpiry).
+// (agentTokenInsertNamingExpiry). The mint holds its owner's row until it commits
+// (holdTokenOwner), so no token of theirs outlives the removal of their registration.
 func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentTokenInput) {
 	input.Name = strings.TrimSpace(pmdoc.LineFeeds(input.Name))
 	if input.Name == "" {
@@ -275,6 +276,10 @@ func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if err := s.holdTokenOwner(r, tx, actor.ID); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var token model.AgentToken
 	err = store.AsOwner(r.Context(), tx, store.OwnerManagesPersonalTokens, func(tx pgx.Tx) (err error) {
 		token, err = scanAgentToken(tx.QueryRow(r.Context(), insert, arguments...))
@@ -295,6 +300,28 @@ func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	core.WriteJSON(w, http.StatusCreated, core.CreateAgentTokenResponse{AgentToken: token, Token: plaintext})
+}
+
+// holdTokenOwner holds owner's people row for share, as a lock wait, until the mint's transaction
+// ends, and then asks whether the request's credential still stands on that transaction
+// (core.CredentialStandsOn). The removal of an outsider's full registration
+// (access.RemoveRegistration) takes that row for update before it ends their sign-ins and revokes
+// their tokens. A mint that holds the row first commits before the removal revokes, so the
+// revocation reads its token. A mint that waits for the removal reads the credential the removal
+// ended, and is refused as the commit-time check refuses a write (core.RefuseWrite). A transaction
+// takes the row's lock after the person's passkey lock, and the mint takes no other lock after it.
+func (s *Server) holdTokenOwner(r *http.Request, tx pgx.Tx, owner string) error {
+	if err := store.ExecLockWait(r.Context(), tx, `select 1 from people where email = $1 for share`, owner); err != nil {
+		return fmt.Errorf("hold the row of the token's owner: %w", err)
+	}
+	err := s.AskCredential(r, func() error { return s.CredentialStandsOn(r.Context(), tx, r) })
+	if err == nil {
+		return nil
+	}
+	if held := core.WriteCredentialOf(r.Context()); held != nil {
+		return core.RefuseWrite(r.Context(), held, err)
+	}
+	return &core.WriteCredentialRefusal{Err: err}
 }
 
 // updateAgentTokenScopesInput is the body of the /api/v1 and /api/v2 token PATCHes.

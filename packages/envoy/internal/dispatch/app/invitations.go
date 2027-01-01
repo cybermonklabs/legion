@@ -29,6 +29,9 @@ func (i Invitations) SignInPasskey(ctx context.Context, email string, lock func(
 			if errors.As(err, &owns) {
 				return identity.ErrPasskeyMemberOwns
 			}
+			if errors.Is(err, access.ErrFullMemberStays) {
+				return identity.ErrPasskeyFullMember
+			}
 			return err
 		}
 		if !listed {

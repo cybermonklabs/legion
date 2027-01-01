@@ -106,6 +106,7 @@ go_library(
         "route_api_v2_me_signins+get.go",
         "route_api_v2_me_signins_{id}+delete.go",
         "route_api_v2_members+get.go",
+        "route_api_v2_members_{email}+delete.go",
         "route_api_v2_members_{email}+put.go",
         "route_api_v2_members_{email}_passkey-links+post.go",
         "route_api_v2_members_{email}_passkey-set+delete.go",

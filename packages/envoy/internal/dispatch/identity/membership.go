@@ -142,6 +142,9 @@ func (m *Membership) refresh(ctx context.Context, email string, passkey bool) (t
 		return 0, fmt.Errorf("%w: %w", ErrSignInUnavailable, err)
 	}
 	person, err := m.Rule.Person(session.Claims)
+	if err != nil && membership.InvitedSignIn {
+		return m.confirmInvited(ctx, email, person, membership, session, err)
+	}
 	if err != nil {
 		return 0, m.end(ctx, email, membership, err.Error())
 	}
@@ -156,6 +159,44 @@ func (m *Membership) refresh(ctx context.Context, email string, passkey bool) (t
 		return 0, err
 	}
 	if !confirmed {
+		m.Cache.ForgetLogin(email)
+		return m.replacement(ctx, email, membership)
+	}
+	return MembershipMaxAge, nil
+}
+
+// confirmInvited confirms a Google sign-in an invitation admitted (auth.PersonMembership.InvitedSignIn)
+// whose refreshed claims the rule refused as not in its domain. As Admit decides, the refusal ends
+// the sign-in unless the rule is a Workspace domain rule that admits invitations
+// (DomainRule.InvitedSignIn) and the people store reads invitations, and
+// an address of the Workspace, an email Google no longer verifies, another address or another Google
+// account ends it too. Otherwise the store confirms it while an invitation stands and ends it, with
+// every browser session of the address, where none does (InvitedPeople.ConfirmInvitedJudged). A
+// failed read of the invitation ends nothing and returns its error, so the request is refused as any
+// other failure to read its caller is.
+func (m *Membership) confirmInvited(ctx context.Context, email, person string, membership auth.PersonMembership, session oidc.Session, refusal error) (time.Duration, error) {
+	domain, isDomain := m.Rule.(DomainRule)
+	people, reads := m.People.(InvitedPeople)
+	switch {
+	case !isDomain || !domain.InvitedSignIn || !reads || !errors.Is(refusal, ErrNotInDomain) || WorkspaceAddress(domain, person):
+		return 0, m.end(ctx, email, membership, refusal.Error())
+	case person != email:
+		return 0, m.end(ctx, email, membership, "the refreshed sign-in names "+person)
+	case !session.Claims.EmailVerified:
+		return 0, m.end(ctx, email, membership, fmt.Errorf("%s: %w", person, ErrEmailNotVerified).Error())
+	}
+	if err := m.Rule.ConfirmSubject(session.Claims, membership.Subject); err != nil {
+		return 0, m.end(ctx, email, membership, err.Error())
+	}
+	confirmed, ended, err := people.ConfirmInvitedJudged(ctx, email, membership, session.RefreshToken)
+	switch {
+	case err != nil:
+		return 0, err
+	case ended:
+		m.Cache.ForgetLogin(email)
+		m.Rule.EndLog(email, ErrNotInvited.Error())
+		return 0, ErrNoIdentity
+	case !confirmed:
 		m.Cache.ForgetLogin(email)
 		return m.replacement(ctx, email, membership)
 	}

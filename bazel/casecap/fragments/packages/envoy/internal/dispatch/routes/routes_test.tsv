@@ -72,7 +72,7 @@
 ["TestRUMForwardRejectsWithoutContactingIntake"]	300
 ["TestRUMForwardReturnsRedirectWithoutFollowingIt"]	300
 ["TestSanitizeNextRejectsBrowserNormalizedExternalPaths"]	300
-["TestServedAddressTakesBrowserWritesAndSignIn"]	300
+["TestServedAddressTakesBrowserWrites"]	300
 ["TestServedHostAtAnotherPortIsAnsweredAsTheCanonicalOne"]	300
 ["TestSessionEndsWhenThePersonLeavesTheGroup"]	300
 ["TestSessionEndsWhenTheRefreshFails"]	300

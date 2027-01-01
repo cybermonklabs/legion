@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -170,7 +171,7 @@ func safePersonName(name string) string {
 // principal (SignInPrincipal does), and its write of signed_in_at moves the address's sign-in
 // epoch, so a principal bound before it binds no browser after it.
 func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken, name string) error {
-	_, err := s.signIn(ctx, email, nil, refreshToken, name, nil)
+	_, err := s.signIn(ctx, email, nil, refreshToken, name, nil, false)
 	return err
 }
 
@@ -190,7 +191,7 @@ func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken, name st
 // subject is unchanged and name is empty, and otherwise clears it. Like SignIn it binds no browser
 // principal and moves the sign-in epoch.
 func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, name string) error {
-	_, err := s.signIn(ctx, email, &subject, refreshToken, name, nil)
+	_, err := s.signIn(ctx, email, &subject, refreshToken, name, nil, false)
 	return err
 }
 
@@ -211,7 +212,16 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 // held (SignInSubject); binds the principal; and writes the sign-in, whose write of signed_in_at
 // moves the epoch (migration 20261208222018), all in that one transaction, the locks in that order:
 // the address's passkey lock, people, user_sessions, browser_principals.
-func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *string, refreshToken, name string, principal *auth.Principal) (string, error) {
+//
+// invited is a Google sign-in an invitation admits (SignInInvited): right after the passkey lock it
+// settles the person under their invitation (access.PrepareInvitedMember), which creates a new
+// person's row as a restricted member and takes their locks in its order, and answers
+// access.ErrNotInvited where no invitation stands, and access.ErrFullMemberStays for a full member
+// whom no admin registered, either changing nothing. The update records invited,
+// so the hourly check knows which rule admitted the sign-in. A row no sign-in stamped
+// (access.UnstampedSQL) that this sign-in's settlement or an admin's registration made holds no
+// session, so it ends none, as a row this sign-in's own insert made ends none.
+func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *string, refreshToken, name string, principal *auth.Principal, invited bool) (string, error) {
 	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
 		return "", err
 	}
@@ -223,19 +233,31 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 	if err := store.LockPasskeyAddress(ctx, tx, email); err != nil {
 		return "", fmt.Errorf("record a sign-in: %w", err)
 	}
+	if invited {
+		settled, err := access.PrepareInvitedMember(ctx, tx, email, nil)
+		if err != nil {
+			return "", err
+		}
+		if !settled {
+			return "", access.ErrNotInvited
+		}
+	}
 	inserted, err := tx.Exec(ctx, `insert into people (email) values ($1) on conflict (email) do nothing`, email)
 	if err != nil {
 		return "", fmt.Errorf("record a sign-in: %w", err)
 	}
 	var stored string
 	var epoch int64
+	var unstamped, registered bool
 	if err := lockPersonRow(ctx, tx, email); err != nil {
 		return "", err
 	}
-	if err := tx.QueryRow(ctx, `select coalesce(sub, ''), signin_epoch from people where email = $1`, email).Scan(&stored, &epoch); err != nil {
+	if err := tx.QueryRow(ctx, `select coalesce(sub, ''), signin_epoch, `+access.UnstampedSQL+`, registered_at is not null from people where email = $1`, email).
+		Scan(&stored, &epoch, &unstamped, &registered); err != nil {
 		return "", fmt.Errorf("read the subject a sign-in replaces: %w", err)
 	}
-	revoked := subject != nil && inserted.RowsAffected() == 0 && stored != *subject
+	fresh := inserted.RowsAffected() != 0 || (unstamped && (invited || registered))
+	revoked := subject != nil && !fresh && stored != *subject
 	if revoked {
 		if err := store.RevokeBrowserSessionsIn(ctx, tx, email); err != nil {
 			return "", fmt.Errorf("end the sessions of an address another Google account signs in to now: %w", err)
@@ -252,7 +274,8 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 	if subject == nil {
 		signedIn = tx.QueryRow(ctx, `
 			update people
-			set signed_in_at = now(), refresh_token = $2, confirmed_at = now(), name = coalesce(nullif($3, ''), name)
+			set signed_in_at = now(), refresh_token = $2, confirmed_at = now(), name = coalesce(nullif($3, ''), name),
+			    invited_sign_in = false
 			where email = $1
 			returning signin_epoch
 		`, email, sealed, safePersonName(name))
@@ -260,10 +283,11 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 		signedIn = tx.QueryRow(ctx, `
 			update people
 			set signed_in_at = now(), refresh_token = $2, confirmed_at = now(), sub = $3,
-			    name = case when $5 then coalesce(nullif($4, ''), name) else nullif($4, '') end
+			    name = case when $5 then coalesce(nullif($4, ''), name) else nullif($4, '') end,
+			    invited_sign_in = $6
 			where email = $1
 			returning signin_epoch
-		`, email, sealed, *subject, safePersonName(name), stored == *subject)
+		`, email, sealed, *subject, safePersonName(name), stored == *subject, invited)
 	}
 	if err := signedIn.Scan(&epoch); err != nil {
 		return "", fmt.Errorf("record a sign-in: %w", err)
@@ -300,8 +324,8 @@ func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email st
 	var age, passkeyAge *time.Duration
 	membership := auth.PersonMembership{}
 	err := q.QueryRow(ctx, `select refresh_token, clock_timestamp() - confirmed_at, coalesce(sub, ''),
-		clock_timestamp() - passkey_confirmed_at
-		from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject, &passkeyAge)
+		clock_timestamp() - passkey_confirmed_at, invited_sign_in
+		from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject, &passkeyAge, &membership.InvitedSignIn)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.PersonMembership{}, false, nil
 	}
@@ -344,6 +368,57 @@ func (s *PgPeopleStore) ConfirmJudged(ctx context.Context, email string, judged 
 		return false, fmt.Errorf("confirm a person's membership: %w", err)
 	}
 	return true, nil
+}
+
+// Invited reads whether an invitation stands for email (access.Invited): an access list names it,
+// directly or through a group, or an admin registered it.
+func (s *PgPeopleStore) Invited(ctx context.Context, email string) (bool, error) {
+	return access.Invited(ctx, s.pool, email)
+}
+
+// SignInInvited records a Google sign-in that an invitation admits, as SignInSubject records one
+// the Workspace admits, in one transaction with the settlement of the person under that invitation
+// (signIn's invited). principal, where it is not nil, is bound as SignInSubjectPrincipal binds it,
+// and the answer is that binding's run. Its refusals are access's: access.ErrNotInvited, a
+// *access.MemberOwns for a full member who owns a project or a group and would become restricted,
+// and an *access.InvitationReadError.
+func (s *PgPeopleStore) SignInInvited(ctx context.Context, email, subject, refreshToken, name string, principal *auth.Principal) (string, error) {
+	return s.signIn(ctx, email, &subject, refreshToken, name, principal, true)
+}
+
+// ConfirmInvitedJudged confirms an invited sign-in, as ConfirmJudged confirms one, only while its
+// row still holds the sign-in judged was read from and an invitation still stands, both read in
+// one transaction under the row's lock. Where the row no longer holds that sign-in, it changes
+// nothing and answers neither. Where no invitation stands, it ends the sign-in as EndJudged does
+// (store.RevokeBrowserSessionsIn, then the refresh token and confirmation forgotten) and answers
+// ended. A failed read of the invitation changes nothing and returns its error.
+func (s *PgPeopleStore) ConfirmInvitedJudged(ctx context.Context, email string, judged auth.PersonMembership, refreshToken string) (confirmed, ended bool, err error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, false, fmt.Errorf("confirm an invited sign-in: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if stands, err := s.judgedStands(ctx, tx, email, judged); err != nil || !stands {
+		return false, false, err
+	}
+	invited, err := access.Invited(ctx, tx, email)
+	if err != nil {
+		return false, false, err
+	}
+	if !invited {
+		if err := store.RevokeBrowserSessionsIn(ctx, tx, email); err != nil {
+			return false, false, fmt.Errorf("end the sessions of a sign-in: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `update people set refresh_token = null, confirmed_at = null where email = $1`, email); err != nil {
+			return false, false, fmt.Errorf("end a person's membership: %w", err)
+		}
+	} else if _, err := tx.Exec(ctx, `update people set refresh_token = $2, confirmed_at = now() where email = $1`, email, s.seal.seal(email, refreshToken)); err != nil {
+		return false, false, fmt.Errorf("confirm an invited sign-in: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, false, fmt.Errorf("confirm an invited sign-in: %w", err)
+	}
+	return invited, !invited, nil
 }
 
 // End forgets email's refresh token and confirmation, keeping the person.

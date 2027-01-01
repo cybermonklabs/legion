@@ -219,6 +219,7 @@ var passkeyRefusals = []struct {
 	{identity.ErrWorkspaceAddress, apicode.WorkspaceAddress},
 	{identity.ErrInvitationsUnreadable, apicode.MembershipUnreadable},
 	{identity.ErrPasskeyMemberOwns, apicode.PasskeyMemberOwns},
+	{identity.ErrPasskeyFullMember, apicode.RestrictedMemberUnavailable},
 	{store.ErrPasskeyUnknown, apicode.PasskeyUnknown},
 	{store.ErrPasskeySignCount, apicode.PasskeySignCount},
 	{identity.ErrPasskeyCeremonyExpired, apicode.PasskeyCeremonyExpired},

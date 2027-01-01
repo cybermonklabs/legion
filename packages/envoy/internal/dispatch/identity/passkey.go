@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // The ceremony's refusals beside store's link, credential and replay refusals.
@@ -28,9 +29,12 @@ var (
 	ErrPasskeyRefused         = errors.New("the passkey ceremony's answer did not verify")
 	ErrPasskeyCeremonyExpired = errors.New("the passkey ceremony expired; start it again")
 	ErrWorkspaceAddress       = errors.New("a Workspace address signs in with Google alone")
-	ErrNotInvited             = errors.New("no project names this person directly")
+	ErrNotInvited             = errors.New("nothing invites this email: no access list names it, directly or through a group, and no admin registered it")
 	ErrInvitationsUnreadable  = errors.New("project access could not be read")
 	ErrPasskeyMemberOwns      = errors.New("transfer the projects or access groups you own before enrolling a passkey")
+	// ErrPasskeyFullMember refuses the passkey of a full member whom no admin registered, whom the
+	// invited sign-in would make restricted (access.ErrFullMemberStays).
+	ErrPasskeyFullMember = errors.New("a sign-in by invitation makes no full member a limited member; ask an administrator to register this email as a full member")
 )
 
 // PasskeyCeremonyTimeout bounds both WebAuthn ceremonies and their signed cookies.
@@ -99,7 +103,7 @@ func NewPasskeys(origins []string, pool *store.Pool, signIns PasskeySignIns, rul
 		}
 		parties[origin] = passkeyRelyingParty{party: party, refusal: err}
 	}
-	return &Passkeys{relyingParties: parties, pool: pool, store: store.NewPgPasskeys(pool), signIns: signIns, rule: rule, invited: access.Listed}, nil
+	return &Passkeys{relyingParties: parties, pool: pool, store: store.NewPgPasskeys(pool), signIns: signIns, rule: rule, invited: access.Invited}, nil
 }
 
 func newRelyingParty(origin string) (*webauthn.WebAuthn, error) {
@@ -145,11 +149,13 @@ func (p *Passkeys) SessionStands(ctx context.Context, email string, generation i
 }
 
 // WorkspaceAddress reports whether the domain rule admits email only through Workspace Google
-// sign-in. Under any other rule no address is the Workspace's.
+// sign-in: an address on the rule's domain, on one of its Workspace domains or on a subdomain of
+// either, as oidc.OnWorkspaceDomain reads an address. Under any other rule no address is the
+// Workspace's.
 func WorkspaceAddress(rule SignInRule, email string) bool {
 	domain, ok := rule.(DomainRule)
 	_, addressDomain, hasDomain := strings.Cut(fold.Login(email), "@")
-	return ok && hasDomain && addressDomain == domain.Domain
+	return ok && hasDomain && oidc.OnWorkspaceDomain(addressDomain, domain.workspace())
 }
 
 // WorkspaceAddress is WorkspaceAddress under the ceremonies' sign-in rule: the ceremonies, the

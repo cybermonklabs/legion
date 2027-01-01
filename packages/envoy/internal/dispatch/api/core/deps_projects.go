@@ -14,4 +14,8 @@ type ProjectsDeps struct {
 	ExclusionRosterReaders   map[string]string
 	WorkspaceAddress         func(email string) bool
 	PasskeyLinksAvailable    bool
+	// Outsider reports whether email is an outsider's: an address outside the Workspace under
+	// Google sign-in with a domain, whom a sign-in with no registration makes a restricted member,
+	// and the removal of whose full registration ends every login (access.RemoveRegistration).
+	Outsider func(email string) bool
 }

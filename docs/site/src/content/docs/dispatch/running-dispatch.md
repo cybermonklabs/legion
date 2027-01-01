@@ -151,7 +151,31 @@ start, naming what is wrong.
   `hd`, and they carry no group. A person signs in when their ID token's `hd` (the account's
   Workspace domain) is the domain and Google has verified their `email`; Dispatch names them by
   that email, lowercased. Anyone else reaches a page saying why: not in the domain, email not
-  verified, or no email. No AWS account is involved.
+  verified, no email, or not invited (below). No AWS account is involved.
+
+  With `DISPATCH_SIGNIN_INVITED=on`, an invited person outside the Workspace signs in with a Google
+  account of their own. The setting is off by default (envoy-infra's `gcp:Dispatch` input
+  `signInInvited` turns it on), and while it is off sign-in admits the Workspace alone, whatever an access list or a registration names; the next hourly confirmation
+  ends a sign-in an invitation admitted while it was on. An email is invited while a project's
+  access list names it, directly or through a group the list names, or while an administrator's
+  registration of it stands (`PUT /api/v2/members/{email}`, removed with
+  `DELETE /api/v2/members/{email}`). Owning a project invites nobody. Google must have verified the
+  email, and Dispatch binds the address to the Google account (its `sub`) that signs in. Only
+  somebody new becomes a restricted member: a person with no record yet is restricted from their
+  first sign-in, a person an administrator registered keeps the kind registered, and a full member
+  no administrator registered is refused ("a full member of Dispatch"), with nothing written, as is
+  their first passkey enrollment. The hourly confirmation reads the invitation again, and once the
+  last invitation goes it ends every session of the address. Only `hd` admits an address of the
+  Workspace: an address on `DISPATCH_SIGNIN_DOMAIN`, on a domain
+  `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` names, or on a subdomain of either, signs in through the
+  Workspace rule alone, invited or not.
+
+  When an administrator removes the full registration of a person outside the Workspace
+  (`DELETE /api/v2/members/{email}`), every login of theirs ends: each browser session, each
+  personal token, their agents' machine logins and each unused passkey link. They stay a full
+  member who can no longer sign in, not a restricted one, and only a new registration lets them in
+  again. The removal is refused while they own a project or an access group. The removal of a
+  Workspace colleague's registration ends no login.
 
   Set `DISPATCH_SIGNIN_DOMAIN` to the organization's **primary** domain: Google puts the primary
   domain in `hd` for every account of the organization, whichever domain its address is on. A
@@ -161,14 +185,17 @@ start, naming what is wrong.
 The Google client to create, in the Google Cloud console of the organization whose Workspace it
 is, is a **web application** OAuth client with `<DISPATCH_SERVER_URL>/auth/callback` as an
 authorized redirect URI, and `<address>/auth/callback` for each served address ([More than one address](#more-than-one-address)).
-Set its OAuth consent screen's user type to **Internal**, so that only the
-organization's own accounts can complete the sign-in at Google. Google accepts an `https` redirect
+Set its OAuth consent screen's user type to **External**, so that an invited person's own Google
+account can complete the sign-in at Google; Dispatch's own check decides who is admitted. With
+**Internal**, only the organization's accounts get past Google, and no invited person can sign in.
+Google accepts an `https` redirect
 whose host ends in a public suffix, or plain `http` to a loopback address such as
 `http://127.0.0.1:8766/auth/callback` for a server on your own machine. Its client ID and secret
 are `DISPATCH_SIGNIN_CLIENT_ID` and `DISPATCH_SIGNIN_CLIENT_SECRET`. Dispatch asks Google for
 offline access, with consent on every sign-in, so each sign-in returns the refresh token Dispatch
-confirms the person with, and names the domain to Google's account chooser as a hint; the check
-that admits a person is Dispatch's own.
+confirms the person with. It names no domain to Google's account chooser (no `hd` hint), so an
+invited person can choose an account outside the Workspace; the check that admits a person is
+Dispatch's own.
 
 Either way, Dispatch keeps the issuer's refresh token, sealed, and confirms the person with it at
 least hourly: the first request after the hour refreshes the sign-in and applies the same rule to

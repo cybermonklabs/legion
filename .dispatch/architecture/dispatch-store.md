@@ -12,6 +12,7 @@ depends_on:
   dispatch-model: build
   dispatch-platform: build
   dispatch-pmdoc: build
+  dispatch-projects: build
   dispatch-text: build
   dispatch-versions: build
   envoy: build

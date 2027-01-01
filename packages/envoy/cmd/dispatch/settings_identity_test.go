@@ -236,8 +236,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			entries := clocktest.New(time.Now())
 			handler := signInRouterOn(t, boot, people, identity.NewCache(entries))
 			location, err := url.Parse(startSignIn(t, handler).Header().Get("Location"))
-			if err != nil || location.Query().Get("hd") != "example.com" || location.Query().Get("access_type") != "offline" {
-				t.Errorf("DISPATCH_SIGNIN_DOMAIN=example.com: GET /auth/start redirected to %v (%v), want hd example.com with offline access", location, err)
+			if err != nil || location.Query().Has("hd") || location.Query().Get("access_type") != "offline" || location.Query().Get("prompt") != "consent" {
+				t.Errorf("DISPATCH_SIGNIN_DOMAIN=example.com: GET /auth/start redirected to %v (%v), want offline access with consent and no hd", location, err)
 			}
 			member := googleSignIn(t, handler, pool, "example.com")
 			if member.Code != http.StatusFound || !sessionCookieSet(member) {
@@ -260,17 +260,29 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": func(t *testing.T) {
 		t.Parallel()
-		domains := map[string]string{"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": "example.net,example.org"}
-		without, err := resolveBootConfig(envGetter(googleSignInEnvironment(nil)))
-		if err != nil {
-			t.Fatalf("Google sign-in: %v", err)
-		}
-		with, err := resolveBootConfig(envGetter(googleSignInEnvironment(domains)))
+		domains := map[string]string{"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": " example.net, example.org"}
+		boot, err := resolveBootConfig(envGetter(googleSignInEnvironment(domains)))
 		if err != nil {
 			t.Fatalf("Google sign-in with DISPATCH_SIGNIN_WORKSPACE_DOMAINS: %v", err)
 		}
-		if !reflect.DeepEqual(with, without) {
-			t.Errorf("DISPATCH_SIGNIN_WORKSPACE_DOMAINS changed the boot configuration:\n%+v\nwant\n%+v", with, without)
+		if !reflect.DeepEqual(boot.SignInWorkspaceDomains, []string{"example.net", "example.org"}) {
+			t.Errorf("SignInWorkspaceDomains = %q, want both entries trimmed", boot.SignInWorkspaceDomains)
+		}
+		rule, ok := appContextOptions(boot, routes.AppContextOptions{}).SignInRule.(identity.DomainRule)
+		if !ok || rule.Domain != "example.com" || !reflect.DeepEqual(rule.WorkspaceDomains, boot.SignInWorkspaceDomains) {
+			t.Fatalf("the router's sign-in rule is %#v, want the domain rule of example.com with both Workspace domains", rule)
+		}
+		for address, workspace := range map[string]bool{
+			"person@example.com": true, "person@example.net": true, "person@eng.example.org": true,
+			"person@Example.ORG": true, "person@example.org.partner.example": false, "person@partner.example": false,
+		} {
+			if got := identity.WorkspaceAddress(rule, address); got != workspace {
+				t.Errorf("the router's rule reads %s as an address of the Workspace: %t, want %t", address, got, workspace)
+			}
+		}
+		refused := googleSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": "example.net,Example.org"})
+		if _, err := resolveBootConfig(envGetter(refused)); err == nil || !strings.Contains(err.Error(), "DISPATCH_SIGNIN_WORKSPACE_DOMAINS entry 2 of 2") || strings.Contains(err.Error(), "Example.org") {
+			t.Errorf("DISPATCH_SIGNIN_WORKSPACE_DOMAINS=example.net,Example.org: err = %v, want a refusal naming entry 2 of 2 and not its value", err)
 		}
 		google := googleSignInEnvironment(domains)
 		requireConfigCheck(t, google, 0, "config check: OK")
@@ -278,6 +290,28 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if out := releaseResult(t, google, 1, "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "migrate"); strings.Contains(out, "DISPATCH_SIGNIN_WORKSPACE_DOMAINS") {
 			t.Errorf("migrate refused DISPATCH_SIGNIN_WORKSPACE_DOMAINS:\n%s", out)
 		}
+	},
+	"DISPATCH_SIGNIN_INVITED": func(t *testing.T) {
+		t.Parallel()
+		const name = "DISPATCH_SIGNIN_INVITED"
+		for value, want := range map[string]bool{"": false, "on": true, " on ": true} {
+			boot, err := resolveBootConfig(envGetter(googleSignInEnvironment(map[string]string{name: value})))
+			if err != nil {
+				t.Fatalf("Google sign-in with %s=%q: %v", name, value, err)
+			}
+			rule, ok := appContextOptions(boot, routes.AppContextOptions{}).SignInRule.(identity.DomainRule)
+			if !ok || rule.InvitedSignIn != want {
+				t.Errorf("%s=%q: the router's sign-in rule is %#v, want the domain rule with InvitedSignIn %t", name, value, rule, want)
+			}
+		}
+		if _, err := resolveBootConfig(envGetter(googleSignInEnvironment(map[string]string{name: "1"}))); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s=1: err = %v, want a refusal naming it", name, err)
+		}
+		group := signInEnvironment(map[string]string{name: "on"})
+		if _, err := resolveBootConfig(envGetter(group)); err == nil || !strings.Contains(err.Error(), name+"=on needs Google sign-in") {
+			t.Errorf("%s=on beside a Cognito group: err = %v, want a conflict naming it", name, err)
+		}
+		requireConfigCheck(t, googleSignInEnvironment(map[string]string{name: "on"}), 0, "config check: OK")
 	},
 	"DISPATCH_IDENTITY_HEADER_TRUSTED": func(t *testing.T) {
 		for _, value := range []string{"", "true"} {

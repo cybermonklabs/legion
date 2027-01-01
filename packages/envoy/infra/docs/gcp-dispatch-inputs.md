@@ -377,8 +377,8 @@ and the app's `DISPATCH_SERVER_URL`. With Google sign-in its host must be one Go
 [redirect URI](https://developers.google.com/identity/protocols/oauth2/web-server), and the Google
 client lists `<publicOrigin>/auth/callback`.
 Without the tailnet group the component builds what the sandbox builds, requires `natsInCluster`,
-and refuses `frontDoorReplicas` and `frontDoorPdbMinAvailable`. It still takes the sign-in group and
-`signInWorkspaceDomains`.
+and refuses `frontDoorReplicas` and `frontDoorPdbMinAvailable`. It still takes the sign-in group,
+`signInWorkspaceDomains` and `signInInvited`.
 `allowedNamespaces` is optional there: the entrance forwards to the app's Service `<hostname>` on port 8766, or straight to the app's pods, labelled `app=<hostname>`, through a network endpoint group of that Service.
 
 Beside the tailnet group, `publicOrigin` is the canonical address too, and the front door's name, `https://<hostname>.<tailnetDnsName>`, is a served address, the first entry of `DISPATCH_SERVED_ORIGINS`.
@@ -468,7 +468,7 @@ is refused without echoing it. It needs `publicOrigin`, the origin that load bal
 token's `hd` claim to.
 The component refuses it beside the tailnet inputs, since the front door would serve Dispatch at its tailnet name too, where no request carries IAP's signed header.
 It refuses `signInClientId`, `signInClientSecret`, `signInClientSecretName`,
-`signInClientSecretKey` and `signInWorkspaceDomains`, since IAP signs a
+`signInClientSecretKey`, `signInWorkspaceDomains` and `signInInvited`, since IAP signs a
 person in and a browser reaches Dispatch through it alone. It renders `DISPATCH_IDENTITY=iap`,
 `DISPATCH_IAP_AUDIENCE=<iapAudience>` and `DISPATCH_SIGNIN_DOMAIN=<signInDomain>` on the app's
 container, in the place the sign-in variables hold, right before `DISPATCH_SERVER_URL`, and no
@@ -486,13 +486,12 @@ without a header IAP signed for `iapAudience` is refused by that check, and noth
 app refuses it first. Keep `allowedNamespaces` to the namespaces whose pods call Dispatch, and
 `loadBalancerSourceRanges` to the load balancer's own ranges; a `/0` range is refused.
 
-The component refuses `outsideOrigin`, `signInOutside` and `signInPasskey`; remove them from
-existing stacks.
-
 `signInWorkspaceDomains`, unset by default, lists the other domains the Google Workspace owns
 beside `signInDomain`. It renders `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` on the app's container, the
-entries comma-joined in the order given, right after `DISPATCH_SIGNIN_DOMAIN`. `envoy-dispatch`
-reads none of it, and its `config check` and `migrate` commands accept it. The setting belongs to
+entries comma-joined in the order given, right after `DISPATCH_SIGNIN_DOMAIN`. Under Google
+sign-in with a domain, `envoy-dispatch` counts an address on `signInDomain`, on one of these
+domains or on a subdomain of either as the Workspace's: only an ID token whose `hd` is
+`signInDomain` signs such an address in, and no invitation admits it. The setting belongs to
 Google sign-in, so the input needs the sign-in group, though it is not in that group. It is
 refused without that group, with the clause naming each sign-in input still unset; the sandbox
 and `iapAudience` refuse it by name. Each entry must be, once trimmed of surrounding whitespace,
@@ -503,6 +502,18 @@ or more, each of at most 63 characters, at most 253 characters in all
 and refuses). The entries render trimmed. An empty entry, or any other, is refused naming its
 index. With it unset the component renders exactly what it rendered before it existed. An
 `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
+
+`signInInvited`, `false` by default, lets Google sign-in with a domain admit a person outside the
+Workspace whom a project owner or an administrator invited, with a Google account of their own.
+True renders `DISPATCH_SIGNIN_INVITED=on` on the app's container, right after
+`DISPATCH_SIGNIN_WORKSPACE_DOMAINS`, or right after `DISPATCH_SIGNIN_DOMAIN` where that is unset;
+false renders no `DISPATCH_SIGNIN_INVITED`, and Dispatch then signs in exactly the Workspace's
+accounts. [Signing people in](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#signing-people-in)
+says whom the setting admits. It belongs to Google sign-in with a domain, so true needs the
+sign-in group and is refused without it, with the clause naming each sign-in input still unset;
+the sandbox, `iapAudience` and `clusterOnly` refuse it by name. Its `envoyImage` must be built
+from a cybermonklabs/legion `main` commit whose `envoy-dispatch` reads the setting: an older one
+ignores it and admits no invited person.
 
 ### PostgreSQL version and extension
 
@@ -1720,10 +1731,11 @@ a `preStopSeconds` below 1, a `terminationGracePeriodSeconds` under `preStopSeco
 a `migrateDeadlineSeconds` below 120, above 9,223,372,036 or without `migrateStep`,
 a `loadBalancerSourceRanges` or `networkEndpointGroupName` beside the tailnet inputs,
 an `iapAudience` without `publicOrigin` or `signInDomain` or beside
-`signInClientId`, `signInClientSecret`, `signInClientSecretName`, `signInClientSecretKey` or
-`signInWorkspaceDomains`, and, once it resolves, an
+`signInClientId`, `signInClientSecret`, `signInClientSecretName`, `signInClientSecretKey`,
+`signInWorkspaceDomains` or `signInInvited`, and, once it resolves, an
 `iapAudience` of another form than a backend service's, a `signInWorkspaceDomains` without the
-sign-in inputs or with an entry its paragraph's rule refuses, an
+sign-in inputs or with an entry its paragraph's rule refuses, a `signInInvited` without the
+sign-in inputs, an
 `appClientId`, `appId`, `appPrivateKeySecretName` or `appPrivateKeySecretKey` set without the
 others (each missing input named), an `appId` that is not digits or is outside 1 to
 9223372036854775807 (Dispatch reads it as an int64), an

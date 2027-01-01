@@ -142,9 +142,7 @@ type DispatchArgs struct {
 	SignInClientSecretKey     string             `pulumi:"signInClientSecretKey,optional"`
 	SignInDomain              string             `pulumi:"signInDomain,optional"`
 	SignInWorkspaceDomains    []string           `pulumi:"signInWorkspaceDomains,optional"`
-	OutsideOrigin             *string            `pulumi:"outsideOrigin,optional"`
-	SignInOutside             *bool              `pulumi:"signInOutside,optional"`
-	SignInPasskey             *bool              `pulumi:"signInPasskey,optional"`
+	SignInInvited             bool               `pulumi:"signInInvited,optional"`
 	MigrateStep               bool               `pulumi:"migrateStep,optional"`
 	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
@@ -781,6 +779,7 @@ type dispatchSettings struct {
 	images                                      struct{ envoy, tailscale, proxy, tools string }
 	signIn                                      struct{ clientID, domain string }
 	signInWorkspaceDomains                      []string
+	signInInvited                               bool
 	migrateStep                                 bool
 	migrateDeadlineSeconds                      int
 	parentStatusRuleProjects                    []string
@@ -1216,6 +1215,7 @@ func dispatchDatabaseInputs(args *DispatchArgs) []dispatchInput {
 func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 	return slices.Concat(dispatchTailnetInputs(args, true), dispatchSignInInputs(args), []dispatchInput{
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
+		{"signInInvited", args.SignInInvited},
 		{"migrateStep", args.MigrateStep},
 		{"migrateDeadlineSeconds", args.MigrateDeadlineSeconds != nil},
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
@@ -1420,6 +1420,9 @@ func refuseDispatchSandbox(args *DispatchArgs, signInGroup []dispatchInput) erro
 	if len(args.SignInWorkspaceDomains) > 0 {
 		return core.InputErrorf("signInWorkspaceDomains", dispatchSandboxSignInRefusal, "signInWorkspaceDomains", "signInWorkspaceDomains")
 	}
+	if args.SignInInvited {
+		return core.InputErrorf("signInInvited", dispatchSandboxSignInRefusal, "signInInvited", "signInInvited")
+	}
 	if err := refuseDispatchWithoutFrontDoor(args); err != nil {
 		return err
 	}
@@ -1562,6 +1565,9 @@ func refuseDispatchIAP(args *DispatchArgs) error {
 	}
 	if len(args.SignInWorkspaceDomains) > 0 {
 		return core.InputErrorf("signInWorkspaceDomains", signIn, "signInWorkspaceDomains", "signInWorkspaceDomains")
+	}
+	if args.SignInInvited {
+		return core.InputErrorf("signInInvited", signIn, "signInInvited", "signInInvited")
 	}
 	if !dispatchDomainName(args.SignInDomain) {
 		return core.InputErrorf("signInDomain", "signInDomain %q must be a lowercase DNS name with iapAudience: the Workspace domain whose accounts may use Dispatch, which Dispatch holds IAP's signed header's hd claim to and refuses to boot without", args.SignInDomain)
@@ -1930,15 +1936,6 @@ func newDispatchClusterOnlySettings(args *DispatchArgs) (dispatchSettings, error
 }
 
 func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
-	for _, in := range []dispatchInput{
-		{"signInOutside", args.SignInOutside != nil},
-		{"signInPasskey", args.SignInPasskey != nil},
-		{"outsideOrigin", args.OutsideOrigin != nil},
-	} {
-		if in.set {
-			return dispatchSettings{}, core.InputErrorf(in.input, "%s was removed: the Dispatch server never read the setting", in.input)
-		}
-	}
 	if input, ok := dispatchSeededInput(args); ok {
 		name, _, _ := strings.Cut(input, "[")
 		return dispatchSettings{}, core.InputErrorf(name, "%w", core.SeedRefusal(input))
@@ -2030,6 +2027,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 	} else if len(args.SignInWorkspaceDomains) > 0 {
 		return dispatchSettings{}, core.InputErrorf("signInWorkspaceDomains", "signInWorkspaceDomains needs browser sign-in: it names the other domains of the Google Workspace that signInDomain names, which Dispatch reads only with Google sign-in; set the sign-in inputs, or unset signInWorkspaceDomains%s",
+			dispatchGroupClause("sign-in", signInGroup))
+	} else if args.SignInInvited {
+		return dispatchSettings{}, core.InputErrorf("signInInvited", "signInInvited needs Google sign-in with a domain: it lets that sign-in admit an invited person outside the Workspace that signInDomain names, and Dispatch refuses DISPATCH_SIGNIN_INVITED beside any other sign-in; set the sign-in inputs, or unset signInInvited%s",
 			dispatchGroupClause("sign-in", signInGroup))
 	}
 	if err := refuseDispatchTrustedProxyRanges(args); err != nil {
@@ -2278,6 +2278,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			s.signInWorkspaceDomains[i] = strings.TrimSpace(domain)
 		}
 	}
+	s.signInInvited = args.SignInInvited
 	s.publicOrigin = publicOrigin
 	s.servedOrigins = servedOrigins
 	s.formerOrigins = formerOrigins

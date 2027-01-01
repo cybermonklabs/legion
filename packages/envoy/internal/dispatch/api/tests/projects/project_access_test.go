@@ -980,7 +980,222 @@ func TestAnAdminListsARestrictedMemberAndMakesThemFull(t *testing.T) {
 	if kind := kindOf("/api/v2/me"); kind != "full" {
 		t.Errorf("/api/v2/me answers member_kind %q for the person made full again, want full", kind)
 	}
-	apitest.WantAccess(t, "a person nobody signed in as", mark(apitest.AccessAdmin, "nobody@example.com", "full"), http.StatusNotFound, apicode.MemberNotFound)
+	registered := mark(apitest.AccessAdmin, "nobody@example.com", "full")
+	apitest.WantAccess(t, "the administrator registers a person nobody signed in as", registered, http.StatusOK, apicode.Code{})
+	if member := apitest.DecodeBody[model.Member](t, registered); member != (model.Member{Email: "nobody@example.com", MemberKind: "full"}) {
+		t.Errorf("the registration of a new email answers %+v, want nobody@example.com full", member)
+	}
+}
+
+// An administrator removes a registration (DELETE /api/v2/members/{email}). The removal of an
+// outside person's full registration ends every login of theirs: their browser sessions, with their
+// refresh token and confirmation, each personal token, their agents' machine logins and each unused
+// passkey link. They stay a full member whom no invitation signs in: while a list still names them,
+// an invited sign-in's settlement refuses them (access.ErrFullMemberStays) until an administrator
+// registers them again. A colleague's removal ends no login: a colleague no sign-in stamped goes
+// with the registration, and a stamped one stays, full and unregistered. A removal that would leave
+// an owner with no kind, or an outside owner with no login, changes nothing.
+func TestAnAdminRemovesARegistration(t *testing.T) {
+	t.Parallel()
+	const (
+		outside, outsideOwner = "outside@elsewhere.example", "owner@elsewhere.example"
+		fresh, stamped, owner = "fresh@example.com", "stamped@example.com", "owner2@example.com"
+	)
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{ProjectsTestOptions: testserver.ProjectsTestOptions{
+		PasskeyLinksAvailable: true,
+		Outsider:              func(email string) bool { return strings.HasSuffix(email, "@elsewhere.example") },
+	}})
+	ctx := context.Background()
+	register := func(email string) {
+		t.Helper()
+		apitest.WantAccess(t, "register "+email, f.Send(t, http.MethodPut, "/api/v2/members/"+email, map[string]any{"member_kind": "full"}, apitest.AccessAdmin),
+			http.StatusOK, apicode.Code{})
+	}
+	remove := func(login, email string) *httptest.ResponseRecorder {
+		return f.Send(t, http.MethodDelete, "/api/v2/members/"+email, nil, login)
+	}
+	type row struct {
+		kind                  string
+		registered, signedOut bool
+	}
+	read := func(email string) (row, bool) {
+		t.Helper()
+		var got row
+		err := f.Database.Pool.QueryRow(ctx, `select member_kind, registered_at is not null, refresh_token is null and confirmed_at is null from people where email = $1`, email).
+			Scan(&got.kind, &got.registered, &got.signedOut)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return row{}, false
+		}
+		if err != nil {
+			t.Fatalf("read %s: %v", email, err)
+		}
+		return got, true
+	}
+	type answer struct {
+		Email       string  `json:"email"`
+		MemberKind  *string `json:"member_kind"`
+		LoginsEnded bool    `json:"logins_ended"`
+	}
+	generation := func(email string) int64 {
+		t.Helper()
+		var got int64
+		if err := f.Database.Pool.QueryRow(ctx, `select coalesce((select generation from user_sessions where login = $1), 0)`, email).Scan(&got); err != nil {
+			t.Fatalf("read the session generation of %s: %v", email, err)
+		}
+		return got
+	}
+	signIn := func(email string) {
+		t.Helper()
+		apitest.SeedExec(t, f.Database, "sign "+email+" in", `update people set last_request_at = now(), refresh_token = 'a sealed refresh token', confirmed_at = now() where email = $1`, email)
+		apitest.SeedExec(t, f.Database, "give "+email+" a browser session", `insert into user_sessions (login, generation) values ($1, 3)`, email)
+	}
+	mint := func(email string, scope string) string {
+		t.Helper()
+		minted := f.Send(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": "a " + scope + " token", "scopes": []string{scope}}, email)
+		apitest.WantAccess(t, email+" mints a "+scope+" token", minted, http.StatusCreated, apicode.Code{})
+		return apitest.DecodeBody[struct {
+			Token string `json:"token"`
+		}](t, minted).Token
+	}
+	count := func(what, query string, args ...any) int {
+		t.Helper()
+		var got int
+		if err := f.Database.Pool.QueryRow(ctx, query, args...).Scan(&got); err != nil {
+			t.Fatalf("count %s: %v", what, err)
+		}
+		return got
+	}
+	settle := func(email string) error {
+		t.Helper()
+		tx, err := f.Database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		invited, err := access.PrepareInvitedMember(ctx, tx, email, nil)
+		if err == nil && !invited {
+			t.Fatalf("the settlement of %s's invited sign-in found no invitation, want the access list's", email)
+		}
+		return err
+	}
+
+	register(outside)
+	apitest.WantAccess(t, "a full member removes a registration", remove(apitest.AccessOwner, outside), http.StatusForbidden, apicode.AdminRequired)
+	apitest.WantAccess(t, "an email no row holds", remove(apitest.AccessAdmin, "nobody@example.com"), http.StatusNotFound, apicode.MemberNotFound)
+	apitest.WantAccess(t, "a member no administrator registered", remove(apitest.AccessAdmin, apitest.AccessFull), http.StatusNotFound, apicode.MemberNotFound)
+	apitest.WantAccess(t, "an email that names nobody", remove(apitest.AccessAdmin, "no-email"), http.StatusBadRequest, apicode.MemberInput)
+	if got, ok := read(apitest.AccessFull); !ok || got != (row{kind: "full", signedOut: true}) {
+		t.Errorf("the member no administrator registered reads %+v (%t) after the refused removal, want full and unregistered", got, ok)
+	}
+
+	// The outside person signed in, listed on SHARED, with a session, two tokens and an unused link.
+	f.Project(t, "SHARED")
+	apitest.WantAccess(t, "the owner lists the outside person on SHARED", f.Send(t, http.MethodPut,
+		"/api/v2/projects/SHARED/access/persons/"+outside, nil, apitest.AccessOwner), http.StatusOK, apicode.Code{})
+	signIn(outside)
+	personal, reading := mint(outside, model.ScopePerson), mint(outside, model.ScopeRead)
+	for _, token := range []string{personal, reading} {
+		if me := apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v2/me", nil, token); me.Code != http.StatusOK {
+			t.Fatalf("the outside person's token before the removal: %d %.300s, want 200", me.Code, me.Body.String())
+		}
+	}
+	apitest.WantAccess(t, "mint the outside person's link", f.Send(t, http.MethodPost, "/api/v2/members/"+outside+"/passkey-links", nil, apitest.AccessAdmin),
+		http.StatusCreated, apicode.Code{})
+	ended := remove(apitest.AccessAdmin, outside)
+	apitest.WantAccess(t, "the administrator removes the outside person's full registration", ended, http.StatusOK, apicode.Code{})
+	if got := apitest.DecodeBody[answer](t, ended); got.Email != outside || got.MemberKind == nil || *got.MemberKind != "full" || !got.LoginsEnded {
+		t.Errorf("the removal answers %s %v, logins ended %t; want %s full with every login ended", got.Email, got.MemberKind, got.LoginsEnded, outside)
+	}
+	if got, ok := read(outside); !ok || got != (row{kind: "full", signedOut: true}) {
+		t.Errorf("the outside person reads %+v (%t), want full, unregistered, and no refresh token or confirmation", got, ok)
+	}
+	if got := generation(outside); got != 4 {
+		t.Errorf("the outside person's session generation is %d after the removal, want 4: each browser session of theirs ended", got)
+	}
+	for _, token := range []string{personal, reading} {
+		if me := apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v2/me", nil, token); me.Code != http.StatusUnauthorized {
+			t.Errorf("the outside person's token after the removal: %d %.300s, want 401", me.Code, me.Body.String())
+		}
+	}
+	if live := count("live tokens", `select (select count(*) from agent_tokens where owner = $1 and (revoked_at is null or revoked_by <> $2))
+		+ (select count(*) from agent_read_tokens where owner = $1 and (revoked_at is null or revoked_by <> $2))`, outside, apitest.AccessAdmin); live != 0 {
+		t.Errorf("%d tokens of the outside person stand, or name another revoker, after the removal; want each revoked by %s", live, apitest.AccessAdmin)
+	}
+	if owed := count("machine-login revocations", `select count(*) from machine_login_revocations where email = $1`, outside); owed != 1 {
+		t.Errorf("%d revocations of the outside person's machine logins are owed after the removal, want 1", owed)
+	}
+	if open := count("unused links", `select count(*) from passkey_links where email = $1 and used_at is null and not withdrawn`, outside); open != 0 {
+		t.Errorf("%d unused links of the outside person stand after the removal, want none though SHARED lists them", open)
+	}
+	if err := settle(outside); !errors.Is(err, access.ErrFullMemberStays) {
+		t.Errorf("the outside person's invited sign-in after the removal settles with %v, want access.ErrFullMemberStays: they become no restricted member", err)
+	}
+	register(outside)
+	if err := settle(outside); err != nil {
+		t.Errorf("the outside person's invited sign-in once registered again settles with %v, want nil", err)
+	}
+
+	// A colleague no sign-in stamped goes with the registration.
+	register(fresh)
+	gone := remove(apitest.AccessAdmin, fresh)
+	apitest.WantAccess(t, "the administrator removes an unstamped registration", gone, http.StatusOK, apicode.Code{})
+	if got := apitest.DecodeBody[answer](t, gone); got.Email != fresh || got.MemberKind != nil || got.LoginsEnded {
+		t.Errorf("the removal answers %s %v, logins ended %t; want %s with a null member_kind and no login ended", got.Email, got.MemberKind, got.LoginsEnded, fresh)
+	}
+	if got, ok := read(fresh); ok {
+		t.Errorf("the unstamped colleague's row stays as %+v, want it gone", got)
+	}
+	apitest.WantAccess(t, "a second removal", remove(apitest.AccessAdmin, fresh), http.StatusNotFound, apicode.MemberNotFound)
+
+	// A stamped colleague stays, full and unregistered, and keeps every login.
+	register(stamped)
+	signIn(stamped)
+	kept := mint(stamped, model.ScopePerson)
+	removed := remove(apitest.AccessAdmin, stamped)
+	apitest.WantAccess(t, "the administrator removes a stamped colleague's registration", removed, http.StatusOK, apicode.Code{})
+	if got := apitest.DecodeBody[answer](t, removed); got.Email != stamped || got.MemberKind == nil || *got.MemberKind != "full" || got.LoginsEnded {
+		t.Errorf("the removal answers %s %v, logins ended %t; want %s full with no login ended", got.Email, got.MemberKind, got.LoginsEnded, stamped)
+	}
+	if got, ok := read(stamped); !ok || got != (row{kind: "full"}) {
+		t.Errorf("the stamped colleague reads %+v (%t), want full, unregistered and still signed in", got, ok)
+	}
+	if got := generation(stamped); got != 3 {
+		t.Errorf("the stamped colleague's session generation is %d after the removal, want 3 as before", got)
+	}
+	if me := apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v2/me", nil, kept); me.Code != http.StatusOK {
+		t.Errorf("the stamped colleague's token after the removal: %d %.300s, want 200", me.Code, me.Body.String())
+	}
+	if owed := count("machine-login revocations", `select count(*) from machine_login_revocations where email = $1`, stamped); owed != 0 {
+		t.Errorf("%d revocations of the colleague's machine logins are owed after the removal, want none", owed)
+	}
+
+	// An unstamped colleague who owns a project would go with no kind, and a signed-in outside owner
+	// would own it with no login, so either removal changes nothing.
+	f.Project(t, "OWNED")
+	f.Project(t, "OUTSIDE")
+	give := func(key, email string) {
+		t.Helper()
+		apitest.AccessWrite(t, f.Database, "give "+key+" to "+email, func(tx pgx.Tx) error {
+			_, _, err := access.SetOwner(ctx, tx, f.Deps.Events, key, email, model.Actor{Kind: "user", ID: apitest.AccessAdmin})
+			return err
+		})
+	}
+	register(owner)
+	give("OWNED", owner)
+	apitest.WantAccess(t, "the removal of an unstamped colleague owner's registration", remove(apitest.AccessAdmin, owner), http.StatusConflict, apicode.MemberOwns)
+	if got, ok := read(owner); !ok || got != (row{kind: "full", registered: true, signedOut: true}) {
+		t.Errorf("the owner reads %+v (%t) after the refused removal, want full and registered", got, ok)
+	}
+	register(outsideOwner)
+	signIn(outsideOwner)
+	give("OUTSIDE", outsideOwner)
+	apitest.WantAccess(t, "the removal of an outside owner's full registration", remove(apitest.AccessAdmin, outsideOwner), http.StatusConflict, apicode.MemberOwns)
+	if got, ok := read(outsideOwner); !ok || got != (row{kind: "full", registered: true}) {
+		t.Errorf("the outside owner reads %+v (%t) after the refused removal, want full, registered and still signed in", got, ok)
+	}
+	if got := generation(outsideOwner); got != 3 {
+		t.Errorf("the outside owner's session generation is %d after the refused removal, want 3 as before", got)
+	}
 }
 
 // A restricted member's token lists the projects it reads, each one they see, and reads one of them
