@@ -6,6 +6,7 @@ import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import {
   FILE_MOST_BYTES,
   FileTooLargeError,
+  fileReadCause,
   fileReadReason,
   NotARegularFileError,
   readBoundedFile,
@@ -73,11 +74,15 @@ async function readSignIn(path: string): Promise<SignInRecord> {
     text = (await readBoundedFile(path)).toString("utf8");
   } catch (error) {
     if (error instanceof NotARegularFileError || readErrorCode(error) === "EISDIR") {
-      throw new Error(`a sign-in in ${SIGNIN_STORE_NAMED} is not a regular file`);
+      throw new Error(
+        `a sign-in in ${SIGNIN_STORE_NAMED} is not a regular file`,
+        fileReadCause(error)
+      );
     }
     if (error instanceof FileTooLargeError) {
       throw new Error(
-        `a sign-in in ${SIGNIN_STORE_NAMED} is over ${FILE_MOST_BYTES} bytes, many times a sign-in's size`
+        `a sign-in in ${SIGNIN_STORE_NAMED} is over ${FILE_MOST_BYTES} bytes, many times a sign-in's size`,
+        { cause: error }
       );
     }
     throw new Error(`read the sign-in at ${path}: ${messageOf(error)}`, { cause: error });
@@ -209,8 +214,8 @@ async function signInSettings(
 }
 
 export class SignInClientError extends SettingError {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "SignInClientError";
   }
 }
@@ -228,7 +233,8 @@ export async function signInFlow(env: Environment): Promise<SignInFlow | undefin
     secret = (await readBoundedFile(secretFile)).toString("utf8");
   } catch (error) {
     throw new SignInClientError(
-      `read the sign-in client's secret: ${SIGNIN_CLIENT_SECRET_FILE_VAR} names a file that could not be read (${fileReadReason(error)})`
+      `read the sign-in client's secret: ${SIGNIN_CLIENT_SECRET_FILE_VAR} names a file that could not be read (${fileReadReason(error)})`,
+      fileReadCause(error)
     );
   }
   if (issuer !== "" && !isHttpUrl(issuer))
