@@ -393,16 +393,11 @@ export interface UntoldStopsHost extends UntoldWithdrawalsHost {
 
 export function untoldStops(host: UntoldStopsHost): () => Promise<void> {
   const openedAt = host.now();
+  const isUntold = ({ isWithdrawn, recordedAt, person }: Omit<UntoldStop, "key">): boolean =>
+    !isWithdrawn || recordedAt < openedAt || host.wasUnnamed(person);
   const untold = async (): Promise<readonly UntoldStop[]> => {
     const view = await host.view().catch(() => undefined);
-    return view === undefined
-      ? []
-      : savedStops(
-          view,
-          host.now(),
-          ({ isWithdrawn, recordedAt, person }) =>
-            !isWithdrawn || recordedAt < openedAt || host.wasUnnamed(person)
-        );
+    return view === undefined ? [] : savedStops(view, host.now(), isUntold);
   };
   return tellInTurn(host, untold, ({ isWithdrawn }, body, isRetried) =>
     isWithdrawn ? withdrawalNotice(host, body, isRetried) : host.notKnown
