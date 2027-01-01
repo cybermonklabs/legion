@@ -217,7 +217,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	// nothing else records a pull request, so no step of this run is left to refuse them.
 
 	p.board.place("FP-98", "in_progress", "", false)
-	p.move(15, "todo", "FP-98")
+	p.move(15, "todo")
 	var named api.State
 	p.waitState("Legion names FP-98 as the blocker of FP-15, which waits in line", func(state api.State) bool {
 		named = state
