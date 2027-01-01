@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -138,4 +140,25 @@ func TestWindowTextChoosesTheTextAndTheBlocksOfADocumentsWindows(t *testing.T) {
 			}
 		})
 	}
+}
+
+func retypeLastParagraph(t *testing.T, service *Service, document string, id func(first *pmdoc.Node) string) {
+	t.Helper()
+	peer := newRoomPeer(t, service, document, 1, reuseAlice, nil)
+	tree, err := treeOf(peer.doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	typed, err := pmdoc.Parse("Last paragraph.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	typed.Children[0].SetID(id(tree.Children[0]))
+	tree.Children = append(tree.Children[:len(tree.Children)-1], typed.Children...)
+	var updateErr error
+	peer.send(func(txn *crdt.Transaction) { updateErr = pmdoc.Update(txn, peer.fragment, tree) })
+	if updateErr != nil {
+		t.Fatal(updateErr)
+	}
+	waitForLandedAppends(t, service, document)
 }

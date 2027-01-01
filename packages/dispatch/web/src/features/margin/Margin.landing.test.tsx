@@ -26,6 +26,7 @@ import {
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
+import { sentRequest } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import { requireEventReload } from "../../api/event-compatibility";
 import { issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
@@ -2025,3 +2026,112 @@ for (const { title, transition } of [
     }
   });
 }
+
+const specPath = buildIssuePath({ key: issue.key, kind: "artifact", slug: "spec" });
+const requirementPath = `${specPath}#b-r3`;
+const refusedReplyWords = "Keep this refused reply";
+
+async function specWithRefusedReply(path: string, read: Promise<Comment[]> | undefined) {
+  const storageKey = "dispatch.issue.page:alice";
+  const stored = window.localStorage.getItem(storageKey);
+  window.localStorage.setItem(storageKey, "outline");
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const scrollTo = stubScrollTo();
+  const createComment = spyOn(api, "createComment").mockRejectedValue(
+    new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  const listComments = spyOn(api, "listComments").mockImplementation(async () =>
+    read === undefined ? [comment] : read
+  );
+  const client = landingClient([comment]);
+  if (read !== undefined) client.removeQueries({ queryKey: ["comments", issue.key] });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const replyKey = marginReplySendKey(comment.id);
+  act(() => {
+    heldSends(client).send(
+      replyKey,
+      sentRequest(refusedReplyWords, {
+        actor: comment.author,
+        excerpt: "",
+        id: comment.id,
+        parentKind: "comment",
+      })
+    );
+  });
+  await waitFor(() => expect(heldSends(client).get(replyKey)?.status).toBe("refused"));
+  const controls: CloseControls = {};
+  const view = render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <CloseHosts controls={controls} />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const details = screen.getByTestId("desktop-margin-shell");
+  return {
+    details,
+    goTo: (to: string) => act(async () => controls.navigate?.(to)),
+    openDetails: () => act(() => controls.drawer?.setOpen(true, "reader")),
+    reply: () =>
+      within(details).findByRole<HTMLTextAreaElement>("textbox", {
+        name: "Reply",
+      }),
+    restore: () => {
+      view.unmount();
+      restoreViewport();
+      scrollTo.mockRestore();
+      createComment.mockRestore();
+      listComments.mockRestore();
+      if (stored === null) window.localStorage.removeItem(storageKey);
+      else window.localStorage.setItem(storageKey, stored);
+    },
+  };
+}
+
+test("a refused reply opens Details when its document is shown", async () => {
+  const spec = await specWithRefusedReply(specPath, undefined);
+  try {
+    await waitFor(() => expect(spec.details).not.toHaveAttribute("hidden"));
+    expect((await spec.reply()).value).toBe(refusedReplyWords);
+  } finally {
+    spec.restore();
+  }
+});
+
+test("Details that a comment's address opened stays closed at another requirement while a refused reply waits", async () => {
+  const user = userEvent.setup();
+  const spec = await specWithRefusedReply(markedCommentPath(comment.id), undefined);
+  try {
+    await waitFor(() => expect(spec.details).not.toHaveAttribute("hidden"));
+    await marginSettled();
+    await user.click(screen.getByTestId("details-close"));
+    expect(spec.details).toHaveAttribute("hidden");
+    await spec.goTo(requirementPath);
+    await marginSettled();
+    expect(spec.details, "Details opened again at another requirement").toHaveAttribute("hidden");
+  } finally {
+    spec.restore();
+  }
+});
+
+test("Details closed before its comments arrive stays closed at another requirement, with the refused reply in it", async () => {
+  const user = userEvent.setup();
+  const read = Promise.withResolvers<Comment[]>();
+  const spec = await specWithRefusedReply(specPath, read.promise);
+  try {
+    spec.openDetails();
+    await user.click(screen.getByTestId("details-close"));
+    expect(spec.details).toHaveAttribute("hidden");
+    await spec.goTo(requirementPath);
+    await act(async () => read.resolve([comment]));
+    await within(spec.details).findByTestId(`margin-comment-${comment.id}`);
+    await marginSettled();
+    expect(spec.details, "the comments' arrival opened Details again").toHaveAttribute("hidden");
+    spec.openDetails();
+    expect((await spec.reply()).value).toBe(refusedReplyWords);
+  } finally {
+    spec.restore();
+  }
+});

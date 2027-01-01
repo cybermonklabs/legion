@@ -3,6 +3,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -53,6 +54,7 @@ import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
 import { FailedReadLine } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
+import { TextMarginThread } from "./TextMargin";
 import { CYCLE_STATES, EVERYTHING, TreeRows } from "./TreeRows";
 import {
   FAILED_READ_RETRY,
@@ -65,14 +67,15 @@ import {
 } from "./tree-focus";
 import {
   DRAWN_LEVELS,
+  type DrawnRow,
   NARROW_LEVELS,
   NOTHING_OPENED,
   type OpenedBranches,
+  pathAlong,
   pathTo,
   treeRows,
-  zoomBreadcrumb,
 } from "./tree-fold";
-import { everythingOpened, nodesInOrder, rowKeyOf } from "./tree-keys";
+import { everythingOpened, nodesInOrder, rowKeyOf, rowPathKey } from "./tree-keys";
 import { type FailedRead, NO_FAILED_READS } from "./tree-read-state";
 import { type OnEditing, useNodeEditing } from "./useNodeEditing";
 import { moveToRow, useTreeKeymap } from "./useTreeKeymap";
@@ -88,6 +91,7 @@ export function IssueTree({
   focusReveal,
   holdsEscape,
   isClosed,
+  keepAddressedMargin = false,
   landingReport,
   onEditing,
   point,
@@ -109,6 +113,7 @@ export function IssueTree({
   focusReveal: boolean;
   holdsEscape: boolean;
   isClosed: boolean;
+  keepAddressedMargin?: boolean;
   landingReport?: string;
   onEditing: OnEditing;
   point?: readonly string[];
@@ -181,13 +186,22 @@ export function IssueTree({
   });
 
   const [arrival, setArrival] = useState(0);
+  const textMargin = useContext(TextMarginThread);
+  const marginRow =
+    textMargin === undefined ? undefined : rowPathKey(textMargin.reveal.map(({ id }) => id));
+  const readerZoom = useRef<{ addressKey: string | undefined }>(undefined);
   const target = reveal?.at(-1);
   const landingKey =
     target === undefined ? undefined : `${addressKey ?? ""}:${target.id}:${arrival}`;
   const [zoomLeftFor, setZoomLeftFor] = useState<string | undefined>(undefined);
   if (focusReveal && landingKey !== zoomLeftFor) {
     setZoomLeftFor(landingKey);
-    if (landingKey !== undefined && zoom !== undefined && !reveal?.some((up) => up.id === zoom)) {
+    if (
+      landingKey !== undefined &&
+      zoom !== undefined &&
+      (readerZoom.current === undefined || readerZoom.current.addressKey !== addressKey) &&
+      !reveal?.some((up) => up.id === zoom)
+    ) {
       setZoom(undefined);
     }
   }
@@ -203,9 +217,16 @@ export function IssueTree({
   });
   const on = zoom ?? (target === undefined ? root.id : (reveal?.at(-2) ?? root).id);
   const rootedAt = zoomed ? on : zoom;
-  const rootedPath = (rootedAt === undefined || rootedAt === root.id
-    ? undefined
-    : pathTo(root, rootedAt)) ?? [root];
+  const addressedRoot = textMargin?.reveal.findIndex((node) => node.id === rootedAt) ?? -1;
+  const exactRoot =
+    textMargin !== undefined && addressedRoot >= 0
+      ? pathAlong(
+          root,
+          textMargin.reveal.slice(0, addressedRoot + 1).map(({ id }) => id)
+        )
+      : undefined;
+  const rootedPath = exactRoot ??
+    (rootedAt === undefined || rootedAt === root.id ? undefined : pathTo(root, rootedAt)) ?? [root];
   const rooted = rootedPath.at(-1) ?? root;
   const zoomRoot = rooted.id === root.id ? undefined : rooted.id;
   const filtered: OpenedBranches = filtering
@@ -241,12 +262,41 @@ export function IssueTree({
     zoomed ? NARROW_LEVELS : DRAWN_LEVELS
   );
   const head = drawn[0];
-  const rows =
+  const shownRows =
     head?.kind === "node" && head.node.id === root.id
       ? drawn.slice(1).map((row) => ({ ...row, level: row.level - 1 }))
       : drawn;
-  const breadcrumb: readonly TreeNode[] =
-    rootedAt === undefined ? [] : zoomBreadcrumb(root, rootedAt);
+  const heldMargin = useRef<{ index: number; row: DrawnRow }>(undefined);
+  const marginIndex =
+    marginRow === undefined ? -1 : shownRows.findIndex((row) => rowKeyOf(row) === marginRow);
+  const visibleMargin = shownRows[marginIndex];
+  useLayoutEffect(() => {
+    if (visibleMargin !== undefined) {
+      heldMargin.current = { index: marginIndex, row: visibleMargin };
+    } else if (!keepAddressedMargin) {
+      heldMargin.current = undefined;
+    }
+  }, [keepAddressedMargin, marginIndex, visibleMargin]);
+  const hold = keepAddressedMargin ? heldMargin.current : undefined;
+  const heldMarginRow = hold?.row.kind === "node" ? hold.row : undefined;
+  const heldParent = heldMarginRow === undefined ? undefined : rowPathKey(heldMarginRow.trail);
+  const parentDrawn =
+    heldParent !== undefined &&
+    (heldParent === rowPathKey(rootedPath.map(({ id }) => id)) ||
+      shownRows.some(
+        (row) => row.kind === "node" && row.expanded !== false && rowKeyOf(row) === heldParent
+      ));
+  const rows =
+    hold !== undefined &&
+    heldMarginRow !== undefined &&
+    visibleMargin === undefined &&
+    rowKeyOf(heldMarginRow) === marginRow &&
+    !filtering &&
+    parentDrawn &&
+    pathTo(root, heldMarginRow.node.id) === undefined
+      ? [...shownRows.slice(0, hold.index), heldMarginRow, ...shownRows.slice(hold.index)]
+      : shownRows;
+  const breadcrumb = rootedAt === undefined ? [] : rootedPath.slice(0, -1);
   const threads = useMemo(() => threadMarks(root), [root]);
   const points = pointMarks(rows, point);
 
@@ -333,6 +383,7 @@ export function IssueTree({
   const rootId = root.id;
   const zoomTo = useCallback(
     (id: string) => {
+      readerZoom.current = { addressKey };
       setZoom(id);
       const lined = id !== rootId;
       const row = focusedRowIn(body.current);
@@ -341,7 +392,7 @@ export function IssueTree({
       setZoomMade({ lined });
       setUnplaced(lined ? row?.dataset.rowKey : undefined);
     },
-    [rootId]
+    [addressKey, rootId]
   );
 
   const unfoldPath = useCallback((above: readonly string[]) => {
@@ -439,13 +490,14 @@ export function IssueTree({
   useEffect(() => {
     if (request === undefined || !takeRequest(request)) return;
     if (request.focusBranch && request.id !== undefined) {
+      readerZoom.current = { addressKey };
       setZoom(request.id);
       setWanted({ id: request.id });
       return;
     }
     setZoom(undefined);
     if (request.id !== undefined) goToNode(request.id);
-  }, [goToNode, request, takeRequest]);
+  }, [addressKey, goToNode, request, takeRequest]);
 
   const firstChild = useMemo(
     () => pathToTarget(root, { id: root.id, kind: "children" })?.at(-1)?.id,
@@ -512,6 +564,7 @@ export function IssueTree({
     { readonly row: HTMLElement; readonly signal: AbortSignal } | undefined
   >(undefined);
   const targetId = target?.id;
+  const namedPost = textMargin?.named;
   const following = useFollowing();
   const takenFor = useRef(following);
   useEffect(() => {
@@ -525,15 +578,23 @@ export function IssueTree({
     const loose = focusIsLoose(body.current);
     if (held !== undefined && (held.acts.signal.aborted || !loose)) return;
     const selector =
-      targetId === rootId
-        ? tabStop === undefined
-          ? undefined
-          : rowSelectorOf(tabStop)
-        : rows.some((row) => row.kind === "node" && row.node.id === targetId)
-          ? nodeRowSelectorOf(targetId)
-          : undefined;
-    const row = selector === undefined ? null : body.current?.querySelector<HTMLElement>(selector);
+      marginRow !== undefined
+        ? rowSelectorOf(marginRow)
+        : targetId === rootId
+          ? tabStop === undefined
+            ? undefined
+            : rowSelectorOf(tabStop)
+          : rows.some((row) => row.kind === "node" && row.node.id === targetId)
+            ? nodeRowSelectorOf(targetId)
+            : undefined;
+    const focusSelector =
+      selector === undefined || namedPost === undefined
+        ? selector
+        : `${selector} [data-text-margin] [data-issue-comment-result="${CSS.escape(namedPost)}"]`;
+    const row =
+      focusSelector === undefined ? null : body.current?.querySelector<HTMLElement>(focusSelector);
     if (row === null || row === undefined) return;
+    if (namedPost !== undefined && !row.hasAttribute("tabindex")) row.tabIndex = -1;
     if (held === undefined) {
       taken.current?.acts.abort();
       const acted = addressActs?.current;
@@ -556,6 +617,8 @@ export function IssueTree({
     following,
     landingKey,
     landingReport,
+    marginRow,
+    namedPost,
     reportHere,
     rootId,
     rows,
@@ -574,6 +637,7 @@ export function IssueTree({
     opening.current = from === undefined ? { done: false } : { done: false, from };
     taken.current?.acts.abort();
     taken.current = undefined;
+    readerZoom.current = undefined;
     setArrival((count) => count + 1);
   }, []);
   useLayoutEffect(() => {
@@ -948,7 +1012,7 @@ export function IssueTree({
       )}
       <div
         aria-label={CONTROL_LABELS.tree}
-        className="flex min-w-0 flex-col"
+        className="@container/issue-tree flex min-w-0 flex-col [&>[data-text-margin-row]]:grid [&>[data-text-margin-row]]:gap-3 @min-[56rem]/issue-tree:[&>[data-text-margin-row]]:grid-cols-[minmax(0,1fr)_minmax(260px,30%)]"
         data-address-reveal={focusReveal && targetId !== rootId ? targetId : undefined}
         onBlur={releaseFocus}
         onMouseDown={press.onMouseDown}

@@ -1298,6 +1298,7 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
 export const accessSensitiveReads: readonly RefreshTarget[] = [
   { queryKey: ["project-plans"] },
   { queryKey: ["handoffs"] },
+  { queryKey: ["handoff"] },
   { queryKey: ["events"], matchesKey: (key) => key.length === 3 && key[2] === "history" },
   { queryKey: ["issue"], matchesKey: (key) => key.length === 3 && key[2] === "steps" },
 ];
@@ -1542,6 +1543,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       const artifactId = event.payload.artifact_id;
       targets.push(inboxRowsOf(key, gateMayUse(artifactId)), {
         queryKey: ["artifact", artifactId],
+      });
+      targets.push({
+        queryKey: ["comment"],
+        when: (_data, query) => query.meta?.positionArtifactId === artifactId,
       });
       targets.push({ queryKey: ["decisions", key] });
     } else {

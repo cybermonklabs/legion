@@ -300,6 +300,9 @@ func (d *secondDeathDispatch) ConfirmTaskLaunch(ctx context.Context, issue, atte
 }
 
 func (d *secondDeathDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	if slices.Contains(d.retired, number) {
+		return report.Retirement{}, nil
+	}
 	key := claim.TaskLaunch{Issue: issue, Task: secondDeathTask, Attempt: attempt, Launch: number}
 	l, err := d.store.ReadTaskLaunch(ctx, key, d.team)
 	if err != nil || l.EndedAt == nil || l.ProcessGeneration == 0 || l.ProcessLocator == nil ||

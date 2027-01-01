@@ -427,6 +427,7 @@ export const handoffQuery = (id: string) =>
   queryOptions({
     queryKey: ["handoff", id],
     queryFn: () => api.getHandoff(id),
+    meta: { discardOnAccessRefusal: true },
     staleTime: Number.POSITIVE_INFINITY,
   });
 
