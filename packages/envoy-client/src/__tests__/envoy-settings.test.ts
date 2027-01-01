@@ -13,6 +13,7 @@ import {
   HEARTBEAT_RETRY_MAX_MS,
   HEARTBEAT_RETRY_MIN_MS,
   heartbeatRetryDelayMs,
+  nativeInbound,
   unreachedRetryDelayMs,
 } from "../envoy-settings";
 import { sessionSettings } from "../session-settings";
@@ -783,6 +784,23 @@ describe("which inbound a session takes", () => {
       throw new Error(`no relay socket: ${JSON.stringify(inbound)}`);
     expect(inbound.relaySetting).toBe("ENVOY_INBOUND");
     expect(inbound.relayCredential.scheme).toBe("DPoP");
+  });
+
+  test("the native path is open only to a session that trades a broker token of its own", async () => {
+    const env = { ...pod(), ENVOY_NATS_URL: "nats://nats.example:4222" };
+    const serversFor = async (more: Readonly<Record<string, string>>) =>
+      nativeInbound((await settings({ ...env, ...more })).resolved.inbound)?.natsUrls;
+    expect(await serversFor({ NATS_AUTH: "broker" })).toEqual(["nats://nats.example:4222"]);
+    expect(
+      await serversFor({
+        NATS_AUTH: "broker",
+        AGENT_SECRETS_MACHINE_IDENTITY: "token-file",
+        CIPHER_TOKEN_FILE: path.join(tempDir(), "session-token"),
+      })
+    ).toBeUndefined();
+    expect(await serversFor({})).toBeUndefined();
+    expect(await serversFor({ ENVOY_NATS_URL: "", ENVOY_INBOUND: "listener" })).toBeUndefined();
+    expect(await serversFor({ ENVOY_NATS_URL: "" })).toBeUndefined();
   });
 
   test("envoy.inbound listener in the file does too, and ENVOY_INBOUND=nats overrides it", async () => {

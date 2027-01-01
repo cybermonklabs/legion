@@ -182,6 +182,7 @@ export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolea
   return {
     clock,
     waiting: (): number => waits.length,
+    looksSoon: (): boolean => [...looks.values()].some(({ every }) => every === undefined),
     passes(ms: number): void {
       now += ms
       const over = waits.filter(({ due }) => due <= now)

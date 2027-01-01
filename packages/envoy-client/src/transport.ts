@@ -818,9 +818,14 @@ function outlasting(earlier: unknown, retry: RetryEnd, error: unknown): unknown 
   return earlier;
 }
 
-const handBacks = new WeakMap<EnvoyClient, (input: UnsubscribeInput) => Promise<void>>();
+const handBacks = new WeakMap<
+  Pick<EnvoyClient, "unsubscribe">,
+  (input: UnsubscribeInput) => Promise<void>
+>();
 
-export function stopHandBack(client: EnvoyClient): (input: UnsubscribeInput) => Promise<void> {
+export function stopHandBack(
+  client: Pick<EnvoyClient, "unsubscribe">
+): (input: UnsubscribeInput) => Promise<void> {
   return handBacks.get(client) ?? ((input) => client.unsubscribe(input));
 }
 

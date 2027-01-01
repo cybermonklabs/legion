@@ -108,7 +108,7 @@ export type SessionEvent =
   | {
       readonly kind: "heartbeat";
       readonly fence: HeartbeatFence;
-      readonly mail?: HeartbeatMail;
+      readonly mail?: HeartbeatMail | undefined;
     }
   | {
       readonly kind: "close" | "end";
@@ -172,7 +172,7 @@ export interface Session {
   readonly version: number;
   readonly follows: Follows;
   readonly mailbox: Mailbox;
-  readonly awaitsHandled?: true;
+  readonly awaitsHandled?: true | undefined;
   readonly row: Row<Queued>;
   readonly refusals: Refusals;
   readonly calls: number;
@@ -193,20 +193,20 @@ export interface Session {
     readonly dropped: number;
     readonly reads: Readonly<Partial<Record<ReadReason, number>>>;
   };
-  readonly movedAt?: number;
-  readonly hostPause?: number;
+  readonly movedAt?: number | undefined;
+  readonly hostPause?: number | undefined;
   /** @internal When the host last put off each message. One whose five seconds are over leaves with the next put-off. */
   readonly putAside: ReadonlyMap<string, number>;
   /** @internal The furthest place of each session that the pages of a mailbox have reached in this program, the mailbox with the newest page
    * last. */
   readonly furthest: ReadonlyMap<string, ReadonlyMap<string, bigint>>;
-  readonly gapDemand?: number;
-  readonly unknownSince?: number;
-  readonly offSince?: number;
-  readonly whole?: { readonly until?: number };
-  readonly saving?: { readonly id: number; readonly until?: number };
+  readonly gapDemand?: number | undefined;
+  readonly unknownSince?: number | undefined;
+  readonly offSince?: number | undefined;
+  readonly whole?: { readonly until?: number } | undefined;
+  readonly saving?: { readonly id: number; readonly until?: number } | undefined;
   readonly changeSince: ReadonlyMap<string, number>;
-  readonly mailHeldSince?: number;
+  readonly mailHeldSince?: number | undefined;
   readonly watched: SessionWatch;
   readonly quietBeats: number;
   readonly unfit: ReadonlySet<SessionRequest["verb"]>;
@@ -229,7 +229,7 @@ export interface Session {
     readonly presence: boolean;
     /** @internal Every end waits first for the event `roles-ended`. */
     readonly awaitsRoles: boolean;
-    readonly listId?: string;
+    readonly listId?: string | undefined;
   };
   readonly ready: boolean;
 }

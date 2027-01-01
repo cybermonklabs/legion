@@ -26,6 +26,7 @@ import {
 } from "./session-mail-host";
 import { gap, personsMessage } from "./session-mail-host-test-fixtures";
 import { FOLLOWS_GONE, refusedWords, takenOnWords } from "./session-mail-words";
+import { createSessionOutage } from "./session-outage";
 
 export type RecordsConformanceHarness = {
   readonly binding: Binding;
@@ -131,6 +132,7 @@ async function startMailHost(
   const reached = Promise.withResolvers<void>();
   let stop: "before" | "after" | undefined;
   let held: { readonly reached: () => void; readonly free: Promise<void> } | undefined;
+  const clock = { now: Date.now, setTimer: () => () => undefined };
   const mail = await openSessionMailHost({
     binding: harness.binding,
     records: {
@@ -160,6 +162,7 @@ async function startMailHost(
       isCommand: () => false,
       accept: async () => ({ kind: "card" }),
       mayHaveSeen: async () => false,
+      stillHandling: () => undefined,
       wasRead: async () => true,
     } as unknown as SessionMailHarness,
     hold: createStoreHold({
@@ -167,9 +170,22 @@ async function startMailHost(
         throw new Error(reason);
       },
     }),
-    storeSilentMs: () => 0,
-    clock: { now: Date.now, setTimer: () => () => undefined },
+    outage: createSessionOutage({
+      clock,
+      note: async () => true,
+      save: async () => true,
+      told: new Set(),
+    }),
+    claimRole: () => undefined,
+    roleAnswered: () => undefined,
+    mailTimes: () => undefined,
+    takes: () => [],
+    note: async () => true,
+    clock,
+    clockOffset: () => undefined,
     log: () => undefined,
+    opening: new AbortController().signal,
+    recordOf: async () => undefined,
     startsFirst: false,
     record: "kept",
   });
@@ -526,6 +542,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
           changes: [waiting, follow("a", "notifications.team.a"), ended],
           replaces: [older],
           connectedAt: 3,
+          connectedAtEnvoy: 2,
         },
         T0,
         "asked"
@@ -568,6 +585,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         wholeListAsked: true,
         pathChangeSaved: "move-7_a.b",
         connectedAt: 3,
+        connectedAtEnvoy: 2,
         projectRecord: "a value that only the library reads",
         replaced: [{ ...older, answer: { answer: "later" } }],
       });
