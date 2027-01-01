@@ -30,4 +30,5 @@ paths:
   - packages/envoy/internal/dispatch/api/tests/issues/module_asks_test.go
   - packages/envoy/internal/dispatch/api/tests/rest/module_asks_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_asks_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_asks.go
 ---

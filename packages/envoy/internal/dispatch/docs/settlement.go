@@ -397,9 +397,9 @@ func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcom
 			return st.abandon(err)
 		}
 		if again {
-			err = s.refreshAnchorsOf(ctx, tx, room, settled, SettlementActor, anchorRefreshing{settled: &st.places, quoteStays: true, decidedAlone: true})
+			err = s.refreshAnchorsOf(ctx, tx, room, settled, st.credit.settlementActor(), anchorRefreshing{settled: &st.places, quoteStays: true, decidedAlone: true})
 		} else {
-			err = s.endWithoutVersion(ctx, tx, room, settled, SettlementActor, &st.places)
+			err = s.endWithoutVersion(ctx, tx, room, settled, st.credit.settlementActor(), &st.places)
 		}
 		if err != nil {
 			return st.abandon(err)
@@ -613,7 +613,8 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 	}
 	if st.issueClosed {
 		for index := range reconciliation.events {
-			reconciliation.events[index].event.Actor = SettlementActor
+			event := &reconciliation.events[index].event
+			event.Actor = SettlementActor.After(event.Actor)
 		}
 	}
 	st.reconciliation = reconciliation
@@ -630,7 +631,7 @@ func (st *settlement) copyLockBusy(ctx context.Context) (settleStep, settleOutco
 }
 
 func (st *settlement) reconcileOtherBlocks(ctx context.Context, reconciliation *settlementReconciliation) error {
-	if err := reconciliation.reconcileCICheckBlocks(ctx, st.tx, st.service.log(), st.room, st.owner, st.reconciled, st.credit.actor); err != nil {
+	if err := reconciliation.reconcileCICheckBlocks(ctx, st.tx, st.service.log(), st.room, st.owner, st.reconciled, st.credit.writer()); err != nil {
 		return err
 	}
 	return reconciliation.reconcileDecisionBlocks(ctx, st.tx, st.room, st.reconciled)
