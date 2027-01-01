@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { GroupHeading } from "./GroupHeading";
+import { GroupHeading } from "./ui/GroupHeading";
 
 test("an agent group is folded by the shared disclosure, with its triangle before the name and the count", async () => {
   let presses = 0;
