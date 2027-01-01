@@ -15,6 +15,7 @@ import {
   editArtifact,
   getArtifact,
   getIssueArtifactText,
+  uploadIssueFile,
 } from "./api";
 import { documentEditor, openSpec, pickVersion, typeAtEnd } from "./editor";
 import { gotoIssue } from "./issue-page";
@@ -539,34 +540,30 @@ test("a long-named picture in a comment draws, its link to a long-named document
   }
 });
 
-// SLOW(>=2s): a picture is uploaded, and its comment's row is opened with the page's list of keys after it.
-test("a picture open at full size keeps the page's keys from the page behind it, and Escape gives the focus back to the picture's link", async ({
-  browser,
-}) => {
+async function commentWithPicture() {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Full-size pictures" });
+  const { artifact } = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
+    name: "shot.png",
+  });
+  const comment = await createComment(issue.key, {
+    body: `![shot.png](dispatch://${issue.key}/artifact/${artifact.slug}@v1)`,
+  });
+  const src = `/api/v1/issues/${issue.key}/artifacts/${artifact.slug}/versions/1`;
+  return { comment, issue, src };
+}
+
+// SLOW(>=2s): a picture is uploaded, and its comment's row is opened with the page's list of keys after it.
+test("a picture open at full size keeps the focus and the page's keys from the page behind it, and Escape gives the focus back to the picture's link", async ({
+  browser,
+}) => {
+  const { comment, issue, src } = await commentWithPicture();
   const alice = await asUser(browser, "alice");
   await withIssuePage(alice, "alice");
   try {
     const page = await alice.newPage();
-    const upload = await page.request.post(`/api/v1/issues/${issue.key}/artifacts`, {
-      headers: { Origin: dashboardOrigin },
-      multipart: {
-        file: {
-          buffer: Buffer.from(ONE_PIXEL_PNG, "base64"),
-          mimeType: "image/png",
-          name: "shot.png",
-        },
-        name: "shot.png",
-      },
-    });
-    expect(upload.status(), await upload.text()).toBeLessThan(300);
-    const { slug } = ((await upload.json()) as ArtifactUploadResponse).artifact;
-    const src = `/api/v1/issues/${issue.key}/artifacts/${slug}/versions/1`;
-    const comment = await createComment(issue.key, {
-      body: `![shot.png](dispatch://${issue.key}/artifact/${slug}@v1)`,
-    });
-
     await gotoIssue(page, `/issues/${issue.key}/conversation`);
     const shot = page
       .locator(`[data-node-row][data-node-id="${comment.id}"]`)
@@ -577,10 +574,15 @@ test("a picture open at full size keeps the page's keys from the page behind it,
     await shot.click();
     const lightbox = await expectFullSize(page, "shot.png", src);
     await expect(lightbox).toHaveAttribute("aria-modal", "true");
-    expect(
-      await lightbox.evaluate((dialog) => dialog.contains(document.activeElement)),
-      "the focus is in the open picture"
-    ).toBe(true);
+    for (const key of [undefined, "Tab", "Tab", "Shift+Tab", "Shift+Tab"]) {
+      if (key !== undefined) await page.keyboard.press(key);
+      await expect
+        .poll(
+          () => lightbox.evaluate((dialog) => dialog.contains(document.activeElement)),
+          `the focus is in the open picture after ${key ?? "the click"}`
+        )
+        .toBe(true);
+    }
     await page.keyboard.press("?");
     await expect(keys).toHaveCount(0);
     await expect(lightbox).toBeVisible();
@@ -590,6 +592,31 @@ test("a picture open at full size keeps the page's keys from the page behind it,
     await expect(shot.locator("xpath=ancestor::a[1]")).toBeFocused();
     await page.keyboard.press("?");
     await expect(keys).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a picture is uploaded, and its comment's thread is opened.
+test("Escape closes a picture that is open over a thread of the issue page, and leaves the thread open", async ({
+  browser,
+}) => {
+  const { comment, issue, src } = await commentWithPicture();
+  const alice = await asUser(browser, "alice");
+  await withIssuePage(alice, "alice");
+  try {
+    const page = await alice.newPage();
+    const thread = `/issues/${issue.key}/threads/${comment.id}`;
+    await gotoIssue(page, thread);
+    const shot = page.getByRole("img", { name: "shot.png" }).filter({ visible: true }).last();
+    await expectDrawn(shot, src);
+
+    await shot.click();
+    const lightbox = await expectFullSize(page, "shot.png", src);
+    await page.keyboard.press("Escape");
+    await expect(lightbox).toHaveCount(0);
+    await expect(shot.locator("xpath=ancestor::a[1]")).toBeFocused();
+    await expect(page).toHaveURL(thread);
   } finally {
     await alice.close();
   }

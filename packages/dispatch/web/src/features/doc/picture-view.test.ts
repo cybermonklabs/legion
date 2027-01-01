@@ -1,9 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { Schema } from "@legion/proof-editor/display";
+import { type RenderResult, render } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
-import { act } from "react";
+import { act, createElement } from "react";
 import { pictureClassName } from "../refs/DispatchPicture";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { PictureViewerHost } from "../refs/PictureViewer";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { pictureView, type WatchPicture } from "./picture-view";
 
@@ -74,13 +76,16 @@ function linkOf(dom: HTMLElement): HTMLAnchorElement {
 
 const testWindow = window as unknown as HappyDOMWindow;
 let pageBefore = "about:blank";
+let viewer: RenderResult;
 
 beforeEach(() => {
   pageBefore = window.location.href;
   testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/spec");
+  viewer = render(createElement(PictureViewerHost));
 });
 
 afterEach(() => {
+  viewer.unmount();
   testWindow.happyDOM.setURL(pageBefore);
 });
 
@@ -293,6 +298,24 @@ test("only the picture that opened the full-size layer closes it", () => {
   expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
 });
 
+test("a viewer that has gone leaves no picture open, and the next one opens a picture again", () => {
+  const img = pictureOf(wrapper("dispatch://CORE-1/artifact/shot-png@v1", "shot.png"));
+  const click = () =>
+    act(() => {
+      img.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, cancelable: true }));
+    });
+  const open = () => document.querySelectorAll('[data-testid="picture-lightbox"]');
+  click();
+  expect(open()).toHaveLength(1);
+
+  viewer.unmount();
+  click();
+  viewer = render(createElement(PictureViewerHost));
+  expect(open()).toHaveLength(0);
+  click();
+  expect(open()).toHaveLength(1);
+});
+
 test("a replaced version's late load error leaves the newer picture, and a failed load draws again on its next report", () => {
   const latest = fakeWatch("/api/v1/issues/CORE-1/artifacts/shot-png/versions/3");
   const view = pictureView(
@@ -334,6 +357,7 @@ test("a plain click on a picture opens it at full size; a modified click does no
   expect(lightbox?.getAttribute("role")).toBe("dialog");
   expect(lightbox?.getAttribute("aria-modal")).toBe("true");
   expect(lightbox?.getAttribute("aria-label")).toBe("shot.png");
+  expect(document.querySelectorAll('[class~="bg-backdrop/80"]'), "its shade").toHaveLength(1);
   expect(lightbox?.querySelector("img")?.getAttribute("src")).toBe(
     "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
   );

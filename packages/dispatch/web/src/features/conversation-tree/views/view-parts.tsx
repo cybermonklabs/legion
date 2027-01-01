@@ -1,6 +1,7 @@
 import { createContext, type ReactNode, useContext } from "react";
 
 import type { DisplayTree } from "../../../api/types";
+import { isPlainClick } from "../../../lib/plain-click";
 import { plainHeadlineText, useMarkdownHeadline } from "../../refs/markdown-engine";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import type { TextSource } from "../../refs/text-references";
@@ -81,15 +82,7 @@ export function PressLink({
       className={className}
       href={href}
       onClick={(event) => {
-        if (
-          event.button !== 0 ||
-          event.metaKey ||
-          event.ctrlKey ||
-          event.shiftKey ||
-          event.altKey
-        ) {
-          return;
-        }
+        if (!isPlainClick(event.nativeEvent)) return;
         event.preventDefault();
         onPress();
       }}

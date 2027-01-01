@@ -82,6 +82,7 @@ import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { LinkClickHost } from "./features/refs/link-open";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import * as markdownEngine from "./features/refs/markdown-engine";
+import { PictureViewerHost } from "./features/refs/PictureViewer";
 import {
   buildProjectPath,
   parseIssuePath,
@@ -1196,6 +1197,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         />
         <LinkClickHost />
         <RefPreviewHost surface="reference-hover-card" />
+        <ErrorBoundary region="the picture" resetKey={location.pathname}>
+          <PictureViewerHost />
+        </ErrorBoundary>
         <SelectedWordsBar />
       </div>
     </ShellProviders>
