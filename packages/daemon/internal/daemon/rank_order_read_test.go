@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -50,12 +52,6 @@ func newLateOrderRig(t *testing.T) *lateOrderRig {
 				t.Errorf("write the committed order: %v", err)
 			}
 			return true
-		}
-		for _, key := range []string{r.running, r.earlier, r.first} {
-			if cutoverSnapshot(req, key) {
-				writeGrantRaceSnapshot(t, r.busRig, w, key)
-				return true
-			}
 		}
 		return false
 	})
@@ -109,6 +105,14 @@ func (r *lateOrderRig) start(key string) {
 	})
 }
 
+func (r *lateOrderRig) openGate(key string) {
+	r.t.Helper()
+	r.seed("the approved spec of "+key, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "spec-of-" + key,
+			LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
+	})
+}
+
 func (r *lateOrderRig) publishOrder() {
 	r.t.Helper()
 	order := r.order.Load()
@@ -156,6 +160,7 @@ func TestAFreedSlotFollowsTheOrderThatDispatchHasCommitted(t *testing.T) {
 		r.todo(r.earlier)
 		r.todo(r.first)
 		r.commit(2, r.first, r.running, r.earlier)
+		r.openGate(r.running)
 		r.board.block(r.running, []string{r.first})
 		r.save(r.running, "issue.updated", "in_progress", map[string]any{"changed": []string{"blocked_by"}, "blocked_by": []string{r.first}})
 		r.wantSecondGrant(r.first)
@@ -169,6 +174,7 @@ func TestAFreedSlotFollowsTheOrderThatDispatchHasCommitted(t *testing.T) {
 		r.todo(r.earlier)
 		r.commit(4, r.running, r.first, r.earlier)
 		r.todo(r.first)
+		r.openGate(r.running)
 		r.board.block(r.running, []string{"OTHER-9"})
 		r.save(r.running, report.TaskChangedEvent, "in_progress", nil)
 		r.wantSecondGrant(r.first)
