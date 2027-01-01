@@ -8,8 +8,9 @@ import (
 
 // The programs that call /api/internal.
 const (
-	Launcher Program = "the worker's launcher"
-	Worker   Program = "the worker of the launch"
+	Launcher      Program = "the worker's launcher"
+	Worker        Program = "the worker of the launch"
+	MergeBotCheck Program = "merge-bot-check"
 )
 
 // RowAddress is what the route's row declares. It is the same at each address of the row, so a rule
