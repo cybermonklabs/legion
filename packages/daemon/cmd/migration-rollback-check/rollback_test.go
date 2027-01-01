@@ -2083,6 +2083,7 @@ func gitRepositoryOf(t *testing.T, commits ...map[string]fixtureFile) string {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_ATTR_NOSYSTEM", "1")
 	dir := t.TempDir()
 	fixture := fixturegit.Isolated(t, t.TempDir())
 	run := func(args ...string) string {
@@ -2542,6 +2543,7 @@ func TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate(t *testing.T
 	if args := os.Getenv(child); args != "" {
 		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		t.Setenv("GIT_ATTR_NOSYSTEM", "1")
 		acceptedMigrations = nil
 		os.Args = append([]string{"migration-rollback-check"}, strings.Fields(args)...)
 		main()
