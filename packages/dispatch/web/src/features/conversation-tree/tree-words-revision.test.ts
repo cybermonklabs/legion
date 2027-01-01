@@ -1,0 +1,149 @@
+import { afterEach, expect, test } from "bun:test";
+
+import { tick } from "../../__tests__/fake-clock";
+import { resetTreeLineStores } from "./tree-line-store";
+import type { LineKind } from "./tree-lines";
+import {
+  KINDS,
+  OLD,
+  onIssue,
+  onLaggingStorage,
+  openSaved,
+  SAVED,
+  type SentBody,
+  type Server,
+  settleAll,
+  shownIn,
+  storedText,
+} from "./tree-tab-fixtures";
+import { TREE_WORDS } from "./tree-words";
+
+const OLDER = "Older words.";
+const NEWER = "Newer words.";
+const OTHER = "Another writer's words.";
+const MINE = "The person's words.";
+
+const WORDED: readonly LineKind[] = ["post", "question"];
+
+afterEach(() => {
+  resetTreeLineStores();
+  window.localStorage.clear();
+});
+
+function savedRow(server: Server) {
+  const row = server.rows.get(SAVED);
+  if (row === undefined) throw new Error("the server holds the saved row");
+  return row;
+}
+
+const bodyOf = (server: Server, at: number) => server.sent[at]?.request.body as SentBody;
+
+const revisionOf = (server: Server, at: number) => {
+  const body = bodyOf(server, at);
+  return body.words_revision ?? body.ops?.[0]?.revision;
+};
+
+for (const kind of KINDS) {
+  test(`newer words that another writer stored in a saved ${kind} after the tab read it stay when the person's edit reaches the server; the person's words stay in the row with the note, and nothing is sent again`, () =>
+    onIssue(async (server, tab) => {
+      const only = tab();
+      const key = openSaved(only);
+      const row = savedRow(server);
+      Object.assign(row, { revision: row.revision + 1, text: OTHER });
+      only.write(key, MINE);
+      await settleAll(server, [only]);
+      expect(storedText(server)).toEqual([OTHER]);
+      expect(shownIn([only], key)).toEqual([{ failed: TREE_WORDS.notes.textChanged, text: MINE }]);
+      const sends = server.sent.length;
+      await settleAll(server, [only]);
+      expect(server.sent).toHaveLength(sends);
+    }, kind));
+
+  test(`newer words that a person writes in a saved ${kind} in a tab that has not heard of another tab's hanging save stay when that save arrives 4 s later, and no tab shows a note`, () =>
+    onIssue(
+      (server, tab) =>
+        onLaggingStorage(async () => {
+          const slow = tab();
+          const next = tab();
+          const key = openSaved(slow);
+          openSaved(next);
+          server.state.network = "hold";
+          slow.write(key, OLDER);
+          const late = server.held.shift();
+          expect(late).toBeDefined();
+          server.state.network = "up";
+          await tick(1_500);
+          next.write(key, NEWER);
+          await tick(4_000);
+          expect(storedText(server)).toEqual([NEWER]);
+          slow.hear();
+          const bySlow = () => server.sent.filter(({ by }) => by === slow.name).length;
+          const sends = bySlow();
+          late?.land();
+          await tick(5);
+          expect(shownIn([slow], key)[0]?.failed).toBeUndefined();
+          await settleAll(server, [slow, next]);
+          expect(storedText(server)).toEqual([NEWER]);
+          expect(shownIn([slow, next], key)).toEqual([
+            { failed: undefined, text: NEWER },
+            { failed: undefined, text: NEWER },
+          ]);
+          expect(bySlow()).toBe(sends);
+        }),
+      kind
+    ));
+
+  test(`an edit of a saved ${kind} refused only because the number of its words rose without a change of words is sent again once at the new number and stored, with no note`, () =>
+    onIssue(async (server, tab) => {
+      const only = tab();
+      const key = openSaved(only);
+      const row = savedRow(server);
+      row.revision += 1;
+      only.write(key, MINE);
+      await settleAll(server, [only]);
+      expect(storedText(server)).toEqual([MINE]);
+      expect(shownIn([only], key)).toEqual([{ failed: undefined, text: MINE }]);
+      expect(server.sent.map((_, at) => revisionOf(server, at))).toEqual(["1", "2"]);
+    }, kind));
+
+  test(`an edit of a saved ${kind} whose number rises again before its second try keeps the person's words with the note and is not sent a third time`, () =>
+    onIssue(async (server, tab) => {
+      const only = tab();
+      const key = openSaved(only);
+      const row = savedRow(server);
+      row.revision += 1;
+      server.state.watch = () => {
+        row.revision += 1;
+      };
+      only.write(key, MINE);
+      await settleAll(server, [only]);
+      expect(storedText(server)).toEqual([OLD]);
+      expect(shownIn([only], key)).toEqual([{ failed: TREE_WORDS.notes.textChanged, text: MINE }]);
+      expect(server.sent).toHaveLength(2);
+    }, kind));
+}
+
+for (const kind of WORDED) {
+  test(`an edit of a saved ${kind} read from a server that gives no words revision names none and is stored`, () =>
+    onIssue(async (server, tab) => {
+      server.state.words = false;
+      const only = tab();
+      const key = openSaved(only);
+      only.write(key, MINE);
+      await settleAll(server, [only]);
+      expect(storedText(server)).toEqual([MINE]);
+      expect(Object.keys(bodyOf(server, 0))).toEqual([kind === "post" ? "body" : "question"]);
+    }, kind));
+
+  test(`a second edit of a saved ${kind} names the number of its words that the answer to the first gave, before any read`, () =>
+    onIssue(async (server, tab) => {
+      const only = tab();
+      const key = openSaved(only);
+      only.write(key, OLDER);
+      await tick(5);
+      only.write(key, NEWER);
+      await tick(5);
+      expect(server.sent.map((_, at) => revisionOf(server, at))).toEqual(["1", "2"]);
+      expect(storedText(server)).toEqual([NEWER]);
+    }, kind));
+}

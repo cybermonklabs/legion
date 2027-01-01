@@ -1,59 +1,27 @@
 import { afterEach, expect, test } from "bun:test";
 
 import { tick } from "../../__tests__/fake-clock";
+import { resetTreeLineStores } from "./tree-line-store";
 import {
-  NEW_POST_PAUSE_MS,
-  resetTreeLineStores,
-  WATCHER_MARGIN_MS,
-  WATCHER_SETTLE_MS,
-  WATCHER_SPREAD_MS,
-} from "./tree-line-store";
-import { heard, KINDS, onIssue, openSaved, type Server, type Tab } from "./tree-tab-fixtures";
+  heard,
+  KINDS,
+  onIssue,
+  openSaved,
+  settleAll,
+  shownIn,
+  storedText,
+} from "./tree-tab-fixtures";
 
 const OLDER = "Older words.";
 const NEWER = "Newer words.";
 
 const BEHIND_MS = 1_500;
 const LATE_MS = 4_000;
-const RETRIES_MS = 60_000;
-const WATCHING_MS = WATCHER_MARGIN_MS + WATCHER_SPREAD_MS + WATCHER_SETTLE_MS;
 
 afterEach(() => {
   resetTreeLineStores();
   window.localStorage.clear();
 });
-
-const storedText = ({ rows }: Server) => [...rows.values()].map(({ text }) => text);
-
-function readAll(tabs: readonly Tab[]): void {
-  for (const each of tabs) {
-    each.hear();
-    each.read();
-    const { live } = each.page.current;
-    const rested = each.store
-      .snapshot()
-      .lines.filter(({ key, stored }) => stored !== undefined && key !== live)
-      .map(({ key }) => key);
-    each.store.drop(rested);
-  }
-}
-
-async function settleAll(server: Server, tabs: readonly Tab[]): Promise<void> {
-  server.state.network = "up";
-  await tick(5);
-  readAll(tabs);
-  await tick(NEW_POST_PAUSE_MS + WATCHING_MS + RETRIES_MS);
-  readAll(tabs);
-  await tick(RETRIES_MS);
-  readAll(tabs);
-}
-
-function shownIn(tabs: readonly Tab[], key: string) {
-  return tabs.map((each) => {
-    const line = each.line(key);
-    return { failed: line?.failed, text: line?.text ?? each.drawn()?.text };
-  });
-}
 
 for (const kind of KINDS) {
   for (const count of [2, 3] as const) {

@@ -711,11 +711,10 @@ for (const kind of KINDS) {
       first.write(key, "Newer. And more.");
       first.read(older);
       await tick(5);
-      const isNode = kind === "requirement" || kind === "check";
       expect(server.sent.at(-1)?.words).toBe("Newer. And more.");
       first.read();
       await tick(RETRIES_MS);
-      expect(first.line(key)?.failed).toBe(isNode ? TREE_WORDS.notes.textChanged : undefined);
+      expect(first.line(key)?.failed).toBe(TREE_WORDS.notes.textChanged);
     }, kind));
 
   test(`a save of a saved ${kind} that got no answer is tried again, with its own words, while a second tab types on in the row`, () =>

@@ -1016,6 +1016,46 @@ test("tree-edit-closed-deleted: a draft in a saved post that is deleted while th
   await expect(row).toHaveAttribute("aria-selected", "true");
 });
 
+function isSave(request: { method(): string; url(): string }): boolean {
+  const { pathname } = new URL(request.url());
+  if (request.method() === "PATCH") return /^\/api\/v\d\/(asks|comments)\//u.test(pathname);
+  return request.method() === "POST" && pathname.endsWith("/node-operations");
+}
+
+async function holdSaves(
+  tab: Page
+): Promise<{ readonly count: () => number; readonly release: () => void }> {
+  const release = Promise.withResolvers<void>();
+  let count = 0;
+  await tab.route(/\/api\/v\d\/(asks|comments)\/|\/node-operations/u, async (route) => {
+    if (!isSave(route.request())) return route.continue();
+    count += 1;
+    if (count === 1) await release.promise;
+    return route.continue();
+  });
+  return { count: () => count, release: () => release.resolve() };
+}
+
+async function leaveWith(tab: Page, id: string, words: string): Promise<void> {
+  await tab.bringToFront();
+  const editor = tab.locator(`[data-tree-editor="${id}"]`);
+  await rowOf(tab, id).locator("[data-tree-words]").click();
+  await tab.keyboard.press("e");
+  await expect(editor).toBeFocused();
+  await editor.fill(words);
+  await tab.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+}
+
+function savedRowOf(
+  seeded: Seeded,
+  what: "post" | "question" | "requirement" | "check"
+): Promise<string> | string {
+  if (what === "requirement") return rowIdOf(seeded.second.address);
+  if (what === "check") return rowIdOf(seeded.only.address);
+  return ownRow(seeded.key, what, "Who reads the log first?");
+}
+
 for (const what of ["post", "question", "requirement", "check"] as const) {
   // SLOW(>=2s): a seeded issue, two pages, two edits typed letter by letter and their reads.
   test(`tree-edit-two-tabs: every letter typed into a saved ${what} stays and is stored while a second tab shows the same tree`, async ({
@@ -1023,11 +1063,7 @@ for (const what of ["post", "question", "requirement", "check"] as const) {
   }) => {
     await page.setViewportSize(DESK);
     const seeded = await seedTree();
-    const id = await (async () => {
-      if (what === "requirement") return rowIdOf(seeded.second.address);
-      if (what === "check") return rowIdOf(seeded.only.address);
-      return ownRow(seeded.key, what, "Who reads the log last?");
-    })();
+    const id = await savedRowOf(seeded, what);
     const path = `/issues/${seeded.key}/conversation?conversation=tree`;
     await page.goto(path);
     const other = await page.context().newPage();
@@ -1077,33 +1113,15 @@ for (const what of ["post", "question"] as const) {
       const [slow] = opened;
       if (slow === undefined) throw new Error("a second tab is open");
       const tabs = [page, ...opened];
-      const release = Promise.withResolvers<void>();
-      let held = 0;
-      await slow.route(/\/api\/v\d\/(asks|comments)\//u, async (route) => {
-        if (route.request().method() !== "PATCH") return route.continue();
-        held += 1;
-        if (held === 1) await release.promise;
-        return route.continue();
-      });
-      const edit = async (tab: Page, words: string) => {
-        await tab.bringToFront();
-        const editor = tab.locator(`[data-tree-editor="${id}"]`);
-        await rowOf(tab, id).locator("[data-tree-words]").click();
-        await tab.keyboard.press("e");
-        await expect(editor).toBeFocused();
-        await editor.fill(words);
-        await tab.keyboard.press("Escape");
-        await expect(editor).toHaveCount(0);
-      };
-
-      await edit(slow, older);
-      await expect.poll(() => held, "the first save hangs").toBe(1);
+      const saves = await holdSaves(slow);
+      await leaveWith(slow, id, older);
+      await expect.poll(saves.count, "the first save hangs").toBe(1);
       await page.waitForTimeout(1_500);
-      await edit(page, newer);
+      await leaveWith(page, id, newer);
       await expect.poll(() => storedText(seeded.key, id), "the newer words are stored").toBe(newer);
       await page.waitForTimeout(4_000);
-      const late = slow.waitForResponse((response) => response.request().method() === "PATCH");
-      release.resolve();
+      const late = slow.waitForResponse((response) => isSave(response.request()));
+      saves.release();
       await late;
       await page.waitForTimeout(1_500);
 
@@ -1116,6 +1134,95 @@ for (const what of ["post", "question"] as const) {
       await expect(rowOf(page, id).locator("[data-tree-words]")).toHaveText(newer);
     });
   }
+}
+
+for (const what of ["post", "question"] as const) {
+  // SLOW(>=2s): a seeded issue, a page whose reads are held, a change through the API, a refused save and its read.
+  test(`tree-edit-other-words: another writer changes a saved ${what} while the person has it open and the page has not read the change; the person's save is refused, the row keeps the person's words with the note, the server keeps the other words, and nothing is sent again`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(DESK);
+    const seeded = await seedTree();
+    const id = await ownRow(seeded.key, what, "Who reads the log first?");
+    const made = id.slice(id.indexOf("/") + 1);
+    const [mine, theirs] = ["The person's words for this row.", "Another writer's words."];
+    await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
+    await expect(rowOf(page, id)).toBeVisible();
+    const reads = Promise.withResolvers<void>();
+    await page.route(
+      (url) => url.pathname === `/api/v2/issues/${seeded.key}/tree`,
+      async (route) => {
+        await reads.promise;
+        await route.continue().catch(() => undefined);
+      }
+    );
+    const saves: string[] = [];
+    page.on("request", (request) => {
+      if (isSave(request)) saves.push(new URL(request.url()).pathname);
+    });
+    const editor = page.locator(`[data-tree-editor="${id}"]`);
+    await rowOf(page, id).locator("[data-tree-words]").click();
+    await page.keyboard.press("e");
+    await expect(editor).toBeFocused();
+    await editor.fill(mine);
+    if (what === "post") await editComment(made, { body: theirs });
+    else await editAsk(made, { question: theirs });
+
+    const answered = page.waitForResponse((response) => isSave(response.request()));
+    await page.keyboard.press("Escape");
+    expect((await answered).status(), "the save made over the first words is refused").toBe(409);
+    reads.resolve();
+    await expect(rowOf(page, id)).toContainText(CHANGED);
+    await expect(rowOf(page, id).locator("[data-tree-words]")).toHaveText(mine);
+    await page.waitForTimeout(1_500);
+    expect(saves, "the refused words were sent again").toHaveLength(1);
+    expect(await storedText(seeded.key, id), "the server keeps the other words").toBe(theirs);
+  });
+}
+
+for (const what of ["post", "question", "requirement", "check"] as const) {
+  // SLOW(>=2s): a seeded issue, two browsers of one person, a save held for 5.5 s, two edits of one row and their reads.
+  test(`tree-edit-late-save-two-browsers: a person changes a saved ${what} in one browser and leaves it, writes newer words in a second browser 1.5 s later while the first save hangs, and the first save reaches the server 4 s after the newer words are stored; the server refuses it and keeps the newer words, the second browser shows them with no note, and the first keeps its older words with the note`, async ({
+    browser,
+    page,
+  }) => {
+    await page.setViewportSize(DESK);
+    const seeded = await seedTree();
+    const id = await savedRowOf(seeded, what);
+    const path = `/issues/${seeded.key}/conversation?conversation=tree`;
+    const [older, newer] = ["The older words of this row.", "The newer words of this row."];
+    await page.goto(path);
+    await expect(rowOf(page, id)).toBeVisible();
+    const context = await asUser(browser, "alice");
+    try {
+      const slow = await context.newPage();
+      await slow.setViewportSize(DESK);
+      await slow.goto(path);
+      await expect(rowOf(slow, id)).toBeVisible();
+      const saves = await holdSaves(slow);
+      await leaveWith(slow, id, older);
+      await expect.poll(saves.count, "the first save hangs").toBe(1);
+      await page.waitForTimeout(1_500);
+      await leaveWith(page, id, newer);
+      await expect.poll(() => storedText(seeded.key, id), "the newer words are stored").toBe(newer);
+      await page.waitForTimeout(4_000);
+      const late = slow.waitForResponse((response) => isSave(response.request()));
+      saves.release();
+      expect((await late).status(), "the server refuses the older save").toBe(409);
+      await expect(rowOf(slow, id)).toContainText(CHANGED);
+      await expect(rowOf(slow, id).locator("[data-tree-words]")).toHaveText(older);
+      await page.waitForTimeout(1_500);
+
+      expect(saves.count(), "the older words were sent again").toBe(1);
+      expect(await storedText(seeded.key, id), "the server keeps the newer words").toBe(newer);
+      await expect(rowOf(page, id).locator("[data-tree-words]")).toHaveText(newer);
+      await expect(treeOf(page).locator("[data-tree-note]:not(:empty)")).toHaveCount(0);
+      await page.reload();
+      await expect(rowOf(page, id).locator("[data-tree-words]")).toHaveText(newer);
+    } finally {
+      await context.close();
+    }
+  });
 }
 
 // SLOW(>=2s): a seeded issue, a held save, two saves of one row, typing at 100 ms a key, and their reads.

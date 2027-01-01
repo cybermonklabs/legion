@@ -1,6 +1,6 @@
 import { afterEach, expect, jest, test } from "bun:test";
 
-import { NEW_POST_PAUSE_MS, resetTreeLineStores } from "./tree-line-store";
+import { NEW_POST_PAUSE_MS, POST_PAUSE_MS, resetTreeLineStores } from "./tree-line-store";
 import { type Line, type LineKind, unsaved } from "./tree-lines";
 import {
   beginOf,
@@ -9,6 +9,7 @@ import {
   OLD,
   onLaggingStorage,
   openTab,
+  type Server,
   saveRow,
   seeStorage,
   timersByTab,
@@ -37,6 +38,9 @@ const OUTSIDE = [
   "pause",
   "pause",
   "rest",
+  "late",
+  "arrive",
+  "overtake",
 ] as const;
 
 type Step = `${(typeof IN_A_TAB)[number]} ${(typeof TABS)[number]}` | (typeof OUTSIDE)[number];
@@ -48,7 +52,7 @@ const STEPS: readonly Step[] = [
   ...OUTSIDE,
 ];
 
-type Outcome = "answer" | "cut" | "lose";
+type Outcome = "answer" | "cut" | "lose" | "late" | "arrive" | "overtake";
 
 afterEach(() => {
   resetTreeLineStores();
@@ -93,14 +97,24 @@ async function walk(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
     const isFirst = !sentKeys.has(key);
     sentKeys.add(key);
     if (half === undefined || words !== half.words || by === half.by || !isFirst) return;
-    if (Date.now() < half.at + NEW_POST_PAUSE_MS) sentHalf = true;
+    const typingMs = !isNew && kind === "post" ? POST_PAUSE_MS : NEW_POST_PAUSE_MS;
+    if (Date.now() < half.at + typingMs) sentHalf = true;
   };
+  const arriving: Server["held"] = [];
   const settle = async (outcome: Outcome) => {
     seeStorage();
-    const flight = server.held.shift();
-    if (outcome === "answer") flight?.land();
-    else if (outcome === "cut") flight?.lose();
-    else flight?.landUnheard();
+    if (outcome === "arrive") arriving.shift()?.arrive();
+    else if (outcome === "overtake") server.held.pop()?.land();
+    else {
+      const flight = server.held.shift();
+      if (outcome === "answer") flight?.land();
+      else if (outcome === "cut") flight?.lose();
+      else if (outcome === "lose") flight?.landUnheard();
+      else if (flight !== undefined) {
+        flight.lose();
+        arriving.push(flight);
+      }
+    }
     await turns();
   };
   const begun: Line = { ...(beginOf(kind) as Line), key: "line:begun" };
@@ -131,6 +145,7 @@ async function walk(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
   const both = () => [tabs.A, tabs.B];
   let typings = 0;
   let last: string | undefined = "";
+  const typedInOrder: string[] = [];
   let sendsAtDelete: number | undefined;
   const typedAgain = new Set<string>();
   const openedOver = new Set<string>();
@@ -147,6 +162,7 @@ async function walk(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
     typings += 1;
     const next = words ?? `${line.text}.${typings}`;
     last = next === tab.drawn()?.text || openedOver.has(next) ? undefined : next;
+    typedInOrder.push(next);
     half = words === undefined ? { at: Date.now(), by: tab.name, words: next } : undefined;
     sendsAtDelete = undefined;
     tab.store.type(line.key, next);
@@ -222,6 +238,7 @@ async function walk(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
       while (server.held.length > 0) await settle("answer");
       await pass(31_000);
       while (server.held.length > 0) await settle("answer");
+      while (arriving.length > 0) await settle("arrive");
       for (const tab of both()) {
         seeStorage();
         tab.read();
@@ -254,8 +271,12 @@ async function walk(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
     );
     if (new Set(over).size < over.length) return "words written over were written again";
     if (last === undefined || stored.includes(last)) return undefined;
-    if (!shown.includes(last)) return "the last words typed are gone";
     const isNoted = lines.some(({ failed, text }) => text === last && failed !== undefined);
+    const older = new Set(typedInOrder.slice(0, typedInOrder.lastIndexOf(last)));
+    if (!isNoted && stored.some((text) => text !== last && older.has(text))) {
+      return "older words are stored over the last words typed, and no note says so";
+    }
+    if (!shown.includes(last)) return "the last words typed are gone";
     return isNoted ? undefined : "the last words typed are not saved, and no note says so";
   } finally {
     for (const { close } of both()) close();

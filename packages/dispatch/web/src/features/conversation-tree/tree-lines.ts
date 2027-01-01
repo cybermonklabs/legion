@@ -26,6 +26,7 @@ export interface FrozenEdit extends FrozenWrite {
   readonly clashed?: Partial<LineWords>;
   readonly over: readonly LineWords[];
   readonly readAt?: number;
+  readonly secondTry?: true;
 }
 
 export interface Guess extends LineWords {
@@ -59,6 +60,8 @@ export interface Line {
   readonly tried?: boolean;
   readonly typed?: Typed;
   readonly respondsTo?: string;
+  readonly refusedOver?: readonly LineWords[];
+  readonly secondTry?: true;
 }
 
 export function isLineKey(id: string): boolean {
@@ -81,6 +84,10 @@ export function editedRow(line: Line): string | undefined {
   if (line.stored === undefined) return undefined;
   const row = storedRowId(line.stored);
   return line.key === rowLineKey(row) ? row : undefined;
+}
+
+export function revisionOf({ node }: TreeRow): string | undefined {
+  return node.kind === "comment" || node.kind === "ask" ? node.words_revision : node.revision;
 }
 
 export function rowLine(row: TreeRow): Line | undefined {
@@ -529,11 +536,20 @@ export function editLineRequest(
 
 export function editRequest(stored: StoredNode, text: string): WriteRequest | undefined {
   const id = encodeURIComponent(stored.id);
+  const named = stored.revision === undefined ? {} : { words_revision: stored.revision };
   if (stored.kind === "comment") {
-    return { body: { body: text.trim() }, method: "PATCH", path: `/api/v1/comments/${id}` };
+    return {
+      body: { body: text.trim(), ...named },
+      method: "PATCH",
+      path: `/api/v1/comments/${id}`,
+    };
   }
   if (stored.kind === "ask") {
-    return { body: { question: text.trim() }, method: "PATCH", path: `/api/v2/asks/${id}` };
+    return {
+      body: { question: text.trim(), ...named },
+      method: "PATCH",
+      path: `/api/v2/asks/${id}`,
+    };
   }
   return undefined;
 }
@@ -542,7 +558,13 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
   if (typeof answer !== "object" || answer === null) return undefined;
   if (kind === "post" || kind === "question") {
     const id = Reflect.get(answer, "id");
-    return typeof id === "string" ? { id, kind: kind === "post" ? "comment" : "ask" } : undefined;
+    if (typeof id !== "string") return undefined;
+    const revision: unknown = Reflect.get(answer, "words_revision");
+    return {
+      id,
+      kind: kind === "post" ? "comment" : "ask",
+      ...(typeof revision === "string" ? { revision } : {}),
+    };
   }
   const nodes = Reflect.get(answer, "nodes");
   if (!Array.isArray(nodes)) return undefined;

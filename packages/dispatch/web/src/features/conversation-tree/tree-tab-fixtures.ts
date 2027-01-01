@@ -1,7 +1,7 @@
 import { spyOn } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 
-import { onFakeClock } from "../../__tests__/fake-clock";
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { SendStoppedError } from "../writes/keyed-write";
 import { assembleTree } from "./assemble";
@@ -10,8 +10,12 @@ import { KEY, treeNode } from "./tree-fixtures";
 import {
   forgetTreeLineStores,
   type LinesPage,
+  NEW_POST_PAUSE_MS,
   type TreeLineStore,
   treeLineStore,
+  WATCHER_MARGIN_MS,
+  WATCHER_SETTLE_MS,
+  WATCHER_SPREAD_MS,
 } from "./tree-line-store";
 import { type Line, type LineKind, rowLine, type StoredNode, storedRowId } from "./tree-lines";
 
@@ -43,6 +47,7 @@ export interface SentBody {
   readonly body?: string;
   readonly ops?: readonly Op[];
   readonly question?: string;
+  readonly words_revision?: string;
 }
 
 interface Row {
@@ -186,9 +191,12 @@ export function issueServer() {
   const sent: Sent[] = [];
   const landed: Landed[] = [];
   const held: Held[] = [];
-  const state: { network: Network; refuse?: ApiError; watch?: (sent: Sent) => void } = {
-    network: "up",
-  };
+  const state: {
+    network: Network;
+    refuse?: ApiError;
+    watch?: (sent: Sent) => void;
+    words: boolean;
+  } = { network: "up", words: true };
   const once = oneRequestPerKey();
 
   const write = ({ body, method, path }: WriteRequest, key: string): KeyedOutcome => {
@@ -200,9 +208,19 @@ export function issueServer() {
     const named = (ops[0]?.node ?? path).split("/");
     const id = isCreate ? `n${rows.size}` : (named.find((each) => rows.has(each)) ?? "");
     const row = rows.get(id) ?? { kind, negative: "", revision: 0, text: "", was: [] };
-    if (!isCreate && ops.some(({ revision }) => revision !== String(row.revision))) {
-      const current_revision = String(row.revision);
-      const changed = { code: "NODE_CHANGED", current_revision, error: "It changed." };
+    const address = `dispatch://${row.kind}/${id}`;
+    const isNode = row.kind === "requirement" || row.kind === "check";
+    const wordsAt = state.words && !isNode && ask.words_revision !== undefined;
+    const sentAt = [
+      ...ops.map(({ revision }) => revision),
+      ...(wordsAt ? [ask.words_revision] : []),
+    ];
+    if (!isCreate && sentAt.some((at) => at !== String(row.revision))) {
+      const now = String(row.revision);
+      const current = isNode
+        ? { current_revision: now }
+        : { current_words_revision: now, node: address };
+      const changed = { code: "NODE_CHANGED", error: "It changed.", ...current };
       return { error: new ApiError(409, changed as never) };
     }
     const text = wordsOf(ask) === "" ? row.text : wordsOf(ask);
@@ -214,9 +232,10 @@ export function issueServer() {
     }
     rows.set(id, row);
     landed.push({ key, negative, row: id, text });
-    const address = `dispatch://${row.kind}/${id}`;
-    const isNode = row.kind === "requirement" || row.kind === "check";
-    return { answer: isNode ? { nodes: [{ address, revision: String(row.revision) }] } : { id } };
+    const words = state.words ? { words_revision: String(row.revision) } : {};
+    return {
+      answer: isNode ? { nodes: [{ address, revision: String(row.revision) }] } : { id, ...words },
+    };
   };
   const send = spyOn(api, "send").mockImplementation(((
     request: WriteRequest,
@@ -263,7 +282,11 @@ export function issueServer() {
             id,
             kind,
             text,
-            ...(kind === "requirement" || kind === "check" ? { revision: String(revision) } : {}),
+            ...(kind === "requirement" || kind === "check"
+              ? { revision: String(revision) }
+              : state.words
+                ? { words_revision: String(revision) }
+                : {}),
           },
           parent
         )
@@ -393,6 +416,41 @@ export const openSaved = (tab: Tab): string => {
   tab.store.open(line);
   return line.key;
 };
+
+export const storedText = ({ rows }: Server) => [...rows.values()].map(({ text }) => text);
+
+export function readAll(tabs: readonly Tab[]): void {
+  for (const each of tabs) {
+    each.hear();
+    each.read();
+    const { live } = each.page.current;
+    const rested = each.store
+      .snapshot()
+      .lines.filter(({ key, stored }) => stored !== undefined && key !== live)
+      .map(({ key }) => key);
+    each.store.drop(rested);
+  }
+}
+
+export function shownIn(tabs: readonly Tab[], key: string) {
+  return tabs.map((each) => {
+    const line = each.line(key);
+    return { failed: line?.failed, text: line?.text ?? each.drawn()?.text };
+  });
+}
+
+const RETRIES_MS = 60_000;
+const WATCHING_MS = WATCHER_MARGIN_MS + WATCHER_SPREAD_MS + WATCHER_SETTLE_MS;
+
+export async function settleAll(server: Server, tabs: readonly Tab[]): Promise<void> {
+  server.state.network = "up";
+  await tick(5);
+  readAll(tabs);
+  await tick(NEW_POST_PAUSE_MS + WATCHING_MS + RETRIES_MS);
+  readAll(tabs);
+  await tick(RETRIES_MS);
+  readAll(tabs);
+}
 
 export const saveRow = ({ rows }: Server, kind: LineKind) =>
   rows.set(SAVED, {
