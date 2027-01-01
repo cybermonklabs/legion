@@ -125,7 +125,8 @@ func CarryViewer(viewerOf func(*http.Request) (*http.Request, model.Viewer, bool
 }
 
 func SightClassMessage(route core.ApiRoute) (string, bool) {
-	name := route.Method + " " + route.Pattern
+	method, pattern := route.CalledAddress()
+	name := method + " " + pattern
 	switch route.Sight {
 	case core.SightUntilPrivateForAPI:
 		return name + " does not yet hold what it answers to the projects its caller sees, so it answers no restricted member", true
