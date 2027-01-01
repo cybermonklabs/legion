@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
@@ -181,6 +182,7 @@ func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []s
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) })
 	options := testserver.TestServerOptions{
+		Clock:            clocktest.New(shadowDay.AddDate(0, 0, 1)),
 		App:              &auth.AppConfig{ClientID: "Iv1.test", PEM: apitest.FixtureAppPEM(t)},
 		GithubAPIBase:    githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP}),
 		MergeWindowRepos: []string{shadowRepo},
@@ -1033,8 +1035,9 @@ func TestTheShadowReportKeepsGitHubsWordsOutOfItsRefusalAndLog(t *testing.T) {
 	}
 	handler, _ := shadowServer(t, records, nil, nil)
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, "alice")
-	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadGateway || code != "GITHUB_UNREADABLE" {
-		t.Fatalf("GET /api/v2/merge-bot/shadow = %d %s, want 502 GITHUB_UNREADABLE", response.Code, response.Body.String())
+	want := "Dispatch could not read the .github/workflows/ci.yaml merge_group runs of " + shadowRepo + " from GitHub"
+	if code, words := testserver.RefusalOf(t, response); response.Code != http.StatusBadGateway || code != "GITHUB_UNREADABLE" || words != want {
+		t.Fatalf("GET /api/v2/merge-bot/shadow = %d %s, want 502 GITHUB_UNREADABLE saying %q", response.Code, response.Body.String(), want)
 	}
 	if strings.Contains(response.Body.String(), canary) {
 		t.Errorf("the refusal holds GitHub's words: %s", response.Body.String())

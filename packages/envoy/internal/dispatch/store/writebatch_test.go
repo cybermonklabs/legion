@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -73,7 +75,7 @@ func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 		{
 			name: "an unqualified derived lock lifts before its prepare",
 			sql: []string{SaveStatementTimeout, LiftDefaultStatementTimeout,
-				PullRequestHeadsLock,
+				`select pg_advisory_xact_lock(key) from (select distinct hashtext(n::text) as key from unnest($1::bigint[]) as pr(n) order by key offset 0) keys`,
 				RestoreStatementTimeout},
 			bound: 16, ends: []int{2, 4},
 		},

@@ -2,20 +2,16 @@ import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
 import type { RecordView } from "@legion/envoy-client/host/records";
 import type { OpenRecord } from "@legion/envoy-client/host/session-mail-host";
 import {
-  type NativePath,
   openSessionTransport,
   type RelayStart,
   type SessionTransport,
   type SessionTransportSetup,
 } from "@legion/envoy-client/host/session-transport";
 
-export interface NativeBuild extends NativePath {
-  readonly removalRequestsAndReports: boolean;
-}
-
 export interface SessionWaySetup
   extends Omit<SessionTransportSetup, "mail" | "save" | "startRelay" | "view"> {
   readonly records: RecordRuntime;
+  readonly openedView: RecordView;
   readonly startsFirst: boolean;
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>;
   readonly relayBegins: () => void;
@@ -30,11 +26,13 @@ export interface SessionWay {
   readonly relay: RelayStart | undefined;
   readonly hasLeft: boolean;
   isReplaced: boolean;
+  keepView(): void;
   leave(): Promise<void>;
 }
 
 export function openSessionWay({
   records,
+  openedView,
   startsFirst,
   recordOf,
   relayBegins,
@@ -80,6 +78,9 @@ export function openSessionWay({
       return lastView !== undefined;
     },
     isReplaced: false,
+    keepView() {
+      lastView ??= Promise.resolve(openedView);
+    },
     async leave() {
       lastView = records.view();
       await transport.leave();

@@ -584,7 +584,7 @@ func walkTheWholeSet(t *testing.T) {
 	}
 
 	recorded := storetest.ReadRecipientRows(t, database, ids)
-	forgetRecipients(t, database, ids)
+	storetest.ForgetRecipients(t, database, ids...)
 	answers, err := SelectWriteDestinations(ctx, t.Context, withHeldRoles(Deps{Store: database}), ids)
 	if err != nil {
 		t.Fatalf("the lookup path's answer for the whole set's events: %v", err)
@@ -721,7 +721,7 @@ func requireRecordedAsLookedUp(t *testing.T, database *store.Store, event model.
 	for _, row := range storetest.ReadRecipientRows(t, database, ids)[event.ID] {
 		recorded = append(recorded, choice{recipientKey{row.Kind, row.Addressee}, row.Reason})
 	}
-	forgetRecipients(t, database, ids)
+	storetest.ForgetRecipients(t, database, ids...)
 	for _, dest := range lookupPathDestinations(t, database, ids)[event.ID] {
 		if kind, addressee, ok := staticAddressee(dest); ok {
 			chosen = append(chosen, choice{recipientKey{kind, addressee}, dest.reason})
@@ -924,16 +924,4 @@ func insertUnmarkedEvent(t *testing.T, database *store.Store, event model.Event)
 		t.Fatalf("insert the %s on %s: %v", event.Type, *event.IssueKey, err)
 	}
 	return event
-}
-
-func forgetRecipients(t *testing.T, database *store.Store, ids []int64) {
-	t.Helper()
-	for _, statement := range []string{
-		`delete from event_recipients_written where event_id = any($1::bigint[])`,
-		`delete from event_recipients where event_id = any($1::bigint[])`,
-	} {
-		if _, err := database.Pool.Exec(t.Context(), statement, ids); err != nil {
-			t.Fatalf("%s: %v", strings.TrimSpace(statement), err)
-		}
-	}
 }

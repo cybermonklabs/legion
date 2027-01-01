@@ -34,8 +34,9 @@ type storeHooks struct {
 }
 
 type retirementHooks struct {
-	afterDrop   func(ctx context.Context, index string)
-	beforeCheck func(ctx context.Context, index string)
+	afterDrop    func(ctx context.Context, object string)
+	beforeCheck  func(ctx context.Context, index string)
+	beforeCommit func(ctx context.Context, object string)
 }
 
 type searchIndexHooks struct {
@@ -189,9 +190,15 @@ func (h *storeHooks) beforeRetirementCheck(ctx context.Context, index string) {
 	}
 }
 
-func (h *storeHooks) afterRetirementDrop(ctx context.Context, index string) {
+func (h *storeHooks) afterRetirementDrop(ctx context.Context, object string) {
 	if h.retirementHooks.afterDrop != nil {
-		h.retirementHooks.afterDrop(ctx, index)
+		h.retirementHooks.afterDrop(ctx, object)
+	}
+}
+
+func (h *storeHooks) beforeRetirementCommit(ctx context.Context, object string) {
+	if h.retirementHooks.beforeCommit != nil {
+		h.retirementHooks.beforeCommit(ctx, object)
 	}
 }
 
@@ -237,6 +244,24 @@ func afterUndeclaredRule(ctx context.Context, route string, rule ownerrule.Rule)
 	if undeclaredRuleObserver != nil {
 		undeclaredRuleObserver(ctx, route, rule)
 	}
+}
+
+type stepsObserverKey struct{}
+
+// WithStepsObserverForTest runs observe after the last step of each transaction that takes a request's
+// steps under ctx, inside that transaction, so it sees what the steps wrote, such as the mark of the
+// request's Idempotency-Key. Its error refuses the COMMIT. A write beside the request
+// (AsideFromRequest) takes no step and is not observed.
+func WithStepsObserverForTest(ctx context.Context, observe BeforeCommit) context.Context {
+	return context.WithValue(ctx, stepsObserverKey{}, observe)
+}
+
+func observedSteps(ctx context.Context, steps BeforeCommit) BeforeCommit {
+	observe, _ := ctx.Value(stepsObserverKey{}).(BeforeCommit)
+	if steps == nil {
+		return nil
+	}
+	return chainBeforeCommit(steps, observe)
 }
 
 type sessionStepRowsKey struct{}

@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
+import { KeptPanel } from "../../components/KeptPanel";
 import { closeUnderDialogs, EnclosingPanel } from "../../components/panel-nesting";
 import { KeymapProvider } from "./KeymapProvider";
 import { DIALOG_SCOPE, useKeymap } from "./keymap";
@@ -161,6 +162,57 @@ test("a package dialog without a text field gives its first control the focus wi
   await userEvent.setup().click(view.getByRole("button", { name: "Ask" }));
   await act(afterFrameAndTasks);
   expect(document.activeElement).toBe(view.getByRole("button", { name: "Cancel" }));
+  view.unmount();
+});
+
+function Controlled({ open }: { open: boolean }) {
+  const dialog = usePackageDialog({ onClose: () => undefined, open });
+  return (
+    <Dialog {...dialog.root}>
+      <DialogPopup {...dialog.popup} aria-label="Held">
+        <button type="button">Inside</button>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+test("a package dialog leaves the register as soon as it is told to close, before its popup goes", async () => {
+  const view = render(
+    <KeymapProvider>
+      <Controlled open />
+    </KeymapProvider>
+  );
+  await act(afterFrameAndTasks);
+  expect(dialogOpen()).toBe(true);
+  view.rerender(
+    <KeymapProvider>
+      <Controlled open={false} />
+    </KeymapProvider>
+  );
+  expect(dialogOpen()).toBe(false);
+  await act(afterFrameAndTasks);
+  expect(view.queryByRole("dialog")).toBeNull();
+  view.unmount();
+});
+
+test("a package dialog stays in the page, hidden, while its tab is hidden, and goes as it is closed there", async () => {
+  const tab = (shown: boolean, open: boolean) => (
+    <KeymapProvider>
+      <KeptPanel shown={shown}>
+        <Controlled open={open} />
+      </KeptPanel>
+    </KeymapProvider>
+  );
+  const view = render(tab(true, true));
+  await act(afterFrameAndTasks);
+  const popup = view.getByRole("dialog");
+  view.rerender(tab(false, true));
+  await act(afterFrameAndTasks);
+  expect(view.queryByRole("dialog")).toBeNull();
+  expect(view.getByRole("dialog", { hidden: true })).toBe(popup);
+  view.rerender(tab(false, false));
+  await act(afterFrameAndTasks);
+  expect(view.queryByRole("dialog", { hidden: true })).toBeNull();
   view.unmount();
 });
 

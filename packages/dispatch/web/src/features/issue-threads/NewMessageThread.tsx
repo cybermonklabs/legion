@@ -1,9 +1,8 @@
+import type { Message, MessageDeliveryMode } from "@legion/contracts";
 import { Listbox, ListboxOption, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useState } from "react";
-
 import { issueCollaboratorsQuery } from "../../api/queries";
-import type { Message, MessageDeliveryMode } from "../../api/types";
 import { SearchBox } from "../../components/SearchBox";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { plainDelivery } from "../conversation/delivery";
@@ -61,7 +60,6 @@ export function NewMessageThread({
           {MESSAGE_WORDS.agent}
         </span>
         <SearchBox
-          className="w-full"
           combobox={{ controls: listId, expanded: true }}
           label={MESSAGE_WORDS.agent_filter}
           maxLength={null}

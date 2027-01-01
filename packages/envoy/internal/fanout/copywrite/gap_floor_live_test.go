@@ -109,9 +109,9 @@ func TestFloorGivesNoNumberWhereTheChainBreaks(t *testing.T) {
 		{"an entry of another session", 5, entry(other, 5, 0, 20, message), nil, 0, true},
 		{"the entry itself", 9, nil, nats.ErrMsgNotFound, 0, true},
 	} {
-		floor, gaps, err := Floor(entry(own, 9, tc.before, 10, word), func(uint64) (*nats.RawStreamMsg, error) { return tc.below, tc.err })
-		if (err != nil) != tc.refused || tc.err == refused && !errors.Is(err, refused) || len(gaps) != 0 {
-			t.Errorf("below the newest entry stands %s: %v with %d gaps, want an error %t", tc.name, err, len(gaps), tc.refused)
+		floor, err := Floor(entry(own, 9, tc.before, 10, word), func(uint64) (*nats.RawStreamMsg, error) { return tc.below, tc.err })
+		if (err != nil) != tc.refused || tc.err == refused && !errors.Is(err, refused) {
+			t.Errorf("below the newest entry stands %s: %v, want an error %t", tc.name, err, tc.refused)
 			continue
 		}
 		if !tc.refused && (floor == nil || floor.Header.LogSeq != tc.want) {

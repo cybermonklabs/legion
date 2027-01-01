@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -66,15 +68,26 @@ func RowSecurityKeyLookupSQL(classes RowSecurityList) (string, error) {
 		for i, key := range lookup.keys {
 			columns[i], returned[i] = "t."+key.Name, key.Name+" "+key.Type
 		}
+		search := func(table, condition, predicate string) string {
+			return fmt.Sprintf(`  select %s
+    from public.%s t
+   where %s
+     and (not (select public.dispatch_request_role()) or (%s))`, strings.Join(columns, ", "), table, condition, predicate)
+		}
+		body := search(lookup.table, lookup.condition, predicate)
+		if lookup.function == "dispatch_direct_message_keys" && classes.holdDirectPosts() {
+			posts, err := RowSecurityPredicate(classes, "comments", "t", requestRowViewer.forFewRows())
+			if err != nil {
+				return "", err
+			}
+			body += "\n  union\n" + search("comments", directRootOfPerson, posts)
+		}
 		settings := ""
 		if lookup.function == keyLookupOfEachItem {
 			settings = "\nset plan_cache_mode = force_generic_plan"
 		}
 		sql.WriteString(requestReadSQL(lookup.function, lookup.parameters, lookup.arguments,
-			"table ("+strings.Join(returned, ", ")+")", settings, fmt.Sprintf(`  select %s
-    from public.%s t
-   where %s
-     and (not (select public.dispatch_request_role()) or (%s))`, strings.Join(columns, ", "), lookup.table, lookup.condition, predicate)))
+			"table ("+strings.Join(returned, ", ")+")", settings, body))
 	}
 	return sql.String(), nil
 }

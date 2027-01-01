@@ -74,7 +74,7 @@ func (f *roleForward) sendThroughRoleService(ctx context.Context, deps Deps, ite
 }
 
 func (f *roleForward) storedByRoleService() bool {
-	if f.service == nil {
+	if f == nil || f.service == nil {
 		return false
 	}
 	answered := f.service.answered.Load()
@@ -201,12 +201,8 @@ func endUntakenSend(ctx context.Context, deps Deps, holder uuid.UUID, event *bat
 			return holderWrite{}, err
 		}
 		_, err = tx.Exec(ctx, `
-			with legacy as (
-				update events set refused_destinations = coalesce(refused_destinations, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
-				where id = $1 and (select legacy_writes from event_delivery_rollout where one)
-			)
 			update event_delivery_state set refused_destinations = coalesce(refused_destinations, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
-			where id = $1 and not (select legacy_writes from event_delivery_rollout where one)
+			where id = $1
 		`, event.event.ID, dest.subject, end.Error())
 		return holderWrite{commitComment: commit}, err
 	})

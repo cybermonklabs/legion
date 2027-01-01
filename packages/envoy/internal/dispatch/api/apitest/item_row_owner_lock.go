@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -69,6 +70,50 @@ func HoldWriterBehindOwnerLock(t *testing.T, writer string, write LockedItemWrit
 	}
 	testwait.Receive(t, writer+"'s answer once the owner lock was released", answered)
 	write.Wrote(t)
+}
+
+func CrossEarlierLockOrder(t *testing.T, write LockedItemWrite, row string, args ...any) {
+	t.Helper()
+	ExpectConflict(t)
+	ctx := context.Background()
+	earlier := HoldGateRow(t, write.Database, "the row as the earlier build locks it", row, args...)
+	if _, err := earlier.Tx.Exec(ctx, `set local deadlock_timeout = '5s'`); err != nil {
+		t.Fatalf("leave the deadlock to the write under test: %v", err)
+	}
+	answered := make(chan string, 1)
+	go func() { answered <- write.Call() }()
+	if answer, early := storetest.WaitForQueuedBehind(t, earlier.Tx, write.Pid, answered); early {
+		t.Fatalf("the write answered %s while the earlier build held its row", answer)
+	}
+	if err := store.LockOwner(ctx, earlier.Tx, write.Owner); err != nil && !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+		t.Fatalf("take %s as the earlier build does: %v", write.Owner.LockKey(), err)
+	}
+	earlier.Release()
+	if answer := testwait.Receive(t, "the write to answer once the earlier build let go", answered); !strings.HasPrefix(answer, "status=2") {
+		t.Fatalf("the write that met the earlier build's order of locks answered %s, want its change stored", answer)
+	}
+	write.Wrote(t)
+}
+
+func RequireOnlyEvent(t *testing.T, database *store.Store, after int64, eventType string, owner store.Owner, payload any) {
+	t.Helper()
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var appended string
+	var events, matching int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce(string_agg(to_jsonb(e)::text, E'\n' order by id), 'none'), count(*), count(*) filter (
+			where type = $2 and coalesce('issue:' || issue_key, 'artifact:' || artifact_id, 'project:' || project_key) = $3 and payload @> $4::jsonb)
+		from events e where id > $1
+	`, after, eventType, owner.LockKey(), encoded).Scan(&appended, &events, &matching); err != nil {
+		t.Fatalf("read the events after %d: %v", after, err)
+	}
+	if events != 1 || matching != 1 {
+		t.Fatalf("the write appended %d events, %d of them %s of %s with %s, want that one alone:\n%s",
+			events, matching, eventType, owner.LockKey(), encoded, appended)
+	}
 }
 
 func HoldsTransactionID(t *testing.T, holder pgx.Tx, pid uint32) bool {

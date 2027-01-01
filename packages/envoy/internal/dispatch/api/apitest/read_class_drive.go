@@ -15,7 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+// RowDrive is a request to a read. Address is the method and the pattern that serve the read where
+// it is the entry of a case, and is empty for one at an address of its own.
 type RowDrive struct {
+	Address          string
 	Target           string
 	StepReportTarget string
 	Statement        *regexp.Regexp
@@ -80,23 +83,7 @@ const ReportReadIssueScope = `\bfrom\s+workflow_run_reports\s+r\b.*\bwhere\s+r\.
 var CommentMentionsAtCutRead = StatementOf(`\bfrom\s+comment_mentions\s+where\s+comment_id\s*=\s*any\(\$1::uuid\[\]\)\s+and\s+` +
 	regexp.QuoteMeta(inboxsql.CommentMentionAtCut) + `\s+union\s+all\s+select\s+ids\.id::text\b`)
 
-var GetWriteDrives = map[string]RowDrive{
-	"GET /api/v1/agents/pods": {
-		Target:    "/api/v1/agents/pods?id=" + DriveSession,
-		Statement: StatementOf(`\binsert\s+into\s+podview_metric_cache\b`),
-		Stored:    "select count(*) from podview_metric_cache where session_id = '" + DriveSession + "'",
-	},
-	"GET /api/v2/going-requests/{id}/stream": {
-		Target: "/api/v2/going-requests/$going/stream",
-		Stored: "select count(*) from going_events where request_id = '$going'::uuid",
-	},
-	AgentTaskReadRow: {
-		Target:    "/api/internal/agents/$taskSession/task",
-		Statement: StatementOf(`\bupdate\s+workflow_launch_task_texts\s+set\s+read_at\b`),
-		Stored: "select count(*) from workflow_launch_task_texts t join workflow_run_launches l using (issue_key, run_id, launch) " +
-			"where l.session = '$taskSession' and t.read_at is not null",
-	},
-}
+var GetWriteDrives = map[string]RowDrive{}
 
 func HoldsReadAndNotApprove(answer map[string]any) string {
 	scopes, _ := answer["scopes"].([]any)

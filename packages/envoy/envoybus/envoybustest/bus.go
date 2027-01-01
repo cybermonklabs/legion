@@ -22,6 +22,7 @@ type (
 	Sender                  = bus.Sender
 	StoredMessage           = bus.StoredMessage
 	StoredAck               = bus.StoredAck
+	AcknowledgedSend        = bus.AcknowledgedSend
 	RequestOptions          = bus.RequestOptions
 	Keep                    = bus.Keep
 	KeptCopyExpiry          = bus.KeptCopyExpiry
@@ -315,10 +316,6 @@ func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 
 func IsCASConflict(err error) bool {
 	return bus.IsCASConflict(err)
-}
-
-func WithConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
-	return bus.WithConnectedVersion(read)
 }
 
 func WithCredential(option nats.Option, keeper natscred.Keeper) bus.DialOption {

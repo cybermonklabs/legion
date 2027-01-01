@@ -43,5 +43,6 @@ go_test(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/modeltest",
     ],
 )

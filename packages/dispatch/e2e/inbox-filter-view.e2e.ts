@@ -1,12 +1,13 @@
-import type { Locator, Page } from "@playwright/test";
+import { devices, type Locator, type Page } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { createAsk, createComment, createIssue, createProject } from "./api";
 import { control, controlRow, openDisplayMenu, openFilterPanel, optionsSheet } from "./filters";
 import { asSession } from "./inbox-threads";
-import { seedEveryField } from "./inbox-view";
+import { seedEveryField, type ViewRow } from "./inbox-view";
 import { pickInboxField } from "./table-controls";
 import { expect, test } from "./test";
+import { withAlice } from "./users";
 
 const INBOX_FIELDS = [
   "Filter by priority",
@@ -29,11 +30,46 @@ async function shut(page: Page, open: Locator): Promise<void> {
   await expect(open).toHaveCount(0);
 }
 
-// SLOW(>=2s): eleven seeded rows, the Inbox read at two widths and reloaded once.
-test("the Inbox's Filter and View list their fields as rows at 1440 and 390 px, Filter counts a chosen filter, and the address keeps it until Clear filters", async ({
+async function everyoneByItsRow(page: Page, bob: ViewRow, touch: boolean): Promise<void> {
+  const at = `${page.viewportSize()?.width ?? 0} px`;
+  const press = (target: Locator) => (touch ? target.tap() : target.click());
+  const others = page.locator(`[data-inbox-row="${bob.id}"]`);
+  await page.goto("/");
+  await expect(page.locator("[data-inbox-row]").first()).toBeVisible();
+  await expect(others, `${at}: bob's item on the reader's own list`).toHaveCount(0);
+  await press(
+    touch
+      ? page.getByRole("button", { exact: true, name: "Inbox options" })
+      : control(controlRow(page.getByTestId("main-content")), CONTROL.panelTrigger)
+  );
+  const field = page.getByRole("button", { exact: true, name: "Filter by assignee" });
+  await press(field);
+  const everyone = page
+    .getByRole("listbox", { name: "Assignee options" })
+    .getByRole("option", { exact: true, name: "Everyone" });
+  await expect(everyone, `${at}: Everyone over the reader's own list`).toHaveAttribute(
+    "aria-selected",
+    "false"
+  );
+  await press(everyone);
+  await expect(everyone, `${at}: Everyone after its row`).toHaveAttribute("aria-selected", "true");
+  await expect(field, `${at}: the Assignee field after Everyone`).toHaveText("AssigneeEveryone");
+  await expect(page, `${at}: the address after Everyone`).toHaveURL(/[?&]assignee=everyone(&|$)/);
+  await expect(others, `${at}: bob's item after Everyone`).toHaveCount(1);
+  await press(everyone);
+  await expect(field, `${at}: the Assignee field after Everyone again`).toHaveText("AssigneeYou");
+  await expect(page, `${at}: the address after Everyone again`).not.toHaveURL(/[?&]assignee=/);
+  await expect(others, `${at}: bob's item after Everyone again`).toHaveCount(0);
+}
+
+// SLOW(>=2s): eleven seeded rows, the Inbox read at three widths and on a phone, reloaded once.
+test("the Inbox's Filter and View list their fields as rows at 1440 and 390 px, Filter counts a chosen filter, the address keeps it until Clear filters, and Everyone's own row under Assignee lists everyone's items at 1440, 1024 and 390 px by touch", async ({
+  browser,
   page,
 }) => {
-  await seedEveryField();
+  const { rows } = await seedEveryField();
+  const bob = rows.find((row) => row.assignee === "bob");
+  if (bob === undefined) throw new Error("the seed holds no item of bob's");
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/?assignee=everyone");
   const main = page.getByTestId("main-content");
@@ -64,6 +100,12 @@ test("the Inbox's Filter and View list their fields as rows at 1440 and 390 px, 
     "Thread order",
   ]);
   await shut(page, view);
+
+  for (const width of [1440, 1024]) {
+    await page.setViewportSize({ height: 900, width });
+    await everyoneByItsRow(page, bob, false);
+  }
+  await withAlice(browser, (phone) => everyoneByItsRow(phone, bob, true), devices["iPhone 13"]);
 
   await page.setViewportSize({ height: 844, width: 390 });
   await page.goto("/?assignee=everyone&type=question");
@@ -138,4 +180,29 @@ test("the Threads tab's Filter and View list their fields as rows at 1440 and 39
     { left: inner.x >= box.x, right: inner.x + inner.width <= box.x + box.width },
     `the section switch ${Math.round(inner.x)} to ${Math.round(inner.x + inner.width)} px in the panel ${Math.round(box.x)} to ${Math.round(box.x + box.width)} px`
   ).toEqual({ left: true, right: true });
+});
+
+// SLOW(>=2s): a row of each kind seeded, and the Inbox read once in a window that takes a finger.
+test("by touch, a tap just above a field's search box goes to the box, and the field stays open", async ({
+  browser,
+}) => {
+  await seedEveryField();
+  await withAlice(
+    browser,
+    async (page) => {
+      await page.goto("/?assignee=everyone");
+      const panel = await openFilterPanel(page);
+      const field = panel.getByRole("button", { exact: true, name: "Filter by project" });
+      await field.press("Enter");
+      const search = panel.getByRole("combobox");
+      await expect(search).toBeFocused();
+      await search.blur();
+      const box = await search.boundingBox();
+      if (box === null) throw new Error("the field's search box is not drawn");
+      await page.touchscreen.tap(box.x + box.width / 2, box.y - 2);
+      await expect(field).toHaveAttribute("aria-expanded", "true");
+      await expect(search).toBeFocused();
+    },
+    { hasTouch: true, viewport: { height: 844, width: 390 } }
+  );
 });

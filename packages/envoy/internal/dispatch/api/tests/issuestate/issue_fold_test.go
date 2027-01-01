@@ -41,7 +41,7 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
-			rig := childStatusRigOn(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+			rig := testserver.ChildStatusRigOn(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
 				if base == "main" && head == apitest.MergeCommit {
 					return http.StatusOK, "behind"
 				}
@@ -206,7 +206,7 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 
 func TestAFoldLetsTheDaemonCloseTheVerifyingChildsGrant(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	child := rig.Issue(t, nil, parent, "testing")
 	owner := rig.ProvenSession(t, apitest.ChildStatusArchitect)
@@ -294,7 +294,7 @@ func TestAFoldLetsTheDaemonCloseTheVerifyingChildsGrant(t *testing.T) {
 
 func TestAFoldKeepsTheCloseVisibleWhenTheReceivingProjectIsHidden(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	child := rig.Issue(t, nil, parent, "testing")
 	owner := rig.ProvenSession(t, apitest.ChildStatusArchitect)
@@ -385,7 +385,7 @@ func hideFoldTarget(t *testing.T, rig *testserver.LegionStatusRig, reader apites
 // may not read and a new fold into it is refused.
 func TestAnExactFoldRetryAnswersTheClosedChildAfterItsTargetIsHidden(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	child := rig.Issue(t, nil, parent, "testing")
 	owner := rig.ProvenSession(t, apitest.ChildStatusArchitect)
@@ -415,7 +415,7 @@ func TestAReopenedChildIsNotRefoldedIntoATargetItsArchitectCannotRead(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := childStatusRig(t)
+			rig := testserver.ChildStatusRig(t)
 			parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 			child := rig.Issue(t, nil, parent, "testing")
 			owner := rig.ProvenSession(t, apitest.ChildStatusArchitect)
@@ -463,7 +463,7 @@ func TestAFoldThatIsNoExactRetryIsRefusedAfterItsTargetIsHidden(t *testing.T) {
 		for _, target := range targets {
 			t.Run(tc.name+"/"+target.name, func(t *testing.T) {
 				t.Parallel()
-				rig := childStatusRig(t)
+				rig := testserver.ChildStatusRig(t)
 				parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 				child := rig.Issue(t, nil, parent, "testing")
 				owner := rig.ProvenSession(t, apitest.ChildStatusArchitect)
@@ -491,7 +491,7 @@ func TestAFoldThatIsNoExactRetryIsRefusedAfterItsTargetIsHidden(t *testing.T) {
 
 func TestAFoldAnswersAHiddenTargetLikeAnAbsentOne(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	child := rig.Issue(t, nil, parent, "testing")
 	const project = "FOLD"
@@ -551,7 +551,7 @@ func TestAFoldAnswersAHiddenTargetLikeAnAbsentOne(t *testing.T) {
 
 func TestAFoldRefusesATargetCreatedAfterItsFirstRead(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	child := rig.Issue(t, nil, parent, "testing")
 	unborn := apitest.NextIssueKey(t, rig.Database, apitest.BrokerTestProject)
@@ -574,8 +574,9 @@ func TestAFoldRefusesATargetCreatedAfterItsFirstRead(t *testing.T) {
 	apitest.RequireRefused(t, <-apitest.StartResultRequest(handler, fold), http.StatusBadRequest, "INVALID_ISSUE")
 }
 
-func TestAFoldRunAgainAfterADeadlockRefusesATargetCreatedSinceItsFirstRead(t *testing.T) {
-	rig := childStatusRig(t)
+func TestAFoldRunAgainAfterADeadlockTakesATargetCreatedSinceItsFirstRun(t *testing.T) {
+	apitest.ExpectConflict(t)
+	rig := testserver.ChildStatusRig(t)
 	ctx := context.Background()
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(core.LegionDaemonSessionPrefixForTest+apitest.BrokerTestProject))
@@ -583,7 +584,8 @@ func TestAFoldRunAgainAfterADeadlockRefusesATargetCreatedSinceItsFirstRead(t *te
 	caller := testserver.NewBrokerCaller(t)
 	token := "token." + caller.Jkt
 	rig.Broker.Says(token, testserver.LiveDaemonToken(caller.Jkt))
-	handler, pid := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(rig.Served)))
+	deps := *api.ServerDepsForTest(rig.Served)
+	_, handler, pid := testserver.OneConnectionServerOn(t, deps, deps.Store.Pool.Config())
 	for round := 1; round <= 3; round++ {
 		unborn := apitest.NextIssueKey(t, rig.Database, apitest.BrokerTestProject)
 		gate, err := rig.Database.Pool.Begin(ctx)
@@ -613,7 +615,7 @@ func TestAFoldRunAgainAfterADeadlockRefusesATargetCreatedSinceItsFirstRead(t *te
 				t.Fatalf("take the dependency lock: %v", err)
 			}
 			_ = gate.Rollback(ctx)
-			apitest.RequireRefusedNaming(t, "the fold whose cycle Postgres broke in the test's transaction",
+			apitest.RequireRefused(t,
 				testwait.Receive(t, "the fold's answer", fold), http.StatusBadRequest, "INVALID_ISSUE", unborn)
 			t.Logf("round %d: Postgres broke the cycle in the test's transaction; running again", round)
 			continue
@@ -621,8 +623,12 @@ func TestAFoldRunAgainAfterADeadlockRefusesATargetCreatedSinceItsFirstRead(t *te
 		if err := gate.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		apitest.RequireRefusedNaming(t, "the fold after its deadlock",
-			testwait.Receive(t, "the fold's answer", fold), http.StatusBadRequest, "INVALID_ISSUE", unborn)
+		apitest.RequireTaken(t, "the fold after its deadlock", testwait.Receive(t, "the fold's answer", fold), http.StatusOK)
+		(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "done", parent)
+		mark, ok := apitest.NewestEventPayload[map[string]any](t, rig.Database, "issue.closed", child)["close"].(map[string]any)
+		if !ok || mark["disposition"] != "cancelled" || mark["folded_into"] != unborn {
+			t.Fatalf("the stored close has mark %v, want cancelled into %s", mark, unborn)
+		}
 		return
 	}
 	t.Fatal("in each of 3 rounds Postgres broke the cycle in the test's transaction, so no round reached the fold's deadlock")

@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/webhooktest"
@@ -766,7 +765,7 @@ func TestARulesetWakeWaitsForTheRecordOfItsRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = record.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := advisorystore.LockRepositoryDefaultBranch("acme/widgets").Exec(ctx, record); err != nil {
+	if err := store.LockAdvisory(ctx, record, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: "acme/widgets"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := record.Exec(ctx, `update merge_window_repositories set repo = 'acme/widgets' where repo = 'acme/widgets-unrecorded'`); err != nil {
@@ -920,7 +919,11 @@ func TestReadinessFenceRetiresStatusOnlyAfterAValidatedTestMergeReplacement(t *t
 	p := readinessTestPull("MERGEABLE", "base")
 	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
 	p["potentialMergeCommit"].(map[string]any)["oid"] = "test-merge-2"
+	fake.mu.Lock()
 	fake.pulls[0] = p
+	// A rewrite of main left base outside its history, so the test merge on base answers nothing.
+	fake.comparisonOf = map[string]string{"base-2...base": "diverged"}
+	fake.mu.Unlock()
 	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["merge_checks"] != nil {
 		t.Fatalf("a test merge with the wrong parent cleared the mask: %v", err)
 	}
@@ -1537,8 +1540,23 @@ func TestReadinessFenceDoesNotPinBaseToOutOfOrderPush(t *testing.T) {
 	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
 	merge := p["potentialMergeCommit"].(map[string]any)
 	merge["oid"] = "test-merge-2"
+	// A test merge on a commit that GitHub does not place in main's history answers nothing.
+	fake.mu.Lock()
+	fake.comparisonOf = map[string]string{"base-2...base": "diverged"}
+	fake.mu.Unlock()
 	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["conflict"] != "UNKNOWN" {
-		t.Fatalf("a stale test merge cleared the conflict invalidation: %v", err)
+		t.Fatalf("a stale test merge outside main's history cleared the conflict invalidation: %v", err)
+	}
+	// base is in main's history, so GitHub's answer is its conflict result at base: the facts keep
+	// it there, marked as older than the tip that the read saw.
+	fake.mu.Lock()
+	fake.comparisonOf = nil
+	fake.mu.Unlock()
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatalf("the test merge on base, in main's history, left the sweep incomplete: %v", err)
+	}
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "MERGEABLE" || got["base"] != "base" || got["base_behind_read"] != true {
+		t.Fatalf("the test merge on base, in main's history, was not kept at base: %v", got)
 	}
 	merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base-2"}, map[string]any{"oid": "head-7"}}}
 	err := r.sweepGitHubReadiness(ctx)

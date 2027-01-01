@@ -1,30 +1,23 @@
-import { Button, ToolbarButton } from "@legion/design/ui";
+import { Button, MD_CLEARANCE_FOR_28, TabPanel, Tabs, ToolbarButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
-import { ApiError } from "../../api/client";
+import { canReadAgain } from "../../api/client";
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
-  projectPlansQuery,
   projectsQuery,
 } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import { useReadAfterGap } from "../../api/read-after-gap";
-import {
-  armAcceptedPress,
-  focusLost,
-  focusOnHeldControlLanding,
-  focusOnMount,
-  pressOfWrite,
-  type WritePress,
-} from "../../components/focus-place";
+import { armAcceptedPress } from "../../components/focus-place";
 import { useReadPress } from "../../components/held-press";
+import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
-import { useReadAgainFocus } from "../../components/read-again-focus";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
-import { type TabDefinition, Tabs } from "../../components/Tabs";
+import { type TabDefinition, TabRow } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { useUserPreference } from "../../hooks/userPreference";
 import { pressNow } from "../../lib/first-load";
@@ -44,6 +37,7 @@ import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
+  buildDoneIssuesPath,
   buildProjectPath,
   type ProjectTab,
   parseProjectPath,
@@ -55,10 +49,12 @@ import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { openIssueStatuses } from "./board-model";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
+import { type IssuesView, issuesViewOf } from "./issues-table-view";
 import { LateAccessPanel } from "./LateAccessPanel";
-import { type FinishedIssuePage, ProjectFinishedIssues } from "./ProjectFinishedIssues";
+import { useIssueCount } from "./still-listed";
 
 const IssuesTable = lazy(() =>
   importWhenOnline(() => import("./IssuesTable")).then((module) => ({
@@ -70,7 +66,6 @@ const architectureTab: TabDefinition<ProjectTab> = { id: "architecture", label: 
 const tabs: readonly TabDefinition<ProjectTab>[] = [
   { id: "issues", label: "Issues" },
   { id: "documents", label: "Documents" },
-  { id: "finished", label: "Finished" },
   { id: "access", label: "Access" },
 ];
 
@@ -81,66 +76,73 @@ const ISSUE_VIEWS: SegmentedControlProps<IssueView>["parts"] = [
   { label: "Board", value: "board" },
 ];
 
-export function ProjectPage(): ReactNode {
-  const address = usePageAddress();
-  const route = parseProjectPath(address.pathname, address.search);
-  if (route?.kind === "finished") {
-    return <FinishedProjectPage key={route.project} project={route.project} />;
-  }
-  return <ProjectPageContent />;
-}
-
-function FinishedProjectPage({ project }: { project: string }): ReactNode {
-  const [request, setRequest] = useState(() => ({ id: crypto.randomUUID(), offset: 0 }));
-  const pageChange = useRef<{ press: WritePress } | null>(null);
-  const heading = useRef<HTMLHeadingElement | null>(null);
-  const focusHeading = useCallback((drawn: HTMLHeadingElement | null) => {
-    heading.current = drawn;
-    const change = pageChange.current;
-    if (drawn === null || change === null) return;
-    queueMicrotask(() => {
-      if (!drawn.isConnected || pageChange.current !== change) return;
-      pageChange.current = null;
-      if (focusLost() || focusOnHeldControlLanding(change.press, drawn)) focusOnMount(drawn);
-    });
-  }, []);
-  const options = projectPlansQuery(project, request.offset);
-  const query = useQuery({ ...options, queryKey: [...options.queryKey, request.id], gcTime: 0 });
-  const denied =
-    query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404);
-  const focus = useReadAgainFocus({ holder: heading, readingAgain: query.isFetched });
-  useDocumentTitle("Finished · Dispatch", !denied && !query.isFetched);
-  if (denied) {
-    return <NotFoundPage />;
-  }
-  if (!query.isFetched) {
-    return <p className={textMutedOnCanvas}>Loading project…</p>;
-  }
+function ProjectIssues({
+  onNotReadable,
+  onOpen,
+  project,
+  view,
+}: {
+  onNotReadable: () => void;
+  onOpen: () => void;
+  project: string;
+  view: IssuesView;
+}): ReactNode {
+  const navigate = useNavigate();
+  const [listed, setListed] = useState<{ count: number | undefined; view: IssuesView }>();
+  const onCount = useCallback(
+    (count: number | undefined) =>
+      setListed((before) =>
+        count === undefined && before?.view !== view ? undefined : { count, view }
+      ),
+    [view]
+  );
+  const counts = {
+    done: useIssueCount(project, ["done"], view !== "done"),
+    open: useIssueCount(project, openIssueStatuses, view !== "open"),
+  };
+  if (listed?.view === view) counts[view] = listed.count;
   return (
-    <ProjectPageContent
-      finishedPages={{
-        failed: query.isError
-          ? { retry: () => void query.refetch(), retrying: query.isFetching }
-          : undefined,
-        focus,
-        page: query.data,
-        setOffset: (offset) => {
-          pageChange.current = { press: pressOfWrite() };
-          setRequest({ id: crypto.randomUUID(), offset });
-        },
+    <Tabs
+      onValueChange={(next) => {
+        if (next === "done") {
+          navigate(buildDoneIssuesPath(project));
+          return;
+        }
+        onOpen();
+        navigate(buildProjectPath({ kind: "issues", project }));
       }}
-      focusHeading={focusHeading}
-    />
+      value={view}
+    >
+      <TabRow
+        ariaLabel="Issues"
+        tabs={[
+          { count: counts.open, id: "open", label: "Open" },
+          { count: counts.done, id: "done", label: "Done" },
+        ]}
+      />
+      <TabPanel value={view}>
+        <Suspense fallback={<LoadingLine>Loading issues…</LoadingLine>}>
+          <IssuesTable
+            empty={view === "done" ? "This project has no done issues." : undefined}
+            issuesView={view}
+            key={project}
+            label={view === "done" ? "Done issues" : undefined}
+            listing={{ project }}
+            onCount={onCount}
+            onNotReadable={onNotReadable}
+          />
+        </Suspense>
+      </TabPanel>
+    </Tabs>
   );
 }
 
-function ProjectPageContent({
-  finishedPages,
-  focusHeading,
-}: {
-  finishedPages?: FinishedIssuePage;
-  focusHeading?: (heading: HTMLHeadingElement | null) => void;
-}): ReactNode {
+export function ProjectPage(): ReactNode {
+  const retiredTab = retiredProjectTabRedirect(usePageAddress().pathname);
+  return retiredTab === undefined ? <ProjectPageContent /> : <AddressRedirect to={retiredTab} />;
+}
+
+function ProjectPageContent(): ReactNode {
   const address = usePageAddress();
   const navigate = useNavigate();
   const [issueView, setIssueView] = useUserPreference<IssueView>(
@@ -149,10 +151,9 @@ function ProjectPageContent({
     (view) => view
   );
   const [boardPress, setBoardPress] = useState<number | undefined>(undefined);
-  const pickView = (view: IssueView) => {
-    setBoardPress(view === "board" && issueView !== "board" ? pressNow() : undefined);
-    setIssueView(view);
-  };
+  const params = useAddressParams();
+  const issuesView = issuesViewOf(params);
+  const shownView: IssueView = issuesView === "done" ? "list" : issueView;
   const [showEdges, setShowEdges] = useUserPreference(
     "project.board-edges",
     (stored) => stored === "shown",
@@ -165,6 +166,14 @@ function ProjectPageContent({
   );
   const route = parseProjectPath(address.pathname, address.search);
   const projectKey = route?.project;
+  const pickView = (view: IssueView) => {
+    if (view === shownView) return;
+    setBoardPress(view === "board" ? pressNow() : undefined);
+    setIssueView(view);
+    if (issuesView === "done" && projectKey !== undefined) {
+      navigate(buildProjectPath({ kind: "issues", project: projectKey }));
+    }
+  };
   const human = useIsHuman();
   const blockedOnYou = useQuery({
     ...projectAsksWaitingCountQuery(projectKey ?? ""),
@@ -173,22 +182,32 @@ function ProjectPageContent({
   const projects = useQuery({
     ...projectsQuery(),
     refetchOnMount: (query) =>
-      finishedPages !== undefined &&
-      query.state.data?.some(({ key }) => key === projectKey) === false
+      issuesView === "done" && query.state.data?.some(({ key }) => key === projectKey) === false
         ? "always"
         : true,
   });
-  const project = projects.data?.find((candidate) => candidate.key === route?.project);
-  const [listRead] = useReadAfterGap(finishedPages === undefined ? [] : [projectsQuery().queryKey]);
-  const named = listRead === undefined || listRead === "answered";
+  const [projectsRead] = useReadAfterGap(issuesView === "done" ? [projectsQuery().queryKey] : []);
+  const named = projectsRead === undefined || projectsRead === "answered";
+  const projectsReadAt = projects.dataUpdatedAt;
+  const [refused, setRefused] = useState<{ project: string | undefined; readAt: number }>();
+  const onNotReadable = useCallback(
+    () => setRefused({ project: projectKey, readAt: projectsReadAt }),
+    [projectKey, projectsReadAt]
+  );
+  const project =
+    refused?.project === projectKey && refused?.readAt === projectsReadAt
+      ? undefined
+      : projects.data?.find((candidate) => candidate.key === projectKey);
   const sources = useQuery({
     ...projectArchitectureSourcesQuery(projectKey ?? ""),
     enabled: projectKey !== undefined,
   });
   const hasSource = (sources.data?.length ?? 0) > 0;
   const sourcesFailed = standsFailed(sources) || sources.isError;
+  const sourcesError =
+    useFailedRead(projectArchitectureSourcesQuery(projectKey ?? "").queryKey)?.error ??
+    sources.error;
   const checkPress = useReadPress(sources.isFetching, () => sources.refetch());
-  const params = useAddressParams();
   const view = params.get("view");
   const architectureMarkdown =
     route?.kind === "architecture" &&
@@ -206,7 +225,7 @@ function ProjectPageContent({
       run: () => {
         const focused = document.activeElement;
         if (focused !== null && focused !== document.body) armAcceptedPress(focused);
-        pickView(issueView === "list" ? "board" : "list");
+        pickView(shownView === "list" ? "board" : "list");
       },
       when: () => route?.kind === "issues",
     },
@@ -220,15 +239,12 @@ function ProjectPageContent({
         : `${route.project} · Dispatch`,
     !standaloneAccess
   );
-  const retiredTab = retiredProjectTabRedirect(address.pathname);
-  if (retiredTab !== undefined) {
-    return <AddressRedirect to={retiredTab} />;
-  }
   if (route === undefined || route.kind === "document") {
     return <NotFoundPage />;
   }
   const sourceError = (
     <QueryError
+      error={sourcesError}
       message="Could not load this project's architecture sources."
       onRetry={() => sources.refetch()}
       retrying={sources.isFetching}
@@ -239,11 +255,11 @@ function ProjectPageContent({
   }
   if (
     projects.isPending ||
-    (finishedPages !== undefined && project === undefined && projects.isFetching)
+    (issuesView === "done" && project === undefined && projects.isFetching)
   ) {
-    return <p className={textMutedOnCanvas}>Loading project…</p>;
+    return <LoadingLine>Loading project…</LoadingLine>;
   }
-  if (projects.isError) {
+  if (project === undefined && projects.isError) {
     return <p className={dangerText}>Could not load this project.</p>;
   }
   if (project === undefined) {
@@ -286,13 +302,13 @@ function ProjectPageContent({
   };
 
   return (
-    <section>
-      <header className="flex flex-wrap items-center gap-2 md:min-h-12 md:any-pointer-coarse:mb-1 md:any-pointer-coarse:gap-y-4">
+    <Tabs onValueChange={selectTab} value={activeTab}>
+      <header
+        className={`flex flex-wrap items-center gap-2 md:min-h-12 md:any-pointer-coarse:mb-1 ${MD_CLEARANCE_FOR_28}`}
+      >
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
-            ref={focusHeading}
-            tabIndex={focusHeading === undefined ? undefined : -1}
             title={named ? project.name : route.project}
           >
             {named ? project.name : route.project}
@@ -308,12 +324,9 @@ function ProjectPageContent({
         <BlockedOnYou className="shrink-0 md:order-last" count={blockedOnYou} />
         <div aria-hidden className="basis-full md:hidden" />
         <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
-          <Tabs
-            activeTab={activeTab}
+          <TabRow
             ariaLabel="Project"
             compact
-            idPrefix="project"
-            onSelect={selectTab}
             tabs={hasSource ? [architectureTab, ...tabs] : tabs}
           />
           {}
@@ -323,9 +336,11 @@ function ProjectPageContent({
               role="alert"
             >
               Could not check for an architecture.
-              <Button onClick={checkPress.onClick} pending={sources.isFetching} variant="link">
-                Retry
-              </Button>
+              {canReadAgain(sourcesError) ? (
+                <Button onClick={checkPress.onClick} pending={sources.isFetching} variant="link">
+                  Retry
+                </Button>
+              ) : null}
             </span>
           ) : (
             <span className={`text-xs ${textMutedOnCanvas}`} role="status">
@@ -340,9 +355,9 @@ function ProjectPageContent({
               onChange={pickView}
               parts={ISSUE_VIEWS}
               size="compact"
-              value={issueView}
+              value={shownView}
             />
-            {issueView === "board" ? (
+            {shownView === "board" ? (
               <ToolbarButton
                 aria-pressed={showEdges}
                 label={showEdges ? "Hide Icebox and Done" : "Show Icebox and Done"}
@@ -351,7 +366,7 @@ function ProjectPageContent({
                 tone={showEdges ? "pressed" : "quiet"}
               />
             ) : null}
-            {issueView === "board" ? (
+            {shownView === "board" ? (
               <ToolbarButton
                 aria-pressed={lanes}
                 label={lanes ? "Hide lanes" : "Show lanes"}
@@ -363,77 +378,33 @@ function ProjectPageContent({
           </div>
         ) : null}
       </header>
-      {hasSource ? (
-        <div
-          aria-hidden={activeTab !== "architecture"}
-          aria-labelledby="project-architecture-tab"
-          className="mt-3"
-          hidden={activeTab !== "architecture"}
-          id="project-architecture-panel"
-          role="tabpanel"
-        >
-          {activeTab === "architecture" ? <ArchitecturePage project={route.project} /> : null}
-        </div>
-      ) : null}
-      <div
-        aria-hidden={activeTab !== "issues"}
-        aria-labelledby="project-issues-tab"
-        className="mt-3"
-        hidden={activeTab !== "issues"}
-        id="project-issues-panel"
-        role="tabpanel"
-      >
-        {activeTab === "issues" ? (
-          issueView === "list" ? (
-            <Suspense fallback={<p className={textMutedOnCanvas}>Loading issues…</p>}>
-              <IssuesTable key={route.project} listing={{ project: route.project }} />
-            </Suspense>
-          ) : (
-            <IssueBoard
-              key={route.project}
-              lanes={lanes}
-              openedBy={boardPress}
-              project={route.project}
-              showEdges={showEdges}
-            />
-          )
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "documents"}
-        aria-labelledby="project-documents-tab"
-        hidden={activeTab !== "documents"}
-        id="project-documents-panel"
-        role="tabpanel"
-      >
-        {activeTab === "documents" ? (
-          <DocumentList key={route.project} project={route.project} />
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "access"}
-        aria-labelledby="project-access-tab"
-        className="mt-3"
-        hidden={activeTab !== "access"}
-        id="project-access-panel"
-        role="tabpanel"
-      >
-        {activeTab === "access" ? (
-          <LateAccessPanel key={route.project} project={route.project} />
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "finished"}
-        aria-labelledby="project-finished-tab"
-        className="mt-3"
-        hidden={activeTab !== "finished"}
-        id="project-finished-panel"
-        role="tabpanel"
-      >
-        {activeTab === "finished" && finishedPages !== undefined ? (
-          <ProjectFinishedIssues {...finishedPages} />
-        ) : null}
-      </div>
-    </section>
+      <TabPanel className="mt-3" value="architecture">
+        <ArchitecturePage project={route.project} />
+      </TabPanel>
+      <TabPanel className="mt-3" id="project-issues-panel" value="issues">
+        {shownView === "list" ? (
+          <ProjectIssues
+            onNotReadable={onNotReadable}
+            onOpen={() => setIssueView("list")}
+            project={route.project}
+            view={issuesView}
+          />
+        ) : (
+          <IssueBoard
+            key={route.project}
+            lanes={lanes}
+            openedBy={boardPress}
+            project={route.project}
+            showEdges={showEdges}
+          />
+        )}
+      </TabPanel>
+      <TabPanel id="project-documents-panel" value="documents">
+        <DocumentList key={route.project} project={route.project} />
+      </TabPanel>
+      <TabPanel className="mt-3" value="access">
+        <LateAccessPanel key={route.project} project={route.project} />
+      </TabPanel>
+    </Tabs>
   );
 }

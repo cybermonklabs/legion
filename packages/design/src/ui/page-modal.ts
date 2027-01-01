@@ -2,6 +2,8 @@ import { holdModal, innermostOf, partsOver, watchModals } from "./modals";
 
 const EDITOR = '[contenteditable]:not([contenteditable="false"])';
 
+const BEHIND_MODAL = "data-behind-modal";
+
 const pageModals = new Set<HTMLElement>();
 const covered = new Set<Element>();
 let behind = new Set<Element>();
@@ -23,6 +25,7 @@ function partsBeside(
 
 function cover(part: Element): void {
   if (part.getAttribute("aria-hidden") === "true") return;
+  part.setAttribute(BEHIND_MODAL, "");
   part.setAttribute("aria-hidden", "true");
   covered.add(part);
 }
@@ -37,6 +40,7 @@ function coverPage(): void {
   for (const part of covered) {
     if (behind.has(part)) continue;
     part.removeAttribute("aria-hidden");
+    part.removeAttribute(BEHIND_MODAL);
     covered.delete(part);
   }
   for (const part of behind) cover(part);

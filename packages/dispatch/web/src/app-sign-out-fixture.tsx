@@ -9,7 +9,8 @@ import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import { AuthGate } from "./app";
 import type { UnsentChange } from "./features/shell/sign-in-channel";
-import { plainWrite, writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
+import { plainWrite } from "./features/writes/write-store";
 
 export function renderApp({
   at = "/",
@@ -20,7 +21,7 @@ export function renderApp({
 }: {
   at?: string;
   confirm?: () => boolean;
-  logout?: () => Promise<{ ok: true }>;
+  logout?: typeof api.logout;
   queryClient?: QueryClient;
   whoAmI: () => Promise<{ event_head: string; kind: "user"; login: string }>;
 }) {

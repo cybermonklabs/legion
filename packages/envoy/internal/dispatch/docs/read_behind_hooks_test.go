@@ -20,6 +20,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -63,7 +64,7 @@ func TestAReadBehindTheHeadSurvivesARebuild(t *testing.T) {
 		}()
 		testwait.Receive(t, "the room's first write to commit", publish.committed)
 		storeParagraph(t, database, artifactID, 704, "From the other process.")
-		reader.beforeRowsBehindRead = func(string) {
+		reader.beforeBehindCopy = func(string) {
 			replace(t, database, artifactID)
 			publish.release()
 			if err := testwait.Receive(t, "the room's first write to publish", written); err != nil {
@@ -74,47 +75,222 @@ func TestAReadBehindTheHeadSurvivesARebuild(t *testing.T) {
 			t.Fatalf("the read = %q, want only the new text", text)
 		}
 	})
-	t.Run("of a room that drops a refused edit", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		artifactID := createDocument(t, database, "refused")
-		history := newProofHistory(t, 705)
-		appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n"))
-		reader := newBehindReader(t, database)
-		reader.open(t, artifactID)
-		appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n\nTwo.\n"))
-		cursor := reader.cursorOf(reader.srv.GetDoc(artifactID))
-		reader.beforeRowsBehindRead = func(string) { cursor.dropRefused() }
-		reader.requireReadsTheStore(t, database, artifactID, 1)
-	})
-	t.Run("of a room that drops an edit whose commit fails", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		artifactID := createDocument(t, database, "a failed commit")
-		history := newProofHistory(t, 706)
-		appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n"))
-		reader := newBehindReader(t, database)
-		reader.open(t, artifactID)
-		appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n\nTwo.\n"))
-		live := reader.srv.GetDoc(artifactID)
-		evicting, releaseEviction := holdFailedEviction(t, reader.Service, artifactID)
-		testcleanup.Add(t, releaseEviction)
-		reader.beforeRowsBehindRead = func(string) {
+}
+
+func TestAReadBehindTheHeadLeavesOutAnEditWhoseCommitFailed(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "a failed commit")
+	reader := newBehindReader(t, database)
+	reader.openOneRowBehind(t, database, artifactID, 706)
+	live := reader.srv.GetDoc(artifactID)
+	evicting, releaseEviction := holdFailedEviction(t, reader.Service, artifactID)
+	testcleanup.Add(t, releaseEviction)
+	reader.beforeBehindCopy = func(string) {
+		failure := armCommitFailure(t, database, artifactID)
+		typeInRoom(t, reader.Service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, appendBlocks(t, "Never stored.\n"))
+		failure.failTheWaitingCommit(t)
+		testwait.Receive(t, "the room of the failed commit to reach its eviction", evicting)
+		failure.disarm(t)
+		storeParagraph(t, database, artifactID, 707, "Stored after the failure.")
+	}
+	text := reader.requireReadsTheStore(t, database, artifactID, 1)
+	requireLeftOut(t, live, text, "Stored after the failure.", "Never stored.")
+}
+
+func requireLeftOut(t *testing.T, live *crdt.Doc, text, stored, failed string) {
+	t.Helper()
+	if !strings.Contains(text, stored) || strings.Contains(text, failed) {
+		t.Errorf("the read = %q, want the row stored after the failure and not the edit that failed before it", text)
+	}
+	if held := failedRoomMarkdown(t, live); !strings.Contains(held, failed) {
+		t.Fatalf("the failed room = %q, without the edit that failed, so nothing here is tested", held)
+	}
+}
+
+func foldPastRoom(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	if deleted, err := NewPgVersioned(database).Compact(context.Background(), artifactID, 1); err != nil || deleted == 0 {
+		t.Fatalf("fold the stored history past the room = %d, %v; want rows folded, so that the read loads the whole document", deleted, err)
+	}
+}
+
+func TestAReadShowsNoEditThatFailedDuringItsLoad(t *testing.T) {
+	t.Parallel()
+	for name, refused := range map[string]bool{"its commit fails": true, "its commit lands": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "failing during a load")
+			reader := newBehindReader(t, database)
+			reader.openOneRowBehind(t, database, artifactID, 731)
+			foldPastRoom(t, database, artifactID)
+			live := reader.srv.GetDoc(artifactID)
+			evicting, releaseEviction := holdFailedEviction(t, reader.Service, artifactID)
+			testcleanup.Add(t, releaseEviction)
 			failure := armCommitFailure(t, database, artifactID)
-			typeInRoom(t, reader.Service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, appendBlocks(t, "Never stored.\n"))
-			failure.failTheWaitingCommit(t)
-			testwait.Receive(t, "the room of the failed commit to reach its eviction", evicting)
-			failure.disarm(t)
-			storeParagraph(t, database, artifactID, 707, "Stored after the failure.")
-		}
-		text := reader.requireReadsTheStore(t, database, artifactID, 1)
-		if !strings.Contains(text, "Stored after the failure.") || strings.Contains(text, "Never stored.") {
-			t.Errorf("the read = %q, want the row stored after the failure and not the edit that failed before it", text)
-		}
-		if held := failedRoomMarkdown(t, live); !strings.Contains(held, "Never stored.") {
-			t.Fatalf("the failed room = %q, without the edit that failed, so nothing here is tested", held)
-		}
-	})
+			unlock := holdDocumentLock(t, database, artifactID)
+			typeInRoom(t, reader.Service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, appendBlocks(t, "From the page.\n"))
+			during := func() {
+				unlock()
+				if refused {
+					failure.failTheWaitingCommit(t)
+					testwait.Receive(t, "the room of the failed commit to reach its eviction", evicting)
+				} else {
+					failure.awaitWaitingCommit(t)
+					failure.freeLock(t)
+				}
+				failure.disarm(t)
+				storeParagraph(t, database, artifactID, 732, "Stored during the load.")
+			}
+			reader.loads.beforeLoad.Store(&during)
+			text := reader.requireReadsTheStore(t, database, artifactID, 1)
+			if refused {
+				requireLeftOut(t, live, text, "Stored during the load.", "From the page.")
+			} else if !strings.Contains(text, "Stored during the load.") || !strings.Contains(text, "From the page.") {
+				t.Errorf("the read = %q, want the page's edit and the row stored after it", text)
+			}
+		})
+	}
+}
+
+func TestAReadWaitsForTheCommitOfAnEditThatItCopied(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct{ refused, whole bool }{
+		"a commit that the database refuses":                     {refused: true},
+		"a commit that lands":                                    {},
+		"a commit that the database refuses, after a whole load": {refused: true, whole: true},
+		"a commit that lands, after a whole load":                {whole: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "a commit under way")
+			reader := newBehindReader(t, database)
+			reader.openOneRowBehind(t, database, artifactID, 733)
+			wantLoads := int64(0)
+			if row.whole {
+				foldPastRoom(t, database, artifactID)
+				wantLoads = 1
+			}
+			cursor, loads := reader.cursorOf(reader.srv.GetDoc(artifactID)), reader.loads.loads.Load()
+			hold, copying, letCopy := holdFirst(t, artifactID)
+			reader.beforeBehindCopy = hold
+
+			type answer struct {
+				text string
+				err  error
+			}
+			answers := make(chan answer, 1)
+			go func() {
+				text, err := reader.Text(testwait.Context(t), artifactID)
+				answers <- answer{text, err}
+			}()
+			testwait.Receive(t, "the read to reach its copy of the room", copying)
+			failure := armCommitFailure(t, database, artifactID)
+			typeInRoom(t, reader.Service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, appendBlocks(t, "From the page.\n"))
+			failure.awaitWaitingCommit(t)
+			letCopy()
+			testwait.Eventually(t, "the read to wait for the commit, or to answer without it", func() bool {
+				return cursor.resolutionWaiters() > 0 || len(answers) > 0
+			})
+			if loaded := reader.loads.loads.Load() - loads; loaded != wantLoads {
+				t.Errorf("the read loaded the whole document %d times before the commit ended, want %d", loaded, wantLoads)
+			}
+			if row.refused {
+				failure.failTheWaitingCommit(t)
+			} else {
+				failure.freeLock(t)
+			}
+			got := testwait.Receive(t, "the read to answer", answers)
+			if got.err != nil || !strings.Contains(got.text, "Two.") || strings.Contains(got.text, "From the page.") == row.refused {
+				t.Errorf("the read = %q, %v; want the newest row, and the page's edit only where its commit lands", got.text, got.err)
+			}
+		})
+	}
+}
+
+func TestAReadWaitsForTheCommitOfTheBlockIDsThatItCopied(t *testing.T) {
+	t.Parallel()
+	for name, refused := range map[string]bool{"a commit that the database refuses": true, "a commit that lands": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "block ids under way")
+			appendUpdates(t, NewPgVersioned(database), artifactID, newProofHistory(t, 736).write("One.\n"))
+			storeParagraph(t, database, artifactID, 737, "Typed in a browser.")
+			reader := newBehindReader(t, database)
+			reader.open(t, artifactID)
+			live := reader.srv.GetDoc(artifactID)
+			cursor := reader.cursorOf(live)
+			failure := armCommitFailure(t, database, artifactID)
+			saved := make(chan settleOutcome, 1)
+			go func() { saved <- settleAtOnce(context.Background(), reader.Service, artifactID) }()
+			failure.awaitWaitingCommit(t)
+
+			type answer struct {
+				tree *pmdoc.Node
+				err  error
+			}
+			answers := make(chan answer, 1)
+			go func() {
+				tree, err := reader.treeBehindHead(testwait.Context(t), artifactID, live)
+				answers <- answer{tree, err}
+			}()
+			testwait.Eventually(t, "the read to wait for the commit, or to answer without it", func() bool {
+				return cursor.resolutionWaiters() > 0 || len(answers) > 0
+			})
+			if refused {
+				failure.failTheWaitingCommit(t)
+			} else {
+				failure.freeLock(t)
+			}
+			got := testwait.Receive(t, "the read to answer", answers)
+			if outcome := testwait.Receive(t, "the save of the block ids to end", saved); (outcome.err != nil) != refused {
+				t.Fatalf("the save that gives the blocks their ids = %v, want an error: %t", outcome.err, refused)
+			}
+			if got.err != nil {
+				t.Fatalf("read the document while it is given block ids: %v", got.err)
+			}
+			if lacks := pmdoc.BlockIDRepairCount(got.tree); (lacks > 0) != refused {
+				t.Errorf("%d blocks of the read have no id; want the new ids only where their commit lands", lacks)
+			}
+		})
+	}
+}
+
+func TestAReadBehindTheHeadShowsNoVersionWithoutTheOneBeforeIt(t *testing.T) {
+	t.Parallel()
+	for name, beforeRows := range map[string]bool{"stored before the read has its rows": true, "stored once the read has its rows": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "two servers")
+			reader := newBehindReader(t, database)
+			reader.openOneRowBehind(t, database, artifactID, 734)
+			storeBoth := func(string) {
+				storeParagraph(t, database, artifactID, 735, "Three, from the other process.")
+				typeInRoom(t, reader.Service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, appendBlocks(t, "Four, from the page.\n"))
+				waitForLandedAppends(t, reader.Service, artifactID)
+			}
+			if beforeRows {
+				reader.beforeRowsBehindRead = storeBoth
+			} else {
+				reader.beforeRowsBehindDecode = storeBoth
+			}
+			text, err := reader.Text(testwait.Context(t), artifactID)
+			if err != nil {
+				t.Fatalf("read the room behind the head: %v", err)
+			}
+			three, four := strings.Contains(text, "Three,"), strings.Contains(text, "Four,")
+			if !strings.Contains(text, "Two.") || (four && !three) || (beforeRows && !four) {
+				t.Errorf("the read = %q, want each version up to the last that it shows, and every version that was stored before its rows were read", text)
+			}
+			if head := storedHead(t, database, artifactID); head != 4 {
+				t.Fatalf("the document's head is %d, want 4: one version of each server on the two before", head)
+			}
+		})
+	}
 }
 
 func TestAReadBehindTheHeadLeavesOutAnEditThatIsBeingRefused(t *testing.T) {
@@ -163,7 +339,7 @@ func TestAReadBehindTheHeadLeavesOutAnEditThatIsBeingRefused(t *testing.T) {
 					refuse(room)
 				}
 			} else {
-				reader.beforeRowsBehindDecode = refuse
+				reader.beforeBehindCopy = refuse
 			}
 			reader.requireReadsTheStore(t, database, artifactID, 1)
 			if live := reader.srv.GetDoc(artifactID); live == nil || len(reader.unstoredSnapshot(artifactID, live)) == 0 {
@@ -226,14 +402,11 @@ func requireReadsBehindDecodeAFewAtATime(t *testing.T, database *store.Store, re
 	reader.open(t, current)
 	cached := createDocument(t, database, "cached")
 	appendUpdates(t, writer, cached, newProofHistory(t, 802).write("A cached document.\n"))
-	readText(t, reader.Service, cached)
+	documentText(t, reader.Service, cached)
 	behind := make([]string, connections+1)
 	for index := range behind {
 		behind[index] = createDocument(t, database, fmt.Sprintf("behind %d", index))
-		history := newProofHistory(t, crdt.ClientID(810+index))
-		appendUpdates(t, writer, behind[index], history.write("One.\n"))
-		reader.open(t, behind[index])
-		appendUpdates(t, writer, behind[index], history.write("One.\n\nTwo.\n"))
+		reader.openOneRowBehind(t, database, behind[index], crdt.ClientID(810+index))
 	}
 	decoding, released := make(chan string, 2*len(behind)), make(chan struct{})
 	release := sync.OnceFunc(func() { close(released) })
@@ -305,11 +478,8 @@ func TestAReadBehindTheHeadThatFailsGivesItsTurnBack(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "failing")
-	history := newProofHistory(t, 851)
-	appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n"))
 	reader := newBehindReader(t, database)
-	reader.open(t, artifactID)
-	appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n\nTwo.\n"))
+	reader.openOneRowBehind(t, database, artifactID, 851)
 	rename := func(from, to string) {
 		if _, err := database.Pool.Exec(context.Background(), "alter table "+from+" rename to "+to); err != nil {
 			t.Fatalf("rename %s: %v", from, err)
@@ -339,14 +509,11 @@ func TestAWriteMayWaitForAReadBehindTheHeadUntilTheLimitOfALoad(t *testing.T) {
 	const bound = 400 * time.Millisecond
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "behind")
-	history := newProofHistory(t, 741)
-	appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n"))
 	reader := newBehindReaderOn(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "400"
 	}))
 	reader.hooks = newTestHooks()
-	reader.open(t, artifactID)
-	appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n\nTwo.\n"))
+	reader.openOneRowBehind(t, database, artifactID, 741)
 	usual := coldReadTimeout
 	testcleanup.Add(t, func() { coldReadTimeout = usual })
 	coldReadTimeout = 2 * bound
@@ -427,7 +594,7 @@ func TestAReadBesideAnUnpublishedWriteShowsBothCommits(t *testing.T) {
 	vector := room.StateVector()
 	through, above := cursor.held()
 	loads := pair.loads.loads.Load()
-	text := readText(t, pair.reader, pair.artifactID)
+	text := documentText(t, pair.reader, pair.artifactID)
 	for _, want := range []string{held, other} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the read beside the unpublished write = %q, want %q", text, want)

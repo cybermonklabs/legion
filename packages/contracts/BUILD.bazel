@@ -83,7 +83,6 @@ bun_test(
         ":srcs",
         "//packages/daemon/internal/intake:reads_contracts",
         "//packages/envoy/internal/contracts:reads_contracts",
-        "//packages/envoy/internal/dispatch/model:reads_contracts",
         "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
         "//packages/envoy/internal/dispatch/text:reads_contracts",
         "//packages/test-fixtures:srcs",
@@ -267,6 +266,7 @@ filegroup(
     ]) + [
         "fixtures/agent-stream-stop.json",
         "fixtures/rendered-answers.json",
+        "fixtures/session-delivery-modes.json",
         "fixtures/short-thumbprint.json",
         ":files_fixtures_dispatch_api_all",
     ],
@@ -786,6 +786,7 @@ exports_files(
         "fixtures/live/event.json",
         "fixtures/priority-ids.json",
         "fixtures/references-sections.json",
+        "fixtures/session-delivery-modes.json",
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",

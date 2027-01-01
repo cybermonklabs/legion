@@ -1,6 +1,3 @@
-import { referenceSpans } from "@legion/contracts/reference-spans";
-
-import { primarySpec, roleDocument } from "../../api/issue-cache";
 import type {
   Actor,
   ArtifactBlock,
@@ -8,7 +5,9 @@ import type {
   DecisionEntry,
   DisplayTree,
   IssueChild,
-} from "../../api/types";
+} from "@legion/contracts";
+import { referenceSpans } from "@legion/contracts/reference-spans";
+import { primarySpec, roleDocument } from "../../api/issue-cache";
 import { compareTimestamps } from "../../lib/timestamps";
 import { decisionContent, decisionDocumentId } from "../decision-card/change-anchor";
 import { blockPointers } from "../doc/block-pointers";

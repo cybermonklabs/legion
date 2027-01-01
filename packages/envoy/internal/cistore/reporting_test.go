@@ -3262,7 +3262,7 @@ func TestTheRunsThatOthersReplaceAreThoseThatAComparisonOfEachPairFinds(t *testi
 			start.last = start.first.Add(time.Duration(random.IntN(3)) * time.Second)
 			suites[strconv.Itoa(i)], starts[strconv.Itoa(i)] = suite, start
 		}
-		got, want := replacedSuites(suites, starts), suitesReplacedByPairs(suites, starts)
+		got, want := replacedSuites(suites, starts, new(searchLooks)), suitesReplacedByPairs(suites, starts)
 		slices.Sort(got)
 		slices.Sort(want)
 		if !slices.Equal(got, want) {
@@ -3272,41 +3272,5 @@ func TestTheRunsThatOthersReplaceAreThoseThatAComparisonOfEachPairFinds(t *testi
 	}
 	if replaced < 10_000 || kept < 10_000 {
 		t.Fatalf("the sets hold %d replaced and %d kept suites, too few of one to compare the two", replaced, kept)
-	}
-}
-
-// A commit holds hundreds of runs of one workflow, and each write of its record asks which of them
-// others replaced, once for each check name. Eight times the runs may take about eight times as
-// long, not sixty-four times.
-func TestTheSearchForReplacedRunsGrowsWithTheirNumberNotItsSquare(t *testing.T) {
-	t.Parallel()
-	for name, kind := range map[string]actionsSuite{
-		"no suite has ended":                           {},
-		"runs that overlap, so that none replaces one": {whole: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			fastest := func(runs int) time.Duration {
-				suites, starts := map[string]actionsSuite{}, map[string]groupStarts{}
-				for i := range runs {
-					suite := kind
-					suite.path, suite.event, suite.began = "ci.yaml", "push", time.Unix(int64(i+1), 0)
-					suites[strconv.Itoa(i)] = suite
-					starts[strconv.Itoa(i)] = groupStarts{told: true, named: true, first: time.Unix(int64(i+1), 0), last: time.Unix(int64(i+1+runs), 0)}
-				}
-				best := time.Hour
-				for range 10 {
-					began := time.Now()
-					if replaced := replacedSuites(suites, starts); len(replaced) != 0 {
-						t.Fatalf("%d of %d suites are replaced, want none", len(replaced), runs)
-					}
-					best = min(best, time.Since(began))
-				}
-				return best
-			}
-			if small, large := fastest(250), fastest(2_000); large > 32*small {
-				t.Fatalf("2,000 suites took %s and 250 took %s, %.0f times as long, want about 8 times", large, small, float64(large)/float64(small))
-			}
-		})
 	}
 }

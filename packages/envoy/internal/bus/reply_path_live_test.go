@@ -131,7 +131,7 @@ func replyPathServer(t *testing.T) (*testnats.Granted, string, func(withRow bool
 
 func dialReplyPathAs(t *testing.T, url, seed string, options ...ConnectOption) *ReplyPath {
 	t.Helper()
-	rp, err := DialReplyPath([]string{url}, liveInbox, nil,
+	rp, err := DialReplyPath([]string{url}, liveInbox,
 		append([]ConnectOption{WithEnvironment(testnats.SeedOnly(seed)), WithName(t.Name()), WithConnectInBackground()}, options...)...)
 	if err != nil {
 		t.Fatalf("dial the reply path: %v", err)
@@ -162,7 +162,7 @@ func TestDialReplyPathWaitsForNoTryOfTheBackground(t *testing.T) {
 			<-held
 		}
 	}, "ends", "ends")
-	rp, err := DialReplyPath(urls, liveInbox, nil, WithEnvironment(noEnvironment), WithName(t.Name()), WithLogger(slog.New(slog.DiscardHandler)),
+	rp, err := DialReplyPath(urls, liveInbox, WithEnvironment(noEnvironment), WithName(t.Name()), WithLogger(slog.New(slog.DiscardHandler)),
 		WithCredential(nats.UserInfo("service", "service"), nil), WithClock(clockWhoseTimersWait{Clock: clocktest.New(time.Now()), until: silent}), WithConnectInBackground(), WithRedialWait(func(int, time.Duration) time.Duration { <-held; return 0 }))
 	require.NoError(t, err)
 	t.Cleanup(rp.Close)

@@ -48,6 +48,7 @@ import {
   indexedBlockAsk,
   installEditorHandles,
   openSpec,
+  type PageReading,
   placeCaret,
   placeCaretIn,
   selectEditorQuote,
@@ -192,7 +193,7 @@ function marksTheIssueRead(request: Request): boolean {
   return request.postDataJSON().last_read_seq !== undefined;
 }
 
-const LAYERS = '[role="dialog"], [role="menu"], [role="listbox"], dialog[open]';
+const LAYERS = '[role="dialog"], [role="menu"], [role="listbox"]';
 
 async function changesNothing(page: Page, key: string, act: () => Promise<void>): Promise<void> {
   await nextFrames(page);
@@ -1414,20 +1415,28 @@ async function openPictureReadOnly(page: Page): Promise<Opened & { readonly larg
   return { ...opened, large };
 }
 
-async function takeTextAgain(page: Page, transport: DocumentTransport): Promise<void> {
+async function takeTextAgain(
+  page: Page,
+  transport: DocumentTransport,
+  reading?: PageReading
+): Promise<void> {
   await sql(`delete from server_processes where instance = '${olderProcess}'`);
   await transport.sever();
-  await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+  await expect(documentEditor(page, reading)).toHaveAttribute("contenteditable", "true");
 }
 
 // SLOW(>=2s): a picture is uploaded, and the document's connection ends while the person types.
-test("a picture that a person opens from a document that turned read-only closes with Escape, and the hold goes on after it", async ({
+test("a picture that a person opens from a document that turned read-only closes with Escape or a click, and the hold goes on after it", async ({
   page,
 }) => {
   const { artifactId, key, large } = await openPictureReadOnly(page);
   const before = await issueValues(key);
   await page.keyboard.press("2");
   await page.keyboard.press("Escape");
+  await expect(large).toHaveCount(0);
+  await changesNothing(page, key, () => page.keyboard.press("2"));
+  await documentEditor(page).getByRole("img", { name: "Plan" }).click();
+  await large.click({ position: { x: 4, y: 4 } });
   await expect(large).toHaveCount(0);
   await changesNothing(page, key, async () => {
     await page.keyboard.press("2");
@@ -1442,8 +1451,8 @@ test("the cursor is back once the person has closed the picture over a document 
   page,
 }) => {
   const { artifactId, large, transport } = await openPictureReadOnly(page);
-  await takeTextAgain(page, transport);
-  await expect(connectedDot(page)).toHaveText("connected");
+  await takeTextAgain(page, transport, { behindDialog: true });
+  await expect(connectedDot(page, { behindDialog: true })).toHaveText("connected");
   await page.keyboard.press("Escape");
   await expect(large).toHaveCount(0);
   await typesOnInTheText(page, artifactId, "Last line. Typed.");
@@ -1490,7 +1499,7 @@ test("a document that takes text again leaves the cursor in the reply box of the
   const reply = sheet.getByRole("textbox", { name: "Reply" });
   await expect(reply).toBeFocused();
   await page.keyboard.type("It ");
-  await takeTextAgain(page, transport);
+  await takeTextAgain(page, transport, { behindDialog: true });
   await nextFrames(page);
   await page.keyboard.type("is.");
   await expect(reply).toHaveValue("It is.");

@@ -78,9 +78,19 @@ repliesList(
     await page.goto("/replies");
 
     await expect(page).toHaveURL(
-      (url) => url.pathname === "/" && url.searchParams.get("type") === "reply"
+      (url) =>
+        url.pathname === "/" &&
+        url.searchParams.get("type")?.split(",").sort().join(",") === "check-in,reply"
     );
-    await expect(page.getByRole("button", { exact: true, name: "Filter · 1" })).toBeVisible();
+    await expect(page.getByRole("button", { exact: true, name: "Filter · 2" })).toBeVisible();
+    const types = await openField(page, "type");
+    for (const type of ["Threads", "Check-ins"]) {
+      await expect(types.getByRole("option", { name: new RegExp(`^${type},`) })).toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+    }
+    await page.keyboard.press("Escape");
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(3);
     await expect(page.locator(`[data-inbox-row="${replyRowId(scene.comment)}"]`)).toBeVisible();
@@ -93,7 +103,7 @@ repliesList(
 
     await page.setViewportSize({ height: 900, width: 1024 });
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await expect(compactInboxLink(page)).toHaveCount(1);
     await expect(compactInboxLink(page)).toHaveText(`Inbox ${scene.counted}`);
   }
@@ -120,7 +130,7 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   await expect(page.locator(`[data-inbox-row="${agentRowId(scene.accepted)}"]`)).toHaveCount(1);
 
   const options = await openField(page, "type");
-  await expect(options.getByRole("option")).toHaveCount(4);
+  await expect(options.getByRole("option")).toHaveCount(5);
   const counted = async (name: string): Promise<number> => {
     const label = await options
       .getByRole("option", { name: new RegExp(`^${name}, `) })
@@ -130,6 +140,7 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   expect((await counted("Question")) + (await counted("Decision"))).toBe(4);
   expect(await counted("Approval")).toBe(2);
   expect(await counted("Threads")).toBe(7);
+  expect(await counted("Check-ins")).toBe(0);
 
   for (const [name, count, kinds] of [
     ["Approval", 2, [["approval", 2]]],

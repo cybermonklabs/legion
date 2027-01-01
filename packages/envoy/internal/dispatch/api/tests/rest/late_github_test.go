@@ -58,7 +58,7 @@ func TestGitHubWritesWhoseSignInEndsWhileGitHubIsHeldStoreNothing(t *testing.T) 
 					core.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
 				})
 				target = "/api/v2/issues/" + rig.Issue.Key + "/results"
-				body = apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"role": ""})
+				body = apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
 				written = `select count(*) from check_results`
 			}
 			caller, end, code := pair.Cookie, pair.A.SignOut, "NO_IDENTITY"
@@ -159,7 +159,7 @@ func TestAResultWhoseSignInEndsInItsSecondGitHubWaitStoresNothing(t *testing.T) 
 				core.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
 			})
 			write := func() *http.Request {
-				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+rig.Issue.Key+"/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"role": ""}), "")
+				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+rig.Issue.Key+"/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil), "")
 				request.Header = pair.Cookie.Clone()
 				request.Header.Set("Content-Type", "application/json")
 				request.Header.Set(contracts.IdempotencyKeyHeader, "second-github-wait")
