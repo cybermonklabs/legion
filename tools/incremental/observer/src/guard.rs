@@ -688,6 +688,55 @@ pub mod tests {
         }
     }
 
+    /// It comes before the kernel has made the call again, or once the thread is back in front of it. No signal can be timed for the second
+    /// case, so what the kernel does until then is done here.
+    #[test]
+    fn a_second_signal_ends_a_wait_that_is_to_begin_again() {
+        extern "C" fn hears(_: c_int) {}
+        let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        for has_gone_back in [false, true] {
+            let pid = unsafe { fork() };
+            if pid == 0 {
+                unsafe {
+                    signal(SIGUSR2, hears as *const () as sighandler_t);
+                    let (events, mut one) = (epoll_create1(0), std::mem::zeroed());
+                    let done = epoll_wait(events, &raw mut one, 1, 3000);
+                    _exit(if done < 0 && *__errno_location() == EINTR { 4 } else { 0 });
+                }
+            }
+            let go_on = |how, signal: c_int| assert_eq!(unsafe { ptrace(how, pid, 0, signal as c_ulong) }, 0);
+            let stops_for = |signal: c_int| {
+                let mut status = 0;
+                assert_eq!(unsafe { waitpid(pid, &raw mut status, __WALL) }, pid);
+                assert!(WIFSTOPPED(status) && WSTOPSIG(status) == signal, "{status:#x}");
+            };
+            go_on(PTRACE_SEIZE, PTRACE_O_TRACESYSGOOD);
+            let waits_now = format!("{SYS_epoll_wait} ");
+            while !std::fs::read_to_string(format!("/proc/{pid}/syscall")).unwrap().starts_with(&waits_now) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut waits = Waits::default();
+            assert_eq!(unsafe { kill(pid, SIGWINCH) }, 0);
+            stops_for(SIGWINCH);
+            waits.spare(pid, SIGWINCH, |_| false);
+            assert!(waits.has(pid), "the kernel is to make the call again");
+            if has_gone_back {
+                let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
+                assert_eq!(unsafe { ptrace(PTRACE_GETREGS, pid, 0, &raw mut regs) }, 0);
+                (regs.rax, regs.rip, regs.orig_rax) = (regs.orig_rax, regs.rip - SYSCALL, u64::MAX);
+                assert_eq!(unsafe { ptrace(PTRACE_SETREGS, pid, 0, &raw const regs) }, 0);
+            }
+            assert_eq!(unsafe { kill(pid, SIGUSR2) }, 0);
+            go_on(PTRACE_SYSCALL, SIGWINCH);
+            stops_for(SIGUSR2);
+            waits.spare(pid, SIGUSR2, |_| false);
+            go_on(PTRACE_CONT, SIGUSR2);
+            let mut status = 0;
+            assert_eq!(unsafe { waitpid(pid, &raw mut status, __WALL) }, pid);
+            assert!(WIFEXITED(status) && WEXITSTATUS(status) == 4, "{status:#x}, gone back: {has_gone_back}");
+        }
+    }
+
     #[test]
     fn nobody_waits_for_a_first_thread_that_went_without_a_word() {
         let two = Two::new();
