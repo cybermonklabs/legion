@@ -665,6 +665,25 @@ pub struct Write {
     questions: Vec<Question>,
 }
 
+/// Whether the change that this look found at `at`, a path without a link on the way, was one of the content: an entry that came into the
+/// directory or went, or a write to the file. That gives one time as both, and another name, mode, owner or access list gives only the
+/// time of the change. But the kernel writes the two times one after the other, and a look between them finds them apart. So where they
+/// are, a second look decides: an entry or a write has given the content that time by now, or a later one. Who brings an entry holds the
+/// directory's lock for both times, however long it gets no processor between them, and a listing waits for that lock.
+///
+/// Another name or mode with an entry after it counts as an entry, as it does where the first look comes after both. So who has to know of
+/// another name asks the directory above too.
+fn is_of_content(at: &Path, there: &Metadata) -> bool {
+    let was = Stamp::of(there);
+    if was.changed == was.modified {
+        return true;
+    }
+    // At a file it fails, and nothing waits.
+    let _ = fs::read_dir(at).map(|mut entries| entries.next());
+    let moved = |now: Stamp| now.file == was.file && now.modified != was.modified && now.modified >= was.changed;
+    fs::symlink_metadata(at).is_ok_and(|now| moved(Stamp::of(&now)))
+}
+
 /// What is at a path now.
 fn look_at(path: &Path, follow: bool) -> Look {
     let at = SystemTime::now();
@@ -1070,7 +1089,7 @@ impl Walk<'_> {
                 // A new entry gives a directory two equal times. A new name for the directory gives it only one, until an
                 // entry after it gives it two equal ones again. So where its parent changed too, it may have been another
                 // directory for a while, whatever the answer is now.
-                if (there.ctime(), there.ctime_nsec()) != (there.mtime(), there.mtime_nsec()) {
+                if !is_of_content(&at, &there) {
                     self.see(Since::Changed);
                 } else if entries {
                     self.see(Since::CannotTell);
@@ -2660,8 +2679,7 @@ impl World {
                 // owner or access list only the other time. So where the right is known to be the same now, a change of the
                 // content since is no change of it ([`World::right_since`]). Named limit: with a write after it, a right that
                 // was gone for a while and is back is not seen.
-                Question::May(..)
-                    if walk.is_known && (there.ctime(), there.ctime_nsec()) == (there.mtime(), there.mtime_nsec()) => {}
+                Question::May(..) if walk.is_known && is_of_content(at, &there) => {}
                 Question::May(..) if there.is_dir() => walk.see(Since::CannotTell),
                 _ => walk.see(Since::Changed),
             }
