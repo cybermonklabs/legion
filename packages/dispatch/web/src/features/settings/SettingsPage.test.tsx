@@ -241,7 +241,7 @@ test("a member's kind that nobody confirmed says so, and its Retry sends the sam
   const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
   const sent: { readonly key: string; readonly kind: string }[] = [];
   const save = spyOn(api, "putMember").mockImplementation((email, input, { key, sent: told }) => {
-    told?.({ body: input, method: "PUT", path: `/api/v2/members/${encodeURIComponent(email)}` });
+    told?.({ body: input, method: "PATCH", path: `/api/v2/people/${encodeURIComponent(email)}` });
     sent.push({ key, kind: input.member_kind });
     return sent.length === 1
       ? Promise.reject(new SendStoppedError())

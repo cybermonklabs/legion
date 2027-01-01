@@ -6,8 +6,7 @@ import { DISPATCH_SETTINGS, dispatchSettingWriteMethods } from "./dispatch-api-c
 const OMITTED: Record<string, string> = {
   "GET /api/v2/settings":
     "Answers every setting at once; dispatch config reads new-issue at an address of its own.",
-  "PATCH /api/v2/settings":
-    "Writes new_issue; dispatch config writes it at an address of its own.",
+  "PATCH /api/v2/settings": "Writes new_issue; dispatch config writes it at an address of its own.",
   "GET /api/v2/settings/text-model":
     "Reports only whether a text model is configured; it does not expose the model's configuration or credentials.",
   "GET /api/v2/settings/credential-broker":
