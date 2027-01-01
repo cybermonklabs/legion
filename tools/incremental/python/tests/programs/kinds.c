@@ -1,5 +1,7 @@
 // Programs of the kinds that the library can't hear, built from this one file:
 //   -DOWN_CALL       kinds cat <path>: opens by an instruction syscall of its own, past the C library
+//   -DOLD_CALL       the same by the old call open
+//   -DTOLD_CALL      the same by a function that makes each call whose number it is given
 //   -static          kinds cat <path> | kinds run <program> [<word>...]: without the C library beside it
 //   -fsanitize=address  kinds cat <path>: a program whose sanitizer's library has to come before any other
 //   -DLIBRARY        a library whose machine code opens by its own instruction (own_open)
@@ -21,6 +23,26 @@ long own_open(const char *path) {
 }
 #endif
 
+#ifdef OLD_CALL
+long own_open(const char *path) {
+    long answer;
+    __asm__ volatile("syscall" : "=a"(answer) : "a"(2L), "D"(path), "S"((long)O_RDONLY), "d"(0L) : "rcx", "r11", "memory");
+    return answer;
+}
+#endif
+
+#ifdef TOLD_CALL
+__attribute__((noinline)) static long call(long number, long a, long b, long c) {
+    long answer;
+    __asm__ volatile("syscall" : "=a"(answer) : "a"(number), "D"(a), "S"(b), "d"(c) : "rcx", "r11", "memory");
+    return answer;
+}
+long own_open(const char *path) {
+    volatile long number = 2;  // so that the compiler doesn't put it into the function
+    return call(number, (long)path, O_RDONLY, 0);
+}
+#endif
+
 #ifdef PLAIN_LIBRARY
 long own_open(const char *path) { return open(path, O_RDONLY); }
 #endif
@@ -37,7 +59,7 @@ static int show(long fd) {
 
 int main(int count, char **a) {
     if (count < 3) return 2;
-#if defined(OWN_CALL)
+#if defined(OWN_CALL) || defined(OLD_CALL) || defined(TOLD_CALL)
     if (!strcmp(a[1], "cat")) return show(own_open(a[2]));
 #elif defined(USES_LIBRARY)
     if (!strcmp(a[1], "linked")) return show(own_open(a[2]));

@@ -213,6 +213,7 @@ def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pat
     made.mkdir()
     (made / "table.txt").write_text("old")
     (made / "own.txt").write_text("own")
+    time.sleep(0.03)  # so that both are older than the stage
     monkeypatch.chdir(made)
     monkeypatch.syspath_prepend(made)
     monkeypatch.delenv("TABLE", raising=False)
@@ -2362,11 +2363,12 @@ def test_what_two_stages_left_by_a_name_is_there_for_a_third_one(
 ) -> None:
     lines = "level = None\ndef sets():\n    global level\n    level = int(use() == 'old')\n"
     kept = load(WAYS["a cached function"], "kept")
-    tables = load("from kept import use\n" + lines + "def asks_nothing(): return 1\n")
+    nothing = "def asks_nothing(): return 1\ndef asks_again(): return use()\n"
+    tables = load("from kept import use\n" + lines + nothing)
     stage(kept.use)
     stage(tables.sets)
     assert stage(tables.asks_nothing)["files"] == []
-    assert stage(kept.use)["files"] == ["table.txt"]
+    assert stage(tables.asks_again)["files"] == ["table.txt"]
 
 
 KEPT_IN_TWO = """

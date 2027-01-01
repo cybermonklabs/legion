@@ -485,16 +485,19 @@ static uint64_t in_this_turn(uint64_t hash) {
     return hash ? hash : 1;
 }
 
+// By all of its bits: the top ones are the same for two names that differ in their last letter alone.
+static size_t place_of(uint64_t hash) { return hash * 0x9e3779b97f4a7c15u >> 48; }
+
 static int seen_before(uint64_t hash) {
     _Atomic uint64_t *table = noted_table();
     hash = in_this_turn(hash);
-    return table && atomic_exchange_explicit(&table[hash >> 48], hash, memory_order_relaxed) == hash;
+    return table && atomic_exchange_explicit(&table[place_of(hash)], hash, memory_order_relaxed) == hash;
 }
 
 static void forget(uint64_t hash) {
     _Atomic uint64_t *table = atomic_load(&noted);
     hash = in_this_turn(hash);
-    if (table) atomic_compare_exchange_strong_explicit(&table[hash >> 48], &hash, 0, memory_order_relaxed, memory_order_relaxed);
+    if (table) atomic_compare_exchange_strong_explicit(&table[place_of(hash)], &hash, 0, memory_order_relaxed, memory_order_relaxed);
 }
 
 // The order counts: a path that is made after it was taken away, or taken away after it was made, is noted again, and so
@@ -510,7 +513,7 @@ static void forget_the_other_side(uint64_t seed, char kind, const char *whole, s
 static int is_seen(uint64_t hash) {
     _Atomic uint64_t *table = noted_table();
     hash = in_this_turn(hash);
-    return table && atomic_load_explicit(&table[hash >> 48], memory_order_relaxed) == hash;
+    return table && atomic_load_explicit(&table[place_of(hash)], memory_order_relaxed) == hash;
 }
 
 // The calls that somebody else tells of. In the process that called watch_begin, Python's hooks hear a call that Python
@@ -1440,17 +1443,69 @@ static const unsigned char *next_syscall(const unsigned char *c, const unsigned 
     return NULL;
 }
 
+// The length of the instruction at c, where that only gives a register a value: a mov, xor or lea. *to gets the number of the
+// register, and *value the number that it gets, or GIVEN where that comes from another register or from memory. 0 for any
+// other. At the end stands an instruction syscall, so one byte more can be read.
+enum { GIVEN = -1, NO_NUMBER = -2 };
+static int sets_at(const unsigned char *c, const unsigned char *end, int *to, int *value) {
+    const unsigned char *at = c;
+    int rex = (*at & 0xf0) == 0x40 ? *at++ : 0;
+    *value = 0;
+    if (at < end && (*at & 0xf8) == 0xb8) {
+        int size = 1 + (rex & 8 ? 8 : 4);
+        *to = (*at & 7) | (rex & 1) << 3;
+        if (end - at < size) return 0;
+        memcpy(value, at + 1, sizeof *value);
+        return (int)(at - c) + size;
+    }
+    if (end - at < 2) return 0;
+    int what = *at++, mode = *at++, kind = mode >> 6, memory = mode & 7;
+    int reads = what == 0x8b || what == 0x8d || what == 0x63 || what == 0x33;
+    if (!reads && (kind != 3 || (what != 0x89 && what != 0x31 && what != 0xc7))) return 0;
+    *to = reads ? (mode >> 3 & 7) | (rex & 4) << 1 : memory | (rex & 1) << 3;
+    if (kind != 3) {
+        int base = memory == 4 ? *at++ & 7 : memory;
+        at += kind == 1 ? 1 : kind == 2 || base == 5 ? 4 : 0;
+    }
+    if (what == 0x8b || what == 0x89) *value = GIVEN;
+    if (what == 0xc7) at += 4;
+    if (at > end) return 0;
+    if (what == 0xc7) memcpy(value, at - 4, sizeof *value);
+    return (int)(at - c);
+}
+
+// The number of the call that the instruction syscall at c makes: what rax got last, where between that and c only other
+// registers get a value. NO_NUMBER where it does not look so.
+static int number_of_call(const unsigned char *code, const unsigned char *c) {
+    int number = NO_NUMBER;
+    for (long back = 2; back <= 48 && c - back >= code; back++) {
+        const unsigned char *at = c - back;
+        int to, value, next, size = sets_at(at, c, &to, &value);
+        if (!size || to != 0) continue;
+        do at += size;
+        while (at < c && (size = sets_at(at, c, &to, &next)) && to != 0);
+        if (at != c) continue;
+        if (value != GIVEN) return value;
+        number = GIVEN;
+    }
+    return number;
+}
+
 // Does machine code open files by an instruction of its own? Then the C library has no part in it. The mark: the number of
-// openat or openat2 is loaded (b8 nn nn 00 00) at most 24 bytes before the instruction syscall (0f 05). That of the old open
-// is 2, which code loads for other reasons too, so it is no mark.
-static int has_mark(const unsigned char *code, size_t size) {
-    for (const unsigned char *c = code; (c = next_syscall(c, code + size)); c += 2)
+// openat or openat2 is loaded (b8 nn nn 00 00) at most 24 bytes before the instruction syscall (0f 05), or that of the old
+// open, which is 2 and stands there by chance in large libraries too, where nothing but registers is set in between. A
+// program that makes whatever call it is told to has the mark as well. A library has not: that of OpenMP waits so.
+static int has_mark(const unsigned char *code, size_t size, int is_program) {
+    for (const unsigned char *c = code; (c = next_syscall(c, code + size)); c += 2) {
         for (long back = 5; back <= 29 && c - back >= code; back++)
             if (c[-back] == 0xb8 && c[-back + 2] < 2 && !c[-back + 3] && !c[-back + 4]) {
                 int number = c[-back + 1] | c[-back + 2] << 8;
                 if (number == SYS_openat || number == SYS_openat2) return 1;
                 break;
             }
+        int number = number_of_call(code, c);
+        if (number == SYS_open || (number == GIVEN && is_program)) return 1;
+    }
     return 0;
 }
 
@@ -1460,7 +1515,7 @@ static int file_has_mark(int fd, const Elf64_Phdr *h, int count) {
         size_t before = h[i].p_offset % 4096, size = h[i].p_filesz + before;
         void *code = (void *)K6(SYS_mmap, 0, size, PROT_READ, MAP_PRIVATE, fd, h[i].p_offset - before);
         if ((unsigned long)code > -4096ul) return 1;  // nobody looked: say so rather than nothing
-        int found = has_mark((unsigned char *)code + before, h[i].p_filesz);
+        int found = has_mark((unsigned char *)code + before, h[i].p_filesz, 1);
         K2(SYS_munmap, code, size);
         if (found) return 1;
     }
@@ -1677,7 +1732,7 @@ static int is_of_the_c_library(const struct dl_phdr_info *info) {
 static int memory_has_mark(const struct dl_phdr_info *info) {
     for (int i = 0; i < info->dlpi_phnum; i++) {
         const ElfW(Phdr) *h = &info->dlpi_phdr[i];
-        if (h->p_type == PT_LOAD && (h->p_flags & PF_X) && has_mark((const void *)(info->dlpi_addr + h->p_vaddr), h->p_filesz))
+        if (h->p_type == PT_LOAD && (h->p_flags & PF_X) && has_mark((const void *)(info->dlpi_addr + h->p_vaddr), h->p_filesz, 0))
             return 1;
     }
     return 0;
@@ -3159,25 +3214,50 @@ OUT int truncate64(const char *p, off64_t n) {
     return (int)cut(real_(p, n), p, n, FROM);
 }
 
+static const char *hex(const char *at, uintptr_t *number) {
+    for (*number = 0; (*at >= '0' && *at <= '9') || (*at >= 'a' && *at <= 'f'); at++)
+        *number = *number << 4 | (uintptr_t)(*at <= '9' ? *at - '0' : *at - 'a' + 10);
+    return at;
+}
+
+// The file whose code lies at this address, or NULL for none. The kernel knows it too, and the loader would let this wait
+// until another thread has loaded its library (dladdr). `room` is the name's place.
+static const char *file_of_code(const void *code, char *room) {
+    int file = (int)K4(SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
+    const char *found = NULL;
+    size_t held = 0;
+    int is_over = file < 0;
+    if (file < 0) lose();
+    for (long got; !is_over && (got = K3(SYS_read, file, room + held, ROOM - held)) > 0;) {
+        char *line = room, *end;
+        held += (size_t)got;
+        while (!is_over && (end = memchr(line, '\n', held - (size_t)(line - room)))) {
+            uintptr_t from, to;
+            hex(hex(line, &from) + 1, &to);
+            *end = 0;
+            is_over = (uintptr_t)code < to;  // they are in the order of their addresses
+            if (is_over && (uintptr_t)code >= from) found = strchr(line, '/');
+            line = end + 1;
+        }
+        held -= (size_t)(line - room);
+        if (!is_over) memmove(room, line, held);
+    }
+    if (file >= 0) K1(SYS_close, file);
+    return found;
+}
+
 // Beside the v of a variable: which file has the code that asked for it, where that is not installed. Not of a started Python
 // itself, which asks for some thirty at its start.
 static void note_asker(const char *name, const void *from) {
     if (!listening() || !name || !*name || (!in_stage && from_interpreter(from))) return;
     int before = errno;
     size_t size = strnlen(name, PATH_MAX);
-    Dl_info info;
-    struct link_map *object = NULL;
-    if (!seen_before(hash_of(1469598103934665603u ^ 'V' ^ (uint64_t)(uintptr_t)from << 8, name, size)) &&
-        dladdr1(from, &info, (void **)&object, RTLD_DL_LINKMAP) && object) {
-        char *room = take_room();
-        const char *file = object->l_name;
-        if (room && !*file) {  // the loader has no name for the program itself
-            long got = K4(SYS_readlinkat, AT_FDCWD, "/proc/self/exe", room, ROOM - 1);
-            if (got > 0) room[got] = 0, file = room;
-        }
-        if (*file && !installed(file)) say_whole('V', (struct part){name, size + 1}, AT_FDCWD, file, NULL);
-        give_room(room);
+    char *room = NULL;
+    if (!seen_before(hash_of(1469598103934665603u ^ 'V' ^ (uint64_t)(uintptr_t)from << 8, name, size)) && (room = take_room())) {
+        const char *file = file_of_code(from, room);
+        if (file && !installed(file)) say_whole('V', (struct part){name, size + 1}, AT_FDCWD, file, NULL);
     }
+    give_room(room);
     errno = before;
 }
 OUT char *getenv(const char *n) {

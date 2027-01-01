@@ -8,7 +8,7 @@ import json
 import pathlib
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import pytest
 
@@ -58,8 +58,12 @@ def files(root: pathlib.Path) -> None:  # noqa: F811
 
 
 def did(
-    root: pathlib.Path, library: str, work: str, others: Callable[[], object] | None = None
-) -> watch.Record:  # noqa: F811
+    root: pathlib.Path,  # noqa: F811
+    library: str,
+    work: str,
+    others: Callable[[], object] | None = None,
+    looks_of: Sequence[str] = (),
+) -> watch.Record:
     """The record of this work, in which `others` do something while it `waits()`."""
     signs = root.parent / "signs"
     signs.mkdir()
@@ -75,7 +79,8 @@ def did(
 
     if others is not None:
         threading.Thread(target=act, daemon=True).start()
-    ((record,), _) = do(root, library, f"SIGNS = {json.dumps(str(signs))}{STEPS}{work}")
+    stage = f"SIGNS = {json.dumps(str(signs))}{STEPS}{work}"
+    ((record,), _) = do(root, library, stage, looks_of=looks_of)
     return record
 
 
@@ -204,3 +209,43 @@ def test_a_list_of_a_directory_that_somebody_exchanged(
     work = "os.listdir('runs/1'); waits()"
     record = did(root, library, work, lambda: _exchanges(root, "runs", "other", "new"))
     assert record["found_in"]["runs/1"] == _places.answer_of_names({"y.txt": "file"})
+
+
+@pytest.mark.parametrize("read", READS.values(), ids=READS)
+@pytest.mark.parametrize("name", ["link", "another file"])
+def test_how_a_declared_file_looked_as_it_was_read(
+    name: str,
+    read: str,
+    root: pathlib.Path,
+    library: str,  # noqa: F811
+) -> None:
+    """Somebody makes another link to it, or puts another file in its place until the stage has read
+    that. The times of the file are the same in both cases, and the file is there again at the end."""
+    file, other = root / "words.txt", root / "other.txt"
+    other.write_text("new")
+    before = file.stat()
+
+    def others() -> None:
+        if name == "link":
+            (root / "more").hardlink_to(file)
+            (root / "more").unlink()
+        else:
+            file.rename(root / "aside")
+            other.rename(file)
+
+    path = str(file)
+    put_back = "" if name == "link" else "; os.replace('aside', 'words.txt')"
+    record = did(root, library, f"waits(); {read.format(path)}{put_back}", others, looks_of=[path])
+    (look,) = record["looks"][path]
+    assert file.stat().st_ctime_ns != before.st_ctime_ns
+    now = file.stat()
+    assert (now.st_ino, now.st_size, now.st_mtime_ns) == (before.st_ino, 3, before.st_mtime_ns)
+    assert (look[0] == before.st_ino) is (name == "link"), (look, before)
+
+
+def test_no_look_of_a_file_that_was_not_read(root: pathlib.Path, library: str) -> None:  # noqa: F811
+    """Nor of one that it read by another name: then the host can't tell which it reached."""
+    (root / "by").symlink_to("words.txt")
+    paths = [str(root / name) for name in ("words.txt", "notes/one.txt")]
+    record = did(root, library, "open('by').read()", looks_of=paths)
+    assert record["looks"] == {}

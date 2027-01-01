@@ -2553,6 +2553,7 @@ def test_a_file_that_is_there_has_its_own_time(root: pathlib.Path, stage: Finish
     (root / "data").mkdir()
     (root / "data/given").write_text("x")
     grow_older(root / "data")
+    time.sleep(0.03)  # so that the file is older than the stage
 
     def work() -> None:
         (root / "data/given").read_text()

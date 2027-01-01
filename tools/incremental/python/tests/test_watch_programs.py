@@ -33,7 +33,7 @@ WORKER = """
 import json, os, sys, incremental_watch as watch
 from incremental_watch import _library
 
-root, scratch, stages, before, library = os.getcwd(), sys.argv[1], json.loads(sys.argv[2]), *sys.argv[3:]
+root, scratch, stages, before, library, looks_of = os.getcwd(), sys.argv[1], json.loads(sys.argv[2]), *sys.argv[3:]
 raw, read = [], _library.Notes.read
 def kept(notes):
     found = read(notes)
@@ -51,7 +51,7 @@ for stage in stages:
         exec(compile(stage, "<the stage>", "exec"), {})
     finally:
         watch.pause()
-    records.append(watch.finish_stage())
+    records.append(watch.finish_stage(looks_of=json.loads(looks_of)))
 print()
 print(json.dumps([records, raw]))
 """
@@ -81,6 +81,7 @@ def do(
     *stages: str,
     before: str = "",
     inside: Sequence[str] = (),
+    looks_of: Sequence[str] = (),
     **variables: str,
 ) -> tuple[list[watch.Record], list[list[str]]]:
     given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "PYTHONPATH"}}
@@ -97,6 +98,7 @@ def do(
             texts,
             textwrap.dedent(before),
             library,
+            json.dumps(looks_of),
         ],
         cwd=root,
         env=given,

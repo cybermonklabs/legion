@@ -153,6 +153,10 @@ class Record(TypedDict):
     of which it had the names at any time, declared or not, by its real name. But not one of which it
     had them only before its first own change there, where they are those of now without its own.
     None where nobody can say that these are all, and where it changed no names there."""
+    looks: dict[str, list[tuple[int, int, int, int, int]] | None]
+    """How each file that the host named in `looks_of` looked as the stage read it, declared or not:
+    its inode, size, both times and its device, once for each look that it had. None where nobody
+    knows that. One that the stage did not read by that name, as far as anybody heard, is not here."""
     ways: str
     """In which ways it used things, as words of `_ways` with a space before and after each. For a
     later build of this package, and nothing in it is of the project."""
@@ -1512,8 +1516,9 @@ def pause() -> None:
         _held.end()
 
 
-def finish_stage(outs: Iterable[str] = ()) -> Record:
-    """What the stage used and did not declare. `outs` are the absolute paths of its outputs."""
+def finish_stage(outs: Iterable[str] = (), looks_of: Iterable[str] = ()) -> Record:
+    """What the stage used and did not declare. `outs` are the absolute paths of its outputs, and
+    `looks_of` those of which the record's `looks` tells."""
     seen = _settle()
     if seen is None:
         raise RuntimeError("no stage has begun")
@@ -1522,6 +1527,9 @@ def finish_stage(outs: Iterable[str] = ()) -> Record:
         _drop_listed(seen, given)
         _outlast_own_change(seen)
         record = _record(seen, given)
+    for path in looks_of:
+        if known := seen.looks.get(path):
+            record["looks"][path] = None if _UNKNOWN in known else [*known]
     _leave(seen, given)
     _kept.is_over()
     return record
@@ -1774,7 +1782,7 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
         if kind in "PXxSCUA":
             programs.hear(kind, text)
         elif kind == "L":
-            seen.unheard[_library.OWN_CALLS.format(text)] = None
+            seen.unheard[_library.OWN_CALLS.format(_places.short(normal(text)))] = None
         elif kind == "I":
             seen.unheard[_library.MODULES.format(text)] = None
         elif kind in "vf":
@@ -1813,7 +1821,8 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
                 _hear_path(seen, text[0], path)
         elif kind == "O":
             *look, path = text.split(" ", 5)
-            _hear_path(seen, "r", normal(path), _look_of(look))
+            _hear_path(seen, "r", path := normal(path), _look_of(look))
+            read[path] = None
         elif kind == "c":
             if text == "?":
                 seen.has_unknown_own = True
@@ -2273,6 +2282,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         **_rights(seen, counts, temporary),
         "wrote_in": sorted({short(_folder(path)) for path in seen.changed()}),
         "found_in": {short(path): answer for path, answer in found_in.items()},
+        "looks": {},
         **_own(seen, counts, is_all_heard=is_all_heard),
         "ways": _ways.said({*seen.ways, *before.ways, *(["earlier"] if is_earlier else [])}),
     }
