@@ -54,15 +54,17 @@ declare i int; words tsvector; old_words tsvector; olds int[] := '{}'; vectors t
   raise warning 'AGAIN % | % edits, one each % s | words and step: middle % ms, largest % | a batch of % cleaned: middle % ms, largest % | not done before the next was due % | % rows | % MB of log', layout, times, every,
     (select percentile_disc(.5) within group (order by x) from unnest(took) x), (select max(x) from unnest(took) x), batch, (select percentile_disc(.5) within group (order by x) from unnest(cleaned) x), (select max(x) from unnest(cleaned) x), late, n, round(pg_wal_lsn_diff(pg_current_wal_insert_lsn(), a) / 1048576);
 end $$;
+create or replace function z_places.large_doc(which int) returns uuid language sql stable as $$ select artifact_id from z_places.large_docs l where l.n = which $$;
+create or replace function z_places.large_text(which int) returns text language sql stable as $$ select markdown from z_places.large_docs l where l.n = which $$;
 create or replace procedure z_places.many(layout text, saves int, half int) language plpgsql as $$
-declare d record; w record; a pg_lsn; b timestamptz; n bigint := 0; made numeric := 0; c timestamptz; words tsvector; olds int[] := '{}'; k int := 0; s numeric; lsn numeric; begin
+declare one record; w record; a pg_lsn; b timestamptz; n bigint := 0; made numeric := 0; c timestamptz; words tsvector; olds int[] := '{}'; k int := 0; s numeric; lsn numeric; begin
   create temp table if not exists z_chosen as select d.artifact_id, x.markdown, d.search, 0 as was from (select * from public.document_search order by md5(artifact_id::text || 'many') limit saves * 20) d join public.artifact_versions x on x.artifact_id = d.artifact_id and x.number = d.number join z_places.numbers m on m.artifact_id = d.artifact_id and m.present and m.is_doc
     where octet_length(x.markdown) between 15000 and 25000 and (half is null or hashtext(d.artifact_id::text) & 1 = half) order by md5(d.artifact_id::text || 'many') limit saves; analyze z_chosen; update z_chosen z set was = m.no from z_places.numbers m where m.artifact_id = z.artifact_id and m.present; commit;
   a := pg_current_wal_insert_lsn(); b := clock_timestamp();
-  for d in select * from z_chosen loop c := clock_timestamp(); words := z_places.edited(d.markdown, 1); made := made + extract(epoch from clock_timestamp() - c) * 1000; select * into w from z_places.step(layout, d.artifact_id, words, now()); commit; n := n + w.wrote; k := k + 1; end loop;
+  for one in select * from z_chosen loop c := clock_timestamp(); words := z_places.edited(one.markdown, 1); made := made + extract(epoch from clock_timestamp() - c) * 1000; select * into w from z_places.step(layout, one.artifact_id, words, now()); commit; n := n + w.wrote; k := k + 1; end loop;
   s := extract(epoch from clock_timestamp() - b); lsn := pg_wal_lsn_diff(pg_current_wal_insert_lsn(), a);
   raise warning 'RATE %, process % of them | % saves of different documents, % words on average | % a second with one process | each: % ms, of it % to make the words | % rows | % kB of log', layout, coalesce(half + 1, 1), k, (select round(avg(array_length(regexp_split_to_array(markdown, '\s+'), 1))) from z_chosen), round(k / s, 1), round(s * 1000 / k, 1), round(made / k, 1), round(n::numeric / k), round(lsn / k / 1024);
-  a := pg_current_wal_insert_lsn(); b := clock_timestamp(); n := 0; for d in select * from z_chosen loop n := n + z_places.clean(layout, d.was, d.search); commit; end loop;
+  a := pg_current_wal_insert_lsn(); b := clock_timestamp(); n := 0; for one in select * from z_chosen loop n := n + z_places.clean(layout, one.was, one.search); commit; end loop;
   raise warning 'RATE %, process % | the removal of the old rows: % ms, % rows and % kB of log each | WITH IT a save costs % ms, so one process holds % a second', layout, coalesce(half + 1, 1), round(extract(epoch from clock_timestamp() - b) * 1000 / k, 1), round(n::numeric / k), round(pg_wal_lsn_diff(pg_current_wal_insert_lsn(), a) / k / 1024), round(s * 1000 / k + extract(epoch from clock_timestamp() - b) * 1000 / k, 1), round(k / (s + extract(epoch from clock_timestamp() - b)), 1);
 end $$;
 """)
@@ -73,7 +75,7 @@ def told(sql, limit=1800):
     if r.returncode: bad.append(sql[:40])
 size = lambda t: psql(f"select pg_table_size('z_places.{t}') || '|' || pg_indexes_size('z_places.{t}') || '|' || (select coalesce(n_dead_tup, 0) || '|' || autovacuum_count from pg_stat_all_tables where relid = 'z_places.{t}'::regclass)").split('|')
 print('SETTINGS', psql("select string_agg(name || ' ' || setting, ', ' order by name) from pg_settings where name in ('full_page_writes', 'wal_compression', 'fsync', 'synchronous_commit', 'autovacuum', 'shared_buffers', 'debug_io_direct')"))
-DOC = lambda n: f"(select artifact_id from z_places.large_docs where n = {n})"; TEXT = lambda n: f"(select markdown from z_places.large_docs where n = {n})"
+DOC = lambda n: f"z_places.large_doc({n})"; TEXT = lambda n: f"z_places.large_text({n})"
 for n, name in ((15, 'of 200 words'), (14, 'of 12,000 words'), (1, 'of 1 MB')): told(f"call z_places.write_one('{name}', {DOC(n)}, {TEXT(n)});")
 for layout, table in (('W', 'words'), ('K', 'parts')):
     told(f"vacuum z_places.{table};"); before = size(table)
