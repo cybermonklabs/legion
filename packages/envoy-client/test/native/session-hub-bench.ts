@@ -104,6 +104,7 @@ export class SessionHub {
   #changed = () => {};
   readonly #connections: NatsConnection[] = [];
   readonly #refusedBefore: number;
+  #isQuiet = false;
 
   constructor(readonly cluster: NatsCluster) {
     this.#refusedBefore = cluster.refusals().length;
@@ -114,6 +115,7 @@ export class SessionHub {
   }
 
   expectQuiet(): void {
+    this.#isQuiet = true;
     expect(this.refusals()).toEqual([]);
     expect(this.service.faults).toEqual([]);
     expect(this.logged.filter((line) => !line.startsWith("info"))).toEqual([]);
@@ -159,6 +161,7 @@ export class SessionHub {
     await this.#mail?.close(0);
     await Promise.all(this.#connections.map((connection) => connection.close()));
     await this.cluster.emptied();
+    if (this.#isQuiet) expect(this.refusals()).toEqual([]);
   }
 
   async dial(server: ServerIndex, name: string, inboxPrefix?: string): Promise<NatsConnection> {

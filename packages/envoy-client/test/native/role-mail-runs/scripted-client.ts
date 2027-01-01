@@ -9,19 +9,39 @@ import {
   type RoleMailCopy,
 } from "@legion/contracts/envoy-native";
 import { decodeAnswer, type Verb } from "./calls";
-import type { Letter, MessageKind, Rights, Step } from "./data";
-import type { Answer, Client, Env, Outside, StartClient, Told } from "./world";
+import { type Letter, MESSAGE_KINDS, RIGHTS, type Rights, type Step } from "./data";
+import {
+  type Answer,
+  type Client,
+  type Env,
+  type Outside,
+  type StartClient,
+  TOLD,
+  type Told,
+} from "./world";
 
 const ROLE: Letter = "b";
 const PATIENCE_MS = 1_000;
 
 type Act = (client: Scripted, word: string) => void;
 
+function oneOf<Word extends string>(known: readonly Word[], word: string): Word {
+  const found = known.find((one) => one === word);
+  if (found === undefined) throw new Error(`"${word}" is none of ${known.join(", ")}`);
+  return found;
+}
+
+function seconds(word: string): number {
+  if (!/^\d+(\.\d+)?$/.test(word)) throw new Error(`"${word}" is no number of seconds`);
+  return Number(word);
+}
+
 const ACTS: Readonly<Record<string, Act>> = {
   beats: (c) => c.beats(false),
   claims: (c) => c.claims("soft"),
   "claims by force": (c) => c.claims("hard"),
   looks: (c) => c.looks(),
+  "looks and confirms at the answer": (c) => c.looks(() => c.confirms()),
   releases: (c) => c.releases(),
   "reads on": (c) => c.reads(c.copies.at(-1)?.seq ?? 0n),
   "reads anew": (c) => c.reads(0n),
@@ -34,17 +54,20 @@ const ACTS: Readonly<Record<string, Act>> = {
   "tells the gap": (c) => c.tells(c.gapAt),
   "tells the older gap": (c) => c.tells(c.olderGapAt),
   confirms: (c) => c.confirms(),
-  says: (c, word) => c.says(word as Told),
+  says: (c, word) => c.says(oneOf(TOLD, word)),
   ends: (c) => c.beats(true),
 };
 
 const ARGUMENTS: Readonly<Record<string, (word: string) => Partial<Step>>> = {
-  store: (kinds) => ({ messages: kinds.split(" ") as MessageKind[] }),
-  rights: (rights) => ({ rights: rights as Rights }),
-  own_name: (seconds) => ({ for: Number(seconds) }),
-  claims_wait: (seconds) => ({ for: Number(seconds) }),
-  stop: (seconds) => ({ within: Number(seconds) }),
+  store: (kinds) => ({ messages: kinds.split(" ").map((kind) => oneOf(MESSAGE_KINDS, kind)) }),
+  rights: (rights) => ({ rights: oneOf(RIGHTS, rights) }),
+  own_name: (word) => ({ for: seconds(word) }),
+  claims_wait: (word) => ({ for: seconds(word) }),
+  stop: (word) => ({ within: seconds(word) }),
+  host_claim: (word) => ({ by_force: oneOf(["by force"], word) === "by force" }),
 };
+
+const ACTS_WITH_A_WORD = ["reads after", "says"];
 
 const OF_ALL = [
   "start",
@@ -54,6 +77,7 @@ const OF_ALL = [
   "own_name",
   "claims_wait",
   "lose_leases",
+  "other_ends",
   "stop",
 ];
 
@@ -67,17 +91,21 @@ function timed(list: string): Timed[] {
   return list.split(", ").flatMap((one) => {
     const space = one.indexOf(" ");
     const [name = "", word = ""] = one.slice(space + 1).split(": ");
-    return one === "" ? [] : [{ at: Number(one.slice(0, space)), name, word }];
+    return one === "" ? [] : [{ at: seconds(one.slice(0, space)), name, word }];
   });
 }
 
 export function stepsOf(list: string): Step[] {
-  return timed(list).map(({ at, name, word }) => ({
-    at,
-    do: name,
-    ...(!OF_ALL.includes(name) && { role: ROLE }),
-    ...(word !== "" && ARGUMENTS[name]?.(word)),
-  }));
+  return timed(list).map(({ at, name, word }) => {
+    const argument = ARGUMENTS[name];
+    if (word !== "" && argument === undefined) throw new Error(`${name} takes no "${word}"`);
+    return {
+      at,
+      do: name,
+      ...(!OF_ALL.includes(name) && { role: ROLE }),
+      ...(word !== "" && argument?.(word)),
+    };
+  });
 }
 
 export function startScripted(acts: string | Readonly<Record<string, string>>): StartClient {
@@ -87,6 +115,9 @@ export function startScripted(acts: string | Readonly<Record<string, string>>): 
     for (const { at, name, word } of timed(own)) {
       const act = ACTS[name];
       if (act === undefined) throw new Error(`no act is ${name}`);
+      if (ACTS_WITH_A_WORD.includes(name) !== (word !== "")) {
+        throw new Error(`${name} does not go with "${word}"`);
+      }
       outside.clock.setTimer(at * 1_000, () => act(client, word));
     }
     return client;
@@ -148,8 +179,8 @@ class Scripted implements Client {
     });
   }
 
-  looks(): void {
-    this.#calls("read", encodeRoleLeaseReadRequest(this.#name()));
+  looks(answered?: () => void): void {
+    this.#calls("read", encodeRoleLeaseReadRequest(this.#name()), answered);
   }
 
   releases(): void {

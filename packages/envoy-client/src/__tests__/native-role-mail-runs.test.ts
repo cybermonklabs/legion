@@ -315,6 +315,29 @@ test("the judge finds each broken client", async () => {
   }
 });
 
+test.each([
+  ["a word that the step does not take", () => stepsOf("0 take: by force")],
+  ["another word than the step takes", () => stepsOf("0 host_claim: softly")],
+  ["rights that no session has", () => stepsOf("0 rights: narow")],
+  ["a kind of message that no store has", () => stepsOf("0 store: plain plane")],
+  ["a time that is no number", () => stepsOf("0 start, O.5 stop")],
+  ["no number of seconds", () => stepsOf("0 stop: soon")],
+])("a list of steps with a slip is refused: %s", (_, read) => {
+  expect(read).toThrow(/takes no|is none of|is no number/);
+});
+
+test.each([
+  ["a word that the host never hears", "0 says: hold", "is none of"],
+  ["an act without its word", "0 says", "does not go with"],
+  ["an act with a word too many", "0 claims: softly", "does not go with"],
+  ["an act that the client does not know", "0 claim", "no act is claim"],
+])("a list of acts with a slip is refused: %s", async (_, acts, refusal) => {
+  const script = { name: "a slip", steps: stepsOf("0 start"), hit: [] };
+  await expect(play(runs, { script, faults: [] }, END_MS, startScripted(acts))).rejects.toThrow(
+    refusal
+  );
+});
+
 for (const { name, steps, slow, faults = [], acts, shows, says, isFound } of JUDGED_PLAYS) {
   test(`the judge on what a client does: ${name}`, async () => {
     const at = faults.map(([call, kind]) => {

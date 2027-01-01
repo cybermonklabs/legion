@@ -65,7 +65,8 @@ const SETTLE_TURNS = 4;
 const HEARS = "only what it has to hear";
 
 export type Answer = "handled" | "handled before" | "not now" | "never";
-export type Told = "held" | "pending" | "lost" | "not allowed" | "newer" | "no answer";
+export const TOLD = ["held", "pending", "lost", "not allowed", "newer", "no answer"] as const;
+export type Told = (typeof TOLD)[number];
 
 export interface Client {
   claim(role: Letter, byForce: boolean): void;
@@ -280,6 +281,7 @@ interface Present {
   supersededAt: number;
   notAllowedAt: number;
   otherAt: number;
+  waitsSince: number;
   ownAt: number;
   whoAt: number;
   steppedAt: number;
@@ -366,6 +368,7 @@ function newPresent(now: number): Present {
     supersededAt: Number.NEGATIVE_INFINITY,
     notAllowedAt: Number.NEGATIVE_INFINITY,
     otherAt: Number.NEGATIVE_INFINITY,
+    waitsSince: Number.NEGATIVE_INFINITY,
     ownAt: Number.NEGATIVE_INFINITY,
     whoAt: Number.NEGATIVE_INFINITY,
     steppedAt: now,
@@ -1645,6 +1648,8 @@ class World {
     role.askUnclear = false;
     role.mayHearAgain = true;
     role.toldToClaim = false;
+    role.keeps = false;
+    role.keeperRead = false;
   }
 
   #hostSpeaks(l: Letter): void {
@@ -1736,7 +1741,7 @@ class World {
     if (m !== undefined) {
       this.#owedEnds.set(m.name, epoch);
       const decidedAt = this.#decidedAt.get(m.name) ?? now;
-      if (role.otherAt > decidedAt && now > role.otherAt) {
+      if (role.otherAt > decidedAt) {
         this.#fail(
           "epoch",
           `a ${verb} of ${m.name} goes out, and somebody else has had role ${l} since the host answered it`
@@ -1801,9 +1806,10 @@ class World {
     const { holdOpen, began, askedAt, claimDueAt } = this.#roles[l];
     if (holdOpen === undefined) return false;
     const { body, at } = holdOpen;
-    const isNewClaim = verb === "claim" && Math.max(askedAt, claimDueAt) > at;
+    const isNewClaim = body === "claim" && Math.max(askedAt, claimDueAt) > at;
+    const leaves = verb === "claim" ? body === "read" || isNewClaim : verb !== body;
     const since = began.get(keyOf(body, l)) ?? this.#now();
-    return (verb !== body || isNewClaim) && this.#now() - since >= FIRST_WAIT_MS;
+    return leaves && this.#now() - since >= FIRST_WAIT_MS;
   }
 
   #judgeStates(call: Call, env: Env, rights: Rights): void {
@@ -1848,7 +1854,7 @@ class World {
         `a claim of ${l} goes out before the first heartbeat of its connection`
       );
     }
-    if (this.#stopping && this.#now() > this.#stoppedAt) {
+    if (this.#stopping) {
       this.#fail("the end", `a claim of ${l} goes out after the program was told to end`);
     }
     const repeatsForce = repeats && role.claimed === "hard" && isSince;
@@ -2284,7 +2290,7 @@ class World {
     if (isInOwnName && newest) this.#standsInOwnName(l, key);
     if (newest && answer !== undefined) {
       role.unanswered.delete(key);
-      if (!isUnavailable && isPresent) role.began.delete(key);
+      if (!isUnavailable) role.began.delete(key);
       if (!isUnavailable && answer.result !== "claim_again" && !isInOwnName) {
         const since = role.owed.get(key);
         if (since !== undefined && verb === "catchup" && role.pushedAt > since) this.#moves(l);
@@ -2335,7 +2341,7 @@ class World {
     if (saysWho && answer !== undefined && !isUnavailable) role.whoAt = now;
     if (verb === "read" && answer !== undefined && !isUnavailable && isPresent) role.readAt = now;
     this.#judgeHolder(call, env, answer, stands);
-    const isLeftOpen = isHeldByOther && (isInOwnName || role.isGivenUp || role.yields);
+    const isLeftOpen = isHeldByOther && (isInOwnName || role.yields);
     if (isHeldByOther && stands && isOfWish && !isInOwnName) {
       this.#judgeRefused(l, env, refusedBy);
       if (isLeftOpen) role.heldSinceAsk = false;
@@ -2559,7 +2565,8 @@ class World {
     const isElsewhere = holder !== undefined && holder.session !== env.session;
     const isLive = holder?.holder_state === "live";
     if (isRefused || holder !== undefined) role.namedAt = this.#now();
-    role.isGivenUp = isRefused && claims === "soft" && isElsewhere && isLive && holder.handed_back;
+    const hasHandedBack = isElsewhere && isLive && holder.handed_back;
+    role.isGivenUp = isRefused && claims === "soft" && hasHandedBack;
     const canYield = !isRefused || role.isGivenUp || claims === "hard";
     role.yields = isElsewhere && !keepsRole(env, holder) && canYield;
     role.mayPend ||= role.isGivenUp && !role.lost;
@@ -2568,6 +2575,10 @@ class World {
     }
     const isOlder = answer.result === "lease" && answer.holder_epoch <= role.heard;
     if (stands && holder !== undefined && !isOurs && !isOlder) role.otherAt = this.#now();
+    if (stands && holder !== undefined && !isOurs) {
+      role.ownNameSince = undefined;
+      if (!isElsewhere || hasHandedBack) role.waitsSince = this.#now();
+    }
     if (holder?.session !== env.session) {
       role.mayLose = true;
       role.named = holder?.session;
@@ -2622,8 +2633,8 @@ class World {
 
   #standsInOwnName(l: Letter, key: string): void {
     const role = this.#roles[l];
-    if (role.ownNameSince !== undefined || role.told === "pending") return;
-    const since = role.owed.get(key) ?? this.#now();
+    if (role.ownNameSince !== undefined) return;
+    const since = Math.max(role.owed.get(key) ?? this.#now(), role.waitsSince);
     const out = this.#out;
     role.ownNameSince = since;
     this.#later(since + SAID_WITHIN_MS - this.#now(), () => {
@@ -3042,6 +3053,13 @@ class World {
   #judgeSilent(l: Letter): void {
     const role = this.#roles[l];
     role.silentAt = this.#now();
+    const named = this.#now() - role.waitsSince;
+    if (role.told === "pending" && named < SILENT_AFTER_MS) {
+      this.#fail(
+        HEARS,
+        `the host is told that role ${l} has no answer, and ${named} ms ago an answer named the process or the session that it waits for`
+      );
+    }
     const since = Math.min(role.steppedAt, ...role.owed.values());
     const waited = role.owed.size === 0 ? 0 : this.#now() - since;
     if (waited >= SILENT_AFTER_MS) return;
