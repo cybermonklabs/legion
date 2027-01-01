@@ -39,6 +39,7 @@ jobs:
         working-directory: ${{ github.event_name == 'pull_request' && '.worktrees/source' || '.' }}
     steps:
       - &checkout
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env: &checkout-stall
           GIT_HTTP_LOW_SPEED_LIMIT: '1048576'
@@ -1001,7 +1002,7 @@ jobs:
           bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
 
       - name: Collect test reports
-        if: *report
+        if: always() && steps.package-check.outcome != 'failure' && steps.checkout.outcome == 'success'
         timeout-minutes: 4
         run: exec bash -e .github/scripts/ci-steps/collect-test-reports.sh
 

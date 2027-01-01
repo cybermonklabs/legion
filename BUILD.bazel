@@ -248,6 +248,7 @@ tool_harness_test(
             ".github/scripts/ci-package-results.py",
             ".github/scripts/ci-required.py",
             ".github/scripts/ci_build_and_test_test.py",
+            ".github/scripts/ci_concurrency_test.py",
             ".github/scripts/testdata/bazel-cold-test-start.jsonl",
             ".github/workflows/ci.yaml",
         ] + glob([".github/scripts/ci-steps/*.sh"]),
