@@ -1807,18 +1807,6 @@ type missedStopScan struct {
 }
 
 func (q *taskIssueQueue) retryWaitingNotices(ctx context.Context, scan *missedStopScan) error {
-	waiting := scan.waiting
-	scan.waiting = nil
-	for i, notice := range waiting {
-		waits, err := q.takeStopNotice(ctx, notice.Event, notice.Fact)
-		if err != nil {
-			scan.waiting = append(scan.waiting, waiting[i:]...)
-			return err
-		}
-		if waits {
-			scan.waiting = append(scan.waiting, notice)
-		}
-	}
 	return nil
 }
 
