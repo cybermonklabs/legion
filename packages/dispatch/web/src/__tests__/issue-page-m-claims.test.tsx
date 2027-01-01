@@ -17,6 +17,7 @@ import {
 } from "../features/issue-page/margin-slot";
 import { DetailsSlot } from "../features/issue-page/slots/details";
 import { AppProviders } from "../features/issue-page/slots/stage-fixtures";
+import { IssueWritesProvider } from "../features/issue-page/useIssueHeaderWrites";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { defaultRuns } from "../features/steps/step-record-fixture";
 import { displayTree } from "./display-trees";
@@ -65,7 +66,7 @@ const ISSUE = {
   progress: { children: null, tasks: null },
   project: "CORE",
   rank: "U",
-  referenced_by_count: 0,
+  referenced_by_count: null,
   repo: null,
   resolved_repo: null,
   route: null,
@@ -134,7 +135,9 @@ function DetailsDrawer({ initiallyOpen }: { readonly initiallyOpen: boolean }): 
       drawer={{ closedByReader: () => false, open, setOpen, setPage: () => {} }}
       drawsSlot
     >
-      <DetailsSlot issue={ISSUE} route={{ key: KEY, kind: "issue" }} />
+      <IssueWritesProvider issue={ISSUE}>
+        <DetailsSlot issue={ISSUE} route={{ key: KEY, kind: "issue" }} />
+      </IssueWritesProvider>
       <button onClick={() => setOpen(true)} type="button">
         Open Details drawer
       </button>

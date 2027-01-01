@@ -21,6 +21,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
 // Version is the version of what Keys, TrailerLines, TrailerKeys and CitedIssues read. A change to
@@ -28,7 +30,7 @@ import (
 // envelope carries (BodyInputs) or Dispatch stores, read as none.
 const Version = 1
 
-var issueKey = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
+var issueKey = regexp.MustCompile(`\b` + keyshape.IssueKeyShape + `\b`)
 
 var dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
 
@@ -94,36 +96,24 @@ func TrailerNaming(text, key string) string {
 	return ""
 }
 
-// Reads counts what CitedIssues read of a Body: its passes over the text, the spans it was handed
-// and their length in all, and the longest of them.
-type Reads struct {
-	Passes, Spans, Handed, Longest int
-}
-
-// Body is a text CitedIssues reads, counting its reads into reads where that is not nil.
+// Body is a text CitedIssues reads.
 type Body struct {
 	text  string
-	reads *Reads
+	reads bodyReads
 }
 
-// NewBody is text as CitedIssues reads it, counting its reads into reads, nil for none.
-func NewBody(text string, reads *Reads) Body {
-	return Body{text: text, reads: reads}
+// NewBody is text as CitedIssues reads it.
+func NewBody(text string) Body {
+	return Body{text: text}
 }
 
 func (b Body) find(re *regexp.Regexp) [][]int {
-	if b.reads != nil {
-		b.reads.Passes++
-	}
+	b.reads.pass()
 	return re.FindAllStringSubmatchIndex(b.text, -1)
 }
 
 func (b Body) span(from, to int) string {
-	if b.reads != nil {
-		b.reads.Spans++
-		b.reads.Handed += to - from
-		b.reads.Longest = max(b.reads.Longest, to-from)
-	}
+	b.reads.span(to - from)
 	return b.text[from:to]
 }
 
@@ -213,7 +203,7 @@ type BodyInputs struct {
 
 // ReadBody reads the attribution inputs of body, the body of a pull request of repo.
 func ReadBody(repo, body string) BodyInputs {
-	return BodyInputs{Version: Version, Keys: Keys(body), Cites: CitedIssues(repo, NewBody(body, nil)), Trailers: TrailerLines(body)}
+	return BodyInputs{Version: Version, Keys: Keys(body), Cites: CitedIssues(repo, NewBody(body)), Trailers: TrailerLines(body)}
 }
 
 // Encode is b as an envelope carries it: a JSON object of its version and the three lists,

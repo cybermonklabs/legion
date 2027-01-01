@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -37,6 +36,7 @@ const (
 	windowPassGap          = 2*time.Second + 2*time.Second/10
 
 	passStatementLimit = 40
+	inputsOfAPush      = 3
 )
 
 type pacedWorker struct {
@@ -185,7 +185,7 @@ type windowRun struct{}
 
 type judgedPass struct {
 	statements []explaintest.Statement
-	decided    []any
+	decided    []int64
 }
 
 type windowStatements struct {
@@ -203,10 +203,10 @@ func (s *windowStatements) send(ctx context.Context, sql string, args []any) {
 	s.pass = append(s.pass, explaintest.Statement{SQL: sql, Args: slices.Clone(args)})
 	switch text := strings.TrimSpace(sql); {
 	case strings.HasPrefix(text, decisionStatement):
-		s.judged = append(s.judged, judgedPass{statements: slices.Clone(s.pass), decided: []any{args[len(args)-1]}})
+		s.judged = append(s.judged, judgedPass{statements: slices.Clone(s.pass), decided: slices.Clone(args[len(args)-1].([]int64))})
 	case strings.HasPrefix(text, fillStatement) && len(s.judged) > 0:
 		last := &s.judged[len(s.judged)-1]
-		last.decided = append(last.decided, args[1])
+		last.decided = append(last.decided, args[1].([]int64)...)
 	}
 }
 
@@ -240,19 +240,12 @@ func (s *windowStatements) startEvent() {
 	s.judged = nil
 }
 
-func (s *windowStatements) deciding(t *testing.T, event int64) (statements []explaintest.Statement, passes int) {
-	t.Helper()
+func (s *windowStatements) deciding(event int64) (statements []explaintest.Statement, passes int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, pass := range s.judged {
-		for _, decided := range pass.decided {
-			rows, ok := decided.([]int64)
-			if !ok {
-				t.Fatalf("a statement of the window names the journal rows that it decides as %T, want []int64", decided)
-			}
-			if slices.Contains(rows, event) {
-				statements, passes = pass.statements, i+1
-			}
+		if slices.Contains(pass.decided, event) {
+			statements, passes = pass.statements, i+1
 		}
 	}
 	return statements, passes
@@ -276,7 +269,7 @@ type eventWork struct{ passes, blocks, rows float64 }
 
 func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatements, what string, event int64, most eventWork) {
 	t.Helper()
-	sent, passes := statements.deciding(t, event)
+	sent, passes := statements.deciding(event)
 	if passes == 0 {
 		t.Fatalf("%s: no judged pass decided its journal row %d, so none of its work was counted", what, event)
 	}
@@ -293,10 +286,8 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 			t.Fatalf("%s: the deciding pass sent a statement that is no known read or write: %s", what, sql)
 		}
 		plan := json.RawMessage(explaintest.ExplainBuffered(t, t.Context(), r.h.Store.Pool, statement, "force_custom_plan", "json"))
-		nodes, handled := explaintest.Nodes(t, plan), 0.0
-		for _, n := range nodes {
-			handled += n.Loops * (n.Rows + n.RowsRemovedByFilter + n.RowsRemovedByJoinFilter + n.RowsRemovedByIndexRecheck)
-		}
+		nodes := explaintest.Nodes(t, plan)
+		handled := explaintest.RowsHandled(nodes)
 		touched := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
 		reads, work.blocks, work.rows = reads+1, work.blocks+touched, work.rows+handled
 		plans = append(plans, fmt.Sprintf("%.0f blocks, %.0f rows: %s\n%s", touched, handled, sql, explaintest.Outline(t, plan)))
@@ -312,12 +303,17 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 	}
 }
 
+const verdictTimePRCount = 700
+
 func verdictTimeNumbers() []int {
-	numbers := make([]int, 700)
+	numbers := make([]int, verdictTimePRCount)
 	for i := range numbers {
 		numbers[i] = i + 1
 	}
 	return numbers
+}
+func verdictTimeIntakeNumbers(numbers []int) []int {
+	return append(slices.Clone(numbers[:51]), 100, 150, 200, 250, 300, 350)
 }
 
 func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.T) {
@@ -328,8 +324,7 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	)
 	numbers := verdictTimeNumbers()
 	t.Run("cold_without_statistics", func(t *testing.T) {
-		cold := append(slices.Clone(numbers[:51]), 100, 150, 200, 250, 300, 350)
-		runVerdictTime(t, cold, true, steadyBound, steadyPace, eventWork{passes: 2, blocks: 12_000, rows: 25_000})
+		runVerdictTime(t, verdictTimeIntakeNumbers(numbers), true, steadyBound, steadyPace, eventWork{passes: 2, blocks: 12_000, rows: 25_000})
 	})
 	t.Run("warm_700", func(t *testing.T) {
 		runVerdictTime(t, numbers, false, steadyBound, steadyPace, eventWork{passes: 2, blocks: 90_000, rows: 70_000})
@@ -362,6 +357,10 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present)
 		select 'ACME-' || n, now(), true, true from unnest($1::int[]) n`, numbers)
 	began := time.Now()
+	var seed *verdictSeed
+	if open == verdictTimePRCount {
+		seed = newVerdictSeed(t, r.h, verdictTimeIntakeNumbers(numbers))
+	}
 	heads := make([]string, 0, open)
 	for _, n := range numbers {
 		head := fmt.Sprintf("%040x", n)
@@ -373,14 +372,28 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		}
 		heads = append(heads, head)
 		worker.head(head, n)
+		if seed != nil && !seed.intake[n] {
+			r.h.OpenOnGitHub(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main", mergewindowtest.Repo)
+			r.h.CI.Failed(head)
+			seed.bulk = append(seed.bulk, n)
+			continue
+		}
 		r.h.OpenLinked(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main")
 		r.h.Settle(n, head)
-		r.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) {
-			p.Mergeable = mergewindow.MergeableYes
-			p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: head, WriteAccess: true, ID: int64(n), SubmittedAt: time.Now().UTC()}}
-		})
+		submittedAt := time.Now().UTC()
+		setVerdictApproval(r.h, n, head, submittedAt)
+		if seed != nil && n == seed.reference {
+			seed.approvedAt = submittedAt
+		}
+	}
+	if seed != nil {
+		seed.fill(t, numbers)
+		seed.requireEqual(t, numbers)
 	}
 	r.h.Reconcile()
+	if seed != nil {
+		seed.requireReconciled(t, numbers)
+	}
 	if !cold {
 		r.h.Exec("analyze")
 		mergewindow.SeedConflictAnswers(r.h.Evaluator, mergewindowtest.Repo, r.base, answers)
@@ -449,20 +462,17 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 
 	since := journalLastID(t, r)
 	pushed := fmt.Sprintf("%040x", 1_000_000+350)
-	worker.push(pushed, 350, pushDelay, 2*(open-1))
+	worker.push(pushed, 350, pushDelay, open-1)
 	t.Logf("push worker delay: %v per conflict question", pushDelay)
 	statements.startEvent()
 	pushedAt := windowClock.Now().UTC()
 	r.h.Push(350, pushed)
-	if err := delivery.RecordWindowEvents(t.Context(), r.h.Store.Pool, nil, []string{mergewindowtest.Repo}, map[string]string{
-		"kind": "pr", "action": "synchronize", "repo": mergewindowtest.Repo, "number": "350", "head_sha": pushed,
-		"updated_at": pushedAt.Format(time.RFC3339Nano),
-	}, nil, ""); err != nil {
-		t.Fatalf("journal the push of #350: %v", err)
-	}
+	r.h.JournalPush(350, pushed, pushedAt)
 	event, eventAt := requireDecidedWithin(t, r, worker, windowClock, pushedAt, journalChanged, "the push of #350", "push", pushed, since, bound)
 	requireEventAt(t, "the push of #350", eventAt, pushedAt)
-	requireDecidingWork(t, r, statements, "the push of #350", event, most)
+	mostForPush := most
+	mostForPush.passes = max(most.passes, inputsOfAPush)
+	requireDecidingWork(t, r, statements, "the push of #350", event, mostForPush)
 	if head, verdict, holders := decisionOf(t, r, 350); head != pushed || verdict != "held" || holders != wantHolders {
 		t.Fatalf("after the push, #350's decision is %s at %s held by %s; want held at %s by %s", verdict, head, holders, pushed, wantHolders)
 	}

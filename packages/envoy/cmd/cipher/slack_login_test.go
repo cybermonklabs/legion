@@ -21,19 +21,16 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-type slackCLITransport func(*http.Request) (*http.Response, error)
-
-func (fn slackCLITransport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
 func TestSlackLoginReleasedToItsRequesterAndRefusedToAnother(t *testing.T) {
 	// Not parallel: the AWS client and in-process CLI's stdin and identity are test fixtures set for the process.
 	const (
 		name      = "SLACK_MCP"
-		requester = "sami@theorem.dev"
-		other     = "ada@theorem.dev"
-		seed      = `{"client_id":"1601185624273.8899143856786","token_url":"https://slack.com/api/oauth.v2.user.access","resource":"https://mcp.slack.com","refresh_token":"xoxe-1-test"}`
+		requester = "maia@example.org"
+		other     = "rowan@example.org"
+		seed      = `{"client_id":"1000000000000.2000000000000","token_url":"https://slack.com/api/oauth.v2.user.access","resource":"https://mcp.slack.com","refresh_token":"xoxe-1-test"}`
 		keyName   = "projects/acme/locations/global/keyRings/broker/cryptoKeys/login-chains"
 		access    = "xoxe.xoxp-A1"
 	)
@@ -68,7 +65,7 @@ func TestSlackLoginReleasedToItsRequesterAndRefusedToAnother(t *testing.T) {
 	kms.AddSealingKey(keyName)
 	minter := &secrets.SlackLogin{
 		Sealer: kms.Client().Sealer(keyName), AuthTestURL: slack.URL + "/api/auth.test",
-		HTTP: &http.Client{Transport: slackCLITransport(func(r *http.Request) (*http.Response, error) {
+		HTTP: &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			clone := r.Clone(r.Context())
 			clone.URL.Scheme, clone.URL.Host = endpoint.Scheme, endpoint.Host
 			return slack.Client().Transport.RoundTrip(clone)

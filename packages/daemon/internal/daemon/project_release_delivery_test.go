@@ -17,16 +17,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -124,7 +126,22 @@ func (r *releaseDeliveryRig) supervise(t *testing.T, held supervise.Claim) *supe
 
 func (r *releaseDeliveryRig) enqueue(t *testing.T, payload record.OutboxPayload) {
 	t.Helper()
+	if ended, told := payload.(record.PhaseEnded); told {
+		r.waitsOnChildren(t, ended)
+	}
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, "LEGION-208", payload, r.clock.Now()))
+}
+
+func (r *releaseDeliveryRig) waitsOnChildren(t *testing.T, ended record.PhaseEnded) {
+	t.Helper()
+	issue := readIssue(t, r.pool, "LEGION-208")
+	if issue.WaitsOnChildren() || issue.Phase == phase.Admitted {
+		return
+	}
+	issue.Phase = ended.To
+	issue.SetChildrenWait(&record.ChildrenWait{Start: ended.From, Task: "Continue Workflow. Issue: LEGION-208. Phase: testing.",
+		Reason: ended.Reason, Since: r.clock.Now()})
+	putOutboxIssue(t, r.pool, r.records, *issue)
 }
 
 func (r *releaseDeliveryRig) run(t *testing.T) {
@@ -183,7 +200,7 @@ func (r *releaseDeliveryRig) nobodyHolds(t *testing.T, kept, ended bool, when st
 	}
 	switch {
 	case ended && held != 0:
-		t.Fatalf("%s: %d kept message rows left, want the row ended: no session of a failed claim holds the role again", when, held)
+		t.Fatalf("%s: %d kept message rows left, want the row ended before a send", when, held)
 	case !ended && (held != 1 || !strings.Contains(lastError, "waits for a session to hold")):
 		t.Fatalf("%s: %d kept message rows left with %q, want the row waiting for a session to hold the role", when, held, lastError)
 	}
@@ -327,53 +344,6 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForTheRoleAfterTheClaimIsReady(
 				t.Fatalf("at the first-turn bound's end: outbox rows left = %d, want the row finished", left)
 			}
 		})
-	}
-}
-
-func TestAMergeQueueRemovalHeldThroughAProjectReleaseWaitsForTheBootsStart(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	stored := stoppedByRelease(t, claim.RoleMerger)
-	rig := newReleaseDeliveryRig(t, stored)
-	openTree(t, rig.pool, stored.Project, stored.Tree)
-	issue := readIssue(t, rig.pool, "LEGION-208")
-	issue.Phase, issue.Status = phase.Merging, "retro"
-	putOutboxIssue(t, rig.pool, rig.records, *issue)
-	pull := record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "acme/widgets",
-		Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1", HeadUpdatedAt: rig.clock.Now(), Failing: []string{},
-		CheckRuns: []record.AttemptRun{}, Base: "main"}
-	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.records.PutPullRequest(ctx, tx, pull)
-	}); err != nil {
-		t.Fatalf("seed the pull request: %v", err)
-	}
-	removal := record.MergeQueueRemoval{Number: 86, Head: "sha-1"}
-	machine := rig.supervise(t, stored)
-	topic := notify.RoleTopicPrefix + string(stored.Token)
-	rig.publisher.setAbsent(topic)
-	rig.enqueue(t, removal)
-	id := noticeRowID(t, rig.pool)
-	key := publishKey(t, rig.pool, id)
-
-	rig.waits(t, "before the boot's start of the claim has run")
-	rig.start(t, machine, stored)
-	rig.waits(t, "while the claim launches")
-	rig.register(t, machine, stored)
-	rig.waits(t, "while the claim is registered")
-
-	rig.ready(t, machine, stored)
-	rig.publisher.setAbsent()
-	rig.publisher.holdBy(func() string { return machine.View().Claim.Session })
-	rig.run(t)
-	attempts, delivered := rig.publisher.snapshot()
-	event := removal.Message(issue.Key, pull.Repo)
-	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].keep ||
-		delivered[0].key != key || !strings.HasPrefix(delivered[0].message, event+"\n\n") {
-		t.Fatalf("once the claim holds its role: %d publish attempts delivered %+v, want one removal notice to %s under its row's key, unkept",
-			attempts, delivered, topic)
-	}
-	if left := outboxRows(t, rig.pool); left != 0 {
-		t.Fatalf("once the claim holds its role: outbox rows left = %d, want the row finished", left)
 	}
 }
 
@@ -641,16 +611,6 @@ func TestADeliveryForAStoppedClaimOfAClosedIssueWaitsWhileTheBootStartsIt(t *tes
 				run := retros.openRetroAfterClose(closed, token)
 				return func() { retros.endRetroAfterClose(closed, run, record.RetroOutcomePassed, record.RetroEndReport) }
 			}},
-		{name: "the role of an open production check look", role: claim.RoleTester,
-			runs: func(t *testing.T, rig *releaseDeliveryRig, closed record.Issue, _ claim.Token) func() {
-				check := openCheck(closed, "a1b2c3d4")
-				check.Role = claim.RoleTester
-				putProductionCheck(t, rig.pool, rig.records, check)
-				return func() {
-					check.LookOpen = false
-					putProductionCheck(t, rig.pool, rig.records, check)
-				}
-			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stored := stoppedByRelease(t, tc.role)
@@ -697,39 +657,24 @@ func readHeldRow(t *testing.T, pool *store.Pool, issue string) (heldRow, bool) {
 
 func TestARowTheProjectReleaseHoldsSpendsNoAttempt(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U"}
 	putOutboxIssue(t, pool, records, issue)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "acme/widgets",
-			Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1", HeadUpdatedAt: time.Now(), Failing: []string{},
-			CheckRuns: []record.AttemptRun{}, Base: "main"})
-	}); err != nil {
-		t.Fatalf("record the pull request: %v", err)
-	}
+	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+	publisher := &outboxPublisher{err: errors.New("Envoy refused the role message")}
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	reads := 0
 	var logged bytes.Buffer
 	runner := func(release *projectRelease) *outbox {
 		return &outbox{pool: pool, dispatchProject: "LEGION", records: records, project: "legion", release: release,
 			log: slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})),
-			now: func() time.Time { return at },
-			readPullRequest: func(context.Context, record.PullRequest) (githubrest.Client, githubPullRequest, error) {
-				reads++
-				return githubrest.Client{}, githubPullRequest{}, errors.New("GitHub answered 502")
-			},
-			applyMergeability: func(context.Context, record.PullRequest, githubPullRequest, time.Time, string) (intake.PullRequestMergeability, error) {
-				return intake.PullRequestMergeability{}, errors.New("a failed read applies no mergeability")
-			},
-			mergeStateWait: func() time.Duration { return time.Second }}
+			now: func() time.Time { return at }, notices: publisher}
 	}
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.MergeQueueRead{Number: 86, Head: "sha-1"}, at))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.RoleMessage{Role: string(token), Body: "A task input changed."}, at))
 
 	released := runner(releasedMark(t))
-	const holds = mergeStateLadderReads + 1
+	const holds = waitWarnAttempts + 1
 	for hold := 1; hold <= holds; hold++ {
 		if ran := runDue(t, released, at); ran != 1 {
 			t.Fatalf("hold %d: rows due = %d, want the held row due again", hold, ran)
@@ -742,8 +687,8 @@ func TestARowTheProjectReleaseHoldsSpendsNoAttempt(t *testing.T) {
 		}
 		at = row.nextAt
 	}
-	if reads != 0 {
-		t.Fatalf("reads of GitHub while released = %d, want none", reads)
+	if sent := publisher.publishes(); len(sent) != 0 {
+		t.Fatalf("role messages sent while released = %d, want none", len(sent))
 	}
 	var levels []string
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
@@ -760,13 +705,139 @@ func TestARowTheProjectReleaseHoldsSpendsNoAttempt(t *testing.T) {
 	}
 
 	if ran := runDue(t, runner(&projectRelease{}), at); ran != 1 {
-		t.Fatalf("rows run by the next process = %d, want the read", ran)
+		t.Fatalf("rows run by the next process = %d, want the role message", ran)
 	}
 	row, present := readHeldRow(t, pool, issue.Key)
-	if reads != 1 || !present || row.attempts != 1 ||
-		!strings.Contains(row.lastError, fmt.Sprintf("after the read of attempt 1 of %d failed", mergeStateLadderReads)) {
-		t.Fatalf("after the next process's first failed read: %d reads, the row present=%t with %s; want one read and the row waiting to read again as attempt 1 of %d",
-			reads, present, row, mergeStateLadderReads)
+	if sent := publisher.publishes(); len(sent) != 1 || !present || row.attempts != 1 ||
+		!strings.Contains(row.lastError, "Envoy refused the role message") {
+		t.Fatalf("after the next process's first failed send: %d messages, the row present=%t with %s; want one send and a retry after attempt 1",
+			len(sent), present, row)
+	}
+}
+
+func TestTheBootMakesDueTheStartsTheProjectReleaseHeldAndNoOtherHeldRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	starting := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+	messaged := starting
+	messaged.Key, messaged.Tree, messaged.Rank = "LEGION-209", "LEGION-209", "V"
+	putOutboxIssue(t, pool, records, starting)
+	putOutboxIssue(t, pool, records, messaged)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	runner := func(release *projectRelease) *outbox {
+		return &outbox{pool: pool, dispatchProject: "LEGION", records: records, project: "legion", release: release,
+			log: slog.New(slog.DiscardHandler), now: func() time.Time { return at }}
+	}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, starting.Key, record.SuperviseRequest{Op: "start", Tree: starting.Tree, Role: claim.RoleImplementer,
+		Generation: 1, Phase: phase.Implementing}, at))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, messaged.Key, record.RoleMessage{Role: string(mustClaimToken(t, messaged.Key, claim.RoleImplementer)),
+		Body: "CI settled at head"}, at))
+	if ran := runDue(t, runner(releasedMark(t)), at); ran != 2 {
+		t.Fatalf("rows due under the release = %d, want the start and the role message", ran)
+	}
+	held := at.Add(releaseHoldSpacing)
+	for _, key := range []string{starting.Key, messaged.Key} {
+		if row, present := readHeldRow(t, pool, key); !present || row.attempts != 0 || !row.nextAt.Equal(held) ||
+			!strings.Contains(row.lastError, api.ProjectReleaseHeldSentence) {
+			t.Fatalf("under the release the row of %s is present=%t with %s; want it held with no attempt until %s",
+				key, present, row, held.Format(time.RFC3339Nano))
+		}
+	}
+	boot := func(lanes func(record.OutboxLane) bool) {
+		booting, cancel := context.WithCancel(ctx)
+		defer cancel()
+		r := runner(nil)
+		r.runs, r.refreshPause = lanes, func(context.Context) error { cancel(); return nil }
+		r.Run(booting)
+	}
+	boot(gatewayClassLaneOnly)
+	if row, _ := readHeldRow(t, pool, starting.Key); !row.nextAt.Equal(held) {
+		t.Errorf("after the gateway-class runner's boot the start the release held is %s; want it to keep its due time %s", row, held.Format(time.RFC3339Nano))
+	}
+	boot(everyLaneButGatewayClass)
+	if row, _ := readHeldRow(t, pool, starting.Key); !row.nextAt.Equal(at) {
+		t.Errorf("after the main runner's boot the start the release held is %s; want it due at %s", row, at.Format(time.RFC3339Nano))
+	}
+	if row, _ := readHeldRow(t, pool, messaged.Key); !row.nextAt.Equal(held) {
+		t.Errorf("after the main runner's boot the role message the release held is %s; want it to keep its due time %s", row, held.Format(time.RFC3339Nano))
+	}
+}
+
+func TestTheBootMakesDueAHeldStartReplacedWhileItsWriteWaits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+	putOutboxIssue(t, pool, records, issue)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	runner := func(release *projectRelease) *outbox {
+		return &outbox{pool: pool, dispatchProject: "LEGION", records: records, project: "legion", release: release,
+			log: slog.New(slog.DiscardHandler), now: func() time.Time { return at }}
+	}
+	start := func(task string) record.OutboxRow {
+		return mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
+			Generation: 1, Phase: phase.Implementing, Task: task}, at)
+	}
+	enqueueOutbox(t, pool, records, start("Build the first version."))
+	if ran := runDue(t, runner(releasedMark(t)), at); ran != 1 {
+		t.Fatalf("rows due under the release = %d, want the start", ran)
+	}
+	var heldID int64
+	if err := pool.QueryRow(ctx, `select id from outbox where issue = $1`, issue.Key).Scan(&heldID); err != nil {
+		t.Fatalf("read the held start's row: %v", err)
+	}
+	// Outside the pool's fact gate, as another process's write: the boot's write then waits in PostgreSQL, where pg_locks shows it.
+	replacing := testpg.Held(t, pg.Worker(ctx, pg.ClassFacts))
+	replacement, err := pool.BeginTx(replacing, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		t.Fatalf("begin the replacement's transaction: %v", err)
+	}
+	defer func() { _ = replacement.Rollback(replacing) }()
+	if err := treelock.Take(replacing, replacement, treelock.ForTrees(issue.Tree)); err != nil {
+		t.Fatalf("take the replacement's tree barrier: %v", err)
+	}
+	if err := records.EnqueueStart(replacing, replacement, start("Build the second version.")); err != nil {
+		t.Fatalf("replace the held start: %v", err)
+	}
+	var pid int32
+	if err := replacement.QueryRow(replacing, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the replacement's backend: %v", err)
+	}
+	booted := make(chan struct{})
+	go func() {
+		defer close(booted)
+		runner(nil).expediteReleaseHeldStarts(ctx)
+	}()
+	testwait.Eventually(t, "the boot's write to wait on the uncommitted replacement", func() bool {
+		select {
+		case <-booted:
+			t.Fatal("the boot's write ended while the replacement was uncommitted")
+		default:
+		}
+		var waiting bool
+		if err := pool.QueryRow(ctx, `select exists (select from pg_locks where not granted and $1::int = any(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
+			t.Fatalf("read whether the boot's write waits on the replacement: %v", err)
+		}
+		return waiting
+	})
+	if err := replacement.Commit(replacing); err != nil {
+		t.Fatalf("commit the replacement: %v", err)
+	}
+	testwait.Receive(t, "the boot's write to end once the replacement committed", booted)
+	var copyID int64
+	if err := pool.QueryRow(ctx, `select id from outbox where issue = $1`, issue.Key).Scan(&copyID); err != nil {
+		t.Fatalf("read the replaced start's row: %v", err)
+	}
+	if copyID == heldID {
+		t.Fatalf("the start is still row %d; want the replacement's copy of it", heldID)
+	}
+	if row, _ := readHeldRow(t, pool, issue.Key); !row.nextAt.Equal(at) {
+		t.Errorf("after the boot the replacement's copy of the held start is %s; want it due at %s", row, at.Format(time.RFC3339Nano))
 	}
 }
 

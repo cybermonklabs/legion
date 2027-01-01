@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "eligible": {
+      "type": "boolean"
+    },
+    "task_text": {
+      "$ref": "#/components/schemas/SavedTaskText",
+      "description": "When the launch's task text was saved and first read. It never holds the text."
+    }
+  },
+  "required": [
+    "eligible"
+  ],
+  "type": "object"
+}

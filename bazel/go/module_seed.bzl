@@ -1,11 +1,10 @@
 """go_module_seed: a Go build cache of the standard library and of the other modules' packages.
 
 A build action that runs go on this repository's sources (forced_order_binaries,
-hooked_test_binaries, go_coverage_test_binary and repository_parsers) starts with an empty build
-cache, so it compiled the standard library and some 800 packages of other modules at each edit of a
-file of ours. A seed holds those compiled, for one set of build flags. The action reads it in place
-through seedcache (bazel/go/internal/seedcache, `seedcache exec`) and compiles this repository's
-packages alone.
+hooked_test_binaries and repository_parsers) starts with an empty build cache, so it compiled the
+standard library and some 800 packages of other modules at each edit of a file of ours. A seed holds
+those compiled, for one set of build flags. The action reads it in place through seedcache
+(bazel/go/internal/seedcache, `seedcache exec`) and compiles this repository's packages alone.
 
 The seed's action reads the workspace's module files, the declared module tree, the Go SDK, with cgo
 also Zig, and the import paths of the packages its deps link, so an edit to a source file leaves it
@@ -45,6 +44,9 @@ export HOME="$work/home" TMPDIR="$work/tmp" GOROOT="${go%/bin/go}"
 export GOMODCACHE="$work/modcache" GOCACHE="$work/cache" GOPATH="$work/path"
 export GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE=
 export GOENV=off GOTOOLCHAIN=local GOFLAGS=-modcacherw CGO_ENABLED=0
+export XDG_CONFIG_HOME="$HOME/.config"
+mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
+echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
 """
 
 ZIG_ENVIRONMENT = """
@@ -111,7 +113,7 @@ echo "go_module_seed: $(find "$out" -type f | wc -l) files, $(du -sm -- "$out" |
 """
 
 def _resources(_os, _inputs_size):
-    return {"cpu": 4, "memory": 4000}
+    return {"cpu": 1, "memory": 4000}
 
 def _go_module_seed_impl(ctx):
     packages = {}

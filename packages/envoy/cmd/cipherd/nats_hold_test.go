@@ -138,6 +138,7 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		podAccount      = "system:serviceaccount:example:example-worker"
 		operatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
 		listenerAccount = "system:serviceaccount:example-ns:example-listener"
+		cutAccount      = "system:serviceaccount:example-ns:example-broker"
 		secretName      = "SERVICE_KEY"
 		secretValue     = "service-value"
 	)
@@ -148,6 +149,12 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		{"name": "`+testSecretsPrefix+`service-key", "tags": {"owner": "`+service+`", "tier": "agent"}, "value": "`+secretValue+`"}
 	]}`), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	natsToken := func(account string) string {
+		claims := issuer.Claims(account, natsAudience)
+		now := time.Now()
+		claims["iat"], claims["exp"] = now.Add(-5*time.Second).Unix(), now.Add(10*time.Minute).Unix()
+		return issuer.Mint(t, signer, claims)
 	}
 	keys := testnats.NewCalloutKeys(t)
 	hub := testnats.StartWithCallout(t, keys)
@@ -165,19 +172,15 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		"BROKER_SERVICE_LOGINS="+service+"="+loginAccount,
 		"BROKER_SERVICES="+service+"="+podAccount,
 		"BROKER_NATS_URLS="+hub,
-		"BROKER_NATS_SERVICES=operator/-/*="+operatorAccount+" listener/example-hub/*="+listenerAccount,
+		"BROKER_NATS_SERVICES=operator/-/*="+operatorAccount+" listener/example-hub/*="+listenerAccount+" connection-cut/-/*="+cutAccount,
+		"BROKER_NATS_SERVER_NAMES=example-hub-0",
+		natscred.ServiceTokenFileEnvVar+"="+writeTempFile(t, "nats-token", []byte(natsToken(cutAccount))),
 		"BROKER_NATS_K8S_AUDIENCE="+natsAudience,
 		"BROKER_NATS_HOLD_READ=true",
 		"BROKER_NATS_HOLD_SIGNING_KEYS="+signingKey,
 	)})
 	base := "http://" + broker.Addr
 	broker.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
-	natsToken := func(account string) string {
-		claims := issuer.Claims(account, natsAudience)
-		now := time.Now()
-		claims["iat"], claims["exp"] = now.Add(-5*time.Second).Unix(), now.Add(10*time.Minute).Unix()
-		return issuer.Mint(t, signer, claims)
-	}
 	connectListener := func() (*nats.Conn, error) {
 		return nats.Connect(hub, nats.UserInfo(natscred.ServiceUser, natsToken(listenerAccount)), nats.NoReconnect(), nats.Timeout(5*time.Second))
 	}
@@ -202,6 +205,11 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		return n, n >= 1
 	})
 
+	t.Log("--- with no hold row, the login that ends connections is let in")
+	if err := connectService(t, hub, natscred.ConnectionCutUser, natsToken(cutAccount)); err != nil {
+		t.Fatalf("the connection-cut entry was refused while the broker holds no hold row: %v", err)
+	}
+
 	t.Log("--- the secrets broker serves a pod its grant meanwhile")
 	pod := pods.Enroll(login, "pod-a", podAccount)
 	reply := pods.Ask(pod, secretName)
@@ -210,6 +218,11 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 	}
 	if values := pods.Values(pod, *reply.GrantID); values[secretName] != secretValue {
 		t.Fatalf("the pod's grant values = %v, want %s=%s", values, secretName, secretValue)
+	}
+
+	t.Log("--- with no hold row, the operator's read answers no_row with hold_read true")
+	if status, body := newPlainBroker(broker.Addr).callAs(t, http.MethodGet, "/v1/nats-hold", natsToken(operatorAccount), "", ""); status != http.StatusNotFound || body["error"] != "no_row" || body["hold_read"] != true {
+		t.Fatalf("the operator's GET /v1/nats-hold with no row = %d %v, want 404 no_row with hold_read true", status, body)
 	}
 
 	t.Log("--- the operator restores the first row, released at gen 1")

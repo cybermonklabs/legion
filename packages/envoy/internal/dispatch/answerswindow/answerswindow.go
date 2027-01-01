@@ -9,34 +9,41 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 const personWordsEvent = `e.actor->>'kind' = 'user' and e.type in ` + model.PersonWordsEventTypesSQL
 
 var DeliveredPersonEvent = personWordsEvent + `
 	  and exists (select 1 from unnest(e.published_destinations) reached (topic)
-	              where ` + model.SessionOfTopicSQL("reached.topic") + ` is not null)`
+	              where ` + subjectnames.AgentSessionSQL("reached.topic") + ` is not null)`
 
 const Length = 72 * time.Hour
 
-var StartQuery = `
+func startQuery(deliveries string) string {
+	return `
 	select max(e.created_at) - ` + fmt.Sprintf("interval '%d seconds'", int64(Length/time.Second)) + `
-	from events e
+	from ` + deliveries + ` e
 	where ` + DeliveredPersonEvent
+}
 
-var SessionsQuery = `
+// SessionsQuery counts each session's deliveries in the window that starts at $1 and before it, from deliveries, which
+// is what store.EventDeliveryRelation names.
+func SessionsQuery(deliveries string) string {
+	return `
 	select reached.session,
 	       count(*) filter (where e.created_at >= $1),
 	       count(*) filter (where e.created_at < $1)
-	from events e
+	from ` + deliveries + ` e
 	cross join lateral (
-	    select distinct ` + model.SessionOfTopicSQL("d.topic") + ` as session
+	    select distinct ` + subjectnames.AgentSessionSQL("d.topic") + ` as session
 	    from unnest(e.published_destinations) d (topic)
 	) reached
 	where ` + personWordsEvent + `
 	  and reached.session is not null
 	group by 1
 	order by 1`
+}
 
 type Subject struct {
 	Session      string
@@ -58,15 +65,19 @@ type Subjects struct {
 
 func Read(ctx context.Context, q store.Queryer) (Subjects, error) {
 	var subjects Subjects
+	deliveries, err := store.EventDeliveryRelation(ctx, q)
+	if err != nil {
+		return Subjects{}, err
+	}
 	var since *time.Time
-	if err := q.QueryRow(ctx, StartQuery).Scan(&since); err != nil {
+	if err := q.QueryRow(ctx, startQuery(deliveries)).Scan(&since); err != nil {
 		return Subjects{}, fmt.Errorf("read the answers window's start: %w", err)
 	}
 	if since == nil {
 		return subjects, nil
 	}
 	subjects.Since = since.UTC()
-	rows, err := q.Query(ctx, SessionsQuery, subjects.Since)
+	rows, err := q.Query(ctx, SessionsQuery(deliveries), subjects.Since)
 	if err != nil {
 		return Subjects{}, fmt.Errorf("count the deliveries of each session: %w", err)
 	}

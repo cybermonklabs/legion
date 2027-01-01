@@ -4,6 +4,7 @@
  *  reloads, on two processes over one Postgres */
 import { DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
+import { logFields, wholeNumber } from "../scripts/dispatch-log-line";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createProject } from "./api";
 import {
@@ -296,12 +297,13 @@ async function refusalLogLine(
     )
     .toBe(count);
   const line = lines.at(-1) ?? "";
-  expect(line, "the line names the connection").toMatch(/ connection=\d+(?:\s|$)/u);
-  expect(line, "the line names the refused Yjs client").toMatch(
-    new RegExp(` client=${client}(?:\\s|$)`, "u")
+  const fields = logFields(line);
+  expect(wholeNumber(fields?.connection), "the line names the connection").toEqual(
+    expect.any(Number)
   );
+  expect(wholeNumber(fields?.client), "the line names the refused Yjs client").toBe(client);
   expect(line, "the line names the cause").toContain(cause);
-  expect(line, "the line carries the error").toMatch(/ error=\S/u);
+  expect(fields?.error, "the line carries the error").toEqual(expect.stringMatching(/\S/u));
   return line;
 }
 
@@ -731,8 +733,8 @@ async function secondRefusalAndDiscard(
   const entries = panel.getByTestId("kept-edit");
   const entry = entries.filter({ hasText: WORDS.listed });
   await expect(entry).toHaveCount(1);
-  const discarded = await entry.textContent();
-  const others = (await entries.allTextContents()).filter((text) => text !== discarded);
+  await expect(entry.getByRole("button", { name: "Apply to this document" })).toBeVisible();
+  const others = await entries.filter({ hasNotText: WORDS.listed }).allTextContents();
   const storedBefore = await pendingEditRows(page, document.id);
   const entryRows = storedBefore.filter((row) => row.key[1] === x);
   for (const row of [rows.invalid, rows.c]) {
@@ -938,12 +940,15 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
     });
     const lines = refusalLogLines("a", document.id);
     expect(lines[0], "the second tab's refusal is the first line").toBe(line);
-    expect(
-      new Set(lines.map((logged) => / connection=(\d+)/u.exec(logged)?.[1])).size,
-      "each refusal names its own tab's connection"
-    ).toBe(2);
-    for (const logged of lines)
-      expect(logged).toMatch(new RegExp(` client=${client}(?:\\s|$)`, "u"));
+    const fields = lines.map((logged) => logFields(logged));
+    const connections = fields.map((logged) => wholeNumber(logged?.connection));
+    expect(connections, "each refusal names a connection").toEqual([
+      expect.any(Number),
+      expect.any(Number),
+    ]);
+    expect(new Set(connections).size, "each refusal names its own tab's connection").toBe(2);
+    for (const logged of fields)
+      expect(wholeNumber(logged?.client), "each refusal names the refused Yjs client").toBe(client);
     await attachFrames(testInfo, "first-tab", first.transport);
     await attachFrames(testInfo, "second-tab", second.transport);
   } finally {

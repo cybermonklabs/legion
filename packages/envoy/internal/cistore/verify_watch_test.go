@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -154,6 +155,7 @@ func listWhileStalled(t *testing.T, requests *VerifyWatch, kv bus.KeyValue, wait
 
 // If this test fails because it is brittle, delete it.
 func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	openVerifyingStore(t, conn, verifyFake())
@@ -162,7 +164,7 @@ func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
 	waits := &fakeWaits{}
 	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
 	requests := newVerifyWatch(t)
-	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0))
+	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe())
 
 	listWhileStalled(t, requests, bus.NewKeyValue(base.Legacy(), stalled, base.Streams()), waits)
 
@@ -186,6 +188,7 @@ func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAListingMakesAnEndedWatchAgainAtOnceThenByTheBackoff(t *testing.T) {
+	t.Parallel()
 	url := testnats.URL(t)
 	conn, cleanup := connectNATS(t)
 	defer cleanup()

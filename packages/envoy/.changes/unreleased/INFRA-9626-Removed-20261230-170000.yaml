@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The public Go package `github.com/sjawhar/envoy/cipherclient` no longer has `ProxiedLocalhost` and `ErrProxiedLocalhost`. The check is in `github.com/sjawhar/envoy/cipheraddr`: `cipheraddr.New(address).RefuseProxiedLocalhost(setting)` returns `cipheraddr.ErrProxiedLocalhost` after the name of the setting, or nil for an address that is not refused. Where a program called `cipherclient.ProxiedLocalhost(address)`, call that method and refuse the address on its error.
+time: 2026-12-30T17:00:00Z
+custom:
+  Issue: INFRA-9626

@@ -1,14 +1,97 @@
 package mergebot_test
 
 import (
+	"context"
 	"fmt"
+	"net/http"
+	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
+
+type directRefusalWrites struct {
+	*landingGitHub
+	adapter mergebotgithub.LandWrites
+}
+
+func (w directRefusalWrites) SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error) {
+	if number == 2 {
+		return w.adapter.SquashMerge(ctx, repo, number, head, message, workflows)
+	}
+	return w.landingGitHub.SquashMerge(ctx, repo, number, head, message, workflows)
+}
+
+func TestMergeBotCountsAnAutoMergeAfterADefiniteDirectRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, forwarded string
+		status                int
+	}{
+		{"proxy_407", `{"code":"GRANT_NOT_LIVE","message":"the grant this tunnel was opened with has ended"}`, "false", http.StatusProxyAuthRequired},
+		{"proxy_407_outcome_unknown", `{"code":"GRANT_NOT_LIVE","message":"the grant expired while the proxy carried this call"}`, "unknown", http.StatusProxyAuthRequired},
+		{"github_405", `{"message":"Pull Request is not mergeable"}`, "", http.StatusMethodNotAllowed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			g.autoMerge[2] = true
+			var directCalls atomic.Int32
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodPut || req.URL.Path != "/repos/"+stagingRepo+"/pulls/2/merge" {
+					githubtest.Unexpected(t, w, req)
+					return
+				}
+				directCalls.Add(1)
+				if tc.status == http.StatusProxyAuthRequired {
+					w.Header().Set("Cipher-Proxy-Code", "GRANT_NOT_LIVE")
+					w.Header().Set("Cipher-Proxy-Forwarded", tc.forwarded)
+				}
+				http.Error(w, tc.body, tc.status)
+			}})
+			_, pem := githubtest.Key(t)
+			client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.direct", ID: mergewindow.MergeBotApp, PEM: pem}, base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.b.Writes = directRefusalWrites{g, mergebotgithub.NewLandWrites(client, r.p, stackGrants{})}
+			r.landSteps(t, g, 2)
+			if got := directCalls.Load(); got != 1 || !slices.Contains(g.calls, "auto-merge #2") {
+				t.Fatalf("fixture made %d direct requests or missed the auto-merge: calls=%v", got, g.calls)
+			}
+			rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+			if tc.forwarded == "unknown" {
+				if err != nil || len(rows) != 2 || rows[1].Action != mergebot.MergeSuccessPosted ||
+					!rows[1].ConfirmedAt.IsZero() || !rows[1].Layers[0].DirectPending || !slices.Equal(g.applied, []int{1, 2}) {
+					t.Fatalf("an ambiguous proxy response lost its pending attempt: rows=%+v err=%v calls=%v", rows, err, g.calls)
+				}
+				r.step(t)
+				rows, err = r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+				if err != nil || len(rows) != 2 || !rows[1].ConfirmedAt.IsZero() ||
+					rows[1].RefusedKind != mergebot.RefusedMergedOutside || !strings.Contains(landingFailure(t, r), noTrailers) ||
+					!slices.Equal(g.applied, []int{1, 2}) {
+					t.Fatalf("an ambiguous proxy response allowed a footerless squash to count: rows=%+v err=%v calls=%v", rows, err, g.calls)
+				}
+				return
+			}
+			r.landSteps(t, g, 2)
+			rows, err = r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+			if err != nil || len(rows) != 4 || rows[1].Action != mergebot.MergeFoundDone ||
+				rows[1].ConfirmedAt.IsZero() || rows[1].Layers[0].Commit != g.pulls[2].mergeCommit ||
+				rows[1].Layers[0].DirectPending || !landed(t, r) || landingFailure(t, r) != "" {
+				t.Fatalf("auto-merge did not count as found done and let the tested group land: rows=%+v err=%v failure=%q calls=%v",
+					rows, err, landingFailure(t, r), g.calls)
+			}
+		})
+	}
+}
 
 func TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn(t *testing.T) {
 	t.Run("merged onto another parent", func(t *testing.T) {
@@ -30,7 +113,7 @@ func TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn(t *testing.
 	t.Run("a stack merged out of stack order", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3, 4)
 		g.pending = 10
-		r.step(t)
+		r.landSteps(t, g, 2)
 		g.mergeOutside(3)
 		g.mergeOutside(2)
 		g.mergeOutside(4)
@@ -51,26 +134,157 @@ func TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn(t *testing.
 	})
 }
 
+func TestMergeBotLandsDirectRequiresTrailersOutsideFoundMergeRecovery(t *testing.T) {
+	t.Run("direct squash reply", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.onMerge = func() {
+			squash := g.commits[g.main]
+			squash.Message = "Squash with no footer"
+			g.commits[g.main] = squash
+		}
+		r.step(t)
+		rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+		if err != nil || len(rows) != 1 || !rows[0].ConfirmedAt.IsZero() || rows[0].RefusedKind != mergebot.RefusedMergedOutside ||
+			!strings.Contains(landingFailure(t, r), noTrailers) || !g.pulls[1].merged || g.pulls[2].merged {
+			t.Fatalf("a direct reply without trailers was not durably refused: rows=%+v err=%v failure=%q calls=%v", rows, err, landingFailure(t, r), g.calls)
+		}
+	})
+	t.Run("direct squash reply when Git returns", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.onMerge = func() {
+			squash := g.commits[g.main]
+			squash.Message = "Squash with no footer"
+			g.commits[g.main] = squash
+		}
+		path := os.Getenv("PATH")
+		t.Setenv("PATH", t.TempDir())
+		r.step(t)
+		id := r.first(t).ID
+		rows, err := r.s.Merges(t.Context(), stagingRepo, id)
+		if err != nil || len(rows) != 1 || rows[0].Action != mergebot.MergeSuccessPosted ||
+			!rows[0].ConfirmedAt.IsZero() || rows[0].Refused != "" || landingFailure(t, r) != "" ||
+			!slices.Equal(g.merges(), []string{"merge #1 head-1"}) || !g.pulls[1].merged {
+			t.Fatalf("the missing Git read did not leave the direct reply pending: rows=%+v err=%v failure=%q calls=%v", rows, err, landingFailure(t, r), g.calls)
+		}
+		t.Setenv("PATH", path)
+		r.step(t)
+		rows, err = r.s.Merges(t.Context(), stagingRepo, id)
+		if err != nil || len(rows) != 1 || !rows[0].ConfirmedAt.IsZero() || rows[0].RefusedKind != mergebot.RefusedMergedOutside ||
+			!strings.Contains(landingFailure(t, r), noTrailers) || !slices.Equal(g.merges(), []string{"merge #1 head-1"}) {
+			t.Fatalf("a footerless direct reply was not refused after Git returned: rows=%+v err=%v failure=%q calls=%v", rows, err, landingFailure(t, r), g.calls)
+		}
+	})
+	t.Run("found before the bot posted", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.mergeOutside(1)
+		r.step(t)
+		rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+		if err != nil || !strings.Contains(landingFailure(t, r), noTrailers) ||
+			slices.ContainsFunc(rows, func(a mergebot.MergeAction) bool { return !a.ConfirmedAt.IsZero() }) || len(g.merges()) != 0 {
+			t.Fatalf("a squash without trailers or a prior journal intent counted as found done: rows=%+v err=%v failure=%q calls=%v",
+				rows, err, landingFailure(t, r), g.calls)
+		}
+	})
+}
+
+func TestMergeBotRecoveryWhenTheDirectReplyWasNotSaved(t *testing.T) {
+	r, g := newLandingRig(t)
+	g.onMerge = func() {
+		if g.main == "squash-1-of-1" {
+			squash := g.commits[g.main]
+			squash.Message = "Squash with no footer"
+			g.commits[g.main] = squash
+		}
+	}
+	ctx := t.Context()
+	if _, err := r.p.Exec(ctx, `create function reject_direct_reply() returns trigger language plpgsql as $$
+		begin
+			if coalesce(new.layers->0->>'direct_reply','')<>'' then
+				raise exception 'planted direct reply write error';
+			end if;
+			return new;
+		end $$;
+		create trigger reject_direct_reply before update of layers on merge_bot_merges
+			for each row execute function reject_direct_reply()`); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	id := r.first(t).ID
+	rows, err := r.s.Merges(ctx, stagingRepo, id)
+	if err != nil || len(rows) != 1 || rows[0].Action != mergebot.MergeSuccessPosted ||
+		len(rows[0].Layers) != 1 || rows[0].Layers[0].DirectReply != "" || !rows[0].ConfirmedAt.IsZero() ||
+		!rows[0].Layers[0].DirectPending || g.pulls[1].mergeCommit == "" || !strings.Contains(r.logs.String(), "planted direct reply write error") {
+		t.Fatalf("fixture did not lose a returned direct reply at the journal: rows=%+v err=%v calls=%v logs=%s", rows, err, g.calls, r.logs.String())
+	}
+	if _, err := r.p.Exec(ctx, `drop trigger reject_direct_reply on merge_bot_merges`); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	rows, err = r.s.Merges(ctx, stagingRepo, id)
+	if err != nil || len(rows) != 1 || !rows[0].ConfirmedAt.IsZero() || rows[0].RefusedKind != mergebot.RefusedMergedOutside ||
+		!strings.Contains(landingFailure(t, r), noTrailers) || !slices.Equal(g.merges(), []string{"merge #1 head-1"}) {
+		t.Fatalf("the unsaved direct reply let a footerless squash count on retry: rows=%+v err=%v failure=%q calls=%v", rows, err, landingFailure(t, r), g.calls)
+	}
+}
+
+func TestMergeBotKeepsUnresolvedDirectAttemptAcrossJournalRows(t *testing.T) {
+	r, g := newLandingRig(t)
+	g.fail[1] = true
+	r.step(t)
+	id := r.first(t).ID
+	rows, err := r.s.Merges(t.Context(), stagingRepo, id)
+	if err != nil || len(rows) != 1 || rows[0].Action != mergebot.MergeFailurePosted ||
+		len(rows[0].Layers) != 1 || !rows[0].Layers[0].DirectPending || g.pulls[1].merged {
+		t.Fatalf("fixture did not settle an unanswered direct attempt while GitHub reported it unmerged: rows=%+v err=%v calls=%v", rows, err, g.calls)
+	}
+	g.onPost = func(post githubapp.CheckRunPost) {
+		if post.HeadSHA == "head-1" && post.Conclusion == "success" && !g.pulls[1].merged {
+			sha := g.apply(1)
+			squash := g.commits[sha]
+			squash.Message = "Squash from the unanswered first request"
+			g.commits[sha] = squash
+		}
+	}
+	r.step(t)
+	rows, err = r.s.Merges(t.Context(), stagingRepo, id)
+	if err != nil || len(rows) != 2 || !rows[1].ConfirmedAt.IsZero() || rows[1].RefusedKind != mergebot.RefusedMergedOutside ||
+		!strings.Contains(landingFailure(t, r), noTrailers) || !slices.Equal(g.merges(), []string{"merge #1 head-1", "merge #1 head-1"}) {
+		t.Fatalf("refusing the later request erased the earlier unanswered attempt: rows=%+v err=%v failure=%q calls=%v", rows, err, landingFailure(t, r), g.calls)
+	}
+}
+
 func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing.T) {
 	for _, tc := range []string{"a refused merge another token made", "a merge GitHub applied after the bot read it unmerged"} {
 		t.Run(tc, func(t *testing.T) {
 			r, g := newLandingRig(t)
 			g.commits["same-tree"] = mergebot.Commit{Tree: "base-tree", Parents: []string{"base"}}
 			g.main = "same-tree"
-			if tc == "a refused merge another token made" {
+			refused := tc == "a refused merge another token made"
+			now := time.Now()
+			if refused {
+				r.b.Now = func() time.Time { return now }
 				g.refuse[1] = "Base branch was modified. Review and try the merge again."
 				g.failPostFor["failure"] = true
 			} else {
 				g.fail[1] = true
 			}
-			r.step(t)
+			r.landSteps(t, g, 1)
 			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || g.pulls[1].merged || landingFailure(t, r) != "" {
 				t.Fatalf("setup: merges=%v merged=%t failure=%q", got, g.pulls[1].merged, landingFailure(t, r))
 			}
 			delete(g.refuse, 1)
 			delete(g.failPostFor, "failure")
-			g.mergeOutside(1)
-			r.step(t)
+			g.applyLostSquash(1, g.messages[0])
+			if refused {
+				posts := len(g.posts())
+				r.step(t)
+				if landed(t, r) || len(g.posts()) != posts {
+					t.Fatalf("an ambiguous check post must hold landing during observation: posts=%v journal=\n%s",
+						g.posts(), strings.Join(journal(t, r), "\n"))
+				}
+				now = now.Add(mergewindow.CheckCreateSettledAfter)
+			}
+			r.landSteps(t, g, 3)
 			if !landed(t, r) {
 				t.Fatalf("setup: the group did not land: failure=%q journal=\n%s", landingFailure(t, r), strings.Join(journal(t, r), "\n"))
 			}
@@ -119,8 +333,7 @@ func TestMergeBotLandsDirectStoppingWhenItsOwnMergeLandsOnAnotherCommit(t *testi
 func TestMergeBotLandsDirectNoStackOfAnUnprovenRepository(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	r.b.Stacks = nil
-	r.step(t)
-	r.step(t)
+	r.landSteps(t, g, 2)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || slices.Contains(g.posts(), "post #2 head-2 success") {
 		t.Fatalf("in a repository whose stack route is not proven the bot merged %v and posted %v", got, g.posts())
 	}
@@ -134,8 +347,7 @@ func TestMergeBotLandsDirectStartsNoStagingFromAnotherModesGroup(t *testing.T) {
 	wireLandingGitHub(r)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
 	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 2}
-	r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt = r.group.Judgement, r.group.PassAt
-	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
+	r.evaluate(t, r.b)
 	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
 	if all := r.all(t); len(all) != 0 {
 		t.Fatalf("land started a staging from the group stage recorded: %+v", all)
@@ -151,7 +363,7 @@ func TestMergeBotJustInTimeCheckFailureSaysWhatThePullRequestWaitsFor(t *testing
 	t.Run("a refused merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.editTitle(2)
-		r.step(t)
+		r.landSteps(t, g, 2)
 		text := g.text("head-2")
 		if !strings.Contains(text, "GitHub refused the merge") || !strings.Contains(text, `"pr-title" is failing`) || !strings.Contains(text, next) {
 			t.Fatalf("head-2's failure says %q, want GitHub's refusal and %q", text, next)

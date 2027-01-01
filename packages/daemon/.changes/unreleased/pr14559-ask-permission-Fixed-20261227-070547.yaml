@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-    The shared Ask prompt distinguishes a declined question from an explicit refusal by the decision owner, including the work's reviewer. Agents cite the governing restriction or actual denial and check permitted alternatives before stopping or escalating.
-
-    Architects read earlier plans for similar issues before choosing steps. The architect performs `acceptance:owner` directly. For each other step, the architect chooses a fresh agent or an earlier step's agent and explains why in the task.
-time: 2026-12-27T07:05:47Z
-custom:
-    Issue: INFRA-7125

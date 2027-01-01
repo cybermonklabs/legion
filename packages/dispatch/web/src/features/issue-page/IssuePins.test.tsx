@@ -1,16 +1,23 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { CommentWithTrees, DispatchEvent } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, within } from "@testing-library/react";
+import { act, render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { api } from "../../api/client";
+import { accessSensitiveReads } from "../../api/event-refresh";
 import { issueAsksQuery } from "../../api/queries";
-import type { CommentWithTrees } from "../../api/types";
-import { conversationItemId, pinnedItemMarker } from "../issue/pins";
+import { refreshQueries } from "../../api/query-refresh";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
+import { conversationItemId, eventItemId, pinnedItemMarker } from "../issue/pins";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { historyLogKey } from "./history-log";
 import { IssuePins } from "./IssuePins";
-import { CONTROL_LABELS } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { SHOW_MORE } from "./show-more-fixture";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 const KEY = "CORE-1";
@@ -62,5 +69,234 @@ test("a pinned comment that quotes two paragraphs is drawn by the first paragrap
     ).toBe("Yes");
   } finally {
     view.unmount();
+  }
+});
+
+test("a pin of an event its reader may no longer see draws no words of it and says so", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(issueAsksQuery(KEY).queryKey, []);
+  client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
+  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
+  client.setQueryData(historyLogKey(KEY), {
+    pageParams: [null],
+    pages: [
+      [
+        {
+          actor: { id: "dispatch", kind: "system" },
+          created_at: "2026-11-05T01:00:00Z",
+          id: 7,
+          issue_key: KEY,
+          notify: false,
+          payload: {},
+          seq: 3,
+          type: "event.withheld",
+        },
+      ],
+    ],
+  });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <IssuePins dismissed={[pinnedItemMarker(eventItemId({ id: 7 }))]} issueKey={KEY} />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const pins = view.getByRole("region", { name: CONTROL_LABELS.pinned });
+    expect(within(pins).getByRole("link").textContent).toBe(CONTROL_LABELS.history);
+    expect(pins.textContent).not.toContain("event.withheld");
+    expect(within(pins).getByText(ANSWER_LINES.pin_event_withheld)).not.toBeNull();
+    expect(within(pins).queryByText(ANSWER_LINES.pin_event_loading)).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("after the connection is lost, an event pin says that its words load until the history is read again, then draws them, and its Unpin keeps the focus", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(issueAsksQuery(KEY).queryKey, []);
+  client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
+  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
+  const updated = (title: string) =>
+    ({
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-11-05T01:00:00Z",
+      id: 7,
+      issue_key: KEY,
+      notify: false,
+      payload: { changed: ["title"], title },
+      seq: 3,
+      type: "issue.updated",
+    }) as unknown as DispatchEvent;
+  client.setQueryData(historyLogKey(KEY), { pageParams: [null], pages: [[updated("Before")]] });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <IssuePins dismissed={[pinnedItemMarker(eventItemId({ id: 7 }))]} issueKey={KEY} />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const again = Promise.withResolvers<void>();
+  try {
+    const pins = view.getByRole("region", { name: CONTROL_LABELS.pinned });
+    const words = () => pins.querySelector("[data-node-words]")?.textContent ?? null;
+    expect(words()).toContain("Issue updated");
+    const unpin = within(pins).getByRole("button", { name: CONTROL_LABELS.unpin });
+    const user = userEvent.setup();
+    await user.tab();
+    await user.tab();
+    expect(unpin).toHaveFocus();
+
+    let history: Promise<unknown> = Promise.resolve();
+    act(() => {
+      refreshQueries(client, accessSensitiveReads);
+      history = client.fetchInfiniteQuery({
+        initialPageParam: null,
+        queryFn: async () => {
+          await again.promise;
+          return [updated("After")];
+        },
+        queryKey: historyLogKey(KEY),
+      });
+    });
+    await waitFor(() =>
+      expect(within(pins).getByText(ANSWER_LINES.pin_event_loading)).toHaveAttribute(
+        "role",
+        "status"
+      )
+    );
+    expect(within(pins).getByText(ANSWER_LINES.pin_event_loading)).toHaveClass(pageQuietText);
+    expect(within(pins).getByText(ANSWER_LINES.pin_event_loading)).not.toHaveClass(
+      textMutedOnCanvas
+    );
+    expect(words()).toBeNull();
+    expect(within(pins).queryByText(ANSWER_LINES.pin_event_withheld)).toBeNull();
+    expect(within(pins).getByRole("link").textContent).toBe(CONTROL_LABELS.history);
+    expect(unpin).toHaveFocus();
+
+    await act(async () => {
+      again.resolve();
+      await history;
+    });
+    await waitFor(() => expect(words()).toContain("Issue updated"));
+    expect(within(pins).queryByText(ANSWER_LINES.pin_event_loading)).toBeNull();
+    expect(unpin).toHaveFocus();
+  } finally {
+    again.resolve();
+    view.unmount();
+  }
+});
+
+test("after the connection is lost, one refused batch of event pins leaves the other pins' words, and its own pin keeps its Unpin", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(issueAsksQuery(KEY).queryKey, []);
+  client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
+  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
+  const updated = (id: number) =>
+    ({
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-11-05T01:00:00Z",
+      id,
+      issue_key: KEY,
+      notify: false,
+      payload: { changed: ["title"], title: `Title ${id}` },
+      seq: id,
+      type: "issue.updated",
+    }) as unknown as DispatchEvent;
+  const log = { pageParams: [null], pages: [[updated(100)]] };
+  client.setQueryData(historyLogKey(KEY), log);
+  const gap = { lost: false };
+  const reads = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
+    const asked = (options?.ids ?? "").split(",").map(Number);
+    if (gap.lost && asked.includes(51)) throw new Error("the batch of event 51 is refused");
+    return asked.map(updated);
+  });
+  const ids = Array.from({ length: 51 }, (_, index) => index + 1);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <IssuePins
+          dismissed={ids.map((id) => pinnedItemMarker(eventItemId({ id })))}
+          issueKey={KEY}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const pins = view.getByRole("region", { name: CONTROL_LABELS.pinned });
+    const worded = () => pins.querySelectorAll("[data-node-words]").length;
+    await waitFor(() => expect(worded()).toBe(20));
+
+    act(() => {
+      gap.lost = true;
+      refreshQueries(client, accessSensitiveReads);
+      client.setQueryData(historyLogKey(KEY), log);
+    });
+    expect(worded(), "the gap left the words read before").toBe(0);
+    await waitFor(() =>
+      expect(worded(), "the refused batch blanked the pins of the batch that answered").toBe(20)
+    );
+    await waitFor(() =>
+      expect(within(pins).queryByText(ANSWER_LINES.pin_event_loading)).toBeNull()
+    );
+    const user = userEvent.setup();
+    await user.click(within(pins).getByRole("button", { name: SHOW_MORE }));
+    await user.click(within(pins).getByRole("button", { name: SHOW_MORE }));
+    const last = pins.querySelector(`[data-pin="${eventItemId({ id: 51 })}"]`);
+    if (!(last instanceof HTMLElement)) throw new Error("the pin of event 51 is not drawn");
+    expect(worded()).toBe(50);
+    expect(last.querySelector("[data-node-words]")).toBeNull();
+    expect(within(last).queryByText(ANSWER_LINES.pin_event_withheld)).toBeNull();
+    expect(within(last).getByRole("button", { name: CONTROL_LABELS.unpin })).not.toBeNull();
+  } finally {
+    view.unmount();
+    reads.mockRestore();
+  }
+});
+
+test("an event pin the history does not hold says that its reader may no longer see it, and a pin of no event says nothing", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(historyLogKey(KEY), { pageParams: [null], pages: [[]] });
+  const reads = spyOn(api, "getIssueEvents").mockResolvedValue([
+    {
+      actor: { id: "dispatch", kind: "system" },
+      created_at: "2026-11-05T01:00:00Z",
+      id: 7,
+      issue_key: KEY,
+      notify: false,
+      payload: {},
+      seq: 3,
+      type: "event.withheld",
+    },
+  ] as unknown as DispatchEvent[]);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <IssuePins
+          dismissed={[7, 8].map((id) => pinnedItemMarker(eventItemId({ id })))}
+          issueKey={KEY}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const pin = (id: number) => {
+      const row = view.container.querySelector(`[data-pin="${eventItemId({ id })}"]`);
+      if (!(row instanceof HTMLElement)) throw new Error(`the pin of event ${id} is not drawn`);
+      return within(row);
+    };
+    await waitFor(() => expect(pin(7).queryByText(ANSWER_LINES.pin_event_loading)).toBeNull());
+    expect(pin(7).queryByText(ANSWER_LINES.pin_event_withheld)).not.toBeNull();
+    expect(pin(8).queryByText(ANSWER_LINES.pin_event_withheld)).toBeNull();
+    expect(pin(8).queryByText(ANSWER_LINES.pin_event_loading)).toBeNull();
+  } finally {
+    view.unmount();
+    reads.mockRestore();
   }
 });

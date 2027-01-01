@@ -155,7 +155,7 @@ export function drawnContentsEntries(scope: Locator): Locator {
 }
 
 export function focusBranchControl(scope: Locator): Locator {
-  return scope.getByRole("button", { exact: true, name: CONTROL_LABELS.focus_branch });
+  return scope.getByRole("switch", { exact: true, name: CONTROL_LABELS.focus_branch });
 }
 
 export function contentsLineFaults(entry: Locator, text: string): Promise<string[]> {

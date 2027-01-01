@@ -8,6 +8,7 @@ import {
   createPriority,
   editArtifact,
   getArtifactText,
+  listAgentMessages,
   listPriorities,
   publishAgentStreamFrame,
   requestApproval,
@@ -18,7 +19,8 @@ import {
   barAction,
   composer,
   documentEditor,
-  marginCard,
+  installEditorHandles,
+  openMarginCard,
   openSpec,
   selectEditorText,
 } from "./editor";
@@ -38,7 +40,6 @@ import {
 } from "./ref-picker";
 import { expectIssueReference } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
-import { setExpanded } from "./settled";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 import {
@@ -46,17 +47,23 @@ import {
   AUTOSAVED_DOOR_ROWS,
   type BoxWorld,
   type BoxWorldOptions,
+  CALENDAR_DAY,
+  CALENDAR_DAY_LINK,
   type CommentRecipients,
   coveredBoxes,
   DOOR_ROWS,
+  dateDialog,
+  expectDateMention,
   expectDeliveryClaim,
   expectOffIssuePerson,
   expectSend,
   heldRow,
   heldRows,
+  insertCalendarDate,
   keyboardOnly,
   NO_MATCH,
   OFF_ISSUE_PERSON,
+  openDateMention,
   QUERY,
   rowsOfBox,
   SCROLL_QUERY,
@@ -68,6 +75,7 @@ import {
   seedWritingBoxes,
   startHolding,
   walkBox,
+  withoutAuthorship,
 } from "./writing-boxes";
 
 async function expectRow(
@@ -84,7 +92,7 @@ async function expectRow(
 interface Driver {
   readonly extraSessions?: readonly FakeSession[];
   readonly seed?: (world: BoxWorld) => Promise<void>;
-  readonly drive: (page: Page, world: BoxWorld) => Promise<void>;
+  readonly drive: (page: Page, world: BoxWorld, browser: Browser) => Promise<void>;
 }
 
 const BROADCAST_RECIPIENT: FakeSession = {
@@ -102,13 +110,6 @@ async function marginComposer(page: Page, kind: "Comment" | "Suggest" | "Ask"): 
   return composer(page);
 }
 
-async function openMarginCard(page: Page, id: string): Promise<Locator> {
-  const card = marginCard(page, id);
-  const toggle = card.getByRole("button", { expanded: false }).first();
-  await setExpanded("the margin thread", toggle, "open", card);
-  return card;
-}
-
 function composerSend(
   page: Page,
   box: "Comment" | "Reason" | "Reply",
@@ -121,6 +122,120 @@ function composerSend(
 }
 
 const DECISION = "Store notices in a table";
+const WRITTEN_INSTANT = "2026-03-08T03:30:00-04:00";
+
+async function expectStoredAgentDate(page: Page, field: Locator): Promise<void> {
+  const option = await openDateMention(field);
+  await field.press("Escape");
+  await expect(option).toBeHidden();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("@date");
+
+  const prefix = "Check the rollout on ";
+  const suffix = " with the team.";
+  await field.fill(suffix);
+  await field.press("Home");
+  await field.pressSequentially(prefix);
+  await insertCalendarDate(field, "pointer");
+  await page
+    .getByTestId("agent-composer")
+    .getByRole("button", { exact: true, name: "Send" })
+    .click();
+  await expect
+    .poll(async () =>
+      (await listAgentMessages(SESSION.session_id))
+        .map(({ message }) => message.body)
+        .filter((body) => body.startsWith(prefix))
+    )
+    .toEqual([`${prefix}${CALENDAR_DAY_LINK}${suffix}`]);
+  await page.reload();
+  await expect(
+    page.getByTestId("agent-thread").getByText(`${prefix}${CALENDAR_DAY}${suffix}`, { exact: true })
+  ).toBeVisible();
+}
+
+async function expectStoredDocumentDates(
+  editor: Locator,
+  world: BoxWorld,
+  browser: Browser
+): Promise<void> {
+  await editor.press("Control+End");
+  await editor.press("Enter");
+  await editor.pressSequentially("Calendar day: ");
+  await insertCalendarDate(editor, "pointer");
+  await editor.press("End");
+  await editor.press("Enter");
+  await editor.pressSequentially("Timed handoff: ");
+  await insertCalendarDate(editor, "keyboard", "03:30");
+
+  await expect
+    .poll(
+      async () =>
+        withoutAuthorship((await getArtifactText(world.spec)).markdown)
+          .split("\n")
+          .map((line) => line.trimEnd())
+          .filter((line) => /^(Calendar day|Timed handoff):/.test(line)),
+      { timeout: 30_000 }
+    )
+    .toEqual([
+      `Calendar day: ${CALENDAR_DAY_LINK}`,
+      `Timed handoff: [${WRITTEN_INSTANT}](dispatch-time:${WRITTEN_INSTANT})`,
+    ]);
+  await editor.page().close();
+  const readers = [
+    { local: "3/7/2026, 11:30:00 PM PST", timezoneId: "America/Los_Angeles" },
+    { local: "3/8/2026, 4:30:00 PM GMT+9", timezoneId: "Asia/Tokyo" },
+  ];
+  for (const { local, timezoneId } of readers) {
+    const reader = await asUser(browser, "alice", { locale: "en-US", timezoneId });
+    await reader.grantPermissions(["clipboard-read", "clipboard-write"]);
+    try {
+      const page = await reader.newPage();
+      await openSpec(page, world.host, ANCHOR);
+      const reopened = documentEditor(page);
+      await expect(reopened).toContainText(`Calendar day: ${CALENDAR_DAY}`);
+      await expect(reopened).toContainText(`Timed handoff: ${WRITTEN_INSTANT}`);
+      const picker = dateDialog(reopened);
+      const day = picker.getByLabel("Date", { exact: true });
+      await reopened.getByText(CALENDAR_DAY, { exact: true }).hover();
+      await expect(day).toHaveValue(CALENDAR_DAY);
+      await expect(picker.getByLabel("Time", { exact: true })).toHaveValue("");
+      await expect(picker.locator("output")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(picker).toBeHidden();
+      await reopened.getByText(WRITTEN_INSTANT, { exact: true }).hover();
+      await expect(day).toHaveValue(CALENDAR_DAY);
+      await expect(picker.getByLabel("Time", { exact: true })).toHaveValue("03:30");
+      await expect(picker.locator("output")).toHaveText(local);
+      await page.keyboard.press("Escape");
+      await expect(picker).toBeHidden();
+      await keyboardOnly(reopened);
+      await page.evaluate(() => navigator.clipboard.writeText(""));
+      await reopened.press("Control+End");
+      await reopened.press("Shift+Home");
+      await page.keyboard.press("ControlOrMeta+C");
+      await expect
+        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toContain(WRITTEN_INSTANT);
+      if (timezoneId === "Asia/Tokyo") {
+        await reopened.press("Control+End");
+        await reopened.press("ArrowLeft");
+        await reopened.press("Alt+ArrowDown");
+        await expect(day).toBeFocused();
+        await picker.getByLabel("Time", { exact: true }).fill("03:45");
+        await picker.getByRole("button", { exact: true, name: "Update date" }).press("Enter");
+        await expect(picker).toBeHidden();
+        await expect(reopened).toBeFocused();
+        const updated = "2026-03-08T03:45:00-04:00";
+        await expect
+          .poll(async () => withoutAuthorship((await getArtifactText(world.spec)).markdown))
+          .toContain(`Timed handoff: [${updated}](dispatch-time:${updated})`);
+      }
+    } finally {
+      await reader.close();
+    }
+  }
+}
 
 const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
   "agent-live-composer": {
@@ -140,6 +255,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await field.fill("/");
       await expect(page.getByRole("listbox", { name: "Slash commands" })).toBeVisible();
       await field.fill("");
+      await expectStoredAgentDate(page, field);
     },
     seed: async () => {
       await publishAgentStreamFrame(
@@ -388,7 +504,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
     },
   },
   "document-body": {
-    drive: async (page, world) => {
+    drive: async (page, world, browser) => {
       const other = await page.context().newPage();
       await openSpec(other, world.host, ANCHOR);
 
@@ -405,6 +521,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await keyboardOnly(editor);
       await page.keyboard.press("Control+End");
       await page.keyboard.press("Enter");
+      await expectDateMention(editor);
       await page.keyboard.type(SCROLL_QUERY);
       await expectPickerArrowWalk(editor, SCROLL_ROWS);
       await clearLine();
@@ -455,6 +572,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect(documentEditor(other)).toContainText(`Ask @${SESSION.title}`);
       await expect(documentEditor(other)).not.toContainText("](dispatch://agent/");
       await other.close();
+      await expectStoredDocumentDates(editor, world, browser);
       heldRow("document-body", "document-text");
     },
   },
@@ -476,6 +594,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await selectRow(page, replyRowId(world.message));
       const onMessage = inboxPane(page).getByRole("textbox", { name: "Reply" });
       await expect(onMessage).toBeVisible();
+      await expectDateMention(onMessage);
       await expectRow(onMessage, "inbox-thread-reply", "message-reply");
     },
   },
@@ -526,6 +645,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
 
       const suggestion = await marginComposer(page, "Suggest");
       const reason = suggestion.getByRole("textbox", { name: "Reason" });
+      await expectDateMention(reason);
       await expectRow(reason, "margin-composer", "suggestion", async () => {
         await suggestion
           .getByRole("textbox", { name: "Replacement" })
@@ -536,6 +656,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
 
       const ask = await marginComposer(page, "Ask");
       const question = ask.getByRole("textbox", { name: "Question" });
+      await expectDateMention(question);
       await expectRow(question, "margin-composer", "ask");
     },
   },
@@ -585,6 +706,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       };
       await editor.click();
       await keyboardOnly(editor);
+      await expectDateMention(editor);
       await page.keyboard.type(SCROLL_QUERY);
       await expectPickerArrowWalk(editor, SCROLL_ROWS);
       await clearLine();
@@ -614,8 +736,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect
         .poll(
           async () =>
-            (await listPriorities()).priorities?.find((row) => row.id === priority.id)
-              ?.description ?? "",
+            (await listPriorities()).find((row) => row.id === priority.id)?.description ?? "",
           { timeout: 30_000 }
         )
         .toContain(written);
@@ -679,11 +800,18 @@ export async function driveWritingBox(
       : { ...options, extraSessions: driver.extraSessions }
   );
   await driver.seed?.(seeded);
-  const alice = await asUser(browser, "alice");
+  const alice = await asUser(
+    browser,
+    "alice",
+    box === "document-body" ? { locale: "en-US", timezoneId: "America/New_York" } : {}
+  );
   startHolding();
   try {
     const page = await alice.newPage();
-    await driver.drive(page, seeded);
+    if (box === "document-body" || box === "priority-description") {
+      await installEditorHandles(page);
+    }
+    await driver.drive(page, seeded, browser);
   } finally {
     await alice.close();
   }

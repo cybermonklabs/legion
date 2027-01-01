@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	brokerstore "github.com/sjawhar/envoy/internal/cipher/store"
@@ -590,6 +591,28 @@ func pinRing(s *oauthstore.Store, ctx context.Context) <-chan pinnedRing {
 	return out
 }
 
+type doneSignal struct {
+	context.Context
+	once sync.Once
+	read chan struct{}
+}
+
+func (c *doneSignal) Done() <-chan struct{} {
+	c.once.Do(func() { c.read <- struct{}{} })
+	return c.Context.Done()
+}
+
+// pinWaiting pins as pinRing does and returns once the pin waits for the ring read in flight:
+// PinIssuer reads its context's Done only after it has joined that read. A pin that came after the
+// read's end would find a snapshot already due for a reload, and start one more read.
+func pinWaiting(t *testing.T, s *oauthstore.Store) <-chan pinnedRing {
+	t.Helper()
+	ctx := &doneSignal{Context: t.Context(), read: make(chan struct{}, 1)}
+	pinned := pinRing(s, ctx)
+	testwait.Receive(t, "the pin to wait for the ring read in flight", ctx.read)
+	return pinned
+}
+
 func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	s, pool := newStore(t)
 	if _, err := s.Secret(t.Context()); err != nil {
@@ -645,7 +668,7 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	usable(t, pin(t, 60*time.Second-time.Nanosecond, t.Context()), 60*time.Second-time.Nanosecond, 0)
 	unavailable(t, pin(t, 60*time.Second, canceled), 60*time.Second)
 	clock.Set(t0.Add(60 * time.Second))
-	waiting := pinRing(s, t.Context())
+	waiting := pinWaiting(t, s)
 	reads.release()
 	usable(t, testwait.Receive(t, "the pin at 60 s that waited for the held read", waiting), 60*time.Second, 30*time.Second)
 	settled(t)
@@ -704,13 +727,13 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 		t.Fatalf("the refused write left %d access tokens", n)
 	}
 	clock.Set(t0.Add(300 * time.Second))
-	resumed := pinRing(s, t.Context())
+	resumed := pinWaiting(t, s)
 	reads.release()
 	got := testwait.Receive(t, "the resumed broker's pin at 300 s", resumed)
 	if got.err != nil || got.generation != 2 || got.signer != id {
 		t.Fatalf("the resumed broker's pin at 300 s = generation %d signed by %q, %v; want generation 2 signed by %s", got.generation, got.signer, got.err, id)
 	}
-	if err := s.CreateAccessTokenSession(got.ctx, "resumed", exchangeRequest(t, s, "resumed")); err != nil {
+	if err := s.CreateAccessTokenSession(accesscount.Track(got.ctx), "resumed", exchangeRequest(t, s, "resumed")); err != nil {
 		t.Fatalf("a write under the resumed broker's snapshot: %v", err)
 	}
 	var signer string

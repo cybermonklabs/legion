@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -6,6 +8,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -108,7 +111,7 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 	}
 
 	later := publishStored(t, owner, agent, "stored after the delete")
-	if recorded, err := consumers.recordResumeFloorAt(ctx, session, later); err != nil || recorded != later {
+	if recorded, err := consumers.recordResumeFloorAt(ctx, session, later, time.Time{}); err != nil || recorded != later {
 		t.Fatalf("a later resume record of %s = %d, %v; want the floor %d", session, recorded, err, later)
 	}
 	if stored := storedOn(t, subject); stored != 2 {
@@ -283,7 +286,7 @@ func TestAResumeRecordWhoseAckTheDropLostAnswersTheLossOnTheSessionConsumersClie
 	held := hold.Hold(subject)
 	answered := make(chan error, 1)
 	go func() {
-		_, err := consumers.recordResumeFloorAt(ctx, session, 0)
+		_, err := consumers.recordResumeFloorAt(ctx, session, 0, time.Time{})
 		answered <- err
 	}()
 	testwait.Receive(t, "the hold to withhold the acknowledgement of the resume record", held.Withheld())
@@ -303,7 +306,7 @@ func TestAResumeRecordWhoseAckTheDropLostAnswersTheLossOnTheSessionConsumersClie
 	later := publishStored(t, owner, contracts.LegacyAgentSubject(session), "stored before the retry")
 	var recorded uint64
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		recorded, err = consumers.recordResumeFloorAt(ctx, session, later)
+		recorded, err = consumers.recordResumeFloorAt(ctx, session, later, time.Time{})
 		return err
 	}); err != nil || recorded != later {
 		t.Fatalf("the caller's retry of the resume record = %d, %v; want the floor %d", recorded, err, later)

@@ -117,6 +117,7 @@ function answerCut(socket: Socket, status: number, part: string): void {
 const writeRetry: DispatchWriteRetry = {
   pausesMs: [10, 10],
   withinMs: 10_000,
+  queueFullWithinMs: 10_000,
   silenceMs: 10_000,
   inFlightPauseMs: 10,
   inFlightWithinMs: 10_000,
@@ -153,11 +154,13 @@ async function failed(
   );
 }
 
-const UPLOAD = "POST /api/v1/issues/DSP-1/artifacts";
-const ROUND_TRIP = "POST /api/v1/markdown/round-trip";
+const UPLOAD = "POST /api/v2/issues/DSP-1/artifacts";
+const ROUND_TRIP = "POST /api/v2/markdown-round-trips";
 const ASK = "5a660655-04ad-4ce0-8a9b-93dd03c412b7";
 const ASK_READ = `GET /api/v1/asks/${ASK}`;
-const FOLLOW = `PUT /api/v1/asks/${ASK}/followers/session-1`;
+const FOLLOW = `PUT /api/v2/asks/${ASK}/followers/session-1`;
+const COMMENT = "2f0c7c1e-6f0b-4b8e-9b55-0d4e7f1a2b3c";
+const FOLLOW_THREAD = `PUT /api/v1/comments/${COMMENT}/followers/session-1`;
 const API_ROUTE = "/api/v1/issues/DSP-1/comments";
 const internal: Reply = { status: 500, json: { code: "INTERNAL", error: "the write failed" } };
 const closed: Reply = { status: 409, json: { code: "ISSUE_CLOSED", error: "DSP-1 is closed" } };
@@ -186,6 +189,7 @@ describe("Dispatch command outcomes on a real connection", () => {
     );
   };
   const follow = (url: string) => failed(url, "dispatch_follow", { ask: ASK });
+  const followThread = (url: string) => failed(url, "dispatch_follow", { comment: COMMENT });
   const askRead: Reply = {
     status: 200,
     json: { ask: { id: ASK, issue_key: "DSP-1" }, replies: [], edits: [], followers: [] },
@@ -253,20 +257,39 @@ describe("Dispatch command outcomes on a real connection", () => {
   test.each([
     { cause: "a dropped connection", reply: "drop" as Reply },
     { cause: "a 500", reply: internal },
-  ])("an uncertain unkeyed PUT after $cause is not retried", async (row) => {
+  ])("a keyed PUT is retried after $cause under its one key", async (row) => {
     const dispatch = await dispatchOn(true, (request) =>
       request === ASK_READ ? askRead : row.reply
     );
 
     const error = await follow(dispatch.url);
 
-    expect(dispatch.requests).toEqual([ASK_READ, FOLLOW]);
-    expect(dispatch.keys).toEqual(["", ""]);
+    const [read, ...sends] = dispatch.requests;
+    const [noKey, key, ...repeats] = dispatch.keys;
+    expect([read, noKey]).toEqual([ASK_READ, ""]);
+    expect(new Set(sends)).toEqual(new Set([FOLLOW]));
+    expect(key).not.toBe("");
+    expect(repeats.length).toBeGreaterThan(0);
+    expect(new Set(repeats)).toEqual(new Set([key as string]));
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ key });
+  });
+
+  test.each([
+    { cause: "a dropped connection", reply: "drop" as Reply },
+    { cause: "a 500", reply: internal },
+  ])("an uncertain unkeyed PUT after $cause is not retried", async (row) => {
+    const dispatch = await dispatchOn(true, () => row.reply);
+
+    const error = await followThread(dispatch.url);
+
+    expect(dispatch.requests).toEqual([FOLLOW_THREAD]);
+    expect(dispatch.keys).toEqual([""]);
     expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
     expect(error).toMatchObject({ key: undefined });
   });
 
-  test("a refused unkeyed PUT is not retried", async () => {
+  test("a refused PUT is not retried", async () => {
     const dispatch = await dispatchOn(true, (request) => (request === ASK_READ ? askRead : closed));
 
     const error = await follow(dispatch.url);
@@ -319,7 +342,7 @@ describe("Dispatch command outcomes on a real connection", () => {
 
     const error = await follow(dispatch.url);
 
-    expect(dispatch.requests).toEqual([ASK_READ]);
+    expect(dispatch.requests).toEqual([ASK_READ, ASK_READ]);
     expect(error).toBeInstanceOf(DispatchUnreachableError);
     expect(writeOutcomeUnknown(error)).toBe(false);
   });
@@ -344,19 +367,17 @@ describe("Dispatch command outcomes on a real connection", () => {
 
       const error = await failed(dispatch.url, "dispatch_api", { path: API_ROUTE });
 
-      expect(dispatch.requests).toEqual([`GET ${API_ROUTE}`]);
+      expect(dispatch.requests).toEqual([`GET ${API_ROUTE}`, `GET ${API_ROUTE}`]);
       expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
     }
   );
 
   test("an unkeyed PUT with a broken success body ends unsettled without retry", async () => {
-    const dispatch = await dispatchOn(true, (request) =>
-      request === ASK_READ ? askRead : { status: 200, cut: '{"followers":["sess' }
-    );
+    const dispatch = await dispatchOn(true, () => ({ status: 200, cut: '{"followers":["sess' }));
 
-    const error = await follow(dispatch.url);
+    const error = await followThread(dispatch.url);
 
-    expect(dispatch.requests).toEqual([ASK_READ, FOLLOW]);
+    expect(dispatch.requests).toEqual([FOLLOW_THREAD]);
     expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
     expect(error).toMatchObject({ key: undefined });
   });
@@ -368,7 +389,7 @@ describe("Dispatch command outcomes on a real connection", () => {
 
     const error = await follow(dispatch.url);
 
-    expect(dispatch.requests).toEqual([ASK_READ]);
+    expect(dispatch.requests).toEqual([ASK_READ, ASK_READ]);
     expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
   });
 });

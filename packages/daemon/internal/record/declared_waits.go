@@ -26,6 +26,19 @@ func stepWorksBeside(issue Issue, waiting []Run) bool {
 	})
 }
 
+func addsWorkingStepWait(issue Issue, waiting []Run, run Run) bool {
+	return slices.ContainsFunc(issue.Running, func(step RunningStep) bool {
+		if !issue.TakesWork(step) {
+			return false
+		}
+		if _, matches := RunOfStep([]Run{run}, issue.Key, step); !matches {
+			return false
+		}
+		_, waits := RunOfStep(waiting, issue.Key, step)
+		return !waits
+	})
+}
+
 func (f *LineFacts) readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue) error {
 	byKey := make(map[string]Issue, len(issues))
 	for _, issue := range issues {
@@ -50,25 +63,42 @@ func (f *LineFacts) readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Stor
 			byKey[issue.Key] = issue
 		}
 	}
-	waiting := make(map[string][]Run)
-	for _, run := range open {
+	open = slices.DeleteFunc(open, func(run Run) bool {
 		issue, ours := byKey[run.Ref.Issue()]
-		if !ours || run.Wait == nil {
-			continue
-		}
-		cause, err := WaitEndCause(ctx, store, tx, issue, run)
+		return !ours || run.Wait == nil || run.Mark != RunOpen || run.Ref.Generation() != issue.Generation
+	})
+	var state waitStateReader = store
+	if len(open) > 1 {
+		state, err = readWaitState(ctx, tx, project, open)
 		if err != nil {
 			return err
 		}
-		if cause == "" {
-			waiting[issue.Key] = append(waiting[issue.Key], run)
+	}
+	waiting := make(map[string][]Run)
+	blockerWaiters := make(map[string]bool)
+	for _, run := range open {
+		key := run.Ref.Issue()
+		issue := byKey[key]
+		waits := waiting[key]
+		addsBlockerWaiter := len(run.Wait.Blockers) > 0 && !blockerWaiters[key]
+		if len(waits) != 0 && !addsBlockerWaiter && !addsWorkingStepWait(issue, waits, run) {
+			continue
+		}
+		cause, err := waitEndCause(ctx, state, tx, issue, run)
+		if err != nil {
+			return err
+		}
+		if cause != "" {
+			continue
+		}
+		waiting[key] = append(waits, run)
+		if addsBlockerWaiter {
+			blockerWaiters[key] = true
+			f.BlockerWaiters = append(f.BlockerWaiters, key)
 		}
 	}
 	standing := make(map[string]RunWait)
 	for key, runs := range waiting {
-		if slices.ContainsFunc(runs, func(run Run) bool { return len(run.Wait.Blockers) > 0 }) {
-			f.BlockerWaiters = append(f.BlockerWaiters, key)
-		}
 		if !stepWorksBeside(byKey[key], runs) {
 			standing[key] = *runs[0].Wait
 		}

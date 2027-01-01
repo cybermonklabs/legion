@@ -220,13 +220,13 @@ func StartWithCalloutServer(t testing.TB, keys CalloutKeys, static ...StaticUser
 
 func StartClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
 	t.Helper()
-	return noFileStoreLimit.startClusterWithCallout(t, "", n, keys, static...)
+	return noFileStoreLimit.startClusterWithCallout(t, memoryDirectoryOrDisk(t), n, keys, static...)
 }
 
 func (l FileStoreLimit) StartClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
 	t.Helper()
 	l.require(t)
-	return l.startClusterWithCallout(t, "", n, keys, static...)
+	return l.startClusterWithCallout(t, memoryDirectoryOrDisk(t), n, keys, static...)
 }
 
 func (l FileStoreLimit) startClusterWithCallout(t testing.TB, parent string, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
@@ -280,7 +280,7 @@ func StartClusterConfigWithRouteProbe(t testing.TB, n int, config, seed string, 
 	if seed == "" {
 		t.Fatal("a readiness user seed is required")
 	}
-	cluster := noFileStoreLimit.startClusterAs(t, "", n, config, users.system)
+	cluster := noFileStoreLimit.startClusterAs(t, memoryDirectoryOrDisk(t), n, config, users.system)
 	cluster.readySeed = seed
 	cluster.probe = newRouteProbe(t, users.seed)
 	cluster.awaitInitial(t)

@@ -41,8 +41,8 @@ func PublishChangedGates(ctx context.Context, store Store, tx pgx.Tx, steps []De
 		}
 		return QueueGatePublication(ctx, store, tx, steps, *owner, now)
 	}
-	beforeOpen := (TreeGate{Steps: steps, Rows: before}).Open()
-	afterOpen := (TreeGate{Steps: steps, Rows: after}).Open()
+	beforeOpen := (TreeGate{Steps: steps, Rows: before}).PublishedOpen()
+	afterOpen := (TreeGate{Steps: steps, Rows: after}).PublishedOpen()
 	documents := GateDocuments(steps, after)
 	if beforeOpen == afterOpen && slices.EqualFunc(documents, GateDocuments(steps, before), samePair) {
 		return nil
@@ -95,7 +95,7 @@ func QueueGatePublication(ctx context.Context, store Store, tx pgx.Tx, steps []D
 				return err
 			}
 		}
-		open = new((TreeGate{Steps: steps, Rows: rootGates}).Open())
+		open = new((TreeGate{Steps: steps, Rows: rootGates}).PublishedOpen())
 	}
 	return store.EnqueueDesignGates(ctx, tx, DesignGatesPublish{
 		Issue: issue.Key, Gates: GateDocuments(steps, gates), Open: open,

@@ -14,7 +14,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/volumestat"
 )
@@ -37,18 +39,22 @@ const (
 const testPGInterval = 15 * time.Second
 
 type testPGConfig struct {
-	program, dsn                string
-	interval, bound, resetBound time.Duration
-	space                       func(dir string) (free, size uint64, err error)
-	env                         []string
+	program, dsn    string
+	interval, bound time.Duration
+	space           func(dir string) (free, size uint64, err error)
+	env             []string
+	clock           clock.Clock
 }
 
 func (c testPGConfig) withDefaults() testPGConfig {
 	c.program, c.dsn = cmp.Or(c.program, testPGProgram), cmp.Or(c.dsn, TestPGDSN)
 	c.interval = cmp.Or(c.interval, testPGInterval)
-	c.bound, c.resetBound = cmp.Or(c.bound, testPGBound), cmp.Or(c.resetBound, testPGResetBound)
+	c.bound = cmp.Or(c.bound, testPGBound)
 	if c.space == nil {
 		c.space = testPGDiskSpace
+	}
+	if c.clock == nil {
+		c.clock = clock.Real()
 	}
 	return c
 }
@@ -137,7 +143,7 @@ func checkTestPGDisk(ctx context.Context, cfg Config, log *roleLog, guard *pidGu
 		ensureTestPG(ctx, cfg, log, guard)
 		return
 	}
-	if err := runTestPG(ctx, cfg, log, guard, resetRun(free, size, pg.resetBound)); err != nil {
+	if err := runTestPG(ctx, cfg, log, guard, resetRun(free, size)); err != nil {
 		log.linef("launcher: test database: %v", err)
 	}
 }
@@ -166,10 +172,10 @@ func ensureRun(cfg Config) testPGRun {
 	return testPGRun{command: "ensure", bound: cfg.testPG.withDefaults().bound}
 }
 
-func resetRun(free, size uint64, bound time.Duration) testPGRun {
+func resetRun(free, size uint64) testPGRun {
 	return testPGRun{
 		command: "reset",
-		bound:   bound,
+		bound:   testPGResetBound,
 		env: []string{
 			testPGFreeVariable + "=" + strconv.FormatUint(free, 10),
 			testPGSizeVariable + "=" + strconv.FormatUint(size, 10),
@@ -190,30 +196,47 @@ func killGroupAtBound(cmd *exec.Cmd) {
 	}
 }
 
+type testPGTimeout struct {
+	command string
+	bound   time.Duration
+}
+
+func (e *testPGTimeout) Error() string {
+	return fmt.Sprintf("%s %s did not finish within %s", testPGProgram, e.command, e.bound)
+}
+
 func runTestPG(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard, run testPGRun) error {
 	pg := cfg.testPG.withDefaults()
-	bounded, cancel := context.WithTimeout(ctx, run.bound)
+	bounded, cancel := pg.clock.WithTimeout(ctx, run.bound)
 	defer cancel()
 	out, _ := log.writers(testPGProgram)
-	cmd := exec.CommandContext(bounded, pg.program, run.command)
-	cmd.WaitDelay = time.Second
-	if run.group {
-		killGroupAtBound(cmd)
+	build := func() *exec.Cmd {
+		cmd := exec.CommandContext(bounded, pg.program, run.command)
+		cmd.WaitDelay = time.Second
+		if run.group {
+			killGroupAtBound(cmd)
+		}
+		cmd.Env = append(append(append(os.Environ(), pg.env...),
+			TestPGVariable+"="+pg.dsn,
+			testPGDirVariable+"="+testPGDir(cfg.RolesDir),
+			testPGLogVariable+"="+testPGLog(cfg.RolesDir),
+		), run.env...)
+		cmd.Stdout, cmd.Stderr = out, out
+		return cmd
 	}
-	cmd.Env = append(append(append(os.Environ(), pg.env...),
-		TestPGVariable+"="+pg.dsn,
-		testPGDirVariable+"="+testPGDir(cfg.RolesDir),
-		testPGLogVariable+"="+testPGLog(cfg.RolesDir),
-	), run.env...)
-	cmd.Stdout, cmd.Stderr = out, out
-	pid, err := guard.start(cmd)
+	cmd, done, err := procgroup.StartFresh(build, func(cmd *exec.Cmd) (func(), error) {
+		pid, err := guard.start(cmd)
+		return func() { guard.done(pid) }, err
+	}, func(err error) {
+		log.linef("launcher: test database: start %s %s: %v", testPGProgram, run.command, err)
+	})
 	if err != nil {
 		return fmt.Errorf("start %s %s: %w", testPGProgram, run.command, err)
 	}
-	defer guard.done(pid)
+	defer done()
 	if err := cmd.Wait(); err != nil {
 		if bounded.Err() != nil && ctx.Err() == nil {
-			return fmt.Errorf("%s %s did not finish within %s", testPGProgram, run.command, run.bound)
+			return &testPGTimeout{command: run.command, bound: run.bound}
 		}
 		return fmt.Errorf("%s %s: %w", testPGProgram, run.command, err)
 	}

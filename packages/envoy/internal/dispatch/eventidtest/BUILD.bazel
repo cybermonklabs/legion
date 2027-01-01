@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "eventidtest.go",
         "parse.go",
+        "walk.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/eventidtest",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -17,7 +18,9 @@ go_library(
 
 go_test(
     name = "eventidtest_test",
-    srcs = ["parse_test.go"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/eventidtest/eventidtest_test.tsv",
+    srcs = [
+        "parse_test.go",
+        "walk_test.go",
+    ],
     embed = [":eventidtest"],
 )

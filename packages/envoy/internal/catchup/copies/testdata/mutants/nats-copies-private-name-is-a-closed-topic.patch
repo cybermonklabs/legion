@@ -1,0 +1,14 @@
+# nats-copies-private-name-is-a-closed-topic: a copy under a private name counts as one of a closed topic, so a session of its project never gets it.
+# package: ./internal/catchup/copies/
+# must fail: TestEachAnswerOfVisibleBecomesOneStep/private_name
+# must fail: TestEachAnswerOfVisibleBecomesOneStep/private_name_of_a_text_too_large
+--- a/packages/envoy/internal/catchup/copies/judge.go
++++ b/packages/envoy/internal/catchup/copies/judge.go
+@@ -96,7 +96,6 @@
+ }
+ 
+ func (v Viewer) closes(subject string) bool {
+-	subject = contracts.PublicForm(subject)
+ 	if _, controller := bus.ControllerNoticeRole(subject); controller || v.Reader.IsAddressedBy(subject) {
+ 		return false
+ 	}

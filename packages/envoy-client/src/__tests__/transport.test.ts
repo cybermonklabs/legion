@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
   BUS_UNANSWERED_PREFIX,
@@ -6,6 +6,7 @@ import {
   EnvelopeSchema,
   ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
   LISTENER_CALL_RETRY_DELAY_MS,
+  LISTENER_CALL_TIMEOUT_MS,
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
 } from "@legion/contracts";
@@ -16,12 +17,14 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-role.json";
 import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-interests.json";
 import { delivered } from "../../test/delivered";
+import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
 import { consumerDelivery } from "../../test/subscribe-answer";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import { type ConsumerDeliveryOptions, createConsumerDelivery } from "../consumer-delivery";
 import { DedupeIdentitySchema, renderInbound } from "../delivery";
 import { createDeliveryLedger, type FailureNotice } from "../delivery-ledger";
-import { subscriptionRemovedTopics } from "../dispatch-subscribe";
+import { subscriptionRemoval } from "../dispatch-subscribe";
+import { LoggableError } from "../errors";
 import {
   type InboundOutageKind,
   inboundUnavailable,
@@ -40,17 +43,27 @@ import {
   createEnvoyClient,
   type DeliveryAnswer,
   EnvoyApiError,
+  type EnvoyClient,
+  type EnvoyFetch,
   EnvoySendUnconfirmedError,
+  EnvoyStoppingError,
   EnvoyUnansweredError,
   EnvoyUnreachedError,
   isBusUnanswered,
   type KeyTakenResult,
+  lastAnswerOf,
+  listTransportSessions,
   mayActOnRoleRecord,
   mayHaveReachedListener,
   newClientInstanceID,
   parseSubscribeAnswer,
   type RoleInfo,
+  roleClaimMayLand,
   roleHeldBy,
+  type SessionInfo,
+  type SubscribeInput,
+  stopHandBack,
+  taskSubagentAddress,
 } from "../transport";
 
 const REDIRECT_TOKEN = fixtureSecret("listener");
@@ -118,6 +131,7 @@ describe("EnvoyClient", () => {
       delivery: DELIVERY_REQUEST,
       clientInstanceID: "0f8c2b1a4d6e7f90",
       plugin: PLUGIN,
+      transcriptSources: { kind: "sessions", sessions: ["ses_parent", "ses_root"] },
     });
 
     expect(interest).toEqual({
@@ -144,6 +158,7 @@ describe("EnvoyClient", () => {
       machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
+      transcript_sources: { kind: "sessions", sessions: ["ses_parent", "ses_root"] },
     });
   });
 
@@ -168,6 +183,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     expect(recorded.requests).toHaveLength(1);
@@ -198,6 +214,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     const body = (await recorded.requests[0]?.json()) as Record<string, unknown>;
@@ -214,6 +231,7 @@ describe("EnvoyClient", () => {
       machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
+      transcript_sources: { kind: "none" },
     });
   });
 
@@ -237,24 +255,25 @@ describe("EnvoyClient", () => {
         driving: true,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
       });
-    const saved = process.env.ENVOY_MACHINE_LABEL;
+    const saved = process.env["ENVOY_MACHINE_LABEL"];
     try {
-      process.env.ENVOY_MACHINE_LABEL = "example-devpods";
+      process.env["ENVOY_MACHINE_LABEL"] = "example-devpods";
       await register();
-      delete process.env.ENVOY_MACHINE_LABEL;
+      delete process.env["ENVOY_MACHINE_LABEL"];
       await register();
     } finally {
-      if (saved === undefined) delete process.env.ENVOY_MACHINE_LABEL;
-      else process.env.ENVOY_MACHINE_LABEL = saved;
+      if (saved === undefined) delete process.env["ENVOY_MACHINE_LABEL"];
+      else process.env["ENVOY_MACHINE_LABEL"] = saved;
     }
 
     expect(recorded.requests).toHaveLength(2);
     const [labelled, unlabelled] = (await Promise.all(
       recorded.requests.map((request) => request.json())
     )) as Record<string, unknown>[];
-    expect(labelled?.machine_label).toBe("example-devpods");
-    expect(labelled?.host).toBe(machineID());
+    expect(labelled?.["machine_label"]).toBe("example-devpods");
+    expect(labelled?.["host"]).toBe(machineID());
     expect(Object.hasOwn(unlabelled ?? {}, "machine_label")).toBe(false);
   });
 
@@ -278,6 +297,7 @@ describe("EnvoyClient", () => {
         driving: true,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
         ...(place === undefined ? {} : { place }),
       });
 
@@ -321,6 +341,7 @@ describe("EnvoyClient", () => {
       selfSubscribed: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     expect(result.delivery).toEqual(CONSUMER);
@@ -358,6 +379,7 @@ describe("EnvoyClient", () => {
         selfSubscribed: true,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
       });
 
     await expect(register()).rejects.toThrow(/answered no delivery for ses_sender/);
@@ -406,6 +428,45 @@ describe("EnvoyClient", () => {
         delivery: { mode: "consumer", stream_id: "s", gap: false },
       })
     ).toThrow(/answered delivery mode consumer/);
+  });
+
+  test("a keyed loss in a registration answer cannot be dropped or malformed", () => {
+    const interest = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender"],
+    };
+    const key = { stream_id: "lost-stream", sequence: 12 };
+    for (const gap_key of [key, { stream_id: "front:start:s", sequence: 1798696800123456 }]) {
+      expect(
+        parseSubscribeAnswer({
+          ...interest,
+          delivery: { ...CONSUMER, gap: true, gap_key },
+        }).delivery
+      ).toMatchObject({ gap: true, gap_key });
+    }
+    for (const gap_key of [
+      { sequence: 12 },
+      { stream_id: "", sequence: 12 },
+      { stream_id: "s", sequence: 0 },
+      { stream_id: "s", sequence: -1 },
+      { stream_id: "s", sequence: 1.5 },
+      { stream_id: "s", sequence: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      expect(() =>
+        parseSubscribeAnswer({
+          ...interest,
+          delivery: { ...CONSUMER, gap: true, gap_key },
+        })
+      ).toThrow();
+    }
+    expect(() =>
+      parseSubscribeAnswer({
+        ...interest,
+        delivery: { ...CONSUMER, gap: false, gap_key: key },
+      })
+    ).toThrow();
   });
 
   test("registration proof ordering requires a bucket and revision even when the proof is absent", () => {
@@ -457,6 +518,7 @@ describe("EnvoyClient", () => {
         driving: true,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
         registrationProof: proof,
       })
       .catch((thrown: unknown) => thrown);
@@ -492,6 +554,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
     await client.unsubscribe({ sessionID: "ses_sender", topics: [wildcard] });
 
@@ -527,6 +590,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
     await client.unsubscribe({ sessionID: "ses_sender", topics: [short] });
 
@@ -561,6 +625,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     expect(await recorded.requests[0]?.json()).toMatchObject({
@@ -590,6 +655,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [wildcard] });
@@ -609,6 +675,7 @@ describe("EnvoyClient", () => {
           driving: true,
           delivery: DELIVERY_REQUEST,
           plugin: PLUGIN,
+          transcriptSources: { kind: "none" },
         })
       ).rejects.toThrow("concrete base");
     }
@@ -652,6 +719,36 @@ describe("EnvoyClient", () => {
       topics: ["notifications.agent.ses_sender"],
     });
   });
+
+  test.each([
+    ["an unsubscribe", (client: EnvoyClient) => client.unsubscribe],
+    ["a stop's hand-back", stopHandBack],
+  ] as const)(
+    "%s names the claim it gives up, and omits the key without one",
+    async (_, sender) => {
+      const recorded = recordFetch([new Response("ok"), new Response("ok")]);
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+      const release = {
+        sessionID: "ses_sender",
+        topics: ["notifications.role.CORE.reviewer"],
+        clientInstanceID: "0f8c2b1a4d6e7f90",
+      };
+
+      await sender(client)({ ...release, holderEpochs: { "CORE.reviewer": 7 } });
+      await sender(client)(release);
+
+      const body = {
+        session_id: "ses_sender",
+        topics: ["notifications.role.CORE.reviewer"],
+        client_instance_id: "0f8c2b1a4d6e7f90",
+      };
+      expect(await recorded.requests[0]?.json()).toEqual({
+        ...body,
+        holder_epochs: { "CORE.reviewer": 7 },
+      });
+      expect(await recorded.requests[1]?.json()).toEqual(body);
+    }
+  );
 
   test("gets one session interest using the listener response shape", async () => {
     const recorded = recordFetch([
@@ -1808,6 +1905,17 @@ describe("EnvoyClient", () => {
     expect(unnamed).toEqual({ session_id: "ses_sender", role: "controller", soft: true });
   });
 
+  test("a refused claim whose holder the listener does not name reads as held by another session", async () => {
+    const recorded = recordFetch([
+      Response.json({ error: "role held by another session", role: "controller" }, { status: 409 }),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    const input = { sessionID: "ses_x", role: "controller", soft: true };
+    const refused = await client.setRole(input).catch((error: unknown) => error);
+    expect(refused).toEqual({ claimed: false, holder: "another session" });
+  });
+
   test("a 409 without the held-role shape stays a typed API error", async () => {
     const recorded = recordFetch([Response.json({ error: "duplicate" }, { status: 409 })]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
@@ -2269,6 +2377,7 @@ describe("EnvoyClient", () => {
                 driving: false,
                 delivery,
                 plugin: PLUGIN,
+                transcriptSources: { kind: "none" },
               }),
             answered: () => undefined,
             drop: () => undefined,
@@ -2728,6 +2837,43 @@ describe("EnvoyClient", () => {
     expect(message).not.toContain(sent.slice(-12));
   });
 
+  test("a listener redacts only its five newest distinct presented tokens", async () => {
+    const tokens = Array.from({ length: 6 }, (_, index) => fixtureSecret(`t${index}`));
+    const recorded = recordFetch([
+      ...Array.from({ length: 5 }, () => jsonResponse([])),
+      new Response(`<p>echoed ${tokens.join(" ")}</p>`, {
+        status: 502,
+        headers: { "Content-Type": "text/html" },
+      }),
+    ]);
+    let made = 0;
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      credential: {
+        scheme: "Bearer",
+        headers: () => ({ Authorization: `Bearer ${tokens[made++]}` }),
+        secret: () => "secret",
+      },
+      retry: false,
+      fetch: recorded.fetch,
+    });
+    for (let request = 0; request < 5; request += 1) {
+      expect(await client.listSessions()).toEqual([]);
+    }
+    const error = await client.listSessions().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(EnvoyApiError);
+    expect(recorded.requests.map((request) => request.headers.get("Authorization"))).toEqual(
+      tokens.map((token) => `Bearer ${token}`)
+    );
+    const message = (error as Error).message;
+    expect(message).toContain(`echoed ${tokens[0]}`);
+    expect(message).toContain("[redacted]");
+    for (const token of tokens.slice(1)) {
+      expect(message).not.toContain(token);
+      expect(message).not.toContain(token.slice(-12));
+    }
+  });
+
   // If this test fails because it is brittle, delete it.
   test.each([
     ["Bun 1.4", TypeError, ["ECONNREFUSED", "ECONNREFUSED"]],
@@ -2833,6 +2979,42 @@ describe("EnvoyClient", () => {
   const notSent = () =>
     Response.json({ error: NOT_SENT_ERROR }, { status: 503, headers: { "Retry-After": "1" } });
 
+  const lostAnswer = (): never => {
+    throw new DOMException("The operation timed out.", "TimeoutError");
+  };
+  const noConnection = (): never => {
+    throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+  };
+  const answered = (status: number, code?: string) => () =>
+    Response.json({ error: "refused", code }, { status });
+  const notWritten = answered(503, "role_claim_not_written");
+
+  test.each([
+    ["no answer to either attempt", lostAnswer, lostAnswer, true],
+    ["two answers of 500", answered(500), answered(500), true],
+    ["no answer, then a 404", lostAnswer, answered(404), true],
+    ["no answer, then a claim not written", lostAnswer, notWritten, true],
+    ["no answer, then no connection", lostAnswer, noConnection, true],
+    ["a 404", answered(404), answered(404), false],
+    ["a claim not written twice", notWritten, notWritten, false],
+    ["no connection for either attempt", noConnection, noConnection, false],
+  ] as const)(
+    "whether a failed role claim may still land, after %s",
+    async (_, first, second, mayLand) => {
+      const attempts = [first, second];
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: async () => (attempts.shift() ?? noConnection)(),
+      });
+      const error = await client.setRole({ sessionID: "ses_worker", role: "reviewer" }).then(
+        () => undefined,
+        (thrown: unknown) => thrown
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect(roleClaimMayLand(error)).toBe(mayLand);
+    }
+  );
+
   test("a send the listener did not send on any attempt is that answer: nothing was stored", async () => {
     const recorded = recordFetch([notSent(), notSent()]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
@@ -2915,9 +3097,252 @@ describe("EnvoyClient", () => {
     expect(error).toBeInstanceOf(EnvoyApiError);
     expect(error).toMatchObject({ notSent: false, details: { status: 503 } });
     expect((error as Error).message).toBe(
-      `${NOT_SENT_ERROR} An earlier attempt got no answer, a 5xx or a 408, so that attempt may have ` +
+      "envoy: the message bus did not answer: context deadline exceeded; the retry failed: " +
+        `${NOT_SENT_ERROR} An earlier attempt got no answer, a 5xx or a 408, so that attempt may have ` +
         "stored the message."
     );
+  });
+
+  test("a publish whose retry is refused keeps the answer that it may be stored, and names the refusal", async () => {
+    const maybe = "envoy: the message bus did not answer: the stream may hold the message";
+    const refused = () =>
+      Response.json({ error: "no holder for role reviewer", reason: "unclaimed" }, { status: 404 });
+    const publish = async (first: () => Promise<Response>) => {
+      const recorded = recordFetch([refused(), refused()]);
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: async (input, init) => {
+          calls += 1;
+          return calls === 1 ? first() : recorded.fetch(input, init);
+        },
+      });
+      const error = await client
+        .publish({
+          sourceSessionID: "ses_sender",
+          topic: "notifications.role.reviewer",
+          message: "hi",
+        })
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown as Error
+        );
+      return { calls, error };
+    };
+    const refusal = "the retry was refused: no holder for role reviewer (reason: unclaimed)";
+
+    const answered = await publish(async () =>
+      Response.json({ error: maybe, code: "maybe_stored" }, { status: 503 })
+    );
+    expect(answered.calls).toBe(2);
+    expect(answered.error).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
+    expect(answered.error?.message).toBe(`${maybe}; ${refusal}`);
+    expect(lastAnswerOf(answered.error)).toMatchObject({
+      reason: "unclaimed",
+      details: { status: 404 },
+    });
+
+    const unanswered = await publish(async () => {
+      throw new DOMException("the listener did not answer", "TimeoutError");
+    });
+    expect(unanswered.calls).toBe(2);
+    expect(unanswered.error).toBeInstanceOf(EnvoyUnansweredError);
+    expect(unanswered.error?.message).toEndWith(`; ${refusal}`);
+
+    const control = await publish(async () => refused());
+    expect(control.calls).toBe(1);
+    expect(control.error).toMatchObject({ reason: "unclaimed", details: { status: 404 } });
+    expect(control.error?.message).toBe("no holder for role reviewer (reason: unclaimed)");
+  });
+
+  describe("a publish that may be stored keeps that answer when its retry ends in", () => {
+    const maybe = "envoy: the message bus did not answer: the stream may hold the message";
+    const answer = (status: number, body: Record<string, unknown>) => () =>
+      Response.json(body, { status });
+    const retries: {
+      name: string;
+      retry: () => Response;
+      ends: string;
+      answered?: Record<string, unknown>;
+    }[] = [
+      {
+        name: "404",
+        retry: answer(404, { error: "no holder for role reviewer", reason: "unclaimed" }),
+        ends: "the retry was refused: no holder for role reviewer",
+        answered: { reason: "unclaimed", details: { status: 404 } },
+      },
+      {
+        name: "408",
+        retry: answer(408, { error: "upstream request timeout" }),
+        ends: "the retry failed: upstream request timeout",
+        answered: { details: { status: 408 } },
+      },
+      {
+        name: "429",
+        retry: answer(429, { error: "too many messages", reason: "sender_rate_limited" }),
+        ends: "the retry was refused: too many messages",
+        answered: { reason: "sender_rate_limited", details: { status: 429 } },
+      },
+      {
+        name: "500",
+        retry: answer(500, { error: "internal error" }),
+        ends: "the retry failed: internal error",
+        answered: { details: { status: 500 } },
+      },
+      {
+        name: "503 not sent",
+        retry: notSent,
+        ends: `the retry failed: ${NOT_SENT_ERROR}`,
+        answered: { notSent: false, details: { status: 503 } },
+      },
+      {
+        name: "504 delivery_failed",
+        retry: answer(504, {
+          error: "role reviewer: event e1 was not stored for its holder ses_a within 4s",
+          reason: "delivery_failed",
+        }),
+        ends: "the retry failed: role reviewer: event e1 was not stored for its holder ses_a within 4s",
+        answered: { reason: "delivery_failed", details: { status: 504 } },
+      },
+      {
+        name: "no answer in time",
+        retry: () => {
+          throw new DOMException("The operation timed out.", "TimeoutError");
+        },
+        ends: "the retry failed: ",
+      },
+      {
+        name: "never reached",
+        retry: () => {
+          throw Object.assign(new TypeError("Unable to connect."), { code: "ECONNREFUSED" });
+        },
+        ends: "the retry failed: ",
+      },
+    ];
+    test.each(retries)("$name", async ({ retry, ends, answered }) => {
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: (async () => {
+          calls += 1;
+          return calls === 1 ? answer(503, { error: maybe, code: "maybe_stored" })() : retry();
+        }) as unknown as typeof fetch,
+      });
+      const error = await client
+        .publish({
+          sourceSessionID: "ses_sender",
+          topic: "notifications.role.reviewer",
+          message: "hi",
+        })
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown as Error
+        );
+      expect(calls).toBe(2);
+      expect(error).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
+      expect(error?.message).toStartWith(`${maybe}; ${ends}`);
+      expect(mayHaveReachedListener(error)).toBe(true);
+      expect(lastAnswerOf(error)).toMatchObject(answered ?? { code: "maybe_stored" });
+    });
+  });
+
+  describe("a publish refused by a full stream whose retry may be stored reports the retry when it ends in", () => {
+    const full = "envoy: the message bus refused the message because its stream is full";
+    const maybe = "envoy: the message bus did not answer: the stream may hold the message";
+    const publish = async (retry: () => Response) => {
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: (async () => {
+          calls += 1;
+          return calls === 1 ? Response.json({ error: full }, { status: 503 }) : retry();
+        }) as unknown as typeof fetch,
+      });
+      const error = await client
+        .publish({ sourceSessionID: "ses_sender", topic: "notifications.team.x", message: "hi" })
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown as Error
+        );
+      expect(calls).toBe(2);
+      return error;
+    };
+
+    test("503 maybe_stored", async () => {
+      const error = await publish(() =>
+        Response.json({ error: maybe, code: "maybe_stored" }, { status: 503 })
+      );
+      expect(error).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
+      expect(error?.message).toStartWith(maybe);
+    });
+
+    test("no answer in time", async () => {
+      const error = await publish(() => {
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      });
+      expect(error).toBeInstanceOf(EnvoyUnansweredError);
+      expect(mayHaveReachedListener(error)).toBe(true);
+    });
+
+    test("control: a full stream again, where the first answer stands", async () => {
+      const error = await publish(() =>
+        Response.json({ error: `${full}: again` }, { status: 503 })
+      );
+      expect((error as EnvoyApiError).code).toBeUndefined();
+      expect(error?.message).toBe(`${full}; the retry failed: ${full}: again`);
+    });
+  });
+
+  test("a publish whose retry never reaches the listener keeps the answer that it may be stored", async () => {
+    const maybe = "envoy: the message bus did not answer: the stream may hold the message";
+    const mintFailure = "the broker did not answer";
+    const failures: Record<string, { retry: () => Response; mintFails: boolean; ends: string }> = {
+      "a credential that cannot be renewed, answered 401 without it": {
+        retry: () => Response.json({ error: "unauthorized" }, { status: 401 }),
+        mintFails: true,
+        ends: "answered 401, and this machine's Envoy credential could not be minted",
+      },
+      "a connection that is refused": {
+        retry: () => {
+          throw Object.assign(new TypeError("Unable to connect."), { code: "ECONNREFUSED" });
+        },
+        mintFails: false,
+        ends: "got no answer: ECONNREFUSED",
+      },
+    };
+    for (const [name, failure] of Object.entries(failures)) {
+      let calls = 0;
+      let minted = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        credential: {
+          ...bearerCredential("listener-token"),
+          headers: () => {
+            minted += 1;
+            if (minted > 1 && failure.mintFails) throw new Error(mintFailure);
+            return { Authorization: "Bearer listener-token" };
+          },
+        },
+        fetch: (async () => {
+          calls += 1;
+          return calls === 1
+            ? Response.json({ error: maybe, code: "maybe_stored" }, { status: 503 })
+            : failure.retry();
+        }) as unknown as typeof fetch,
+      });
+      const error = await client
+        .publish({ sourceSessionID: "ses_sender", topic: "notifications.team.x", message: "hi" })
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown as Error
+        );
+      expect(calls, name).toBe(2);
+      expect(error, name).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
+      expect(error?.message, name).toStartWith(`${maybe}; the retry failed: `);
+      expect(error?.message, name).toContain(failure.ends);
+      for (let at: unknown = error; at instanceof Error; at = at.cause)
+        expect(at.message, name).not.toContain(mintFailure);
+    }
   });
 
   test("a send not sent after a 408 is sent again and stays unconfirmed: the 408 may have stored it", async () => {
@@ -3280,9 +3705,9 @@ describe("EnvoyClient", () => {
   });
 
   test("sends no Authorization header without a token, whatever ENVOY_TOKEN says", async () => {
-    const previous = process.env.ENVOY_TOKEN;
+    const previous = process.env["ENVOY_TOKEN"];
     const environmentToken = fixtureSecret("envoy");
-    process.env.ENVOY_TOKEN = environmentToken;
+    process.env["ENVOY_TOKEN"] = environmentToken;
     try {
       const recorded = recordFetch([new Response(null, { status: 200 })]);
       const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
@@ -3291,15 +3716,15 @@ describe("EnvoyClient", () => {
 
       expect(recorded.requests[0]?.headers.has("Authorization")).toBe(false);
     } finally {
-      if (previous === undefined) delete process.env.ENVOY_TOKEN;
-      else process.env.ENVOY_TOKEN = previous;
+      if (previous === undefined) delete process.env["ENVOY_TOKEN"];
+      else process.env["ENVOY_TOKEN"] = previous;
     }
   });
 
   test("a credential this machine could not mint leaves a listener that asks for none working", async () => {
     const unmintable: RequestCredential = {
       scheme: "DPoP",
-      headers: () => Promise.reject(new Error("the secrets broker did not answer")),
+      headers: () => Promise.reject(new LoggableError("the secrets broker did not answer")),
       secret: () => "",
     };
     const open = recordFetch([new Response(null, { status: 200 })]);
@@ -3336,7 +3761,7 @@ describe("EnvoyClient", () => {
     async (_, baseUrl, secret) => {
       const unmintable: RequestCredential = {
         scheme: "DPoP",
-        headers: () => Promise.reject(new Error("the secrets broker did not answer")),
+        headers: () => Promise.reject(new LoggableError("the secrets broker did not answer")),
         secret: () => "",
       };
       const refused = recordFetch([new Response("no such route", { status: 404 })]);
@@ -3459,6 +3884,7 @@ describe("EnvoyClient", () => {
         driving: false,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
         fenced: () => fenced,
       })
       .catch((error: unknown) => error);
@@ -3466,7 +3892,7 @@ describe("EnvoyClient", () => {
     expect(failure).toBeInstanceOf(EnvoyUnansweredError);
   });
 
-  test("a call whose first attempt got no answer and whose last was not sent throws EnvoyUnansweredError", async () => {
+  test("a call whose first attempt got no answer and whose last had no credential throws an error of its own name, which may have reached the listener", async () => {
     let minted = 0;
     const credential: RequestCredential = {
       ...bearerCredential("listener-token"),
@@ -3490,7 +3916,7 @@ describe("EnvoyClient", () => {
         (error: unknown) => error
       );
     expect(minted).toBe(2);
-    expect(failure).toBeInstanceOf(EnvoyUnansweredError);
+    expect(failure).toHaveProperty("name", "EnvoyCredentialError");
     expect(mayHaveReachedListener(failure)).toBe(true);
   });
 
@@ -3662,6 +4088,31 @@ describe("EnvoyClient", () => {
     expect(retryDraw).toHaveBeenCalledTimes(draws.length);
   });
 
+  test("waits the retry delay its configuration names", async () => {
+    jest.useFakeTimers();
+    const attempts: number[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      retryDelayMs: 40,
+      retryDraw: () => 1,
+      fetch: async () => {
+        attempts.push(Date.now());
+        return new Response(attempts.length === 1 ? "down" : "ok", {
+          status: attempts.length === 1 ? 503 : 200,
+        });
+      },
+    });
+    const call = client.unsubscribe({ sessionID: "ses_sender", topics: [] });
+    await turn();
+    jest.advanceTimersByTime(39);
+    await turn();
+    expect(attempts).toHaveLength(1);
+    jest.advanceTimersByTime(1);
+    await turn();
+    expect(attempts).toHaveLength(2);
+    await call;
+  });
+
   test("gives up a call at the deadline its configuration names", async () => {
     jest.useFakeTimers();
     const attempts: AbortSignal[] = [];
@@ -3700,6 +4151,491 @@ describe("EnvoyClient", () => {
     await turn();
     expect(aborted()).toEqual([true, true]);
     expect(failure).toBeInstanceOf(Error);
+  });
+});
+
+describe("the subscribes and unsubscribes of one session", () => {
+  const SESSION = "ses_queued";
+  const TOPIC = "notifications.github.acme.widgets.pr.7";
+  const OTHER_TOPIC = "notifications.github.acme.widgets.pr.8";
+
+  type Arrival = {
+    readonly call: string;
+    readonly session: string;
+    readonly topics: readonly string[];
+    readonly isOver: () => boolean;
+    readonly answer: (refusal?: Response) => void;
+  };
+
+  const heldListener = (registered: readonly string[] = []) => {
+    const arrivals: Arrival[] = [];
+    const row = new Set(registered);
+    const fetch: EnvoyFetch = (input, init) => {
+      const { promise, resolve, reject } = Promise.withResolvers<Response>();
+      const call = new URL(String(input)).pathname.slice("/v1/interests/".length);
+      const body = JSON.parse(String(init?.body)) as {
+        readonly session_id: string;
+        readonly topics: readonly string[];
+      };
+      let isOver = false;
+      init?.signal?.addEventListener(
+        "abort",
+        () => {
+          isOver = true;
+          reject(init.signal?.reason);
+        },
+        { once: true }
+      );
+      arrivals.push({
+        call,
+        session: body.session_id,
+        topics: body.topics,
+        isOver: () => isOver,
+        answer: (refusal) => {
+          isOver = true;
+          if (refusal !== undefined) {
+            resolve(refusal);
+            return;
+          }
+          for (const topic of body.topics) {
+            if (call === "subscribe") row.add(topic);
+            else row.delete(topic);
+          }
+          resolve(
+            Response.json({
+              session_id: body.session_id,
+              machine_id: "host-a",
+              dir: "/work",
+              topics: [...row],
+              delivery: consumerDelivery(body.session_id),
+            })
+          );
+        },
+      });
+      return promise;
+    };
+    return {
+      arrivals,
+      row,
+      fetch,
+      calls: () => arrivals.map(({ call, session }) => `${call} ${session}`),
+    };
+  };
+
+  const clientOn = (fetch: EnvoyFetch) =>
+    createEnvoyClient({ baseUrl: "http://listener", fetch, retryDraw: () => 1 });
+
+  const registration = (topics: readonly string[], sessionID = SESSION): SubscribeInput => ({
+    sessionID,
+    directory: "/work",
+    topics,
+    port: 0,
+    title: "",
+    driving: false,
+    delivery: { consumer: true, epoch: "epoch-1" },
+    plugin: PLUGIN,
+    transcriptSources: { kind: "none" },
+  });
+
+  const failureOf = (call: Promise<unknown>): Promise<unknown> =>
+    call.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+  const pass = async (ms: number): Promise<void> => {
+    jest.advanceTimersByTime(ms);
+    await turn();
+  };
+
+  const passSilentCall = async (): Promise<void> => {
+    await pass(LISTENER_CALL_TIMEOUT_MS);
+    await pass(LISTENER_CALL_RETRY_DELAY_MS);
+    await pass(LISTENER_CALL_TIMEOUT_MS);
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  test.each([
+    { first: "subscribe", newer: "unsubscribe", registered: [], left: [] },
+    { first: "unsubscribe", newer: "subscribe", registered: [TOPIC], left: [TOPIC] },
+  ] as const)(
+    "a slow $first and a newer $newer of its topic take effect in the order the host asked for",
+    async ({ first, newer, registered, left }) => {
+      const listener = heldListener(registered);
+      const client = clientOn(listener.fetch);
+      const send = {
+        subscribe: () => client.subscribe(registration([TOPIC])),
+        unsubscribe: () => client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] }),
+      };
+      let isOpen = true;
+      void Promise.all([send[first](), send[newer]()]).then(() => {
+        isOpen = false;
+      });
+
+      await turnsUntil("both calls to be answered, the newest on the wire first", () => !isOpen, {
+        each: () =>
+          listener.arrivals
+            .filter(({ isOver }) => !isOver())
+            .at(-1)
+            ?.answer(),
+      });
+
+      expect({ calls: listener.calls(), row: [...listener.row] }).toEqual({
+        calls: [`${first} ${SESSION}`, `${newer} ${SESSION}`],
+        row: [...left],
+      });
+    }
+  );
+
+  test.each([
+    ["no try is lost", [200], 0],
+    ["the first try gets no answer and the second one does", ["reset", 200], 1],
+    ["the first try gets a 503 and the second one a 200", [503, 200], 1],
+    ["the listener refuses the first try", [400], 0],
+  ] as const)(
+    "a subscribe tells its caller of each try that may still arrive: %s",
+    async (_case, answers, lost) => {
+      const left = [...answers];
+      let told = 0;
+      const client = clientOn((async () => {
+        const answer = left.shift();
+        if (answer === "reset") throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+        return Response.json(
+          { session_id: SESSION, machine_id: "host-a", dir: "/work", topics: [TOPIC] },
+          { status: answer ?? 500 }
+        );
+      }) as EnvoyFetch);
+      const ended = failureOf(
+        client.subscribe({
+          ...registration([TOPIC]),
+          onUnanswered: () => {
+            told += 1;
+          },
+        })
+      );
+      await pass(0);
+      await pass(LISTENER_CALL_RETRY_DELAY_MS);
+      await ended;
+
+      expect({ told, left }).toEqual({ told: lost, left: [] });
+    }
+  );
+
+  test("a heartbeat, a person's removal and a subagent's call behind a silent call go out one by one once it is given up", async () => {
+    const listener = heldListener([TOPIC]);
+    const client = clientOn(listener.fetch);
+    const subagent = taskSubagentAddress(SESSION, "child");
+    if (subagent === undefined) throw new Error("the subagent has no address");
+
+    const silent = failureOf(client.subscribe(registration([TOPIC])));
+    const behind = Promise.all([
+      client.subscribe(registration([TOPIC])),
+      client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] }),
+      client.subscribe(registration([OTHER_TOPIC], subagent)),
+    ]);
+    await pass(LISTENER_CALL_TIMEOUT_MS);
+    await pass(LISTENER_CALL_RETRY_DELAY_MS);
+    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
+    expect(listener.calls()).toEqual([`subscribe ${SESSION}`, `subscribe ${SESSION}`]);
+
+    await pass(1);
+    for (const sent of [3, 4, 5]) {
+      expect(listener.arrivals).toHaveLength(sent);
+      listener.arrivals[sent - 1]?.answer();
+      await turn();
+    }
+    await behind;
+
+    expect(await silent).toBeInstanceOf(EnvoyUnansweredError);
+    expect(listener.calls().slice(2)).toEqual([
+      `subscribe ${SESSION}`,
+      `unsubscribe ${SESSION}`,
+      `subscribe ${subagent}`,
+    ]);
+    expect([...listener.row]).toEqual([OTHER_TOPIC]);
+  });
+
+  test("a call behind one silent call has its full time: two tries, each to its last millisecond", async () => {
+    const listener = heldListener();
+    const client = clientOn(listener.fetch);
+
+    const silent = failureOf(client.unsubscribe({ sessionID: SESSION, topics: [OTHER_TOPIC] }));
+    const follow = Promise.allSettled([client.subscribe(registration([TOPIC]))]);
+    await passSilentCall();
+    expect(listener.calls()).toEqual([
+      `unsubscribe ${SESSION}`,
+      `unsubscribe ${SESSION}`,
+      `subscribe ${SESSION}`,
+    ]);
+    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
+    expect(listener.arrivals[2]?.isOver()).toBe(false);
+    await pass(1);
+    expect(listener.arrivals[2]?.isOver()).toBe(true);
+    await pass(LISTENER_CALL_RETRY_DELAY_MS);
+    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
+    expect(listener.arrivals[3]?.isOver()).toBe(false);
+    listener.arrivals[3]?.answer();
+
+    expect(await follow).toMatchObject([{ status: "fulfilled", value: { topics: [TOPIC] } }]);
+    expect(await silent).toBeInstanceOf(EnvoyUnansweredError);
+  });
+
+  test("a call whose wait ends first is not sent and says that nothing reached the listener, and the call after it still waits for the one on the wire", async () => {
+    const listener = heldListener();
+    const client = clientOn(listener.fetch);
+
+    const silent = [
+      failureOf(client.subscribe(registration([TOPIC]))),
+      failureOf(client.subscribe(registration([TOPIC]))),
+    ];
+    let failure: unknown;
+    void client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] }).catch((error: unknown) => {
+      failure = error;
+    });
+    await passSilentCall();
+    const last = client.subscribe(registration([OTHER_TOPIC]));
+    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
+    expect(failure).toBeUndefined();
+
+    await pass(1);
+    expect(failure).toBeInstanceOf(EnvoyUnreachedError);
+    expect(mayHaveReachedListener(failure)).toBe(false);
+    expect((failure as Error).message).toBe(
+      "POST http://listener/v1/interests/unsubscribe was not sent: this session's earlier calls to the listener were not over after 15250 ms"
+    );
+
+    await pass(LISTENER_CALL_RETRY_DELAY_MS);
+    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
+    expect(listener.arrivals).toHaveLength(4);
+    await pass(1);
+    expect(listener.arrivals).toHaveLength(5);
+    listener.arrivals[4]?.answer();
+
+    expect((await last).topics).toEqual([OTHER_TOPIC]);
+    expect(listener.calls()).toEqual(Array.from({ length: 5 }, () => `subscribe ${SESSION}`));
+    for (const call of silent) expect(await call).toBeInstanceOf(EnvoyUnansweredError);
+  });
+
+  test("unsubscribes that stand side by side go out together, and a subscribe behind them once the last one is answered", async () => {
+    const listener = heldListener([TOPIC, OTHER_TOPIC]);
+    const client = clientOn(listener.fetch);
+
+    const removals = [TOPIC, OTHER_TOPIC].map((topic) =>
+      client.unsubscribe({ sessionID: SESSION, topics: [topic] })
+    );
+    const follow = client.subscribe(registration([TOPIC]));
+    await turn();
+    expect(listener.calls()).toEqual([`unsubscribe ${SESSION}`, `unsubscribe ${SESSION}`]);
+
+    listener.arrivals[1]?.answer();
+    await removals[1];
+    await turn();
+    expect(listener.arrivals).toHaveLength(2);
+    listener.arrivals[0]?.answer();
+    await removals[0];
+    await turn();
+    expect(listener.calls().slice(2)).toEqual([`subscribe ${SESSION}`]);
+    listener.arrivals[2]?.answer();
+
+    await follow;
+    expect([...listener.row]).toEqual([TOPIC]);
+  });
+
+  test("an unsubscribe asked for while a subscribe waits goes out after it, though only an unsubscribe is on the wire", async () => {
+    const listener = heldListener([TOPIC, OTHER_TOPIC]);
+    const client = clientOn(listener.fetch);
+
+    const calls = Promise.all([
+      client.unsubscribe({ sessionID: SESSION, topics: [OTHER_TOPIC] }),
+      client.subscribe(registration([TOPIC])),
+      client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] }),
+    ]);
+    for (const sent of [1, 2, 3]) {
+      await turn();
+      expect(listener.arrivals).toHaveLength(sent);
+      listener.arrivals[sent - 1]?.answer();
+    }
+    await calls;
+
+    expect(listener.calls()).toEqual([
+      `unsubscribe ${SESSION}`,
+      `subscribe ${SESSION}`,
+      `unsubscribe ${SESSION}`,
+    ]);
+    expect([...listener.row]).toEqual([]);
+  });
+
+  test("a subscribe behind several calls has one bound for its whole wait, and once it gives up the unsubscribe behind it goes out beside the open one", async () => {
+    const listener = heldListener();
+    const client = clientOn(listener.fetch);
+    const remove = (topic: string) => client.unsubscribe({ sessionID: SESSION, topics: [topic] });
+    let failure: unknown;
+
+    void failureOf(client.subscribe(registration([])));
+    const answered = remove(TOPIC);
+    void failureOf(remove(TOPIC));
+    void client.subscribe(registration([TOPIC])).catch((error: unknown) => {
+      failure = error;
+    });
+    await passSilentCall();
+    expect(listener.calls().slice(2)).toEqual([`unsubscribe ${SESSION}`, `unsubscribe ${SESSION}`]);
+    listener.arrivals[2]?.answer();
+    await answered;
+
+    const last = remove(OTHER_TOPIC);
+    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
+    expect({ failure, sent: listener.arrivals.length }).toEqual({ failure: undefined, sent: 4 });
+    await pass(1);
+    expect(failure).toBeInstanceOf(EnvoyUnreachedError);
+    expect(listener.arrivals[4]?.topics).toEqual([OTHER_TOPIC]);
+    listener.arrivals[4]?.answer();
+
+    await last;
+    expect(listener.calls().slice(2)).toEqual(
+      Array.from({ length: 3 }, () => `unsubscribe ${SESSION}`)
+    );
+  });
+
+  test("an unsubscribe whose wait ends leaves the one behind it waiting for the subscribe on the wire", async () => {
+    const listener = heldListener([TOPIC]);
+    const client = clientOn(listener.fetch);
+    const remove = () => client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] });
+
+    void failureOf(client.subscribe(registration([TOPIC])));
+    void failureOf(client.subscribe(registration([TOPIC])));
+    const first = failureOf(remove());
+    await passSilentCall();
+    const second = remove();
+    await pass(LISTENER_CALL_TIMEOUT_MS);
+    expect(await first).toBeInstanceOf(EnvoyUnreachedError);
+    await pass(LISTENER_CALL_RETRY_DELAY_MS);
+    expect(listener.calls()).toEqual(Array.from({ length: 4 }, () => `subscribe ${SESSION}`));
+
+    listener.arrivals[3]?.answer();
+    await turn();
+    expect(listener.calls().slice(4)).toEqual([`unsubscribe ${SESSION}`]);
+    listener.arrivals[4]?.answer();
+    await second;
+    expect([...listener.row]).toEqual([]);
+  });
+
+  test("the call behind a refused one goes out at once", async () => {
+    const listener = heldListener([TOPIC]);
+    const client = clientOn(listener.fetch);
+
+    const refused = failureOf(client.subscribe(registration([OTHER_TOPIC])));
+    const removal = client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] });
+    await turn();
+    expect(listener.calls()).toEqual([`subscribe ${SESSION}`]);
+    listener.arrivals[0]?.answer(Response.json({ error: "no" }, { status: 403 }));
+    await turn();
+    expect(listener.calls()).toEqual([`subscribe ${SESSION}`, `unsubscribe ${SESSION}`]);
+    listener.arrivals[1]?.answer();
+
+    await removal;
+    expect(await refused).toBeInstanceOf(EnvoyApiError);
+    expect([...listener.row]).toEqual([]);
+  });
+
+  test("two sessions do not wait for each other", async () => {
+    const listener = heldListener();
+    const client = clientOn(listener.fetch);
+
+    void failureOf(client.subscribe(registration([TOPIC])));
+    const other = client.subscribe(registration([OTHER_TOPIC], "ses_other"));
+    await turn();
+    expect(listener.calls()).toEqual([`subscribe ${SESSION}`, "subscribe ses_other"]);
+    listener.arrivals[1]?.answer();
+
+    expect((await other).session_id).toBe("ses_other");
+  });
+
+  test("two clients that send through one fetch keep one order for a session", async () => {
+    const listener = heldListener();
+    const earlier = clientOn(listener.fetch);
+    const later = clientOn(listener.fetch);
+
+    const follow = earlier.subscribe(registration([TOPIC]));
+    const removal = later.unsubscribe({ sessionID: SESSION, topics: [TOPIC] });
+    await turn();
+    expect(listener.calls()).toEqual([`subscribe ${SESSION}`]);
+    listener.arrivals[0]?.answer();
+    await follow;
+    await turn();
+    listener.arrivals[1]?.answer();
+
+    await removal;
+    expect([...listener.row]).toEqual([]);
+  });
+
+  test("a client with a fetch of its own, as a client of another process has, does not wait", async () => {
+    const first = heldListener();
+    const second = heldListener();
+
+    void failureOf(clientOn(first.fetch).subscribe(registration([TOPIC])));
+    const follow = clientOn(second.fetch).subscribe(registration([TOPIC]));
+    await turn();
+    expect(second.calls()).toEqual([`subscribe ${SESSION}`]);
+    second.arrivals[0]?.answer();
+
+    expect((await follow).topics).toEqual([TOPIC]);
+  });
+
+  test("a registration whose fence closes while it waits is not sent", async () => {
+    const listener = heldListener([TOPIC]);
+    const client = clientOn(listener.fetch);
+    let isFenced = false;
+
+    const removal = client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] });
+    let failure: unknown;
+    void client
+      .subscribe({ ...registration([TOPIC]), fenced: () => isFenced })
+      .catch((error: unknown) => {
+        failure = error;
+      });
+    isFenced = true;
+    listener.arrivals[0]?.answer();
+    await removal;
+    await turn();
+
+    expect(listener.calls()).toEqual([`unsubscribe ${SESSION}`]);
+    expect(failure).toBeInstanceOf(EnvoyStoppingError);
+  });
+
+  test("a call that waited sends the topics the host named when it asked", async () => {
+    const listener = heldListener();
+    const client = clientOn(listener.fetch);
+    const followed = [TOPIC];
+    const removed = [OTHER_TOPIC];
+    const shortRegistryKeys = new Map([[OTHER_TOPIC, "github.acme.widgets.pr.8"]]);
+
+    const unsubscribe = { sessionID: SESSION, topics: removed };
+    const calls = Promise.all([
+      client.subscribe(registration([])),
+      client.subscribe(registration(followed)),
+      client.subscribe({ ...registration(followed), exactTopics: true }),
+      client.unsubscribe({ ...unsubscribe, shortRegistryKeys }),
+      client.unsubscribe({ ...unsubscribe, exactTopics: true }),
+    ]);
+    followed.push(OTHER_TOPIC);
+    removed.push(TOPIC);
+    shortRegistryKeys.clear();
+    for (const sent of [1, 2, 3, 4, 5]) {
+      await turnsUntil(`call ${sent} to go out`, () => listener.arrivals.length >= sent);
+      listener.arrivals[sent - 1]?.answer();
+    }
+    await calls;
+
+    expect(listener.arrivals.map(({ topics }) => topics)).toEqual([
+      [],
+      [TOPIC],
+      [TOPIC],
+      [OTHER_TOPIC, "github.acme.widgets.pr.8"],
+      [OTHER_TOPIC],
+    ]);
   });
 });
 
@@ -3772,6 +4708,28 @@ describe("a listener answer that redirects to another origin", () => {
       }
     }
   });
+});
+
+test("a session that the listener removed just before its kept connection broke is not reported as refused", async () => {
+  const listener = await spendsEachProof(2, {});
+  const client = createEnvoyClient({
+    baseUrl: listener.url,
+    fetch,
+    credential: newProofEachTime(),
+    retryDelayMs: 1,
+  });
+  await client.unregisterSession({ sessionID: "ses_first" });
+  const failure = await client.unregisterSession({ sessionID: "ses_closed" }).then(
+    () => undefined,
+    (error: unknown) => error
+  );
+  expect(failure).toBeUndefined();
+  const request = "DELETE /v1/sessions/ses_closed";
+  expect(listener.taken).toMatchObject([
+    { request: "DELETE /v1/sessions/ses_first", proof: "proof-1", outcome: "answered" },
+    { request, proof: "proof-2", outcome: "cut" },
+    { request, proof: "proof-3", outcome: "answered" },
+  ]);
 });
 
 describe("newClientInstanceID", () => {
@@ -4113,7 +5071,7 @@ describe("an envelope that carries the role field", () => {
     });
   });
 
-  test("subscriptionRemovedTopics (dispatch-subscribe.ts): a removal frame with the field names the topics it names without it", () => {
+  test("subscriptionRemoval (dispatch-subscribe.ts): a removal frame with the field names the topics it names without it", () => {
     const removal = {
       ...withoutRole,
       source: "dispatch",
@@ -4128,10 +5086,10 @@ describe("an envelope that carries the role field", () => {
         },
       }),
     };
-    const before = subscriptionRemovedTopics(JSON.stringify(removal), SESSION);
+    const before = subscriptionRemoval(JSON.stringify(removal), SESSION);
 
-    expect(before).toEqual(["notifications.dispatch.issue.DSP-1.>"]);
-    expect(subscriptionRemovedTopics(JSON.stringify({ ...removal, role: ROLE }), SESSION)).toEqual(
+    expect(before?.topics).toEqual(["notifications.dispatch.issue.DSP-1.>"]);
+    expect(subscriptionRemoval(JSON.stringify({ ...removal, role: ROLE }), SESSION)).toEqual(
       before
     );
   });
@@ -4189,7 +5147,7 @@ describe("an envelope or a role answer that carries the holder epoch", () => {
 
     expect(after.content).toBe(before.content);
     expect(before.content).toContain("unrecognised: issued_at");
-    expect((after.envelope as Record<string, unknown> | undefined)?.holder_epoch).toBe(EPOCH);
+    expect((after.envelope as Record<string, unknown> | undefined)?.["holder_epoch"]).toBe(EPOCH);
   });
 
   test("getRole (transport.ts, RoleWireSchema): a 200 that names the holder's epoch and its claim's claimed_at reads as the 200 without them", async () => {
@@ -4213,7 +5171,7 @@ describe("an envelope or a role answer that carries the holder epoch", () => {
     ).toEqual(await read(answer));
   });
 
-  test("setRole (transport.ts, RoleSetWireSchema and RoleHeldWireSchema): a grant's 200 and a held role's 409 that carry the epoch read as without it", async () => {
+  test("setRole (transport.ts, RoleSetWireSchema and RoleHeldWireSchema): a grant's 200 that carries the epoch adds only that, and a held role's 409 that carries it reads as without it", async () => {
     const granted = {
       session_id: "ses_sender",
       machine_id: "host-a",
@@ -4231,11 +5189,39 @@ describe("an envelope or a role answer that carries the holder epoch", () => {
       return client.setRole({ sessionID: "ses_sender", role: "controller", soft: true });
     };
 
-    expect(await claim(jsonResponse({ ...granted, holder_epoch: EPOCH }))).toEqual(
-      await claim(jsonResponse(granted))
-    );
+    const plain: object = await claim(jsonResponse(granted));
+    expect(plain).not.toHaveProperty("holderEpoch");
+    const numbered: object = await claim(jsonResponse({ ...granted, holder_epoch: EPOCH }));
+    expect(numbered).toEqual({
+      ...plain,
+      holderEpoch: EPOCH,
+    });
     expect(await claim(Response.json({ ...held, holder_epoch: EPOCH }, { status: 409 }))).toEqual(
       await claim(Response.json(held, { status: 409 }))
     );
   });
+});
+
+test("a native-free listener list warns that missing sessions can still be live", async () => {
+  let sessions: readonly SessionInfo[] = [];
+  const listener = { listSessions: async () => sessions };
+  const nativeSession = (session: SessionInfo) => session.delivery === "native";
+  const empty = await listTransportSessions(listener, nativeSession);
+  expect(empty.sessions).toEqual([]);
+  expect(empty.notice).toContain("missing");
+  const native: SessionInfo = {
+    session_id: "ses_elsewhere",
+    machine_id: "example",
+    dir: "/work",
+    port: 0,
+    title: "example",
+    topics: [],
+    roles: [],
+    capabilities: [],
+    self_subscribed: false,
+    state: "live",
+    delivery: "native",
+  };
+  sessions = [native];
+  expect(await listTransportSessions(listener, nativeSession)).toEqual({ sessions });
 });

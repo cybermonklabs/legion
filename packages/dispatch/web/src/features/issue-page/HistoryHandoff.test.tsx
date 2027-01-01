@@ -1,17 +1,16 @@
 import { afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from "bun:test";
+import type { DisplayTree, HandoffSummary, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
 import { api } from "../../api/client";
-import type { DisplayTree, HandoffSummary, IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import capturedBodies from "./fixtures/handoff-bodies.json";
 import { useHandoffFold } from "./HistoryHandoff";
@@ -421,6 +420,20 @@ describe("a handoff's values are drawn as lists and keys", () => {
       await showHandoffs(drawn.near);
       expect(drawn.bodies, "opening the handoff again read its body again").toHaveBeenCalledTimes(
         1
+      );
+    } finally {
+      drawn.unmount();
+    }
+  });
+
+  test("H10: the fold control is a shared button in the page's palette", async () => {
+    const drawn = await drawBody({ summary: "First pass" });
+    try {
+      const toggle = screen.getByRole("button", { name: CONTROL_LABELS.hide_fields });
+      expect(toggle).toHaveAttribute("data-palette", "page");
+      expect(toggle).toHaveAttribute("data-design-focus");
+      expect(toggle.className, "the control keeps a look of its own").not.toContain(
+        "dispatch-inline-link"
       );
     } finally {
       drawn.unmount();

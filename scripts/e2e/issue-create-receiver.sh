@@ -94,7 +94,7 @@ if [ -z "$broker_bin" ]; then
   broker_bin=$work/bin/broker
   go -C "$root/packages/envoy" build -buildvcs=false -o "$broker_bin" ./cmd/cipherd
 else broker_bin=$(absolute_binary "$broker_bin"); fi
-go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "$work/bin/receiver.test" ./cmd/dispatch
+go -C "$root/packages/envoy" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e,testhooks -o "$work/bin/receiver.test" ./cmd/dispatch
 
 run_case() {
   local label=$1 binary=$2 broker=${3:-$broker_bin}
@@ -224,5 +224,5 @@ for control in v1-only owner unknown-off no-person backfill other-project pod-na
   grep -F -- '--- FAIL: TestIssueCreateReceiverLive' "$evidence/$control.log" >/dev/null || fail 'no actual receiver test failed'
   printf 'ok control-%s: %s\n' "$control" "$assertion"
 done
-printf 'Control (a) is literal v1-handler-only: v2 exposes it; the actual CLI uses v1 and remains refused.\n'
+printf 'Control (a) is literal v1-handler-only: v2 exposes it, and so does the actual CLI, which creates on v2.\n'
 run_end

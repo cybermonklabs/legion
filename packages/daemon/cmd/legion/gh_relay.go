@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -48,13 +47,15 @@ func ghRoutedEnviron(environ []string) []string {
 }
 
 type ghRelays struct {
-	stderr io.Writer
-	cache  *ghRelayCache
-	call   *ghCallRecord
-	writes *ghKeyedWrites
+	stderr  io.Writer
+	cache   *ghRelayCache
+	call    *ghCallRecord
+	writes  *ghKeyedWrites
+	configs ghConfigs
 
 	mu       sync.Mutex
 	dir      string
+	helpDir  string
 	children []*ghRelay
 	closed   bool
 	failures []string
@@ -67,6 +68,8 @@ type ghRelay struct {
 	configDir string
 	socket    string
 	transport *http.Transport
+	roots     func() *x509.CertPool
+	trusted   sync.Once
 	quota     ghRelayQuota
 	server    *http.Server
 	cancel    context.CancelFunc
@@ -89,22 +92,17 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 			return child.environment(), nil
 		}
 	}
-	transport, err := ghRelayTransport(environ)
+	transport, roots, err := ghRelayTransport(environ)
 	if err != nil {
 		return nil, err
 	}
-	if r.dir == "" {
-		if r.dir, err = ghRelayDirectory(); err != nil {
-			return nil, err
-		}
-	}
-	dir := filepath.Join(r.dir, fmt.Sprintf("c%d", len(r.children)))
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	dir, err := r.directory(fmt.Sprintf("c%d", len(r.children)))
+	if err != nil {
 		return nil, err
 	}
 	socket := filepath.Join(dir, "s")
 	routed := envValue(environ, "GH_CONFIG_DIR")
-	if err := ghRelayConfig(dir, routed, socket); err != nil {
+	if err := r.relayConfig(dir, routed, socket); err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
@@ -116,7 +114,7 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	r.call.logSink()
 	child := &ghRelay{owner: r, environ: slices.Clone(environ), kind: kind,
-		configDir: dir, socket: socket, transport: transport, quota: ghRoutedQuota(environ, routed, r.call.sinkRoot, transport), cancel: cancel, done: make(chan struct{})}
+		configDir: dir, socket: socket, transport: transport, roots: roots, quota: ghRoutedQuota(environ, routed, r.call.sinkRoot, transport), cancel: cancel, done: make(chan struct{})}
 	child.server = &http.Server{
 		Handler:     child,
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -143,23 +141,56 @@ func (r *ghRelay) environment() []string {
 		ghRoutedDirVar+"="+envValue(r.environ, "GH_CONFIG_DIR"), "GH_CONFIG_DIR="+r.configDir)
 }
 
+func (r *ghRelays) helpEnviron(environ []string) ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return nil, errors.New("the gh relay is closed")
+	}
+	if r.helpDir == "" {
+		routed := envValue(environ, "GH_CONFIG_DIR")
+		config, err := r.configs.judged(routed)
+		if err != nil {
+			return nil, err
+		}
+		dir, err := r.directory("help")
+		if err != nil {
+			return nil, err
+		}
+		if err := ghCopyConfig(dir, routed, config); err != nil {
+			return nil, err
+		}
+		r.helpDir = dir
+	}
+	return append(slices.Clone(environ), "GH_CONFIG_DIR="+r.helpDir), nil
+}
+
+func (r *ghRelays) directory(name string) (string, error) {
+	if r.dir == "" {
+		dir, err := ghRelayDirectory()
+		if err != nil {
+			return "", err
+		}
+		r.dir = dir
+	}
+	dir := filepath.Join(r.dir, name)
+	return dir, os.Mkdir(dir, 0o700)
+}
+
 func ghRelayDirectory() (string, error) {
 	return os.MkdirTemp("/tmp", "legion-gh-")
 }
 
-func ghRelayConfig(dir, routed, socket string) error {
-	if err := ghConfigShape(routed); err != nil {
-		return err
-	}
-	data, err := ghconfig.ReadRegular(filepath.Join(routed, ghconfig.ConfigFile))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+func (r *ghRelays) relayConfig(dir, routed, socket string) error {
+	data, err := r.configs.judged(routed)
+	if err != nil {
 		return err
 	}
 	var config yaml.Node
 	if err := yaml.Unmarshal(data, &config); err != nil {
 		return errors.New("gh's routed config.yml does not parse as YAML")
 	}
-	if len(config.Content) == 0 || config.Content[0].Tag == "!!null" {
+	if len(config.Content) == 0 {
 		config = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
 	}
 	config.Content[0].Content = append(config.Content[0].Content,
@@ -169,8 +200,14 @@ func ghRelayConfig(dir, routed, socket string) error {
 	if err != nil {
 		return errors.New("gh's routed config.yml cannot be written for the relay")
 	}
-	if err := os.WriteFile(filepath.Join(dir, ghconfig.ConfigFile), encoded, 0o600); err != nil {
-		return err
+	return ghCopyConfig(dir, routed, encoded)
+}
+
+func ghCopyConfig(dir, routed string, config []byte) error {
+	if config != nil {
+		if err := os.WriteFile(filepath.Join(dir, ghconfig.ConfigFile), config, 0o600); err != nil {
+			return err
+		}
 	}
 	absolute, err := filepath.Abs(routed)
 	if err != nil {
@@ -179,7 +216,7 @@ func ghRelayConfig(dir, routed, socket string) error {
 	return os.Symlink(filepath.Join(absolute, ghconfig.HostsFile), filepath.Join(dir, ghconfig.HostsFile))
 }
 
-func ghRelayTransport(environ []string) (*http.Transport, error) {
+func ghRelayTransport(environ []string) (*http.Transport, func() *x509.CertPool, error) {
 	env := clicmd.EnvironmentOf(environ)
 	first := func(upper, lower string) string {
 		if env[upper] != "" {
@@ -191,28 +228,40 @@ func ghRelayTransport(environ []string) (*http.Transport, error) {
 		HTTPProxy: first("HTTP_PROXY", "http_proxy"), HTTPSProxy: first("HTTPS_PROXY", "https_proxy"),
 		NoProxy: first("NO_PROXY", "no_proxy"), CGI: env["REQUEST_METHOD"] != "",
 	}).ProxyFunc()
-	roots := ghRelayRoots()
+	roots := ghRelayRoots
 	if path := env["SSL_CERT_FILE"]; path != "" {
 		pem, err := os.ReadFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("read gh's SSL_CERT_FILE: %w", err)
+			return nil, nil, fmt.Errorf("read gh's SSL_CERT_FILE: %w", err)
 		}
-		if roots == nil {
-			roots = x509.NewCertPool()
-		} else {
-			roots = roots.Clone()
+		if !x509.NewCertPool().AppendCertsFromPEM(pem) {
+			return nil, nil, errors.New("gh's SSL_CERT_FILE holds no certificates")
 		}
-		if !roots.AppendCertsFromPEM(pem) {
-			return nil, errors.New("gh's SSL_CERT_FILE holds no certificates")
+		roots = func() *x509.CertPool {
+			pool := x509.NewCertPool()
+			if system := ghRelayRoots(); system != nil {
+				pool = system.Clone()
+			}
+			pool.AppendCertsFromPEM(pem)
+			return pool
 		}
 	}
 	return &http.Transport{
 		Proxy:           func(request *http.Request) (*url.URL, error) { return proxy(request.URL) },
 		DialContext:     (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSClientConfig: &tls.Config{RootCAs: roots}, ForceAttemptHTTP2: true,
+		TLSClientConfig: &tls.Config{}, ForceAttemptHTTP2: true,
 		MaxIdleConns: 100, IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
 		ExpectContinueTimeout: time.Second, DisableCompression: true,
-	}, nil
+	}, roots, nil
+}
+
+func (r *ghRelay) upstream() *http.Transport {
+	r.trusted.Do(func() {
+		if r.roots != nil {
+			r.transport.TLSClientConfig.RootCAs = r.roots()
+		}
+	})
+	return r.transport
 }
 
 func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {

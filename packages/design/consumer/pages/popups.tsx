@@ -20,6 +20,7 @@ import {
   DialogTitle,
   DialogTrigger,
   Icon,
+  innermostModal,
   Menu,
   MenuItem,
   MenuPopup,
@@ -136,12 +137,33 @@ function Removal() {
   );
 }
 
+function ChangingRows() {
+  const [rows, setRows] = useState(["Read", "Mute", "Last"]);
+  useEffect(() => {
+    const change = (event: Event) => {
+      if (event instanceof CustomEvent) setRows(event.detail);
+    };
+    window.addEventListener("menu-rows", change);
+    return () => window.removeEventListener("menu-rows", change);
+  }, []);
+  return (
+    <Menu>
+      <MenuTrigger>Rows</MenuTrigger>
+      <MenuPopup aria-label="Rows" align="start">
+        {rows.map((row) => (
+          <MenuItem key={row}>{row}</MenuItem>
+        ))}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
 export function Page() {
   const [pageKeys, setPageKeys] = useState(0);
   const [action, setAction] = useState("None");
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if (event.key === "j") setPageKeys((count) => count + 1);
+      if (event.key === "j" && innermostModal() === null) setPageKeys((count) => count + 1);
     };
     document.addEventListener("keydown", shortcut);
     return () => document.removeEventListener("keydown", shortcut);
@@ -220,6 +242,7 @@ export function Page() {
           Notes for the next review
         </TabPanel>
       </Tabs>
+      <ChangingRows />
     </div>
   );
 }

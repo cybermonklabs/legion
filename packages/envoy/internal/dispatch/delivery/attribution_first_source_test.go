@@ -38,6 +38,9 @@ type firstSourcePull struct {
 	headRepo            string
 	baseRepo            string
 	forkDeleted         bool
+	// noRepositoryID answers 0 as GitHub's id of the pull request's repository, which a read takes
+	// as unknown. It is not left out: the fake fills a missing id (fillPullIDs).
+	noRepositoryID bool
 }
 
 func (pull firstSourcePull) headRepository() string {
@@ -81,21 +84,36 @@ func firstSourceURL(number int) string {
 	return "https://github.com/acme/gadgets/pull/" + strconv.Itoa(number)
 }
 
+// firstSourcePullJSON is GitHub's answer for pull request number of acme/gadgets, with its ids: a
+// rename (baseRepo) keeps the repository's id, as GitHub keeps it. A merged answer names its merge
+// commit, as GitHub's does, so the head row a read writes keeps the ids (upsertHeadNewIdentity).
 func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
 	updated := cmp.Or(pull.updated, firstSourceUpdated)
 	answer := map[string]any{
+		"id":     testPullRequestID("acme/gadgets", number),
 		"number": number, "title": pull.title, "body": pull.body, "html_url": firstSourceURL(number),
 		"user": map[string]any{"login": "octocat"}, "state": "open", "merged": pull.merged, "updated_at": updated,
 		"head": map[string]any{
 			"ref": pull.branch, "sha": firstSourceHead(number),
 			"repo": headRepositoryJSON(pull.headRepository()),
 		},
-		"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": pull.baseRepository()}},
+		"base": map[string]any{"ref": "main", "repo": map[string]any{
+			"id": testRepositoryID("acme/gadgets"), "full_name": pull.baseRepository(),
+		}},
+	}
+	if pull.noRepositoryID {
+		answer["base"].(map[string]any)["repo"].(map[string]any)["id"] = 0
 	}
 	if pull.merged {
 		answer["state"], answer["merged_at"] = "closed", firstSourceUpdated
+		answer["merge_commit_sha"] = firstSourceMerge(number)
 	}
 	return answer
+}
+
+// firstSourceMerge is the merge commit of pull request number of acme/gadgets.
+func firstSourceMerge(number int) string {
+	return fmt.Sprintf("%040x", 0xfeed0000+number)
 }
 
 func headRepositoryJSON(repo string) any {
@@ -611,9 +629,9 @@ func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMention
 			NewReconcile(pool, fake.newTestClient(), broker, NewAttributor()).runOnce(ctx)
 
 			head := readHead(t, ctx, pool, "acme/gadgets", number)
-			if head.IssueKey != nil || head.AttributionSource != string(sourceNone) || head.attributionRule != AttributionRuleVersion {
+			if head.IssueKey != nil || head.AttributionSource != string(sourceNone) || head.attributionRule != attributionRuleUncredited {
 				t.Fatalf("the %s row after a pass = %s from %q under rule %d, want nobody from %q under rule %d",
-					state, creditedTo(head.IssueKey), head.AttributionSource, head.attributionRule, sourceNone, AttributionRuleVersion)
+					state, creditedTo(head.IssueKey), head.AttributionSource, head.attributionRule, sourceNone, attributionRuleUncredited)
 			}
 			if headSetHolds(t, ctx, pool, issues.bystander, number) {
 				t.Fatalf("%s's head set still holds #4028 after the pass", issues.bystander)

@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError, isArtifactDeleted } from "../../api/client";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
@@ -10,18 +9,13 @@ interface ArtifactQueryState {
   error: unknown;
   isFetching: boolean;
   isPending: boolean;
-  refetch: () => unknown;
+  refetch: () => Promise<unknown>;
 }
 
 export interface ArtifactQueryStatesProps {
   query: ArtifactQueryState;
   loadingLabel: string;
-  notFoundLabel: string;
-  notFoundTo: string;
-  notFoundLinkText: string;
-  notFoundBeside?: ReactNode;
   errorMessage: string;
-  deleted?: ReactNode;
 }
 
 export function ArtifactNotFound({
@@ -52,30 +46,16 @@ export function ArtifactNotFound({
 export function ArtifactQueryStates({
   query,
   loadingLabel,
-  notFoundLabel,
-  notFoundTo,
-  notFoundLinkText,
-  notFoundBeside,
   errorMessage,
-  deleted,
 }: ArtifactQueryStatesProps): ReactNode {
   if (query.isPending) {
     return <p className={textMutedOnCanvas}>{loadingLabel}</p>;
   }
-  if (query.error instanceof ApiError && query.error.status === 404) {
-    return (
-      <ArtifactNotFound label={notFoundLabel} linkText={notFoundLinkText} to={notFoundTo}>
-        {notFoundBeside}
-      </ArtifactNotFound>
-    );
-  }
-  if (deleted !== undefined && isArtifactDeleted(query.error)) {
-    return deleted;
-  }
   return (
     <QueryError
+      error={query.error}
       message={errorMessage}
-      onRetry={() => void query.refetch()}
+      onRetry={() => query.refetch()}
       retrying={query.isFetching}
     />
   );

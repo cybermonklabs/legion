@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "label": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "label",
+    "session"
+  ],
+  "type": "object"
+}

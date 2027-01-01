@@ -238,7 +238,7 @@ func transcriptTakenRoleCopy(t *testing.T, in *transcriptInput, kind string, siz
 		key := strings.TrimPrefix(body.DedupeKey, contracts.RoleForwardDedupePrefix)
 		kept := body
 		kept.DedupeKey, kept.HolderEpoch = takenFrameDedupeKey(key, kept.Source, seq), nil
-		header := transcriptHeader(kind, takenFrameMsgID(key, role, seq))
+		header := transcriptHeader(kind, bus.TakenFrameMsgID(key, role, seq))
 		header.Set(bus.KeptSinceHeader, since)
 		return storedBytes(header, transcriptMarshal(t, kept))
 	})
@@ -438,7 +438,7 @@ func (rig transcriptCopyRig) publishOnLane(t *testing.T, handler natsgo.MsgHandl
 		t.Fatalf("subscribe the listener's role lane handler on %s: %v", topic, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := rig.harness.client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := rig.harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the role lane subscription: %v", err)
 	}
 	publisher := testnats.Connect(t, rig.url)
@@ -447,7 +447,7 @@ func (rig transcriptCopyRig) publishOnLane(t *testing.T, handler natsgo.MsgHandl
 			t.Fatalf("publish %s on %s: %v", item.PayloadSummary, topic, err)
 		}
 	}
-	if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the role lane publishes: %v", err)
 	}
 }
@@ -654,7 +654,7 @@ func transcriptLateFrame(t *testing.T, in *transcriptInput, kind string, size tr
 		key := strings.TrimPrefix(frame.DedupeKey, contracts.RoleForwardDedupePrefix)
 		kept := frame
 		kept.DedupeKey, kept.HolderEpoch = takenFrameDedupeKey(key, kept.Source, seq), nil
-		header := transcriptHeader(kind, takenFrameMsgID(key, role, seq))
+		header := transcriptHeader(kind, bus.TakenFrameMsgID(key, role, seq))
 		header.Set(bus.KeptSinceHeader, since)
 		return storedBytes(header, transcriptMarshal(t, kept))
 	})
@@ -664,7 +664,7 @@ func transcriptLateFrame(t *testing.T, in *transcriptInput, kind string, size tr
 	}
 	if withdrawn {
 		key := strings.TrimPrefix(frame.DedupeKey, contracts.RoleForwardDedupePrefix)
-		rig.store(t, lane, withdrawnFrame(frame, key, seq), takenFrameMsgID(key, role, seq), bus.Keep{})
+		rig.store(t, lane, withdrawnFrame(frame, key, seq), bus.TakenFrameMsgID(key, role, seq), bus.Keep{})
 	}
 	current := input
 	current.Payload = ""

@@ -1,0 +1,5 @@
+kind: Fixed
+body: CI-result service checks read Dispatch's structured JSON access records while retaining their event-driven waits and quiet-window checks.
+time: 2026-12-25T21:55:00Z
+custom:
+  Issue: pr7155

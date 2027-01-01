@@ -1,0 +1,15 @@
+# nats-hub-file-dropped-without-a-statefulset: the setting passes where the hub has no StatefulSet.
+# package: ./infra/gcp/
+# must fail: TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne/there_is_no_StatefulSet/preview-true
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -138,6 +138,9 @@ func refuseEarlyDrop(ctx context.Context, kubeconfig string, s clusteredHubSetti
+ 		return nil
+ 	}
+ 	hub, err := client.AppsV1().StatefulSets(s.namespace).Get(ctx, s.name, metav1.GetOptions{})
++	if apierrors.IsNotFound(err) {
++		return nil
++	}
+ 	if err != nil {
+ 		return refusal("the StatefulSet could not be read: %w", kubeclient.WithoutAddress(err))
+ 	}

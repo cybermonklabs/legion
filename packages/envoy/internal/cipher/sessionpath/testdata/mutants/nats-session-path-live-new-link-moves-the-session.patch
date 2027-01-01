@@ -1,0 +1,14 @@
+# nats-session-path-live-new-link-moves-the-session: a new link also changes the session's path.
+# package: ./cmd/cipherd/
+# must fail: TestASessionWithANewLinkSignsInWithItsTokenUnderANewLabel
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -428,7 +428,7 @@
+ 	if _, err := s.endPath(ctx, tx, session, link); err != nil {
+ 		return err
+ 	}
+-	if _, err := tx.Exec(ctx, `update `+s.table("session_paths")+` set link = $2 where session = $1`, session, link); err != nil {
++	if _, err := tx.Exec(ctx, `update `+s.table("session_paths")+` set link = $2, path = case path when 'legacy' then 'native' else 'legacy' end where session = $1`, session, link); err != nil {
+ 		return fmt.Errorf("sessionpath: store the path's new link: %w", err)
+ 	}
+ 	return nil

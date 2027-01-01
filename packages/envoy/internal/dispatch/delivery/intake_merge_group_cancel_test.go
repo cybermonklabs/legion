@@ -12,13 +12,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 var cancelTestEntries = []cancel.Entry{{Repo: "acme/widgets", Workflow: "ci.yaml"}}
@@ -146,7 +146,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 			switch record["msg"] {
 			case "dispatch delivery: the merge-group cancel ignores a merge group event of an action or a ref it does not act on":
 				ignoredGUIDs = append(ignoredGUIDs, fmt.Sprint(record["delivery_guid"]))
-			case "dispatch delivery: process event", "dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back":
+			case eventHandedBackLine, eventGivenUpLine:
 				t.Errorf("the intake logged %v", record)
 			}
 		}
@@ -291,7 +291,7 @@ func TestMergeGroupCancelIntakeRedeliversARefusedWrite(t *testing.T) {
 	})
 	handedBack := 0
 	for _, record := range logs() {
-		if record["msg"] == "dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back" &&
+		if record["msg"] == eventHandedBackLine &&
 			record["level"] == "WARN" && record["delivery_guid"] == envelope.SourceEventID {
 			handedBack++
 		}
@@ -300,7 +300,7 @@ func TestMergeGroupCancelIntakeRedeliversARefusedWrite(t *testing.T) {
 		t.Fatalf("the intake logged no hand-back naming delivery %s: %v", envelope.SourceEventID, logs())
 	}
 
-	stream, err := natsClient.JS().StreamInfo(bus.Stream)
+	stream, err := natsClient.JS().StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}

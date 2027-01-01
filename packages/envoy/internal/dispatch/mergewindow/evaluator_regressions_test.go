@@ -50,10 +50,10 @@ func TestForeignAppRepairLogsTheForgottenRun(t *testing.T) {
 func TestEvaluatorGivesWayAtTheBoundAfterAPassStateReadFails(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	g := newGapWindow(t, mergewindow.GitHubReadBound-3*time.Second)
+	g := newGapWindow(t, 15*time.Minute-3*time.Second)
 	h := g.h
 	h.Pass()
-	requireHeads(t, "failure before the read gap bound", g.w, g.held+" failure")
+	requireHeads(t, "before the read gap bound", g.w, g.held+" action_required")
 	h.Clock.Advance(time.Second)
 	var logged logtest.Buffer
 	h.Evaluator.Log = slog.New(slog.NewJSONHandler(&logged, nil))
@@ -77,7 +77,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPassStateReadFails(t *testing.T) {
 	}
 	h.Clock.Set(g.bound)
 	h.Pass()
-	g.w.require(t, "the recovered pass at the bound", create(g.held, "success", gaveWayPrefix+"GitHub not read since "+g.read.Format(time.RFC3339)))
+	requireReadGapWrites(t, g.w, "the recovered pass at the bound", http.MethodPatch, g.read, g.held)
 }
 
 // A read of published runs under a queue cap keeps the snapshot's give-way deadline even
@@ -86,9 +86,12 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPassStateReadFails(t *testing.T) {
 func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	g := newGapWindow(t, mergewindow.GitHubReadBound-3*time.Second)
+	g := newGapWindow(t, 15*time.Minute-3*time.Second)
 	h := g.h
 	h.Evaluator.QueueCaps = mergewindow.QueueCaps{mergewindowtest.Repo: 1}
+	// The window's rules come from Load here, which makes the window check required, as a queue
+	// cap needs: no rules read replaces them (Evaluator.Rules).
+	h.Evaluator.Rules = nil
 	load := h.Evaluator.Load
 	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 		s, err := load(ctx, repo, now)
@@ -96,7 +99,8 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 		return s, err
 	}
 	h.Pass()
-	requireHeads(t, "failure before the read gap bound", g.w, g.held+" failure")
+	requireHeads(t, "before the read gap bound", g.w, g.held+" action_required")
+	g.recordEarlierSuccess(t)
 	g.prs[0].Unread = []string{mergewindow.UnreadQueue}
 	release := refuseVerdictReads(t, h, mergewindowtest.Repo)
 	var logged logtest.Buffer
@@ -113,7 +117,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 	}
 	h.Clock.Set(g.bound)
 	h.Pass()
-	g.w.require(t, "the recovered pass at the bound", create(g.held, "success", gaveWayPrefix+"GitHub not read since "+g.read.Format(time.RFC3339)))
+	requireReadGapWrites(t, g.w, "the recovered pass at the bound", http.MethodPost, g.read, g.held)
 }
 
 // A pass counts as deferred every post the installation's hourly cap leaves, beside a repository it
@@ -134,9 +138,8 @@ func TestEvaluatorPostOrderCountsCappedPostsAsDeferred(t *testing.T) {
 		"o/r": {pull(1, mergewindow.DeliveryRank{}, atHead(held), failedChecks)},
 	}
 	h.Evaluator.Repos = []string{"o/r", "o/q"}
-	h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
-		return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base,
-			RequiredChecks: []string{"ci-ok"}, PullRequests: prs[repo]}, nil
+	h.Evaluator.Load = func(_ context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		return liveWindow(repo, base, now, prs[repo]...), nil
 	}
 	h.GitHub.RefuseCheckMints("o/r", http.StatusBadGateway, 1)
 	h.Pass()

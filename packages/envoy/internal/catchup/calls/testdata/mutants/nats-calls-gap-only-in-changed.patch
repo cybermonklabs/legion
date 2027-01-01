@@ -1,0 +1,14 @@
+# nats-calls-gap-only-in-changed: the stored that takes a list leaves out the gap of the lost one.
+# package: ./internal/catchup/calls/
+# must fail: TestALostBaseComesWithItsGap
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -210,7 +210,7 @@
+ 		return native.SessionListResult{}, err
+ 	}
+ 	endsMark := noted.Mark != nil && written.Mark == nil
+-	decision.Gap = mailrules.ListAnswerGap(decision.Status, at.BaseLost, endsMark, written.Gap)
++	decision.Gap = mailrules.ListAnswerGap(native.SessionListStatusNoList, at.BaseLost, endsMark, written.Gap)
+ 	beside := told{Scope: c.caller.Scope, Saved: came.saved}
+ 	switch {
+ 	case c.request.Replaces != nil:

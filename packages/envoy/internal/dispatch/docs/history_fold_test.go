@@ -40,6 +40,7 @@ func checkFoldedHistory(t *testing.T, part int) {
 	for index := part; index < len(fixtures); index += 2 {
 		fixture := fixtures[index]
 		t.Run(fixture.Name, func(t *testing.T) {
+			t.Parallel()
 			history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
 			artifactID := createDocument(t, database, "history")
 			for _, update := range history {
@@ -585,12 +586,17 @@ func readState(t *testing.T, what string, state []byte) documentReading {
 	if err := crdt.ApplyUpdateV1(doc, state, nil); err != nil {
 		t.Fatalf("%s: apply the state: %v", what, err)
 	}
+	return readDocument(t, what, doc)
+}
+
+func readDocument(t *testing.T, what string, doc *crdt.Doc) documentReading {
+	t.Helper()
 	var reading documentReading
 	tree, err := treeOf(doc)
 	if err != nil {
 		reading.tree = "unreadable: " + err.Error()
 	} else {
-		if encoded, err := tree.JSON(); err != nil {
+		if encoded, err := wholeTree(tree); err != nil {
 			reading.tree = "invalid: " + err.Error()
 		} else {
 			reading.tree = string(encoded)
@@ -607,6 +613,20 @@ func readState(t *testing.T, what string, state []byte) documentReading {
 	}
 	reading.marks = string(marks)
 	return reading
+}
+
+// wholeTree writes a tree in full. Its token leaves out the block ids and the attributes that the
+// server writes, so each node's attributes and marks follow it.
+func wholeTree(tree *pmdoc.Node) ([]byte, error) {
+	encoded, err := pmdoc.EncodeTokenJSON(tree, nil)
+	if err != nil {
+		return nil, err
+	}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		encoded = fmt.Appendf(encoded, "\n%s %+v %+v", node.Type, node.Attrs, node.Marks)
+		return true
+	})
+	return encoded, nil
 }
 
 func readMerged(t *testing.T, history [][]byte) documentReading {

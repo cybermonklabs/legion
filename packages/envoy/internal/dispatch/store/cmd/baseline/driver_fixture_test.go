@@ -29,8 +29,6 @@ func writeFixtureModuleNamed(repo string, firstText, exportEmbedded bool) error 
 
 const fixtureModule = "module github.com/sjawhar/envoy\n\ngo 1.27.3\n"
 
-// The fixture's metadata and migration modes share the same loader and recording rule, so an
-// archive built from an older commit reports and writes that commit's values.
 const fixtureStore = `package store
 
 import (
@@ -93,23 +91,66 @@ func EmbeddedMigrations() ([]Migration, error) {
 
 type Store struct { databaseURL string }
 
+func psql(ctx context.Context, databaseURL string, args ...string) *exec.Cmd {
+	command := exec.CommandContext(ctx, "psql", args...)
+	command.Args = append(command.Args, "--dbname=" + databaseURL)
+	return command
+}
+
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
-	command := exec.CommandContext(ctx, "psql", "--no-psqlrc", "--quiet", "--dbname=" + databaseURL, "-c", "select 1")
+	command := psql(ctx, databaseURL, "--no-psqlrc", "--quiet", "-c", "select 1")
 	if output, err := command.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("reach the fixture database: %w: %s", err, output)
 	}
 	return &Store{databaseURL: databaseURL}, nil
 }
 
+func isBaseline(m Migration) bool { return strings.HasPrefix(m.SQL, "-- pgmigrate:baseline") }
+
+func fromTheBaseline(migrations []Migration) (run, covered []Migration) {
+	held, named, newest := map[int]bool{}, map[int]bool{}, -1
+	for i, m := range migrations {
+		held[m.Version] = true
+		if isBaseline(m) { newest = i }
+	}
+	if newest < 0 { return migrations, nil }
+	lacks := false
+	for line := range strings.Lines(migrations[newest].SQL) {
+		if !strings.HasPrefix(line, "-- pgmigrate:covers ") { continue }
+		parts := strings.Fields(line)
+		version, err := strconv.Atoi(strings.SplitN(parts[2], "_", 2)[0])
+		if err != nil { panic(err) }
+		named[version] = true
+		lacks = lacks || !held[version]
+		covered = append(covered, Migration{Version: version, RecordedName: parts[2],
+			RecordedChecksum: strings.TrimPrefix(parts[3], "sha256:"), Applied: strings.TrimPrefix(parts[5], "sha256:")})
+	}
+	if !lacks { return migrations, nil }
+	run = []Migration{migrations[newest]}
+	for i, m := range migrations {
+		if i != newest && !named[m.Version] { run = append(run, m) }
+	}
+	return run, covered
+}
+
 func (s *Store) Migrate(ctx context.Context) error {
 	migrations, err := EmbeddedMigrations()
 	if err != nil { return err }
+	migrations, covered := fromTheBaseline(migrations)
 	for _, m := range migrations {
 		var sql strings.Builder
 		sql.WriteString("create table if not exists schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), name text, checksum text, applied_checksum text);\n")
-		sql.WriteString(m.SQL)
-		fmt.Fprintf(&sql, "\ninsert into schema_migrations (version, name, checksum, applied_checksum) values (%d, '%s', '%s', '%s');\n", m.Version, m.RecordedName, m.RecordedChecksum, m.Applied)
-		command := exec.CommandContext(ctx, "psql", "--no-psqlrc", "--quiet", "--single-transaction", "-v", "ON_ERROR_STOP=1", "--dbname=" + s.databaseURL)
+		records := []Migration{m}
+		if !isBaseline(m) {
+			sql.WriteString(m.SQL)
+		} else if covered != nil && m.Version == migrations[0].Version {
+			sql.WriteString(m.SQL)
+			records = append(covered, m)
+		}
+		for _, r := range records {
+			fmt.Fprintf(&sql, "\ninsert into public.schema_migrations (version, name, checksum, applied_checksum) values (%d, '%s', '%s', '%s');\n", r.Version, r.RecordedName, r.RecordedChecksum, r.Applied)
+		}
+		command := psql(ctx, s.databaseURL, "--no-psqlrc", "--quiet", "--single-transaction", "-v", "ON_ERROR_STOP=1")
 		command.Stdin = strings.NewReader(sql.String())
 		if output, err := command.CombinedOutput(); err != nil {
 			return fmt.Errorf("migrate fixture file %s: %w: %s", m.Name, err, output)

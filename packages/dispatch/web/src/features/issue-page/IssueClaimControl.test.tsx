@@ -1,5 +1,11 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
-import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts";
+import {
+  type ClaimHolderLiveness,
+  ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
+  type Issue,
+  type IssueClaim,
+  type IssueDetails,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -7,12 +13,12 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
-import type { ClaimHolderLiveness, Issue, IssueClaim, IssueDetails } from "../../api/types";
 import { ACTION_BOUND_MS } from "../../components/focus-place";
 import { runningAgent } from "../credentials/agent-fixture";
 import { stateForIssue } from "../issue/pins";
@@ -68,7 +74,7 @@ function claimRow(
     design_gates: [],
     open_asks: [],
     progress: { tasks: null, children: null },
-    referenced_by_count: 0,
+    referenced_by_count: null,
   };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(issueQuery(details.key).queryKey, details);
@@ -217,6 +223,7 @@ test("a release the reader stopped says in Details that it may have been made, n
   const view = claimRow({ ...base, claim });
   const stopped = stoppedWriteNote("the release of this claim", "made", {
     method: "DELETE",
+    repeatActsAgain: true,
     stopped: new SendStoppedError(),
   });
   try {
@@ -240,6 +247,46 @@ test("a release the reader stopped says in Details that it may have been made, n
 
     await act(async () => retried.resolve({ ...base, claim: null }));
     expect(await screen.findByText(CONTROL_LABELS.none)).toBeDefined();
+  } finally {
+    realClock();
+    view.unmount();
+    view.client.clear();
+    release.mockRestore();
+    agents.mockRestore();
+    subscribers.mockRestore();
+  }
+});
+
+test("a release the reader stopped still says that it may have been made when its Retries are refused before Dispatch read their key", async () => {
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
+  );
+  const path = "/api/v1/issues/CORE-1/claim";
+  const release = spyOn(api, "releaseIssueClaim").mockImplementation((_key, bounds) => {
+    bounds.sent?.({ method: "DELETE", path });
+    return Promise.reject(new NetworkError(path, new TypeError("Failed to fetch")));
+  });
+  const view = claimRow({ ...base, claim });
+  try {
+    const control = await screen.findByRole("button", { name: "Release the claim on CORE-1" });
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    await user.click(control);
+    await stopTheLateWrite(view.client);
+    const keys = () => release.mock.calls.map(([, bounds]) => bounds.key);
+    const made = keys().length;
+    release.mockImplementation(() => Promise.reject(refusedBeforeKey()));
+    for (const retries of [1, 2]) {
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
+      await tick(0);
+      expect(keys()).toHaveLength(made + retries);
+      expect(screen.getByRole("alert").textContent).toStartWith(
+        "Dispatch has not confirmed the release of this claim: it may have been made. " +
+          'Dispatch\'s last answer: "This attempt was forbidden".'
+      );
+    }
+    expect(keys()[made]).toBe(keys()[0]);
   } finally {
     realClock();
     view.unmount();
@@ -361,6 +408,10 @@ test("Release keeps the focus while its release is out, refuses a press, and a s
       "aria-disabled",
       "true"
     );
+    expect(button, "Release does not read busy while its release is out").toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
     await view.user.keyboard("{Enter}");
     expect(
       release,
@@ -414,6 +465,9 @@ test("the failed release's Retry keeps the focus while the release is out and fa
       retry,
       "Retry does not refuse a press while the release it sent again is out"
     ).toHaveAttribute("aria-disabled", "true");
+    expect(retry, "Retry does not say why it takes no press").toHaveAccessibleDescription(
+      ANSWER_LINES.saving_release
+    );
     await view.user.keyboard("{Enter}");
     expect(release, "a press of Retry while its release is out sent another").toHaveBeenCalledTimes(
       2

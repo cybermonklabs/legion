@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test"
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { pluginSkills } from "../../../scripts/plugin-skills"
 import codexHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import { buildCodexPlugin, CODEX_EXPLICIT_SKILLS, codexSkill, parseMode } from "../scripts/build"
 
@@ -67,7 +68,6 @@ describe("parseMode", () => {
   // If this test fails because it is brittle, delete it.
   test("reads each mode and refuses anything else", () => {
     expect(parseMode(["--out", "a"])).toEqual({ kind: "out", dir: "a" })
-    expect(parseMode(["--out", "a", "--reads", "r"])).toEqual({ kind: "out", dir: "a", reads: "r" })
     expect(parseMode(["--codex-out", "a"])).toEqual({ kind: "codex-out", dir: "a" })
     expect(parseMode(["--codex-out", "a", "--dist", "d"])).toEqual({
       kind: "codex-out",
@@ -79,9 +79,6 @@ describe("parseMode", () => {
       ["--out"],
       ["--out", "--codex-out"],
       ["--out", "a", "--dist", "d"],
-      ["--out", "a", "--reads"],
-      ["--out", "a", "--reads", "--dist"],
-      ["--codex-out", "a", "--reads", "r"],
       ["--codex-out", "a", "--dist"],
       ["--codex-out", "a", "--other", "d"],
       ["--codex-out", "a", "--dist", "d", "e"],
@@ -144,8 +141,11 @@ describe("the built Codex plugin", () => {
       "// a stand-in bundle\n",
     )
     const skills = readdirSync(join(out, "skills")).sort()
-    expect(skills).toEqual(readdirSync(join(packageRoot, "skills")).sort())
+    const linked = readdirSync(join(packageRoot, "skills"))
+    const fronted = pluginSkills(join(packageRoot, "..", "..", "skills"), "codex-envoy")
+    expect(skills).toEqual([...new Set([...linked, ...fronted])].sort())
     expect(skills).toContain("envoy")
+    expect(skills).toContain("dispatch-first")
     expect(skills).not.toContain("sdd")
     expect(JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))).toEqual(codexHooks)
   })
@@ -206,5 +206,9 @@ describe("the built Codex plugin", () => {
     const pkg = JSON.parse(readFileSync(join(out, "package.json"), "utf8"))
     expect(pkg.name).toBe("@sjawhar/codex-envoy")
     expect(pkg.version).toBe(manifest.version)
+  })
+
+  test("hands the Envoy server SLACK_POST_SECRET_NAME, without which slack_post refuses", () => {
+    expect(manifest.mcpServers.envoy.env_vars).toContain("SLACK_POST_SECRET_NAME")
   })
 })

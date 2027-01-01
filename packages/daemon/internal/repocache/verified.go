@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -36,7 +38,7 @@ func (v verifiedHistory) check() error {
 	hexOf := func(text string, size int) bool {
 		return len(text) == 2*size && strings.Trim(text, "0123456789abcdef") == ""
 	}
-	if v.HashSize != 20 && v.HashSize != 32 {
+	if _, ok := verifiedObjectFormat(v.HashSize); !ok {
 		return fmt.Errorf("it names the hash size %d", v.HashSize)
 	}
 	if digest, ok := strings.CutPrefix(v.Digest, "sha256:"); !ok || !hexOf(digest, 32) {
@@ -54,6 +56,15 @@ func (v verifiedHistory) check() error {
 		}
 	}
 	return nil
+}
+
+func verifiedObjectFormat(hashSize int) (string, bool) {
+	for _, format := range []string{commitid.SHA1, commitid.SHA256} {
+		if width, ok := commitid.HexLength(format); ok && hashSize == width/2 {
+			return format, true
+		}
+	}
+	return "", false
 }
 
 func (c *cache) loadVerified(ctx context.Context) {
@@ -273,9 +284,9 @@ func refNames(gitDir string) ([]string, error) {
 }
 
 func (c *cache) streamedRepository(ctx context.Context, hashSize int) (string, string, error) {
-	format := "sha1"
-	if hashSize == 32 {
-		format = "sha256"
+	format, ok := verifiedObjectFormat(hashSize)
+	if !ok {
+		return "", "", fmt.Errorf("unsupported object hash size %d", hashSize)
 	}
 	dir, err := os.MkdirTemp(c.opts.Root, historyCheckPrefix)
 	if err != nil {

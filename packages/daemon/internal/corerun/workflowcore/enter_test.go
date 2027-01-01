@@ -37,8 +37,8 @@ func TestAMoveEntersThePlaceTheCoreChose(t *testing.T) {
 	if starts := r.starts(); len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].Phase != phase.Testing {
 		t.Errorf("the outbox holds the starts %+v, want the tester's at testing", starts)
 	}
-	if n := r.count(`select count(*) from issues where key = $1 and phase = 'testing' and status = 'testing'`, issueKey); n != 1 {
-		t.Errorf("issues standing at testing with its status = %d, want 1", n)
+	if n := r.count(`select count(*) from issues where key = $1 and phase = 'testing' and status = 'in_progress'`, issueKey); n != 1 {
+		t.Errorf("issues standing at testing with its status in_progress = %d, want 1: the daemon writes no display stage", n)
 	}
 	if n := r.count(`select count(*) from step_starts where issue = $1 and role = 'planner' and run = 'ended' and end_commit = 'c1'`, issueKey); n != 1 {
 		t.Errorf("the planner's runs ended at c1 = %d, want the core's end", n)
@@ -64,7 +64,7 @@ func TestARunOffItsTasksLineKeepsItsRecordedPhase(t *testing.T) {
 	r := newRig(t, phase.Testing)
 	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update step_starts set place = 9 where issue = $1 and role = 'tester'`, issueKey)
+		_, err := tx.Exec(ctx, `update step_starts set attempt.place = 9 where issue = $1 and role = 'tester'`, issueKey)
 		return err
 	})
 	var found []workflow.Run

@@ -1,0 +1,2 @@
+v2 problem v2 RUN_REPORT_INPUT 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_report_input","title":"Bad Request","status":400,"detail":"m","code":"RUN_REPORT_INPUT","error":"m"}
+v2 v2 RUN_REPORT_INPUT 400, v1 none	400	application/json	{}	{"code":"RUN_REPORT_INPUT","error":"m"}

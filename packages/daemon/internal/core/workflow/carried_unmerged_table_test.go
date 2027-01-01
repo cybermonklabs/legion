@@ -39,7 +39,7 @@ func TestACarriedUnmergedNeedJoinsAsNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tasks := []Task{tc.a, tester, x}
-			inputs, ready := joinInputs(tasks, x)
+			inputs, ready := joinInputs(tasks, x, false)
 			if ready != tc.ready || !slices.Equal(inputs, tc.inputs) {
 				t.Errorf("x's join over a %+v = %v (ready %t), want %v (ready %t)", tc.a, inputs, ready, tc.inputs, tc.ready)
 			}
@@ -75,7 +75,7 @@ func TestAReturnedCarriedTaskIsItsChangesWork(t *testing.T) {
 		}
 		a.State, a.PassedHead = TaskPassed, "h2"
 		tasks := []Task{a, tester, x}
-		if inputs, ready := joinInputs(tasks, x); !ready || !slices.Equal(inputs, []Input{{Key: "a", Head: "h2"}}) {
+		if inputs, ready := joinInputs(tasks, x, false); !ready || !slices.Equal(inputs, []Input{{Key: "a", Head: "h2"}}) {
 			t.Errorf("x's join over the reworked a = %v (ready %t), want a at h2", inputs, ready)
 		}
 		if got := attestedInputs(State{Attests: true, Tasks: tasks}, tester, 1); !slices.Equal(got, []string{"a"}) {
@@ -92,29 +92,6 @@ func TestAReturnedCarriedTaskIsItsChangesWork(t *testing.T) {
 			st.rejoinAttester(1, carried)
 			if tester := st.s.Tasks[1]; tester.EndedUnmerged || tester.State != TaskRunning {
 				t.Errorf("t after its rejoin = %s, marked %t; want running with no mark", tester.State, tester.EndedUnmerged)
-			}
-		})
-	}
-}
-
-func TestACarriedUnmergedInputNeedsNoAttestationHead(t *testing.T) {
-	t.Parallel()
-	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "ia", Implements: true}
-	test := LineStep{Phase: Testing, Role: Tester, Claim: "it", Attests: true}
-	pass := Attestation{Task: "a", Attester: "t", Position: 1, SourceHead: "h1", ReadHead: "r1", Verdict: "pass"}
-	for _, carried := range []bool{true, false} {
-		t.Run(fmt.Sprintf("carried=%t", carried), func(t *testing.T) {
-			t.Parallel()
-			a := Task{ID: "a", State: TaskDone, PassedHead: "h1", Line: []LineStep{impl}, EndedUnmerged: carried}
-			tester := Task{ID: "t", State: TaskPassed, At: 1, Needs: []string{"a"}, Line: []LineStep{test}}
-			x := Task{ID: "x", State: TaskRunning, Needs: []string{"a"}, JoinedHead: "j1", Line: []LineStep{impl}}
-			s := State{Attests: true, Tasks: []Task{a, tester, x}, Evidence: []Attestation{pass}}
-			heads, held := neededAttestationHeads(s, x), heldAttestationHeads(s, x)
-			if carried && (len(heads) != 0 || !held) {
-				t.Errorf("x over a carried a needs the heads %v and holds them %t; want none needed and held", heads, held)
-			}
-			if !carried && (!slices.Equal(heads, []Input{{Key: "attestation:a:t:1", Head: "r1"}}) || held) {
-				t.Errorf("control: x over a needs the heads %v and holds them %t; want t's read head r1, not held by j1", heads, held)
 			}
 		})
 	}
