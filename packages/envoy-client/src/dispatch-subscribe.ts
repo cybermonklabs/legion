@@ -7,7 +7,7 @@ import {
 import { commandLine } from "./dispatch-command";
 import { documentTopicOf, issueTopic, type OwnerTopic } from "./dispatch-owner";
 import { parseFrameJSON } from "./frame-json";
-import { rfc3339Millis } from "./rfc3339";
+import { rfc3339MillisIfSet } from "./rfc3339";
 
 export function followedAsk(
   details: unknown
@@ -87,9 +87,8 @@ export function subscriptionRemoval(
   if (!parsedPayload.success || parsedPayload.data.session_id !== sessionID) return undefined;
   if (parsedPayload.data.reported === true) return undefined;
   const { created_at: created } = event as { created_at?: unknown };
-  const askedAt = typeof created === "string" ? rfc3339Millis(created) : undefined;
   return {
     topics: parsedPayload.data.topics ?? [],
-    askedAt: askedAt !== undefined && askedAt > 0 ? askedAt : undefined,
+    askedAt: rfc3339MillisIfSet(created),
   };
 }

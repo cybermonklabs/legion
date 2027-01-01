@@ -11,7 +11,7 @@ import type { LedgerState } from "../delivery-ledger";
 import { answeredByOlderBuild, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { subscriptionRemoval } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
-import { rfc3339Millis } from "../rfc3339";
+import { rfc3339MillisIfSet } from "../rfc3339";
 import { isInboxOrRoleTopic, rememberedTopics } from "../stream-topics";
 import {
   EnvoyApiError,
@@ -789,7 +789,7 @@ export function createRemovals(
           ...page.map(({ event_id: eventId, topics, requested_at }) => ({
             eventId,
             topics,
-            askedAt: rfc3339Millis(requested_at),
+            askedAt: rfc3339MillisIfSet(requested_at),
           }))
         );
         if (page.length < REMOVAL_PAGE) return requests;

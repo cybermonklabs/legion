@@ -911,6 +911,17 @@ describe("the question for open requests", () => {
     expect(isDone()).toBe(true);
   });
 
+  test("brings a request whose time is Go's empty time, which ends a follow as one without a time does", async () => {
+    const f = removalHost();
+    f.follow(TOPIC, ASKED);
+    const open = { ...row(REQUEST.eventId), requested_at: "0001-01-01T00:00:00Z" };
+    f.answers.open = async () => [open];
+    createRemovals(f.host).ask();
+    await settled();
+    expect(f.followed).toEqual(new Set());
+    expect(reports(f.steps)).toEqual(["report dispatch-7"]);
+  });
+
   test("goes again at growing times, at most once an hour, until Dispatch answers", async () => {
     const f = removalHost();
     f.answers.open = async () => {
