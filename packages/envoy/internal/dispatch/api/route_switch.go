@@ -114,6 +114,10 @@ func (served *routeSwitch) placeOf(field string) core.RequestPart {
 	return core.PartBody
 }
 
+func (served *routeSwitch) readsInBody(field string) bool {
+	return served.inBody && served.placeOf(field) == core.PartBody
+}
+
 func (served *routeSwitch) readsRulePath(held *switchCase) bool {
 	read := core.CallerKindFactsOf(held.entry.Caller.Kind).Path
 	if core.CallerKindFactsOf(held.entry.Caller.Kind).OwnSession {
@@ -437,7 +441,7 @@ func (served *routeSwitch) sentFields(r *http.Request, query url.Values, body []
 			}
 		}
 	}
-	return members, core.NewCaseFields(served.inBody, values, texts), nil
+	return members, core.NewCaseFields(served.readsInBody, values, texts), nil
 }
 
 func (served *routeSwitch) refuseSecondPlace(field string, query url.Values, members []core.BodyMember) error {

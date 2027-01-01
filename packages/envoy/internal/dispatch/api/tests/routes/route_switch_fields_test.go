@@ -125,13 +125,31 @@ func noticesRow() core.RouteRowForTest {
 	}
 }
 
+type endQuery struct {
+	Hold  string  `query:"hold" enum:"claim,subscription"`
+	Issue *string `query:"issue"`
+}
+
+func endsRow() core.RouteRowForTest {
+	claim := faultEntry(http.MethodPost, "/issues/{key}/made-up-claim-ends", faultNote{})
+	subscription := faultEntry(http.MethodPost, "/issues/{key}/made-up-subscription-ends", faultNote{})
+	claim.Handler, subscription.Handler = echoed, echoed
+	ofIssue := map[string]string{"key": "issue"}
+	return core.RouteRowForTest{
+		Method: http.MethodPost, Pattern: "/made-up-ends", Versions: core.OnlyV2ForAPI, Shape: claim.Shape, Query: endQuery{}, Body: claim.Body,
+		By:    core.CaseBy("hold"),
+		Cases: core.Cases{"claim": {Entry: claim, Path: ofIssue}, "subscription": {Entry: subscription, Path: ofIssue}},
+	}
+}
+
 // A field that the chosen case does not take is never dropped in silence, and what the switch takes
 // for a path value or leaves for the entry arrives as it was sent.
 func TestASwitchHandsEachFieldToItsCaseOrRefusesIt(t *testing.T) {
 	t.Parallel()
 	rig := newSwitchRig(t)
-	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, marksRow(), holdersRow(), noticesRow())
+	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, marksRow(), holdersRow(), noticesRow(), endsRow())
 	marks, holders, notices := "/api/v2/made-up-marks/"+rig.issue, "/api/v2/made-up-holders/"+rig.issue, "/api/v2/made-up-notices?issue="+rig.issue
+	const ends = "/api/v2/made-up-ends"
 	for _, sent := range []struct {
 		name, target, body, code string
 		words                    []string
@@ -162,6 +180,17 @@ func TestASwitchHandsEachFieldToItsCaseOrRefusesIt(t *testing.T) {
 		{name: "two targets in the query", target: notices + "&issue=" + rig.other, body: `{"text":"Hello."}`, code: "INVALID_QUERY", words: []string{"issue is given 2 times"}},
 		{name: "a second target in the body", target: notices, body: `{"text":"Hello.","issue":"` + rig.other + `"}`, code: "INVALID_BODY", words: []string{"issue stands in the body"}},
 		{name: "such a target in another spelling", target: notices, body: `{"text":"Hello.","ISSUE":"` + rig.other + `"}`, code: "INVALID_BODY", words: []string{"issue stands in the body"}},
+
+		{name: "a choice in the query", target: ends + "?hold=claim&issue=" + rig.issue, body: `{"text":"Hello."}`,
+			want: echo{Entry: "POST /api/v2/issues/{key}/made-up-claim-ends", Body: `{"text":"Hello."}`}},
+		{name: "a choice in the query for no case", target: ends + "?hold=lease&issue=" + rig.issue, body: `{"text":"Hello."}`,
+			code: "INVALID_QUERY", words: []string{"hold must be one of claim, subscription"}},
+		{name: "no choice in the query", target: ends + "?issue=" + rig.issue, body: `{"text":"Hello."}`,
+			code: "INVALID_QUERY", words: []string{"hold must be one of claim, subscription"}},
+		{name: "no target in the query", target: ends + "?hold=claim", body: `{"text":"Hello."}`,
+			code: "INVALID_QUERY", words: []string{"issue is required for hold claim"}},
+		{name: "a choice of the query in the body", target: ends + "?issue=" + rig.issue, body: `{"text":"Hello.","hold":"lease"}`,
+			code: "INVALID_BODY", words: []string{"hold stands in the body"}},
 
 		{name: "a choice that a null makes", target: holders, body: `{"claim":null}`,
 			want: echo{Entry: "POST /api/v2/issues/{key}/made-up-releases", Body: `{}`}},

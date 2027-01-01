@@ -99,7 +99,7 @@ func RefuseNoCase(sent *CaseFields, fields []string) error {
 // body that is null counts as not sent, as the decoder takes it, and Null tells it from one that is
 // missing.
 type CaseFields struct {
-	inBody  bool
+	inBody  func(field string) bool
 	nulls   map[string]bool
 	values  map[string]json.RawMessage
 	texts   map[string]string
@@ -108,8 +108,8 @@ type CaseFields struct {
 }
 
 // NewCaseFields holds the members of a body in values, and the parameters of a query and the
-// values of a path in texts. inBody says that the route reads its case from a body.
-func NewCaseFields(inBody bool, values map[string]json.RawMessage, texts map[string]string) *CaseFields {
+// values of a path in texts. inBody says of a field that the route reads it from the body.
+func NewCaseFields(inBody func(field string) bool, values map[string]json.RawMessage, texts map[string]string) *CaseFields {
 	sent := &CaseFields{inBody: inBody, nulls: map[string]bool{}, values: map[string]json.RawMessage{}, texts: texts, found: map[string]string{}}
 	for name, value := range values {
 		if string(value) == "null" {
@@ -156,7 +156,7 @@ func (sent *CaseFields) Text(field string) string {
 // Refuse is the refusal of field, with the code of a body or of a query, as field stands in one or
 // the other.
 func (sent *CaseFields) Refuse(field, format string, args ...any) error {
-	if _, named := sent.values[field]; named || sent.inBody {
+	if _, named := sent.values[field]; named || sent.inBody(field) {
 		return InputErrorf(field, apicode.InvalidBody, format, args...)
 	}
 	return InputErrorf(field, apicode.InvalidQuery, format, args...)
