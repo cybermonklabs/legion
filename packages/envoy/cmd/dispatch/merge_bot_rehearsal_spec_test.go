@@ -723,8 +723,8 @@ func specReplaceEntry(h *mergeBotRuntime, treeish, entry, name string) (string, 
 // t-landing-wait (6): GitHub answers each REST read of #3 with a 502 from the group's build result
 // on. #1 and #2 land all the same. 10 minutes after the first unanswered read the bot logs WARN
 // naming #3 and pages for it, and it pages for it no earlier; #3 then leaves, not before the limit.
-// The code base has no pager: a page is the structured WARN event that names the member with the
-// attribute page=true, which a log monitor turns into a page.
+// A page is a line the pager matches (specPagers): here the WARNING "dispatch: merge bot: landing
+// stands still" that names #3.
 func TestMergeBotRehearsal1dSilentMemberWarnsAndPages(t *testing.T) {
 	t.Parallel()
 	fault := specRehearsalStart(t, specTest1d, "")
@@ -806,7 +806,7 @@ func TestMergeBotRehearsal1dSilentMemberWarnsAndPages(t *testing.T) {
 	h.expect("warn-at-the-10-minute-limit-names-3", check, nil, len(fresh) > 0,
 		map[string]any{"window": window, "warn_lines_in_window": warned, "warn_messages_before": slices.Sorted(maps.Keys(before))})
 	h.expect("page-at-the-10-minute-limit-names-3", check, nil, len(paged) > 0,
-		map[string]any{"window": window, "want": "a WARN line naming #3 with page=true", "page_lines_in_window": paged, "warn_lines_in_window": len(warned)})
+		map[string]any{"window": window, "want": "a WARNING line naming #3 with the message \"dispatch: merge bot: landing stands still\"", "page_lines_in_window": paged, "warn_lines_in_window": len(warned)})
 	early := map[string]any{"page_lines_before_the_window": pagedEarly, "lines_naming_3_before_the_window": seenBefore}
 	if seenBefore == 0 {
 		early["unseen"] = "no log line named #3 before the window, so the log could not show an early page"
@@ -885,7 +885,7 @@ func TestMergeBotRehearsal1aTreeDriftReported(t *testing.T) {
 	trees := map[string]any{"main_after_merge_2": merged, "staging_commit_of_2": tested, "unread": unread}
 	h.expect("bot-error-names-2-and-both-trees", check, []string{"1a-no-drift"}, len(rawReports) > 0,
 		map[string]any{"trees": trees, "want": "an ERROR line naming #2 and both tree ids (or their first 8 characters)", "error_lines_naming_2": errorsOf2})
-	h.expect("drift-pages", check, nil, len(pagedReports) > 0, map[string]any{"trees": trees, "want": "page=true on that ERROR line", "reports": rawReports})
+	h.expect("drift-pages", check, nil, len(pagedReports) > 0, map[string]any{"trees": trees, "want": "the message \"dispatch: merge bot: a merge gave an untested tree\" on that ERROR line", "reports": rawReports})
 	onPull := r.postedOnPull(2, []string{head2}, told...)
 	h.expect("owner-told-on-the-pull-request", check, nil, len(onPull) > 0,
 		map[string]any{"trees": trees, "patterns": told, "matching": onPull, "bot_posts_on_head": r.checkRunBodies(head2)})
@@ -1635,20 +1635,27 @@ func (r *specRun) logLines() []specLogLine {
 	var lines []specLogLine
 	for _, p := range r.h.processes {
 		for text := range strings.SplitSeq(p.Output.String(), "\n") {
-			var fields map[string]any
-			if json.Unmarshal([]byte(text), &fields) != nil {
-				continue
+			if line, ok := specParseLogLine(text); ok {
+				lines = append(lines, line)
 			}
-			line := specLogLine{Raw: text, Fields: fields}
-			line.Severity, _ = fields["severity"].(string)
-			line.Message, _ = fields["message"].(string)
-			if at, ok := fields["time"].(string); ok {
-				line.At, _ = time.Parse(time.RFC3339Nano, at)
-			}
-			lines = append(lines, line)
 		}
 	}
 	return lines
+}
+
+// specParseLogLine reads one JSON line of Dispatch's log; ok is false for a line that is not JSON.
+func specParseLogLine(text string) (specLogLine, bool) {
+	var fields map[string]any
+	if json.Unmarshal([]byte(text), &fields) != nil {
+		return specLogLine{}, false
+	}
+	line := specLogLine{Raw: text, Fields: fields}
+	line.Severity, _ = fields["severity"].(string)
+	line.Message, _ = fields["message"].(string)
+	if at, ok := fields["time"].(string); ok {
+		line.At, _ = time.Parse(time.RFC3339Nano, at)
+	}
+	return line, true
 }
 
 // names reports whether the line names pull request number: a number attribute of a pull request
@@ -1679,11 +1686,46 @@ func (l specLogLine) errs() bool {
 	return strings.ToUpper(l.Severity) == "ERROR"
 }
 
+// specPagers are the log lines the pager pages on (theorem-labs/agent-infra#27844,
+// monitoring/mergebotlanding.go): the JSON severity and the exact message, one policy each.
+var specPagers = []struct{ Severity, Message string }{
+	{"WARNING", "dispatch: merge bot: landing stands still"},
+	{"ERROR", "dispatch: merge bot: a merge gave an untested tree"},
+}
+
 // pages reports whether the line is a page: the structured attribute page=true. The code base has
 // no pager; a log monitor pages on that attribute.
 func (l specLogLine) pages() bool {
 	page, ok := l.Fields["page"].(bool)
 	return ok && page
+}
+
+// TestMergeBotRehearsalSpecPagesMatchThePager checks that the rehearsals count as a page exactly the
+// lines the pager matches: each of its two lines pages; page=true alone, the right message at the
+// wrong severity, or a longer message does not.
+func TestMergeBotRehearsalSpecPagesMatchThePager(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, line string
+		pages      bool
+	}{
+		{"the stand-still WARNING", `{"time":"2027-01-01T02:00:00Z","severity":"WARNING","message":"dispatch: merge bot: landing stands still","repo":"acme/widgets","member":3,"reason":"a fact of #3 cannot be read"}`, true},
+		{"the untested-tree ERROR", `{"time":"2027-01-01T02:00:00Z","severity":"ERROR","message":"dispatch: merge bot: a merge gave an untested tree","repo":"acme/widgets","member":2,"commit":"0123abcd"}`, true},
+		{"page=true alone", `{"time":"2027-01-01T02:00:00Z","severity":"WARNING","message":"dispatch: merge bot: staging step","member":3,"page":true}`, false},
+		{"page=true on an ERROR", `{"time":"2027-01-01T02:00:00Z","severity":"ERROR","message":"dispatch: merge bot: tree differs","member":2,"page":true}`, false},
+		{"the stand-still message at INFO", `{"time":"2027-01-01T02:00:00Z","severity":"INFO","message":"dispatch: merge bot: landing stands still","member":3}`, false},
+		{"the stand-still message at ERROR", `{"time":"2027-01-01T02:00:00Z","severity":"ERROR","message":"dispatch: merge bot: landing stands still","member":3}`, false},
+		{"the untested-tree message at WARNING", `{"time":"2027-01-01T02:00:00Z","severity":"WARNING","message":"dispatch: merge bot: a merge gave an untested tree","member":2}`, false},
+		{"a longer message", `{"time":"2027-01-01T02:00:00Z","severity":"WARNING","message":"dispatch: merge bot: landing stands still for #3","member":3}`, false},
+	} {
+		line, ok := specParseLogLine(tc.line)
+		if !ok {
+			t.Fatalf("%s: the line is not JSON: %s", tc.name, tc.line)
+		}
+		if got := line.pages(); got != tc.pages {
+			t.Errorf("%s: pages() = %v, want %v: %s", tc.name, got, tc.pages, tc.line)
+		}
+	}
 }
 
 // specHasTag reports whether text holds tag, as "#2", not followed by another digit.

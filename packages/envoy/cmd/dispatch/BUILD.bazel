@@ -745,6 +745,18 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestMergeBotRehearsalSpecPagesMatchThePager"],
+        rule = dict(
+            name = "dispatch_merge_bot_rehearsal_spec_pages_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = [],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestEachRuntimeControlFindsEachAnchorOnce"],
         rule = dict(
             name = "dispatch_merge_bot_runtime_anchors_test",
