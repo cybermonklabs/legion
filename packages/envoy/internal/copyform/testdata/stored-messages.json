@@ -9,9 +9,7 @@
       "subject": "notifications.team.alpha",
       "first_subject": "notifications.team.alpha",
       "header": {
-        "Nats-Msg-Id": [
-          "msg-1"
-        ]
+        "Nats-Msg-Id": ["msg-1"]
       },
       "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}",
       "want": {
@@ -34,9 +32,7 @@
       "subject": "notifications.team.alpha",
       "first_subject": "notifications.team.alpha",
       "header": {
-        "Nats-Msg-Id": [
-          "msg-1"
-        ]
+        "Nats-Msg-Id": ["msg-1"]
       },
       "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}",
       "want": {
@@ -59,9 +55,7 @@
       "subject": "notifications.team.alpha",
       "first_subject": "notifications.team.alpha",
       "header": {
-        "Nats-Msg-Id": [
-          "msg-1"
-        ]
+        "Nats-Msg-Id": ["msg-1"]
       },
       "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
       "want": {
@@ -504,12 +498,8 @@
       "subject": "notifications.agent.ses_c",
       "first_subject": "notifications.role.ACME.reviewer",
       "header": {
-        "Envoy-Origin-Subject": [
-          "notifications.role.ACME.reviewer"
-        ],
-        "Nats-Msg-Id": [
-          "msg-1"
-        ]
+        "Envoy-Origin-Subject": ["notifications.role.ACME.reviewer"],
+        "Nats-Msg-Id": ["msg-1"]
       },
       "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.role.ACME.reviewer\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}",
       "want": {
@@ -532,9 +522,7 @@
       "subject": "notifications.agent.ses_c",
       "first_subject": "notifications.agent.ACME.ses_a",
       "header": {
-        "Envoy-Origin-Subject": [
-          "notifications.agent.ACME.ses_a"
-        ]
+        "Envoy-Origin-Subject": ["notifications.agent.ACME.ses_a"]
       },
       "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.agent.ACME.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
       "want": {
@@ -557,9 +545,7 @@
       "subject": "notifications.agent.ses_c",
       "first_subject": "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-7.updated",
       "header": {
-        "Envoy-Origin-Subject": [
-          "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-7.updated"
-        ]
+        "Envoy-Origin-Subject": ["private.PRIV.notifications.dispatch.issue.PRIV.PRIV-7.updated"]
       },
       "data": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.issue.PRIV.PRIV-7.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
       "want": {
@@ -1021,9 +1007,7 @@
       "subject": "notifications.agent.ses_c",
       "first_subject": "notifications.role.ACME.reviewer",
       "header": {
-        "Envoy-Origin-Subject": [
-          "notifications.role.ACME.reviewer"
-        ]
+        "Envoy-Origin-Subject": ["notifications.role.ACME.reviewer"]
       },
       "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.role.ACME.reviewer\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"%PAD%\",\"trace_id\":\"trace-1\"}",
       "pad": 999745,
