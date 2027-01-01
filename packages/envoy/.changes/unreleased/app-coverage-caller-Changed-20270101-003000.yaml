@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The GitHub requests of the delivery reconcile's hourly App coverage check count under a caller
+  kind of their own, `app_coverage`, in `envoy_dispatch_github_requests_total`. Before, they counted
+  under `delivery_reconcile`, and in older releases under `ci_results_repair`.
+time: 2027-01-01T00:30:00Z
+custom:
+  Issue: ci-repair

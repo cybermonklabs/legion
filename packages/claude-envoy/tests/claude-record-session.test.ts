@@ -809,11 +809,7 @@ function recordsBesideClock(configDir: string, stateDirectory: string, keeper: C
       file: (sessionId: string) => claudeHostRecordsFile(configDir, sessionId),
       open: (request: Parameters<OpenHostRecords>[0]) => store.during(openRecords(request)),
     },
-    step: {
-      each: () => {
-        if (store.areOver()) jest.advanceTimersByTime(1_000)
-      },
-    },
+    step: () => ({ each: store.passTime(1_000) }),
   }
 }
 
@@ -867,21 +863,21 @@ test.each([
       isDown = outage === undefined
       const repair = await outage?.(recordsFile)
       const following = session.follow(["notifications.team.idle"]).catch(() => undefined)
-      await turnsUntil("a save that gets no answer", () => log.lines.length > 0, step)
+      await turnsUntil("a save that gets no answer", () => log.lines.length > 0, step())
       const idleFrom = Date.now()
       await turnsUntil(
         "ten minutes without a message",
         () => Date.now() - idleFrom > TEN_MINUTES_MS,
-        step,
+        step(),
       )
       expect(pod.shown).toEqual([])
 
       const sentAt = Date.now()
       nats.emitRelay(FIRST, { ...peerMail("evt-wait", "through the wait"), reply: "_INBOX.wait" })
-      await turnsUntil("the line", () => outageLines(pod.shown).length > 0, step)
+      await turnsUntil("the line", () => outageLines(pod.shown).length > 0, step())
       const toldAt = Date.now()
       expect(toldAt - sentAt).toBeGreaterThan(60_000)
-      await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step)
+      await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step())
       expect(pod.shown).toEqual([{ ...DOWN_LINE, content: expect.stringContaining(reason) }])
       expect(contents(pod.shown)[0]).toContain(recordsFile)
       expect(contents(pod.shown)[0]?.includes("restart")).toBe(isRestartNamed)
@@ -893,7 +889,7 @@ test.each([
       await turnsUntil(
         "the message to be answered",
         () => answersOn(nats, "_INBOX.wait").length > 0,
-        step,
+        step(),
       )
       await settledInRealTime("the follow", following)
       expect(answersOn(nats, "_INBOX.wait")).toEqual(["done"])
@@ -935,10 +931,10 @@ test("a start whose record file is damaged says so after a minute, and takes its
   const startedAt = Date.now()
   const session = await settledInRealTime("the session to start", start(nats))
   try {
-    await turnsUntil("the line", () => outageLines(pod.shown).length > 0, step)
+    await turnsUntil("the line", () => outageLines(pod.shown).length > 0, step())
     const toldAt = Date.now()
     expect(toldAt - startedAt).toBeGreaterThan(60_000)
-    await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step)
+    await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step())
     expect(pod.shown).toEqual([
       { ...DOWN_LINE, content: expect.stringContaining("Invalid complete host record JSON") },
     ])
@@ -946,13 +942,13 @@ test("a start whose record file is damaged says so after a minute, and takes its
     expect(registrations()).toEqual([])
 
     await repair()
-    await turnsUntil("the registration", () => registrations().length > 0, step)
+    await turnsUntil("the registration", () => registrations().length > 0, step())
     await turnsUntil("the line that the outage is over", () => endLines(pod.shown).length > 0)
     nats.emitRelay(FIRST, { ...peerMail("evt-late", "after the start"), reply: "_INBOX.late" })
     await turnsUntil(
       "the message to be answered",
       () => answersOn(nats, "_INBOX.late").length > 0,
-      step,
+      step(),
     )
     expect(answersOn(nats, "_INBOX.late")).toEqual(["done"])
     expect(contents(pod.shown).slice(1)).toEqual([
@@ -1004,7 +1000,7 @@ test("a start whose store never answers says so after a minute, and takes its ma
     await turnsUntil(
       "the message to be answered",
       () => answersOn(nats, "_INBOX.late").length > 0,
-      step,
+      step(),
     )
     expect(answersOn(nats, "_INBOX.late")).toEqual(["done"])
     expect(contents(pod.shown).slice(1)).toEqual([

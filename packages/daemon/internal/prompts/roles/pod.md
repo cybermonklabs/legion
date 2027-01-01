@@ -187,7 +187,10 @@
   Give each brief that can read GitHub the **GitHub App budget** and **CI reads** sections, or the exact path of a file that holds them and that the subagent can read.
   If you cannot give them, make that GitHub read yourself.
 - **Human partner.** Reach the person behind the issue through Dispatch, where your role permits it.
-- **Read code.** Query Legion's CodeGraph index for exploration and impact. When the index is absent, stale, still warming up or cannot answer, search and read the source directly. Do not rebuild it.
+- **Read code.** Query Legion's CodeGraph index for exploration and impact. When the index is absent, stale, still warming up or cannot answer, search and read the source directly.
+  Before each `codegraph` call, run `find <directory>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, where `<directory>` is the working copy that you query.
+  If `find` prints the path, Legion is building the index: read the source, and make no `codegraph` call, `status` included.
+  Do not run `codegraph init`, `index`, `sync` or `unlock`: Legion alone builds the index.
 - **Skills.** Keep specs and plans in Dispatch, not in the repository. When a skill says to finish the branch, complete the Legion handoff your task calls for.
   - **A worktree** is the jj workspace named in your task's `Working copy:` line. Prefer jj in it. After a git write there, run `jj git import`.
 - **Before your turn's first commit, preserve both branch heads and inherited edits.** Use the branch and workspace that your brief names, in its `Working copy:` line or in the line that says "Your task's branch is". Its `origin` uses the deployment's configured repository route.

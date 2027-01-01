@@ -117,7 +117,6 @@ type podUpdateRigOptions struct {
 	paused         func() (int64, bool)
 	pod            podFacts
 	claimStore     func(supervise.Store) supervise.Store
-	podRoundWanted bool
 }
 
 func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpdateRole) *podUpdateRig {
@@ -215,12 +214,10 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		WakePace:           pace,
 		Paused:             opts.paused,
 		Worker:             func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		PodRoundWanted:     sup.wantPodRound,
 	}
 	if opts.claimStore != nil {
 		sup.deps.Store = opts.claimStore(st)
-	}
-	if opts.podRoundWanted {
-		sup.deps.PodRoundWanted = sup.wantPodRound
 	}
 	t.Cleanup(sup.stop)
 	stored, err := sup.EveryClaimOfProject(ctx)
@@ -1366,7 +1363,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	sup := newSupervisor(r.ctx, st, podUpdateProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.beforeDecision = r.sup.beforeDecision
 	sup.deps = r.sup.deps
-	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store = swept, conns, st
+	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store, sup.deps.PodRoundWanted = swept, conns, st, sup.wantPodRound
 	if r.wakePace != nil {
 		sup.deps.WakePace = r.wakePace(r.clock)
 	}
@@ -1386,6 +1383,9 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	}
 	for _, c := range stored {
 		if c.UpdateRound == "" || c.Issue != podUpdateIssue || controllerAskedRound(c.UpdateReasons) {
+			continue
+		}
+		if pod := podOf(c.Locator); pod != "" && supervise.PodRound(pod) != c.UpdateRound {
 			continue
 		}
 		seeded := breaking(cmp.Or(c.UpdateReasons, podUpdateDrift))
@@ -2242,28 +2242,32 @@ func TestPodUpdateEndsAPodlessRoundWhoseOwnPodIsGone(t *testing.T) {
 		"the issue's Sandbox holds no pod":      "",
 	} {
 		t.Run(name, func(t *testing.T) {
+			reasons := recordedReasons(podUpdateDrift)
 			rig := newPodUpdateRig(t,
-				podUpdateRole{role: claim.RoleImplementer, state: supervise.StateLaunching, session: true, contract: api.DaemonAPIVersion(),
-					round: podUpdateRound, reasons: podUpdateDrift},
+				podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion(),
+					round: podUpdateRound, reasons: reasons},
 				podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion(),
-					round: podUpdateRound, reasons: podUpdateDrift, signalled: true},
+					round: podUpdateRound, reasons: reasons, signalled: true},
 			)
 			rig.drifts(podUpdateDrift)
 
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			implementer := rig.tokens[claim.RoleImplementer]
+			reached, release := rig.holdNextResume(claim.RoleImplementer, podUpdateReplacementPod)
+			rig.sup.post(implementer, supervise.RequestSpawn{Claim: implementer, Exempt: true})
+			testwait.Receive(t, "the implementer's launch to reach Resume", reached)
+
 			rig.tick()
-			rig.settleAll()
 			for _, role := range roles {
-				if c := rig.claimOf(role); c.UpdateRound != podUpdateRound {
-					t.Fatalf("the %s is in round %q while the issue's Sandbox holds the round's own pod, want the round waiting", role, c.UpdateRound)
+				if round := rig.storedRound(role); round != podUpdateRound {
+					t.Fatalf("the %s is in round %q while the issue's Sandbox holds the round's own pod, want the round waiting", role, round)
 				}
 			}
 			if calls := rig.rt.CallsOf("IssuePod"); len(calls) != 1 || calls[0].Issue != podUpdateIssue {
 				t.Fatalf("the sweep asked the runtime about the issue's pod %+v, want once about %s", calls, podUpdateIssue)
 			}
-			// The implementer's launch holds the pod: its machine decides the launch, or the launch waits on the pod.
 			if lines := loggedLines(t, rig.logs.String(), kept); len(lines) != 1 ||
-				!strings.Contains(fmt.Sprint(lines[0]["reason"]), string(rig.tokens[claim.RoleImplementer])) {
+				!strings.Contains(fmt.Sprint(lines[0]["reason"]), string(implementer)) {
 				t.Errorf("the sweep kept the podless round's pod %d times, want once for the implementer's launch: %+v", len(lines), lines)
 			}
 			if lines := loggedLines(t, rig.logs.String(), ended); len(lines) != 0 {
@@ -2278,6 +2282,7 @@ func TestPodUpdateEndsAPodlessRoundWhoseOwnPodIsGone(t *testing.T) {
 
 			rig.rt.ScriptIssuePod(podUpdateIssue, now)
 			rig.tick()
+			release()
 
 			for _, role := range roles {
 				rig.awaitClaim(role, "its round to end with its pod gone",

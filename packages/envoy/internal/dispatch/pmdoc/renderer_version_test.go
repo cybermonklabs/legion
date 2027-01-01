@@ -46,7 +46,7 @@ func corpusRenderingAndTokenHashes(t *testing.T) (renderings, tokens string) {
 			t.Fatalf("render %s: %v", document.name, err)
 		}
 		frame(renderingSum, document.name, []byte(rendered))
-		token, err := tree.TokenJSON()
+		token, err := EncodeTokenJSON(tree, nil)
 		if err != nil {
 			t.Fatalf("token of %s: %v", document.name, err)
 		}

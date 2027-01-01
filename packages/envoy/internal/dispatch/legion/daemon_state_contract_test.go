@@ -291,7 +291,7 @@ func daemonContractWait(t testing.TB, fixture, path string, raw []byte) []string
 	}
 	wait, read := ParseWait(raw)
 	if !read {
-		return []string{fixture + path + ": the board and the stored facts do not read the wait"}
+		return []string{fixture + path + ": the board does not read the wait"}
 	}
 	var answer WaitAnswer
 	if err := json.Unmarshal(raw, &answer); err != nil {
