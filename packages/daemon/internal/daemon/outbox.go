@@ -1374,7 +1374,7 @@ func keepStop(ctx context.Context, tx pgx.Tx, ends *finishedWith, row int64) err
 	case !stands:
 		return fmt.Errorf("end the start of claim %s: %w", ends.stopped, errStopLifted)
 	case ends.word != "":
-		return record.NewStore().ForgetProcessed(ctx, tx, personWaitWritten, ends.word)
+		return nil
 	}
 	return nil
 }
