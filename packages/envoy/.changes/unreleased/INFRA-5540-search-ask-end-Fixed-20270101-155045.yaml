@@ -7,9 +7,10 @@ body: |-
   text that search indexes, that the related-item and near-copy checks compare and that the
   reranker reads, an ask of four colons left the agent's reading inside it, an ask with no
   attributes stayed whole, and a sentence or a fenced code block that showed an opening lost its
-  words up to the next three colons. The reranker reads the new rule at once; an item that search
-  holds takes it when its issue, document or file is next saved, and the vectors stored with each
-  version and the keyword history keep the earlier rule.
+  words up to the next three colons. The reranker reads the new rule at once. What search has
+  stored for an issue, a document or a file takes the new rule when it is next saved, so one that
+  nobody saves again keeps the earlier rule in search, with no end date. The vectors stored with
+  each version and the keyword history keep the earlier rule.
 time: 2027-01-01T15:50:45Z
 custom:
     Issue: INFRA-5540-search-ask-end
