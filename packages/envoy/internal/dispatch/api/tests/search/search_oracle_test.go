@@ -347,14 +347,38 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 		}
 		return nil
 	}
+	const dependentComment = `reply_to is not null or ask_id is not null or replies_to_block is not null`
+	const commentRows = `
+		select case when n % 4 <> 3 then item.key || '-' || n end as issue_key, a.id as artifact_id, item.author,
+		       case when n = 1 then 'Okapi okapi okapi.' else 'An okapi sighting, ' || n || '.' end as body,
+		       item.at as created_at, null::uuid as reply_to, null::uuid as ask_id, null::text as replies_to_block` +
+		searchResultsItem + `
+		left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n`
 	writeRows := func(connection *pgx.Conn, step corpusStep) (int64, error) {
 		var written pgconn.CommandTag
 		err := storetest.WithoutStatementTimeout(ctx, connection, func(tx pgx.Tx) error {
-			// The artifacts precede every comment, and seeded comments have no reply,
-			// ask parent, or quoted block. Only those references can receive scope marks.
-			// The separate trigger marking each comment's own list stays on.
 			skipScope := step.scopeTable != "" && *searchSeedScope != "original"
 			if skipScope {
+				// Artifacts precede the comments. For the other inserts, a scope mark
+				// reaches only comments that have a reply, ask parent, or quoted block.
+				// Check the incoming comments too, using the same rows as the insert.
+				query := `select count(*) from public.comments where ` + dependentComment
+				var arguments []any
+				switch step.scopeTable {
+				case "artifacts":
+					query = `select count(*) from public.comments`
+				case "comments":
+					query = `select (` + query + `) + (select count(*) from (` + commentRows + `) incoming where ` + dependentComment + `)`
+					arguments = step.arguments
+				}
+				var dependent int
+				if err := tx.QueryRow(ctx, query, arguments...).Scan(&dependent); err != nil {
+					return fmt.Errorf("count dependent comments before seeding %s: %w", step.scopeTable, err)
+				}
+				if dependent != 0 {
+					return fmt.Errorf("cannot skip %s scope marks with %d dependent comments", step.scopeTable, dependent)
+				}
+				t.Logf("row992 seed guard %s dependent=%d", step.scopeTable, dependent)
 				if _, err := tx.Exec(ctx, "alter table "+pgx.Identifier{"public", step.scopeTable}.Sanitize()+
 					" disable trigger "+pgx.Identifier{step.scopeTable + "_scope_marks"}.Sanitize()); err != nil {
 					return err
@@ -440,12 +464,8 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			from artifacts a where a.slug like 'ibex-notes-%'
 		`, "", nil, searchResultsItems},
 		{"the comments", `
-			insert into comments (issue_key, artifact_id, author, body, created_at)
-			select case when n % 4 <> 3 then item.key || '-' || n end, a.id, item.author,
-			       case when n = 1 then 'Okapi okapi okapi.' else 'An okapi sighting, ' || n || '.' end, item.at` +
-			searchResultsItem + `
-			left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n
-		`, "comments", items, searchResultsItems},
+			insert into comments (issue_key, artifact_id, author, body, created_at, reply_to, ask_id, replies_to_block)` +
+			commentRows, "comments", items, searchResultsItems},
 		{"the asks", `
 			insert into asks (issue_key, artifact_id, author, question, created_at)
 			select case when n % 4 <> 3 then item.key || '-' || n end, a.id, item.author,
@@ -456,6 +476,17 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	}, rows)
 	if err := errors.Join(err, <-messages); err != nil {
 		t.Fatal(err)
+	}
+	var scopeTriggers int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from pg_trigger where tgenabled = 'A' and
+		(tgrelid, tgname) in (('public.artifacts'::regclass, 'artifacts_scope_marks'),
+		                     ('public.asks'::regclass, 'asks_scope_marks'),
+		                     ('public.comments'::regclass, 'comments_scope_marks'),
+		                     ('public.messages'::regclass, 'messages_scope_marks'))`).Scan(&scopeTriggers); err != nil {
+		t.Fatalf("read the corpus scope triggers after commit: %v", err)
+	}
+	if scopeTriggers != 4 {
+		t.Fatalf("after the corpus commits, %d of 4 scope triggers are ENABLE ALWAYS", scopeTriggers)
 	}
 	logSearchResultsSeedFunctions(t, ctx, primary, messageConnection)
 	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
