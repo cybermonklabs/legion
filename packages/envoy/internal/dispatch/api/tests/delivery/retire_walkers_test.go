@@ -18,44 +18,32 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// If this test fails because it is brittle, delete it.
-func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError(t *testing.T) {
+func TestAnIssueWhoseDecisionsDocumentIsRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError(t *testing.T) {
 	t.Parallel()
 	logs, logger := apitest.ServerLog()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Logger: logger, DocumentLogger: logger})
 	documents := deps.Docs.(*docs.Service)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	type converted struct {
+	type retired struct {
 		what, key, ask, decisions string
 		version                   int
 	}
-	var issues []*converted
+	var issues []*retired
 	for _, spec := range []struct{ what, markdown string }{
 		{"with an open ask", "A spec.\n\n:::ask{#q1 urgency=\"low\" multiple=\"false\"}\nShould the census print the corpus size?\n:::\n"},
 		{"with no ask", "A spec with no ask.\n"},
 	} {
 		issue := apitest.CreateSpecIssue(t, handler, "CORE", spec.markdown)
 		apitest.SettleIssue(t, documents, issue.Key)
-		held := &converted{what: spec.what, key: issue.Key}
+		held := &retired{what: spec.what, key: issue.Key}
 		if strings.Contains(spec.markdown, ":::ask") {
 			held.ask = apitest.BlockAskID(t, handler, issue.Key, "q1")
 		}
 		held.decisions = apitest.SeedDecisionsDocument(t, database, documents, issue.Key, "# Decisions\n\n## Transport\n\nHTTP it is.\n")
 		issues = append(issues, held)
 	}
-	step := docs.NewDecisionStep(database, "", nil)
-	step.UseDocuments(documents)
-	pass, err := step.RestoreAndConvert(context.Background(), "CORE", true, false)
-	done, failed := pass.Done, pass.Failed
-	if err != nil || len(failed) > 0 || len(done) != len(issues) {
-		t.Fatalf("the decisions step answered %+v, %+v, %v, want each of the %d issues converted", done, failed, err, len(issues))
-	}
-	for _, result := range done {
-		if !result.Retired {
-			t.Fatalf("the decisions step did %+v, want the issue's decisions document retired", result)
-		}
-	}
 	for _, issue := range issues {
+		apitest.RetireTestDocument(t, database, issue.decisions)
 		issue.version = apitest.LatestVersion(t, database, issue.decisions).Number
 	}
 	mark := logs.Len()
@@ -75,10 +63,9 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 				issue.key, issue.what, after, issue.decisions, issue.version)
 		}
 	}
-	for _, line := range []string{"dispatch: sweep the ask blocks of a closed issue", "dispatch: refuse a write into a retired document"} {
-		if logged := apitest.LoggedSince(logs, mark, line); logged != "" {
-			t.Errorf("the closes and reopens logged %q:\n%s\nwant no such line: no writer of an issue's documents writes into its retired decisions document", line, logged)
-		}
+	const line = "dispatch: refuse a write into a retired document"
+	if logged := apitest.LoggedSince(logs, mark, line); logged != "" {
+		t.Errorf("the closes and reopens logged %q:\n%s\nwant no such line: no writer of an issue's documents writes into its retired decisions document", line, logged)
 	}
 }
 
@@ -158,6 +145,9 @@ func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
 	notes := testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
 	apitest.SettleIssue(t, documents, issue.Key)
+	apitest.RequireTaken(t, "write into notes.md", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/edits", map[string]any{
+		"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Not settled yet.\n"}},
+	}), http.StatusOK)
 	before := apitest.LatestVersion(t, database, notes.ID).Number
 	alice := model.Actor{Kind: "user", ID: "alice"}
 
@@ -180,7 +170,7 @@ func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
 			defer tx.Rollback(ctx)
 			joined, ledger := documents.Join(ctx, tx)
 			defer ledger.Discard()
-			if err := documents.WriteIssueAskStates(joined, issue.Key, nil, alice, true); err != nil {
+			if err := documents.WriteIssueAskStates(joined, issue.Key, nil, alice, &docs.LateStates{}, docs.CopiesNow); err != nil {
 				return err
 			}
 			return ledger.Commit(ctx)

@@ -701,10 +701,9 @@ test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch ar
       });
     });
     expect(underLink, "the chip stands under a total").toBe(true);
-    const presses = await designFindings(page, '[data-testid="architecture-scope"]', "presses");
     expect(
-      presses.filter((line) => !line.endsWith("px square miss it")),
-      "the totals are lower than the press square, but each keeps its own box"
+      await designFindings(page, '[data-testid="architecture-scope"]', "presses"),
+      "each total and the chip take every press on their own 44 px square"
     ).toEqual([]);
   } finally {
     await context.close();
