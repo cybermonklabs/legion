@@ -1,6 +1,5 @@
+import type { CheckBlock, CheckReport, CheckReportTest, CheckResult } from "@legion/contracts";
 import { derivedResult } from "@legion/contracts/check-results-words";
-
-import type { CheckBlock, CheckReport, CheckReportTest, CheckResult } from "../../api/types";
 import { shortCommit } from "../../lib/commits";
 import { resultRoleWords } from "./check-facts";
 import type { NodeFact } from "./issue-tree";

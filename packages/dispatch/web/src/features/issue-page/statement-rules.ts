@@ -1,4 +1,3 @@
-import { primarySpec } from "../../api/issue-cache";
 import type {
   CheckBlock,
   CheckReport,
@@ -6,7 +5,8 @@ import type {
   DisplayTree,
   IssueCoverage,
   IssueDetails,
-} from "../../api/types";
+} from "@legion/contracts";
+import { primarySpec } from "../../api/issue-cache";
 import { newestTimeFirst } from "../../lib/timestamps";
 import { parseNodeReference } from "../refs/routes";
 import type { CheckState, StatementState } from "./page-words";

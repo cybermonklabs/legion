@@ -13,7 +13,7 @@ import type {
   IssueDetails,
   MessageRead,
   ReferenceTarget,
-} from "../../api/types";
+} from "@legion/contracts";
 import { storedReading } from "../decision-card/stored-reading";
 import type { ReferenceNameReading } from "../refs/reference-names";
 import type { TextSource } from "../refs/text-references";
