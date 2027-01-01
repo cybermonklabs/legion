@@ -108,6 +108,37 @@ func TestHelpOutputAndExitCodeTopics(t *testing.T) {
 	}
 }
 
+// TestBroadcastExitCodeNamesTheRecoveryOfOneSend: help exit-codes gives exit 75 of session
+// broadcast the recovery of spec lines 374 and 1228, envoy session send RECIPIENT
+// --idempotency-key KEY with the same message, and offers no rerun with --invocation-id, since the
+// broadcast is exempt from the caller's rerun.
+func TestBroadcastExitCodeNamesTheRecoveryOfOneSend(t *testing.T) {
+	exits := callWith(migration, "help", "exit-codes")
+	_, section, found := strings.Cut(exits.stdout, "envoy session broadcast\n")
+	if exits.exit != 0 || !found {
+		t.Fatalf("help exit-codes: exit %d, no section of envoy session broadcast in %q", exits.exit, exits.stdout)
+	}
+	var meaning string
+	for line := range strings.Lines(section) {
+		if !strings.HasPrefix(line, "  ") {
+			break
+		}
+		if rest, ok := strings.CutPrefix(line, "  75  "); ok {
+			meaning = rest
+		}
+	}
+	if meaning == "" {
+		t.Fatalf("help exit-codes gives session broadcast no exit 75: %q", section)
+	}
+	for _, want := range []string{"envoy session send", "--idempotency-key", "same message"} {
+		if !strings.Contains(meaning, want) {
+			t.Errorf("exit 75 of session broadcast does not name %q: %q", want, meaning)
+		}
+	}
+	if strings.Contains(meaning, "--invocation-id") {
+		t.Errorf("exit 75 of session broadcast offers a rerun with --invocation-id: %q", meaning)
+	}
+}
 
 // TestHelpTopicsOfTheListFlags: help environment names the sources of this machine in the order
 // spec v58 line 2031 gives (ENVOY_MACHINE_ID, then HOSTNAME, then the output of hostname) for
