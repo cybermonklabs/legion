@@ -125,7 +125,7 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
 		Protected: protected,
-	}, natscallout.Deps{Introspect: introspections.introspect, ServiceToken: tokens.read, Now: fake.Now, Clock: fake, Log: slog.New(slog.DiscardHandler)})
+	}, natscallout.Deps{Introspect: introspections.introspect, ServiceToken: tokens.read, Now: fake.Now, Clock: fake, Log: slog.New(slog.NewTextHandler(os.Stderr, nil))})
 	require.NoError(t, err)
 	t.Cleanup(service.Close)
 	require.NoError(t, service.Ready(testwait.Context(t)))
@@ -163,6 +163,10 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 			}{{"with the flush hook", true, wait}, {"with no hook", false, wait}, {"at the flush reply", false, 0}} {
 				hooked := variant.hooked
 				t.Run(variant.name, func(t *testing.T) {
+					if row.name == "a service's grant" && variant.delay == 0 {
+						fake.Advance(10 * time.Second)
+						t.Log("advanced only the service fake before the third service connection")
+					}
 					start := fake.Now()
 					probeFake := clocktest.New(start)
 					flushedErr := make(chan error, 1)
