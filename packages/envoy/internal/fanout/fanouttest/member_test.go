@@ -259,19 +259,19 @@ func TestARigWatchesEachServerAndItsDisk(t *testing.T) {
 func TestARunWaitsUntilTheServersMachinesAreSteady(t *testing.T) {
 	r := rigOf(t, standIn(t, ""), t.TempDir(), t.TempDir(), t.TempDir())
 	want := Steady{P99: time.Minute, PerSecond: 100, Clocks: time.Minute, Window: time.Second, Within: 10 * time.Second}
-	windows, err := r.AwaitSteady(t.Context(), want)
+	windows, err := oneSet(r).AwaitSteady(t.Context(), want)
 	if err != nil || len(windows) != 1 || windows[0].Disks[2].Syncs < 10 || windows[0].ClocksApart != 0 {
 		t.Errorf("disks that are fast enough: %+v, %v; want one window of timed writes", windows, err)
 	}
 	slow := want
 	slow.P99, slow.Window, slow.Within = time.Nanosecond, 100*time.Millisecond, 2*time.Second
-	if windows, err := r.AwaitSteady(t.Context(), slow); err == nil || !strings.Contains(err.Error(), "not steady") || len(windows) < 2 || len(windows) > 20 {
+	if windows, err := oneSet(r).AwaitSteady(t.Context(), slow); err == nil || !strings.Contains(err.Error(), "not steady") || len(windows) < 2 || len(windows) > 20 {
 		t.Errorf("disks that are too slow: %+v, %v; want 2 to 20 windows and an error", windows, err)
 	}
 	r.Here = "another machine"
 	apart := slow
 	apart.P99, apart.Clocks = time.Minute, time.Nanosecond
-	if windows, err := r.AwaitSteady(t.Context(), apart); err == nil || len(windows) < 2 || len(windows) > 20 || windows[1].ClocksApart <= 0 {
+	if windows, err := oneSet(r).AwaitSteady(t.Context(), apart); err == nil || len(windows) < 2 || len(windows) > 20 || windows[1].ClocksApart <= 0 {
 		t.Errorf("clocks that are too far apart: %+v, %v; want 2 to 20 windows and an error", windows, err)
 	}
 	for _, wrong := range []Steady{{}, {P99: time.Second, PerSecond: 301, Clocks: time.Second, Window: time.Second, Within: time.Minute}, {P99: time.Second, PerSecond: 300, Clocks: time.Second, Window: time.Minute, Within: time.Second}} {
@@ -283,7 +283,7 @@ func TestARunWaitsUntilTheServersMachinesAreSteady(t *testing.T) {
 
 func TestTheClocksAreReadAgainstThisMachines(t *testing.T) {
 	r := rigOf(t, standIn(t, ""), t.TempDir(), t.TempDir(), t.TempDir())
-	stop, err := r.WatchClocks(t.Context())
+	stop, err := oneSet(r).WatchClocks(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

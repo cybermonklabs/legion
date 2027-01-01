@@ -46,6 +46,32 @@ func TestRunRefusesArgumentsThatNameNoWholeRun(t *testing.T) {
 		{"a control run that leaves out its quiet copies", with("-control", "-mailboxes=filled", "-arrangement=busiest-2m", "-job-ends=2026-12-30T12:00:00Z"), "-judge-quiet"},
 		{"a control run as a second time", with("-control", "-mailboxes=filled", "-arrangement=busiest-2m", "-judge-quiet", "-repeated", "-job-ends=2026-12-30T12:00:00Z"), "-repeated"},
 		{"a word that is no argument", with("burst"), "burst"},
+		{"members of the log beside servers of this process", with("-log-members=d,e,f"), "-members and -log-members go together"},
+		{"two programs for the log's servers", with("-log-nats-server=s", "-log-server-archive=a", "-log-server-sha256=0"), "only one of -log-nats-server"},
+		{"an archive of the log's servers without its checksum", with("-log-server-archive=a"), "-log-server-sha256"},
+		{"a commit of the log's servers, of which there are none", with("-log-server-commit=abc"), "-log-server-commit"},
+	} {
+		var stderr bytes.Buffer
+		if code := run(t.Context(), c.args, &stderr, &stderr); code != 2 || !strings.Contains(stderr.String(), c.names) {
+			t.Errorf("%s: exit %d with %q, want 2 and %q", c.name, code, stderr.String(), c.names)
+		}
+	}
+}
+
+func TestRunRefusesMembersThatMakeNoTwoSets(t *testing.T) {
+	t.Setenv(wordVariable, "the word")
+	with := func(more ...string) []string {
+		return append([]string{"-replay=r", "-out=o", "-members=a,b,c"}, more...)
+	}
+	for _, c := range []struct {
+		name  string
+		args  []string
+		names string
+	}{
+		{"servers of this process for the log beside members", with("-log-nats-server=s"), "-members and -log-members go together"},
+		{"members of the log beside a program for them", with("-log-members=d,e,f", "-log-nats-server=s"), "-log-nats-server"},
+		{"two members for the log", with("-log-members=d,e"), "-log-members names 2"},
+		{"one member in both sets", with("-log-members=d,c,f"), "c is in both"},
 	} {
 		var stderr bytes.Buffer
 		if code := run(t.Context(), c.args, &stderr, &stderr); code != 2 || !strings.Contains(stderr.String(), c.names) {

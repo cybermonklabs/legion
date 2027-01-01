@@ -90,13 +90,13 @@ type fillStores struct {
 	lists            map[string]native.FanoutListEntry
 }
 
-func (f *Filling) readStores(ctx context.Context, js jetstream.JetStream) (fillStores, error) {
+func (f *Filling) readStores(ctx context.Context, js, logJS jetstream.JetStream) (fillStores, error) {
 	stores := fillStores{lists: map[string]native.FanoutListEntry{}}
 	mailboxes, err := js.Stream(ctx, native.MailboxStream)
 	if err != nil {
 		return stores, err
 	}
-	log, err := js.Stream(ctx, bus.Stream)
+	log, err := logJS.Stream(ctx, bus.Stream)
 	if err != nil {
 		return stores, err
 	}
@@ -261,12 +261,12 @@ func (f *Filling) writeRows(ctx context.Context, states *state.State, rows []nat
 // ErrVoid is a filling during which a lead left the server that was to keep it.
 var ErrVoid = errors.New("the filling is void")
 
-// Write writes the filling into the rig's empty mailboxes and bucket, compares both with the plan, and says
-// what it did in rec and who leads the streams then. Where server is named, it is to keep the leads that made
-// shows: the filling is ErrVoid once one of them moved.
-func (f *Filling) Write(ctx context.Context, rig *Rig, server string, made Leads, rec *FillRecord) (*Filled, Leads, error) {
-	filled, err := f.write(ctx, rig, rec)
-	leads, leadsErr := rig.ReadLeads(ctx)
+// Write writes the filling into the empty mailboxes and bucket, compares both with the plan, and says what it
+// did in rec and who leads the streams of their servers then. Where server is named, it is to keep the leads
+// that made shows: the filling is ErrVoid once one of them moved.
+func (f *Filling) Write(ctx context.Context, sets *Sets, server string, made Leads, rec *FillRecord) (*Filled, Leads, error) {
+	filled, err := f.write(ctx, sets, rec)
+	leads, leadsErr := sets.Mailboxes.ReadLeads(ctx)
 	if moved := leads.MovedSince(made); server != "" && leadsErr == nil && moved != "" {
 		rec.Void = append(rec.Void, moved)
 		return nil, leads, fmt.Errorf("%w: %s", ErrVoid, moved)
@@ -277,12 +277,22 @@ func (f *Filling) Write(ctx context.Context, rig *Rig, server string, made Leads
 	return filled, leads, nil
 }
 
-func (f *Filling) write(ctx context.Context, rig *Rig, rec *FillRecord) (*Filled, error) {
+func (f *Filling) write(ctx context.Context, sets *Sets, rec *FillRecord) (*Filled, error) {
+	rig := sets.Of(native.MailboxStream)
 	conn, err := nats.Connect(rig.URL(), nats.Name("fanout-pace filling"))
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
+	logConn, err := nats.Connect(sets.Of(bus.Stream).URL(), nats.Name("fanout-pace lists in force"))
+	if err != nil {
+		return nil, err
+	}
+	defer logConn.Close()
+	logJS, err := jetstream.New(logConn)
+	if err != nil {
+		return nil, err
+	}
 	js, err := jetstream.New(conn, jetstream.WithPublishAsyncMaxPending(fillOpen))
 	if err != nil {
 		return nil, err
@@ -296,7 +306,7 @@ func (f *Filling) write(ctx context.Context, rig *Rig, rec *FillRecord) (*Filled
 		return nil, err
 	}
 	began := time.Now()
-	stores, err := f.readStores(ctx, js)
+	stores, err := f.readStores(ctx, js, logJS)
 	if err != nil {
 		return nil, err
 	}
