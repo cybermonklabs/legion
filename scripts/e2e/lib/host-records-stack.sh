@@ -118,8 +118,10 @@ dispatch_nats_env=()
 if [ "${HOST_RECORDS_REAL_SERVICES:-}" = yes ]; then
   real_services=$work/services.json
   roles_at=listener
-  [ "${HOST_RECORDS_NATIVE_SERVERS:-}" != real ] || roles_at=service
-  NATIVE_SERVICES_ROLES=$roles_at NATIVE_SERVICES_STAY=$real_services NATIVE_SERVICES_EVIDENCE_DIR=$(dirname "$work")/services start_process services bash "$root/scripts/e2e/native-services.sh"
+  services_script=$root/scripts/e2e/native-services.sh
+  [ "${HOST_RECORDS_SERVER_SETS:-}" != one ] || services_script=$root/scripts/e2e/native-services-one-set.sh
+  [ "${HOST_RECORDS_NATIVE_SERVERS:-}" != real ] || grep -q 'begin native-servers' "$services_script" || roles_at=service
+  NATIVE_SERVICES_ROLES=$roles_at NATIVE_SERVICES_STAY=$real_services NATIVE_SERVICES_EVIDENCE_DIR=$(dirname "$work")/services start_process services bash "$services_script"
   await_start services "$services_pid" 1200 "Envoy's real services to be up" test -s "$real_services"
   service() { jq -er --arg name "$1" '.[$name]' "$real_services"; }
   nats_url=$(service servers)
@@ -128,6 +130,8 @@ if [ "${HOST_RECORDS_REAL_SERVICES:-}" = yes ]; then
   listener_nats_env=(NATS_SERVICE_TOKEN_FILE="$service_tokens/host-listener-hub-token")
   dispatch_listener_nats_env=(NATS_SERVICE_TOKEN_FILE="$service_tokens/dispatch-listener-hub-token")
   dispatch_nats_env=(NATS_SERVICE_TOKEN_FILE="$service_tokens/dispatch-hub-token" ENVOY_MACHINE_ID=dispatch)
+  native_nats_url=$(jq -r '.nativeServers // empty' "$real_services")
+  [ -z "$native_nats_url" ] || dispatch_nats_env+=(DISPATCH_NATIVE_NATS_URLS="$native_nats_url")
 else
   nats_config=()
   if [[ $signs_in_with_the_broker == yes ]]; then

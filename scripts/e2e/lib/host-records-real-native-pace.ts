@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { jetstreamManager } from "@nats-io/jetstream";
 import type { Host } from "./host-records-host";
 import type { PiScenarios } from "./host-records-pi-scenarios";
+import type { StreamsOfTheRig } from "./host-records-relay-wire";
 import { type Json, jsonl, matching, Refusal, record, until } from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
 
@@ -23,7 +23,7 @@ interface Stored {
   readonly text: string;
 }
 
-type Manager = Awaited<ReturnType<typeof jetstreamManager>>;
+type Manager = StreamsOfTheRig;
 
 /** The newest message of a subject, or undefined where the stream holds none. */
 export async function newestOf(manager: Manager, stream: string, subject: string): Promise<Stored | undefined> {
@@ -54,7 +54,7 @@ interface Paced {
  * times are the servers' own: when the log stored the message, and when the read service wrote the session's confirmed place.
  */
 async function paced({ host, relay, rows, isFree }: Paced): Promise<void> {
-  const manager = await jetstreamManager(relay.connection);
+  const manager = await relay.manager();
   const last = (stream: string, subject: string): Promise<Stored | undefined> => newestOf(manager, stream, subject);
   const issue = await relay.ensureIssue(PROJECT, "A topic of a free session on native");
   const topic = `notifications.dispatch.issue.${PROJECT}.${issue}.comment.created`;

@@ -12,6 +12,21 @@ const HELD_TURN_MS = 1_000;
 const WALKED_LIFE_MS = 20_000;
 const STREAM = "ENVOY_NOTIFICATIONS";
 const MAIL_HOLD_MS = 600_000;
+const MAIL = "ENVOY_MAILBOXES";
+const RECORDS = "KV_envoy_session_records";
+
+/** What a case reads and changes of the servers' streams, each on the servers where it stands. */
+export interface StreamsOfTheRig {
+  readonly streams: Pick<Awaited<ReturnType<typeof jetstreamManager>>["streams"], "getMessage" | "info" | "update">;
+}
+
+const connectAs = (servers: string, seedFile?: string): Promise<NatsConnection> =>
+  connect({
+    servers: servers.split(","),
+    name: "host-records-proof",
+    timeout: 10_000,
+    ...(seedFile === undefined ? {} : { authenticator: nkeyAuthenticator(new TextEncoder().encode(readFileSync(seedFile, "utf8").trim())) }),
+  });
 export type ReceiptObserver = {
   delivery(frame: Json): void;
   reply(answer: Json): void;
@@ -34,6 +49,8 @@ export class Relay {
   failure?: Error;
   private directSeq = 900_000;
   private receiptObserver?: ReceiptObserver;
+  private streamsOfTheRig?: Promise<StreamsOfTheRig>;
+  private readonly further: NatsConnection[] = [];
   private constructor(
     readonly rig: Rig,
     readonly connection: NatsConnection,
@@ -42,12 +59,7 @@ export class Relay {
   static async open(rig: Rig, evidence: string): Promise<Relay> {
     const relay = new Relay(
       rig,
-      await connect({
-        servers: rig.localNats.split(","),
-        name: "host-records-proof",
-        timeout: 10_000,
-        ...(rig.realServices ? { authenticator: nkeyAuthenticator(new TextEncoder().encode(readFileSync(JSON.parse(readFileSync(rig.realServices, "utf8")).seedFile, "utf8").trim())) } : {}),
-      }),
+      await connectAs(rig.localNats, rig.realServices ? JSON.parse(readFileSync(rig.realServices, "utf8")).seedFile : undefined),
       evidence
     );
     relay.connection.subscribe("notifications.envoy.deliver.*", {
@@ -440,6 +452,29 @@ export class Relay {
     await kv.purge(session);
     record(this.evidence, { kind: "interest-purged", at: Date.now(), session });
   }
+  /** The mail and the sessions' records stand on the native servers, where the rig has a set of them, and every other stream beside the log. */
+  manager(): Promise<StreamsOfTheRig> {
+    this.streamsOfTheRig ??= (async () => {
+      const { streams: today } = await jetstreamManager(this.connection);
+      const services: Json = this.rig.realServices ? JSON.parse(readFileSync(this.rig.realServices, "utf8")) : {};
+      if (!services.nativeServers) return { streams: today };
+      const as = async (seedFile: string): Promise<typeof today> => {
+        const connection = await connectAs(services.nativeServers, seedFile);
+        this.further.push(connection);
+        return (await jetstreamManager(connection)).streams;
+      };
+      const [mail, records] = [await as(services.mailSeedFile), await as(services.recordsSeedFile)];
+      const of = (stream: string): typeof today => (stream === MAIL ? mail : stream === RECORDS ? records : today);
+      return {
+        streams: {
+          getMessage: (stream, query) => of(stream).getMessage(stream, query),
+          info: (stream, options) => of(stream).info(stream, options),
+          update: (stream, config) => of(stream).update(stream, config),
+        },
+      };
+    })();
+    return this.streamsOfTheRig;
+  }
   async expireStreamThrough(streamName: string, throughSeq: number): Promise<void> {
     await this.shortenedLife(streamName, throughSeq, true);
   }
@@ -473,7 +508,7 @@ export class Relay {
     throughSeq: number,
     read: boolean
   ): Promise<void> {
-    const { streams } = await jetstreamManager(this.connection);
+    const { streams } = await this.manager();
     const { config: original } = await streams.info(streamName);
     const live = async (ms: number): Promise<void> => {
       const { config } = await streams.info(streamName);
@@ -586,6 +621,7 @@ export class Relay {
   }
   async close(): Promise<void> {
     await this.connection.flush();
+    for (const connection of this.further) await connection.close();
     await this.connection.close();
   }
 }

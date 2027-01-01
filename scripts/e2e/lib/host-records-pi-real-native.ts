@@ -2,13 +2,13 @@ import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { jetstreamManager } from "@nats-io/jetstream";
 import type { Rig } from "./host-records-host";
 import type { PiHost } from "./host-records-pi-host";
 import { asJsonl, piEntries, piRows } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { claimedRole } from "./host-records-role";
 import { confirmedPlace, newestOf } from "./host-records-real-native-pace";
+import type { StreamsOfTheRig } from "./host-records-relay-wire";
 import { type Json, jsonl, matching, Refusal, record, text, until } from "./host-records-runtime";
 
 /**
@@ -30,6 +30,8 @@ interface Services {
   readonly broker: string;
   readonly tokens: string;
   readonly seedFile: string;
+  /** The second set of servers, where the run has one. No role service runs then, since it takes one set. */
+  readonly nativeServers?: string;
   readonly bin: string;
 }
 
@@ -70,11 +72,11 @@ interface Entry {
 /** What the servers hold for a session on the native path. */
 export class Stores {
   private constructor(
-    private readonly manager: Awaited<ReturnType<typeof jetstreamManager>>,
+    private readonly manager: StreamsOfTheRig,
     private readonly session: string
   ) {}
   static async of(scenarios: Pick<PiScenarios, "relay">, host: Pick<PiHost, "id">): Promise<Stores> {
-    return new Stores(await jetstreamManager(scenarios.relay.connection), host.id);
+    return new Stores(await scenarios.relay.manager(), host.id);
   }
   /** The newest list of topics that the log holds from the session. */
   async list(): Promise<string | undefined> {
@@ -307,14 +309,16 @@ export async function piBeginsOnNative(scenarios: PiScenarios, dir: string): Pro
   }
 }
 
-/** A running session that moves from the relay to native with one message waiting and one role held. */
+/** A running session that moves from the relay to native with one message waiting, and with one role held where a role service runs. */
 export async function piMovesToNative(scenarios: PiScenarios, dir: string): Promise<void> {
   const services = servicesOf(scenarios);
   const { relay, rig } = scenarios;
-  await rolesTo(services, "listener");
+  const hasRoles = services.nativeServers === undefined;
+  if (hasRoles) await rolesTo(services, "listener");
   const host = scenarios.pi(dir, { environment: onRelay() });
   await host.start();
-  const role = await claimedRole(host, relay, rig.listener);
+  const role = hasRoles ? await claimedRole(host, relay, rig.listener) : undefined;
+  console.log(`native-role-held ${JSON.stringify({ isHeld: role !== undefined })}`);
   const live = marker("before-the-move");
   await relay.agent(host.id, live);
   await scenarios.shown(host, live);
@@ -335,7 +339,7 @@ export async function piMovesToNative(scenarios: PiScenarios, dir: string): Prom
   await scenarios.restart(host, async () => {
     host.environment = {};
   });
-  await role.heldBy(host.id);
+  await role?.heldBy(host.id);
   const partner = await partnerOf(scenarios, dir);
   const unwatch = relay.watchTurns(host.id);
   const { busy } = await scenarios.busyTurn(host).finally(unwatch);
@@ -345,11 +349,11 @@ export async function piMovesToNative(scenarios: PiScenarios, dir: string): Prom
   await relay.delivery(host.id, waiting, floor);
   await host.capture("before-the-move");
 
-  await rolesTo(services, "service");
+  if (hasRoles) await rolesTo(services, "service");
   await Bun.sleep(QUIET_MS);
   const moveOf = (...flags: readonly string[]): readonly string[] => [
     join(services.bin, "envoy-admin"), "session", "move", host.id, "--to", "native", "--servers", services.servers,
-    "--sign-in-url", services.broker, "--token-file", join(services.tokens, "session-move-token"), "--served-roles", "all", ...flags,
+    "--sign-in-url", services.broker, "--token-file", join(services.tokens, "session-move-token"), ...(hasRoles ? ["--served-roles", "all"] : []), ...flags,
   ];
   /** The move refuses to start while the listener changes the session's consumer, and says to run it again. */
   const begun = async (flags: readonly string[], ms: number): Promise<Ran> => {
@@ -370,7 +374,7 @@ export async function piMovesToNative(scenarios: PiScenarios, dir: string): Prom
   await scenarios.shown(host, waiting);
   const during = marker("sent-in-the-move");
   const taken = await attempt(relay.agent(host.id, during));
-  const roleTaken = await attempt(role.send("in-the-move").then((words) => ({ words })));
+  const roleTaken: Attempt = role === undefined ? { error: "no role is held" } : await attempt(role.send("in-the-move").then((words) => ({ words })));
   record(join(host.dir, "sent-in-the-move.jsonl"), { at: Date.now(), sinceMs: Date.now() - movedFrom, during, taken, roleTaken });
   console.log(`native-in-the-move ${JSON.stringify({ taken, roleTaken }).slice(0, 1_500)}`);
   const personDuring = marker("person-in-the-move");
@@ -435,15 +439,18 @@ export async function piMovesToNative(scenarios: PiScenarios, dir: string): Prom
   const personAfter = marker("person-after-the-move");
   await personSends(scenarios, host, stores, personAfter);
 
-  sentAt = Date.now();
-  const toRole = await role.send("after-the-move");
-  await shownLate(scenarios, host, toRole);
-  const roleCame = { afterMs: Date.now() - sentAt, relayFrames: byTheRelay(scenarios, host, toRole) };
-  record(join(host.dir, "role-after-the-move.jsonl"), { at: Date.now(), ...roleCame });
-  console.log(`native-role ${JSON.stringify(roleCame)}`);
-  assert.equal(roleCame.relayFrames, 0, "The relay carried a role's message to a session on native");
+  let toRole: string | undefined;
+  if (role !== undefined) {
+    sentAt = Date.now();
+    toRole = await role.send("after-the-move");
+    await shownLate(scenarios, host, toRole);
+    const roleCame = { afterMs: Date.now() - sentAt, relayFrames: byTheRelay(scenarios, host, toRole) };
+    record(join(host.dir, "role-after-the-move.jsonl"), { at: Date.now(), ...roleCame });
+    console.log(`native-role ${JSON.stringify(roleCame)}`);
+    assert.equal(roleCame.relayFrames, 0, "The relay carried a role's message to a session on native");
+  }
   await Bun.sleep(LATE_COPY_MS);
-  await onceMore(scenarios, host, [live, personBefore, waiting, ...("answer" in taken ? [during] : []), afterwards, personAfter, toRole]);
+  await onceMore(scenarios, host, [live, personBefore, waiting, ...("answer" in taken ? [during] : []), afterwards, personAfter, ...(toRole === undefined ? [] : [toRole])]);
   isWatched = false;
   const personRows = (await scenarios.rows(host, personDuring)).length;
   console.log(`native-person-in-the-move-shown ${JSON.stringify({ personRows, taken: "answer" in personTaken, wasInTheMove: person.sentMs + person.answeredMs < moved.endedMs })}`);

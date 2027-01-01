@@ -31,14 +31,14 @@ function realServersFor(directory: string, services: string, session: string, is
   const tokenFile = join(directory, "machine-token");
   const signedIn = Bun.spawnSync([process.execPath, join(import.meta.dir, "host-records-real-sign-in.ts"), services, session, tokenFile]);
   if (signedIn.exitCode !== 0) throw new Error(`The session ${session} is not registered at the broker: ${signedIn.stderr.toString("utf8").slice(0, 800)}`);
-  const { broker, servers } = JSON.parse(readFileSync(services, "utf8")) as { broker: string; servers: string };
+  const { broker, servers, nativeServers = servers } = JSON.parse(readFileSync(services, "utf8")) as { broker: string; servers: string; nativeServers?: string };
   return {
     environment: {
       AGENT_SECRETS_URL: broker,
       AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
       AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
       PERSON_SIGNIN_TRADE: "off",
-      ...(isNative ? { NATS_AUTH: "broker", ENVOY_NATIVE_NATS_URL: servers } : {}),
+      ...(isNative ? { NATS_AUTH: "broker", ENVOY_NATIVE_NATS_URL: nativeServers } : {}),
     },
     file: { natsAuth: "broker", natsUrls: servers.split(",") },
   };
