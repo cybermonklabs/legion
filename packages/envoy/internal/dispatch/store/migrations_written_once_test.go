@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
 // TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys: production wrote rows into the tables of contentStampedAlone
@@ -213,6 +216,26 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 		unexplained := slices.DeleteFunc(slices.Clone(again[object]), func(file string) bool { return writtenAgainBy[file] != "" })
 		if reasons[object] == "" && len(unexplained) > 1 {
 			t.Errorf("%v write %s: write it once, in its last form, where what it reads exists, or say in writtenAgain why not", again[object], object)
+		}
+	}
+	migrations := shippedMigrations(t)
+	newest := newestBaseline(t, migrations)
+	// Once the files that it covers are gone, the newest baseline writes in their place. Its text stands here twice, since
+	// the reader answers only what more than one file writes.
+	inBaseline := map[string][]string{}
+	if !slices.ContainsFunc(newest.Baseline.Covers, func(covered pgmigrate.Covered) bool {
+		return !pgmigratetest.CoveredAndGone(migrations, covered.Identity.Name)
+	}) {
+		inBaseline = writtenByMore(map[string]string{"once": newest.SQL, "twice": newest.SQL})
+	}
+	for object := range reasons {
+		if again[object] == nil && inBaseline[object] == nil {
+			t.Errorf("only one file writes %s by now, and writtenAgain still names it", object)
+		}
+	}
+	for file := range writtenAgainBy {
+		if files[file] == "" && !pgmigratetest.CoveredAndGone(migrations, file) {
+			t.Errorf("no file %s is there by now, and writtenAgainBy still names it", file)
 		}
 	}
 
