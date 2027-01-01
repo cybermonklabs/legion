@@ -1,0 +1,5 @@
+kind: Fixed
+body: When the page loses its connection to Dispatch for a moment, an open Finished page of a project keeps the project, says that its finished issues load, and names the project by the key in its address until the list of projects is read again. When its finished issues cannot be read, the Finished page keeps the project's heading and tabs and shows the failure, with Retry, in the Finished tab; Retry gives the focus to the heading. The round steps of an issue's Dashboard keep the reader's place. The margin's Pinned tab no longer shows pinned events, messages, comments or asks read before the gap. It says that the pinned items load and keeps the reader's place. In each view the focus goes back only if it is still where the page put it. The lines that say a view loads are now announced to screen readers.
+time: 2027-01-01T01:24:09Z
+custom:
+  Issue: INFRA-9221
