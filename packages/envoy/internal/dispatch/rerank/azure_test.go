@@ -432,7 +432,6 @@ func TestAzureIdentityAndRoute(t *testing.T) {
 	if got, want := client.url, "https://Example-Rerank.services.ai.azure.com/models/v1/rerank"; got != want {
 		t.Errorf("request URL = %q, want %q", got, want)
 	}
-	// The identity names the endpoint's path: a proxy can serve two models under one host.
 	for endpoint, want := range map[string]string{
 		"https://Gateway.example/rerank-a":  "azure:gateway.example/rerank-a/Cohere-rerank-v4.0-pro",
 		"https://Gateway.example/rerank-a/": "azure:gateway.example/rerank-a/Cohere-rerank-v4.0-pro",

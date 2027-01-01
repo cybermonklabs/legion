@@ -16,8 +16,6 @@ var _ = declareSettingReaderCases(map[string]func(*testing.T){
 			"DISPATCH_AZURE_TENANT_ID": "a1b2c3d4-aaaa-bbbb-cccc-112233445566", "DISPATCH_AZURE_CLIENT_ID": "a1b2c3d4-aaaa-bbbb-cccc-112233445577",
 			"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "/run/oidc/token",
 		}
-		// Plain HTTP reaches a Service by its name alone: an IP address, with or without a zone, is
-		// refused, also where the zone ends in .svc.cluster.local.
 		for _, endpoint := range []string{
 			"http://[fe80::1%25x.svc.cluster.local]/",
 			"http://[fd00::1]/",
