@@ -30,7 +30,7 @@ for ((run = 0; run < count; run++)); do
     result=pass
     [ "$name:${STUB:-}" != TestForcedOrderTwo:case-fails ] || { result=fail status=1; }
     printf '{"Action":"run","Package":"%s","Test":"%s"}\n' "$package" "$name"
-    if [[ -n $sub && ${STUB:-} != no-subtest && sub =~ $sub ]]; then
+    if [[ -n $sub && ${STUB:-} != no-subtest && sub =~ $sub ]] && { [[ ${STUB:-} != subtest-once ]] || ((run == 0)); }; then
       printf '{"Action":"run","Package":"%s","Test":"%s/sub"}\n' "$package" "$name"
       printf '{"Action":"pass","Package":"%s","Test":"%s/sub","Elapsed":0.2}\n' "$package" "$name"
     fi
@@ -89,8 +89,15 @@ for shard in 0 1; do
 done
 CASE='TestForcedOrderTwo/^sub$' COUNT=3 check forced-order-run.sh a-subtest-case-passing-fewer-times-than-its-count one-run-short 1 ''
 CASE='TestForcedOrderTwo/^sub$' COUNT=3 check forced-order-run.sh a-subtest-case-whose-subtest-ran-nowhere no-subtest 1 ''
+CASE='TestForcedOrderTwo/^sub$' COUNT=3 check forced-order-run.sh a-subtest-case-whose-subtest-passed-fewer-times-than-its-test subtest-once 1 ''
 CASE='TestForcedOrderThree/^sub$' COUNT=3 check forced-order-run.sh a-case-that-names-no-listed-test '' 1 ''
+grep -qF '(FORCED_ORDER_CASE names TestForcedOrderThree, which no package of the run lists' "$work/forced-order-run.sh-a-case-that-names-no-listed-test.out" || {
+  failed=1
+  echo "FAIL: forced-order-run.sh: a-case-that-names-no-listed-test: its failure does not name the case" >&2
+}
 COUNT=3 check forced-order-run.sh a-count-without-a-subtest-case '' 2 ''
+CASE='/^sub$' COUNT=3 check forced-order-run.sh a-case-that-names-no-test '' 2 ''
+CASE='TestForcedOrderTwo/' check forced-order-run.sh a-case-with-an-empty-subtest-pattern '' 2 ''
 printf '#!/usr/bin/env bash\nexit 2\n' > "$root/packages/envoy/scripts/go-test-report.sh"
 for script in forced-order.sh forced-order-run.sh; do
   check "$script" passes-and-the-report-step-breaks '' 1 ''

@@ -86,10 +86,8 @@ while [ $# -gt 0 ]; do
     -run)
       [ $# -ge 2 ] || usage
       [ -n "$2" ] || die "-run '' selects no test: give a pattern that starts with ^TestForcedOrder, or leave -run out for every forced-order test"
-      case "$2" in
-        '^TestForcedOrder'*) ;;
-        *) die "-run $2 does not start with ^TestForcedOrder, so it could select a test that holds nothing" ;;
-      esac
+      [[ "$2" =~ ^\^TestForcedOrder[A-Za-z0-9_]*\$?(/.*)?$ ]] ||
+        die "-run $2 does not start with ^TestForcedOrder and the rest of one test name (letters, digits or underscores, an optional \$, then any /<subtest pattern>), so it could select a test that holds nothing"
       run="$2"
       shift 2
       ;;

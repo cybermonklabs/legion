@@ -13,6 +13,10 @@ if [[ $matrix == */* ]]; then
   subtests=${matrix#*/}
   matrix=${matrix%%/*}
 fi
+if [[ -n ${FORCED_ORDER_CASE:-} && ( -z $matrix || $FORCED_ORDER_CASE == */ ) ]]; then
+  echo "forced-order-run.sh: FORCED_ORDER_CASE '$FORCED_ORDER_CASE' is neither <test> nor <test>/<subtest pattern>" >&2
+  exit 2
+fi
 count=${FORCED_ORDER_COUNT:-1}
 [[ $count =~ ^[1-9][0-9]*$ ]] || { echo "forced-order-run.sh: FORCED_ORDER_COUNT '$count' is no whole number of 1 or more" >&2; exit 2; }
 [[ $count == 1 || -n $subtests ]] || { echo "forced-order-run.sh: FORCED_ORDER_COUNT $count repeats only a case of the form <test>/<subtest pattern>, and FORCED_ORDER_CASE '${FORCED_ORDER_CASE:-}' is none" >&2; exit 2; }
@@ -92,7 +96,11 @@ for index in "${!pids[@]}"; do
   cat -- "${logs[$index]}"
 done
 if (( ran == 0 )); then
-  echo "FAIL $import_prefix (shard $shard of $shards did not schedule its cases)" >&2
+  if [[ -n $matrix ]]; then
+    echo "FAIL $import_prefix (FORCED_ORDER_CASE names $matrix, which no package of the run lists as a TestForcedOrder test)" >&2
+  else
+    echo "FAIL $import_prefix (shard $shard of $shards did not schedule its cases)" >&2
+  fi
   exit 1
 fi
 "$root/packages/envoy/scripts/go-test-report.sh" "$failed" "$events_dir"/*.jsonl || failed=1

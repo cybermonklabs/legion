@@ -163,26 +163,55 @@ refused() {
   echo "PASS $name: $why"
 }
 
+selected() {
+  local name=$1 want=$2 test=$3 status=0 passes
+  shift 3
+  bash "$envoy/scripts/forced-order.sh" "$@" >"$repo/$name.log" 2>&1 || status=$?
+  passes=$(grep -cE "^[[:space:]]*--- PASS: $test " "$repo/$name.log") || true
+  if ((status != 0 || passes != want)); then
+    cat "$repo/$name.log"
+    fail "$name: exit $status and $passes passes of $test, want exit 0 and $want: forced-order.sh $*"
+  fi
+  echo "PASS $name: exit 0 and $want passes of $test"
+}
+
 case_selection() (
-  local repo=$work/selection envoy module_file expected_import passes status=0
+  local repo=$work/selection envoy module_file expected_import status=0
   fixture_module nested
+  cat >"$envoy/fixture/selection_test.go" <<'EOF'
+package fixture
+
+import "testing"
+
+func TestForcedOrderUnselected(t *testing.T) {
+	t.Fatal("a -run that names another test ran this one")
+}
+
+func TestForcedOrderSubtests(t *testing.T) {
+	t.Run("natural", func(t *testing.T) {})
+	t.Run("forced", func(t *testing.T) {
+		t.Fatal("a -run that names another subtest ran this one")
+	})
+}
+EOF
   refused run-empty "forced-order.sh: -run '' selects no test" \
     '^=== RUN' -C "$envoy" -norace -run '' ./fixture
   refused run-not-forced-order 'forced-order.sh: -run ^TestOther does not start with ^TestForcedOrder' \
     '^=== RUN' -C "$envoy" -norace -run '^TestOther' ./fixture
+  refused run-alternation 'forced-order.sh: -run ^TestForcedOrderMetadata|TestOther does not start with ^TestForcedOrder' \
+    '^=== RUN' -C "$envoy" -norace -run '^TestForcedOrderMetadata|TestOther' ./fixture
   refused count-zero "forced-order.sh: -count '0' is no whole number of 1 or more" \
     '^=== RUN' -C "$envoy" -norace -count 0 ./fixture
   refused run-subtest-none "forced-order.sh: no TestForcedOrder test ran in: $expected_import" \
     '^ok[[:space:]]' -C "$envoy" -norace -run '^TestForcedOrderMetadata$/^none$' ./fixture
 
-  bash "$envoy/scripts/forced-order.sh" -C "$envoy" -norace -run '^TestForcedOrderMetadata$' -count 3 ./fixture \
-    >"$repo/count.log" 2>&1 || status=$?
-  passes=$(grep -c '^--- PASS: TestForcedOrderMetadata ' "$repo/count.log") || true
-  if ((status != 0 || passes != 3)); then
-    cat "$repo/count.log"
-    fail "count: exit $status, $passes passes of TestForcedOrderMetadata, want 3"
-  fi
-  echo "PASS count: -count 3 ran the selected test 3 times"
+  selected count 3 TestForcedOrderMetadata -C "$envoy" -norace -run '^TestForcedOrderMetadata$' -count 3 ./fixture
+  selected subtest-count 3 TestForcedOrderSubtests/natural \
+    -C "$envoy" -norace -run '^TestForcedOrderSubtests$/^natural$' -count 3 ./fixture
+  bash "$envoy/scripts/forced-order.sh" -C "$envoy" -norace -build-only "$repo/binaries" ./fixture >"$repo/build.log" 2>&1 ||
+    { status=$?; cat "$repo/build.log"; fail "build-only: exit $status"; }
+  selected binaries-subtest-count 3 TestForcedOrderSubtests/natural \
+    -C "$envoy" -binaries "$repo/binaries" -run '^TestForcedOrderSubtests$/^natural$' -count 3 ./fixture
 )
 
 failed=0
