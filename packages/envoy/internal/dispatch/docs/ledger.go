@@ -65,7 +65,7 @@ type Ledger struct {
 	blockIndexes    map[string]refs.BlockIndex
 	owedAuthors     map[string]map[string]model.Actor
 	owedRows        map[string]queuedOwedRow
-	askAuthors      map[string]map[string]model.Actor
+	askAuthors      map[string]map[string]queuedAskAuthor
 	closing         []preparedClose
 	owners          map[string]artifactOwner
 	lockedOwners    map[string]lockedOwner
