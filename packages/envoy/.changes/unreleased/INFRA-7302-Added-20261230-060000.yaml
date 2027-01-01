@@ -46,7 +46,8 @@ body: |-
   same. The migration waits at most half a second at a time for the open saves of `search_items`,
   and tries again for up to 3 minutes. While it waits or runs, later saves wait too: the search
   worker's, and a person's change of the owner or the project of a document, an ask, a comment or a
-  message.
+  message. It writes no index out itself: the first pass of each worker that starts after it does
+  that, and until then a search with `one` can place a row saved before the migration too low.
 
   A key fill leaves no note, whichever release runs it, so it goes on through the rollout and an
   image rollback. Where it moves rows, it moves the new sequence `search_items_moved` on, and the
