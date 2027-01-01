@@ -58,6 +58,7 @@ func TestThePublisherCloseWaitsForAnAcknowledgedWrite(t *testing.T) {
 	}
 	defer closePublisher()
 	defer release()
+	held.awaitReader(t)
 	future, err := publish(&nats.Msg{Subject: "merge.writes.held", Data: []byte("held")})
 	if err != nil {
 		t.Fatal(err)
@@ -197,8 +198,20 @@ type senderHeldDialer struct {
 	once       sync.Once
 	release    chan struct{}
 	afterWrite bool
+	reads      atomic.Int32
 	mu         sync.Mutex
 	written    time.Time
+}
+
+// awaitReader returns once the client's reader waits for the server's bytes. The reader takes the connection's lock once when it starts, so a write that is held before that keeps it from ever reading.
+// Call it after the connect, whose own reads have returned by then.
+func (d *senderHeldDialer) awaitReader(t *testing.T) {
+	t.Helper()
+	for end := time.Now().Add(30 * time.Second); d.reads.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the publisher's reader never read from its connection")
+		}
+	}
 }
 
 type senderHeldConn struct {
@@ -237,7 +250,9 @@ func (c *senderHeldConn) hold() error {
 
 // Read puts the PING in front of the server's answer to the held publication: the server sends its own two seconds into a connection, which meets the held write on a slow machine alone.
 func (c *senderHeldConn) Read(b []byte) (int, error) {
+	c.dialer.reads.Add(1)
 	n, err := c.senderTestConn.Read(b)
+	c.dialer.reads.Add(-1)
 	if n > 0 && c.ping.CompareAndSwap(true, false) {
 		n = copy(b, append([]byte("PING\r\n"), b[:n]...))
 		c.dialer.once.Do(func() { close(c.dialer.started) })
@@ -292,6 +307,7 @@ func TestThePublisherCloseEndsAtTheHeldWritesDeadline(t *testing.T) {
 	}
 	defer closePublisher()
 	defer close(held.release)
+	held.awaitReader(t)
 	if _, err := publish(&nats.Msg{Subject: "merge.writes.held", Data: []byte("held")}); err != nil {
 		t.Fatal(err)
 	}
