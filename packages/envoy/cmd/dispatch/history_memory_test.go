@@ -173,12 +173,12 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			recordRead(edit.name, edit.peak)
 
 			holder := memory.start(t)
-			holder.loadOverWebsocket(t, artifactID)
 			text := holder.text(t, artifactID)
 			if !strings.HasPrefix(text, "Before marker.") {
 				t.Fatalf("the edited document reads %.80q, want it to open with the edit", text)
 			}
 			memory.backdateUpdates(t, artifactID)
+			holder.loadOverWebsocket(t, artifactID)
 			holder.stop(t)
 			_, stored := memory.storedLog(t, artifactID)
 			state, marks := memory.foldedState(t, artifactID)
