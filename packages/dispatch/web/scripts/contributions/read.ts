@@ -197,6 +197,40 @@ function importsOf(
   return { imports, loads };
 }
 
+/**
+ * The errors for each value reference to the exported binding outside its declaration. Such a
+ * reference could change the contribution after the literal that the script reads, and the script
+ * runs no file to see it. A reference inside a type (`typeof contributions`) changes nothing.
+ */
+function laterReferences(
+  ts: TS,
+  source: TypeScript.SourceFile,
+  file: string,
+  declaration: TypeScript.VariableDeclaration
+): string[] {
+  if (!ts.isIdentifier(declaration.name)) return [];
+  const binding = declaration.name;
+  const name = binding.text;
+  const errors: string[] = [];
+  const visit = (node: TypeScript.Node, inType: boolean): void => {
+    if (ts.isIdentifier(node) && node.text === name && node !== binding && !inType) {
+      const parent = node.parent;
+      // A property, method or parameter named like the binding is a name, not a reference.
+      const isName =
+        !ts.isShorthandPropertyAssignment(parent) && "name" in parent && parent.name === node;
+      if (!isName) {
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+        errors.push(
+          `${file}:${line + 1}: refers to ${name} outside its declaration, so the file could change it after the literal that the script reads`
+        );
+      }
+    }
+    ts.forEachChild(node, (child) => visit(child, inType || ts.isTypeNode(child)));
+  };
+  visit(source, false);
+  return errors;
+}
+
 export function readContributions(
   ts: TS,
   kind: ContributionKind,
@@ -236,6 +270,7 @@ export function readContributions(
     }
     const declaration = declarations[0];
     const exportName = (declaration.name as TypeScript.Identifier).text;
+    errors.push(...laterReferences(ts, source, file, declaration));
     const value = declaration.initializer && unwrap(ts, declaration.initializer);
     if (exportName === "contribution") {
       if (value === undefined || !ts.isObjectLiteralExpression(value)) {
