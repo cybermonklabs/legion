@@ -72,6 +72,12 @@ asks you to retry. Both refusals give the results command, which shows every che
 issue when all checks pass, or edit the Verification document to remove a check that no longer
 applies.
 
+An agent's status change to Done, with no close request, is also refused while a generated
+production task of the issue's merged work has no report at the merge it checks. Dispatch answers
+`409 ISSUE_CHECKS_NOT_PASSING`, names the task, and says that the task's report at the merge clears
+the refusal. A report with either verdict clears it, and a dry run gives the same answer. A person's
+status change to Done is not refused this way.
+
 Dispatch checks every issue in a close that includes children before changing any status.
 If saving pending document edits changes a check, Dispatch checks it again. Those versions
 stay saved even if the recheck refuses the close. Retry `503 ISSUE_CHECKS_CHANGED`, which

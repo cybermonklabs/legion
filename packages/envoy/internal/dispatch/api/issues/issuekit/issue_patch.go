@@ -800,6 +800,9 @@ func (s *Server) PrepareIssueWrite(
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
+		if err := RefuseUnreportedProductionClose(ctx, tx, call.Writer, key, call.CloseRead); err != nil {
+			return IssueWriteResult{}, err
+		}
 	}
 	blockersMoved, err := BlockerChangeOf(ctx, tx, callerProject, before, read)
 	if err != nil {

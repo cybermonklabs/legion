@@ -139,6 +139,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(issueFieldRefusals(
 			documentkit.IssueMissingRefusal, ParentLoopRefusal, dependencyLoopRefusal, dependencyTreesRefusal, GraphMovedRefusal, core.IssueClosedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
+			apicode.Refusal{Condition: apicode.IssueProductionTaskUnreported, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
 			apicode.Refusal{Condition: apicode.IssueCloseBasisMoves, Code: apicode.IssueCloseBasisChanged},

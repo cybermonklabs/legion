@@ -259,6 +259,10 @@ func (s *Server) readCloseChecksUnderSchema(
 		return read, nil
 	}
 	read.Comparisons = closeCheckComparisonsOf(reader, results.Checks)
+	// The verified close and the production task read no checks of a Verification that waits for
+	// approval (checkkit.RequiredCheckBlocksOf); neither does the production task's hold of this close.
+	read.PostMergeWork = !(read.Inputs.ApprovalRequired && read.Inputs.ApprovedVersion == 0) &&
+		checkkit.ConfiguresPostMergeWork(results.Checks)
 	read.Refusal = closeChecksRefusal(key, results)
 	return read, nil
 }

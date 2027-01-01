@@ -26,6 +26,13 @@ func (run *StatusChangeRun) readClosingChecks(ctx context.Context, steps []core.
 		if read.Refusal != nil {
 			return read.Refusal
 		}
+		// Every issue the change would close meets, before any step is written, the refusal its own
+		// write meets again under its lock: an agent's close while a generated production task has no
+		// report. The steps commit one by one, so a refusal of the named issue after its descendants'
+		// steps would leave them closed; a dry run answers the same refusal.
+		if err := issuekit.Of(run.Server).PredictUnreportedProductionClose(ctx, run.Writer, key, read); err != nil {
+			return err
+		}
 		if run.CloseReads == nil {
 			run.CloseReads = make(map[string]*core.CloseCheckRead)
 		}

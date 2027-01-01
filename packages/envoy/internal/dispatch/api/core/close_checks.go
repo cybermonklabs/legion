@@ -63,6 +63,9 @@ type CloseCheckRead struct {
 	Refusal      error                 `json:"-" dispatch:"private"`
 	Schema       pmdoc.Schema          `json:"-" dispatch:"private"`
 	Facts        *GitHubFacts          `json:"-" dispatch:"private"`
+	// PostMergeWork says whether the checks read configure work after the merge
+	// (checkkit.ConfiguresPostMergeWork), so that the issue's generated production checks hold its close.
+	PostMergeWork bool `json:"-" dispatch:"private"`
 }
 
 type CloseCheckComparisons struct {

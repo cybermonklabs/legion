@@ -383,6 +383,9 @@ func (run *issueStateRun) plan(
 				if _, err := issuekit.Of(s).ConfirmCloseCheckRead(ctx, tx, step.Key, checked.Read); err != nil {
 					return nil, nil, err
 				}
+				if err := issuekit.RefuseUnreportedProductionClose(ctx, tx, run.writer, step.Key, checked.Read); err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 	}

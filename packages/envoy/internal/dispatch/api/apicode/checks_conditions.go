@@ -18,6 +18,9 @@ var (
 	IssueCloseChecksChanged = Condition{"the stored inputs to the issue's Verification checks changed during every close attempt"}
 	// IssueCloseBasisMoves means the request would change which pull requests decide the checks.
 	IssueCloseBasisMoves = Condition{"closing the issue and changing the pull requests that decide its Verification checks in the same write"}
+	// IssueProductionTaskUnreported means a writer that is not a person closes the issue with a status
+	// write to done while a generated production task that holds its close has no report at its merge.
+	IssueProductionTaskUnreported = Condition{"a writer that is not a person closes the issue with a status write to done while a generated production task has no report at the merge it checks"}
 )
 
 var (

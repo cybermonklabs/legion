@@ -5,6 +5,7 @@ import (
 	"context"
 
 	"fmt"
+	"iter"
 	"maps"
 
 	"slices"
@@ -298,43 +299,118 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 	return missing, reasons
 }
 
+// heldProductionCheck is a generated production check that holds its issue's close: the check of
+// the delivered merge of a task that merges separately, while the Verification configures work after
+// the merge (checkkit.ConfiguresPostMergeWork). attempt is the production check's attempt for that
+// merge (MergeProductionCheck), or nil; it may be an attempt not taken for that merge, so reported
+// says whether it reported at that merge with that merge as an input.
+type heldProductionCheck struct {
+	key, task string
+	attempt   *workflowstore.TaskAttempt
+	reported  bool
+}
+
+func heldProductionChecks(workflow *workflowstore.TaskWorkflow, postMergeWork bool) iter.Seq[heldProductionCheck] {
+	return func(yield func(heldProductionCheck) bool) {
+		if !workflow.Plan.TaskForm() || !postMergeWork {
+			return
+		}
+		for _, task := range workflow.Plan.Tasks {
+			if !workflow.SeparatelyMerges(task) {
+				continue
+			}
+			key := workflowstore.GeneratedProductionTaskKey(workflow.Plan.Generation, task.TaskKey())
+			check := workflow.Slot(key)
+			source := workflow.Slot(task.TaskKey())
+			if check == nil || check.Cancelled || source == nil || source.Cancelled {
+				continue
+			}
+			merge := workflow.TaskResultAttempt(source)
+			revision := workflow.TaskCloseMerge(source)
+			if merge == nil || revision == "" {
+				continue
+			}
+			// After a reopen the check of a merge an earlier generation delivered stays that
+			// generation's (MergeProductionCheck), and it is named by its own slot.
+			attempt := workflow.MergeProductionCheck(key, merge.ID)
+			if attempt != nil {
+				key = attempt.TaskKey
+			}
+			reported := attempt != nil && attempt.Report != nil && attempt.Report.Commit == revision &&
+				slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attempt == merge.ID })
+			if !yield(heldProductionCheck{key: key, task: task.ID, attempt: attempt, reported: reported}) {
+				return
+			}
+		}
+	}
+}
+
 func closeProductionChecks(workflow *workflowstore.TaskWorkflow, checks []displaymodel.CheckBlock, failed, pending *closeCheckList) {
-	if !workflow.Plan.TaskForm() || !checkkit.ConfiguresPostMergeWork(checks) {
-		return
-	}
-	for _, task := range workflow.Plan.Tasks {
-		if !workflow.SeparatelyMerges(task) {
-			continue
-		}
-		key := workflowstore.GeneratedProductionTaskKey(workflow.Plan.Generation, task.TaskKey())
-		check := workflow.Slot(key)
-		source := workflow.Slot(task.TaskKey())
-		if check == nil || check.Cancelled || source == nil || source.Cancelled {
-			continue
-		}
-		merge := workflow.TaskResultAttempt(source)
-		revision := workflow.TaskCloseMerge(source)
-		if merge == nil || revision == "" {
-			continue
-		}
-		// After a reopen the check of a merge an earlier generation delivered stays that
-		// generation's (MergeProductionCheck), and it is named by its own slot.
-		attempt := workflow.MergeProductionCheck(key, merge.ID)
-		if attempt != nil {
-			key = attempt.TaskKey
-		}
-		checksMerge := attempt != nil && attempt.Report != nil && attempt.Report.Commit == revision &&
-			slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attempt == merge.ID })
+	for check := range heldProductionChecks(workflow, checkkit.ConfiguresPostMergeWork(checks)) {
 		switch {
-		case checksMerge && attempt.PassStands:
-		case checksMerge && attempt.Report != nil && attempt.Decision == "fail":
-			failed.keys = append(failed.keys, key)
-			failed.named = append(failed.named, key+" (the production check of "+task.ID+"'s merge failed)")
+		case check.reported && check.attempt.PassStands:
+		case check.reported && check.attempt.Decision == "fail":
+			failed.keys = append(failed.keys, check.key)
+			failed.named = append(failed.named, check.key+" (the production check of "+check.task+"'s merge failed)")
 		default:
-			pending.keys = append(pending.keys, key)
-			pending.named = append(pending.named, key+" (no standing pass of the production check of "+task.ID+"'s delivered merge)")
+			pending.keys = append(pending.keys, check.key)
+			pending.named = append(pending.named, check.key+" (no standing pass of the production check of "+check.task+"'s delivered merge)")
 		}
 	}
+}
+
+// RefuseUnreportedProductionClose refuses an ordinary close, a status write to done with no close
+// request, by a writer that is not a person while a generated production check that holds the
+// issue's close has no report at the merge it checks (#18000: the task needs its own report at its
+// merge, whatever the authored verdict of the Verification's check). The refusal holds only until
+// that report exists, whatever its verdict, and it adds no wait: the task's report is the one act
+// that clears it. A person's close keeps its authority. read is the close's check read, which says
+// whether the Verification configures work after the merge. A status change answers the same refusal
+// before it writes any step, and so does its dry run (PredictUnreportedProductionClose).
+func RefuseUnreportedProductionClose(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, key string, read *core.CloseCheckRead) error {
+	if writer.Credential.IsPerson() || read == nil || !read.PostMergeWork {
+		return nil
+	}
+	workflow, err := workflowstore.ReadTaskWorkflowForClose(ctx, tx, key, nil)
+	if err != nil {
+		return fmt.Errorf("read the production checks of %s: %w", key, err)
+	}
+	var unreported []string
+	for check := range heldProductionChecks(workflow, true) {
+		if !check.reported {
+			unreported = append(unreported, check.key)
+		}
+	}
+	if len(unreported) == 0 {
+		return nil
+	}
+	missing := "its generated production task " + unreported[0] + " has no report at the merge it checks"
+	clears := "The task's report at the merge clears this refusal."
+	if len(unreported) > 1 {
+		missing = "its generated production tasks " + strings.Join(unreported, ", ") + " have no report at the merges they check"
+		clears = "The refusal clears once each task has its report at the merge it checks."
+	}
+	return core.Errorf(apicode.IssueChecksNotPassing,
+		"%s cannot be done: %s, and only a person can close the issue with a status write to done before that. %s", key, missing, clears)
+}
+
+// PredictUnreportedProductionClose answers, for a status change to done before it writes any step,
+// and for its dry run, the refusal the writer's close meets (RefuseUnreportedProductionClose), read in
+// a transaction it rolls back.
+func (s *Server) PredictUnreportedProductionClose(ctx context.Context, writer core.IssueWriter, key string, read *core.CloseCheckRead) error {
+	if writer.Credential.IsPerson() || read == nil || !read.PostMergeWork {
+		return nil
+	}
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return err
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	return RefuseUnreportedProductionClose(ctx, tx, writer, key, read)
 }
 
 func readCloseJoinProjects(ctx context.Context, q core.Queryer, joins []core.CloseDeliveryJoin) error {

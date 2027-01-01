@@ -46,6 +46,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			core.DocumentPastSizeBoundRefusal, core.DocumentNewerContentRefusal, core.DocumentServiceDownRefusal,
 			{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
+			{Condition: apicode.IssueProductionTaskUnreported, Code: apicode.IssueChecksNotPassing},
 			{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
 			{Condition: apicode.IssueCloseBasisMoves, Code: apicode.IssueCloseBasisChanged},

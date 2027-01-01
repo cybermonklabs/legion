@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A status write to done with no close request, by a writer that is not a person, no longer closes an issue
+  while a generated production task of the issue has no report at the merge it checks. Dispatch answers
+  409 ISSUE_CHECKS_NOT_PASSING, names the task, and says that the task's report at the merge clears the refusal.
+  A report of any verdict clears it. A dry run of the same write answers the same refusal, and a status change
+  that also closes children is refused before it closes any of them. A person's status write to done still
+  closes the issue, and a verified close is unchanged.
+time: 2027-01-01T08:20:00Z
+custom:
+  Issue: INFRA-10393

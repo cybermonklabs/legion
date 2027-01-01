@@ -59,6 +59,7 @@ Dispatch itself opens such a document every ten minutes to try again, so if the 
 ## Closing issues with merged work
 
 For `409 ISSUE_CHECKS_NOT_PASSING`, read the checks named in the refusal with `dispatch results --issue <KEY>`.
+When the refusal names a generated production task that has no report, that task's report at the merge clears it; only a person can close the issue before then.
 Retry the close after `503 ISSUE_CHECKS_UNREADABLE` or `503 ISSUE_CHECKS_CHANGED`.
 If the refusal asks you to save the issue's links, repository, or parent separately, save that change before you retry.
 `409 PARENT_CONTENDED` means that the issues the close would change moved at every attempt, and that nothing was written.
