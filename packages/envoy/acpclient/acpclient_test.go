@@ -293,6 +293,31 @@ func TestRule4CancelledContextDoesNotStopTheTurn(t *testing.T) {
 	a.reply(m.ID, acp.PromptResponse{StopReason: acp.StopReasonCancelled})
 }
 
+func TestRule4CancelledContextOfASteerTellsTheAgentNothing(t *testing.T) {
+	t.Parallel()
+	c, a := connect(t, loads, steeringMeta(t), newRecorder())
+	s := newSession(t, c, a, "ses-1", "")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.Steer(ctx, []acp.ContentBlock{acp.TextBlock("take this")}, nil) }()
+	m := a.next(legionacp.MethodSteering)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Steer on a cancelled ctx = %v, want context.Canceled", err)
+		}
+	case <-time.After(wait):
+		t.Fatalf("Steer did not return within %s of its ctx being cancelled", wait)
+	}
+	a.quiet(300 * time.Millisecond)
+	if a.sent("$/cancel_request") {
+		t.Error("the client sent $/cancel_request, which an agent may read as a stop of the turn")
+	}
+	a.reply(m.ID, legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected})
+}
+
 // Rule 5. An answer arrives while the handler is blocked on an update.
 func TestRule5AnAnswerArrivesWhileTheHandlerIsBlocked(t *testing.T) {
 	t.Parallel()

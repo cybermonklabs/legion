@@ -187,6 +187,12 @@ The time moves from that test to `TestMain` and is not saved: it stays in the pa
 The choice goes by the test's name alone: a run by hand without `testhooks` makes the template of a test that only a build with that tag holds.
 A shard of `dispatch_test` names only the tests that it skips, so each shard makes the template of every other test, whichever shard runs it.
 A `Filled` template that cannot be made fails each test that asks for it, with the error, as under `Main`.
+`storetest.RunBesideFrom` makes a second list of `Filled` templates beside the package's parallel tests instead: none starts until a test first asks for one of them, so no serial test runs beside them, and then all of them start.
+Each test that asks for one of them must call `t.Parallel` first.
+A test that asks for one before it is made waits in `slotwait.ForSlot`, so the case cap charges the wait to no case; the clone and the rest of the test stay its own.
+Each of them must be made within `storetest.BesideTemplateLimit` (2 minutes) of its start, and before the binary's waits give up.
+One that could not be made, or was not made in time, fails each test that asks for it with its key and its time, and the binary exits 1 with the same line, though every test passed.
+The search tests' `TestMain` makes the search-at-a-cut corpus and the hidden-rows templates this way (`besideTemplates` in `eager_templates_test.go`).
 A package whose tests clone a state a process writes names a `storetest.Built`, a key and a `Build`, which `OpenBuilt` clones.
 A `Built` copies its `From`'s template, or Open's where `From` is nil, or `template1`, an empty database, where `From` is `storetest.Template1`: a `Build` that brings a database from empty to an earlier release's schema starts there.
 Two `Built` templates that share one `From` copy one template of it, made once.

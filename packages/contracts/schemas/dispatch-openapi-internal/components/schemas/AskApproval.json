@@ -1,0 +1,36 @@
+{
+  "properties": {
+    "approved": {
+      "$ref": "#/components/schemas/AskApprovalApproved"
+    },
+    "artifact_id": {
+      "type": "string"
+    },
+    "documents": {
+      "items": {
+        "$ref": "#/components/schemas/AskApprovalDocument"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "name": {
+      "type": "string"
+    },
+    "requested_version": {
+      "type": "integer"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "artifact_id",
+    "name",
+    "version",
+    "requested_version",
+    "documents"
+  ],
+  "type": "object"
+}

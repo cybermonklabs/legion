@@ -120,6 +120,17 @@ type bareMention struct {
 	id     string
 }
 
+// BareIssueKeys is each key that Mentions asks its resolver about when it reads the bodies.
+func BareIssueKeys(bodies []string) []string {
+	var all []string
+	for _, body := range bodies {
+		_, keys, _ := bareCandidates(body, text.ReferenceSpans(body))
+		all = append(all, keys...)
+	}
+	slices.Sort(all)
+	return slices.Compact(all)
+}
+
 func bareCandidates(body string, spans [][]int) (candidates []bareMention, keys []string, hasID bool) {
 	seen := map[string]struct{}{}
 	scan := func(from, to int) {
