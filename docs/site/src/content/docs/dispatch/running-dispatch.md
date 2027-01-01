@@ -164,11 +164,12 @@ To go back, set `listener`: what waits goes out that way. Dispatch gives a messa
 
 `DISPATCH_NATIVE_FOLLOWERS=on` tells Dispatch that sessions can be on Envoy's native path, which no listener knows. It is `off` by default, and Dispatch stops at startup when it is `on` without `DISPATCH_SESSION_DELIVERY=envoy`.
 The list of who follows an issue or a document then also holds native sessions, and a person can [ask for their removal](/legion/dispatch/envoy/#asking-an-agent-to-unsubscribe).
+The answer to a write also names the native sessions that get its event, in `write_recipients`. Where Envoy does not say of every session whether it follows, that answer holds `known: false` beside the names that it has.
 Dispatch asks Envoy's fan-out service for them, which knows who follows a topic, on a NATS connection of its own.
 Envoy's read service writes the presence of these sessions. While it is away, and for 5 minutes after it is back, an old presence does not say that an agent stopped.
 In that time Dispatch frees no claim for an old or missing presence: another agent that claims the issue gets a 503 and can try again, and a person can still take it. The state of each agent that is not live reads `unknown`.
 The read service keeps a record of itself that says whether it runs. While Dispatch cannot read that record, it acts as if the service were away, and it logs one warning when its lists of agents begin to fail on it.
-Turn it on only once fan-out and the read service serve the stack. Without fan-out every list of followers answers 503, and without the read service no stopped agent's claim gets free.
+Turn it on only once fan-out and the read service serve the stack. Without fan-out every list of followers answers 503 and a write's answer holds `known: false`, and without the read service no stopped agent's claim gets free.
 Each broker of the stack must run `legion-envoy` 83.1.0 or later first, since an older one gives Dispatch no right to ask fan-out.
 Then read `native_followers` on [`/healthz`](#dependencies-and-build): an older image of Dispatch ignores the setting or leaves native sessions out of the list, and its `/healthz` has no such field.
 

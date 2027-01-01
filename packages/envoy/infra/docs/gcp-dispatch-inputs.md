@@ -286,8 +286,8 @@ listener's.
 `nativeFollowers`, `false` by default, sets `DISPATCH_NATIVE_FOLLOWERS=on` beside
 `DISPATCH_SESSION_DELIVERY`, in the same Deployments and on the migrate Job. Dispatch then takes no agent
 for stopped while Envoy's read service, which writes the presence of native sessions, is away, and the
-lists of who follows an issue or a document also hold native sessions. It needs
-`sessionDelivery: envoy`, and `clusterOnly` refuses it.
+lists of who follows an issue or a document also hold native sessions, as do the recipients that a write's
+answer names. It needs `sessionDelivery: envoy`, and `clusterOnly` refuses it.
 Turn it on only once fan-out and the read service serve the stack: without fan-out every list of
 followers answers 503, and without the read service no stopped agent's claim gets free. Each broker of
 the stack must run `legion-envoy` 83.1.0 or later, which gives Dispatch the right to ask fan-out. The

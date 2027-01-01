@@ -193,6 +193,7 @@ go_library(
         "module_routes.go",
         "named_people_payload.go",
         "named_session_viewer.go",
+        "native_followers.go",
         "near_copy_checks.go",
         "new_issue_settings.go",
         "node_address.go",

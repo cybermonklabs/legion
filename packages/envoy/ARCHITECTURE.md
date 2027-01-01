@@ -1974,7 +1974,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The auth service gives a connection its rights at the sign-in, so the check at the server's start opens a refused connection again.
 
 - `envoybus.DispatchFanout` asks fan-out who follows a topic.
-  A process with the `api` role opens it at `DISPATCH_NATIVE_FOLLOWERS=on`, for the lists of followers and the removal of a follower.
+  A process with the `api` role opens it at `DISPATCH_NATIVE_FOLLOWERS=on`, for the lists of followers, the removal of a follower and the recipients that a write's answer names.
   Fan-out answers Dispatch under one fixed reply prefix, and a connection has one reply prefix, so it has a NATS connection of its own beside the one of `envoybus.DispatchSessions`, with the same connection handling and reply probe.
   Each slice of fan-out answers for its own sessions, so one question takes several answers.
   It ends with an answer of each slice, or after 500 milliseconds, the wait for the connection included.
@@ -2830,7 +2830,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The removal asks Envoy first and its caller's sight after that, so that a failure of the listener and a gap in fan-out's answer look the same for a hidden and an unknown id.
   A person's own agent is no exception while it works in a project that the person may not see, as in the agents list; the agent's program can still end its subscriptions, since its own open requests and their report go by the agent's own credential.
 
-- No listener knows the follows of a session on Envoy's native path, so at `DISPATCH_NATIVE_FOLLOWERS=on` the lists of followers and the removal ask fan-out beside the listener, and join the two answers by session id and topic (`native_followers.go`, beside `subscribers.go`).
+- No listener knows the follows of a session on Envoy's native path, so at `DISPATCH_NATIVE_FOLLOWERS=on` the lists of followers and the removal ask fan-out beside the listener, and join the two answers by session id and topic (`BesideFanout`, `internal/dispatch/api/core/native_followers.go`).
   The listener's failure is the answer, as without fan-out.
   A list answers 503 where a slice of fan-out gave no answer, since the listener's followers alone would read as all of them.
   A slice can also fail to read what one session follows, until that session writes its next list, so for hours.
@@ -2839,6 +2839,10 @@ The six share one module, which pins their dependency versions, and one image; t
   Any other session can be the one that fan-out left out, so its removal answers 503 while there is such a gap.
   One that fan-out names for a wider topic alone gets `NOT_REMOVABLE` all the same: fan-out gives every topic of a session's list that matches, so it has read that list.
   The request names the topics of both, and the listener's own record loses only those that the listener named.
+
+- A write's answer asks fan-out there too, beside the listener for each subject of the write's events and within the one second that it gives Envoy (`followersOf`, `internal/dispatch/api/core/write_recipients.go`).
+  A native follower passes the same two judgements as one that the listener names: whether it gets the event (`subscribersWithoutLogin`), and whether the caller may see it (`recipientsShown`).
+  Where the listener or a slice of fan-out gives no answer, or fan-out cannot read what one session follows, the write's answer says `known: false` and keeps the names that it has: it is a snapshot, and does not have to be whole as a list does.
 
 - A Dispatch process whose roles include `worker` runs the push sender, under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then reads what waits for the person again before sending to a device.
