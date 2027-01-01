@@ -1085,9 +1085,9 @@ role meanwhile (`holder`), or `queued` with no session for a `202`, while the li
 copy for the role's first holder. Dispatch chooses no stopped session itself, and names the
 session the listener returns by its own record of session titles. When the listener's expiry
 notice of a kept copy reaches Dispatch, Dispatch records each attempt the copy carried that no
-session answered as `failed`, with no envelope, so a person can retry it. When the notice says
-`forward_unconfirmed`, or an earlier try of the attempt got no answer, the attempt's error says that
-a session may already have the message, and the
+session answered as `failed`, with no envelope, so a person can retry it. When the attempt read `sent`,
+the notice says `forward_unconfirmed`, or an earlier try of the attempt got no answer, the attempt's
+error says that a session may already have the message, and the
 targeted message's card warns beside its Retry that sending it in a different mode delivers it
 again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
 Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`

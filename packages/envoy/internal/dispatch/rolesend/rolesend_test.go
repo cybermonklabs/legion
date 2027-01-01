@@ -2,9 +2,11 @@ package rolesend_test
 
 import (
 	"cmp"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 )
 
@@ -154,6 +156,11 @@ func TestARoleSendsDecisionFollowsItsAnswer(t *testing.T) {
 			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: expiredNotice + ", but an earlier try may have arrived", Own: true}},
 		{"an expiry notice with an unconfirmed forward", rolesend.TellExpiry("", true),
 			rolesend.Account{Failure: forward, Arrival: rolesend.MayHaveArrived, Why: "Envoy did not confirm it, so it may have arrived", Own: true}},
+		{"the notice of a post that was sent to a session", rolesend.KeptEnd{Sent: true}.Tell(""),
+			rolesend.Account{Failure: unread, Arrival: rolesend.NoReadRecorded, Why: "no session confirmed it in time (`expired`)", Own: true}},
+		{"the notice of a post that was sent to a session, with an unconfirmed forward", rolesend.KeptEnd{Sent: true, ForwardUnconfirmed: true}.Tell(""),
+			rolesend.Account{Failure: unread, Arrival: rolesend.NoReadRecorded, Why: "no session confirmed it in time (`expired`)", Own: true}},
+		{"the notice of a post that no session was sent", rolesend.KeptEnd{}.Tell(roleSend), rolesend.TellExpiry(roleSend, false)},
 		{"an event's copy past its limit", rolesend.TellCopyPastLimit(false, "forbidden_caller"),
 			rolesend.Account{Arrival: rolesend.NotDelivered, Why: "Envoy did not let Dispatch send to this role (`forbidden_caller`)", Own: true}},
 		{"an event's copy past its limit, with no reason", rolesend.TellCopyPastLimit(false, ""),
@@ -172,5 +179,28 @@ func TestARoleSendsDecisionFollowsItsAnswer(t *testing.T) {
 				t.Errorf("Dispatch tells\n%+v, want\n%+v", row.got, row.want)
 			}
 		})
+	}
+}
+
+func TestTheEndOfAKeptCopyLeavesItsCause(t *testing.T) {
+	t.Parallel()
+	for end, want := range map[rolesend.KeptEnd]string{
+		{}:                                     model.KeptDeliveryExpiredError(false),
+		{ForwardUnconfirmed: true}:             contracts.KeptForwardUnconfirmedCause,
+		{Sent: true}:                           rolesend.UnreadCause,
+		{Sent: true, ForwardUnconfirmed: true}: rolesend.UnreadCause,
+	} {
+		if got := end.Failure(); got != want {
+			t.Errorf("the end %+v leaves the cause %q, want %q", end, got, want)
+		}
+	}
+}
+
+func TestEachTextOfAPostThatMayHaveArrivedSaysSo(t *testing.T) {
+	t.Parallel()
+	for _, text := range append([]string{model.MessageSupersededByModeChange}, rolesend.PossiblyDeliveredCauses...) {
+		if !strings.Contains(text, rolesend.PossiblyDeliveredWords) {
+			t.Errorf("the text %q does not say %q, by which the end of a later attempt knows it", text, rolesend.PossiblyDeliveredWords)
+		}
 	}
 }

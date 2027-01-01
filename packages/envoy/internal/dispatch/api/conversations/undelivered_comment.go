@@ -27,9 +27,15 @@ type undeliveredSend struct {
 	what    string
 	began   rolesend.SendBegan
 	stopped time.Time
+	// otherMayHaveArrived says that an attempt of the post that is not among the ended ones may have arrived.
+	otherMayHaveArrived bool
 }
 
 func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error) {
+	sent, owed, err := readUndelivered(ctx, tx, end)
+	if sent.otherMayHaveArrived && end.Known.Arrival == rolesend.NotDelivered {
+		end.Known = end.Known.AfterLostTry(rolesend.UnconfirmedCause)
+	}
 	attrs := []any{"role", end.Role, "arrival", end.Known.Arrival, "reason", end.Known.Why}
 	if end.EventID != 0 {
 		attrs = append(attrs, "event_id", end.EventID)
@@ -49,7 +55,6 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 			return nil
 		}, nil
 	}
-	sent, owed, err := readUndelivered(ctx, tx, end)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return untold(slog.LevelError, "the row of what was sent is gone")

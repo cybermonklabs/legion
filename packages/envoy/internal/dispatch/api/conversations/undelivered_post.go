@@ -20,24 +20,42 @@ var undeliveredCommentQuery = `
 	           select 1 from comment_deliveries d
 	           where d.comment_id = c.id and d.target = $2 and d.attempt <> all($3::int[]) and d.state <> 'failed'
 	             and not (d.state = 'pending' and ` + model.MentionAbandonedSQL("d") + `)
+	       ),
+	       exists (
+	           select 1 from comment_deliveries d
+	           where d.comment_id = c.id and d.target = $2 and d.attempt <> all($3::int[]) and ` + saysPossiblyDeliveredSQL("d.error") + `
 	       )
 	from comments c left join artifacts ar on ar.id = c.artifact_id
 	where c.id = $1`
 
-const undeliveredMessageQuery = `
+var undeliveredMessageQuery = `
 	select m.issue_key, null, '', '', now(),
 	       m.deleted_at is null
 	       and not exists (
 	           select 1 from message_deliveries d
 	           where d.message_id = m.id and d.attempt <> all($3::int[]) and d.state <> 'failed'
+	       ),
+	       exists (
+	           select 1 from message_deliveries d
+	           where d.message_id = m.id and d.attempt <> all($3::int[]) and ` + saysPossiblyDeliveredSQL("d.error") + `
 	       )
 	from messages m
 	where m.id = $1 and m.target = $2`
 
-const firstTryQuery = `
-	select min(first_tried_at), coalesce(bool_and(attempt_count = 0 and last_error is null), false)
+// undeliveredTriesQuery reads the first try of the attempts that end, and whether the intent of another attempt of
+// the post says, or leaves open (rolesend.EarlierCause), that a try of it may have arrived.
+var undeliveredTriesQuery = `
+	select min(first_tried_at) filter (where attempt = any($4::int[])),
+	       coalesce(bool_and(attempt_count = 0 and last_error is null) filter (where attempt = any($4::int[])), false),
+	       coalesce(bool_or(` + saysPossiblyDeliveredSQL("last_error") + `
+	           or state = 'pending' and first_tried_at is not null and last_error is null)
+	           filter (where attempt <> all($4::int[])), false)
 	from delivery_intents
-	where post_kind = $1 and post_id = $2 and target = $3 and attempt = any($4::int[])`
+	where post_kind = $1 and post_id = $2 and target = $3`
+
+func saysPossiblyDeliveredSQL(text string) string {
+	return `coalesce(` + text + ` like '%` + rolesend.PossiblyDeliveredWords + `%', false)`
+}
 
 func readUndeliveredPost(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent undeliveredSend, owed bool, err error) {
 	query, target := undeliveredCommentQuery, "role:"+end.Role
@@ -45,8 +63,9 @@ func readUndeliveredPost(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent
 		query = undeliveredMessageQuery
 	}
 	var slug string
+	var saidInAttempt, leftByIntent bool
 	if err := tx.QueryRow(ctx, query, end.Post.ID, target, end.Attempts).
-		Scan(&sent.owner.IssueKey, &sent.owner.ArtifactID, &sent.project, &slug, &sent.stopped, &owed); err != nil || !owed {
+		Scan(&sent.owner.IssueKey, &sent.owner.ArtifactID, &sent.project, &slug, &sent.stopped, &owed, &saidInAttempt); err != nil || !owed {
 		return sent, false, err
 	}
 	about := "dispatch://" + sent.project + "/artifact/" + slug
@@ -57,9 +76,11 @@ func readUndeliveredPost(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent
 
 	var firstTried *time.Time
 	var neverTried bool
-	if err := tx.QueryRow(ctx, firstTryQuery, end.Post.Kind, end.Post.ID, target, end.Attempts).Scan(&firstTried, &neverTried); err != nil {
+	if err := tx.QueryRow(ctx, undeliveredTriesQuery, end.Post.Kind, end.Post.ID, target, end.Attempts).
+		Scan(&firstTried, &neverTried, &leftByIntent); err != nil {
 		return sent, false, err
 	}
+	sent.otherMayHaveArrived = saidInAttempt || leftByIntent
 	switch {
 	case firstTried != nil:
 		sent.began = rolesend.FirstTriedAt(*firstTried)

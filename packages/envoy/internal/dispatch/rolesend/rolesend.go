@@ -296,6 +296,30 @@ func TellExpiry(kept string, forwardUnconfirmed bool) Account {
 	return Tell(kept, Words(expired))
 }
 
+// KeptEnd is the end of a copy that Envoy kept for the role and then dropped, as an attempt of the post that the
+// copy carried tells it. Sent says that Envoy had sent the post to the role's holder before it kept it, so that
+// session may have read it, though no read was recorded. ForwardUnconfirmed is that of TellExpiry, and changes
+// nothing where Sent is true: its words would hide that a session was sent the post.
+type KeptEnd struct {
+	Sent, ForwardUnconfirmed bool
+}
+
+// Failure is the text that the attempt keeps, unless an earlier try left a cause that lasts (LastingCause).
+func (e KeptEnd) Failure() string {
+	if e.Sent {
+		return UnreadCause
+	}
+	return model.KeptDeliveryExpiredError(e.ForwardUnconfirmed)
+}
+
+// Tell is what the comment tells, for the Failure that was kept of the tries before, or none.
+func (e KeptEnd) Tell(kept string) Account {
+	if e.Sent {
+		return Tell(kept, UnreadCause)
+	}
+	return TellExpiry(kept, e.ForwardUnconfirmed)
+}
+
 // EarlierCause is what is known of the tries before this one of intent, which is for a role. A tried one with no
 // last error means that a send may have begun and that nothing was recorded after it, and nothing else, so its
 // post may have arrived. Every other way to that row writes the cause with the try's time.
@@ -374,6 +398,11 @@ func (a Account) AfterLostTry(cause string) Account {
 	a.Failure, a.Arrival, a.Why = cause, MayHaveArrived, a.Why+", but an earlier try may have arrived"
 	return a
 }
+
+// PossiblyDeliveredWords stand in every text that Dispatch keeps of an attempt whose session may have the post: each
+// of PossiblyDeliveredCauses, that of an attempt that a Retry took the place of, and that of one whose time ran out
+// before a try was answered.
+const PossiblyDeliveredWords = "may already have been delivered"
 
 func mayHaveArrived(text string) bool {
 	return slices.Contains(PossiblyDeliveredCauses, text)

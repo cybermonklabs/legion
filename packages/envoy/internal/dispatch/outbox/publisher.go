@@ -57,6 +57,7 @@ const (
 	// claimTimeout bounds the expiry pass's claim (claimExpiredCopies), which runs outside the
 	// pass's own context so that one ending mid-statement cannot leave its rows claimed for the
 	// claim it took. It is one statement too, so it is given the bound its pass's write is given.
+	// The statement that opens a batch's role tries (openRoleTries) is given it for the same reasons.
 	claimTimeout = recordTimeout
 )
 
@@ -218,6 +219,9 @@ type Deps struct {
 	// (rolesend.Request.Deadline, model.Fence.Deadline). Whoever runs a batch, a lane or the expiry
 	// pass under a hold sets it in its own copy of Deps.
 	holdDeadline func() time.Time
+	// triesOpenedAt is when the batch opened its tries for roles (openRoleTries), which is how it tells them from those
+	// of any other. It is nil where the batch opened none.
+	triesOpenedAt *time.Time
 	// lanes is what the batches of one scan share: the owners they hold in flight, the outbox
 	// pool's one statement at a time, and the wake a released owner gives the scan (Outbox.scan).
 	// A batch run with none - one by itself, as this package's tests run it - holds no owner,
@@ -390,12 +394,16 @@ func probeFails(ctx context.Context, unanswered []*lateProbe) bool {
 // window's, or a client not connected - which gives the publisher hold up (Outbox), and releases
 // the not-acknowledged events rather than backing them off.
 //
+// A batch writes nothing for its roles' copies before they have gone, except that it is about to try them
+// (openRoleTries), which its record takes back or settles.
+//
 // The batch runs under hold, the publisher hold: its window is the hold's (Publisher.WindowUntil
 // with the hold's deadline), which checks the deadline before each send and writes nothing past
 // it, answering bus.ErrWindowDeadline. The deadline governs the sends: once one met it the batch
 // sends nothing more and is left unrecorded, since what its remaining sends came to is no longer
-// its to say, so a process that froze past its deadline neither sends nor writes when it
-// resumes. A batch whose sends all went out under the hold records what they came to however
+// its to say, so a process that froze past its deadline neither sends nor records when it
+// resumes: it only closes its own role tries that gave nothing (closeMissedRoleTries). A batch
+// whose sends all went out under the hold records what they came to however
 // long their answers took, the deadline passing while it waited for them included: the hold
 // covers the publish window it opened, and an answer that arrives after it is the answer to a
 // send the hold itself made. The record's back-offs, hold-backs and releases are written only
@@ -485,6 +493,15 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	}
 	resolveRoleHolders(ctx, deps, events)
 	chains := planChains(events)
+	openedAt, mine, err := openRoleTries(ctx, deps, holder, events)
+	if err != nil {
+		return batchResult{}, err
+	}
+	if !mine {
+		slog.Error("dispatch outbox: the publisher hold is no longer this turn's, so the batch sent nothing", "holder", holder)
+		return batchResult{fenced: true}, nil
+	}
+	deps.triesOpenedAt = openedAt
 
 	changed := deps.Publisher.ConnectionChanged()
 	window := deps.Publisher.WindowUntil(hold.Deadline)
@@ -505,8 +522,8 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// owners' windows left unread (deferPastWindow) and writes what they all came to in one
 	// statement. Every event the batch settles goes through here once, so each is logged once:
 	// an owner settled as its own chains finish, and at the batch's end every event no owner's
-	// settle recorded. Nothing is written once a send met the publisher hold's deadline: the
-	// batch is then left unrecorded, as the fenced batch it is reported. The deadline passing
+	// settle recorded. Nothing of an event is written once a send met the publisher hold's deadline:
+	// the batch is then left unrecorded, as the fenced batch it is reported. The deadline passing
 	// while the batch waited for the answers to the sends it made under the hold stops nothing
 	// here, the hold covering the window it opened; whether those answers may still be
 	// scheduled is the record's own check, on the database's clock (recordBatch).
@@ -550,13 +567,16 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		if done.released && !result.fenced && ctx.Err() == nil {
 			slog.Error("dispatch outbox: NATS is unreachable, so the batch's released events wait for the next scan")
 		}
+		record, cancel := context.WithTimeout(written, recordTimeout)
+		defer cancel()
 		if result.fenced {
 			slog.Error("dispatch outbox: a send met the publisher hold's deadline, so the batch is left unrecorded",
 				"events", len(outcomes))
+			if err := closeMissedRoleTries(record, deps, settled); err != nil {
+				slog.Error("dispatch outbox: close the role tries that the unrecorded batch did not make", "error", err)
+			}
 			return done, nil
 		}
-		record, cancel := context.WithTimeout(written, recordTimeout)
-		defer cancel()
 		reads, err := readGraphFacts(record, deps, settled)
 		if err != nil {
 			return done, fmt.Errorf("record the batch's outcome: %w", err)
@@ -1240,6 +1260,9 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // former holder reached or tried stays true. The rows are inserted in the
 // catch-up pass's (event_id, addressee_kind, addressee) order to avoid opposing recipient-row locks.
 //
+// A role's row also takes the end of the try that the batch opened (openRoleTries), which $34 names by its time. Another
+// time there is a later holder's open try, and stays. A copy that the batch did not try has its first try taken back.
+//
 // An event that the batch read with no mark, and that has one by now, stays open whatever the
 // batch came to: another holder has settled its recipients since (batch_read.go,
 // eventRecipientsSQL), and publishing it would keep their copies from the recipients that this
@@ -1257,7 +1280,8 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // they were read, which is what a process that dies between NATS's acknowledgements and this write
 // leaves too: they are sent again by the next scan or the next holder. JetStream drops each repeat
 // inside its duplicate window by its MsgId, a role forward's included (roleForward.send), and a
-// role's holder drops a repeat forward by its dedupe key (internal/contracts/dedupe.go).
+// role's holder drops a repeat forward by its dedupe key (internal/contracts/dedupe.go). The batch's tries for roles
+// then stay open, and count as doubts.
 func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (holds bool, updated []int64, err error) {
 	if len(outcomes) == 0 {
 		return true, nil, nil
@@ -1352,7 +1376,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, batched, reachedBatched, deps.take,
 		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows, recipientBatched, closing,
-		recipientTries, recipientTryReasons, rolesend.MaybeStored, recipientTryUnknown}
+		recipientTries, recipientTryReasons, rolesend.MaybeStored, recipientTryUnknown, deps.triesOpenedAt}
 	arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
 		graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
 	if err != nil {
@@ -1460,9 +1484,16 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			where r.tried_ago is not null or r.id in (select event_id from recorded)
 			order by r.id, r.kind, r.addressee
 			on conflict (event_id, addressee_kind, md5(addressee)) do update set
-				first_tried_at = coalesce(held.first_tried_at, excluded.first_tried_at),
-				last_try_reason = case when held.last_try_reason = $32 then held.last_try_reason else excluded.last_try_reason end
-			where excluded.first_tried_at is not null
+				first_tried_at = case
+					when excluded.first_tried_at is null then nullif(held.first_tried_at, $34)
+					else coalesce(held.first_tried_at, excluded.first_tried_at)
+				end,
+				last_try_reason = case
+					when excluded.first_tried_at is null or held.last_try_reason = $32 then held.last_try_reason
+					else excluded.last_try_reason
+				end,
+				open_try_at = nullif(held.open_try_at, $34)
+			where excluded.first_tried_at is not null or held.open_try_at = $34
 		)`+arms+`
 		select mine, (select count(*) from recorded where closed),
 			(select array_agg(warning_id) from recorded where warning_id is not null),

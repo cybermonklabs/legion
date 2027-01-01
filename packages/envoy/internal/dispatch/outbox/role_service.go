@@ -181,7 +181,7 @@ func endUntakenSends(ctx context.Context, deps Deps, holder uuid.UUID, event *ba
 
 func endUntakenSend(ctx context.Context, deps Deps, holder uuid.UUID, event *batchEvent, dest destination, end error) error {
 	return inHolderTransaction(ctx, deps, holder, roleCopySubject(event.event.ID, dest.role), func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
-		first, doubt, reason, err := readRoleTries(ctx, tx, event.event.ID, dest.role, event.earlierTrace)
+		first, doubt, reason, err := readRoleTries(ctx, tx, event.event.ID, dest.role, event.earlierTrace, deps.triesOpenedAt)
 		if err != nil {
 			return holderWrite{}, fmt.Errorf("read the tries of the role's copy: %w", err)
 		}
