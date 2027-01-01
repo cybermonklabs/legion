@@ -23,7 +23,7 @@ func (s *Server) LinksPastTheBound(ctx context.Context, q core.Queryer, key stri
 	if err := q.QueryRow(ctx, heldLinksBytes, key).Scan(&held); err != nil {
 		return nil, fmt.Errorf("add up the links of issue %s: %w", key, err)
 	}
-	limit, tooLarge := s.BodyBoundOf(step.Route)
+	limit, tooLarge := s.bodyBoundOf(step.Route)
 	if int64(len(step.Body))+held+sentBesideLinks <= limit {
 		return nil, nil
 	}

@@ -68,8 +68,9 @@ func DocumentClause(alias, viewerParam string) string {
 }
 
 // CommentPartiesSQL names those whom a reader of the post idExpr of a direct conversation has to be allowed to see: the author of
-// its first post, the session that it is addressed to and, while a project is private, the session that wrote the post and the one
-// that wrote the first. An agent that works for a person writes as that person, so the authors do not name its session.
+// its first post, the session that it is addressed to and, while a project is private or a person may be limited, the session that
+// wrote the post and the one that wrote the first. An agent that works for a person writes as that person, so the authors do not
+// name its session.
 //
 // Two sessions need not see the others then, and stand there as "reader:session:<id>" too: the one that the conversation is
 // addressed to, which goes on working with what it was sent, and the one that wrote the post. An agent that began a conversation
@@ -86,7 +87,7 @@ func ConversationPartiesSQL(idExpr string) string {
 }
 
 func directPartiesSQL(idExpr, writer string) string {
-	return `(select case when not (select public.dispatch_privacy_active()) then held.parties
+	return `(select case when not (select public.dispatch_privacy_active() or ` + store.MayHideSQL + `) then held.parties
 			else held.parties || array(
 				select distinct stands.party
 				from (values ` + writer + `
@@ -115,7 +116,7 @@ func writingSession(actor string) string {
 }
 
 func partiesClause(parties, viewerParam string) string {
-	return `(select ` + PartyClause("stated.parties", viewerParam) + ` from (select ` + parties + ` as parties offset 0) stated)`
+	return `(` + EveryRowSeen(viewerParam) + ` or (select ` + PartyClause("stated.parties", viewerParam) + ` from (select ` + parties + ` as parties offset 0) stated))`
 }
 
 // CommentClause passes a comment, the comments row alias names: one of an issue or a document by
@@ -200,7 +201,7 @@ func ResultClause(resultExpr, viewerParam string) string {
 // StoreNodeClause passes a node the graph store holds alone, the graph_nodes row at alias: by the project where the row
 // names one, else by its conversation's party rule where it names parties. Null and empty parties alike name none (a
 // scope write can store either). A node of neither passes for every reader, except a question that was asked of the command
-// bar: it can hold a private project's words, and nobody can tell from its row. So once a project is private, it passes
+// bar: it can hold a hidden project's words, and nobody can tell from its row. So unless the reader sees every row, it passes
 // a person at their own sign-in and the session that asked it, unless that session's list names a project that it doesn't
 // see (MissesListedProjectClause), and no other agent or token of the person. The caller of the clause holds such a
 // question to its author.
@@ -215,7 +216,7 @@ func StoreNodeClause(alias, viewerParam string) string {
 // private. A run that a person started names their login as its maker, and a session can carry the same name, so the
 // maker's kind counts too.
 func unplacedQuestionClause(alias, viewerParam string) string {
-	return `(` + viewerParam + `::jsonb->>'private' = 'false' or ` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "own_sign_in") + `
+	return `(` + viewerParam + `::jsonb->>'private' = 'false' and ` + ViewerFlag(viewerParam, "open") + ` or ` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "own_sign_in") + `
 			or ` + alias + `.made_by->>'kind' = 'session' and ` + alias + `.made_by->>'id' = ` + viewerParam + `::jsonb->>'session'
 				and not ` + MissesListedProjectClause(viewerParam) + `)`
 }

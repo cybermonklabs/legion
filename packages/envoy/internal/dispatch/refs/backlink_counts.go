@@ -849,7 +849,8 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 		if item == ItemComment {
 			source += ` and not ` + directPost(`r.comment_id`)
 		}
-		arms = append(arms, arm(itemBlockLinks(item), itemBlockCurrent, source))
+		tables, _ := item.tables()
+		arms = append(arms, arm(tables.refs+` r`, `true`, source))
 	}
 	return arms
 }

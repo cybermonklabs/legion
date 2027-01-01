@@ -1,8 +1,7 @@
 //go:build twobuild
 
 // The release-one rows each longer than a release-one row's own target allows. They run on the
-// shared shards of dispatch_twobuild_same_test, over the templates its TestMain makes, and
-// dispatch_twobuild_previous_test skips them (its skip), so each runs once. Their roll and helpers
+// shared shards of the two-build suites, over the templates that TestMain makes. Their roll and helpers
 // are twobuild_release_one_roll_test.go's, twobuild_release_one_ownerless_test.go's,
 // twobuild_release_one_harness_test.go's, twobuild_release_one_reads_test.go's,
 // twobuild_release_one_index_test.go's and twobuild_release_one_kept_expiry_test.go's.

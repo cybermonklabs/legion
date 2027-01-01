@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
@@ -124,11 +123,11 @@ var ServerIssueEventBasisForTest = func(s *server, arg0 apicontext.Context, arg1
 	return (&apiissues.Server{Server: s.Server}).IssueEventBasis(arg0, arg1, arg2)
 }
 
-var ServerJudgeDeliveryAnswerForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, arg2 apicore.RuleCaller, arg3 *apicore.RuleStep, arg4 []byte) (conversations.LayerJudgement, error) {
+var ServerJudgeDeliveryAnswerForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, arg2 apicore.RuleCaller, arg3 *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
 	return (&conversations.Server{Server: s.Server}).JudgeDeliveryAnswer(arg0, arg1, arg2, arg3, arg4)
 }
 
-var ServerJudgeSightForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apiconversations.LayerJudgement, error) {
+var ServerJudgeSightForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
 	return usecases.Of(s.Server).JudgeSight(ctx, q, caller, step, arg4)
 }
 

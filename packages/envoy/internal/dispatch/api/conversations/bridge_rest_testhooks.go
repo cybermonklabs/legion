@@ -3,8 +3,6 @@
 package conversations
 
 import (
-	"context"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -16,14 +14,6 @@ type BroadcastSummaryForTest = broadcastSummary
 type DefinitionAnswerReadForTest = definitionAnswerRead
 
 var ListIssueMessageRootsQueryForTest = listIssueMessageRootsQuery
-
-func LayerJudgementAtCallForTest(v *LayerJudgement) *core.RuleAtCall { return v.AtCall }
-
-func LayerJudgementMarkedForTest(v *LayerJudgement) context.Context { return v.Marked }
-
-func LayerJudgementUnreadInHandlerForTest(v *LayerJudgement) bool { return v.UnreadInHandler }
-
-func LayerJudgementUnreadableForTest(v *LayerJudgement) bool { return v.Unreadable }
 
 const ListenerNotConfiguredTextForTest = listenerNotConfiguredText
 

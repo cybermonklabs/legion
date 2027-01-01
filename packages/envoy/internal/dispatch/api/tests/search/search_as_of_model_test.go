@@ -17,11 +17,7 @@ import (
 // at the same cut.
 func TestAPastTimeMeaningSearchSkipsAWindowOfAnotherModel(t *testing.T) {
 	t.Parallel()
-	testserver.WithMeaningVectorArms(t, aPastTimeMeaningSearchSkipsAWindowOfAnotherModel)
-}
-
-func aPastTimeMeaningSearchSkipsAWindowOfAnotherModel(t *testing.T, options testserver.TestServerOptions) {
-	w := newSearchAtCutWorldWith(t, options, "ASMO", "Chart the reef", "The reef survey.")
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true}, "ASMO", "Chart the reef", "The reef survey.")
 	own := apitest.CreateSearchAsk(t, w.handler, w.issue, "Does the buoy line need new floats?")
 	foreign := apitest.CreateSearchAsk(t, w.handler, w.issue, "Does the anchor chain need fresh shackles?")
 	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+own, apitest.AngledVector(0.85, 2))

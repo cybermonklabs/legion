@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
@@ -595,9 +594,9 @@ func TestTheGateOfADirectPostsAnswerIsJudgedAtItsLayer(t *testing.T) {
 				judged, err := api.ServerJudgeDeliveryAnswerForTest(rig.Served, request.Context(), rig.Database.Pool, caller,
 					core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route.ApiRouteForTest, Path: core.StepPathForTest{"id": row.post}}), sent)
 				judge := testserver.JudgeVerdict(t, rig.Served, request, judged, err)
-				if atCall := conversations.LayerJudgementAtCallForTest(&judged); atCall != nil {
-					if gate.Passed || atCall.Code.Name() != requestkit.HandlerRefusalCodeForTest(&gate.Refusal) {
-						t.Errorf("the judge leaves %s to the call, and the gate answers %+v", atCall.Code.Name(), gate)
+				if requestkit.LayerJudgementUndecidedForTest(&judged) {
+					if row.refused != route.Forbidden {
+						t.Errorf("the judge leaves the answer to the call, and the gate answers %+v", gate)
 					}
 				} else if judge != gate {
 					t.Errorf("the gate answers %+v and its judge %+v, want one answer", gate, judge)

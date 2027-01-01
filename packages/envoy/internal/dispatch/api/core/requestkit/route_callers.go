@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func OutsideServiceList(services core.ServiceList, refuses core.CallerRefusal) core.CallerRefusal {
@@ -19,26 +20,26 @@ func OutsideServiceList(services core.ServiceList, refuses core.CallerRefusal) c
 
 // callerKindName is the kind's name as its facts state it, and a numbered name for a kind whose
 // facts state none.
-func CallerKindName(kind core.CallerKind) string {
+func CallerKindName(kind routing.CallerKind) string {
 	if name := core.CallerKindFactsOf(kind).Name; name != "" {
 		return name
 	}
 	return "callerKind(" + strconv.Itoa(int(kind)) + ")"
 }
 
-func CallerRuleAuth(rule core.Caller) string {
+func CallerRuleAuth(rule routing.Caller) string {
 	return core.CallerKindFactsOf(rule.Kind).Auth
 }
 
-func CallerRuleScopes(rule core.Caller) core.Scopes {
+func CallerRuleScopes(rule routing.Caller) routing.Scopes {
 	return core.CallerKindFactsOf(rule.Kind).Scopes
 }
 
-func CallerRuleAlternative(rule core.Caller) core.ScopeRule {
+func CallerRuleAlternative(rule routing.Caller) routing.ScopeRule {
 	return core.CallerKindFactsOf(rule.Kind).Alternative
 }
 
-func CallerRuleRaisesFence(rule core.Caller) bool {
+func CallerRuleRaisesFence(rule routing.Caller) bool {
 	return core.CallerKindFactsOf(rule.Kind).FenceRefuses != nil
 }
 
@@ -54,7 +55,7 @@ func (s *Server) GateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 		actor, _, _ := core.AdmittedCallerOf(r)
 		timed := core.AuthTimeOf(r.Context())
 		timed.Start()
-		refusal := CallerScopesRefusal(actor, facts)
+		refusal := callerScopesRefusal(actor, facts)
 		timed.Stop()
 		if refusal != nil {
 			s.WriteHandlerError(w, r, refusal)
@@ -62,8 +63,8 @@ func (s *Server) GateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 		}
 		next(w, r)
 	})
-	if route.Sight == core.SightProjectSettingsForAPI {
-		admitted = s.HoldOpenViewer(ProjectSettingsRefusal, admitted)
+	if route.Sight == routing.SightProjectSettings {
+		admitted = s.HoldOpenViewer(projectSettingsRefusal, admitted)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		timed := core.AuthTimeOf(r.Context())
@@ -79,10 +80,10 @@ func (s *Server) GateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 	}
 }
 
-const ProjectSettingsRefusal = "limited members cannot change project settings"
+const projectSettingsRefusal = "limited members cannot change project settings"
 
-func CallerScopesRefusal(actor model.Actor, facts core.CallerKindFacts) error {
-	if facts.Alternative == core.ControllerRuleForAPI && ProvesControllerSession(actor) {
+func callerScopesRefusal(actor model.Actor, facts core.CallerKindFacts) error {
+	if facts.Alternative == routing.ControllerRule && ProvesControllerSession(actor) {
 		return nil
 	}
 	return core.RouteScopeRefusal(actor.Credential, facts.Scopes)

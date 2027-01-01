@@ -14,7 +14,6 @@ import (
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -110,19 +109,19 @@ var ServerGoingPlanBackendForTest = func(s *server, ctx context.Context, q core.
 	return going.Of(s.Server).GoingPlanBackend(ctx, q, person)
 }
 
-var ServerJudgeCallerRuleForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apiconversations.LayerJudgement, error) {
-	return usecases.Of(s.Server).JudgeCallerRule(arg0, arg1, caller, step, arg4)
+var ServerJudgeCallerRuleForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+	return requestkit.Of(s.Server).JudgeCallerRule(arg0, arg1, caller, step, arg4)
 }
 
-var ServerJudgeCallerRuleLateForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apiconversations.LayerJudgement, error) {
-	return usecases.Of(s.Server).JudgeCallerRuleLate(ctx, q, caller, step, arg4)
+var ServerJudgeCallerRuleLateForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+	return requestkit.Of(s.Server).JudgeCallerRuleLate(ctx, q, caller, step, arg4)
 }
 
-var ServerJudgeCallerScopesForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apiconversations.LayerJudgement, error) {
-	return usecases.Of(s.Server).JudgeCallerScopes(arg0, arg1, caller, step, arg4)
-}
+var ServerLayersAdmitForTest = (*server).layersAdmit
 
-var ServerJudgeRulesForTest = (*server).judgeRules
+var ServerJudgeCallerScopesForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+	return requestkit.Of(s.Server).JudgeCallerScopes(arg0, arg1, caller, step, arg4)
+}
 
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 

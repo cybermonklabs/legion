@@ -16,11 +16,12 @@ import (
 )
 
 type PassReport struct {
-	Fact  string
-	Owed  bool
-	Began time.Time
-	Ended time.Time
-	Paid  uint64
+	Fact            string
+	Owed            bool
+	Began           time.Time
+	Ended           time.Time
+	Paid            uint64
+	DeferredMembers bool
 }
 
 type OwedPassTimer interface {

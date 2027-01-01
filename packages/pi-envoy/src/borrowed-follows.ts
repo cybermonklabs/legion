@@ -1,3 +1,4 @@
+import { normalizeSubscriptionTopic, topicForms } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { RecordView } from "@legion/envoy-client/host/records";
 import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows";
@@ -28,6 +29,17 @@ export function borrowedFollows(entries: readonly unknown[], sessionID: string):
   });
   return newest ?? NOTHING_BORROWED;
 }
+
+export function withoutFollowed(
+  { bySubagents, byRole }: BorrowedFollows,
+  followed: readonly string[]
+): BorrowedFollows {
+  const own = new Set(followed.flatMap(formsOf));
+  const isBorrowed = (topic: string): boolean => !formsOf(topic).some((form) => own.has(form));
+  return { bySubagents: bySubagents.filter(isBorrowed), byRole: byRole.filter(isBorrowed) };
+}
+
+const formsOf = (topic: string): readonly string[] => topicForms(normalizeSubscriptionTopic(topic));
 
 export function ownFollows(
   saved: SavedFollows,

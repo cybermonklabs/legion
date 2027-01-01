@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -170,7 +171,7 @@ func readDelegatedV1Body(r *http.Request, route core.ApiRoute) (any, error) {
 	}
 	r.Body = io.NopCloser(bytes.NewReader(data))
 	var members map[string]json.RawMessage
-	if len(data) != 0 || route.Delegation != core.DelegationResolveForAPI {
+	if len(data) != 0 || route.Delegation != routing.DelegationResolve {
 		if err := json.Unmarshal(data, &members); err != nil {
 			return nil, core.Errorf(apicode.InvalidJSON, "invalid JSON body")
 		}
@@ -204,13 +205,13 @@ func (s *Server) listenedReplierRefusal(r *http.Request, actor model.Actor, deli
 	return core.DelegationRefusal("the conversation delivery is not authorized for this subject")
 }
 
-func delegationV1Body(operation core.DelegationWriteForAPI, data []byte) (any, error) {
+func delegationV1Body(operation routing.DelegationWrite, data []byte) (any, error) {
 	switch operation {
-	case core.DelegationIssueCommentForAPI, core.DelegationDocumentCommentForAPI:
+	case routing.DelegationIssueComment, routing.DelegationDocumentComment:
 		return requestkit.DelegationInputOf[core.CommentInput](data)
-	case core.DelegationIssueMessageForAPI:
+	case routing.DelegationIssueMessage:
 		return requestkit.DelegationInputOf[core.CreateMessageInput](data)
-	case core.DelegationMessageReplyForAPI:
+	case routing.DelegationMessageReply:
 		return requestkit.DelegationInputOf[conversations.MessageReplyInput](data)
 	case core.DelegationCommentReplyForAPI:
 		return requestkit.DelegationInputOf[conversations.CommentReplyInput](data)
@@ -221,15 +222,15 @@ func delegationV1Body(operation core.DelegationWriteForAPI, data []byte) (any, e
 func (s *Server) delegatedTargetRefusal(ctx context.Context, q core.Queryer, covers, subject string, route *core.ApiRoute, path core.PathValues, body any) (*requestkit.DelegatedDelivery, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	switch route.Delegation {
-	case core.DelegationIssueCommentForAPI, core.DelegationDocumentCommentForAPI:
+	case routing.DelegationIssueComment, routing.DelegationDocumentComment:
 		return nil, s.delegatedCommentRefusal(ctx, q, covers, route.Delegation, path, body.(core.CommentInput))
-	case core.DelegationIssueMessageForAPI:
+	case routing.DelegationIssueMessage:
 		if input := body.(core.CreateMessageInput); input.InReplyTo != nil {
 			return nil, requestkit.DelegatedTargetOutside(ctx, q, conversations.CommentProject, covers, strings.TrimSpace(*input.InReplyTo))
 		}
-	case core.DelegationMessageReplyForAPI:
+	case routing.DelegationMessageReply:
 		return s.delegatedReplyRefusal(ctx, q, covers, subject, path.PathValue("id"), body.(conversations.MessageReplyInput).Attempt, nil)
-	case core.DelegationCommentReplyForAPI, core.DelegationDirectReplyForAPI:
+	case routing.DelegationCommentReply, routing.DelegationDirectReply:
 		switch input := body.(type) {
 		case conversations.CommentReplyInput:
 			return s.delegatedReplyRefusal(ctx, q, covers, subject, path.PathValue("id"), input.Attempt, input.Target)
@@ -240,7 +241,7 @@ func (s *Server) delegatedTargetRefusal(ctx context.Context, q core.Queryer, cov
 	return nil, nil
 }
 
-func (s *Server) delegatedCommentRefusal(ctx context.Context, q core.Queryer, covers string, operation core.DelegationWriteForAPI, path core.PathValues, input core.CommentInput) error {
+func (s *Server) delegatedCommentRefusal(ctx context.Context, q core.Queryer, covers string, operation routing.DelegationWrite, path core.PathValues, input core.CommentInput) error {
 	if requestkit.BodyNamesDeliveredParty(pmdoc.ReadBodyPartyReferences(pmdoc.LineFeeds(input.Body), s.Deps.Origins)) {
 		return core.DelegationRefusal("its body names a session or role outside code, and a delegated write delivers to no party")
 	}
@@ -258,7 +259,7 @@ func (s *Server) delegatedCommentRefusal(ctx context.Context, q core.Queryer, co
 		return nil
 	}
 	var owner core.Owner
-	if operation == core.DelegationIssueCommentForAPI {
+	if operation == routing.DelegationIssueComment {
 		owner.IssueKey = new(path.PathValue("key"))
 	} else {
 		owner.ArtifactID = new(path.PathValue("id"))

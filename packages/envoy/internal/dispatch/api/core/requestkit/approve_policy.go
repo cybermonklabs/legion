@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
@@ -52,7 +53,7 @@ func (s *Server) GateApproveOnlyStates(route core.ApiRoute, next http.HandlerFun
 			return
 		}
 		decoded, _ := core.DecodedV2(r)
-		if err := ApproveOnlyStateRefusal(credential, &mounted, decoded); err != nil {
+		if err := approveOnlyStateRefusal(credential, &mounted, decoded); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -60,7 +61,7 @@ func (s *Server) GateApproveOnlyStates(route core.ApiRoute, next http.HandlerFun
 	}
 }
 
-func ApproveOnlyStateRefusal(credential *model.Credential, route *core.ApiRoute, decoded *core.V2Request) error {
+func approveOnlyStateRefusal(credential *model.Credential, route *core.ApiRoute, decoded *core.V2Request) error {
 	if len(route.ApproveStates) == 0 {
 		return nil
 	}
@@ -90,7 +91,7 @@ func (s *Server) GateCredentialCreationStates(route core.ApiRoute, next http.Han
 			return
 		}
 		decoded, _ := core.DecodedV2(r)
-		if err := CredentialCreationStateRefusal(credential, &mounted, decoded); err != nil {
+		if err := credentialCreationStateRefusal(credential, &mounted, decoded); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -98,7 +99,7 @@ func (s *Server) GateCredentialCreationStates(route core.ApiRoute, next http.Han
 	}
 }
 
-func CredentialCreationStateRefusal(credential *model.Credential, route *core.ApiRoute, decoded *core.V2Request) error {
+func credentialCreationStateRefusal(credential *model.Credential, route *core.ApiRoute, decoded *core.V2Request) error {
 	if len(route.CreatesCredentialStates) == 0 || credential == nil || !credential.SignInApprove {
 		return nil
 	}
@@ -106,7 +107,7 @@ func CredentialCreationStateRefusal(credential *model.Credential, route *core.Ap
 		return fmt.Errorf("%s %s: the credential creation gate holds no decoded body", route.Method, route.Pattern)
 	}
 	if slices.ContainsFunc(route.CreatesCredentialStates, func(state string) bool {
-		return HoldsFor(core.AuthorityRuleForAPI{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: state}, decoded)
+		return HoldsFor(routing.AuthorityRule{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: state}, decoded)
 	}) {
 		return core.CredentialNeedsBrowserError()
 	}
@@ -140,7 +141,7 @@ func (s *Server) GateApproveOnlyAskAnswer(route core.ApiRoute, next http.Handler
 		pool, err := s.ReadyPool()
 		var kind string
 		if err == nil {
-			kind, err = AskKind(r.Context(), pool, id)
+			kind, err = askKind(r.Context(), pool, id)
 		}
 		switch {
 		case errors.Is(err, pgx.ErrNoRows) && route.Version == core.ApiV2:
@@ -156,7 +157,7 @@ func (s *Server) GateApproveOnlyAskAnswer(route core.ApiRoute, next http.Handler
 	}
 }
 
-func AskKind(ctx context.Context, q core.Queryer, id string) (string, error) {
+func askKind(ctx context.Context, q core.Queryer, id string) (string, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	facts, err := AskFacts(ctx, q, id)
 	return facts.Kind, err
