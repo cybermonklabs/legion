@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/service/slices.go
++++ b/packages/envoy/internal/fanout/service/slices.go
+@@ -244,7 +244,7 @@
+ 	s.logger.Error("fan-out stands still", "cause", stop.Cause, "since", time.Unix(0, stop.Since).UTC())
+ 	for _, h := range s.held {
+ 		if h.ctx.Err() == nil && h.slice != nil {
+-			h.slice.Stand(stop)
++			h.slice.Stand(native.FanoutStop{Since: stop.Since})
+ 		}
+ 	}
+ }
