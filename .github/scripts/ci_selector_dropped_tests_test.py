@@ -228,7 +228,7 @@ class DroppedRequiredTest(RequiredFixture):
         heads = {}
         for case, tests, _ in cases:
             self.git('checkout', '-q', '--detach', self.base)
-            rules = json.loads((self.root / 'bazel-rules.json').read_text())
+            rules = json.loads((self.root / 'bazel-rules.fixture').read_text())
             del rules[self.ENVOYS + '/pgchannels']
             if tests:
                 self.write(self.OWN + '/go.mod', 'module example.com/dispatch\n')
