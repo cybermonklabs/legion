@@ -718,7 +718,7 @@ function PaletteDialog({
         <div
           aria-label="Search"
           aria-modal="true"
-          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl in-data-dialog-foot:max-h-[calc(100%-var(--dialog-foot))] [--search-field-height:--spacing(16)] in-data-dialog-foot:scroll-pt-(--search-field-height) in-data-dialog-foot:overflow-y-auto xl:max-w-2xl xl:rounded-lg xl:in-data-dialog-foot:max-h-[calc(100%+1rem-var(--dialog-foot))] ${card} ${borderDefault}`}
+          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl in-data-dialog-foot:max-h-[calc(100%-var(--dialog-foot))] [--search-field-height:--spacing(16)] in-data-dialog-foot:overflow-y-auto xl:max-w-2xl xl:rounded-lg xl:in-data-dialog-foot:max-h-[calc(100%+1rem-var(--dialog-foot))] ${card} ${borderDefault}`}
           ref={dialog.containerRef}
           role="dialog"
         >
