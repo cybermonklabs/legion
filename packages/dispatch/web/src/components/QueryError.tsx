@@ -13,7 +13,14 @@ import {
   errorWorthRetry,
   isAgentListRefilling,
 } from "../api/client";
-import { attach, type ButtonRead, ownRead, readOut, useReadButton } from "../hooks/read-button";
+import {
+  attach,
+  type ButtonRead,
+  lastErrorOf,
+  ownRead,
+  readOut,
+  useReadButton,
+} from "../hooks/read-button";
 import { useLastError } from "../hooks/useLastError";
 import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
 import { errorGoes } from "./focus-place";
@@ -65,7 +72,8 @@ export function QueryError({
   const refilling = isAgentListRefilling(useLastError(error));
   const { props: reason, words } = useRefusal(refusal);
   const sent = reads ?? [ownRead(retrying)];
-  const errors = [error, ...sent.map((read) => read.error)].filter((each) => each != null);
+  const own = sent.some((read) => read.error === error) ? undefined : error;
+  const errors = [own, ...sent.map(lastErrorOf)].filter((each) => each != null);
   const helps = canReadAgain(errorWorthRetry(errors));
   const [helped, setHelped] = useState(helps);
   if (helped !== helps && !sent.some(readOut)) setHelped(helps);

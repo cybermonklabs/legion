@@ -14,8 +14,7 @@ import { heldLanding, SAVED_BEFORE } from "../inbox/held-landing-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { issue, specArtifact } from "../margin/margin-fixture";
 import {
-  errorControlOf,
-  focusAt,
+  expectFocusAtError,
   openWholePage,
   pressFromKeys,
   type RereadOf,
@@ -837,9 +836,7 @@ async function expectListPressKept(
     await LIST_PRESSES[control](user);
     await landing.land();
     await whole.refuseRereads(404);
-    const error = await errorControlOf(page, of, 404);
-    await afterFrameAndTasks();
-    expect(focusAt(error, "the error's control")).toBe("the error's control");
+    await expectFocusAtError(page, of, 404);
   } finally {
     whole.restore();
     stopFocusFixup();

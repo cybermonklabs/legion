@@ -8,10 +8,10 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
-import { noAnswer, refusal } from "../../__tests__/kept-page";
+import { expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { statesOf } from "../../__tests__/registry-states";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, notOfferedYetError } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
 import type { Query } from "../../api/paths";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -159,7 +159,7 @@ test.each([
 
 test.each([
   ["the page lands", "to its first row", false],
-  ["Dispatch refuses it", "to the error's Retry", true],
+  ["Dispatch refuses it", "to the error's place", true],
 ] as const)(
   "Load older keeps the list and the focus when its read gets no answer, and once %s after longer than a press lasts, the focus goes %s",
   async (_ending, _landing, refused) => {
@@ -201,10 +201,14 @@ test.each([
       await act(async () => (refused ? last.reject(refusal()) : last.resolve([message(200)])));
       await tick(300, 100);
       expect(older.isConnected).toBe(false);
-      expect(document.activeElement).toHaveAccessibleName(refused ? "Retry" : "Pin");
-      expect(
-        document.activeElement?.closest("[data-event-seq]")?.getAttribute("data-event-seq") ?? null
-      ).toBe(refused ? null : "200");
+      if (refused) {
+        expectReplaced("Could not load the activity.");
+      } else {
+        expect(document.activeElement).toHaveAccessibleName("Pin");
+        expect(
+          document.activeElement?.closest("[data-event-seq]")?.getAttribute("data-event-seq")
+        ).toBe("200");
+      }
       expect(screen.queryByText("Could not load the activity.") !== null).toBe(refused);
       expect(screen.queryByRole("list", { name: "Issue activity" }) === null).toBe(refused);
     } finally {
@@ -218,7 +222,7 @@ test.each([
 );
 
 for (const by of ["key", "click"] as const) {
-  test(`Load older pressed by ${by} while the list is refreshed for longer than a press lasts, then refused, hands the focus to the error's Retry`, async () => {
+  test(`Load older pressed by ${by} while the list is refreshed for longer than a press lasts, then refused, hands the focus to the error's place`, async () => {
     jest.useFakeTimers();
     const user = userOnFakeClock();
     const newest = Array.from({ length: 200 }, (_, index) => message(200 - index));
@@ -250,8 +254,7 @@ for (const by of ["key", "click"] as const) {
       expect(getIssueEvents.mock.lastCall?.[1]?.before).toBe(1);
       await act(async () => older.reject(refusal()));
       await tick(300, 100);
-      expect(screen.getByRole("alert")).toHaveTextContent("Could not load the activity.");
-      expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+      expectReplaced("Could not load the activity.");
     } finally {
       view.unmount();
       stop();
@@ -688,7 +691,7 @@ async function withOlderRead(
       land: (...rows) => act(async () => older.resolve([...rows])),
       pinOf,
       queryClient,
-      refuse: () => act(async () => older.reject(refusal())),
+      refuse: () => act(async () => older.reject(notOfferedYetError())),
       user,
     });
   } finally {
@@ -780,7 +783,7 @@ test("rows that Load older adds leave the focus where the reader moved it during
   });
 });
 
-test("a page of older events that Dispatch refuses after a scroll alone puts the error in place of the list, and its Retry reads that page again", async () => {
+test("a page of older events that Dispatch refuses for now after a scroll alone puts the error in place of the list, and its Retry reads that page again", async () => {
   await withOlderRead(async ({ getIssueEvents, pinOf, refuse, user }) => {
     const elsewhere = screen.getByRole("button", { name: "Watch" });
     act(() => elsewhere.focus());

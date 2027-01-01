@@ -10,7 +10,6 @@ import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-e
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
-import { focusedName } from "../../__tests__/held-press";
 import { issue as pickedIssue, pickIn, shownBy } from "../../__tests__/issue-picks";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
@@ -520,10 +519,18 @@ test("Owner keeps the focus, and the page, when the read after it gets no answer
   expectKept("this priority", screen.getByRole("button", { name }), name);
 });
 
-test("the title hands the focus to the error's Retry when Dispatch refuses the read after its save", async () => {
+test("the title hands the focus to the error's place when Dispatch refuses the read after its save", async () => {
   const user = userEvent.setup({ delay: null });
   restores.push(emulateChromiumFocusFixup());
-  const { description, patch, priorities } = page();
+  const { description, patch, priorities } = page(
+    "rocq-lean",
+    [],
+    true,
+    "",
+    undefined,
+    undefined,
+    true
+  );
   const heading = await waitFor(titleHeading);
   await description();
   priorities.mockRejectedValue(refusal());
@@ -609,7 +616,7 @@ test.each([
   ["the description, its typing at rest,", 404, "saved before"],
   ["Use my text over the description", 403, "saved now"],
 ] as const)(
-  "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i, its write %s",
+  "%s hands the focus to the error's place when Dispatch answers the read after it with %i, its write %s",
   async (name, status, answer) => {
     await refuseReadAfter(name, { answer, status });
     expectReplaced("Could not load the priority.");
@@ -633,7 +640,7 @@ test.each(Object.keys(TYPING_ON) as (keyof typeof TYPING_ON)[])(
   }
 );
 
-test("the title, saved again at the next rest while its first press lasts, hands the focus to the error's Retry when Dispatch refuses the read after it", async () => {
+test("the title, saved again at the next rest while its first press lasts, hands the focus to the error's place when Dispatch refuses the read after it", async () => {
   await refuseReadAfter("the title, its typing at rest,", {
     goesOn: async ({ user, view }) => {
       const saves = view.patch.mock.calls.length;
@@ -701,8 +708,8 @@ async function refuseReadAfter(
     await afterFrameAndTasks();
   }
   await screen.findByText("Could not load the priority.");
-  await screen.findByRole("button", { name: "Retry" });
   await afterFrameAndTasks();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 }
 
 test("a change made while an earlier change to the priority is out waits for it", async () => {
@@ -1732,7 +1739,7 @@ test.each([
   ["the reader's marks", "getMyState"],
   ["the priorities", "listPriorities"],
 ] as const)(
-  "Start next in the priority's issues table, saved before, hands the focus to the error's Retry when Dispatch refuses %s after it",
+  "Start next in the priority's issues table, saved before, hands the focus to the error's place when Dispatch refuses %s after it",
   async (_what, refused) => {
     const user = userEvent.setup();
     restores.push(emulateChromiumFocusFixup());
@@ -1752,14 +1759,10 @@ test.each([
     act(() => within(bar).getByRole("button", { name: "Start next" }).focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
-    if (refused === "getMyState") {
-      const retry = await screen.findByRole("button", { name: "Retry loading issues" });
-      await afterFrameAndTasks();
-      expect(focusedName(retry, "Retry loading issues")).toBe("Retry loading issues");
-      return;
-    }
-    await screen.findByText("Could not load the priority.");
+    const words =
+      refused === "getMyState" ? "Could not load issues." : "Could not load the priority.";
+    await screen.findByText(words);
     await afterFrameAndTasks();
-    expectReplaced("Could not load the priority.");
+    expectReplaced(words);
   }
 );

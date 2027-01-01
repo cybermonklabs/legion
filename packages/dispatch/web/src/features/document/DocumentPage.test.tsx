@@ -482,15 +482,16 @@ async function unsubscribing(unsubscribe: (subscribers: Subscriber[]) => Promise
   };
 }
 
-test("an unsubscribe whose list Dispatch refuses after it hands the focus to that error's Retry", async () => {
+test("an unsubscribe whose list Dispatch refuses after it hands the focus to that error's place", async () => {
   const stopFocusFixup = emulateChromiumFocusFixup();
   const page = await unsubscribing(async () => undefined);
   try {
     page.getSubscribers.mockRejectedValue(new ApiError(403, { error: "not yours" }));
     act(() => page.confirm.focus());
     await page.user.keyboard("{Enter}");
-    await screen.findByText("Subscribed agents unavailable — Envoy listener unreachable.");
-    await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus());
+    const words = "Subscribed agents unavailable — Envoy listener unreachable.";
+    await screen.findByText(words);
+    await waitFor(() => expectReplaced(words));
   } finally {
     page.restore();
     stopFocusFixup();
@@ -885,12 +886,9 @@ test("Approve keeps the focus it handed on, and the page, when a live event's re
   }
 });
 
-test.each([
-  [404, "link"],
-  [403, "button"],
-] as const)(
-  "Approve hands the focus to the error's own control when Dispatch answers the read after it with %i",
-  async (status, role) => {
+test.each([404, 403])(
+  "Approve hands the focus to the error's place when Dispatch answers the read after it with %i",
+  async (status) => {
     const user = userEvent.setup();
     const stopFocusFixup = emulateChromiumFocusFixup();
     const page = openDocument({
@@ -908,8 +906,8 @@ test.each([
       await user.keyboard("{Enter}");
       await waitFor(() => expect(approve).not.toBeInTheDocument());
       await afterFrameAndTasks();
-      const [landing] = screen.getAllByRole(role);
-      expect(document.activeElement?.outerHTML).toBe(landing?.outerHTML);
+      if (status === 403) expectReplaced("Could not load this document.");
+      else expect(screen.getAllByRole("link")[0]).toHaveFocus();
     } finally {
       page.restore();
       stopFocusFixup();

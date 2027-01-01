@@ -30,6 +30,7 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
+import { expectNothingActsAtOnce, noAnswer, refusal } from "../../__tests__/kept-page";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { lostThenRefused } from "../../__tests__/late-endings";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -5257,6 +5258,38 @@ test("the issue page's box draws its host's Retry word beside a refused upload a
     createComment.mockRestore();
   }
 });
+
+test.each([
+  ["a read that Dispatch refuses", () => Promise.reject(refusal())],
+  ["a read that answers", () => Promise.resolve(bodyRead("Original"))],
+] as const)(
+  "Retry of an edit's failed read in the issue page's box hands the focus to nothing that sends after %s",
+  async (_what, next) => {
+    const user = userEvent.setup();
+    const stopFixup = emulateChromiumFocusFixup();
+    const getCommentBody = spyOn(api, "getCommentBody").mockRejectedValue(noAnswer());
+    const { view } = renderComposer({
+      box: "issue-page-composer",
+      edit: { body: "Original", id: "comment-1" },
+      inMain: true,
+      outline: hostLook,
+    });
+    try {
+      const retry = await screen.findByRole("button", { name: "Try again" });
+      act(() => retry.focus());
+      getCommentBody.mockImplementation(next);
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expectNothingActsAtOnce();
+      expect(screen.getByRole("main").contains(document.activeElement)).toBe(true);
+    } finally {
+      view.unmount();
+      stopFixup();
+      getCommentBody.mockRestore();
+    }
+  }
+);
 
 test("recovery beside the outline composer's refused send skips its sending Retry", async () => {
   const createComment = spyOn(api, "createComment").mockRejectedValue(commentRefused);

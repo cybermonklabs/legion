@@ -3,7 +3,6 @@ import type { ChangeDecorations, DocumentJSON } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
@@ -143,7 +142,7 @@ test("VersionView keeps its editor when the parent renders again with an equal h
   }
 });
 
-test("VersionView draws its text again once Retry has read a version that Dispatch had refused", async () => {
+test("VersionView draws its text again once a later read answers for a version that Dispatch had refused, with no Retry until then", async () => {
   const { editors, queryClient, view } = renderVersionView({
     highlight: undefined,
     markdown: "Read the current specification",
@@ -159,7 +158,8 @@ test("VersionView draws its text again once Retry has read a version that Dispat
     version.getByText("Could not load this document version.");
 
     getArtifactVersion.mockResolvedValue(structuredClone(content));
-    await userEvent.setup().click(version.getByRole("button", { name: "Retry" }));
+    expect(version.queryByRole("button", { name: "Retry" })).toBeNull();
+    await act(() => queryClient.refetchQueries({ queryKey }));
     const region = await version.findByRole("region", { name: "Document version 1" });
     await within(region).findByText("Read the current specification");
   } finally {

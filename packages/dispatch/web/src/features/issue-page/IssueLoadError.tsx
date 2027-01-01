@@ -26,6 +26,7 @@ export function IssueLoadError({
   reads: readonly PageRead[];
 }): ReactNode {
   const control = useErrorControl(reads);
+  const replaced = reads.filter((read) => read.replaced);
   const notFound = error instanceof ApiError && error.status === 404;
   return (
     <section className={className}>
@@ -44,9 +45,9 @@ export function IssueLoadError({
           <QueryError
             message="Couldn't load this issue."
             onRetry={() => {
-              for (const read of reads) if (read.replaced) void read.refetch();
+              for (const read of replaced) void read.refetch();
             }}
-            reads={reads}
+            reads={replaced}
           />
         </div>
       )}

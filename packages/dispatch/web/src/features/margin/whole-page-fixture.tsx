@@ -1,6 +1,6 @@
 import { spyOn } from "bun:test";
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -9,8 +9,10 @@ import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { documentPage } from "../../__tests__/document-page";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { RegisterDocument } from "../../__tests__/draft-matrix-fixture";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { signedInHolding } from "../../__tests__/issue-picks";
+import { expectReplaced } from "../../__tests__/kept-page";
 import { ApiError, api } from "../../api/client";
 import type { Artifact, Ask, Comment, InboxRow, IssueDetails } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
@@ -207,26 +209,31 @@ export async function pressFromKeys(user: UserEvent, control: HTMLElement): Prom
   await user.keyboard("{Enter}");
 }
 
-async function retryUnder(message: string): Promise<HTMLElement> {
-  const alert = (await screen.findByText(message)).closest<HTMLElement>('[role="alert"]');
-  if (alert === null) throw new Error(`"${message}" stands in no alert`);
-  return within(alert).getByRole("button", { name: "Retry" });
+function refusedWords(page: WholePage, of: RereadOf): string {
+  if (of === "comments") return "Could not load this document's comments.";
+  if (of !== "artifacts") return "Could not load this document.";
+  return page === "a project's Documents"
+    ? "Could not load documents."
+    : "Could not load artifacts.";
 }
 
-export function errorControlOf(
+export async function expectFocusAtError(
   page: WholePage,
   of: RereadOf,
   status: number
-): Promise<HTMLElement> {
-  if (of === "comments") return retryUnder("Could not load this document's comments.");
-  if (of === "artifacts") {
-    return retryUnder(
-      page === "a project's Documents" ? "Could not load documents." : "Could not load artifacts."
-    );
+): Promise<void> {
+  const part = of === "comments" || of === "artifacts";
+  if (part || (page === "a project document" && status !== 404)) {
+    const words = refusedWords(page, of);
+    await screen.findByText(words);
+    await afterFrameAndTasks();
+    expectReplaced(words);
+    return;
   }
-  if (page !== "a project document") return screen.findByRole("link", { name: "Back to inbox" });
-  if (status === 404) return screen.findByRole("link", { name: "Back to CORE documents" });
-  return retryUnder("Could not load this document.");
+  const name = page === "a project document" ? "Back to CORE documents" : "Back to inbox";
+  const back = await screen.findByRole("link", { name });
+  await afterFrameAndTasks();
+  expect(focusAt(back, "the error's link")).toBe("the error's link");
 }
 
 export function focusAt(control: Element, named: string): string {

@@ -6,6 +6,7 @@ import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { expectReplaced } from "../../__tests__/kept-page";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { ApiError, api } from "../../api/client";
 import type { Artifact, DispatchEvent } from "../../api/types";
@@ -166,7 +167,7 @@ function PriorityKey({ saved }: { readonly saved: Promise<unknown> }): ReactNode
 }
 
 test.each(Object.keys(PANELS) as (keyof typeof PANELS)[])(
-  "%s hands the focus to its error's Retry when Dispatch refuses the read after a save made by a key",
+  "%s hands the focus to its error's place when Dispatch refuses the read after a save made by a key",
   async (name) => {
     const { draw, message, part, reads } = PANELS[name];
     const read = reads();
@@ -207,7 +208,7 @@ test.each(Object.keys(PANELS) as (keyof typeof PANELS)[])(
       read.mockRejectedValue(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }));
       await act(() => client.invalidateQueries());
       await screen.findByText(message);
-      await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus());
+      await waitFor(() => expectReplaced(message));
     } finally {
       stopFixup();
       view.unmount();

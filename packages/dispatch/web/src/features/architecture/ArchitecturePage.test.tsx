@@ -818,7 +818,7 @@ test("guard: a Refresh Dispatch refused leaves the focus on the body when the tr
   }
 });
 
-test("Refresh hands the focus to the error's Retry when Dispatch refuses the tree read after it and an earlier one was paused at its landing", async () => {
+test("Refresh hands the focus to the error's place when Dispatch refuses the tree read after it and an earlier one was paused at its landing", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "", {
     inMain: true,
@@ -843,7 +843,7 @@ test("Refresh hands the focus to the error's Retry when Dispatch refuses the tre
     await act(async () => read.reject(new ApiError(403, { error: "the read was refused" })));
     await waitFor(() => expect(refresh).not.toBeInTheDocument());
     await afterFrameAndTasks();
-    expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Retry" }));
+    expectReplaced("Could not load the architecture.");
   } finally {
     resumeReads();
     read.resolve(fixture());
@@ -1380,7 +1380,7 @@ test.each([
   ["Control+Enter in the reason", 403, "saved now"],
   ["Reconsider", 404, "saved now"],
 ] as const)(
-  "%s hands the focus to the error's Retry when Dispatch answers the tree read after it with %i, its write %s",
+  "%s hands the focus to the error's place when Dispatch answers the tree read after it with %i, its write %s",
   async (name, status, answer) => {
     const user = userEvent.setup();
     const [search, press] = TREE_PRESSES[name];
@@ -1413,7 +1413,6 @@ test.each([
       expect(document.activeElement).not.toBe(document.body);
       await act(async () => read.reject(new ApiError(status, { error: "not yours" })));
       await screen.findByText("Could not load the architecture.");
-      await screen.findByRole("button", { name: "Retry" });
       await afterFrameAndTasks();
       expectReplaced("Could not load the architecture.");
     } finally {
@@ -1443,7 +1442,7 @@ test.each([
   ["Attach to…, closed with Escape,", "the sources alone", "saved before"],
   ["Attach to…, closed with Tab,", "the sources alone", "saved before"],
 ] as const)(
-  "on the project's Architecture tab, %s hands the focus to the error's Retry when Dispatch refuses to read %s after it, its write %s",
+  "on the project's Architecture tab, %s hands the focus to the error's place when Dispatch refuses to read %s after it, its write %s",
   async (name, refused, answer) => {
     const user = userEvent.setup();
     const [search, press] = TREE_PRESSES[name];
@@ -1497,7 +1496,6 @@ test.each([
       expect(document.activeElement).not.toBe(document.body);
       await act(async () => sources.reject(new ApiError(403, { error: "not yours" })));
       await screen.findByText("Could not load this project's architecture sources.");
-      await screen.findByRole("button", { name: "Retry" });
       await afterFrameAndTasks();
       expectReplaced("Could not load this project's architecture sources.");
     } finally {

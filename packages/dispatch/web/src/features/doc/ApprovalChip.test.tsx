@@ -47,8 +47,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { issue, specArtifact } from "../margin/margin-fixture";
 import {
-  errorControlOf,
-  focusAt,
+  expectFocusAtError,
   openWholePage,
   pressFromKeys,
   projectDocument,
@@ -2909,9 +2908,7 @@ test.each(
       await REVIEW_PRESSES[control](user);
       await landing.land();
       await whole.refuseRereads(status);
-      const error = await errorControlOf(page, "page", status);
-      await afterFrameAndTasks();
-      expect(focusAt(error, "the error's control")).toBe("the error's control");
+      await expectFocusAtError(page, "page", status);
     } finally {
       whole.restore();
       stopFocusFixup();

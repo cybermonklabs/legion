@@ -36,7 +36,7 @@ import { quietConsoleError } from "../../__tests__/act-warnings";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { pressHeld } from "../../__tests__/held-press";
 import { refusal } from "../../__tests__/kept-page";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -1259,8 +1259,9 @@ test("a page that Dispatch refuses once a Discard is over takes no focus, since 
 
     read.mockRejectedValue(refusal());
     await act(() => queryClient.refetchQueries({ queryKey: ["page"] }));
-    const retry = await screen.findByRole("button", { name: "Retry" });
-    expect(focusedName(retry, "Retry")).toBe("BODY");
+    await screen.findByText("Could not load this page.");
+    await afterFrameAndTasks();
+    expect(document.body).toHaveFocus();
   } finally {
     view.unmount();
     queryClient.clear();

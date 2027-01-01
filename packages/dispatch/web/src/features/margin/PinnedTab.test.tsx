@@ -156,15 +156,17 @@ test.each([
   };
   const asks: PageRead = { ...currentRead, ...failed, stateNow: () => failed };
   const view = render(
-    <PinnedTab
-      asks={asks}
-      conversations={[]}
-      events={[]}
-      onUnpin={() => {}}
-      onUnpinConversation={() => {}}
-      pinnedIds={[]}
-      reads={[asks]}
-    />
+    <QueryClientProvider client={new QueryClient()}>
+      <PinnedTab
+        asks={asks}
+        conversations={[]}
+        events={[]}
+        onUnpin={() => {}}
+        onUnpinConversation={() => {}}
+        pinnedIds={[]}
+        reads={[asks]}
+      />
+    </QueryClientProvider>
   );
   try {
     expect(screen.getByRole("alert")).toHaveTextContent("Could not load this issue's asks.");

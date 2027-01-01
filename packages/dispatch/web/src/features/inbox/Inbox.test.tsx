@@ -3911,7 +3911,7 @@ test.each([
     },
   },
 ])(
-  "a refused Assignee pick $how takes every row and the panel away, and the error's Retry gets the focus",
+  "a refused Assignee pick $how takes every row and the panel away, and the error's place gets the focus",
   async ({ pick }) => {
     const user = userEvent.setup();
     const rows = filterRows();
@@ -3925,7 +3925,7 @@ test.each([
     );
     const listUsers = mockPeople();
     const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { unmount } = renderInbox("/", { client });
+    const { unmount } = renderInbox("/", { client, main: true });
     try {
       await waitFor(() => expect(rowIds()).toHaveLength(2));
       const refused = Promise.withResolvers<InboxRow[]>();
@@ -3940,9 +3940,7 @@ test.each([
       expect(alert).toHaveTextContent("Could not load your inbox.");
       expect(rowIds()).toEqual([]);
       expect(screen.queryByRole("listbox", { name: "Assignee options" })).not.toBeInTheDocument();
-      await waitFor(() =>
-        expect(within(alert).getByRole("button", { name: "Retry" })).toHaveFocus()
-      );
+      await waitFor(() => expectReplaced("Could not load your inbox."));
     } finally {
       unmount();
       listUsers.mockRestore();
@@ -3976,7 +3974,7 @@ async function withChoiceReads(
   );
   const listUsers = mockPeople();
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const { unmount } = renderInbox(route, { client });
+  const { unmount } = renderInbox(route, { client, main: true });
   try {
     await run({ client, getInbox, listMyReplies, thread: "reply:c1" });
   } finally {
@@ -4024,11 +4022,8 @@ test.each(
         else own.reject(new ApiError(403, { code: "TEST_REFUSED", error: "Not yours" }));
       });
       if (ending === "is refused") {
-        const alert = await screen.findByRole("alert");
-        expect(alert).toHaveTextContent("Could not load your inbox.");
-        await waitFor(() =>
-          expect(within(alert).getByRole("button", { name: "Retry" })).toHaveFocus()
-        );
+        await screen.findByText("Could not load your inbox.");
+        await waitFor(() => expectReplaced("Could not load your inbox."));
         return;
       }
       if (ending === "answers") await waitFor(() => expect(rowIds()).toContain(mine.id));
@@ -4039,21 +4034,21 @@ test.each(
   }
 );
 
-const THREADS_PRESSES: { ends: string; lands: string; name: string; opens: string }[] = [
-  { ends: "Retry", lands: "All", name: "All", opens: "/?section=needs-you" },
-  { ends: "Retry", lands: "Filter", name: "Clear filters", opens: "/?agent=session-1" },
+const THREADS_PRESSES: { kept: boolean; lands: string; name: string; opens: string }[] = [
+  { kept: false, lands: "All", name: "All", opens: "/?section=needs-you" },
+  { kept: false, lands: "Filter", name: "Clear filters", opens: "/?agent=session-1" },
   {
-    ends: "Retry",
+    kept: false,
     lands: "Filter",
     name: "Clear filters",
     opens: "/?agent=session-1&type=question",
   },
-  { ends: "Done", lands: "Done", name: "Done", opens: "/?show=done" },
+  { kept: true, lands: "Done", name: "Done", opens: "/?show=done" },
 ];
 
 test.each(THREADS_PRESSES)(
-  "a press on $name at $opens, which starts the first read of the threads, leaves the focus on $ends when that read is refused",
-  async ({ ends, lands, name, opens }) => {
+  "a press on $name at $opens, which starts the first read of the threads, leaves the focus beside the error when that read is refused, or where it is on a control that stays",
+  async ({ kept, lands, name, opens }) => {
     const user = userEvent.setup();
     const mine = issueAsk({ author: { id: "session-1", kind: "session" }, id: "ask-mine" });
     const layout = layDismissedRows("inbox-list", false);
@@ -4075,7 +4070,8 @@ test.each(THREADS_PRESSES)(
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent("Could not load your inbox.");
       for (const _ of [0, 1, 2]) await afterFrameAndTasks();
-      expect(screen.getByRole("button", { name: ends })).toHaveFocus();
+      if (kept) expect(screen.getByRole("button", { name: lands })).toHaveFocus();
+      else expectReplaced("Could not load your inbox.");
     }).finally(layout);
   }
 );
@@ -11628,7 +11624,7 @@ test("a question's document whose later read Dispatch refuses gives its place to
     await readAgain();
     const error = await within(pane).findByRole("alert");
     expect(error).toHaveTextContent("Could not open spec.md.");
-    expect(within(error).getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(within(error).queryByRole("button", { name: "Retry" })).toBeNull();
     expect(pane.contains(editor.root)).toBe(false);
     expect(within(pane).getByText(ask.question)).toBeVisible();
 

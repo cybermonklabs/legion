@@ -1,16 +1,18 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import type { ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 
 import { useReadState } from "../../api/page-error";
 import { askThreadQuery } from "../../api/queries";
 import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
 import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { unreadWrites } from "../threads/thread-layout";
+import { ListedAskContext } from "../writes/read-hold";
 import { ASK_CARD_FRAME, AskCard, type AskCardHead } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { rowApprovalGate, threadOwner } from "./list-row";
+import { ListedReadContext, useListedRead } from "./listed-read";
 import { type DocumentAtBlock, DocumentPane, KeptPaneFocus, PaneFrame } from "./PaneDocument";
 import { PaneCardColumn } from "./pane-card-column";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
@@ -189,9 +191,15 @@ export function AskThreadPane({
   thread: MyReplyThreadRow;
 }): ReactNode {
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
-  const { replaced } = useReadState(askThreadQuery(thread.thread_id).queryKey);
+  const { kind, replaced } = useReadState(askThreadQuery(thread.thread_id).queryKey);
+  const answer = replaced ? undefined : read.data;
+  const copy = useContext(ListedAskContext);
+  const listed = useListedRead(
+    { data: answer, error: read.error, failureReason: read.failureReason },
+    kind !== "refused" && copy?.ask.id === thread.thread_id ? copy : undefined
+  );
   const issueHead = useReplyAskIssueHead(thread);
-  const ask = replaced ? undefined : read.data?.ask;
+  const ask = answer?.ask;
   const acts = useReplyAskActs(ask);
   const decision = ask !== undefined && isDecisionAsk(ask);
   const head: AskCardHead = {
@@ -261,14 +269,16 @@ export function AskThreadPane({
   }
   return (
     <KeptPaneFocus item={thread.thread_id}>
-      <ThreadBodyPane
-        askHead={head}
-        body="ask"
-        carded={ask !== undefined}
-        frame={frame}
-        quote={false}
-        thread={thread}
-      />
+      <ListedReadContext value={listed}>
+        <ThreadBodyPane
+          askHead={head}
+          body="ask"
+          carded={listed.data !== undefined}
+          frame={frame}
+          quote={false}
+          thread={thread}
+        />
+      </ListedReadContext>
     </KeptPaneFocus>
   );
 }

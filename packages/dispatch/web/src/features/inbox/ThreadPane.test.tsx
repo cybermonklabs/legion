@@ -978,10 +978,11 @@ for (const { asks, block, reads, what } of [
       await userEvent.setup().click(within(line).getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(FAILED.ask));
       expect(screen.queryByText(REPLY)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
       expect(screen.getByRole("button", { name: `Dismiss: ${SUBJECT}` })).toBeVisible();
 
       fails = undefined;
-      await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+      await act(() => client.refetchQueries({ queryKey: askThreadQuery("root-1").queryKey }));
       expect(await screen.findByText(REPLY)).toBeVisible();
       expect(screen.queryByRole("alert")).toBeNull();
     } finally {
