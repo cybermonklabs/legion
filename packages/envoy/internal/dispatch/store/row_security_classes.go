@@ -1007,6 +1007,7 @@ var RowSecurityClasses = RowSecurityList{
 	"delivery_settings":                    {Class: RowSecurityServer, Holds: "the repositories that deliveries leave out", Requests: true},
 	"doc_compaction_owed":                  {Class: RowSecurityServer, Holds: "a document that a worker owes a compaction", Requests: true, ClosedLater: "every edit of a document owes a compaction there"},
 	"doc_settlements_pending":              {Class: RowSecurityServer, Holds: "a document whose settlement is owed, and who last edited it", Requests: true, ClosedLater: "every edit of a document owes a settlement there"},
+	"document_scope_questions":             {Class: RowSecurityServer, Holds: "a document, and the asks that its questions lead to", Surface: "content"},
 	"dpop_proofs":                          {Class: RowSecurityServer, Holds: "a request's URL"},
 	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to", ClosedLater: "a later release has each write of an event store its recipients there, and has the answers of an agent read them"},
 	"event_recipients_catch_up":            {Class: RowSecurityNone},

@@ -199,13 +199,14 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 		t.Errorf("%s privileges differ from the producers' contract: %q", RequestRole, got)
 	}
 	if _, err := system.Pool.Exec(ctx, `revoke insert on later_probe from dispatch_app;
+		grant select on document_scope_questions to dispatch_app;
 		grant select on key_fill_control to dispatch_app;
 		grant insert on question_document_removals to dispatch_app;
 		grant select on session_history_complete to dispatch_app;
 		grant select on session_tuple_marks to dispatch_app`); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := mismatches(), []string{"key_fill_control/SELECT", "later_probe/INSERT", "question_document_removals/INSERT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
+	if got, want := mismatches(), []string{"document_scope_questions/SELECT", "key_fill_control/SELECT", "later_probe/INSERT", "question_document_removals/INSERT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
 		t.Errorf("missing and excessive privilege controls = %q, want %q", got, want)
 	}
 	var creates bool
