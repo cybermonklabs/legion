@@ -7,11 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -141,46 +138,4 @@ func receiptError(failure *string) string {
 		return ""
 	}
 	return *failure
-}
-
-func settleDeliveryAttempt[T any](
-	ctx context.Context,
-	s *apiMoveCore.Server,
-	reported T,
-	settle func(context.Context, pgx.Tx) (T, error),
-	read func(context.Context, pgx.Tx) (T, error),
-	receiptOf func(T) model.Event,
-) (T, error) {
-	var zero T
-	tx, err := (&Server{Server: s}).beginDeliverySettlement(ctx)
-	if err != nil {
-		return zero, err
-	}
-	defer tx.Rollback(ctx)
-	if err := s.Deps.Events.LockOwners(ctx, tx, receiptOf(reported)); err != nil {
-		return zero, err
-	}
-	attempt, err := settle(ctx, tx)
-	if errors.Is(err, pgx.ErrNoRows) {
-		settled, err := read(ctx, tx)
-		if err != nil {
-			return zero, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return zero, err
-		}
-		return settled, nil
-	}
-	if err != nil {
-		return zero, err
-	}
-	event, err := s.AppendEvent(ctx, tx, receiptOf(attempt))
-	if err != nil {
-		return zero, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return zero, err
-	}
-	s.Publish(ctx, event)
-	return attempt, nil
 }
