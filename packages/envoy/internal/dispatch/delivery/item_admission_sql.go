@@ -34,28 +34,28 @@ func pullRequestItemUsesSQL(asked, viewer, relations, claims, observed string) s
 	return `viewer as materialized (
 	` + viewer + `
 ), item_names as materialized (
-	select n.asked, case n.name when n.asked then n.name else regexp_replace(n.name, '\.git$', '') end as repo, n.present
+	select n.asked, n.name = n.asked as own, case n.name when n.asked then n.name else regexp_replace(n.name, '\.git$', '') end as repo, n.present
 	from public.pull_request_repository_names(array(select distinct p.repo from ` + asked + `)) n
 ), item_listed as materialized (
-	select n.repo, p.number, p.place, n.present
+	select n.repo, p.number, p.place, n.own, n.present
 	from item_names n join ` + asked + ` on p.repo = n.asked
-	where n.present or ` + pullRequestItemStands("n.repo", "p.number") + `
 ), ` + relations + `claims as materialized (
-	select p.repo, p.number, p.place, p.present, held.*
+	select p.repo, p.number, p.place, p.own, p.present, held.*
 	from item_listed p cross join lateral ` + claims + ` held
 ), named as materialized (
 	select r.repo, public.pull_request_repository_named_unseen(r.repo, (select v.projects from viewer v)) as unseen
 	from (select distinct c.repo from claims c where c.words_unread or not ` + observed + `) r
 ), judged as materialized (
-	select c.place, c.words_unread, ` + observed + ` as observed, d.hidden, d.target_project_keys,
+	select c.place, c.own, c.words_unread, ` + observed + ` as observed, d.hidden, d.target_project_keys,
 		case when d.unobserved_kind and not c.present then exists (` + refs.GitHubItemLinkIssueKeysSQL("c.repo", "c.number") + `)
 			else d.unobserved_kind end as unobserved_kind
 	from claims c cross join viewer v cross join lateral (
 ` + pullRequestItemDecisionQuery(observed) + `
 ) d
 ), gathered as materialized (
-	select j.place, bool_or(j.hidden) as hidden, bool_or(j.unobserved_kind) as unobserved_kind, bool_or(j.observed) as observed,
-		bool_or(j.observed and not j.words_unread) as words_read, bool_or(not j.observed and t.key is not null) as linked_elsewhere,
+	select j.place, bool_or(j.hidden) as hidden, bool_or(j.unobserved_kind) as unobserved_kind, bool_or(j.own and j.observed) as observed,
+		bool_or(j.own and j.observed and not j.words_unread) as words_read, bool_or(j.observed and j.words_unread) as words_owed,
+		bool_or(not j.observed and t.key is not null) as linked_elsewhere,
 		array_remove(array_agg(distinct t.key collate "C" order by t.key collate "C"), null) as target_project_keys
 	from judged j left join lateral unnest(j.target_project_keys) t(key) on true
 	group by j.place
@@ -67,16 +67,9 @@ func pullRequestItemUsesSQL(asked, viewer, relations, claims, observed string) s
 			else u.target_project_keys end as target_project_keys
 	from (select g.place, g.hidden or g.observed and g.unobserved_kind and not g.words_read as hidden,
 			g.unobserved_kind and not g.observed as unobserved_kind, g.observed,
-			g.observed and g.linked_elsewhere and not g.words_read as every_target, g.target_project_keys
+			g.words_owed and g.linked_elsewhere as every_target, g.target_project_keys
 		from gathered g) u
 )`
-}
-
-func pullRequestItemStands(repo, number string) string {
-	return `(exists (select from public.pull_request_item_claim_marks m where m.repo = ` + repo + ` and m.number = ` + number + `)
-			or ` + pullRequestItemObserved(repo, number, "public.pull_request_heads", "public.delivery_pull_requests") + `
-			or exists (select from public.workflow_task_pull_requests b where b.repo = ` + repo + ` and b.number = ` + number + `)
-			or exists (` + refs.GitHubItemLinkIssueKeysSQL(repo, number) + `))`
 }
 
 func pullRequestItemObserved(repo, number, heads, deliveries string) string {
@@ -108,7 +101,7 @@ begin
 	end if;
 end $$;
 
-` + github.RepositoryNamesSQLForNobody + `
+` + github.RepositoryNamesSQLForNobody() + `
 create or replace function public.pull_request_items_admission(p_repos text[], p_numbers integer[])
 returns table (repo text, number integer, admitted boolean, target_project_keys text[])
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp

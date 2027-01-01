@@ -17,7 +17,8 @@ import (
 // It is Hidden where an issue that the viewer does not see holds it by the stored head, links it, or is
 // named in its title or its branch. An issue that the viewer sees takes nothing from that: a link of its
 // own moves the stored issue, and the title stays. It is Held where an issue that the viewer sees holds
-// it or links it. A link to a comment, a review or the files of it is one too.
+// it or links it. A link to a comment, a review or the files of it is one too. A row under another name of
+// the repository than the asked one only hides, since that name may have been another repository's before.
 type PullRequestSight struct {
 	Hidden bool
 	Held   bool
@@ -28,10 +29,11 @@ const (
 
 	pullRequestIssuesSQL = `
 	with names as materialized (select name from public.pull_request_repository_names(array[lower($1)]))
-	select number, coalesce(issue_key, ''), title, upper(head_ref) from pull_request_heads
+	select number, coalesce(issue_key, ''), title, upper(head_ref), lower(repo) = lower($1) from pull_request_heads
 	where number = any($2::integer[]) and lower(repo) = any(array(select name from names))
 	union
-	select split_part(` + gitHubItemOfLink + `, '/', 4)::integer, link.issue_key, '', '' from issue_external_links link
+	select split_part(` + gitHubItemOfLink + `, '/', 4)::integer, link.issue_key, '', '',
+		regexp_replace(substring(` + gitHubItemOfLink + ` from '^[^/]+/[^/]+'), '\.git$', '') = lower($1) from issue_external_links link
 	where ` + gitHubItemOfLink + ` = any(array(
 		select names.name || form.page || asked.number from names cross join unnest($2::integer[]) asked(number)
 		cross join (values ('/pull/'), ('/issues/'), ('.git/pull/'), ('.git/issues/')) form(page)))`
@@ -56,17 +58,22 @@ func PullRequestSights(ctx context.Context, q store.Queryer, viewer model.Viewer
 	var (
 		number                int
 		holder, title, branch string
+		own                   bool
 		keys                  []string
 		held, named           = map[int][]string{}, map[int][]string{}
 	)
-	if _, err := pgx.ForEachRow(rows, []any{&number, &holder, &title, &branch}, func() error {
-		if holder != "" {
+	if _, err := pgx.ForEachRow(rows, []any{&number, &holder, &title, &branch, &own}, func() error {
+		hides := attributiontext.Keys(title, branch)
+		switch {
+		case holder == "":
+		case own:
 			held[number] = append(held[number], holder)
 			keys = append(keys, holder)
+		default:
+			hides = append(hides, holder)
 		}
-		texts := attributiontext.Keys(title, branch)
-		named[number] = append(named[number], texts...)
-		keys = append(keys, texts...)
+		named[number] = append(named[number], hides...)
+		keys = append(keys, hides...)
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read the issues of pull requests: %w", err)

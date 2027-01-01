@@ -44,15 +44,16 @@ func RecordRepositoryObservation(ctx context.Context, tx pgx.Tx, observation Rep
 
 // RepositoryNamesSQLForNobody makes the function pull_request_repository_names, which gives each name that GitHub gave the
 // repository of an asked owner/name, in lower case. A name can be used again after a rename, so it goes with the repository
-// that GitHub last gave it to. present says that the name is the repository's last one. It says so of every name where
-// GitHub answered under one that no stored rename holds: a rename is missing then, and only GitHub knows the last name.
-const RepositoryNamesSQLForNobody = `create or replace function public.pull_request_repository_names(p_repos text[])
+// that GitHub last gave it to, and a row that is stored under a name other than the asked one can be of a repository that
+// had the name before: it may hide, and never show. present says that the name is the repository's last one. It says so of
+// every name where GitHub answered under one that no stored rename holds: a rename is missing then, and only GitHub knows
+// the last name.
+func RepositoryNamesSQLForNobody() string {
+	return `create or replace function public.pull_request_repository_names(p_repos text[])
 returns table (asked text, name text, present boolean)
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 with asked as materialized (
-	select a.repo, (select o.repository_id from public.github_repository_observations o
-		where array[lower(o.repository), lower(o.previous_repository), lower(o.queried_repository)] @> array[a.repo]
-		order by o.last_observed_at desc, o.repository_id desc limit 1) as repository_id
+	select a.repo, case when a.repo <> '' then ` + lastRepositoryOfName("a.repo") + ` end as repository_id
 	from (select distinct repo from unnest(p_repos) given(repo)) a
 )
 select a.repo, a.repo, true from asked a
@@ -73,8 +74,13 @@ from asked a cross join lateral (
 	cross join lateral (values (o.repository), (o.previous_repository), (o.queried_repository)) stored(name)
 	where o.repository_id = a.repository_id and stored.name <> ''
 ) other
-where other.name <> a.repo and a.repository_id = (select o.repository_id from public.github_repository_observations o
-		where array[lower(o.repository), lower(o.previous_repository), lower(o.queried_repository)] @> array[other.name]
-		order by o.last_observed_at desc, o.repository_id desc limit 1)
+where other.name <> a.repo and a.repository_id = ` + lastRepositoryOfName("other.name") + `
 $$;
 `
+}
+
+func lastRepositoryOfName(name string) string {
+	return `(select o.repository_id from public.github_repository_observations o
+		where array[lower(o.repository), lower(o.previous_repository), lower(o.queried_repository)] @> array[` + name + `]
+		order by o.last_observed_at desc, o.repository_id desc limit 1)`
+}
