@@ -1385,7 +1385,7 @@ func keepStop(ctx context.Context, tx pgx.Tx, ends *finishedWith, row int64) err
 		return nil
 	}
 	given, err := store.ClaimWasGivenRow(ctx, tx, ends.stopped, row)
-	if err != nil || given {
+	if err != nil || given && false {
 		return err
 	}
 	return record.NewStore().ForgetProcessed(ctx, tx, personWaitWritten, ends.word)
