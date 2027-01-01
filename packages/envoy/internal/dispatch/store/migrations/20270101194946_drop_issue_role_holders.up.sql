@@ -18,5 +18,7 @@ lock table public.issue_role_holders in access exclusive mode nowait;
 -- legion-envoy-v90.0.0 stopped using issue_role_holders.
 -- squawk-ignore ban-drop-table
 drop table public.issue_role_holders;
+-- squawk-ignore ban-drop-function
 drop function public.role_holders_mirror();
+-- squawk-ignore ban-drop-function
 drop function public.issue_role_holders_row_security_stamp();
