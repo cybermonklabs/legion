@@ -18,6 +18,7 @@ import type {
   HostRecord,
   HostRecordPayloads,
   LegacyEvidence,
+  ProjectedCompletion,
   RecordView,
   TakeoverCheckpoint,
 } from "./records";
@@ -116,6 +117,7 @@ export type LegacyTakeoverInput = {
     | {
         readonly kind: "replace";
         readonly topics: readonly string[];
+        readonly asked?: readonly string[] | undefined;
         readonly unfollowed?: readonly string[];
         readonly unreleasedShortKeys?: readonly string[];
       }
@@ -135,14 +137,59 @@ export type LegacyTakeoverInput = {
   readonly commands: Iterable<CommandPayload>;
 };
 
+function unfinishedTakeover(view: RecordView): readonly HostRecord<"completion">[] {
+  let since: HostRecord<"completion">[] = [];
+  for (const { record } of view.records) {
+    if (record?.kind === "initialization") since = [];
+    else if (record?.kind === "completion" && record.payload.outcome.kind === "legacy-unknown") {
+      since.push(record);
+    }
+  }
+  return since;
+}
+
+function withoutCompletions(view: RecordView, ids: ReadonlySet<string>): RecordView {
+  if (ids.size === 0) return view;
+  const completionsByName = new Map<string, readonly ProjectedCompletion[]>();
+  for (const [name, completions] of view.completionsByName) {
+    const kept = completions.filter(({ id }) => !ids.has(id));
+    if (kept.length > 0) completionsByName.set(name, kept);
+  }
+  return {
+    ...view,
+    completions: view.completions.filter(({ id }) => !ids.has(id)),
+    completionById: new Map([...view.completionById].filter(([id]) => !ids.has(id))),
+    completionsByName,
+  };
+}
+
 export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<readonly HostRecord[]> {
-  const { binding, view, now, checkpoint } = input;
+  const steps = legacyTakeoverSteps(input);
+  for (;;) {
+    const step = steps.next();
+    if (step.done === true) return step.value;
+  }
+}
+
+export function* legacyTakeoverSteps(
+  input: LegacyTakeoverInput
+): Generator<void, HostRead<readonly HostRecord[]>> {
+  const { binding, view, checkpoint } = input;
   if (!sameBinding(binding, view.binding))
     return { kind: "unavailable", reason: "Takeover view belongs to another binding" };
   if (!needsLegacyTakeover(view, checkpoint)) return { kind: "found", value: [] };
   if (input.follows.kind === "unavailable") return input.follows;
   const records: HostRecord[] = [];
-  const imported = new Set<string>();
+  const unfinished = unfinishedTakeover(view);
+  const now = unfinished.reduce((at, { recordedAt }) => Math.min(at, recordedAt), input.now);
+  const before = withoutCompletions(view, new Set(unfinished.map(({ id }) => id)));
+  const imported = new Set(
+    unfinished.map(({ payload }) =>
+      namesOf(payload.identity)
+        .map(({ text }) => text)
+        .join("\n")
+    )
+  );
   const make = <K extends HostRecord["kind"]>(
     kind: K,
     payload: HostRecordPayloads[K]
@@ -151,7 +198,7 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
     const names = namesOf(identity).map(({ text }) => text);
     const exact = names.join("\n");
     if (names.length === 0 || imported.has(exact)) return;
-    if (decideDelivery(view, identity, undefined, now).kind === "handled") return;
+    if (decideDelivery(before, identity, undefined, now).kind === "handled") return;
     imported.add(exact);
     records.push(
       make("completion", {
@@ -162,6 +209,7 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
     );
   };
   for (const row of input.rows) {
+    yield;
     if (!sameBinding(binding, row.effect.row.binding))
       return { kind: "unavailable", reason: "Imported row belongs to another binding" };
     const identity = "identity" in row ? row.identity : identityFromCard(binding, row.content);
@@ -170,6 +218,7 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
     if (identity !== undefined) addEvidence(identity, { kind: "conversation", effect: row.effect });
   }
   for (const person of input.people) {
+    yield;
     if (person.identity.person === undefined)
       return { kind: "unavailable", reason: "Legacy person evidence has no exact attribution" };
     if (person.evidence === undefined) {
@@ -192,6 +241,7 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
       make("follow-change", {
         operation: "replace",
         topics: [...new Set(input.follows.topics)],
+        ...(input.follows.asked === undefined ? {} : { asked: [...new Set(input.follows.asked)] }),
         ...(input.follows.unfollowed === undefined
           ? {}
           : { unfollowed: [...new Set(input.follows.unfollowed)] }),
@@ -243,10 +293,7 @@ export function hasStarted(view: RecordView, identity: HandledIdentity): boolean
   return startedCopy(view, identity, undefined) !== undefined;
 }
 
-export function starterOf(
-  view: RecordView,
-  identity: HandledIdentity
-): CommandProcess | undefined {
+export function starterOf(view: RecordView, identity: HandledIdentity): CommandProcess | undefined {
   const command = startedCopy(view, identity, undefined);
   return command?.state === "started" ? command.process : undefined;
 }

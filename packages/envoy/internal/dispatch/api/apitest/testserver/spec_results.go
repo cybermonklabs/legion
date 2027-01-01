@@ -29,12 +29,11 @@ func NewSpecResultsRig(t *testing.T) *SpecResultsRig {
 	return NewSpecResultsRigOn(t, TestServerOptions{})
 }
 
-func NewSpecResultsRigOn(t *testing.T, serving TestServerOptions) *SpecResultsRig {
+func NewSpecResultsRigOn(t *testing.T, serving TestServerOptions, adjust ...func(*apitest.SpecGitHub)) *SpecResultsRig {
 	t.Helper()
-	github := &apitest.SpecGitHub{
-		CheckRuns: map[int64]apitest.SpecCheckRunAnswer{apitest.SpecResultsCheckRun: {Name: "go-checks", HeadSHA: apitest.SpecResultsCommit}},
-		Files:     map[string]map[string]string{apitest.SpecResultsCommit: apitest.SpecResultsFiles},
-		Workflows: map[string]map[string]string{apitest.SpecResultsCommit: {apitest.SpecResultsWorkflowPath: apitest.SpecResultsWorkflow}},
+	github := apitest.NewSpecGitHub()
+	for _, change := range adjust {
+		change(github)
 	}
 	pemText := apitest.FixtureAppPEM(t)
 	serving.App = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
@@ -45,7 +44,7 @@ func NewSpecResultsRigOn(t *testing.T, serving TestServerOptions) *SpecResultsRi
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 		}
 	}
-	if set := rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+apitest.SpecResultsProject+"/default-repository", map[string]any{"repo": apitest.SpecResultsRepository}); set.Code != http.StatusOK {
+	if set := rig.AsPerson(t, http.MethodPatch, "/api/v2/projects/"+apitest.SpecResultsProject, map[string]any{"default_repository": apitest.SpecResultsRepository}); set.Code != http.StatusOK {
 		t.Fatalf("set %s's default repository to %s: status=%d body=%s", apitest.SpecResultsProject, apitest.SpecResultsRepository, set.Code, set.Body.String())
 	}
 	return &SpecResultsRig{BrokerTokenRig: rig, Github: github, Caller: NewBrokerCaller(t)}

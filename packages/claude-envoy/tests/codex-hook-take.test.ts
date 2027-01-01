@@ -923,6 +923,44 @@ test("a hook that takes only a status line keeps no notes", async () => {
   }
 })
 
+test.each([
+  ["nothing of it where the session has read no other line about it", false],
+  ["its end alone where the session has read another line about it", true],
+] as const)(
+  "after a hook is killed with a line about an outage that is then over, the next hook shows %s",
+  async (_, hasRead) => {
+    const f = await fixture()
+    try {
+      f.rollout.append(turnStarted, toolCallRow())
+      const lineOf = (isOver: boolean): CodexInboxItem => ({
+        content: isOver ? "the records answer" : "the file is damaged: remove it",
+        status: true,
+        line: { of: "records", session: THREAD, outage: 1, isOver },
+      })
+      const takeLine = async (): Promise<string> => {
+        const name = await putInbox(f.inbox, lineOf(false))
+        expect(await takeInbox(f.inbox, "hook")).toHaveLength(1)
+        return name
+      }
+      if (hasRead) await takeLine()
+      await noteHookTake(f.inbox, await takeLine(), {
+        id: crypto.randomUUID(),
+        hook: processes.ended,
+        codex: processes.running,
+        turnId: TURN,
+        toolUseId: TOOL_USE,
+      })
+      await putInbox(f.inbox, lineOf(true))
+      const { stdout } = await runHook(f)
+      expect(stdout === "" ? "" : contextOf(stdout)).toBe(
+        hasRead ? inboxContext([lineOf(true)]) : "",
+      )
+    } finally {
+      await f.close()
+    }
+  },
+)
+
 test("a new server drops a status line that a killed hook had taken for the one before it", async () => {
   const f = await fixture()
   try {

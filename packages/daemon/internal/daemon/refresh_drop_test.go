@@ -25,7 +25,7 @@ func staleIdleClaims(t *testing.T, n int) []supervise.Claim {
 		claims = append(claims, supervise.Claim{
 			Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateIdle, Session: "ses_" + issue, SessionFile: "/sessions/" + issue + ".jsonl",
-			PluginContract: 1, Locator: pluginTestLocator(token),
+			PluginContract: 1, Locator: pluginTestLocator(token), Pending: owedTask(token),
 		})
 	}
 	return claims

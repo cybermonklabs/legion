@@ -14,13 +14,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/listenertest"
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
+	"github.com/sjawhar/envoy/sessiontiming"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute runs l-v-dispatch-lines: Dispatch's
@@ -175,11 +178,11 @@ func (r *eventLinesRig) unacknowledged(t *testing.T) {
 
 func (r *eventLinesRig) unresponsive(t *testing.T) {
 	holder := holderOf(unresponsiveRole)
-	conn := bustest.Connect(t, r.server.URL())
-	past := listenertest.OpenSessionRegistry(t, conn, session.WithSessionClock(func() time.Time {
-		return time.Now().Add(-session.LiveWindow - 5*time.Minute)
+	conn := envoybustest.ConnectFixture(t, r.server.URL())
+	past := roleresolutiontest.OpenSessionRegistry(t, conn, roleresolutiontest.WithSessionClock(func() time.Time {
+		return time.Now().Add(-sessiontiming.LiveWindow - 5*time.Minute)
 	}))
-	if err := past.Put(holder, session.SessionEntry{MachineID: "event-lines", Title: holder, SelfSubscribed: true}); err != nil {
+	if err := past.Put(holder, roleresolution.SessionEntry{MachineID: "event-lines", Title: holder, SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s as last seen past the live window: %v", holder, err)
 	}
 	if _, _, err := r.roles.SetRole(holder, "event-lines", unresponsiveRole, false); err != nil {
@@ -231,7 +234,7 @@ func (r *eventLinesRig) skippedForItsMention(t *testing.T, name, role string) {
 	fact := routeFact{name: name, role: role, eventID: eventID, actor: dispatchTestLogin}
 	r.run.route(fact)
 	r.awaitEvent(t, eventID, "published with its route skipped, the role's topic not reached",
-		fmt.Sprintf("published_at is not null and not (%s = any(coalesce(published_destinations, '{}')))", quoteSQL(contracts.RoleTopicPrefix+role)))
+		fmt.Sprintf("published_at is not null and not (%s = any(coalesce(published_destinations, '{}')))", quoteSQL(subjectnamestest.RoleTopic(role))))
 	published := time.Now()
 	r.requireRoleSend(t, fact, "its event is published with its route skipped")
 	r.run.mark(name+" published", r.linesBefore(t, published))
@@ -271,7 +274,7 @@ func (r *eventLinesRig) twin(t *testing.T) {
 	fact := routeFact{name: "twin", role: twinRole, eventID: eventID, actor: dispatchTestLogin}
 	r.run.route(fact)
 	r.awaitEvent(t, eventID, "its role route reached while the event waits on its claimant's mention",
-		fmt.Sprintf("published_at is null and %s = any(published_destinations)", quoteSQL(contracts.RoleTopicPrefix+twinRole)))
+		fmt.Sprintf("published_at is null and %s = any(published_destinations)", quoteSQL(subjectnamestest.RoleTopic(twinRole))))
 	forwarded := time.Now()
 	r.requireRoleSend(t, fact, "its route is forwarded while its event waits on a mention")
 	if r.published(t, eventID) {
@@ -335,33 +338,30 @@ func (r *eventLinesRig) acknowledgements(t *testing.T) {
 	}))
 	state := publish(contracts.LegionStateSubject(strings.ToLower(r.project)), "not a state message")
 	r.run.answered(
-		ackFact{bus.DispatchDeliveryDurable, workflow, "github", "ack", 1},
-		ackFact{bus.DispatchDeliveryDurable, owed, "github", "nak", 1},
-		ackFact{bus.DispatchDeliveryDurable, owed, "github", "ack", eventLinesHeadWriteCap},
-		ackFact{bus.DispatchDeliveryDurable, givenUp, "github", "give_up", 1},
-		ackFact{bus.DispatchDeliveryDurable, job, "github", "ack", 1},
-		ackFact{bus.DispatchLegionStateDurable, state, "legion", "ack", 1},
+		ackFact{consumernames.DispatchDeliveryDurable, workflow, "github", "ack", 1},
+		ackFact{consumernames.DispatchDeliveryDurable, owed, "github", "nak", 1},
+		ackFact{consumernames.DispatchDeliveryDurable, owed, "github", "ack", eventLinesHeadWriteCap},
+		ackFact{consumernames.DispatchDeliveryDurable, givenUp, "github", "give_up", 1},
+		ackFact{consumernames.DispatchDeliveryDurable, job, "github", "ack", 1},
+		ackFact{envoybustest.DispatchLegionStateDurable, state, "legion", "ack", 1},
 	)
 	for durable, last := range map[string]uint64{
-		bus.DispatchDeliveryDurable: max(workflow, owed, givenUp, job), bus.DispatchLegionStateDurable: state,
+		consumernames.DispatchDeliveryDurable: max(workflow, owed, givenUp, job), envoybustest.DispatchLegionStateDurable: state,
 	} {
 		testwait.Until(t, durable+" to acknowledge through stream sequence "+strconv.FormatUint(last, 10)+" (its state)", func() (string, bool) {
-			info, err := r.publisher.JS().ConsumerInfo(bus.Stream, durable)
+			info, err := r.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, durable)
 			if err != nil {
 				return err.Error(), false
 			}
 			return fmt.Sprintf("%+v", info), info.AckFloor.Stream >= last && info.NumAckPending == 0
 		})
 	}
-	var failures []string
-	if !testwait.Holds(copyBound(t), testwait.Poll, func() bool {
+	untilWithin(t, copyBound(t), testwait.Poll, "the kept lines to hold no fault once every message was answered", func() (string, bool) {
 		r.run.mu.Lock()
 		defer r.run.mu.Unlock()
-		failures = r.run.checkAnswers(r.keptLines(t))
-		return len(failures) == 0
-	}) {
-		t.Fatalf("once every message was answered:\n%s", strings.Join(failures, "\n"))
-	}
+		failures := r.run.checkAnswers(r.keptLines(t))
+		return strings.Join(failures, "\n"), len(failures) == 0
+	})
 }
 
 func (r *eventLinesRig) notFoundLines(t *testing.T) {

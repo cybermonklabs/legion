@@ -2,7 +2,48 @@
 
 package core
 
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
 // TestHooks is empty: the production build has no test hooks to switch on (Deps.TestHooks).
 type TestHooks struct{}
 
-type ServerHooks struct{}
+func (TestHooks) skipsStoredRoster() bool { return false }
+
+type serverTestHooks struct{}
+
+func (*serverTestHooks) RunBeforeDeliveryCommit(context.Context, pgx.Tx, DeliveryWrite) error {
+	return nil
+}
+
+func (*serverTestHooks) RunBeforeCommentCommit(context.Context, *docs.Ledger, pgx.Tx, string, *[]string) error {
+	return nil
+}
+
+func (*serverTestHooks) beforeMessageCommit(context.Context, pgx.Tx, model.Message, []string) error {
+	return nil
+}
+
+func (*serverTestHooks) afterDeliveryCommit(context.Context, DeliveryWrite) {}
+
+func (*serverTestHooks) afterIssueLoad(context.Context, string) {}
+
+func (*serverTestHooks) RunAfterControllerAdmitted(context.Context) {}
+
+func (*serverTestHooks) RunAfterRepeatFoundInFlight() {}
+
+func (*serverTestHooks) RunAfterStatusChangeStep(context.Context, int) {}
+
+func (*serverTestHooks) RunBeforeUpgradeWait() {}
+
+func (*serverTestHooks) RunAfterRoomReadStart() {}
+
+func (*serverTestHooks) RunAfterRoomReadAnswer() {}
+
+func (*serverTestHooks) RunAfterHeartbeatCheck() {}

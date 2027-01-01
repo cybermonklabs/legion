@@ -18,16 +18,18 @@ from quality_gate_test import CHANGE, DRY_ISSUE, DispatchFixture
 from quality_judge import Judge, JudgePrompt
 from quality_judge_test import IN_PROCESS_RESAMPLES, OTHER_MODEL, PROMPT
 from quality_run import MODES, SavedRun, read_saved_run, write_saved_run
+from quality_run_test import production_run
 from quality_score import ScoreRefused
 from quality_score_test import answer, request
 from quality_set import REFERENCE_SET_ISSUE, ClassRule, classify, read_set
 from quality_set_test import CLASS_RULE, ISSUE, ITEM, agent, context, data, header, held_out, person, sourced
 from score_set import main
-from stand_in_dispatch import file_id, file_path, file_row
+from stand_in_dispatch import V2Reads, file_id, file_path, file_row
 
 BAD = "issue:ACME-2"
 COMMIT = "a" * 40
 CHANGED_COMMIT = "b" * 40
+MAIN_PIPELINE, CHANGE_PIPELINE = "1" * 16, "2" * 16
 RULING_CASES = "INFRA-8556/ruling-search-cases.json@1"
 RULING_INDEX = "/api/v2/issues/INFRA-8556/artifacts"
 RULING_FILE = file_path("INFRA-8556", "ruling-search-cases-json")
@@ -155,8 +157,9 @@ class GateDispatch(DispatchFixture):
     def set_rows(self, rows):
         super().set_rows(rows)
         self.routes[f"/api/v2/issues/{CHANGE}/artifacts"] = []
-        self.routes[f"/api/v2/issues/{ITEM.split(':', 1)[1]}"] = {
-            "status": "todo", "title": "Parcel label", "created_at": "2026-11-01T00:00:00Z"}
+        for key in (ITEM, BAD):
+            self.routes[f"/api/v2/issues/{key.split(':', 1)[1]}"] = {
+                "status": "todo", "title": "Parcel label", "created_at": "2026-11-01T00:00:00Z"}
 
 
 class LeaveOutGateTest(unittest.TestCase):
@@ -195,12 +198,13 @@ class LeaveOutGateTest(unittest.TestCase):
         meta = {"label": f"{side}-{mode}", "mode": mode, "set_version": version}
         if version >= 3:
             meta["commit"] = commit if side == "change" else "c" * 40
-        write_saved_run(path, meta, lines)
+        write_saved_run(path, *production_run(meta, lines,
+                                              pipeline=CHANGE_PIPELINE if side == "change" else MAIN_PIPELINE))
 
     def gate(self, *extras, status=0, commit=COMMIT, no_judge=True):
         args = ["gate", "--issue", CHANGE, "--commit", commit, "--set-issue", ISSUE,
                 "--cache", str(self.root / "cache"), "--model-under-test", "none",
-                "--aim", "short", *self.run_options, *extras]
+                "--aim", "short", "--no-mark", "fixture runs show no change", *self.run_options, *extras]
         if no_judge:
             args.append("--no-judge")
         out, err = io.StringIO(), io.StringIO()
@@ -326,6 +330,31 @@ class LeaveOutGateTest(unittest.TestCase):
             self.assertEqual({row["id"]: row["requests"][0]["rerank_fallback"] for row in answers
                               if "rerank_fallback" in row["requests"][0]}, expected, side)
 
+    def test_v3_gate_counts_a_rerank_step_mark_and_prints_only_tuning_ids_without_its_sign(self):
+        self.version_three()
+        silent = {self.held[2], self.tuning[-1]}
+        for mode in MODES:
+            meta = {"label": f"change-{mode}", "mode": mode, "set_version": 3, "commit": COMMIT}
+            header, lines = production_run(meta, [answer(qid, ITEM) for qid in self.ids], pipeline=CHANGE_PIPELINE,
+                                           steps=[{"name": "rerank", "outcome": "reranked"}] if mode == "full" else [])
+            for line in lines:
+                if line["id"] in silent:
+                    line["requests"][0]["record"]["steps"].pop()
+            write_saved_run(self.paths["change", mode], header, lines)
+        out, err = self.gate("--mark", "full:step=rerank")
+        self.assertEqual(err, "")
+        n = len(self.ids)
+        self.assertIn(f"Mark full:step=rerank, main: worked 0, fell back 0, no sign {n}\n", out)
+        self.assertIn(f"Mark full:step=rerank, change: worked {n - 2}, fell back 0, no sign 2\n", out)
+        self.assertIn(f"Mark full:step=rerank, change, queries with no sign, tuning: {self.tuning[-1]}\n", out)
+        self.assertIn("Mark full:step=rerank, change, queries with no sign, held-out: 1\n", out)
+        self.assertNotIn(self.held[2], out)
+        sides = json.loads(self.records[CHANGE, GATE_RECORD][-1])["sides"]
+        self.assertEqual(sides["marks"], [{"mark": "full:step=rerank",
+                                           "main": {"worked": 0, "fell_back": 0, "no_sign": n},
+                                           "change": {"worked": n - 2, "fell_back": 0, "no_sign": 2}}])
+        self.assertEqual(sides["no_mark"], "fixture runs show no change")
+
     def test_v3_gate_sends_only_retained_candidates_to_the_judges(self):
         excluded, _ = self.version_three()
         kept = self.tuning[-1]
@@ -355,6 +384,32 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertIn("ACME-901", grade.call_args.args[1])
         self.assertIn("over 1 pairs", out)
         self.assertNotIn("/api/v2/issues/ACME-900", self.client.reads)
+
+    def test_a_judged_gate_reads_every_item_with_the_one_client_made_with_the_read_pace(self):
+        routes = self.client.routes
+        routes[f"/api/v2/issues/{ISSUE}/artifacts"].append(
+            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
+        routes["/api/v2/artifacts/parcel-rubric"] = {"markdown": PROMPT}
+        routes["/api/v2/comments/c1"] = {"id": "c1", "issue_key": "ACME-50", "created_at": "2026-11-01T00:00:00Z",
+                                         "author": {"kind": "user"}, "body": "a parcel note"}
+        routes["/api/v2/issues/ACME-50"] = {"status": "todo", "title": "Owner"}
+        for (side, mode), path in self.paths.items():
+            self.write_run(path, mode, 2, side, [answer(qid, ITEM, "comment:c1") for qid in self.ids])
+        gateway_token = self.root / "gateway-token"
+        gateway_token.write_text("fixture-token", encoding="utf-8")
+        made = []
+
+        def client(**options):
+            made.append((options.get("pace"), V2Reads(routes)))
+            return made[-1][1]
+
+        with (patch("score_set.ReadOnlyDispatch", client),
+              patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as grade):
+            self.gate("--read-pace", "3", "--gateway-url", "http://127.0.0.1:1",
+                      "--gateway-token-file", str(gateway_token), no_judge=False)
+        self.assertGreater(grade.call_count, 0)
+        self.assertEqual([pace for pace, _ in made], [3.0])
+        self.assertIn("/api/v2/issues/ACME-50", made[0][1].reads)
 
     def test_v3_gate_judges_the_first_matched_block_from_a_digest(self):
         self.version_three()
@@ -800,10 +855,11 @@ class LeaveOutGateTest(unittest.TestCase):
         steps = []
         for mode in MODES:
             path = self.root / f"private-{mode}.gz"
-            write_saved_run(path, {"label": hidden_step, "mode": mode, "set_version": 3,
-                                   "commit": CHANGED_COMMIT, "settings": {"private": hidden_case}},
-                            [answer(qid, BAD, ITEM) if qid == self.held[0] else answer(qid, ITEM)
-                             for qid in self.ids])
+            write_saved_run(path, *production_run(
+                {"label": hidden_step, "mode": mode, "set_version": 3, "commit": CHANGED_COMMIT,
+                 "settings": {"private": hidden_case}},
+                [answer(qid, BAD, ITEM) if qid == self.held[0] else answer(qid, ITEM) for qid in self.ids],
+                pipeline=CHANGE_PIPELINE))
             steps.append(str(path))
         step = f"{hidden_step}={','.join(steps)}"
         for path in steps:
@@ -1050,6 +1106,8 @@ class LeaveOutGateTest(unittest.TestCase):
         tuning = self.tuning[-1]
         held = person("P003")
         extra = "issue:ACME-900"
+        self.client.routes["/api/v2/issues/ACME-900"] = {"status": "todo", "title": "Parcel label",
+                                                        "created_at": "2026-11-01T00:00:00Z"}
         path = self.paths["main", "full"]
         self.write_run(path, "full", 3, "main", [
             answer(qid, ITEM, extra) if qid == tuning else answer(qid, ITEM) for qid in self.ids])

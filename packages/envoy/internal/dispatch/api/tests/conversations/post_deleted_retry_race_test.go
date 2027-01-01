@@ -48,7 +48,7 @@ func readyRetryOfADeletedMention(t *testing.T, base testserver.RouteFixture) api
 	testserver.SettledCommentDeliveries(t, fixture.Database, comment.ID)
 	write := fixture.RouteWrite(t, "the delivery attempt it claims",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries",
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/deliveries",
 				map[string]any{"delivery": "steer"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -83,7 +83,7 @@ func readyRetryOfADeletedMessage(t *testing.T, base testserver.RouteFixture) api
 	}
 	write := fixture.RouteWrite(t, "the delivery attempt it claims",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/deliveries",
 				map[string]any{"delivery": "btw"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
