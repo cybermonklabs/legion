@@ -451,6 +451,82 @@ describe("issueRows: checks, documents and deploys", () => {
     ]);
   });
 
+  // Fails if a check that starts after every earlier check of its push ended stretches their span
+  // over the time between, or a check still running does not hold the later ones in its span.
+  test("checks that start after every earlier check of the push ended open a span of their own", () => {
+    const late = pull("acme/app#7", {
+      commits: {
+        totalCount: 1,
+        nodes: [
+          push("a1", [
+            suite(1, 2, "SUCCESS"),
+            suite(1.5, 3, "FAILURE"),
+            suite(3, 4, "SUCCESS"),
+            suite(30, 31, "SUCCESS"),
+          ]),
+        ],
+      },
+    });
+    expect(checkSpans(late)).toEqual([
+      { from: iso(1), to: iso(4), state: "fail", attempt: 1 },
+      { from: iso(30), to: iso(31), state: "pass", attempt: 2 },
+    ]);
+    // Another app's suite, such as a gate open for days, is no CI run and joins no span.
+    const gated = pull("acme/app#7", {
+      commits: {
+        totalCount: 1,
+        nodes: [
+          push("a1", [
+            suite(1, 2, "SUCCESS"),
+            { ...suite(1, 40, "SUCCESS"), app: { slug: "legion-envoy" } },
+            suite(30, 31, "SUCCESS"),
+          ]),
+        ],
+      },
+    });
+    expect(checkSpans(gated).map((span) => [span.from, span.to])).toEqual([
+      [iso(1), iso(2)],
+      [iso(30), iso(31)],
+    ]);
+    // Where the push's check runs were read, they give the times, not its suites.
+    const job = (from: number, to: number, conclusion: string) => ({
+      startedAt: iso(from),
+      completedAt: iso(to),
+      status: "completed",
+      conclusion,
+    });
+    const long = pull("acme/app#7", {
+      commits: { totalCount: 1, nodes: [push("a1", [suite(1, 50, "SUCCESS")])] },
+    });
+    expect(
+      checkSpans({
+        ...long,
+        checkRuns: {
+          a1: {
+            readAt: iso(60),
+            runs: [
+              job(1, 2, "success"),
+              job(1, 3, "failure"),
+              job(5, 5, "skipped"),
+              job(48, 50, "success"),
+            ],
+          },
+        },
+      })
+    ).toEqual([
+      { from: iso(1), to: iso(3), state: "fail", attempt: 1 },
+      { from: iso(48), to: iso(50), state: "pass", attempt: 2 },
+    ]);
+    const running = pull("acme/app#7", {
+      state: "OPEN",
+      commits: {
+        totalCount: 1,
+        nodes: [push("a1", [suite(1, 2, null, "IN_PROGRESS"), suite(30, 31, "SUCCESS")])],
+      },
+    });
+    expect(checkSpans(running)).toEqual([{ from: iso(1), to: null, state: "unknown", attempt: 1 }]);
+  });
+
   // Fails if an attempt of a workflow run again on its push is not a span of its own, the first
   // attempt's span runs on to a later attempt, or a run again whose attempts were not read gives
   // the first attempt a length it does not know.

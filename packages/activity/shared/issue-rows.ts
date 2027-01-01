@@ -43,10 +43,11 @@ export const issueRowSchema = z.discriminatedUnion("kind", [
     repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
     number: z.number().int().positive(),
     /**
-     * One span per attempt: the push's first run of its checks is attempt 1, and each later
-     * attempt of a workflow run again on it is a span of its own. `reran` marks a first attempt
-     * whose checks ran again where the attempts were not read: it ends at the other checks' last
-     * result, or at its start when there were none.
+     * One span per run of a push's GitHub Actions checks, numbered in time order from 1 as
+     * `attempt`: a workflow run again, or checks that start after every earlier check of the push
+     * ended, open a span of their own, so no span holds a time when none of its checks ran.
+     * `reran` marks a span with a check that ran again where its attempts were not read: that
+     * check gives the span its start only.
      */
     spans: z.array(
       span(z.enum(checkStates)).extend({

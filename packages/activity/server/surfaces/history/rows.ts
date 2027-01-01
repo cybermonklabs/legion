@@ -6,7 +6,7 @@ import {
 } from "../../../shared/issue-rows";
 import type { CommentText } from "./comments";
 import type { IssueRecord } from "./dispatch";
-import { type PullRecord, splitPull } from "./github";
+import { actionsApp, type CheckRun, type PullRecord, splitPull } from "./github";
 import { changeOf, type Deploy } from "./installs";
 import type { MilestoneNotes } from "./notes";
 import type { PlanTask } from "./plan";
@@ -455,6 +455,11 @@ export function issueRows(input: RowsInput): IssueRows {
           },
         ]
       : []),
+    {
+      what: "Check suites of GitHub apps other than Actions",
+      reason:
+        "Not CI runs, so they give no span: such an app, a gate or a scanner, can keep its suite open for days.",
+    },
     ...(unread.length > 0
       ? [
           {
@@ -536,12 +541,88 @@ type FirstRun = {
   state: CheckSpan["state"] | null;
 };
 
+type Suite = NonNullable<
+  NonNullable<NonNullable<PullRecord["node"]>["commits"]["nodes"][number]>["commit"]["checkSuites"]
+>["nodes"];
+
 /**
- * One span per attempt of a push's checks. Attempt 1 is every suite's first run: from the first
- * start to the last end; failed when any failed, else unknown while one runs (only an open pull
- * request's suite can still run), else cancelled when any was, else passed. Each later attempt of
- * a workflow run again on the push is a span of its own, when its attempts were read. When they
- * were not, that suite gives attempt 1 its start only, and the span says `reran`.
+ * The first run of each Actions suite of a push. Each later attempt of a workflow run again on the
+ * push goes to `later` as a span of its own, when its attempts were read; when they were not, the
+ * suite gives its first run a start only.
+ */
+function suiteRuns(
+  record: PullRecord,
+  nodes: Suite,
+  open: boolean,
+  later: Omit<CheckSpan, "attempt">[]
+): FirstRun[] {
+  const suites = (nodes ?? []).filter(
+    (suite): suite is NonNullable<typeof suite> =>
+      suite !== null &&
+      suite.app?.slug === actionsApp &&
+      (suite.status === "COMPLETED"
+        ? !notRun.has(suite.conclusion ?? "")
+        : open && suite.status === "IN_PROGRESS")
+  );
+  return suites.map((suite) => {
+    const run = suite.workflowRun;
+    if (!run || run.runAttempt <= 1)
+      return {
+        from: Date.parse(suite.createdAt),
+        end: Date.parse(suite.updatedAt),
+        done: suite.status === "COMPLETED",
+        state: suite.status === "COMPLETED" ? stateOf(suite.conclusion ?? "") : null,
+      };
+    const read = record.attempts?.[String(run.databaseId)];
+    if (!read || !("attempts" in read) || read.attempts.length !== run.runAttempt)
+      return { from: Date.parse(suite.createdAt), end: null, done: true, state: null };
+    const attempts = read.attempts.map((attempt) => {
+      const done = attempt.status === "completed" && attempt.conclusion !== null;
+      return {
+        from: Date.parse(attempt.startedAt),
+        end: Date.parse(attempt.updatedAt),
+        done,
+        state: done ? stateOf((attempt.conclusion ?? "").toUpperCase()) : null,
+      };
+    });
+    for (const attempt of attempts.slice(1))
+      if (attempt.done || open)
+        later.push({
+          from: iso(attempt.from),
+          to: attempt.done ? iso(attempt.end) : null,
+          state: attempt.state ?? "unknown",
+        });
+    return attempts[0] as FirstRun;
+  });
+}
+
+/** A push's Actions check runs (its jobs, of every attempt), where they were read. */
+function jobRuns(runs: readonly CheckRun[], open: boolean): FirstRun[] {
+  return runs.flatMap((run) => {
+    const done = run.status === "completed";
+    const conclusion = (run.conclusion ?? "").toUpperCase();
+    if (run.startedAt === null || (done ? notRun.has(conclusion) : !open)) return [];
+    const from = Date.parse(run.startedAt);
+    return [
+      {
+        from,
+        end: done && run.completedAt ? Date.parse(run.completedAt) : from,
+        done,
+        state: done ? stateOf(conclusion) : null,
+      },
+    ];
+  });
+}
+
+/**
+ * One span per run of a push's GitHub Actions checks, numbered in time order as `attempt`. Where
+ * the push's check runs (its jobs) were read, they give the times; else its Actions suites do, and
+ * each later attempt of a workflow run again on the push is a span of its own when its attempts
+ * were read (when they were not, that suite gives its span a start only, and the span says
+ * `reran`). Checks that start after every earlier check of the push ended open another span. A
+ * span failed when any of its checks failed, else is unknown while one runs (only an open pull
+ * request's check can still run), else cancelled when any was, else passed. Other apps' suites,
+ * such as a gate that stays open for days, are not CI runs.
  */
 export function checkSpans(record: PullRecord): CheckSpan[] {
   const node = record.node;
@@ -549,67 +630,50 @@ export function checkSpans(record: PullRecord): CheckSpan[] {
   const open = node.state === "OPEN";
   const spans: CheckSpan[] = [];
   for (const item of node.commits.nodes) {
-    const suites = (item?.commit.checkSuites?.nodes ?? []).filter(
-      (suite): suite is NonNullable<typeof suite> =>
-        suite !== null &&
-        (suite.status === "COMPLETED"
-          ? !notRun.has(suite.conclusion ?? "")
-          : open && suite.status === "IN_PROGRESS")
-    );
-    if (suites.length === 0) continue;
-    let reran = false;
-    const first: FirstRun[] = suites.map((suite) => {
-      const run = suite.workflowRun;
-      if (!run || run.runAttempt <= 1)
-        return {
-          from: Date.parse(suite.createdAt),
-          end: Date.parse(suite.updatedAt),
-          done: suite.status === "COMPLETED",
-          state: suite.status === "COMPLETED" ? stateOf(suite.conclusion ?? "") : null,
-        };
-      const read = record.attempts?.[String(run.databaseId)];
-      if (!read || !("attempts" in read) || read.attempts.length !== run.runAttempt) {
-        reran = true;
-        return { from: Date.parse(suite.createdAt), end: null, done: true, state: null };
-      }
-      const runs = read.attempts.map((attempt) => {
-        const done = attempt.status === "completed" && attempt.conclusion !== null;
-        return {
-          from: Date.parse(attempt.startedAt),
-          end: Date.parse(attempt.updatedAt),
-          done,
-          state: done ? stateOf((attempt.conclusion ?? "").toUpperCase()) : null,
-        };
+    if (!item) continue;
+    const runs = record.checkRuns?.[item.commit.oid];
+    const own: Omit<CheckSpan, "attempt">[] = [];
+    const first: FirstRun[] =
+      runs && "runs" in runs && runs.runs.length > 0
+        ? jobRuns(runs.runs, open)
+        : suiteRuns(record, item.commit.checkSuites?.nodes ?? [], open, own);
+    // Checks that start after every earlier check of the push ended open a span of their own, so
+    // no span holds a time when none of its checks ran.
+    const groups: FirstRun[][] = [];
+    for (const run of [...first].sort((a, b) => a.from - b.from)) {
+      const last = groups.at(-1);
+      const reach = last
+        ? last.some((held) => !held.done)
+          ? Number.POSITIVE_INFINITY
+          : Math.max(...last.map((held) => held.end ?? held.from))
+        : Number.NEGATIVE_INFINITY;
+      if (last && run.from <= reach) last.push(run);
+      else groups.push([run]);
+    }
+    for (const group of groups) {
+      const from = Math.min(...group.map((run) => run.from));
+      const ends = group.flatMap((run) => (run.end === null ? [] : [run.end]));
+      const running = group.some((run) => !run.done);
+      const states = group.flatMap((run) => (run.state === null ? [] : [run.state]));
+      const state = states.includes("fail")
+        ? "fail"
+        : running || states.length === 0
+          ? "unknown"
+          : states.includes("cancelled")
+            ? "cancelled"
+            : "pass";
+      own.push({
+        from: iso(from),
+        to: running && state !== "fail" ? null : iso(ends.length > 0 ? Math.max(...ends) : from),
+        state,
+        ...(group.some((run) => run.end === null) ? { reran: true as const } : {}),
       });
-      runs.slice(1).forEach((attempt, index) => {
-        if (!attempt.done && !open) return;
-        spans.push({
-          from: iso(attempt.from),
-          to: attempt.done ? iso(attempt.end) : null,
-          state: attempt.state ?? "unknown",
-          attempt: index + 2,
-        });
+    }
+    own
+      .sort((a, b) => Date.parse(a.from) - Date.parse(b.from))
+      .forEach((span, index) => {
+        spans.push({ ...span, attempt: index + 1 });
       });
-      return runs[0] as FirstRun;
-    });
-    const from = Math.min(...first.map((run) => run.from));
-    const ends = first.flatMap((run) => (run.end === null ? [] : [run.end]));
-    const running = first.some((run) => !run.done);
-    const states = first.flatMap((run) => (run.state === null ? [] : [run.state]));
-    const state = states.includes("fail")
-      ? "fail"
-      : running || states.length === 0
-        ? "unknown"
-        : states.includes("cancelled")
-          ? "cancelled"
-          : "pass";
-    spans.push({
-      from: iso(from),
-      to: running && state !== "fail" ? null : iso(ends.length > 0 ? Math.max(...ends) : from),
-      state,
-      attempt: 1,
-      ...(reran ? { reran: true as const } : {}),
-    });
   }
   return spans
     .map((span) => ({
