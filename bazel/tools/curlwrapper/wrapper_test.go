@@ -326,6 +326,7 @@ func TestCurlTrustsAnIssuerItsCallerNames(t *testing.T) {
 	for _, c := range []struct {
 		name, stdin, stdout string
 		env, args           []string
+		target              string
 		file, folder        string
 	}{
 		{name: "--cacert", args: []string{"--cacert", a.certificate}, file: a.certificate, folder: w.rootDir},
@@ -345,10 +346,18 @@ func TestCurlTrustsAnIssuerItsCallerNames(t *testing.T) {
 			name: "a header on standard input for --config -, as gcp_test's caller passes it", stdin: "header = \"X-Check: ok\"\n",
 			args: []string{"--cacert", a.certificate, "--config", "-"}, stdout: body + ", ok", file: a.certificate, folder: w.rootDir,
 		},
+		{
+			name: "--proxy-cacert for an HTTPS proxy", args: []string{"--proxy-cacert", a.certificate, "--proxy", a.url},
+			target: "http://127.0.0.1:1/", file: a.certificate, folder: w.rootDir,
+		},
+		{
+			name: "--proxy-capath for an HTTPS proxy", args: []string{"--proxy-capath", a.hashed, "--proxy", a.url},
+			target: "http://127.0.0.1:1/", file: w.roots, folder: a.hashed,
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			want := cmp.Or(c.stdout, body)
-			got := w.runInput(t, c.env, c.stdin, curlArguments(append(c.args, a.url)...)...)
+			got := w.runInput(t, c.env, c.stdin, curlArguments(append(c.args, cmp.Or(c.target, a.url))...)...)
 			if got.code != 0 || got.stdout != want {
 				t.Fatalf("curl exited %d with %q, want 0 with %q:\n%s", got.code, got.stdout, want, got.stderr)
 			}
@@ -412,6 +421,8 @@ func TestCurlTrustsNoIssuerOfTheHostDirectory(t *testing.T) {
 		{"a -K file after -s in one group", nil, curlArguments("-sK", once), "", pinned(1)},
 		{"--config -", nil, curlArguments("--config", "-"), oneOperation, pinned(1)},
 		{"a .curlrc that holds next", []string{"CURL_HOME=" + filepath.Dir(writeFile(t, ".curlrc", oneOperation+"next\n"))}, curlArguments(a.url), "", pinned(1)},
+		{"--proxy naming the server as an HTTPS proxy", nil, curlArguments("--proxy", a.url, "http://127.0.0.1:1/"), "", pinned(1)},
+		{"https_proxy naming the server as an HTTPS proxy", []string{"https_proxy=" + a.url}, curlArguments("https://127.0.0.1:1/"), "", pinned(1)},
 	}
 	twoOperations := func(between string) string {
 		return writeFile(t, "two-operations", fmt.Sprintf("url = %q\n%s\nurl = %q\n", a.url, between, a.url))
@@ -617,7 +628,7 @@ func pinnedArguments(args ...string) []string {
 	var out []string
 	for _, a := range append([]string{"-q", "PIN"}, args...) {
 		if a == "PIN" {
-			out = append(out, "--cacert", "F", "--capath", "D")
+			out = append(out, "--cacert", "F", "--capath", "D", "--proxy-cacert", "F")
 		} else {
 			out = append(out, a)
 		}

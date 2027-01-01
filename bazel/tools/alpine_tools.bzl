@@ -13,25 +13,26 @@ environment nor git's configuration names a bundle. Git's helper path holds its 
 and wraps each executable with the same loader. curl always takes OpenSSL's configuration and
 modules from the pinned packages, and runs with no LD_PRELOAD. Each transfer trusts the pinned
 bundle (SSL_CERT_FILE) and the bundle's directory (SSL_CERT_DIR), which holds no hashed name, so
-libcurl's built-in file and directory, /etc/ssl/cert.pem and /etc/ssl/certs, add none to a server's
-verification; an HTTPS proxy's file stays the built-in one. A caller's SSL_CERT_FILE or SSL_CERT_DIR
-replaces the matching default, and a caller's CURL_CA_BUNDLE replaces SSL_CERT_FILE. curl reads
-neither variable for a transfer that names --cacert or --capath, so the wrapper passes the two as
---cacert and --capath where each of curl's operations starts: after the -q it passes first, so curl
-reads no .curlrc, and after each --next or -:, alone or in a group of short options (-s:). It reads
-the arguments as curl does: an option's value is no separator, a short option that takes a value
-ends its group, and every argument after -- is a URL. _CURL_VALUE_OPTIONS and _CURL_VALUE_LETTERS
-name curl 8.14.1's options that take a value: those its --help all shows with one, and --krb4,
-which it leaves out; //bazel/tools/curlwrapper:curlwrapper_test compares them with the pinned curl.
-A caller's own --cacert or --capath comes later in its operation and replaces the one the wrapper
-passed. Before curl starts, the wrapper reads each config file that -K or --config names, and
-standard input for -, and passes curl the lines it read: a file's on a descriptor of their own
-(/dev/fd/3 and up), standard input's on standard input, with no NUL byte, which a shell does not
-read. It exits 2 instead of starting curl where a config line starts another operation (next,
---next, -: or a group of short options that holds :) or names another config file, and for
---expand-config, whose file curl names only after expanding variables. The shell that starts curl
-assigns no variable but those it exports for curl, so curl's --variable %name reads every other
-variable as the caller set it.
+libcurl's built-in file and directory, /etc/ssl/cert.pem and /etc/ssl/certs, add none to the
+verification of a server or an HTTPS proxy. A caller's SSL_CERT_FILE or SSL_CERT_DIR replaces the
+matching default, and a caller's CURL_CA_BUNDLE replaces SSL_CERT_FILE. curl reads neither variable
+for a transfer that names --cacert or --capath, and never reads one for a proxy's file, so the
+wrapper passes them as --cacert, --capath and --proxy-cacert where each of curl's operations
+starts: after the -q it passes first, so curl reads no .curlrc, and after each --next or -:, alone
+or in a group of short options (-s:). A proxy's directory is --capath's. It reads the arguments as
+curl does: an option's value is no separator, a short option that takes a value ends its group,
+and every argument after -- is a URL. _CURL_VALUE_OPTIONS and _CURL_VALUE_LETTERS name curl
+8.14.1's options that take a value: those its --help all shows with one, and --krb4, which it
+leaves out; //bazel/tools/curlwrapper:curlwrapper_test compares them with the pinned curl. A
+caller's own --cacert, --capath or --proxy-cacert comes later in its operation and replaces the one
+the wrapper passed, and its --proxy-capath replaces the proxy's directory. Before curl starts, the
+wrapper reads each config file that -K or --config names, and standard input for -, and passes
+curl the lines it read: a file's on a descriptor of their own (/dev/fd/3 and up), standard input's
+on standard input, with no NUL byte, which a shell does not read. It exits 2 instead of starting
+curl where a config line starts another operation (next, --next, -: or a group of short options
+that holds :) or names another config file, and for --expand-config, whose file curl names only
+after expanding variables. The shell that starts curl assigns no variable but those it exports for
+curl, so curl's --variable %name reads every other variable as the caller set it.
 
 Fetching runs no program of the host: each helper's kind is read from its first bytes.
 """
@@ -247,7 +248,7 @@ _CURL_WRAPPER = r"""#!/bin/sh
 eval "$(
     nl='
 '
-    pair='--cacert "$SSL_CERT_FILE" --capath "$SSL_CERT_DIR"'
+    pair='--cacert "$SSL_CERT_FILE" --capath "$SSL_CERT_DIR" --proxy-cacert "$SSL_CERT_FILE"'
     refuse() {{
         printf 'curl wrapper: %s\n' "$1" >&2
         printf '%s\n' 'exit 2'
