@@ -328,21 +328,19 @@ export function App() {
   }
 
   const selection = address.selection;
-  // The selection Ask starts from; null on a surface that offers no Ask.
-  const askable = surface?.ask === false ? null : selection;
   const askOpen = asking?.open ?? false;
   useEffect(() => {
-    if (!askable) return;
+    if (!selection) return;
     const shortcut = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== "k" || event.altKey || event.shiftKey) return;
       if (!event.metaKey && !event.ctrlKey) return;
       event.preventDefault();
       // The open drawer is modal, so the shortcut, like the header button, cannot replace its request.
-      if (!askOpen) ask(askable);
+      if (!askOpen) ask(selection);
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [ask, askOpen, askable]);
+  }, [ask, askOpen, selection]);
 
   function scopeReset(scope: Scope) {
     return selection && JSON.stringify(scope) !== JSON.stringify(selection.scope)
@@ -384,11 +382,11 @@ export function App() {
             </a>
           ))}
         </nav>
-        {askable && (
+        {selection && (
           <button
             type="button"
             aria-keyshortcuts="Control+K Meta+K"
-            onClick={() => ask(askable)}
+            onClick={() => ask(selection)}
             className={`mt-4 flex items-center justify-between rounded-lg px-3 py-2 text-sm font-medium ${railSecondaryText} ${railHoverBg}`}
           >
             Ask a question
@@ -427,54 +425,48 @@ export function App() {
                   {surface.label}
                 </h1>
                 <div className="flex flex-wrap items-center gap-2 md:ml-auto">
-                  {surface.selection !== false && (
-                    <WindowPicker
-                      window={selection.window}
-                      availableWindow={
-                        windowRead?.selection === selection ? windowRead.window : undefined
-                      }
-                      commit={(values) => update(windowKeys, values)}
-                    />
-                  )}
-                  {askable && (
-                    <span className="xl:hidden">
-                      <Button
-                        variant="secondary-compact"
-                        aria-keyshortcuts="Control+K Meta+K"
-                        onClick={() => ask(askable)}
-                      >
-                        Ask
-                      </Button>
-                    </span>
-                  )}
+                  <WindowPicker
+                    window={selection.window}
+                    availableWindow={
+                      windowRead?.selection === selection ? windowRead.window : undefined
+                    }
+                    commit={(values) => update(windowKeys, values)}
+                  />
+                  <span className="xl:hidden">
+                    <Button
+                      variant="secondary-compact"
+                      aria-keyshortcuts="Control+K Meta+K"
+                      onClick={() => ask(selection)}
+                    >
+                      Ask
+                    </Button>
+                  </span>
                 </div>
               </div>
-              {surface.selection !== false && (
-                <div className="mt-1 flex items-center gap-2 max-[22rem]:flex-wrap">
-                  <div className="min-w-0">
-                    <ScopePicker
-                      scope={selection.scope}
-                      commit={(values) =>
-                        update(scopeKeys, values, scopeReset(selectionFrom(values).scope))
-                      }
-                    />
-                  </div>
-                  {"from" in selection.window && (
-                    <p
-                      className={`min-w-0 grow shrink-0 basis-40 wrap-anywhere text-xs leading-[14px] tabular-nums ${textMutedOnSurface}`}
-                    >
-                      <time dateTime={selection.window.from}>
-                        {selection.window.from.replace("T", " ").replace(/(?:\.000)?Z$/, "")}
-                      </time>{" "}
-                      to{" "}
-                      <time dateTime={selection.window.to}>
-                        {selection.window.to.replace("T", " ").replace(/(?:\.000)?Z$/, "")}
-                      </time>{" "}
-                      UTC
-                    </p>
-                  )}
+              <div className="mt-1 flex items-center gap-2 max-[22rem]:flex-wrap">
+                <div className="min-w-0">
+                  <ScopePicker
+                    scope={selection.scope}
+                    commit={(values) =>
+                      update(scopeKeys, values, scopeReset(selectionFrom(values).scope))
+                    }
+                  />
                 </div>
-              )}
+                {"from" in selection.window && (
+                  <p
+                    className={`min-w-0 grow shrink-0 basis-40 wrap-anywhere text-xs leading-[14px] tabular-nums ${textMutedOnSurface}`}
+                  >
+                    <time dateTime={selection.window.from}>
+                      {selection.window.from.replace("T", " ").replace(/(?:\.000)?Z$/, "")}
+                    </time>{" "}
+                    to{" "}
+                    <time dateTime={selection.window.to}>
+                      {selection.window.to.replace("T", " ").replace(/(?:\.000)?Z$/, "")}
+                    </time>{" "}
+                    UTC
+                  </p>
+                )}
+              </div>
             </header>
           )}
           <WarmingNotice />

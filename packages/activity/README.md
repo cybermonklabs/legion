@@ -83,45 +83,6 @@ ACTIVITY_PORT=8789 bunx --no-install vite --host 127.0.0.1
 Use the URL Vite prints. The fixture does not read the store.
 To use real data in a browser, run the built service behind the authenticated edge.
 
-## Issue history server
-
-The issue history page shows why an issue took as long as it did, from the records of the issue and the issues under it.
-It reads Dispatch and GitHub only, through this host's `dispatch` and `gh` commands, and no other Activity source.
-Its own server serves it; the Activity service does not.
-From `packages/activity`:
-
-```sh
-bun run build:history
-bun server/history-server.ts
-```
-
-`bun run build:history` writes a build of the web app that holds only this page to `web/dist-history`.
-Open the address the server prints, `http://127.0.0.1:8790/history` by default, and enter an issue key such as `DEMO-12`.
-
-`dispatch` and `gh` must be on `PATH` and logged in.
-Each read uses their credentials and checks no project, so the page shows what those logins can read.
-The server listens on `127.0.0.1` and names every caller `local`: it is for one person on their own machine.
-Do not expose its port.
-
-The first request for an issue starts the read of its tree and answers `warming` with the read's progress.
-A history older than 10 minutes is shown while a newer read runs.
-At most 2 trees are read at once: while 2 run, another tree answers `busy`, or shows its older history if it has one.
-A read that has not ended after 20 minutes fails, and the page says so: the server stops the read's `dispatch` and `gh` commands, and the read counts as one of the 2 until they have exited.
-The server keeps the histories of at most 50 trees: past that, it drops the one asked for least recently whose read has ended.
-
-Settings:
-
-- `ACTIVITY_PORT`: loopback port. The default is 8790.
-- `ACTIVITY_WEB_DIST`: the built page to serve. The default is `web/dist-history`.
-- `ACTIVITY_DISPATCH_URL`: Dispatch web origin for issue links, for example `https://dispatch.example.com`. Without it, links use `dispatch://`.
-- `ACTIVITY_HISTORY_WARM`: issue keys, separated by commas, to read at start and keep fresh. Every 2 minutes the server asks for them, and reads one again once its history is older than 10 minutes.
-- `ACTIVITY_HISTORY_CACHE`: directory for the answers the server keeps between reads. An issue's records are read again only from the last kept record, and a merged pull request is not read again; an open or closed one is, since a closed one can reopen. The default is `activity-history-cache` in `TMPDIR`, or in the system's temporary directory when `TMPDIR` is not set.
-- `ACTIVITY_HISTORY_CAUSES`: the Dispatch document that holds the causes of an issue's delay, as `ISSUE-KEY:document-name`, for example `DEMO-1:causes-{key}`. `{key}` in the name stands for the issue key in lower case. The server reads the newest version.
-- `ACTIVITY_HISTORY_MILESTONES`: the Dispatch document that holds an issue's milestones and their promised dates, in the same form.
-- `ACTIVITY_HISTORY_HOURS`: the Dispatch document that holds the agents' measured working hours, one entry for each issue key, in the same form.
-
-When one of the last three is not set, or is not in that form, the page says which part was not read.
-
 ## Read with an agent
 
 Get `/api` from the authenticated preview for the [agent guide](server/agent-guide.md).

@@ -5,7 +5,6 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "build:history": "vite build --mode history --outDir dist-history --emptyOutDir",
     "build:server": "bun server/build.ts",
     "start": "bun server/index.ts",
     "test": "bun test",

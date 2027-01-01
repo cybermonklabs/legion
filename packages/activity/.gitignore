@@ -1,5 +1,3 @@
 # Local runs of build-preview.sh
 /preview/
 /.preview-bundle/
-# The history server's build (bun run build:history)
-/web/dist-history/
