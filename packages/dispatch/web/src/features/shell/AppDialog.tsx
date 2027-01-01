@@ -1,5 +1,12 @@
 import { EarlyDialogPopup, type EarlyDialogPopupProps } from "@legion/design/ui";
-import { type ReactNode, type RefObject, useCallback, useEffect, useState } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useState,
+} from "react";
 
 import { loadPanelParts, usePanelParts } from "../../components/panel-parts-store";
 import { usePackageDialog } from "./useDialog";
@@ -77,4 +84,12 @@ export function AppDialog({
       />
     </Dialog>
   );
+}
+
+export function AppDialogTitle(title: Omit<ComponentProps<"h2">, "className">): ReactNode {
+  return <h2 {...title} className="text-xl font-semibold [overflow-wrap:anywhere]" />;
+}
+
+export function AppDialogActions({ children }: { children: ReactNode }): ReactNode {
+  return <div className="flex flex-wrap items-center justify-end gap-2">{children}</div>;
 }

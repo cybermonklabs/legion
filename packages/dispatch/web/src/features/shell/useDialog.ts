@@ -17,6 +17,7 @@ import {
   focusLossOwnerOf,
   focusLost,
   focusOnPressLandingFrom,
+  forgetDialogOpener,
   registerDialogOpener,
   returnFromPlaceOf,
 } from "../../components/focus-place";
@@ -261,6 +262,11 @@ function recordOpening(
   return record;
 }
 
+function forgetOpening(container: HTMLElement): void {
+  focusRecords.delete(container);
+  forgetDialogOpener(container);
+}
+
 function stopBeingFocusable(container: HTMLElement, record: FocusRecord): void {
   if (!record.madeFocusable) return;
   container.removeAttribute("tabindex");
@@ -371,7 +377,7 @@ export function useDialog<T extends HTMLElement>({
       return;
     }
     return () => {
-      focusRecords.delete(container);
+      forgetOpening(container);
     };
   }, [open, openerRef]);
 
@@ -480,7 +486,7 @@ export function usePackageDialog({
     if (before !== null) record.giveBackTo = before.giveBackTo;
     focusRecord.current = record;
     return () => {
-      focusRecords.delete(container);
+      forgetOpening(container);
     };
   }, [container, openerRef]);
 

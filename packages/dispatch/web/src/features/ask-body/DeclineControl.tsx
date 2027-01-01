@@ -29,7 +29,7 @@ import {
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
 import { type AskSubmitGuard, useAskSubmitGuard } from "../inbox/second-press";
-import { AppDialog } from "../shell/AppDialog";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import {
   endedWithoutVerdict,
   stoppedWriteNote,
@@ -126,9 +126,7 @@ function DeclineDialog({
         placement="top-card"
         width="sm"
       >
-        <h2 className="text-xl font-semibold" {...marks?.pageChrome}>
-          {ASK_DECLINE_WORDS.decline}
-        </h2>
+        <AppDialogTitle {...marks?.pageChrome}>{ASK_DECLINE_WORDS.decline}</AppDialogTitle>
         <div className="-m-1 min-h-0 scroll-p-1 space-y-3 overflow-y-auto p-1">
           <p className={`text-sm ${tones.explained}`} {...marks?.pageChrome}>
             {ASK_DECLINE_WORDS.explained}
@@ -164,7 +162,7 @@ function DeclineDialog({
             tone={tones.failed}
           />
         )}
-        <div className="flex items-center justify-end gap-2">
+        <AppDialogActions>
           <Button
             {...marks?.pageChrome}
             onClick={(event) => {
@@ -187,7 +185,7 @@ function DeclineDialog({
           >
             {held ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
           </Button>
-        </div>
+        </AppDialogActions>
       </AppDialog>
     </PaletteScope>
   );
