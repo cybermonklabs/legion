@@ -48,6 +48,8 @@ func NewSearchIndexCompactionOfKindsForTest(c clock.Clock, compactor searchIndex
 
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
+var RunSearchIndexReportOnForTest = runSearchIndexReportOn
+
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
 func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) searchItemsDrain {

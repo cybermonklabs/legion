@@ -371,6 +371,13 @@ So a process that freezes between two statements of a step keeps the lease for a
 `pg_stat_activity` shows a running step by its `application_name`, `dispatch-search-index-compaction`.
 Add nothing to a step's transaction that writes a row, because the reads that wait for the open transactions of all clients, or count them, pass over a session with that name and that lease (`store.WritingClientBackend`), and the owner repair of the meaning vectors passes over one with that name (`store.MaintenanceBackend`).
 
+The job `search index report` (`search.RunSearchIndexReport`), in each process whose roles include `worker` and with no lease, writes every five minutes how many segments each index has: a line `dispatch: segments of a search index` for each, and then `dispatch: segments of the search indexes reported`.
+`small` counts the segments below the fourth level, and `over_small=true` says that they are more than 100: the joins do not keep up, or nobody makes any.
+In measurements with 10,000 to 14,000 new segments an hour an index had at most 57 segments in all while one worker joined them, and a search took about 15 ms longer with 400 segments and 170 ms longer with 3,200.
+`large` counts the segments on the fourth level or above, and has no limit, because the joins do not bring their number down for good: a new segment has at most 4,095 MB, so an index with much more than 20 GB always has six or more.
+A join also writes a large segment anew once half of its texts or more are dead, which makes it smaller and leaves it on its level.
+An operator's alerts read these lines, so change the alerts before you change the words or the fields ([the operator's page](../../../../../docs/site/src/content/docs/dispatch/server/search.md)).
+
 A step of more than five seconds logs `dispatch: joined segments of a search index`, with its time and the index's segments at each level before and after it.
 A step that its limit cuts off logs a warning, and its join starts again from the beginning.
 After two in a row on one index, an ERROR line names the index and the time, and that process leaves the index alone for an hour.
