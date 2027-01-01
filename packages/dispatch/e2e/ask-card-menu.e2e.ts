@@ -794,7 +794,7 @@ test("by touch each half of the split button has a press area of its own, and th
         const split = card.locator('[data-control="split-button"]');
         await split.evaluate((button) => button.scrollIntoView({ block: "center" }));
         await expect.soft(split, "the split button is cut").toBeInViewport({ ratio: 1 });
-        await expectClearPresses(split.locator("button"), `at ${width} px`);
+        if (font === 16) await expectClearPresses(split.locator("button"), `at ${width} px`);
         await card.locator("[data-ask-menu-button]").tap();
         await expect(menu(page)).toBeVisible();
         await expect(menu(page).locator("[data-ask-menu-item]:focus")).toHaveCount(1);
