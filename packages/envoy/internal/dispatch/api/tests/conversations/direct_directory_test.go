@@ -30,17 +30,19 @@ func TestAMessageOutlivesAShortOutageThroughDirect(t *testing.T) {
 	listener := apitest.StartTakeOverListener(t)
 	clock := clocktest.New(time.Now())
 	listener.Calls.On(clock)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.Server.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
-	})
 	var reads atomic.Int64
-	testserver.ServeThroughDirect(t, served, &apitest.EnvoySessions{Found: func(sessionID string) (listenerwire.ResolvedSession, error) {
+	sessions := &apitest.EnvoySessions{Found: func(sessionID string) (listenerwire.ResolvedSession, error) {
 		defer listener.Calls.Took()()
 		if reads.Add(1) == 1 {
 			return listenerwire.ResolvedSession{}, &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: io.ErrUnexpectedEOF}
 		}
 		return listenerwire.ResolvedSession{SessionID: sessionID, State: listenerwire.ResolvedLive, Title: "planner", Capabilities: []string{"steer"}}, nil
-	}})
+	}}
+	publisher := &apitest.EnvoyPublisher{}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		EnvoyURL: listener.Server.URL, EnvoyDirectory: testserver.Direct(sessions, publisher),
+		Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
+	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A short outage", "before")
 
 	created := apitest.DecodeMentionedComment(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -54,18 +56,17 @@ func TestAMessageOutlivesAShortOutageThroughDirect(t *testing.T) {
 	if len(settled) != 1 || settled[0].State != "sent" {
 		t.Errorf("the mention settled as %+v, want one attempt that is sent", settled)
 	}
-	if sends := listener.Published(); len(sends) != 1 || sends[0].Target != "s1" {
-		t.Errorf("the sends were %+v, want one to s1", sends)
+	if stored, routed := publisher.Stored(), listener.Published(); len(routed) != 0 || len(stored) != 1 || stored[0].Subject != "notifications.dispatch.agent.TEST.s1" {
+		t.Errorf("the stream stored %+v, and the listener's route took %+v, want the message once on the stream", stored, routed)
 	}
 }
 
 func TestTheSubscriberListAsksOnlyForWhatItShows(t *testing.T) {
 	t.Parallel()
 	envoyURL, _ := testserver.NewFakeListener(t, nil, nil)
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: envoyURL})
-	key := testserver.CreateTestIssue(t, handler, "TEST", "A followed issue")
+	var topic string
 	const live, silent, unrecorded = "follows-live", "follows-silent", "follows-unrecorded"
-	topic, now := contracts.LegacyDispatchIssueSubject(key, ">"), time.Now()
+	now := time.Now()
 	ages := map[string]time.Duration{live: time.Minute, silent: 10 * time.Minute}
 	sessions := &apitest.EnvoySessions{
 		Following: func(subject string) []listenerwire.InterestRow {
@@ -86,7 +87,9 @@ func TestTheSubscriberListAsksOnlyForWhatItShows(t *testing.T) {
 			return []presence.PresenceEntry{{StoredAt: now.Add(-age), Record: &native.Presence{SessionID: sessionID, Title: "the title of " + sessionID}}}
 		},
 	}
-	testserver.ServeThroughDirect(t, served, sessions, nil)
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: envoyURL, EnvoyDirectory: testserver.Direct(sessions, nil)})
+	key := testserver.CreateTestIssue(t, handler, "TEST", "A followed issue")
+	topic = contracts.LegacyDispatchIssueSubject(key, ">")
 
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/subscribers", nil, "alice")
 	if response.Code != http.StatusOK {
