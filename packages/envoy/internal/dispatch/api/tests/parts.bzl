@@ -312,6 +312,11 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = _MEMORY + ["cpu:4"],
     ),
+    "live_visibility_test": _part(
+        ["live_visibility"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "long_queue_test": _part(
         ["long_queue"],
         limit = _SHORT,
@@ -683,6 +688,14 @@ _PARTS = {
         plain = True,
         tags = _ALONE,
     ),
+} | {
+    "sight_walk_%d_test" % part: _part(
+        ["sight_walk_%d" % part],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    )
+    for part in range(1, 13)
 }
 
 # Every keyed create, sent twice. The numbered tests are dealt out to twelve parts in turn. A part keeps
