@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -42,6 +43,8 @@ type release70Listener struct {
 	state        listenerwire.SessionState
 	lastSeen     int64
 	stored       map[string]bool
+	copies       []string
+	dropReply    bool
 }
 
 func (l *release70Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -85,14 +88,24 @@ func (l *release70Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(cmp.Or(l.refusal, `{"error":"the listener refuses the classless send"}`)))
 		return
 	}
-	if l.stored[send.IdempotencyKey] {
+	repeat := send.IdempotencyKey != "" && l.stored[send.IdempotencyKey]
+	if !repeat {
+		if l.stored == nil {
+			l.stored = map[string]bool{}
+		}
+		l.stored[send.IdempotencyKey] = true
+		l.copies = append(l.copies, contracts.AgentSendEnvelope(send.TargetSession, send.IdempotencyKey, contracts.Message{Text: send.Message}).DedupeKey)
+	}
+	if l.dropReply {
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+		return
+	}
+	if repeat {
 		_ = json.NewEncoder(w).Encode(map[string]any{"event_id": "ev-carried-side-question", "recipient": send.TargetSession, "duplicate": true})
 		return
 	}
-	if l.stored == nil {
-		l.stored = map[string]bool{}
-	}
-	l.stored[send.IdempotencyKey] = true
 	if l.kept {
 		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(map[string]any{"event_id": "ev-carried-side-question", "recipient": send.TargetSession,
@@ -106,6 +119,12 @@ func (l *release70Listener) taken() ([]listenerwire.SendRequest, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.sends), l.routine
+}
+
+func (l *release70Listener) storedCopies() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.copies)
 }
 
 type carriedRow struct {
@@ -766,6 +785,50 @@ func TestTheCarrierExpiresAKeptQuestionOnlyWithProofItsWriterWasNotLiveAfterTheK
 			}
 			if sends, _ := rig.listener.taken(); len(sends) != 1 {
 				t.Fatalf("the listener took %d sends, want the one inside the question's deadline", len(sends))
+			}
+		})
+	}
+}
+
+func TestTheCarrierPrintsTheDedupeKeyOfTheCopyTheListenerStoredWhetherOrNotItsReplyArrives(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		dropReply bool
+		code      int
+		answer    string
+	}{
+		{name: "the listener stores the copy and the connection closes before its reply", dropReply: true, code: 3, answer: "owed"},
+		{name: "the listener's reply arrives", code: 0, answer: "delivered"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCarrierRig(t)
+			rig.sendAsThisRelease(t)
+			rig.age(t, model.IntentMaxRetryAge-time.Hour)
+			rig.lapseAsRelease82(t)
+			rig.listener.mu.Lock()
+			rig.listener.dropReply = row.dropReply
+			rig.listener.mu.Unlock()
+			code, printed := rig.carry(t)
+			copies := rig.listener.storedCopies()
+			if code != row.code || len(copies) == 0 || !strings.Contains(printed, "definition "+rig.id+": session "+carriedWriter+": "+row.answer) {
+				t.Fatalf("carry-side-questions exited %d with the listener holding %d copies, want exit %d, the copy stored and the question %s\n%s",
+					code, len(copies), row.code, row.answer, printed)
+			}
+			for _, key := range copies {
+				if key != copies[0] {
+					t.Fatalf("the listener stored copies under the dedupe keys %q, want one key on every try", copies)
+				}
+			}
+			if want := "definition " + rig.id + ": dedupe key " + copies[0] + "\n"; !strings.Contains(printed, want) {
+				t.Fatalf("carry-side-questions printed no line %q, the dedupe key of the copy the listener stored; a delivered copy cannot be matched to this run (RunbookOrderReview v9)\n%s",
+					want, printed)
+			}
+			envelope := "definition " + rig.id + ": envelope ev-carried-side-question, duplicate false\n"
+			if strings.Contains(printed, envelope) != !row.dropReply {
+				t.Fatalf("carry-side-questions printed the envelope line %q: %t, want %t: only a reply that arrives names the envelope\n%s",
+					envelope, strings.Contains(printed, envelope), !row.dropReply, printed)
 			}
 		})
 	}
