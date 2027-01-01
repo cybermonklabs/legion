@@ -8,14 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"testing"
-	"time"
-
 	gws "github.com/gorilla/websocket"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -33,6 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
 )
 
 // NewDeps builds no document service of its own: a service it built would have no holder to shut
@@ -875,22 +873,22 @@ func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
 		name   string
 		target string
 	}{
-		{name: "the project list", Target: "/api/v2/projects"},
-		{name: "the issue list", Target: "/api/v1/issues"},
-		{name: "the issue reference lookup", Target: "/api/v1/issues/resolve?ref=" + issue.Key},
-		{name: "the issue", Target: "/api/v1/issues/" + issue.Key},
-		{name: "the issue's events", Target: "/api/v1/issues/" + issue.Key + "/events"},
-		{name: "the issue's artifacts", Target: "/api/v1/issues/" + issue.Key + "/artifacts"},
-		{name: "the ask", Target: "/api/v1/asks/" + ask.ID},
-		{name: "the issue's comments", Target: "/api/v1/issues/" + issue.Key + "/comments"},
-		{name: "the primary document", Target: "/api/v1/artifacts/" + issue.PrimaryArtifactID},
-		{name: "the primary document's text", Target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"},
-		{name: "the primary document's first version", Target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1"},
+		{name: "the project list", target: "/api/v2/projects"},
+		{name: "the issue list", target: "/api/v1/issues"},
+		{name: "the issue reference lookup", target: "/api/v1/issues/resolve?ref=" + issue.Key},
+		{name: "the issue", target: "/api/v1/issues/" + issue.Key},
+		{name: "the issue's events", target: "/api/v1/issues/" + issue.Key + "/events"},
+		{name: "the issue's artifacts", target: "/api/v1/issues/" + issue.Key + "/artifacts"},
+		{name: "the ask", target: "/api/v1/asks/" + ask.ID},
+		{name: "the issue's comments", target: "/api/v1/issues/" + issue.Key + "/comments"},
+		{name: "the primary document", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID},
+		{name: "the primary document's text", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"},
+		{name: "the primary document's first version", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1"},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			response := apitest.AgentRequest(t, handler, http.MethodGet, read.Target, nil, "agent-token")
+			response := apitest.AgentRequest(t, handler, http.MethodGet, read.target, nil, "agent-token")
 			if response.Code != http.StatusOK {
-				t.Fatalf("bearer read %s: status=%d body=%s", read.Target, response.Code, response.Body.String())
+				t.Fatalf("bearer read %s: status=%d body=%s", read.target, response.Code, response.Body.String())
 			}
 		})
 	}
@@ -1557,7 +1555,7 @@ func TestArtifactUploadSummaryCreatesNamedVersions(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			response := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
 				"name": test.artifact, "summary": "Initial upload",
-			}, test.artifact, test.ContentType, test.content, "alice")
+			}, test.artifact, test.contentType, test.content, "alice")
 			if response.Code != http.StatusCreated {
 				t.Fatalf("upload artifact: status=%d body=%s", response.Code, response.Body.String())
 			}

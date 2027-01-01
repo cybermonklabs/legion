@@ -4,15 +4,14 @@ package routes_test
 
 import (
 	"encoding/json"
-	"log/slog"
-	"net/http"
-	"slices"
-	"testing"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"log/slog"
+	"net/http"
+	"slices"
+	"testing"
 )
 
 // A world's drives read the document rooms its server holds open, and only that server's memory holds
@@ -43,7 +42,7 @@ func TestTheServeModeOpensTheRoomsTheRecordersWorldHeldOpen(t *testing.T) {
 	}
 	world := serveSideBySideWorld(t, recorder.Database, sidebyside.World{Name: "reads, test hooks on", Hooks: true, Fakes: fakes, AppKey: recorder.AppKey,
 		Armed: recorder.Armed, Rooms: openSideBySideRooms(t, recorder.Served)}, slog.New(slog.DiscardHandler))
-	if opened := listed(world.Handler); !slices.Equal(opened, held) {
+	if opened := listed(world.handler); !slices.Equal(opened, held) {
 		t.Errorf("the served world holds the rooms %q open, want the recorder's %q", opened, held)
 	}
 }

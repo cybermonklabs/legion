@@ -7,15 +7,6 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/json"
-	"io"
-	"maps"
-	"net/http"
-	"net/http/httptest"
-	"reflect"
-	"slices"
-	"strconv"
-	"strings"
-	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -24,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -33,12 +25,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
 )
 
 func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
 	t.Parallel()
 	var document map[string]any
-	if err := json.Unmarshal(testserver.RenderOpenAPI(t, core.ApiV1ForTest), &document); err != nil {
+	if err := json.Unmarshal(testserver.RenderOpenAPI(t, apptest.RenderedOpenAPI, core.ApiV1ForTest), &document); err != nil {
 		t.Fatal(err)
 	}
 	if declaration, present := document["x-dispatch-invocations"]; present {
@@ -48,7 +49,7 @@ func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
 
 func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	t.Parallel()
-	rendered, err := testserver.RenderedOpenAPI()
+	rendered, err := apptest.RenderedOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +345,7 @@ func readThroughPrivateCache(handler http.Handler, held *[]privateHTTPAnswer, re
 			continue
 		}
 		matches := true
-		for _, line := range answer.Header.Values("Vary") {
+		for _, line := range answer.header.Values("Vary") {
 			for field := range strings.SplitSeq(line, ",") {
 				field = strings.TrimSpace(field)
 				if field == "*" || !slices.Equal(answer.request.Values(field), request.Header.Values(field)) {
@@ -360,7 +361,7 @@ func readThroughPrivateCache(handler http.Handler, held *[]privateHTTPAnswer, re
 	response := httptest.NewRecorder()
 	if previous != nil {
 		fresh, revalidate := false, false
-		for _, line := range previous.Header.Values("Cache-Control") {
+		for _, line := range previous.header.Values("Cache-Control") {
 			for directive := range strings.SplitSeq(line, ",") {
 				name, value, _ := strings.Cut(directive, "=")
 				switch strings.ToLower(strings.TrimSpace(name)) {
@@ -373,19 +374,19 @@ func readThroughPrivateCache(handler http.Handler, held *[]privateHTTPAnswer, re
 			}
 		}
 		if fresh && !revalidate {
-			maps.Copy(response.Header(), previous.Header.Clone())
+			maps.Copy(response.Header(), previous.header.Clone())
 			response.WriteHeader(http.StatusOK)
 			_, _ = response.Write(previous.body)
 			return response, 0
 		}
-		if tag := previous.Header.Get("ETag"); tag != "" {
+		if tag := previous.header.Get("ETag"); tag != "" {
 			request.Header.Set("If-None-Match", tag)
 		}
 	}
 	handler.ServeHTTP(response, request)
 	status := response.Code
 	if status == http.StatusNotModified && previous != nil {
-		header := previous.Header.Clone()
+		header := previous.header.Clone()
 		maps.Copy(header, response.Header())
 		response = httptest.NewRecorder()
 		maps.Copy(response.Header(), header)
@@ -461,9 +462,9 @@ func TestPrivateHTTPCachesKeepEachRequestsCallerOnFilesAndOpenAPI(t *testing.T) 
 			}
 			for index, login := range []string{"alice", "bob"} {
 				if signIn == "cookie" {
-					credentials[index+1].Header.Set("Cookie", cookies[login].String())
+					credentials[index+1].header.Set("Cookie", cookies[login].String())
 				} else {
-					credentials[index+1].Header.Set(identity.UserHeader, login)
+					credentials[index+1].header.Set(identity.UserHeader, login)
 				}
 			}
 			for _, path := range []string{
@@ -477,7 +478,7 @@ func TestPrivateHTTPCachesKeepEachRequestsCallerOnFilesAndOpenAPI(t *testing.T) 
 					for _, index := range []int{0, 3, 4, 1, 2, 0, 3, 4, 1, 2} {
 						credential := credentials[index]
 						request := httptest.NewRequest(http.MethodGet, path, nil)
-						request.Header = credential.Header.Clone()
+						request.Header = credential.header.Clone()
 						response, _ := readThroughPrivateCache(handler, &held, request)
 						wantStatus := http.StatusOK
 						if index == 0 && path != requestkit.OpenAPIV2Path {

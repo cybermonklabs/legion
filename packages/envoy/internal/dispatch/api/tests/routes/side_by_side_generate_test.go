@@ -836,7 +836,7 @@ func TestTheGeneratorNarrowsOnlyByAnAllowedQueryValue(t *testing.T) {
 		{name: "unknown enum", key: generate.QueryKey{Name: "kind", Type: "string", Enum: []string{"issue"}}, value: "missing"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			declared := generate.Declared{Query: []generate.QueryKey{test.Key}, NoItem: map[string]string{test.Key.Name: test.value}}
+			declared := generate.Declared{Query: []generate.QueryKey{test.key}, NoItem: map[string]string{test.key.Name: test.value}}
 			valid := generate.Template{Method: http.MethodGet, Target: "/items"}
 			variants, unmade := generate.Variants(declared, valid, sidebyside.Answer{Status: http.StatusOK})
 			var targets []string
@@ -939,13 +939,13 @@ func recordInMemory(t *testing.T, w *callerfixture.CallerWorld) (*sideBySideReco
 	written := &bytes.Buffer{}
 	rec := &sideBySideRecording{world: sidebyside.World{Name: "recorded"}, lines: json.NewEncoder(written), database: w.Database.Pool,
 		settle: func(t *testing.T) { sideBySideSettle(t, w.Served, w.Database) }}
-	if _, err := sidebyside.InstallChangeLog(t.Context(), rec.Database); err != nil {
+	if _, err := sidebyside.InstallChangeLog(t.Context(), rec.database); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rec.logged.Next(t.Context(), rec.Database); err != nil {
+	if _, err := rec.logged.Next(t.Context(), rec.database); err != nil {
 		t.Fatal(err)
 	}
-	w.Handler, w.SocketServed = rec.Handler(w.Handler, ""), rec.SocketServed
+	w.Handler, w.SocketServed = rec.Handler(w.Handler, ""), rec.socketServed
 	if w.Tour != nil {
 		w.Tour.Handler = w.Handler
 	}
