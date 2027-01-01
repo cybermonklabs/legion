@@ -146,7 +146,7 @@ func StatusWriteLocksDependencies(prior string, open bool, status string) bool {
 // IssuesWaitingOn is every issue, closed ones too, that a blocked_by link makes wait on one of
 // blockers. A write that can change what they wait for locks their owners with its own: a closed one
 // that reopens beside it then reads the blocker after this write, or gets its notice.
-func IssuesWaitingOn(ctx context.Context, q core.Queryer, blockers []string) ([]string, error) {
+func IssuesWaitingOn(ctx context.Context, q store.Queryer, blockers []string) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		select distinct issue_key from issue_links where kind = 'blocked_by' and target_key = any($1) order by issue_key
 	`, blockers)
@@ -1074,13 +1074,22 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, core.ErrStaleCloseChecks
 			}
 		}
+		var gateEvents []*model.Event
 		if call.Gates != nil {
 			publication := DesignGatePublication{By: actor}
 			if call.GatesOpen != nil && call.Writer.ProvesProjectDaemon(before.Project) {
 				publication.Daemon, publication.Open, publication.OpenPresent = true, call.GatesOpen.Open, true
 			}
-			if _, _, err := WriteDesignGates(ctx, tx, key, call.Gates, publication); err != nil {
+			_, _, moved, err := WriteDesignGates(ctx, tx, key, call.Gates, publication)
+			if err != nil {
 				return IssueWriteResult{}, err
+			}
+			for _, change := range DesignGateTaskChanges(key, moved) {
+				event, err := s.QueueEvent(ledger, change)
+				if err != nil {
+					return IssueWriteResult{}, err
+				}
+				gateEvents = append(gateEvents, event)
 			}
 		}
 		if !changed {
@@ -1091,12 +1100,17 @@ func (s *Server) PrepareIssueWrite(
 					return IssueWriteResult{}, err
 				}
 			}
+			current := before
 			if scope.commits() {
 				if err := ledger.CommitReading(ctx, s.GoingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
 					return IssueWriteResult{}, err
 				}
+				if len(gateEvents) > 0 {
+					current.LastSeq = appendedIssueLastSeq(key, gateEvents)
+					s.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(gateEvents...)...)
+				}
 			}
-			return IssueWriteResult{Issue: before, Advice: advice, PreviousLastSeq: before.LastSeq, NeedsChange: needsChange}, nil
+			return IssueWriteResult{Issue: current, Advice: advice, PreviousLastSeq: before.LastSeq, Appended: gateEvents, NeedsChange: needsChange}, nil
 		}
 		owners := []model.Event{core.IssueOwner(key).Event(actor)}
 		ownerKeys := map[string]bool{key: true}
@@ -1151,6 +1165,7 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
+		appended = append(appended, gateEvents...)
 		reopened := above.keys()
 		if reopening {
 			reopened = append([]string{key}, reopened...)
@@ -1745,12 +1760,16 @@ func githubIssueLockKey(repo, number string) string {
 	return strings.ToLower(repo) + "#" + number
 }
 
+func lockGitHubIssueLink(ctx context.Context, tx pgx.Tx, key string) error {
+	return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtextextended('external-link:' || $1, 0)`, Arg: key})
+}
+
 // lockGitHubIssueLinks takes reservations before the caller reads ownership in a new snapshot.
 // Sorting gives patches that write several links the same lock order.
 func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
 	slices.Sort(keys)
 	for _, key := range slices.Compact(keys) {
-		if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`, key); err != nil {
+		if err := lockGitHubIssueLink(ctx, tx, key); err != nil {
 			return err
 		}
 	}

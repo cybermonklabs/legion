@@ -743,6 +743,7 @@ go_test(
         "page_update_rig_test.go",
         "panicked_fork_test.go",
         "park_once_test.go",
+        "parked_deletion_hooks_test.go",
         "parked_peer_update_test.go",
         "parked_resync_hooks_test.go",
         "parked_resync_test.go",
