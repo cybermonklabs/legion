@@ -609,7 +609,7 @@ test("a link that can read no session hands a request to its mod, whatever sessi
 })
 
 async function linkApartFromItsMod() {
-  const { passes } = heldClock({ holdsLooks: true })
+  const { looksSoon, passes } = heldClock({ holdsLooks: true })
   const dir = await directory()
   const file = join(dir, "session-id")
   await writeSessionHandoff(file, "s41")
@@ -643,7 +643,7 @@ async function linkApartFromItsMod() {
     usual,
     async asks(): Promise<void> {
       void outcome(link.request("session.model", undefined))
-      await roundTrips(socketPath)
+      await until("the link to wait for its next short look", looksSoon)
     },
     async polls(): Promise<readonly string[]> {
       const requests = polled(await posts(MOD_ROUTE_REQUESTS, {}))
@@ -659,20 +659,14 @@ async function linkApartFromItsMod() {
 
 test("a request that waits until the file names the session of the mod goes out at the next short look at that file", async () => {
   const { asks, fileNamesThatSession, polls } = await linkApartFromItsMod()
-  let taken: readonly string[] = []
-  void polls().then(
-    (calls) => {
-      taken = calls
-    },
-    () => undefined,
-  )
+  const held = polls()
   await asks()
   await fileNamesThatSession()
-  expect(taken).toEqual(["session.model"])
+  expect(await held).toEqual(["session.model"])
 })
 
 test("a request that waits goes out at the next short look where another mod posts while the body of a poll is on its way", async () => {
-  const { passes } = heldClock({ holdsLooks: true })
+  const { looksSoon, passes } = heldClock({ holdsLooks: true })
   const dir = await directory()
   const handoffFile = join(dir, "session-id")
   await writeSessionHandoff(handoffFile, "s43")
@@ -694,10 +688,11 @@ test("a request that waits goes out at the next short look where another mod pos
   const second = await call(socketPath, "POST", MOD_ROUTE_EVENTS, naming("s43"), "mod-two")
   poll.write("{}")
   await roundTrips(socketPath)
+  await until("the link to wait for its next short look", looksSoon)
   await writeSessionHandoff(handoffFile, "s44")
   const early = sent
   passes(MOD_APART_READ_MS)
-  await roundTrips(socketPath)
+  await until("the request to go out", () => sent > 0)
   poll.destroy()
   expect({ second: second.status, early, sent }).toEqual({
     second: MOD_STATUS_TAKEN,
