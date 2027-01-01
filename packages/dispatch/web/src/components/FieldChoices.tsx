@@ -239,7 +239,7 @@ export function FieldChoices({
           inline
           label={field.label}
           onClickCapture={undefined}
-          onPress={() => field.onChange([])}
+          onPress={field.onClear ?? (() => field.onChange([]))}
           picked={picked}
         />
       )}

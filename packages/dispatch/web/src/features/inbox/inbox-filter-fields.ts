@@ -175,33 +175,45 @@ export function inboxFilterFields({
   );
   const countsAssignee = (value: string): boolean =>
     done || listHoldsAsksOf(waitingOn, value, viewer);
+  const everyone = selection.length === 0;
   fields.push({
     emptyMessage: "No matching person.",
     id: "assignee",
     kind: "many",
     label: "Assignee",
     name: "Filter by assignee",
-    onChange: (next) => chooseAssignees(next),
+    onChange: (next) =>
+      chooseAssignees(
+        next.length === 0 ? undefined : next.filter((value) => value !== EVERYONE_FILTER_VALUE)
+      ),
+    onClear: () => chooseAssignees([]),
     optionDetail: (value) => {
+      if (value === EVERYONE_FILTER_VALUE) return undefined;
       const you = value === viewer;
       if (!counted || !countsAssignee(value)) return you ? "you" : undefined;
       return `${you ? "you · " : ""}${assigneeCounts.get(value) ?? 0}`;
     },
     optionDetailLabel: (value) => {
-      if (!counted || !countsAssignee(value)) return undefined;
+      if (value === EVERYONE_FILTER_VALUE || !counted || !countsAssignee(value)) return undefined;
       return `${value === viewer ? "you, " : ""}${assigneeCounts.get(value) ?? 0} rows`;
     },
-    optionLabel: (value) => (value === UNASSIGNED_FILTER_VALUE ? "Unassigned" : value),
+    optionLabel: (value) =>
+      value === UNASSIGNED_FILTER_VALUE
+        ? "Unassigned"
+        : value === EVERYONE_FILTER_VALUE
+          ? "Everyone"
+          : value,
     options: [],
     people: (logins) => {
       const listed = [
         UNASSIGNED_FILTER_VALUE,
         ...logins.filter((login) => !RESERVED_LOGINS.includes(login)),
       ];
+      if (everyone) return [EVERYONE_FILTER_VALUE, ...listed];
       return [...listed, ...selection.filter((value) => !listed.includes(value))];
     },
     searchLabel: "Search people",
-    selected: selection,
+    selected: everyone ? [EVERYONE_FILTER_VALUE] : selection,
     value: assigneeWords(selection, viewer),
   });
   if (done) {

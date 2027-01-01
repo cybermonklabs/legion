@@ -16,6 +16,7 @@ export interface PickManyField extends FieldBase {
   readonly loadingMessage?: string;
   readonly none?: string;
   readonly onChange: (next: readonly string[]) => void;
+  readonly onClear?: () => void;
   readonly optionDetail?: (value: string) => string | undefined;
   readonly optionDetailLabel?: (value: string) => string | undefined;
   readonly optionLabel?: (value: string) => string;

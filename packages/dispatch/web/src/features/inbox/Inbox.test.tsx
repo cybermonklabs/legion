@@ -2914,6 +2914,54 @@ test("the assignee control reads people on opening and refreshes on reopening, n
   }
 });
 
+test("unchecking Everyone, the last chosen assignee, drops ?assignee= and keeps the project, so the row and a copied address follow their reader", async () => {
+  const user = userEvent.setup();
+  const rows = filterRows();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const listUsers = mockPeople();
+  const { unmount } = renderInbox("/?assignee=everyone&project=CORE");
+  try {
+    await screen.findByText("Bob's question?");
+    const trigger = await openAssignee(user);
+    const options = await screen.findByRole("listbox", { name: "Assignee options" });
+    await user.click(within(options).getByRole("option", { name: "Everyone" }));
+    const query = new URLSearchParams(address().split("?")[1] ?? "");
+    expect(query.getAll("assignee")).toEqual([]);
+    expect(query.getAll("project")).toEqual(["CORE"]);
+    expect(trigger.textContent).toBe("AssigneeYou");
+  } finally {
+    unmount();
+    listUsers.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("unchecking the one person chosen as assignee drops ?assignee= and keeps the project, so the row and a copied address follow their reader", async () => {
+  const user = userEvent.setup();
+  const rows = filterRows();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const listUsers = mockPeople();
+  const { unmount } = renderInbox("/?assignee=bob&project=CORE");
+  try {
+    await within(await screen.findByTestId("inbox-list")).findByText("Bob's question?");
+    const trigger = await openAssignee(user);
+    const options = await screen.findByRole("listbox", { name: "Assignee options" });
+    await user.click(within(options).getByRole("option", { name: /^bob\b/ }));
+    const query = new URLSearchParams(address().split("?")[1] ?? "");
+    expect(query.getAll("assignee")).toEqual([]);
+    expect(query.getAll("project")).toEqual(["CORE"]);
+    expect(trigger.textContent).toBe("AssigneeYou");
+  } finally {
+    unmount();
+    listUsers.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("the assignee options list Unassigned first, then the logins, and detail the reader's own row", async () => {
   const user = userEvent.setup();
   const rows = filterRows();
@@ -2924,7 +2972,12 @@ test("the assignee options list Unassigned first, then the logins, and detail th
   try {
     await screen.findByText("Bob's question?");
     await openAssignee(user);
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "aliceyou · 1", "bob1"]);
+    expect(await assigneeOptionTexts()).toEqual([
+      "✓Everyone",
+      "Unassigned0",
+      "aliceyou · 1",
+      "bob1",
+    ]);
 
     await user.type(screen.getByRole("combobox", { name: "Search people" }), "unas");
     expect(await assigneeOptionTexts()).toEqual(["Unassigned0"]);
@@ -2948,7 +3001,12 @@ test("text typed that hides a row leaves that row counted in the Filter panel", 
     await user.type(screen.getByRole("searchbox", { name: "Search asks" }), "Bob");
     await waitFor(() => expect(rowIds()).toEqual(["ask-bob"]));
     await openAssignee(user);
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "aliceyou · 1", "bob1"]);
+    expect(await assigneeOptionTexts()).toEqual([
+      "✓Everyone",
+      "Unassigned0",
+      "aliceyou · 1",
+      "bob1",
+    ]);
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -3710,9 +3768,9 @@ test("a failed people read says so and leaves the assignee filter working from t
 
     const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
     await user.click(within(listbox).getByRole("option", { name: /carol/ }));
-    expect(filterAddress()).toBe("/?assignee=everyone");
+    expect(filterAddress()).toBe("/");
     await user.click(within(listbox).getByRole("option", { name: /Unassigned/ }));
-    expect(filterAddress()).toBe("/?assignee=unassigned");
+    expect(filterAddress()).toBe("/?assignee=alice&assignee=unassigned");
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -3791,11 +3849,15 @@ test("the Assignee panel counts a person only where the list's read holds their 
     expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓aliceyou · 1", "bob"]);
 
     answer = rows;
-    const listbox = screen.getByRole("listbox", { name: "Assignee options" });
-    await user.click(within(listbox).getByRole("option", { name: /alice/ }));
+    await user.click(screen.getByRole("button", { name: "Clear assignee" }));
     expect(filterAddress()).toBe("/?assignee=everyone");
     await within(screen.getByTestId("inbox-list")).findByText("Bob's question?");
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "aliceyou · 1", "bob1"]);
+    expect(await assigneeOptionTexts()).toEqual([
+      "✓Everyone",
+      "Unassigned0",
+      "aliceyou · 1",
+      "bob1",
+    ]);
   } finally {
     unmount();
     listUsers.mockRestore();
