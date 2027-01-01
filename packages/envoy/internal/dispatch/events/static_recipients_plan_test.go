@@ -54,7 +54,7 @@ func seedLargeSpec(t *testing.T, database *store.Store, issue string) string {
 func settleStatistics(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		vacuum analyze issues, artifacts, artifact_versions, comments, comment_thread_follows, comment_mentions, events
+		vacuum analyze issues, artifacts, artifact_versions, comments, graph_tuples, comment_mentions, events
 	`); err != nil {
 		t.Fatalf("vacuum and analyze the seeded tables: %v", err)
 	}

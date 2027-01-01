@@ -349,9 +349,10 @@ describe("rule 13: the two minutes of the mail begin with the first moment at wh
     const busy = { refusal: { code: "unavailable", retry_after_ms: 20_000 } };
     beat(rig, { ...known(1n), log_id: "l2", list_seq: null });
     const first = rig.last("list");
-    rig.advance(5_000);
+    rig.advance(15_000);
+    expect(rig.last("list").call).toBeGreaterThan(first.call);
     answerTo(rig, rig.last("list"), busy);
-    rig.advance(7_000);
+    rig.advance(12_000);
     answerTo(rig, first, { result: { status: "no_list", last_write: null } });
     saveAll(rig);
     rig.advance(10_000);

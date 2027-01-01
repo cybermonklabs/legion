@@ -139,7 +139,7 @@ const server = Bun.serve({
       const text = await request.text();
       const body: unknown = text === "" ? undefined : JSON.parse(text);
       requests.push({ method: request.method, path: pathname, body });
-      if (pathname === "/api/v1/issues/ACME-1" && request.method === "GET") {
+      if (pathname === "/api/v2/issues/ACME-1" && request.method === "GET") {
         const { key, title, status } = CHILD;
         const child = {
           key,
@@ -150,7 +150,7 @@ const server = Bun.serve({
           external_links: [],
           blockers: [],
         };
-        const answer = routeAnswer("GET /api/v1/issues/{key}", {
+        const answer = routeAnswer("GET /api/v2/issues/{key}", {
           ...storedIssue,
           children: [{ ...child, active_at: "2026-01-01T00:00:01Z" }],
         });
@@ -257,7 +257,7 @@ describe("issue-update --expected-sequence", () => {
     const { code, stdout } = await run([...LABELS, "--expected-sequence", "7"]);
 
     expect(code, stdout).toBe(0);
-    expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
+    expect(made()).toEqual(["GET /api/v2/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
     const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
     expect(patch["labels"]).toEqual(["web", "api"]);
     expect(patch["expected_sequence"]).toBe(7);
@@ -270,7 +270,7 @@ describe("issue-update --expected-sequence", () => {
 
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(`${ISSUE_CHANGED.code}: ${ISSUE_CHANGED.error}`);
-    expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
+    expect(made()).toEqual(["GET /api/v2/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
   });
 
   test("without the flag the PATCH carries no sequence", async () => {
@@ -323,7 +323,7 @@ describe("issue-update --expected-sequence", () => {
 
     expect(fenced.code, fenced.stdout).toBe(0);
     expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-1",
+      "GET /api/v2/issues/ACME-1",
       "GET /api/v1/issues",
       "PATCH /api/v2/issues/ACME-1",
     ]);
@@ -361,7 +361,7 @@ describe("issue-update --expected-sequence", () => {
       `${STOPPED_MIDWAY.code}: ${STOPPED_MIDWAY.error}; the steps before the refusal changed ACME-1 (status todo -> in_progress)`
     );
     expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-1",
+      "GET /api/v2/issues/ACME-1",
       "GET /api/v1/issues",
       "PATCH /api/v2/issues/ACME-1",
     ]);
@@ -390,7 +390,7 @@ describe("issue-update --remove-external-link", () => {
     const { code, stdout } = await run(["--remove-external-link", REMOVED_URL]);
 
     expect(code, stdout).toBe(0);
-    expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
+    expect(made()).toEqual(["GET /api/v2/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
     const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
     expect(patch).toEqual({
       external_links: [LINKS[0], LINKS[2]],
@@ -406,7 +406,7 @@ describe("issue-update --remove-external-link", () => {
     const { code, stdout } = await run(["--remove-external-link", REMOVED_URL]);
 
     expect(code, stdout).toBe(0);
-    expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
+    expect(made()).toEqual(["GET /api/v2/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
     const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
     expect(patch["external_links"]).toEqual([]);
     expect(patch["expected_sequence"]).toBe(ISSUE.last_seq);
@@ -421,7 +421,7 @@ describe("issue-update --remove-external-link", () => {
 
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(`${ISSUE_CHANGED.code}: ${ISSUE_CHANGED.error}`);
-    expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
+    expect(made()).toEqual(["GET /api/v2/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
     const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
     expect(patch["external_links"]).toEqual([LINKS[0], LINKS[2]]);
     expect(patch["expected_sequence"]).toBe(ISSUE.last_seq);
@@ -454,7 +454,7 @@ describe("issue-update --remove-external-link", () => {
 
       expect(code, stdout).toBe(1);
       expect(stdout.split("\n")[0]).toBe(`${url} is not linked from ACME-1. Nothing was sent.`);
-      expect(made()).toEqual(["GET /api/v1/issues/ACME-1"]);
+      expect(made()).toEqual(["GET /api/v2/issues/ACME-1"]);
       expect(storedIssue).toEqual({ ...ISSUE, external_links });
     }
   });
@@ -468,7 +468,7 @@ describe("issue-update --remove-external-link", () => {
 
       expect(code, `${sequence}: ${stdout}`).toBe(1);
       expect(stdout).toContain("without a valid last_seq. Nothing was sent.");
-      expect(made()).toEqual(["GET /api/v1/issues/ACME-1"]);
+      expect(made()).toEqual(["GET /api/v2/issues/ACME-1"]);
       expect(storedIssue).toEqual({ ...ISSUE, external_links: LINKS });
     }
   });
