@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -149,7 +150,7 @@ func (l Locking) LockTableGivingWay(ctx context.Context, tx pgx.Tx, migration, t
 	}
 	_, err := tx.Exec(ctx, "lock table "+pgx.Identifier{table}.Sanitize()+" in "+mode.statement()+" mode nowait")
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != lockNotAvailable {
+	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.LockNotAvailable {
 		return err
 	}
 	if _, rollbackErr := tx.Exec(ctx, "rollback to savepoint nowait_lock"); rollbackErr != nil {

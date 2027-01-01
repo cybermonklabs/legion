@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -423,7 +424,7 @@ func TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: begin: %v", edit.name, err)
 		}
-		if err := core.WriteIssueComponentsForTest(ctx, tx, upserted, "CORE", edit.input); err != nil {
+		if err := issuekit.WriteIssueComponentsForTest(ctx, tx, upserted, "CORE", edit.input); err != nil {
 			_ = tx.Rollback(ctx)
 			t.Fatalf("%s: writeIssueComponents: %v", edit.name, err)
 		}
@@ -496,7 +497,7 @@ func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
 			return calls
 		}
 		before := recomputes("before the edit")
-		if err := core.WriteIssueComponentsForTest(ctx, tx, edited, "CORE", edit.input); err != nil {
+		if err := issuekit.WriteIssueComponentsForTest(ctx, tx, edited, "CORE", edit.input); err != nil {
 			_ = tx.Rollback(ctx)
 			t.Fatalf("%s: writeIssueComponents: %v", edit.name, err)
 		}

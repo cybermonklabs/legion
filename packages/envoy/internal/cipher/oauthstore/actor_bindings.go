@@ -145,9 +145,9 @@ func (s *Store) EndActorBinding(ctx context.Context, b ActorBinding) error {
 	if err != nil {
 		return err
 	}
-	if _, err := db.Exec(ctx, `update oauth_access_tokens set active = false where signature in (
+	if _, err := db.Exec(ctx, EndTokensSQL(`signature in (
 		select signature from oauth_actor_access_tokens where binding_id = $1
-	)`, id); err != nil {
+	)`), id); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

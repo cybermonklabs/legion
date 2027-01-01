@@ -94,7 +94,6 @@ Quiet copies wait in encounter order once `QuietOpen` is reached; nonquiet sessi
 ## Live checks and control
 
 Run the package's `natslive` tests on its three-server `testnats` clusters.
-A control cannot run a shard, so `copywrite_control_test` holds the same cases as `copywrite_test` unsharded, and runs only under the controls.
 `BenchmarkCopies` measures nonquiet sessions at 1, 100 and 1,000 sessions.
 Run it with `-benchtime 2000x`: a test cluster keeps its stores in shared memory and fails a run that stores more than 16 MiB there.
 The helper's file stores use shared memory in the pod, so these rates are not disk-capacity measurements.

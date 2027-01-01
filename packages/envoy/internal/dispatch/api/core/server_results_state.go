@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -20,40 +21,53 @@ type ServerResultsState struct {
 	CommitPulls         delivery.CommitPullReads                                        `json:"-" dispatch:"private"`
 	CheckStatesSchedule CheckStatesSchedule                                             `json:"-" dispatch:"private"`
 	CheckStatesHooks    CheckStatesHooks                                                `json:"-" dispatch:"private"`
-	ResultsReads        chan struct{}                                                   `json:"-" dispatch:"private"`
-	ResultsReadsOnce    sync.Once                                                       `json:"-" dispatch:"private"`
+	ResultsReads        resultsReadLimit                                                `json:"-" dispatch:"private"`
+	CheckReads          resultsReadLimit                                                `json:"-" dispatch:"private"`
 	resultsLearningMu   sync.Mutex
 	resultsLearning     map[string]chan struct{}
 }
 
-const resultsReadConcurrency = ciHeadReadConcurrency
-
 const resultsComputationConcurrency = 8
 
-func (s *Server) TakeResultsRead(ctx context.Context) error {
-	s.ResultsReadsOnce.Do(func() {
-		s.ResultsReads = make(chan struct{}, resultsComputationConcurrency)
+type resultsReadLimit struct {
+	once    sync.Once
+	slots   chan struct{}
+	waiting atomic.Pointer[func(context.Context)]
+}
+
+func (l *resultsReadLimit) Take(ctx context.Context) (func(), error) {
+	l.once.Do(func() {
+		l.slots = make(chan struct{}, resultsComputationConcurrency)
 	})
+	release := func() { <-l.slots }
+	if observe := l.waiting.Load(); observe != nil && len(l.slots) == cap(l.slots) {
+		(*observe)(ctx)
+	}
 	select {
-	case s.ResultsReads <- struct{}{}:
+	case l.slots <- struct{}{}:
 		if err := ctx.Err(); err != nil {
-			<-s.ResultsReads
-			return err
+			release()
+			return nil, err
 		}
-		return nil
+		return release, nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
 }
 
-// The commit-pull prefetch runs before discoveries are stored. Let the next writer
-// of this issue start with the stored answers, without sharing a reader or a response.
-func (s *Server) takeResultsLearning(ctx context.Context, issue string) (func(), error) {
+// Serialize discovery for this issue so the next writer can use the stored answers.
+func (s *Server) TakeResultsReadForWriter(ctx context.Context, issue string, limit *resultsReadLimit) (func(), func(), error) {
 	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		release, err := limit.Take(ctx)
+		if err != nil {
+			return nil, nil, err
 		}
 		s.resultsLearningMu.Lock()
+		if err := ctx.Err(); err != nil {
+			s.resultsLearningMu.Unlock()
+			release()
+			return nil, nil, err
+		}
 		learning := s.resultsLearning[issue]
 		if learning == nil {
 			if s.resultsLearning == nil {
@@ -62,7 +76,7 @@ func (s *Server) takeResultsLearning(ctx context.Context, issue string) (func(),
 			done := make(chan struct{})
 			s.resultsLearning[issue] = done
 			s.resultsLearningMu.Unlock()
-			return sync.OnceFunc(func() {
+			return release, sync.OnceFunc(func() {
 				s.resultsLearningMu.Lock()
 				delete(s.resultsLearning, issue)
 				close(done)
@@ -70,11 +84,13 @@ func (s *Server) takeResultsLearning(ctx context.Context, issue string) (func(),
 			}), nil
 		}
 		s.resultsLearningMu.Unlock()
+		// Return the slot before waiting for this issue to finish discovery.
+		release()
 		s.Hooks.beforeResultsLearningWait(ctx, issue)
 		select {
 		case <-learning:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		}
 	}
 }

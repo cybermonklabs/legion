@@ -18,8 +18,7 @@ body: |-
   budget, and its other exits write nothing more.
   At production's rates the lines are about 6 to 7 million a day, about $4 a day in Cloud Logging.
   Envoy's log handler has no level setting, so a deployment that does not want them drops them with
-  an exclusion filter on their event names. `docs/architecture.md`, "Event lines", lists each line
-  and its keys.
+  an exclusion filter on their event names.
   The listener also writes census records (message `envoy census record`), for the count of accepted
   registrations whose client instance id is empty: one for each registration its route's handler
   answers, with the number of topics and whether it carries a resume point; one at each relay
