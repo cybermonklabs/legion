@@ -269,7 +269,7 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	} else if facts.Verdict == "fail" {
 		result.Decision = report.TaskFail
 	}
-	if !historical && result.Decision == report.TaskPass && !workflow.InputsCurrent(a) && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {
+	if !historical && result.Decision == report.TaskPass && !workflow.ReportInputsCurrent(a) && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {
 		return slices.Contains(r.Members, a.ID)
 	}) {
 		result.Decision = report.TaskStale
