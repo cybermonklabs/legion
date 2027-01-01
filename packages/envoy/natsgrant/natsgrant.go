@@ -988,14 +988,32 @@ func ProofFrontier(projects []string) (Permissions, error) {
 
 const StepDownInbox = "_INBOX_envoy_stepdown"
 
+// StepDown is the grant of the login that moves the leader of a stream, and of a reader where topology
+// declares one on the stream. It names the notification stream and each store of the native message path but
+// fan-out's two, on every server alike: where a store does not stand, its entry reaches nothing.
 func StepDown() Permissions {
-	return built(Permissions{
-		Publish: []string{
-			jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
-			jsAPI + "CONSUMER.LEADER.STEPDOWN." + bus.Stream + ".>",
-		},
-		Subscribe: []string{StepDownInbox + ".>"},
-	})
+	publish := []string{
+		jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
+		jsAPI + "CONSUMER.LEADER.STEPDOWN." + bus.Stream + ".>",
+	}
+	streams := []string{native.MailboxStream, native.RoleMailboxStream}
+	for n := range topology.RoleMailStreams {
+		streams = append(streams, n.Name())
+	}
+	for _, bucket := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, topology.SessionRecordsBucket, bus.RoleOutcomesBucket} {
+		streams = append(streams, kvStream+bucket)
+	}
+	read := map[string]bool{}
+	for _, store := range topology.Declared() {
+		read[store.Name()] = len(store.Consumers) > 0
+	}
+	for _, stream := range streams {
+		publish = append(publish, jsAPI+"STREAM.LEADER.STEPDOWN."+stream)
+		if read[stream] {
+			publish = append(publish, jsAPI+"CONSUMER.LEADER.STEPDOWN."+stream+".>")
+		}
+	}
+	return built(Permissions{Publish: publish, Subscribe: []string{StepDownInbox + ".>"}})
 }
 
 const OSSVFindInbox = "_INBOX_ossv_find"
@@ -1119,6 +1137,13 @@ const CalloutUserLife = natscred.LoginLife
 // account that serves the request.
 const AuditSubject = "$JS.EVENT.ADVISORY.API"
 
+const auditAccountSubjects = "envoy.audit."
+
+// AuditAccountSubject is the name under which the events of the store account with this word reach the audit
+// reader where several accounts have stores: an account may take one name from one other account alone, and
+// each of them publishes AuditSubject.
+func AuditAccountSubject(word string) string { return auditAccountSubjects + word }
+
 const AuditReadInbox = ReplyRoot + "._audit_read"
 
 // AuditRead is the audit reader's grant. Each audit event holds a request, its answer, and the
@@ -1126,7 +1151,7 @@ const AuditReadInbox = ReplyRoot + "._audit_read"
 // project. The reader publishes nothing: the publish entry is there because nats-server reads an
 // empty allow list as every subject.
 func AuditRead() Permissions {
-	return Permissions{Publish: []string{AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject}}
+	return Permissions{Publish: []string{AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject, auditAccountSubjects + "*"}}
 }
 
 // AuditDrillStream is the stream each audit drill deletes. nats-server refuses the name at a create

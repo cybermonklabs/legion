@@ -373,7 +373,7 @@ func readerAccount(j *judge) {
 			j.refuse(RuleReaderAccount, o.account, occupantName(o.Occupant), "a diagnostic reader sits in a store account")
 		}
 	}
-	reads, stepDowns := natsgrant.JSRead().Publish, natsgrant.StepDown().Publish
+	reads, stepDowns := natsgrant.JSRead().Publish, j.stepDownsBesideTheLog()
 	notificationsReader := natslayout.ReaderAccount(j.holder(bus.Stream))
 	readers := j.readerAccounts()
 	names := make([]string, 0, len(readers))
@@ -405,6 +405,14 @@ func readerAccount(j *judge) {
 			j.refuse(RuleReaderAccount, name, i.Subject, "a reader takes no stream import")
 		}
 	}
+}
+
+func (j *judge) stepDownsBesideTheLog() []string {
+	holder := j.account(j.holder(bus.Stream))
+	if holder == nil {
+		return nil
+	}
+	return natslayout.StepDownCalls(holder.JetStream.Streams)
 }
 
 func clickHouseAccount(j *judge) {
@@ -1170,7 +1178,7 @@ func fanoutCrossing(j *judge) {
 	holder := j.holder(fanoutStream)
 	readers := j.readerAccounts()
 	notificationsReader := natslayout.ReaderAccount(j.holder(bus.Stream))
-	reads, stepDowns := natsgrant.JSRead().Publish, natsgrant.StepDown().Publish
+	reads, stepDowns := natsgrant.JSRead().Publish, j.stepDownsBesideTheLog()
 	for _, a := range j.l.Accounts {
 		for _, i := range a.ServiceImports {
 			if !crossesFanoutState(i.Subject, i.From == holder) {
