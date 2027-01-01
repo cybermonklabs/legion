@@ -359,7 +359,7 @@ func (k roleKey) nobody() roleAway {
 		return roleKeyNewer
 	case k.differ:
 		return roleKeysDiffer
-	case says(roles.GroupOlder):
+	case says(roles.GroupOlder), says(roles.GroupGood):
 		return roleKeyOlder
 	}
 	return roleKeyMissing

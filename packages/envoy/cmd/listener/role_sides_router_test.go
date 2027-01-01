@@ -399,7 +399,11 @@ func TestAnOlderOrMissingValueLeavesTheLastGoodOneItsTenSeconds(t *testing.T) {
 		name string
 		said roles.GroupSaid
 		away roleAway
-	}{{"older in both stores", roles.GroupOlder, roleKeyOlder}, {"missing in both stores", roles.GroupAbsent, roleKeyMissing}} {
+	}{
+		{"older in both stores", roles.GroupOlder, roleKeyOlder},
+		{"good in both stores, with a number below the last one", roles.GroupGood, roleKeyOlder},
+		{"missing in both stores", roles.GroupAbsent, roleKeyMissing},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newRouterRig(t, onSide(roles.GroupListener, 4), onSide(roles.GroupService, 4))
