@@ -56,6 +56,7 @@ import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import type { FocusedNode } from "./focused-node";
 import { recipient } from "./history-model";
+import { LineAct } from "./LineAct";
 import { useMarginDrawer } from "./margin-slot";
 import { PAGE_WORDS } from "./NoTooltips";
 import { NodeReferences } from "./node-references/NodeReferences";
@@ -129,15 +130,14 @@ export function FocusedNodeFacts({
         ) : (
           <FactRow label={CONTROL_LABELS.written_by}>
             <dd className="flex min-w-0 flex-col items-start gap-1">
-              <button
+              <LineAct
                 aria-expanded={handlesOpen}
-                className={`dispatch-inline-link min-w-0 break-words text-left ${pageInkText} ${pageRowAct}`}
+                line={`${pageInkText} ${pageRowAct}`}
                 onClick={() => setHandlesOn(handlesOpen ? undefined : node.id)}
-                type="button"
                 {...authorText}
               >
                 {agentText.author(asker)}
-              </button>
+              </LineAct>
               {handlesOpen ? <AskerHandles asker={asker} /> : null}
             </dd>
           </FactRow>

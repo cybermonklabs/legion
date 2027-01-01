@@ -42,6 +42,7 @@ type ServerSearchState struct {
 	MeaningBound                time.Duration                                                          `json:"-" dispatch:"private"`
 	WriteSearchBudget           time.Duration                                                          `json:"-" dispatch:"private"`
 	MeaningVectorExactWindows   int64                                                                  `json:"-" dispatch:"private"`
+	KeywordListWideRows         int                                                                    `json:"-" dispatch:"private"`
 	SearchFallbackBudget        time.Duration                                                          `json:"-" dispatch:"private"`
 	SlotWait                    time.Duration                                                          `json:"-" dispatch:"private"`
 	SearchBound                 time.Duration                                                          `json:"-" dispatch:"private"`
@@ -51,6 +52,7 @@ type ServerSearchState struct {
 	MeaningStatementBound       time.Duration                                                          `json:"-" dispatch:"private"`
 	RelatedRecordRetrying       atomic.Int32                                                           `json:"-" dispatch:"private"`
 	MeaningVectorsFill          fillRecordRead                                                         `json:"-" dispatch:"private"`
+	KeywordListReady            fillRecordRead                                                         `json:"-" dispatch:"private"`
 	SearchReadSettled           atomic.Pointer[store.SearchRead]                                       `json:"-" dispatch:"private"`
 }
 
