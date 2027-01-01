@@ -385,7 +385,9 @@ func (r *liveRun) open(t *testing.T) {
 	ended := make(chan error, 1)
 	r.listener, r.clients, r.ended, r.stop = listener, clients, ended, stop
 	settings, seen, host, known := r.settings, r.seen, r.host, len(r.daemon.all())
-	go func() { ended <- agentrun.RunOn(ctx, settings, seen, host, r.daemon, listener, clients, time.Now) }()
+	go func() {
+		ended <- agentrun.RunOn(ctx, settings, seen, host, r.daemon, r.daemon, listener, clients, time.Now)
+	}()
 	eventually(t, 2*time.Minute, "the conversation did not open", func() bool { return len(r.daemon.all()) > known && r.daemon.last().Conversation != "" })
 	r.opened = r.daemon.last().Conversation
 }
