@@ -103,6 +103,10 @@ OTHER_INSTANCES = [f"scratch-{OURS}1-a-x1y2z3", f"scratch-prepared-{OURS}1-d1-c1
 RUNNING = {"running": True}
 
 
+def at_hour(text):
+    return int(datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp())
+
+
 def ended(ago, how="Complete", reason=None):
     return {"ended": utc(time.time() - ago), "how": how, "reason": reason}
 
@@ -117,7 +121,7 @@ def changed(code, changes):
 class World:
     """One campaign beside others, and the clean-up's pod on it."""
 
-    def __init__(self, folder, lead=RUNNING, labelled=True, at=1, after=3600, wait=3600, more=(), instances=(), partial=0, limit=40, script=(), tool=(), env=None, **world):
+    def __init__(self, folder, lead=RUNNING, labelled=True, at=1, after=3600, wait=3600, more=(), instances=(), partial=0, limit=40, script=(), tool=(), env=None, options=(), **world):
         self.file = f"{folder}/world"
         self.write({"objects": [*campaign(lead, labelled), *json.loads(json.dumps(OTHERS)), *more], **world})
         self.sql = http.server.ThreadingHTTPServer(("127.0.0.1", 0), CloudSql)
@@ -129,7 +133,7 @@ class World:
         os.chmod(f"{folder}/kubectl", 0o755)
         printed = subprocess.run(
             ["bash", f"{HERE}/end-job.sh", "--campaign", OURS, "--at", utc(time.time() + 3600), "--after-lead", str(after), "--after-wait", str(wait), "--namespace", "loadtest",
-             "--image", "x@sha256:" + "0" * 64, "--instance-prefix", "scratch-", "--tool-configmap", "scratch-tool", "--tool-key", "tool.py"], stdout=subprocess.PIPE, text=True, check=True)
+             "--image", "x@sha256:" + "0" * 64, "--instance-prefix", "scratch-", "--tool-configmap", "scratch-tool", "--tool-key", "tool.py", *options], stdout=subprocess.PIPE, text=True, check=True)
         container = json.loads(printed.stdout)["spec"]["template"]["spec"]["containers"][0]
         given = {e["name"]: e["value"] for e in container["env"]}
         job = json.loads(given["TOOL_JOB"])
@@ -325,6 +329,46 @@ case("unknown", "an instance that only its label gives to the campaign", [rf"{UN
 case("unknown", "a Secret named in a form it does not know", [rf"{UNKNOWN}[^\n]*Secret/next-{OURS}-login "], code=1, left=[f"Secret/next-{OURS}-login"], more=objects("Secret", f"next-{OURS}-login"))
 case("unknown", "a claim that only its label or its annotation gives to the campaign", [rf"{UNKNOWN}[^\n]*PersistentVolumeClaim/labelled PersistentVolumeClaim/annotated "], code=1, left=["PersistentVolumeClaim/annotated", "PersistentVolumeClaim/labelled"],
      more=[*objects("PersistentVolumeClaim", "labelled", labels={"app": f"{OURS}-nats"}), *objects("PersistentVolumeClaim", "annotated", campaign=OURS)])
+
+KEPT, KEEP = [f"scratch-prepared-{OURS}-d1-c1-aaaaaa", f"Secret/dispatch-copy-prepared-{OURS}-d1-c1-aaaaaa"], ("--keep-copy", "d1-c1")
+SWEPT = at_hour("2027-01-16T12:00:00Z")
+FINISHED = [instance(KEPT[0], settings={"protected": True, "tier": "db-custom-2-7680", "userLabels": {"delete_after": str(SWEPT)}})]
+case("kept", "a kept copy that its preparation did not finish", [f"deleting secret/dispatch-copy-prepared-{OURS}-d1-c1-aaaaaa", f"DONE {OURS}: nothing named for it is left"], options=KEEP)
+# A clean-up begins by each of its rules while the first paid copy waits for its clones, and each leaves the copy with the Secret that holds its login.
+WALK = [
+    ({"ended": "2027-01-11T13:00:00Z", "how": "Failed", "reason": "PodFailurePolicy"}, "its leading Job: waits", "2027-01-12T01:00:00Z"),
+    ({"ended": "2027-01-12T11:00:00Z", "how": "Complete"}, "its leading Job: ended", "2027-01-12T13:00:00Z"),
+    (RUNNING, "its fixed end", "2027-01-14T21:00:00Z"),
+]
+
+
+def walk():
+    """One made-up clock, from the copy's create on 8 January 13:00Z to its second clone by 15 January 00:00Z."""
+    clock, wrong, said = at_hour("2027-01-08T13:00:00Z"), [], ""
+    for lead, rule, hour in WALK:
+        folder = tempfile.mkdtemp()
+        with open(f"{folder}/clock", "w") as f:
+            f.write(str(clock))
+        w = World(folder, lead=lead, instances=json.loads(json.dumps(FINISHED)), limit=40, options=KEEP, script=[
+            ("now() { printf '%(%s)T' -1; }", f"now() {{ cat {folder}/clock; }}"),
+            ('nap() { sleep "$1" & wait "$!"; }', f'nap() {{ if ((${{1%.*}} < 60)); then sleep "$1"; else echo $(($(now) + $1)) >{folder}/clock; fi; }}'),
+        ], env={"AT": WALK[2][2], "AFTER_LEAD": "7200", "AFTER_WAIT": "43200", "POLL": "43200"})
+        w.finish()
+        said += w.said
+        with open(f"{folder}/clock") as f:
+            clock = int(f.read())
+        if w.pod.returncode or not re.search(f"BEGINS: {rule}.*KEEPS {KEPT[0]} until {utc(SWEPT)}.*DONE {OURS}", w.said, re.S) or utc(clock) != hour:
+            wrong.append(f"the clean-up by '{rule}' ended with {w.pod.returncode} at {utc(clock)}, not with DONE at {hour}, or it does not say that it keeps the copy")
+        gone = [n for n in KEPT if n not in w.names() | set(w.sql.instances)]
+        if gone:
+            wrong.append(f"the clean-up by '{rule}' deleted {gone} at {utc(clock)}, before the second clone at 2027-01-15T00:00:00Z")
+        left = sorted(x for x in (w.names() | set(w.sql.instances)) - {f"{x['kind']}/{x['name']}" for x in OTHERS} - {*OTHER_INSTANCES, *KEPT} if f"clean-{OURS}-sql" not in x)
+        if left:
+            wrong.append(f"the clean-up by '{rule}' left {left}")
+    return wrong, said
+
+
+CASES["kept"].append(("the first paid copy from its create to its second clone", walk))
 
 if __name__ == "__main__":
     with concurrent.futures.ThreadPoolExecutor() as pool:

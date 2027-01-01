@@ -52,7 +52,7 @@ func TestCampaignDeletesItsPreparedCopyOnceEachRunHasItsVerdict(t *testing.T) {
 			continue
 		}
 		if part != "prepared-"+cp.Job || life != 72*time.Hour {
-			t.Errorf("the prepared copy %s has the part %s and the life %s, want prepared-%s, by which the tool allows it 85 hours, and 72h", cp.Key, part, life, cp.Job)
+			t.Errorf("the prepared copy %s has the part %s and the life %s, want prepared-%s, by which the tool allows it 191 hours, and 72h", cp.Key, part, life, cp.Job)
 		}
 		if len(deletes) != 1 || deletes[0].createdAt.Before(last) || !slices.Contains(deletes[0].args, cp.Instance) {
 			t.Errorf("the prepared copy %s on %s has the deletes %+v, want one, after the last run's end %s", cp.Key, cp.Instance, deletes, last)
@@ -118,20 +118,18 @@ func TestCampaignThatWaitsKeepsItsCopyUntilItHasStood26Hours(t *testing.T) {
 	}
 }
 
-func TestCampaignKeepsTheCopyThatKeepCopyNames(t *testing.T) {
+// The first paid copy is made on 8 January 13:00Z. Another issue clones it on 14 January 07:00Z and
+// again by 15 January 00:00Z, 155 hours after its create.
+func TestCampaignLeavesTheCopyThatKeepCopyNamesToItsDeleteTime(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name  string
-		start []string
-		late  bool
-		life  time.Duration
-		ends  func(ready, deleteAfter time.Time) time.Time
-		says  string
+		name         string
+		start        []string
+		late         bool
+		life, stands time.Duration
 	}{
-		{"to its 38th hour", []string{"-keep-copy", "d1-c1"}, false, 72 * time.Hour, func(ready, _ time.Time) time.Time { return ready.Add(38 * time.Hour) }, ", 38h0m0s after it was ready"},
-		{"on the longest life", []string{"-keep-copy", "d1-c1", "-copy-life", "84h"}, false, 84 * time.Hour, func(ready, _ time.Time) time.Time { return ready.Add(38 * time.Hour) }, ", 38h0m0s after it was ready"},
-		{"to an hour before its delete time, named after its create", []string{"-copy-life", "30h"}, true, 30 * time.Hour, func(_, deleteAfter time.Time) time.Time { return deleteAfter.Add(-time.Hour) },
-			", one hour before its instance's delete time, and not at "},
+		{"named at the start", []string{"-keep-copy", "d1-c1", "-copy-life", "191h"}, false, 191 * time.Hour, 155 * time.Hour},
+		{"named after its create", []string{"-copy-life", "35h"}, true, 35 * time.Hour, 34 * time.Hour},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -152,17 +150,24 @@ func TestCampaignKeepsTheCopyThatKeepCopyNames(t *testing.T) {
 			}
 			cp := tc.stateNow().Dumps[0].Copies[0]
 			job := tc.cluster.jobs[cp.Job]
-			if life := testDeleteTime(t, job).Sub(job.createdAt).Round(time.Hour); life != c.life {
-				t.Errorf("the kept copy's instance lives %s, want %s", life, c.life)
+			swept, second := testDeleteTime(t, job), job.createdAt.Add(c.stands)
+			if life := swept.Sub(job.createdAt).Round(time.Hour); life != c.life || !swept.After(second) {
+				t.Errorf("the sweep deletes the kept copy's instance at %s, %s after its create, want %s and after its last clone at %s", swept, life, c.life, second)
 			}
-			ends, deletes := c.ends(*cp.Ready, testDeleteTime(t, job)), testCopyDeletes(tc, cp)
-			if len(deletes) != 1 || deletes[0].createdAt.Before(ends) || deletes[0].createdAt.After(ends.Add(time.Minute)) {
-				t.Errorf("the kept copy %s has the deletes %+v, want one at %s", cp.Key, deletes, ends)
+			if !tc.clock.now().Before(second) {
+				t.Errorf("the campaign ended at %s, want it not to wait for the copy, whose last clone comes at %s", tc.clock.now(), second)
 			}
-			out := tc.out.String()
-			said, waits := strings.Index(out, "is deleted at "+stampUTC(ends)+c.says), strings.Index(out, "the campaign waits until "+stampUTC(ends))
-			if said < 0 || waits < said {
-				t.Errorf("the campaign did not say when the copy was ready that it is deleted at %s%q, and at its end that it waits for that; it printed:\n%s", stampUTC(ends), c.says, out)
+			if says := "stays until " + stampUTC(swept); !strings.Contains(tc.out.String(), says) {
+				t.Errorf("the campaign did not say %q of the kept copy; it printed:\n%s", says, &tc.out)
+			}
+			if err := tc.clock.sleep(t.Context(), second.Sub(tc.clock.now())); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.run("-state", tc.state, "-resume"); err != nil {
+				t.Fatalf("taken up at the copy's last clone, the campaign ended with %v; it printed:\n%s", err, &tc.out)
+			}
+			if deletes := testCopyDeletes(tc, cp); len(deletes) != 0 {
+				t.Errorf("the campaign deleted the kept copy %s: %+v", cp.Key, deletes)
 			}
 		})
 	}

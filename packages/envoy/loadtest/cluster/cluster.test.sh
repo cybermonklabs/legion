@@ -4717,7 +4717,7 @@ write_typing_bundle() {
     "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
 }
 
-readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals campaign-end-start campaign-end-ends campaign-end-waits campaign-end-clock campaign-end-deletes campaign-end-nodes campaign-end-instances campaign-end-names campaign-end-unknown "
+readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals campaign-end-start campaign-end-kept campaign-end-ends campaign-end-waits campaign-end-clock campaign-end-deletes campaign-end-nodes campaign-end-instances campaign-end-names campaign-end-unknown "
 
 # check_part_end gives the part's processes a time of their own after the TERM, and not wait_for's: a
 # part may pass the deadline of its waits before it ends, and wait_for then looks once and gives up.
@@ -5340,10 +5340,14 @@ part_units() {
 (
   source "$cluster"
   # shellcheck disable=SC2034 # copy_step_bound reads it
-  declare -A OPT=([delete-after]=$(delete_after 84))
-  CMD=prepare bound=$(copy_step_bound)
+  declare -A OPT=([delete-after]=$(delete_after 72))
+  # shellcheck disable=SC2034 # copy_step_bound reads it
+  CMD=prepare PREPARE_UNTIL=$(($(date +%s) + ${PREPARE_MAX_SECONDS:-0})) bound=$(copy_step_bound)
+  ((bound > 66 * 3600 - 60 && bound <= 66 * 3600)) ||
+    fail "a prepare's multiply on a copy that is deleted in 72 hours is bounded at $bound s, not at the 66 hours that leave 6 for the steps after it"
+  OPT[delete-after]=$(delete_after 191) bound=$(copy_step_bound)
   ((bound > 78 * 3600 - 60 && bound <= 78 * 3600)) ||
-    fail "a prepare's multiply on a copy that is deleted in 84 hours is bounded at $bound s, not at the 78 hours that leave 6 for the steps after it"
+    fail "a prepare's multiply on a copy that is deleted in 191 hours is bounded at $bound s, not at the 78 hours that leave 6 of the 84 that a prepare may take"
   # shellcheck disable=SC2034 # copy_step_bound reads it
   CMD=tenfold bound=$(copy_step_bound)
   [ "$bound" = 86400 ] || fail "another command's multiply is bounded at $bound s, not at a day"
@@ -11537,13 +11541,13 @@ part_scratch_sql() {
 
 local part=t1 inst bad args doc job inst_file created read_at deleted other_image da far farther long
 inst=$(scratch_full "$part")
-da=$(delete_after 4) far=$(delete_after 37) farther=$(delete_after 86) long=$(printf 'p%.0s' {1..40})
+da=$(delete_after 4) far=$(delete_after 37) farther=$(delete_after 192) long=$(printf 'p%.0s' {1..40})
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-scratch-sql FAKE_FAST_SLEEP=10
 inst_file=$LOADTEST_CLUSTER_ROOT/instances/instance-$inst.json
 for bad in "create Bad_Part $da|PART 'Bad_Part' is not" "create $long $da|PART '$long' is not" \
   "create $part 2020-01-01T00:00:00Z|DELETE_AFTER '2020-01-01T00:00:00Z' is not a UTC time" "create $part $far|DELETE_AFTER '$far' is not a UTC time" \
-  "create $part ${da%Z}|DELETE_AFTER '${da%Z}' is not a UTC time" "create $part 4|DELETE_AFTER '4' is not a UTC time" "create $part $far|at most 36 hours ahead" "create prepared-$part $farther|at most 85 hours ahead" \
+  "create $part ${da%Z}|DELETE_AFTER '${da%Z}' is not a UTC time" "create $part 4|DELETE_AFTER '4' is not a UTC time" "create $part $far|at most 36 hours ahead" "create prepared-$part $farther|at most 191 hours ahead" \
   "clone $inst prepared-$part $da|PART 'prepared-$part' starts with prepared-, the name of a prepared copy" \
   "create $part $da --tier db-custom-2-7680;id|--tier 'db-custom-2-7680;id' is not" "create $part $da --flag max_connections|--flag 'max_connections' is not" \
   "create $part $da --edition STANDARD|--edition 'STANDARD' is not" "set $inst|set takes NAME and at least one SHAPE flag" \
