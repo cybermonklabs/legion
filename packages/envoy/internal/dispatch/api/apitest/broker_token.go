@@ -187,6 +187,13 @@ func stubBrokerArm(t testing.TB) ciphertoken.WaitArm {
 	}
 }
 
+// StubBrokerTokens gives ciphertoken.Options.WaitArm an arm that ends each introspection at the
+// later of its own bound and the test's give-up (stubBrokerArm), as a verifier built in a test that
+// asks that test's stub broker (ciphertokentest.StubBroker) needs. Do not give such a verifier
+// testwait.BoundArm(t): that arm ends each introspection at the give-up alone, so each request with
+// a broker token that needs a fresh introspection after the give-up gets 503 BROKER_UNAVAILABLE at
+// once from a stub broker that answers. When an introspection runs out on stubBrokerArm, the
+// verifier's error carries "the test binary is out of time for broker introspection".
 func StubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
 	return StubBrokerTokensAt(t, broker.Server.URL, options...)
 }
