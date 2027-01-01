@@ -919,20 +919,23 @@ func TestAReopenedAncestorDecidesItsChildInEveryOrder(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name(), func(t *testing.T) {
 			t.Parallel()
-			outcome := runReopenedAncestorCase(t, tc)
+			var outcome reopenedAncestorOutcome
+			cell := t.Name()
+			decided := t.Run("decision", func(t *testing.T) { outcome = runReopenedAncestorCase(t, tc, cell) })
 			if tc.order == "RF-E" {
 				return
 			}
-			tc.order = "RF-E"
+			twinCase := tc
+			twinCase.order = "RF-E"
 			var twin reopenedAncestorOutcome
-			if t.Run("root-first", func(t *testing.T) { twin = runReopenedAncestorCase(t, tc) }) && outcome != twin {
+			if t.Run("root-first", func(t *testing.T) { twin = runReopenedAncestorCase(t, twinCase, "") }) && decided && outcome != twin {
 				t.Errorf("TWIN: child decision = %+v, root-first = %+v", outcome, twin)
 			}
 		})
 	}
 }
 
-func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase) reopenedAncestorOutcome {
+func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string) reopenedAncestorOutcome {
 	t.Helper()
 	const project = "CAPTURE"
 	const oldRoot = "CAPTURE-869"
@@ -957,8 +960,14 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase) reopenedAnce
 	closedRoot.LastDispatchSeq, closedRoot.LingerUntil = 2, new(time.Now().Add(time.Hour))
 	putOutboxIssue(t, w.pool, w.records, closedRoot)
 	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := records.PutRankState(ctx, tx, project, record.RankState{
+			Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: time.Now()},
+		}); err != nil {
+			return err
+		}
 		return records.ReleaseSlot(ctx, tx, writeRoot)
 	})
+	previousParent, previousLabel := writeRoot, tc.labelled
 	if tc.row != "none" {
 		child := closedWriteChild()
 		child.Generation, child.LastDispatchSeq, child.DispatchStatus, child.HandedOver = 1, 2, record.DoneStatus, tc.labelled
@@ -966,9 +975,12 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase) reopenedAnce
 		case "self":
 			child.Tree = writeChild
 			child.Generation, child.ReadmittedGeneration, child.ReadmittedSeq, child.HandedOver = 2, 2, 1, true
+			previousLabel = true
 		case "moved":
 			old := closedRoot
 			old.Key, old.Tree, old.Title = oldRoot, oldRoot, oldRoot
+			old.RowVersion = 0
+			previousParent = oldRoot
 			putOutboxIssue(t, w.pool, w.records, old)
 			child.Tree, child.Parent = oldRoot, new(oldRoot)
 		}
@@ -1009,6 +1021,12 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase) reopenedAnce
 		edit := reopenIssuePayload(writeChild, record.DoneStatus, writeRoot, false, 3)
 		edit["changed"], edit["legion_label_change"] = []string{"labels"}, "removed"
 		board.logs[writeChild] = append([]json.RawMessage{reopenEvent(1003, writeChild, 3, "issue.updated", person, edit)}, board.logs[writeChild]...)
+	}
+	if tc.row != "none" {
+		closePayload := reopenIssuePayload(writeChild, record.DoneStatus, previousParent, previousLabel, 2)
+		closePayload["closed_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+		closed := reopenEvent(1002, writeChild, 2, "issue.closed", person, closePayload)
+		board.logs[writeChild] = append([]json.RawMessage{closed}, board.logs[writeChild]...)
 	}
 	board.logs[writeRoot] = []json.RawMessage{
 		reopenEvent(1013, writeRoot, 3, "child.status", mover,
@@ -1139,8 +1157,8 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase) reopenedAnce
 		}
 		return reopenedAncestorOutcome{Root: readRow(writeRoot), Child: readRow(writeChild)}
 	}
-	outside := func(issue reopenedAncestorIssue) bool {
-		return issue.Tree == writeChild && (issue.Slotted || issue.Status == "in_progress")
+	startedOutside := func(issue reopenedAncestorIssue) bool {
+		return issue.Tree == writeChild && issue.Status != record.DoneStatus
 	}
 	ticks := time.NewTicker(100 * time.Millisecond)
 	defer ticks.Stop()
@@ -1156,7 +1174,7 @@ deciding:
 			break deciding
 		case <-ticks.C:
 			polls++
-			if sampled := read().Child; outside(sampled) {
+			if sampled := read().Child; startedOutside(sampled) {
 				window = sampled
 			}
 		case <-ctx.Done():
@@ -1165,26 +1183,31 @@ deciding:
 	}
 	q.mu.Lock()
 	deferred := q.retryAdmissions[writeChild] || q.retryReads[writeChild] > 0
+	deferred = deferred || slices.ContainsFunc(q.retryReplays, func(replay listedReplay) bool {
+		return replay.listed.Issue == writeChild
+	})
 	q.mu.Unlock()
 	if deferred {
 		t.Fatalf("SETUP: the child's decision was deferred\n%s", logs.String())
 	}
 	checkpoint := read()
-	if outside(checkpoint.Child) {
+	if startedOutside(checkpoint.Child) {
 		window = checkpoint.Child
 	}
 	outcome := checkpoint
-	t.Cleanup(func() {
-		bytes, err := json.Marshal(map[string]any{"cell": t.Name(), "order": tc.order, "checkpoint": checkpoint, "end": outcome,
-			"row": tc.row, "labelled": tc.labelled, "root_scenario": tc.root, "free_slots": free, "window_polls": polls})
-		if err != nil {
-			t.Errorf("SETUP: encode receipt: %v", err)
-			return
-		}
-		t.Logf("RECEIPT %s", bytes)
-	})
-	if outside(window) {
-		t.Errorf("WINDOW: child started as a separate tree: %+v\n%s", window, logs.String())
+	if cell != "" {
+		t.Cleanup(func() {
+			data, err := json.Marshal(map[string]any{"cell": cell, "order": tc.order, "checkpoint": checkpoint, "end": outcome,
+				"row": tc.row, "labelled": tc.labelled, "root_scenario": tc.root, "free_slots": free, "window_polls": polls})
+			if err != nil {
+				t.Errorf("SETUP: encode receipt: %v", err)
+				return
+			}
+			t.Logf("RECEIPT %s", data)
+		})
+	}
+	if startedOutside(window) {
+		t.Errorf("WINDOW: child entered a separate tree: %+v\n%s", window, logs.String())
 	}
 	if r := checkpoint.Root; r.Generation != 2 || r.ReopenSeq != 4 || r.Status != "in_progress" || !r.Slotted {
 		t.Errorf("END: want a root readmitted once at rule sequence 4 at the child's decision, got %+v\n%s", r, logs.String())
