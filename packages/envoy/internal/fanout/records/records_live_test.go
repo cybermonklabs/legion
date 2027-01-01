@@ -60,7 +60,9 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	places := stores.NewPlaces()
-	open := func() (*stores.Store, error) { return stores.New(conn, places, stores.List, new(bus.LeaderAsks)) }
+	open := func() (*stores.Store, error) {
+		return stores.New(stores.Conns{Log: conn, Native: conn}, places, stores.SignIn, new(bus.LeaderAsks))
+	}
 	if r.store, err = open(); err != nil {
 		t.Fatal(err)
 	}

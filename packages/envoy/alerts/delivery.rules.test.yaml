@@ -6242,3 +6242,156 @@ tests:
     alert_rule_test:
       - {eval_time: 10m, alertname: envoy_fanout_unreported, exp_alerts: []}
       - {eval_time: 10m, alertname: envoy_fanout_lag_unreported, exp_alerts: []}
+
+  # One process counts at 3m. Another has counted a lost place before its first scrape at 20m.
+  - name: 'envoy_fanout_fault: the first fault of a process, and one before the first scrape of another'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_partition_faults_total{partition="3",fault="older_row",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x5 1x60'
+      - series: 'envoy_fanout_partition_faults_total{partition="3",fault="copy_impossible",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x66'
+      - series: 'envoy_fanout_partition_faults_total{partition="5",fault="place_lost",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '_x40 1x25'
+    promql_expr_test:
+      - expr: 'sum by (partition, fault) (last_over_time(envoy_fanout_partition_faults_total[10m]) unless envoy_fanout_partition_faults_total offset 10m or increase(envoy_fanout_partition_faults_total[10m]))'
+        eval_time: 2m30s
+        exp_samples:
+          - labels: '{partition="3", fault="older_row"}'
+            value: 0
+          - labels: '{partition="3", fault="copy_impossible"}'
+            value: 0
+      - expr: 'sum by (partition, fault) (last_over_time(envoy_fanout_partition_faults_total[10m]) unless envoy_fanout_partition_faults_total offset 10m or increase(envoy_fanout_partition_faults_total[10m]))'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{partition="3", fault="older_row"}'
+            value: 1
+          - labels: '{partition="3", fault="copy_impossible"}'
+            value: 0
+      - expr: 'sum by (partition, fault) (last_over_time(envoy_fanout_partition_faults_total[10m]) unless envoy_fanout_partition_faults_total offset 10m or increase(envoy_fanout_partition_faults_total[10m]))'
+        eval_time: 12m30s
+        exp_samples:
+          - labels: '{partition="3", fault="older_row"}'
+            value: 0
+          - labels: '{partition="3", fault="copy_impossible"}'
+            value: 0
+      - expr: 'sum by (partition, fault) (last_over_time(envoy_fanout_partition_faults_total[10m]) unless envoy_fanout_partition_faults_total offset 10m or increase(envoy_fanout_partition_faults_total[10m]))'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{partition="3", fault="older_row"}'
+            value: 0
+          - labels: '{partition="3", fault="copy_impossible"}'
+            value: 0
+          - labels: '{partition="5", fault="place_lost"}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_fault, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_fault, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_fault, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_fanout_fault, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_fanout_fault, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_fanout_fault, exp_alerts: []}
+      - eval_time: 3m
+        alertname: envoy_fanout_fault
+        exp_alerts:
+          - exp_labels: {partition: "3", fault: older_row}
+            exp_annotations:
+              owner: fanout
+              summary: A slice of fan-out met something that never happens in good order, and the label fault names it.
+      - eval_time: 12m
+        alertname: envoy_fanout_fault
+        exp_alerts:
+          - exp_labels: {partition: "3", fault: older_row}
+            exp_annotations:
+              owner: fanout
+              summary: A slice of fan-out met something that never happens in good order, and the label fault names it.
+      - {eval_time: 12m30s, alertname: envoy_fanout_fault, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_fanout_fault, exp_alerts: []}
+      - eval_time: 20m
+        alertname: envoy_fanout_fault
+        exp_alerts:
+          - exp_labels: {partition: "5", fault: place_lost}
+            exp_annotations:
+              owner: fanout
+              summary: A slice of fan-out met something that never happens in good order, and the label fault names it.
+      - eval_time: 29m30s
+        alertname: envoy_fanout_fault
+        exp_alerts:
+          - exp_labels: {partition: "5", fault: place_lost}
+            exp_annotations:
+              owner: fanout
+              summary: A slice of fan-out met something that never happens in good order, and the label fault names it.
+      - {eval_time: 30m, alertname: envoy_fanout_fault, exp_alerts: []}
+
+  # Both processes are set to four, and one of them keeps to one.
+  - name: 'envoy_fanout_quiet_copies_held_down: one process keeps to a single copy'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_quiet_copies_setting{pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '4x24'
+      - series: 'envoy_fanout_quiet_copies_setting{pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '4x24'
+      - series: 'envoy_fanout_quiet_copies_limit{pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '4x24'
+      - series: 'envoy_fanout_quiet_copies_limit{pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '1x24'
+    promql_expr_test:
+      - expr: 'max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 3
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - eval_time: 10m
+        alertname: envoy_fanout_quiet_copies_held_down
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: fanout
+              summary: For 10 minutes fan-out has opened fewer copies at once for quiet sessions than its setting allows.
+
+  # The next connection meets a server that keeps the numbers in memory, just before the 10 minutes are over.
+  - name: 'envoy_fanout_quiet_copies_held_down: a limit that the next connection lifts'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_quiet_copies_setting{pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '4x24'
+      - series: 'envoy_fanout_quiet_copies_limit{pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '1x19 4x4'
+    promql_expr_test:
+      - expr: 'max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit)'
+        eval_time: 9m30s
+        exp_samples:
+          - labels: '{}'
+            value: 3
+      - expr: 'max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit)'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 9m30s, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}

@@ -28,6 +28,8 @@ go_library(
         "//packages/envoy/internal/fanout/followers",
         "//packages/envoy/internal/fanout/logread",
         "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/metrics",
+        "//packages/envoy/internal/fanout/notice",
         "//packages/envoy/internal/fanout/oldlog",
         "//packages/envoy/internal/fanout/owner",
         "//packages/envoy/internal/fanout/quietlimit",

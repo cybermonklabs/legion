@@ -81,6 +81,8 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_fanout_unreported` | `(count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < ${slices} or absent_over_time(envoy_fanout_partition_late_seconds[1m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}` | `1m` | `slices`: 8; `wanted`: 0 | Each slice reports every 15 seconds, unless no process owns it or its owner cannot tell what it owes; the range and the minute of the rule make 2 minutes; the absent clause fires where no slice reports, also where none ever has; a Deployment that asks for no replica, or none at all, is no fault |
 | `envoy_fanout_lag` | `max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m])) > ${seconds}` | `0s` | `seconds`: 172800 | Mail ends after 72 hours, so a day is left to put right what holds it; the value counts the sessions whose copies wait, which the value of late copies leaves out |
 | `envoy_fanout_lag_unreported` | `(count(max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1d]))) < ${slices} or absent_over_time(envoy_fanout_partition_lag_seconds[1d])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}` | `0s` | `slices`: 8; `wanted`: 0 | Mail that was not yet 48 hours old at a slice's last report ends 24 hours later, so after a day without a report some of it can be lost unseen; a Deployment that asks for no replica, or none at all, is no fault |
+| `envoy_fanout_fault` | `sum by (partition, fault)` of `young_or_increase(envoy_fanout_partition_faults_total[10m]) > ${faults}` | `0s` | `faults`: 0 | None of these faults happens in good order, and some happen once and are over, as a lost place at a takeover, so a single one shows for 10 minutes |
+| `envoy_fanout_quiet_copies_held_down` | `max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit) > ${copies}` | `10m` | `copies`: 0 | The limit is the setting, or one where the build of the mailboxes' server does not keep each subject's newest number in memory, so a setting of one is never held down; a process takes the limit anew with each connection, which lasts 10 minutes at most |
 
 In the table, `young_or_increase(c[5m])` stands for `sum(last_over_time(c[5m]) unless c offset 5m or increase(c[5m]))`.
 A series that did not exist 5 minutes ago counts from 0 there, since `increase()` sees nothing of what its first sample holds: a replica can count a case, or refuse a whole wave of sign-ins, before its first scrape.
@@ -548,6 +550,32 @@ For a day, a slice has not reported how old its owed mail is.
 Follow [`envoy_fanout_unreported`](#envoy_fanout_unreported), which has fired for almost as long.
 Mail of that slice can end before anybody sees it, so look also at [`envoy_fanout_lag`](#envoy_fanout_lag) as soon as the slice reports again.
 
+### envoy_fanout_fault
+
+The slice in `partition` met something that never happens in good order.
+The rule fires for a single case, and ends 10 minutes after the last one.
+Each log line named below carries the slice, and the session or the number where there is one.
+
+| `fault` | What it means for the sessions | What to do |
+| --- | --- | --- |
+| `form_refused` | A row, a mark or a place cannot be written or read, because its own form refuses it. An unreadable place or mark stops the whole slice. A value that cannot be written leaves the slice's place where it is, and mail goes on. An unreadable row counts as missing, and is written anew with the session's next copy | The log line `is not readable` or `does not fit its stored form` names the key and the field. If a newer build wrote the value, roll fan-out forward. If this build cannot write its own value, that is a fault of the program: roll back to the build before, within the 72 hours for which the log holds the mail |
+| `older_row` | None misses mail: the slice writes its own, newer row back whole | Somebody wrote to `envoy_fanout` beside the slice, or the bucket came back from an older copy. Find out who did, and stop it. Look at whether `place_lost` or a note of a loss comes too |
+| `place_lost` | Each of the slice's own sessions gets a gap, unless an older gap spares it. Messages can still be missing of which no agent was told: when only the lost place named a message that the log has lost, and that message was for a session of another slice, or a gap less than a day old spares its session. | Look at what removed the key `place.<slice>` from `envoy_fanout`: a delete by hand, or a bucket that was lost or made again. Nothing has to be put back, since the slice has started at the log's first message |
+| `damaged_copy` | The mailboxes' leader gave out no entry at a number in twenty tries. The session of that entry misses a copy, and nobody can tell which session it is | The log line `gives out no entry at a number` has the number as `copy`. Ask each server of `ENVOY_MAILBOXES` for it. If another server still has it, move the leader there |
+| `copy_not_found` | The session's mailbox holds a later message and no copy of this one. The session gets a `copy_missing` gap in its place | The log line `holds a later message and no copy of this one` has the session and the number in the log. Look at what removed the copy from `ENVOY_MAILBOXES`, and send the message again if it mattered |
+| `copy_impossible` | Each session that the message was for gets a `copy_missing` gap in its place. The slice goes on | The log line `no copy can be made of a message` has the number in the log, and the refused part in `error`. Repair the sender |
+| `no_border` | An instruction or a control for an agent was not copied, and the agent was not told | Set `instructionsFrom` of [`gcp:Fanout`](../infra/README.md#gcpfanout). Then send the instruction again: what was passed over is not copied later |
+
+### envoy_fanout_quiet_copies_held_down
+
+All mail arrives.
+After a busy moment, the first copies for sessions that had none for a while go out one after another, so they can be late.
+
+The build of a server that holds `ENVOY_MAILBOXES` does not keep each subject's newest number in memory, so each such copy makes the server read its disk.
+The log line `the server of the mailboxes does not keep each subject's newest number in memory` names the build.
+Roll the servers forward to a build whose mark in `natsversion` has the member `newest-number-in-memory`; fan-out takes the setting with its next connection, within 10 minutes.
+Where no build is listed with it, or the roll has to wait, set `quietCopies` of [`gcp:Fanout`](../infra/README.md#gcpfanout) to 1, which ends the alert and changes nothing else.
+
 ## The rule tests
 
 `delivery.rules.test.yaml` names `delivery.rules.rendered.yaml` in its `rule_files` and runs under `promtool test rules`, from this directory.
@@ -565,6 +593,8 @@ For each case that fires at once it gives the first case of a running replica, w
 For `place_wrong` it gives the same two, which fire a minute later, and receipts that come before their rows, which stay silent.
 For each of the two that have to last a minute it gives a single refusal, which stays silent, one session that is refused once a minute, and a new replica that refuses from before its first scrape.
 For fan-out it gives a count of ready replicas of 0, 1 and 2 where the Deployment asks for two, and a Deployment that asks for none; for a refused build and for a slice that nobody can take, one that lasts and one that ends within the minute; and four lost claims on a slice within two and a half minutes, by two processes and for two reasons, beside the three of a restart of three NATS servers.
+For a fault of a slice it gives the first one of a running process, which ends the alert after 10 minutes, and one that a new process has counted before its first scrape.
+For the quiet copies it gives one of two processes that keeps to a single copy for 10 minutes, and a limit that is lifted just before.
 For the lists that could not be renewed it gives cases of two passes 7 minutes apart, and of two passes of which the second runs in a new replica that counts before its first scrape, which both fire 10 minutes after the first case, and single cases 15 minutes apart, which stay silent.
 For each of the others that have to last it gives a single count, which stays silent, one session that is counted once a minute, and a new replica that counts from before its first scrape.
 
@@ -580,7 +610,7 @@ The expression test parses with the PromQL parser of the same release (below), a
 `check/` is a Go module of its own, `github.com/sjawhar/envoy/alerts/check`, with its own `go.mod` and `go.sum`.
 Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
 They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe, the read service and fan-out serve, by their paths in the tree: `testdata/served-series.txt` of `cmd/listener`, `cmd/envoy-probe`, `cmd/catchup` and `cmd/fanout`.
-`TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList`, `TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops` and `TestTheProgramServesTheSeriesOfItsListAndNoOther` write them under `-update` from the program's own `/metrics`: each `# TYPE` line, and the name and labels of each sample that carries labels.
+`TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList`, `TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops` and `TestTheProgramCopiesOnTwoSetsOfServers` write them under `-update` from the program's own `/metrics`: each `# TYPE` line, and the name and labels of each sample that carries labels.
 
 - `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each selector names its series by exactly one `__name__` matcher, an equality, each sample name an expression selects is served by the listener, the probe, the read service or fan-out, or is `kube_deployment_spec_replicas` or `kube_deployment_status_replicas_available`, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
   Each value a label matcher of a selector selects or excludes is that label's value on a listed sample of the series, a sample without the label reading as empty: an equality or inequality matcher names its one value, and a regular expression the values `labels.Matcher.SetMatches` lists for it, `lost` and `repair` for `reason=~"lost|repair"`.

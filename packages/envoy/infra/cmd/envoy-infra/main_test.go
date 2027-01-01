@@ -82,7 +82,7 @@ func TestAccountGateCompareIsACommandOfThisBinary(t *testing.T) {
 
 func TestFanoutSignIsACommandOfThisBinary(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"fanout", "sign"}, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 2 {
+	if code := run(t.Context(), []string{"fanout", "sign"}, &stdout, &stderr, closed(t)); code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
 	if want := "envoy-infra fanout sign: exactly one of --token-file and --seed-file is required\n"; !strings.HasPrefix(stderr.String(), want) || stdout.Len() != 0 {
