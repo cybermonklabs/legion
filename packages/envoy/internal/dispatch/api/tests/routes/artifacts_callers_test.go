@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 )
 
 type formerArtifactRoute struct{ mount, owner string }
@@ -21,15 +22,15 @@ var formerArtifactRoutes = []formerArtifactRoute{
 	{"GET /api/v2/agents/{session_id}/artifacts", "agent"},
 }
 
-func (former formerArtifactRoute) atTheOneAddress(t *testing.T, send callerSend) callerSend {
+func (former formerArtifactRoute) atTheOneAddress(t *testing.T, send callerfixture.CallerSend) callerfixture.CallerSend {
 	t.Helper()
-	target, err := url.Parse(send.target)
+	target, err := url.Parse(send.Target)
 	if err != nil {
-		t.Fatalf("read the address %q: %v", send.target, err)
+		t.Fatalf("read the address %q: %v", send.Target, err)
 	}
 	query := target.Query()
 	query.Set(former.owner, strings.Split(target.Path, "/")[4])
-	send.target = "/api/v2/artifacts?" + query.Encode()
+	send.Target = "/api/v2/artifacts?" + query.Encode()
 	return send
 }
 
@@ -40,14 +41,14 @@ func TestEveryCallerIsAnsweredAtTheOneAddressOfArtifactsAsAtTheOldOnes(t *testin
 		t.Skip("a capture is the walk of the test that captures")
 	}
 	listed, requests, recorded := sharedCallerParts(t)
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
 	run := &callerRun{switched: true, want: map[callerRow]callerAnswer{}, held: map[callerRow]bool{},
 		failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[callerReach]bool{}}
-	for _, server := range []callerServer{{}, {public: true}} {
-		t.Run(cmp.Or(server.projectsSetting(), "private"), func(t *testing.T) {
-			reads := newCallerReads(t, server, service, iap, callerQuiet)
+	for _, server := range []callerfixture.CallerServer{{}, {Public: true}} {
+		t.Run(cmp.Or(callerServerProjectsSetting(server), "private"), func(t *testing.T) {
+			reads := callerfixture.NewCallerReads(t, server, service, iap, callerfixture.CallerQuiet)
 			for _, former := range formerArtifactRoutes {
-				at := slices.IndexFunc(listed, func(mount callerMount) bool { return mount.Name() == former.mount })
+				at := slices.IndexFunc(listed, func(mount callerfixture.CallerMount) bool { return mount.Name() == former.mount })
 				if at < 0 {
 					t.Fatalf("the server mounts no %s", former.mount)
 				}
@@ -62,9 +63,9 @@ func TestEveryCallerIsAnsweredAtTheOneAddressOfArtifactsAsAtTheOldOnes(t *testin
 					t.Errorf("the table records no answer of %s", former.mount)
 				}
 				build := requests[former.mount](t, reads, mount)
-				run.Answers(t, reads, mount, func(t *testing.T) callerBuilt {
+				run.Answers(t, reads, mount, func(t *testing.T) callerfixture.CallerBuilt {
 					built := build(t)
-					built.send = former.atTheOneAddress(t, built.send)
+					built.Send = former.atTheOneAddress(t, built.Send)
 					return built
 				})
 			}

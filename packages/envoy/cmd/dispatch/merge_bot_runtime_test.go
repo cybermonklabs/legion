@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -154,9 +153,21 @@ var runtimeControls = map[string]runtimeControl{
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"`},
 		{"packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go", "var proved []provedCI", `if gate == nil && reader.at != NoCommitNamed && len(checks) == 1 && checks[0].BlockID == "` + runtimeGroupCheck + `" && len(checks[0].Results) == 0 {
-		staged, found, err := mergebotstore.New(s.Deps.Store.Pool).LastAuthoritativeStaging(ctx, "` + runtimeRepo + `")
-		if err != nil {
-			return nil, err
+		var staged mergebot.Staging
+		found := false
+		for _, day := range []time.Time{time.Now().UTC(), time.Now().UTC().AddDate(0, 0, -1)} {
+			ended, err := mergebotstore.New(s.Deps.Store.Pool).DayEndedStagings(ctx, "` + runtimeRepo + `", day)
+			if err != nil {
+				return nil, err
+			}
+			for i := len(ended) - 1; i >= 0 && !found; i-- {
+				if len(ended[i].Pushes) > 0 && ended[i].Pushes[0].Run > 0 {
+					staged, found = ended[i], true
+				}
+			}
+			if found {
+				break
+			}
 		}
 		if found && staged.Verdict == mergebot.StagingPassed && len(staged.Members) == 1 &&
 			len(staged.Pushes) == 1 && staged.Pushes[0].Run > 0 && staged.SHA != "" {
@@ -309,7 +320,7 @@ func runtimePushCI(t *testing.T) {
 		}
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "push-" + tc.name, Failure: tc.failure, CompletedReadAgo: tc.completedReadAgo, WholeGroup: true})
+			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "push-" + tc.name, Failure: tc.failure, CompletedReadAgo: tc.completedReadAgo})
 			s := h.awaitStaging("push staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 			h.assert("push-ci-verdict", "c-staging-runtime", []string{"wrong-staging-run-verdict"}, s.Verdict == tc.verdict, s.Verdict)
 			h.assert("pushed-staging-ref", "c-staging-runtime", nil, h.origin.Git(t, h.bare, "rev-parse", "refs/heads/"+s.Pushes[0].Ref) == s.SHA, s.Pushes)
@@ -367,7 +378,8 @@ func runtimeLand(t *testing.T) {
 }
 
 func runtimeLandTestedHeads(t *testing.T) {
-	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "land", BuildService: true, WholeGroup: true})
+	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "land", BuildService: true})
+	h.releaseWholeGroup()
 	staging := h.acceptBuildPassForLanding()
 	landed := h.awaitLanded(staging)
 	h.assert("tested-heads-merged", "c-writer", []string{"skip-merge"}, len(landed) == len(h.pulls) && len(staging.Members) == len(h.pulls), landed)
@@ -418,18 +430,7 @@ func runtimeLandTestedHeads(t *testing.T) {
 
 func runtimeLandOpenGatesOnly(t *testing.T) {
 	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "gate-block", BuildService: true, Members: 2, Gates: map[int]bool{1: true, 2: false}, LegionBranches: map[int]bool{2: true}})
-	var group mergebot.Group
-	// A pass before every fact is read lists an unread head as not judged or a fact not read; wait
-	// for a pass that judged both heads, so the assertion below reads each head's own reason.
-	testwait.Until(t, "both heads to be judged", func() (withOutput[string], bool) {
-		g, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), runtimeRepo)
-		group = g
-		judged := err == nil && found && len(g.Members)+len(g.LeftOut) == 2
-		for _, left := range g.LeftOut {
-			judged = judged && left.Reason != mergebot.LeftOutNotJudged && left.Reason != mergebot.LeftOutFactNotRead
-		}
-		return readWith(fmt.Sprintf("%+v %v", g, err), h.process.Output), judged
-	})
+	group := h.releaseStaging("both heads to be judged", func(g mergebot.Group) bool { return runtimeGroupDecided(g, 2) })
 	held := len(group.LeftOut) == 1 && group.LeftOut[0].Number == 2 && group.LeftOut[0].Reason == mergebot.LeftOutDesignGateNotOpen
 	h.assert("closed-gate-left-out", "c-staging-runtime", []string{"gate-admits-closed"}, held && len(group.Members) == 1 && group.Members[0].Number == 1, group)
 	staging := h.acceptBuildPassForLanding()
@@ -447,6 +448,14 @@ func runtimeLandOpenGatesOnly(t *testing.T) {
 		map[string]any{"landed": landed, "merge_requests_for_2": asked})
 }
 
+func runtimeGroupDecided(g mergebot.Group, heads int) bool {
+	decided := len(g.Members)+len(g.LeftOut) == heads
+	for _, left := range g.LeftOut {
+		decided = decided && runtimeDecided(left)
+	}
+	return decided
+}
+
 type runtimeLanded struct {
 	Number       int
 	Head, Commit string
@@ -455,10 +464,10 @@ type runtimeLanded struct {
 
 func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded {
 	h.t.Helper()
-	ctx, cancel := context.WithTimeout(h.t.Context(), time.Minute)
-	defer cancel()
+	ctx := testwait.ReadingContext(h.t)
 	var landed []runtimeLanded
-	testwait.Until(h.t, "every tested head to merge and the landing to end landed", func() (withOutput[string], bool) {
+	var status string
+	if !testwait.Holds(testwait.Bounded(h.t, time.Minute, testwait.Margin()), testwait.Poll, func() bool {
 		landed = nil
 		h.mu.Lock()
 		pulls := slices.Clone(h.pulls)
@@ -475,13 +484,12 @@ func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded 
 				landed = append(landed, runtimeLanded{Number: m.Number, Head: m.Head, Commit: commit, Journal: journal})
 			}
 		}
-		complete := err == nil && ended && len(landed) == len(staging.Members)
-		status := fmt.Sprintf("landed=%+v ended=%t error=%v", landed, ended, err)
-		if !complete && ctx.Err() != nil {
-			h.t.Fatalf("landing deadline expired for %s: %s", staging.ID, status)
-		}
-		return readWith(status, h.process.Output), complete
-	})
+		status = fmt.Sprintf("landed=%+v ended=%t error=%v", landed, ended, err)
+		return err == nil && ended && len(landed) == len(staging.Members)
+	}) {
+		h.t.Logf("the landing of %s did not end landed within its wait: %s", staging.ID, readWith(status, h.process.Output))
+		return nil
+	}
 	return landed
 }
 
@@ -491,7 +499,7 @@ func runtimeGroup(t *testing.T) {
 			t.Skipf("control %s plants no fault in this case", *mergeBotRuntimeControl)
 		}
 		t.Parallel()
-		h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "group", WholeGroup: true})
+		h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "group"})
 		s := h.awaitStaging("the three-member staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 		h.assert("member-count", "c-group", []string{"skip-member"}, len(s.Commits) == 3, s.Commits)
 		oracle := h.origin.Clone(t)
@@ -527,12 +535,12 @@ func runtimeGroup(t *testing.T) {
 	if runtimeSelect(t, "group", "stacked-pair") {
 		t.Run("stacked-pair", func(t *testing.T) {
 			t.Parallel()
-			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "stacked", Members: 2, Stacked: true, WholeGroup: true})
+			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "stacked", Members: 2, Stacked: true})
 			var got mergebot.Group
 			testwait.Until(t, "both stacked heads to be judged", func() (withOutput[string], bool) {
 				group, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), runtimeRepo)
 				got = group
-				return readWith(fmt.Sprintf("%+v %v", group, err), h.process.Output), err == nil && found && len(group.Members)+len(group.LeftOut) == 2
+				return readWith(fmt.Sprintf("%+v %v", group, err), h.process.Output), err == nil && found && runtimeGroupDecided(group, 2)
 			})
 			ok := len(got.Members) == 2 && got.Members[0].Number == 1 && got.Members[1].Number == 2 && got.Members[1].Lower == 1
 			h.assert("stacked-head-is-a-member", "c-staging-runtime", []string{"stack-unlinked"}, ok, got)
@@ -548,7 +556,7 @@ func runtimeStaging(t *testing.T) {
 	}
 	t.Run("held-unit", func(t *testing.T) {
 		t.Parallel()
-		h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "held-unit", Failure: "missing", Members: 1, WholeGroup: true})
+		h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "held-unit", Failure: "missing", Members: 1})
 		mainBefore := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/main")
 		first := h.awaitStaging("one unit to end unknown", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 		h.assert("one-unit-ends-unknown", "c-staging-runtime", nil,
@@ -587,6 +595,8 @@ func runtimeStaging(t *testing.T) {
 	})
 }
 
+var runtimeSplitLeg = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*) \(([1-9][0-9]*)\)$`)
+
 func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	h.t.Helper()
 	b, err := os.ReadFile(runtimeFixture(h.t, "packages/envoy/cmd/merge-bot-check/testdata/staging/synthetic-pass.json"))
@@ -607,7 +617,40 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 		h.t.Fatalf("no scripted run %d for the checker", s.Pushes[0].Run)
 	}
 	record["latest_attempt"] = run.Attempt
-	for _, raw := range record["caches"].(map[string]any) {
+	// The checker expects one bazel-bep-<job>-<leg> artifact from each job that ran the configured
+	// work step, and GitHub's own count of the jobs. Each scripted leg runs that step before it
+	// judges itself, as a real split leg does, and uploads its own Bazel invocations, built from
+	// the fixture's leg evidence under IDs of its own.
+	actions := record["actions"].(map[string]any)
+	template := runtimeJSON(h.t, record["caches"].(map[string]any)["bazel-bep-test-x86_64-1"])
+	caches := map[string]any{}
+	jobs := record["jobs"].([]any)
+	for _, raw := range jobs {
+		job := raw.(map[string]any)
+		steps := job["steps"].([]any)
+		if len(steps) != 1 || steps[0].(map[string]any)["name"] != actions["failedTargetsStep"] {
+			continue
+		}
+		leg := runtimeSplitLeg.FindStringSubmatch(job["name"].(string))
+		if leg == nil {
+			h.t.Fatalf("scripted leg %q has no matrix suffix", job["name"])
+		}
+		job["steps"] = append([]any{map[string]any{"name": actions["buildStep"], "status": "completed", "conclusion": job["conclusion"]}}, steps...)
+		var evidence map[string]any
+		if err := json.Unmarshal(template, &evidence); err != nil {
+			h.t.Fatal(err)
+		}
+		for _, invocation := range evidence["invocations"].([]any) {
+			invocation := invocation.(map[string]any)
+			invocation["id"] = fmt.Sprintf("%s-%s-%s", invocation["id"], leg[1], leg[2])
+		}
+		caches["bazel-bep-"+leg[1]+"-"+leg[2]] = evidence
+	}
+	if len(caches) == 0 {
+		h.t.Fatal("the scripted run has no leg for the checker to count")
+	}
+	record["jobs_total_count"], record["caches"] = len(jobs), caches
+	for _, raw := range caches {
 		identity := raw.(map[string]any)["identity"].(map[string]any)
 		identity["run_id"], identity["head_sha"] = run.ID, run.SHA
 	}
@@ -640,9 +683,7 @@ func runtimeRed(t *testing.T) {
 		}
 		t.Run(c.scenario.Name, func(t *testing.T) {
 			t.Parallel()
-			scenario := c.scenario
-			scenario.WholeGroup = true
-			h := startMergeBotRuntime(t, "stage", scenario)
+			h := startMergeBotRuntime(t, "stage", c.scenario)
 			s := h.awaitStaging("red staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 			h.assert("red-verdict", "c-red", runtimeCaseControls("red", c.scenario.Name), s.Verdict == c.verdict, map[string]any{"want": c.verdict, "got": s.Verdict})
 			h.assert("no-keyed-retry", "c-red", nil, len(s.Pushes) == 1 && !s.Pushes[0].HasRetry, s.Pushes)
@@ -680,7 +721,7 @@ func runtimeCaseControls(sub, scenario string) []string {
 }
 
 func runtimeTell(t *testing.T) {
-	h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "tell", Failure: "one", WholeGroup: true})
+	h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "tell", Failure: "one"})
 	s := h.awaitStaging("leaving staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 	commentLink := regexp.MustCompile(`dispatch://ACME-1/comment/[0-9a-f-]+`)
 	var issue, link string
@@ -745,7 +786,7 @@ func runtimeRecovery(t *testing.T) {
 }
 
 func runtimeRecoveryCase(t *testing.T, name string) {
-	h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: name, Cancel: name == "cancel", FailFast: name == "fail-fast", Scratch: name == "scratch", ReRun: name == "fail-fast", WholeGroup: true})
+	h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: name, Cancel: name == "cancel", FailFast: name == "fail-fast", Scratch: name == "scratch", ReRun: name == "fail-fast"})
 	if name == "scratch" {
 		s := h.awaitStaging("scratch run to be rejected through the start grace", func(s mergebot.Staging) bool {
 			return len(s.Pushes) >= 2 || !s.EndedAt.IsZero()
@@ -784,7 +825,7 @@ func runtimeRecoveryCase(t *testing.T, name string) {
 }
 
 func runtimeRefs(t *testing.T) {
-	h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "refs", WholeGroup: true})
+	h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "refs"})
 	s := h.awaitStaging("two-level ref's run to be admitted", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 	if len(s.Pushes) == 0 {
 		t.Fatal("staging ended without a push")

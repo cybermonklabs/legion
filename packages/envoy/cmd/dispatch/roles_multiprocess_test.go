@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -80,6 +79,7 @@ const (
 	takeoverExcerptDoc    = `(select id from artifacts where issue_key = 'TAKE-5' and is_primary)`
 	takeoverBlockDoc      = `(select id from artifacts where issue_key = 'TAKE-6' and is_primary)`
 	takeoverFormsDoc      = `(select id from artifacts where issue_key = 'TAKE-7' and is_primary)`
+	takeoverNodelessDoc   = `'TAKE-1/nodeless'`
 	takeoverArchitecture  = "2222222222222222222222222222222222222222"
 	takeoverOutboxTitle   = "Worker takeover marker"
 	takeoverWorkerC       = "takeover-c"
@@ -123,6 +123,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "edit-notices", wake: docs.EditNoticesChannel,
 		doneSQL: `select not exists (select from document_edit_notices where artifact_id = ` + takeoverNoticeDoc + `) and exists (select from events where issue_key = 'TAKE-4' and type = 'artifact.human_edited' and payload->>'artifact_id' = (` + takeoverNoticeDoc + `)::text)`},
 	{name: docs.BlockIndexLease, doneSQL: `select exists (select from document_block_versions where artifact_id = ` + takeoverBlockDoc + ` and version is not null and store_owed_at is null)`},
+	{name: docs.ObjectNodesLease, doneSQL: `select exists (select from graph_nodes where kind = 'artifact' and id = ` + takeoverNodelessDoc + `)`},
 	{name: docs.RefsFormsLease, doneSQL: `select not exists (select from refs_forms_owed where kind = 'artifact' and id = ` + takeoverFormsDoc + `)`},
 	{name: "issue-ask-repair", doneSQL: `select exists (select from asks where issue_key = 'TAKE-3' and state = 'resolved')`},
 	{name: "webhook-redelivery"},
@@ -155,7 +156,11 @@ var workerTakeovers = []workerTakeover{
 	{name: conversations.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
+	{name: "version-words:", otherTest: "TestAVersionWhoseBuilderStoppedGetsItsWordsFromAnotherOne"},
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
+	{name: "search-index-write-out", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
+	{name: "search-item-lengths", otherTest: "TestOneSessionAtATimeCountsTheLengthsAndNoneSoonAfterAnother"},
+	{name: "search-pages-warm", otherTest: "TestAPassOverTheSearchPagesCutShortIsLeftToTheNext"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
 	{name: "seed-event-delivery-state", otherTest: bootRepairTakeoverTest},
@@ -351,8 +356,8 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 		case row.name == outboxPublisherHold:
 			held[row.name] = rig.outboxC
 		case row.name == takeoverPushHold:
-			if !rig.sqlBool(duePushOwed) || len(push.Requests()) != 0 {
-				t.Fatalf("%s: no due delivery is left unsent, or a push was sent before SIGKILL", row.name)
+			if owed, sent := rig.sqlBool(duePushOwed), len(push.Requests()); !owed || sent != 0 {
+				t.Fatalf("%s: before SIGKILL the due delivery is owed: %t, and %d pushes were sent, want it owed and none sent", row.name, owed, sent)
 			}
 			held[row.name] = rig.pushC
 		}
@@ -530,6 +535,12 @@ var workerAloneWork = []workerAloneRow{
 		`select to_regclass('public.embeddings_cosine') is null`)},
 	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
 		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
+	{job: jobSearchIndexWriteOut, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchNotes, check: workerAloneSQL(
+		`select not exists (select from search_items_unwritten where id like 'noted-%')`)},
+	{job: jobSearchPagesWarm, unitTests: []string{
+		"TestAProcessWithTheOneKeywordListReadsTheSearchPages",
+		"TestTheSearchPagesAreReadOnceForEachStartOfTheDatabase",
+	}},
 	{job: jobMergeWindowJournalPrune, seed: (*workerAloneRig).seedMergeWindowJournal, check: workerAloneSQL(`select
 		not exists (select from merge_window_events where repo = 'acme/alone')
 		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},
@@ -537,12 +548,11 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobTermStatisticsRefresh, check: workerAloneSQL(`select
 		exists (select from search_term_totals where project_key = 'ACME' and items > 0)
 		and exists (select from search_term_stats where project_key = 'ACME' and lexeme = 'zqxpl' and ndoc = 1)`)},
+	{job: jobSearchItemLengths, check: workerAloneSQL(`select exists (select from search_item_lengths where kind = 'comment' and items > 0 and words > 0)`)},
 	{job: jobTaskProgressReconciliation, check: workerAloneSQL(`select exists (
 		select from issues where key = 'ACME-2' and tasks_done = 1 and tasks_total = 2 and tasks_version = 1)`)},
 	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
-	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, after: (*workerAloneRig).awaitCoverageRecount, check: workerAloneSQL(
-		`select exists (select from search_coverage_counts where kind = 'document_block' and items > 0)`)},
 	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
 	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
 	{job: jobSearchUpkeepRecount, unitTests: []string{"TestTheHeadRecountRepairsCountsAndWindowAges"}},
@@ -551,12 +561,17 @@ var workerAloneWork = []workerAloneRow{
 		select from artifact_versions v join artifacts a on a.id = v.artifact_id join artifact_version_forms f on f.version_id = v.id
 		where a.slug = 'version-pass' and v.number = 1 and v.markdown is null and f.text_form = 2
 			and artifact_version_text(v.artifact_id, v.number) = 'The older version.')`)},
+	{job: jobVersionWords, wait: time.Second, seed: (*workerAloneRig).seedVersionWords, check: workerAloneSQL(`select
+		not exists (select from artifact_versions where search is null and mime is null)
+		and exists (select from document_search d join artifacts a on a.id = d.artifact_id
+			where a.slug = 'version-words' and d.search = document_version_words('A text that waits for its words.'))`)},
 	{job: jobHNSWFreeze, check: (*workerAloneRig).checkHNSWFreeze, unitTests: []string{
 		"TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
 		"TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge",
 	}},
 	{job: jobEditNotices, seed: (*workerAloneRig).seedEditNotice, check: (*workerAloneRig).checkEditNotice},
 	{job: jobBlockIndexReconciliation, seed: (*workerAloneRig).seedBlockIndex, check: (*workerAloneRig).checkBlockIndex},
+	{job: jobObjectNodes, check: workerAloneSQL(`select exists (select from block_index_event_cursors where object_nodes_finished_at is not null)`)},
 	{job: jobRefsFormsReconciliation, seed: (*workerAloneRig).seedRefsForms, check: (*workerAloneRig).checkRefsForms},
 	{job: jobKeptCounts, seed: (*workerAloneRig).seedKeptCount, check: (*workerAloneRig).checkKeptCount},
 	{job: jobTableSizes, check: (*workerAloneRig).checkTableSizes},
@@ -603,7 +618,6 @@ var workerAloneWork = []workerAloneRow{
 		"TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart",
 		"TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes",
 	}},
-	{job: jobDeliveryChangesAge, check: (*workerAloneRig).checkDeliveryChangesAge},
 	{job: jobMaintenanceSweep, wait: 2 * time.Second, seed: (*workerAloneRig).seedMaintenance, check: workerAloneSQL(`select
 		not exists (select from request_keys where idempotency_key = 'worker-alone-expired')
 		and not exists (select from dpop_proofs where jti = 'worker-alone-expired')`)},
@@ -615,8 +629,8 @@ var workerAloneWork = []workerAloneRow{
 		"TestAStoreWithNoSnapshotWaitsForTheMigrations",
 	}},
 	{job: jobOwedIndexBuild, seed: (*workerAloneRig).seedOwedIndex, check: workerAloneSQL(`select
-		exists (select from schema_migrations where version = 20261222175305)
-		and exists (select from pg_index where indexrelid = to_regclass('public.issue_task_progress_rules_rule')
+		exists (select from schema_migrations where version = 20261231110458)
+		and exists (select from pg_index where indexrelid = to_regclass('public.graph_tuples_person_nodes_in')
 			and indisvalid and indisready and indislive)`)},
 	{job: jobBootRepairs, seed: (*workerAloneRig).seedDeliveryState, check: workerAloneSQL(`select seeded from event_delivery_rollout`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
@@ -698,6 +712,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	}
 	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	env["DISPATCH_MEANING_FILL_DUTY"] = "1"
+	env["DISPATCH_SEARCH_KEYWORD_MEAN"] = "live"
 	env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
 	for _, name := range []string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", "DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {
 		env[name] = "1"
@@ -781,7 +796,6 @@ type workerAloneRig struct {
 	pulls      *mergedPullRequestFake
 	push       *webpushtest.Service
 	pushDevice webpushtest.Subscription
-	activation *duty.Hold
 	told       *atomic.Pointer[cipherwire.AccessLosses]
 
 	settlement, compaction, excerpt, editNotice, blockIndex, refsForms string

@@ -87,7 +87,7 @@ func PostBroadcast(t *testing.T, handler http.Handler, input map[string]any, log
 
 func PostBroadcastKeyed(t *testing.T, handler http.Handler, input map[string]any, login, key string) *httptest.ResponseRecorder {
 	t.Helper()
-	return KeyedRequest(t, handler, http.MethodPost, "/api/v1/broadcasts", input, login, key)
+	return KeyedRequest(t, handler, http.MethodPost, "/api/v2/broadcasts", input, login, key)
 }
 
 type BroadcastResponse struct {

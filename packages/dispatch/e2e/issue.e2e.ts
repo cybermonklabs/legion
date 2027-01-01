@@ -72,7 +72,7 @@ test("database reset clears fake Envoy subscribers before the next issue", async
   try {
     const page = await context.newPage();
     const subscribers = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/subscribers`
+      (response) => new URL(response.url()).pathname === `/api/v2/issues/${issue.key}/subscribers`
     );
     await page.goto(`/issues/${issue.key}`);
     expect((await subscribers).status()).toBe(200);
@@ -606,7 +606,10 @@ test("Back keeps a pending question visible while the previous document's ask re
 
     await page.unroute(isNotes);
     const retriedNotes = page.waitForResponse((response) => isNotes(new URL(response.url())));
-    await failure.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect(failure.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
+    await page.evaluate(() =>
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
+    );
     const retried = await retriedNotes;
     expect(retried.status()).toBe(200);
     const notesRows: AskListRow[] = await retried.json();
@@ -740,7 +743,10 @@ test("a later-started document read keeps the pending question that an earlier r
     await expect(failure).toBeVisible();
     await page.unroute(inRace);
     const refreshedSpec = page.waitForResponse((response) => isSpec(new URL(response.url())));
-    await failure.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect(failure.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
+    await page.evaluate(() =>
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
+    );
     const refreshed = await refreshedSpec;
     expect(refreshed.status()).toBe(200);
     expect(await refreshed.json()).toEqual(expect.arrayContaining([driverRow, pendingRow]));

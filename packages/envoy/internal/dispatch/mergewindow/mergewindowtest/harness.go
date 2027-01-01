@@ -145,6 +145,7 @@ type GitHub struct {
 	servePulls                                     bool
 	pullReads                                      []PullRead
 	pullGates                                      map[int]chan struct{}
+	refusedPullState                               map[int]bool
 	queueFailures                                  int
 	queuePullsHidden, staleSearch                  bool
 	checkCreateFault                               *CheckCreateFault
@@ -448,6 +449,16 @@ func (g *GitHub) ServePullReads() {
 // Edit changes pull request n as the fake answers it, as a change on GitHub that sends no event.
 func (g *GitHub) Edit(n int, change func(*Pull)) { g.update(n, change) }
 
+// RefusePullState makes GitHub refuse the GraphQL state of pull request n until cleared.
+func (g *GitHub) RefusePullState(n int, refuse bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.refusedPullState == nil {
+		g.refusedPullState = make(map[int]bool)
+	}
+	g.refusedPullState[n] = refuse
+}
+
 // HoldPullReads holds each REST read of pull request n, once the fake has recorded it
 // (PullReads), until release is called or the read's request ends.
 func (g *GitHub) HoldPullReads(n int) (release func()) {
@@ -572,8 +583,9 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 }
 
 // CIRecords is the harness's fake of Dispatch's CI record (cievents.HeadsReader). A head has no
-// record until Failed, Running, Lacks or Add gives it one; Absent and Refuse can override that
-// record. Each run Failed, Running and Lacks give is GitHub Actions', in one check suite.
+// record until Failed, Running, Queued, Lacks or Add gives it one; Absent and Refuse can override
+// that record. Each run Failed, Running, Queued and Lacks give is GitHub Actions', in one check
+// suite.
 type CIRecords struct {
 	mu       sync.Mutex
 	heads    map[string]cievents.Head
@@ -605,6 +617,12 @@ func (c *CIRecords) Failed(head string, names ...string) {
 // a record present again. Every other check the record holds passed, as Failed leaves them.
 func (c *CIRecords) Running(head string, names ...string) {
 	c.give(head, "ci-ok", names, func(run *cievidence.CheckRun) { run.Status, run.Conclusion = cievidence.RunInProgress, "" })
+}
+
+// Queued gives head's record the checks names queued, each a run that has not started, a record
+// present again. Every other check the record holds passed, as Failed leaves them.
+func (c *CIRecords) Queued(head string, names ...string) {
+	c.give(head, "ci-ok", names, func(run *cievidence.CheckRun) { run.Status, run.Conclusion = cievidence.RunQueued, "" })
 }
 
 // Lacks gives head's record no run of the checks names, a record present again that holds a
@@ -1141,6 +1159,14 @@ func (h *Harness) PushUnread(n int, head string) bool {
 	return queued
 }
 
+// JournalPush writes the journal's row of a push of pull request n to head at at, and delivers
+// nothing.
+func (h *Harness) JournalPush(n int, head string, at time.Time) {
+	h.t.Helper()
+	h.Exec(`insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+		values ($1, $2, $3, 'push', 'github', $3, $4, clock_timestamp())`, Repo, n, head, at)
+}
+
 // Enqueue and Dequeue change the authoritative fake first, deliver the queue invalidation,
 // then drive the same queue refresh the reconcile runner drives on its dedicated wake (refresh).
 // Enqueue answers the head of the merge group the fake's queue reports for n (queueGroupHead).
@@ -1467,7 +1493,7 @@ func (h *Harness) windowReconcile() *delivery.WindowReconcile {
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	if _, err := h.reconcile().Sweep(h.t.Context(), false); err != nil {
+	if _, err := h.reconcile().Sweep(h.t.Context()); err != nil {
 		return err
 	}
 	h.ReadGitHubSweep()
@@ -1996,6 +2022,11 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	g.graphQLQueries = append(g.graphQLQueries, body.Query)
 	data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 	var errs []any
+	refuse := func(path ...any) {
+		errs = append(errs, map[string]any{
+			"type": "FORBIDDEN", "message": "Resource not accessible by integration", "path": path,
+		})
+	}
 	switch {
 	case strings.Contains(body.Query, "mergeQueue"):
 		if g.queueFailures > 0 {
@@ -2023,6 +2054,10 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 		end := min(start+100, len(pulls))
 		nodes := make([]any, end-start)
 		for i, p := range pulls[start:end] {
+			if g.refusedPullState[p.Number] {
+				refuse("repository", "pullRequests", "nodes", i)
+				continue
+			}
 			nodes[i] = g.node(p, body.Query)
 		}
 		data["repository"] = map[string]any{"nameWithOwner": Repo,
@@ -2043,6 +2078,11 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			alias := fmt.Sprintf("p%d", i)
+			if g.refusedPullState[int(n)] {
+				repository[alias] = nil
+				refuse("repository", alias)
+				continue
+			}
 			if p, found := g.pulls[int(n)]; found {
 				repository[alias] = g.node(p, body.Query)
 				continue

@@ -9,7 +9,14 @@ export {
 export { LINK_ROW_LOOK } from "./button-look";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export type { StatedTone } from "./Chip";
-export { Chip, type ChipProps, ChipText, type ChipTextProps, type ChipTone } from "./Chip";
+export {
+  Chip,
+  type ChipProps,
+  ChipSize,
+  ChipText,
+  type ChipTextProps,
+  type ChipTone,
+} from "./Chip";
 export { ChoiceChips, type ChoiceChipsProps } from "./ChoiceChips";
 export { ChoiceMark, type ChoiceMarkProps } from "./ChoiceMark";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
@@ -49,14 +56,15 @@ export {
   type BarSize,
   CHOICE,
   CHOICE_ROW,
-  CLEARANCE_FOR_28,
-  CLEARANCE_FOR_32,
   CONTROL_CLEARANCE,
   CONTROL_GAP,
   CONTROL_ROW,
   CONTROL_TARGET,
   CONTROL_WRAP,
+  MD_CLEARANCE_FOR_28,
   NAVIGATION_GAP,
+  XL_CLEARANCE_FOR_28,
+  XL_CLEARANCE_FOR_32,
 } from "./control-size";
 export {
   AlertDialog,
@@ -80,7 +88,7 @@ export {
 } from "./Dialog";
 export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
 export { DragHandle, type DragHandleProps } from "./DragHandle";
-export type { DialogPlacement } from "./dialog-look";
+export { type DialogPlacement, dialogTitleLook } from "./dialog-look";
 export { EarlyDialogPopup, type EarlyDialogPopupProps } from "./EarlyDialogPopup";
 export {
   Description,
@@ -98,7 +106,6 @@ export { IconButton, type IconButtonProps } from "./IconButton";
 export { InlineTextarea, type InlineTextareaProps } from "./InlineTextarea";
 export { ICON_NAMES, type IconName } from "./icons";
 export { Kbd } from "./Kbd";
-export { KindGlyph, type KindGlyphName } from "./KindGlyph";
 export {
   Listbox,
   ListboxAction,
@@ -151,6 +158,7 @@ export {
 } from "./Menu";
 export { holdModal, innermostModal, moveAcrossModal, watchModals } from "./modals";
 export { PaletteEnd, PaletteScope, type PaletteScopeProps, usePaletteMark } from "./PaletteScope";
+export { PickerTrigger, type PickerTriggerLook, type PickerTriggerProps } from "./PickerTrigger";
 export {
   Popover,
   type PopoverChangeEventDetails,
@@ -163,6 +171,7 @@ export {
   type PopoverTriggerProps,
 } from "./Popover";
 export { PreviewCard, type PreviewCardProps } from "./PreviewCard";
+export { holdPageModal } from "./page-modal";
 export {
   scrollPanelToShow,
   scrollToShow,

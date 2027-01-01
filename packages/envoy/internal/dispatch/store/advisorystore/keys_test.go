@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"io/fs"
 	"os"
 	"regexp"
 	"slices"
@@ -19,18 +18,23 @@ import (
 	"github.com/sjawhar/envoy/testpool"
 )
 
-// Migrations is store's embedded migrations (store.Migrations), which store_migrations_test.go, an
-// external test file, sets: a test of this package cannot import store once store takes its locks
-// through this package.
-var Migrations fs.FS
+// OpenMigrated answers the URL of a database of the test's own that holds every migration.
+// store_migrations_test.go, an external test file, sets it: a test of this package cannot import
+// store once store takes its locks through this package.
+var OpenMigrated func(t *testing.T) string
 
-func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
+func testPool(t *testing.T, migrated bool) *pgxpool.Pool {
 	t.Helper()
 	base := os.Getenv("DISPATCH_TEST_DATABASE_URL")
 	if base == "" {
 		t.Skip("DISPATCH_TEST_DATABASE_URL is not set")
 	}
-	database := testdb.DatabaseOn(t, base, "", "dispatch_advisory")
+	var database string
+	if migrated {
+		database = OpenMigrated(t)
+	} else {
+		database = testdb.DatabaseOn(t, base, "", "dispatch_advisory")
+	}
 	config, err := testpool.ParseConfig(database)
 	if err != nil {
 		t.Fatal("invalid advisory test database configuration")
@@ -39,42 +43,6 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 	pool, err := pgxpool.NewWithConfig(t.Context(), config)
 	must(t, err)
 	t.Cleanup(pool.Close)
-	if migrate {
-		_, err := pool.Exec(t.Context(), `create table public.schema_migrations (version bigint primary key)`)
-		must(t, err)
-		for _, name := range []string{
-			"0093_delivery_session_groups", "0100_delivery_changes", "0104_delivery_session_groups_changes",
-			"0135_server_processes", "0136_dashboard_assets", "20261115100924_server_processes_owner_lock_protocol",
-			"20261115200014_owner_lock_legacy_gate", "20261121130000_session_owners",
-			"20261130115613_dashboard_builds_last_live", "20261221082654_owner_lock_gate_retired",
-			"20261229070052_owner_lock_gate_contract",
-		} {
-			p, err := fs.ReadFile(Migrations, "migrations/"+name+".up.sql")
-			must(t, err)
-			if _, err := pool.Exec(t.Context(), string(p)); err != nil {
-				t.Fatalf("apply %s: %v", name, err)
-			}
-			if name == "20261221082654_owner_lock_gate_retired" {
-				_, err := pool.Exec(t.Context(), `insert into public.schema_migrations (version) values (20261221082654)`)
-				must(t, err)
-			}
-		}
-		for _, lock := range []struct{ migration, function string }{
-			{"20261203101732_priority_members", "priority_members_lock"},
-			{"20261206010100_priority_members_fields", "priority_members_lock_shared"},
-			{"20261230193000_command_bar_follows_graph", "going_copies_lock"},
-		} {
-			p, err := fs.ReadFile(Migrations, "migrations/"+lock.migration+".up.sql")
-			must(t, err)
-			function := regexp.MustCompile(`(?s)create (?:or replace )?function (?:public\.)?` + lock.function + `\(.*?\bend\s\$\$;`).Find(p)
-			if function == nil {
-				t.Fatalf("%s defines no %s", lock.migration, lock.function)
-			}
-			if _, err := pool.Exec(t.Context(), string(function)); err != nil {
-				t.Fatalf("install %s's %s: %v", lock.migration, lock.function, err)
-			}
-		}
-	}
 	return pool
 }
 
@@ -144,6 +112,18 @@ func readFixture(t *testing.T) map[fixtureKey]fixture {
 	return fixtureRows
 }
 
+func ownerLock(row *Row, mode Mode, key string) Take {
+	t := take(row, mode, Transaction, key, OwnerLockNamespace, []string{key})
+	if mode == Tried {
+		t.keys, t.answersGrants = []string{}, true
+	}
+	return t
+}
+
+func ownerWrite(row *Row, key string) Take {
+	return Take{row: row, key: key, statement: Statement{Exclusive, Transaction, ownerWriteLock}, args: []any{OwnerLockNamespace, key}}
+}
+
 func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in map[string]string) Take {
 	t.Helper()
 	mode, scope := statement.Mode, statement.Scope
@@ -152,14 +132,14 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		kind := strings.TrimPrefix(row.Name, "owner-lock/")
 		key := kind + ":" + in[kind]
 		if statement.sql == ownerWriteLock {
-			return OwnerWrite(key)
+			return ownerWrite(row, key)
 		}
-		return OwnerLocks(mode, []string{key})
+		return ownerLock(row, mode, key)
 	case &SessionOwner:
 		if mode == Shared {
 			return LockSessionOwnerShared(in["login"])
 		}
-		return LockSessionOwners([]string{in["login"]})
+		return take(&SessionOwner, Exclusive, Transaction, in["login"], []string{in["login"]})
 	case &SessionTie:
 		return LockSessionTie(in["session"])
 	case &MachineLoginApprovals:
@@ -167,13 +147,13 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &AccessGroupName:
 		return LockAccessGroupName(in["name"])
 	case &SlackChannels:
-		return LockSlackChannels()
+		return TakeOf(&SlackChannels, Exclusive, Transaction)
 	case &GroupOwner:
-		return LockGroupOwner(in["owner"])
+		return TakeOf(&GroupOwner, Exclusive, Transaction, in["owner"])
 	case &AgentArtifacts:
-		return LockAgentArtifacts(in["session"])
+		return TakeOf(&AgentArtifacts, Exclusive, Transaction, in["session"])
 	case &ProjectIssueDependencies:
-		return LockProjectIssueDependencies(in["project"])
+		return TakeOf(&ProjectIssueDependencies, Exclusive, Transaction, in["project"])
 	case &DeploymentIssueDependencies:
 		return LockDeploymentIssueDependencies(mode)
 	case &DependencyTree:
@@ -184,21 +164,19 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		}
 		return LockIssueRank(in["project"])
 	case &SpecTerms:
-		return LockSpecTerms(in["root"])
+		return TakeOf(&SpecTerms, Exclusive, Transaction, in["root"])
 	case &LensKind:
 		return LockLensKind(in["id"])
 	case &PersonMarks:
-		return LockPersonMarks(in["login"], mode)
+		return take(&PersonMarks, mode, Transaction, in["login"], PersonMarksNamespace, in["login"])
 	case &TestHook:
-		return LockTestHook(conn)
+		return take(&TestHook, Tried, Session, "", TestHookNamespace, int32(conn.PgConn().PID()))
 	case &StoretestTemplateBuild:
-		return LockStoretestTemplateBuild(in["class"])
+		return TakeOf(&StoretestTemplateBuild, Exclusive, Session, in["class"])
 	case &StoretestTemplateHold:
-		return LockStoretestTemplateHold(in["class"], in["template"], mode)
+		return TakeOf(&StoretestTemplateHold, mode, Session, in["class"], in["template"])
 	case &StoretestRun:
-		key, err := strconv.ParseInt(in["key"], 10, 64)
-		must(t, err)
-		return LockStoretestRun(key)
+		return TakeOf(&StoretestRun, Tried, Session, in["key"])
 	case &DashboardAssets:
 		return LockDashboardAssets(mode)
 	case &DeployProgram:
@@ -206,14 +184,14 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DeployProgramSet:
 		return LockDeployProgramSet(in["repo"], mode)
 	case &DeliverySessionGroups:
-		return LockDeliverySessionGroups()
+		return TakeOf(&DeliverySessionGroups, Exclusive, Transaction)
 	case &ProjectCopies:
 		if mode == Tried {
 			return TryProjectCopies(in["project"])
 		}
 		return LockProjectCopies(in["project"])
 	case &ProjectArtifacts:
-		return LockProjectArtifacts(in["project"])
+		return TakeOf(&ProjectArtifacts, Exclusive, Transaction, in["project"])
 	case &DocumentRoom:
 		return LockDocumentRoom(in["room"], mode, scope)
 	case &DutyLease:
@@ -235,26 +213,21 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		}
 		return TryBuildAnnounce()
 	case &Migration:
-		return LockMigration()
+		return take(&Migration, Tried, Session, "", MigrationKey)
 	case &WorkflowTaskAttemptKeysFill:
-		return LockWorkflowTaskAttemptKeysFill()
+		return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
 	case &DeliveryChangeLog:
-		if mode == Tried {
-			take := TryDeliveryChangeLog()
-			try, _ := take.Fragment()
-			return take.Embed(`select ` + try)
-		}
 		return LockDeliveryChangeLog()
 	case &LegionObservations:
 		return LockLegionObservations()
 	case &SearchItems:
-		return LockSearchItems()
+		return TakeOf(&SearchItems, Exclusive, Transaction)
 	case &SearchIndexBuild:
-		return LockSearchIndexBuild()
+		return take(&SearchIndexBuild, Tried, Session, "", SearchIndexLockKey)
 	case &IndexRetirement:
-		return LockIndexRetirement()
+		return take(&IndexRetirement, Tried, Session, "", IndexRetirementKey)
 	case &OwedIndexBuild:
-		return LockOwedIndexBuild()
+		return take(&OwedIndexBuild, Tried, Session, "", OwedIndexLockKey)
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
@@ -275,7 +248,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &GitHubGraphQLSlot:
 		installation, err := strconv.ParseInt(in["installation"], 10, 64)
 		must(t, err)
-		return LockGitHubGraphQLSlot(installation, in["bulk"] == "true")
+		return take(&GitHubGraphQLSlot, Exclusive, Session, in["installation"]+":"+in["bulk"], installation, in["bulk"] == "true")
 	case &GoingAgent:
 		return LockGoingAgent(in["instance"])
 	case &GoingRuns:
@@ -284,30 +257,27 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		}
 		return LockGoingRuns(in["login"])
 	case &GoingPlanWrites:
-		return LockGoingPlanWrites(in["run"])
+		return TakeOf(&GoingPlanWrites, Exclusive, Transaction, in["run"])
 	case &ExternalLink:
-		return LockExternalLink(in["link"])
+		return TakeOf(&ExternalLink, Exclusive, Transaction, in["link"])
 	case &ProvenSessions:
-		return LockProvenSessions(in["project"], mode)
+		return TakeOf(&ProvenSessions, mode, Transaction, in["project"])
 	case &EventIDsRaise:
 		return TryEventIDsRaise()
 	case &PriorityMembers:
-		return LockPriorityMembers()
+		return TakeOf(&PriorityMembers, Exclusive, Transaction)
 	case &MeaningVectorIndexBuild:
-		return LockMeaningVectorIndexBuild()
+		return take(&MeaningVectorIndexBuild, Tried, Session, "", MeaningVectorsIndexLockKey)
 	case &MeaningVectorPartition:
-		return TryMeaningVectorPartition()
+		return take(&MeaningVectorPartition, Tried, Transaction, "", MeaningVectorsPartitionKey)
 	case &TextTreePartition:
-		if mode == Tried {
-			return TryTextTreePartition()
-		}
-		return LockTextTreePartition()
+		return take(&TextTreePartition, mode, scope, "", TextTreePartitionLockKey)
 	case &GitHubSnippetCache:
-		return LockGitHubSnippetCache()
+		return TakeOf(&GitHubSnippetCache, Exclusive, Transaction)
 	case &MergeBotStagingStart:
 		return LockMergeBotStagingStart(in["repo"])
 	case &SessionMoves:
-		return LockSessionMoves(in["session"])
+		return TakeOf(&SessionMoves, Exclusive, Transaction, in["session"])
 	case &CILaneControls:
 		return LockCILaneControls()
 	case &CILoss:
@@ -327,11 +297,11 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &HNSWFreezeWork:
 		return LockHNSWFreezeWork(mode)
 	case &ClickHouseMigration:
-		return LockClickHouseMigration()
+		return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
 	case &MigrationRun:
-		return LockMigrationRun()
+		return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
 	case &DeferredIndexBuild:
-		return LockDeferredIndexBuild()
+		return take(&DeferredIndexBuild, Tried, Session, "", DeferredIndexKey)
 	case &BacklinkCountsExpansion:
 		return TryBacklinkCountsExpansion()
 	case &BacklinkCountsAsk:
@@ -433,20 +403,19 @@ type fixtureRunner interface {
 	Querier
 }
 
-func meaningVectorsOwnerStatement(t *testing.T, mode Mode) string {
+func meaningVectorsOwnerStatement(t *testing.T, pool *pgxpool.Pool, mode Mode) string {
 	t.Helper()
-	migration, err := fs.ReadFile(Migrations, "migrations/20261212052520_meaning_vectors.up.sql")
-	must(t, err)
 	function, take, kind, id := "meaning_vectors_sync", `perform (pg_advisory_xact_lock_shared\(.*\));`, "p_kind", "p_id"
 	if mode == Tried {
 		function, take, kind, id = "meaning_vectors_fill_batch", `select (pg_try_advisory_xact_lock\(.*\)) as held`, "o.kind", "o.owner"
 	}
-	body := regexp.MustCompile(`(?s)create function public\.` + function + `\(.*?\n\$\$;`).Find(migration)
-	found := regexp.MustCompile(take).FindSubmatch(body)
+	var body string
+	must(t, pool.QueryRow(t.Context(), `select prosrc from pg_proc where oid = to_regproc($1)`, "public."+function).Scan(&body))
+	found := regexp.MustCompile(take).FindStringSubmatch(body)
 	if found == nil {
-		t.Fatalf("migration 20261212052520's %s takes no owner key in mode %s", function, modeName(mode))
+		t.Fatalf("%s takes no owner key in mode %s", function, modeName(mode))
 	}
-	return "select " + strings.NewReplacer(kind, "$1::text", id, "$2::text").Replace(string(found[1]))
+	return "select " + strings.NewReplacer(kind, "$1::text", id, "$2::text").Replace(found[1])
 }
 
 func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Statement, function string, want fixture) {
@@ -471,8 +440,11 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	case row == &DeliveryChangeLog && statement.sql == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
 		must(t, err)
+	case row == &PersonNodesSession || row == &PersonNodesPerson:
+		_, err = q.Exec(ctx, `select public.person_nodes_lock($1, array[$2])`, row.Name, want.input["value"])
+		must(t, err)
 	case row == &MeaningVectorsOwner:
-		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, statement.Mode), want.input["kind"], want.input["id"])
+		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, pool, statement.Mode), want.input["kind"], want.input["id"])
 		must(t, err)
 	case row == &CommandBarItem:
 		_, err = q.Exec(ctx, `select public.going_copies_lock('a guard', $1::uuid)`, want.input["item"])
@@ -480,7 +452,7 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	default:
 		take = fixtureTake(t, conn, row, statement, want.input)
 		switch {
-		case take.owners:
+		case strings.Contains(statement.sql, "public.owner_lock("):
 			rows, err := take.Query(ctx, q)
 			must(t, err)
 			if !rows.Next() {
@@ -602,4 +574,30 @@ func TestTheKeyCheckNamesAPlantedDuplicate(t *testing.T) {
 	if len(problems) != 1 || !strings.Contains(problems[0], "issue-rank and planted-rank give one key") {
 		t.Fatalf("duplicate check returned %v, want one problem naming issue-rank and planted-rank", problems)
 	}
+}
+
+// LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
+// write does before it reads the head's row.
+func LockPullRequestLinkRead(repo string, number int) Take {
+	return take(&PullRequestLinkRead, Exclusive, Transaction, linkReadIdentity(repo, int64(number)), repo, number)
+}
+
+// LockRepositoryDefaultBranch takes the default-branch lock of repo exclusive, as a write of the
+// repository's default branch does before it records the branch.
+func LockRepositoryDefaultBranch(repo string) Take {
+	return take(&RepositoryDefaultBranch, Exclusive, Transaction, strings.ToLower(repo), repo)
+}
+
+// LockRepositoryHeadWrites takes the default-branch lock of each of repos shared, in one
+// statement that takes each repository's key once, its name in lower case, in the order of the
+// keys, as a pull request's head write does for its repository and the walk of stored merged pull
+// requests does for the repositories it writes, before their link-read locks.
+func LockRepositoryHeadWrites(repos []string) Take {
+	t := take(&RepositoryDefaultBranch, Shared, Transaction, "", repos)
+	t.keys = make([]string, 0, len(repos))
+	for _, repo := range repos {
+		t.keys = append(t.keys, strings.ToLower(repo))
+	}
+	t.keys = distinctKeys(t.keys)
+	return t
 }

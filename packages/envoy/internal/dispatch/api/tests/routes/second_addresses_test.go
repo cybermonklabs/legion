@@ -14,7 +14,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 )
 
 func secondAddressParts() []func(*testing.T) {
@@ -30,32 +32,45 @@ func secondAddressParts() []func(*testing.T) {
 
 type secondAddress struct {
 	route  core.ApiRouteForTest
-	public callerMount
-	server callerServer
+	public callerfixture.CallerMount
+	server callerfixture.CallerServer
 }
 
 func (address secondAddress) Name() string {
-	return address.route.Method + " " + address.route.Pattern + ", " + address.server.String()
+	_, _, caseName := address.public.Address()
+	return callerfixture.CallerMountName(address.route.Method, address.route.Pattern, caseName) + ", " + address.server.String()
 }
 
-func secondAddresses(t *testing.T, mounts []callerMount) []secondAddress {
+func (address secondAddress) internal(t *testing.T, send callerfixture.CallerSend) callerfixture.CallerSend {
+	t.Helper()
+	send = send.AtItsCase(t)
+	method, pattern, _ := address.public.Address()
+	send.Method, send.Target = address.route.Method, callerTargetAt(callerfixture.CallerMount{Method: method, Pattern: pattern}, address.route.Pattern, send.Target)
+	return send
+}
+
+func secondAddresses(t *testing.T, table []core.ApiRouteForTest, mounts []callerfixture.CallerMount) []secondAddress {
 	t.Helper()
 	var walk []secondAddress
-	for _, route := range apptest.ReadOnlyTable() {
+	for _, route := range table {
 		if !route.AtSecondAddress() {
 			continue
 		}
 		method, pattern := route.KeyedAddress()
-		at := slices.IndexFunc(mounts, func(mount callerMount) bool {
-			return mount.at == nil && mount.method == method && mount.pattern == pattern
-		})
-		if at < 0 {
-			t.Fatalf("no server mounts %s %s, the public address of %s %s", method, pattern, route.Method, route.Pattern)
-		}
-		for _, server := range callerServers {
-			if server.sends(mounts[at]) {
-				walk = append(walk, secondAddress{route: route, public: mounts[at], server: server})
+		mounted := false
+		for _, mount := range mounts {
+			if atMethod, atPattern, _ := mount.Address(); atMethod != method || atPattern != pattern {
+				continue
 			}
+			mounted = true
+			for _, server := range callerServers {
+				if callerServerSends(server, mount) {
+					walk = append(walk, secondAddress{route: route, public: mount, server: server})
+				}
+			}
+		}
+		if !mounted {
+			t.Fatalf("no server mounts %s %s, the public address of %s %s", method, pattern, route.Method, route.Pattern)
 		}
 	}
 	return walk
@@ -71,7 +86,7 @@ func secondAddressesOfPart(walk []secondAddress, part int) []secondAddress {
 
 func TestEachSecondAddressIsComparedByOnePart(t *testing.T) {
 	t.Parallel()
-	walk := secondAddresses(t, callerMounts(t))
+	walk := secondAddresses(t, apptest.ReadOnlyTable(), callerfixture.CallerMounts(t))
 	if len(walk) == 0 {
 		t.Fatal("no row has an internal address beside its public one")
 	}
@@ -86,13 +101,44 @@ func TestEachSecondAddressIsComparedByOnePart(t *testing.T) {
 	answered := map[string]bool{}
 	for row, answer := range readCallerAnswers(t).byRow(t) {
 		if answer.Status < http.StatusBadRequest {
-			answered[row.method+" "+row.pattern] = true
+			answered[callerfixture.CallerMountName(row.method, row.pattern, row.caseName)] = true
 		}
 	}
 	for _, address := range walk {
-		if public := address.public.method + " " + address.public.pattern; !answered[public] {
+		if public := address.public.Name(); !answered[public] {
 			t.Errorf("the recorded answers hold none below 400 for %s, so no body of %s is compared", public, address.Name())
 		}
+	}
+}
+
+// A route with cases that has an internal address too is compared there once for each case, with the
+// words that choose the case and the values at the places where the internal address has them.
+func TestEachCaseOfASecondAddressIsCompared(t *testing.T) {
+	t.Parallel()
+	row := listedHoldRow(&core.Server{})
+	row.Pattern = "/made-up-holds/{issue}"
+	row.Internal = core.InternalAddress{Programs: []core.Program{core.LegionDaemon}, Pattern: "/made-up-held/{issue}/holds"}
+	var table []core.ApiRouteForTest
+	var mounts []callerfixture.CallerMount
+	for _, route := range requestkit.MountRowForTest(row) {
+		if table = append(table, route); !route.AtSecondAddress() {
+			mounts = append(mounts, callerfixture.CallerMountsOf(route)...)
+		}
+	}
+	targets := map[string]string{}
+	for _, address := range secondAddresses(t, table, mounts) {
+		send := callerfixture.CallerSend{Method: http.MethodDelete, Target: strings.NewReplacer("{key}", "TEST-1", "{session_id}", "s1").Replace(address.public.Pattern), At: address.public.At}
+		sent := address.internal(t, send)
+		targets[address.Name()] = sent.Method + " " + sent.Target
+	}
+	const claim, subscription = "DELETE /api/internal/made-up-held/{issue}/holds (claim), ", "DELETE /api/internal/made-up-held/{issue}/holds (subscription), "
+	want := map[string]string{}
+	for _, server := range []callerfixture.CallerServer{{}, {Public: true}} {
+		want[claim+server.String()] = "DELETE /api/internal/made-up-held/TEST-1/holds?hold=claim"
+		want[subscription+server.String()] = "DELETE /api/internal/made-up-held/TEST-1/holds?hold=subscription&session_id=s1"
+	}
+	if !maps.Equal(targets, want) {
+		t.Errorf("the second address of a route with two cases is asked %v, want %v", targets, want)
 	}
 }
 
@@ -100,7 +146,10 @@ func TestEachSecondAddressIsComparedByOnePart(t *testing.T) {
 // each row that has both addresses to the internal one, as each kind of caller, and hold the answer to
 // the one that is recorded for the public address, and its body to the body that the public one gives.
 // A results-only token and a read-only token with a cut are sent to every row, recorded there or not,
-// since what these two may call is decided by the route and not by its caller rule.
+// since what these two may call is decided by the route and not by its caller rule. A write is also
+// sent without an Idempotency-Key, as the first caller that it admits. A server of other settings
+// is sent only the callers that these settings concern, and where it admits none of them, the keyless
+// write is compared at the server of the first settings alone.
 func TestASecondAddressAnswersEachCallerAsThePublicOnePart1(t *testing.T) {
 	t.Parallel()
 	compareSecondAddresses(t)
@@ -141,46 +190,71 @@ func compareSecondAddresses(t *testing.T) {
 		t.Fatalf("secondAddressParts does not list %s, so nothing says which addresses it compares", t.Name())
 	}
 	mounts, requests, want := sharedCallerParts(t)
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
-	for _, address := range secondAddressesOfPart(secondAddresses(t, mounts), part) {
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	for _, address := range secondAddressesOfPart(secondAddresses(t, apptest.ReadOnlyTable(), mounts), part) {
 		t.Run(address.Name(), func(t *testing.T) {
 			t.Parallel()
-			newWorld := newCallerWrites
-			if address.public.method == http.MethodGet {
-				newWorld = newCallerReads
+			newWorld := callerfixture.NewCallerWrites
+			if address.public.Method == http.MethodGet {
+				newWorld = callerfixture.NewCallerReads
 			}
-			internal := func(send callerSend) callerSend {
-				send.method, send.target = address.route.Method, address.public.targetAt(address.route.Pattern, send.target)
-				return send
-			}
-			var world *callerWorld
-			answered, beside := map[string]map[string]string{}, map[string]map[string]string{}
-			for where, moved := range map[string]func(callerSend) callerSend{"the public address": nil, "the internal address": internal} {
-				if world == nil || address.public.method != http.MethodGet {
-					world = newWorld(t, address.server, service, iap, callerQuiet)
+			internal := func(send callerfixture.CallerSend) callerfixture.CallerSend { return address.internal(t, send) }
+			compare := func(unkeyed bool, callers ...string) map[string]callerfixture.WalkedAnswer {
+				var world *callerfixture.CallerWorld
+				runs := map[string]*callerRun{}
+				for where, moved := range map[string]func(callerfixture.CallerSend) callerfixture.CallerSend{"the public address": nil, "the internal address": internal} {
+					if world == nil || address.public.Method != http.MethodGet {
+						world = newWorld(t, address.server, service, iap, callerfixture.CallerQuiet)
+					}
+					run := &callerRun{want: want, held: map[callerRow]bool{}, failures: map[string][]string{}, counts: map[string]map[string]int{},
+						reached: map[callerReach]bool{}, moved: moved, unkeyed: unkeyed, bodies: map[string]callerfixture.WalkedAnswer{}, beside: map[string]string{}}
+					for _, caller := range callers {
+						run.beside[caller] = ""
+					}
+					run.Answers(t, world, address.public, requests[address.public.Name()](t, world, address.public))
+					for pass, failures := range run.failures {
+						for _, failure := range failures {
+							t.Errorf("at %s, %s: %s", where, pass, failure)
+						}
+					}
+					for caller, answer := range run.beside {
+						if answer == "" {
+							t.Errorf("nothing was sent to %s as %s, which is no caller that the walk knows", where, caller)
+						}
+					}
+					if len(run.held) == 0 && !unkeyed {
+						t.Errorf("no answer at %s was compared", where)
+					}
+					runs[where] = run
 				}
-				run := &callerRun{want: want, held: map[callerRow]bool{}, failures: map[string][]string{}, counts: map[string]map[string]int{},
-					reached: map[callerReach]bool{}, moved: moved, bodies: map[string]string{},
-					beside: map[string]string{"results": "", "read-only-cut": ""}}
-				run.Answers(t, world, address.public, requests[address.public.Name()](t, world, address.public))
-				for pass, failures := range run.failures {
-					for _, failure := range failures {
-						t.Errorf("at %s, %s: %s", where, pass, failure)
+				public, internal := runs["the public address"], runs["the internal address"]
+				if !maps.Equal(internal.beside, public.beside) {
+					t.Errorf("the callers that no row records here get %v at the internal address, want the public one's answers: %v", internal.beside, public.beside)
+				}
+				method, pattern, _ := address.public.Address()
+				for caller, want := range public.bodies {
+					got := internal.bodies[caller]
+					got.Text = strings.ReplaceAll(got.Text, address.route.Method+" "+address.route.Pattern, method+" "+pattern)
+					if got.ContentType != want.ContentType || !bytes.Equal(comparedBody(got.Text), comparedBody(want.Text)) {
+						t.Errorf("%s gets %s %s at the internal address, want the public one's answer: %s %s",
+							caller, got.ContentType, comparedBody(got.Text), want.ContentType, comparedBody(want.Text))
 					}
 				}
-				if len(run.held) == 0 {
-					t.Errorf("no answer at %s was compared", where)
-				}
-				answered[where], beside[where] = run.bodies, run.beside
+				return public.bodies
 			}
-			if got, want := beside["the internal address"], beside["the public address"]; !maps.Equal(got, want) {
-				t.Errorf("the callers that no row records here get %v at the internal address, want the public one's answers: %v", got, want)
-			}
-			for caller, body := range answered["the public address"] {
-				want, got := comparedBody(body), comparedBody(answered["the internal address"][caller])
-				if !bytes.Equal(got, want) {
-					t.Errorf("%s gets %s at the internal address, want the public one's answer: %s", caller, got, want)
+			answers := compare(false, "results", "read-only-cut")
+			if address.public.Method != http.MethodGet {
+				admitted := slices.IndexFunc(callerfixture.CapturedCallers(), func(kind callerfixture.CapturedCaller) bool {
+					answer, sent := answers[kind.Id]
+					return sent && answer.Status < http.StatusBadRequest
+				})
+				if admitted < 0 && address.server != (callerfixture.CallerServer{}) {
+					return
 				}
+				if admitted < 0 {
+					t.Fatalf("no caller is admitted at %s, so none can send it without an Idempotency-Key", address.Name())
+				}
+				compare(true, callerfixture.CapturedCallers()[admitted].Id)
 			}
 		})
 	}
@@ -197,8 +271,8 @@ func comparedBody(body string) []byte {
 	return (&v1Normalizer{}).normalize([]byte(body))
 }
 
-func (mount callerMount) targetAt(pattern, target string) string {
-	values := mount.pathValues(target)
+func callerTargetAt(mount callerfixture.CallerMount, pattern, target string) string {
+	values := mount.PathValues(target)
 	segments := strings.Split(pattern, "/")
 	for at, segment := range segments {
 		if name, wildcard := strings.CutPrefix(segment, "{"); wildcard {

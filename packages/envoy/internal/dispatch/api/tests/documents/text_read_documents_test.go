@@ -759,57 +759,29 @@ func requireReservedQuotedMessage(t *testing.T, rig *testserver.LiveSocketRig, f
 	})
 }
 
+const (
+	scopedFirstMessage  = "the row is its thread's first message, and in_reply_to_block needs in_reply_to"
+	scopedFirstComment  = "the row is its thread's first comment, and reply_to_block needs reply_to or ask_id"
+	scopedThreadRoot    = "the read answers its thread's first message, whichever message it is asked for"
+	scopedNoThread      = "the read answers an open ask without its thread"
+	scopedSetOnPurpose  = "only a document writes a link of a kind other than mentions, and only to a block of a document, so the row names a document"
+	scopedDocumentBlock = "a decision's shaped links go to blocks of documents alone, and each names its document in its own ref"
+)
+
+var scopedPlacesWithoutText = map[string]string{
+	"GET /api/v1/agents/{session_id}/messages [].message.reply_block":                  scopedFirstMessage,
+	"GET /api/v1/issues/{key}/messages [].message.reply_block":                         scopedFirstMessage,
+	"GET /api/v1/issues/{key}/messages threads[].message.reply_block":                  scopedFirstMessage,
+	"GET /api/v1/issues/{key}/comments threads[].comment.reply_block":                  scopedFirstComment,
+	"GET /api/v1/messages/{id} message.reply_block":                                    scopedThreadRoot,
+	"GET /api/v1/issues/{key}/decisions open_questions[].thread.replies[]":             scopedNoThread,
+	"GET /api/v1/issues/{key}/decisions open_questions[].thread.replies[].reply_block": scopedNoThread,
+	"GET /api/v1/issues/{key}/decisions decisions[].links[].to":                        scopedDocumentBlock,
+	"GET /api/v1/issues/{key}/decisions entries[].shaped[].to":                         scopedDocumentBlock,
+}
+
 func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, f *scopedReadFixture, reads []scopedRead) {
 	t.Helper()
-	const firstMessage = "the row is its thread's first message, and in_reply_to_block needs in_reply_to"
-	const firstComment = "the row is its thread's first comment, and reply_to_block needs reply_to or ask_id"
-	const threadRoot = "the read answers its thread's first message, whichever message it is asked for"
-	const noThread = "the read answers an open ask without its thread"
-	const setOnPurpose = "only a document writes a link of a kind other than mentions, and only to a block of a document, so the row names a document"
-	const documentBlock = "a decision's shaped links go to blocks of documents alone, and each names its document in its own ref"
-	cannotHold := map[string]string{}
-	for reason, places := range map[string][]string{
-		firstMessage: {
-			"GET /api/v1/agents/{session_id}/messages [].message.reply_block",
-			"GET /api/v1/broadcasts/{id} recipients[].message.reply_block",
-			"GET /api/v1/issues/{key}/messages [].message.reply_block",
-			"GET /api/v1/issues/{key}/messages threads[].message.reply_block",
-			"GET /api/v2/agents/{session_id}/messages items[].reply_block",
-			"GET /api/v2/broadcasts/{id} recipients[].message.reply_block",
-			"GET /api/v2/issues/{key}/messages items[].reply_block",
-			"GET /api/v2/issues/{key}/message-threads items[].reply_block",
-		},
-		firstComment: {
-			"GET /api/v1/issues/{key}/comments threads[].comment.reply_block",
-			"GET /api/v2/issues/{key}/comment-threads items[].reply_block",
-		},
-		threadRoot: {
-			"GET /api/v1/messages/{id} message.reply_block",
-			"GET /api/v2/messages/{id} reply_block",
-		},
-		noThread: {
-			"GET /api/v1/issues/{key}/decisions open_questions[].thread.replies[]",
-			"GET /api/v1/issues/{key}/decisions open_questions[].thread.replies[].reply_block",
-			"GET /api/v2/issues/{key} open_asks[].thread.replies[]",
-			"GET /api/v2/issues/{key} open_asks[].thread.replies[].reply_block",
-			"GET /api/v2/issues/{key}/decisions open_questions[].thread.replies[]",
-			"GET /api/v2/issues/{key}/decisions open_questions[].thread.replies[].reply_block",
-		},
-		setOnPurpose: {
-			"GET /api/v2/issues/{key}/reference-summary linked_from.deliberate[].node",
-			"GET /api/v2/issues/{key}/reference-summary links.deliberate[].node",
-		},
-		documentBlock: {
-			"GET /api/v1/issues/{key}/decisions decisions[].links[].to",
-			"GET /api/v1/issues/{key}/decisions entries[].shaped[].to",
-			"GET /api/v2/issues/{key}/decisions entries[].shaped[].to",
-			"GET /api/v2/issues/{key}/decisions items[].links[].to",
-		},
-	} {
-		for _, place := range places {
-			cannotHold[place] = reason
-		}
-	}
 	post := func(login, target string, input map[string]any, status int) {
 		t.Helper()
 		if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, target, input, login); response.Code != status {
@@ -872,7 +844,7 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 		for _, at := range read.texts {
 			name := place(read, at)
 			listed[name] = true
-			owed = owed || !judged[name] && (cannotHold[name] == "" || !answered[name])
+			owed = owed || !judged[name] && (scopedPlacesWithoutText[name] == "" || !answered[name])
 		}
 		if !owed {
 			continue
@@ -898,17 +870,17 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 	}
 	t.Run("no listed place is left without a judged text", func(t *testing.T) {
 		for _, name := range slices.Sorted(maps.Keys(listed)) {
-			reason := cannotHold[name]
+			reason := scopedPlacesWithoutText[name]
 			switch {
 			case reason == "" && !judged[name]:
-				t.Errorf("%s is a listed place, and no answer held a text there whose document was judged", name)
+				t.Errorf("%s is a listed place, and no answer held a text there whose document was judged: aim its row of scopedReadInventory at a text, or, where the place can hold none, give the reason in scopedPlacesWithoutText, each in the file of the route's subject, module_<subject>_test.go", name)
 			case reason != "" && judged[name]:
 				t.Errorf("%s held a text, against the reason that it cannot: %s", name, reason)
 			case reason != "" && !answered[name]:
 				t.Errorf("%s was read by no request, so nothing shows that it cannot hold a text: %s", name, reason)
 			}
 		}
-		for _, name := range slices.Sorted(maps.Keys(cannotHold)) {
+		for _, name := range slices.Sorted(maps.Keys(scopedPlacesWithoutText)) {
 			if !listed[name] {
 				t.Errorf("%s has a reason that it cannot hold a text, and the inventory does not list it", name)
 			}

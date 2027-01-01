@@ -23,9 +23,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -502,7 +502,13 @@ func newUnsubscribeRig(t *testing.T, options testserver.TestServerOptions) unsub
 	key := testserver.CreateTestIssue(t, rig.handler, "TEST", "Issue")
 	rig.contract = testserver.NewTourContract(t)
 	rig.places = unsubscribePlaces(t, key, testserver.CreateProjectDocument(t, rig.handler, "TEST", "Design notes", "# Design notes\n"))
-	rig.removals = rig.places[2:]
+	for _, name := range []string{"v2 issue", "v2 document"} {
+		at := slices.IndexFunc(rig.places, func(place unsubscribePlace) bool { return place.name == name })
+		if at < 0 {
+			t.Fatalf("the rig holds no place %q to unsubscribe a session from: %+v", name, rig.places)
+		}
+		rig.removals = append(rig.removals, rig.places[at])
+	}
 	return rig
 }
 
@@ -2047,7 +2053,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		ofIssue := 0
 		for _, item := range sent(t) {
 			switch {
-			case strings.HasPrefix(item.Topic, contracts.LegacyDispatchIssueSubject(fixture.Issue, "")):
+			case strings.HasPrefix(item.Topic, contracts.DispatchIssueSubject(apitest.BrokerTestProject, fixture.Issue, "")):
 				ofIssue++
 			case item.Topic == contracts.LegacyAgentSubject(session):
 				t.Errorf("the session was sent %+v", item)

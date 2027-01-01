@@ -1,4 +1,24 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  Anchor,
+  ApprovalGateLine,
+  Artifact,
+  ArtifactVersionText,
+  Ask,
+  AskAnchorArtifact,
+  AskRead,
+  Comment,
+  DisplayTree,
+  InboxRow,
+  IssueDetails,
+  Message,
+  MessageRead,
+  MyReplyRow,
+  MyReplyThreadRow,
+  Version,
+} from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import type { ChangeDecorations } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -7,7 +27,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { documentRow } from "../../__tests__/document-rows";
@@ -38,26 +57,6 @@ import {
   myInboxKey,
 } from "../../api/queries";
 import { APP_QUERY_DEFAULTS } from "../../api/query-client";
-import type {
-  Agent,
-  Anchor,
-  ApprovalGateLine,
-  Artifact,
-  ArtifactV2,
-  ArtifactVersionText,
-  Ask,
-  AskAnchorArtifact,
-  AskRead,
-  Comment,
-  DisplayTree,
-  InboxRow,
-  IssueDetails,
-  Message,
-  MessageRead,
-  MyReplyRow,
-  MyReplyThreadRow,
-  Version,
-} from "../../api/types";
 import { FRAME_WAIT_MS } from "../../components/after-components";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
@@ -992,10 +991,9 @@ function expectNoApprovalState(container: HTMLElement): void {
 }
 
 function expectWaitingState(item: HTMLElement, label: string, readOut = label): void {
-  const pill = within(item).getByText(label);
-  expect(pill).toHaveAttribute("data-request-awaits");
-  expect(pill).toHaveAttribute("title", readOut);
-  expect(pill.textContent).toBe(readOut);
+  const state = within(item).getByText(label).closest("[data-request-awaits]");
+  expect(state).toHaveAttribute("title", readOut);
+  expect(state?.textContent).toBe(readOut);
   expect(item.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
 }
 
@@ -1263,7 +1261,7 @@ test("an approval of one document no gate line names keeps its state's room on t
     expect(line.querySelector("[data-inbox-approval-state]")).toBeNull();
     const room = line.querySelector<HTMLElement>(':scope > [aria-hidden="true"]');
     if (room === null) throw new Error("the line keeps no room for the state");
-    expect(room.className).toContain("rounded-full");
+    expect(room.textContent).toBe("Awaiting approval");
     expect(room.className).toContain("invisible");
     expect<HTMLElement | null>(requestDocumentsHost()).toBe(line);
 
@@ -3851,13 +3849,12 @@ test("a decision whose document's text cannot be read names the document and rea
   }
 });
 
-test("a decision whose document was refused while an older text of it was cached opens it on Retry", async () => {
-  const user = userEvent.setup();
+test("a decision whose document was refused while an older text of it was cached offers no Retry and opens it on the next read", async () => {
   getArtifactText.mockRejectedValue(
     new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: "the history cannot load" })
   );
   const getBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
-  const { runtime, view } = renderPane({
+  const { client, runtime, view } = renderPane({
     ask: decisionAsk(),
     createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
     seed: (client) => seedDocument(client, document()),
@@ -3865,13 +3862,14 @@ test("a decision whose document was refused while an older text of it was cached
   try {
     const failure = await screen.findByRole("alert");
     expect(failure).toHaveTextContent("Could not open spec.md.");
+    expect(within(failure).queryByRole("button", { name: "Retry" })).toBeNull();
     getArtifactText.mockResolvedValue({
       markdown: "",
       token: "",
       unsettled: true,
       version: null,
     });
-    await user.click(within(failure).getByRole("button", { name: "Retry" }));
+    await act(() => client.refetchQueries({ queryKey: ["artifact", "artifact-1", "text"] }));
     await drawnAt(runtime, "ship_it");
     expect(screen.queryByRole("alert")).toBeNull();
   } finally {

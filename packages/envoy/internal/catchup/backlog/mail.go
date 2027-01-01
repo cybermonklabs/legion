@@ -14,7 +14,8 @@ import (
 type Mail[T Copy] struct {
 	position[T]
 	mailbox       string
-	most, held    int
+	most, average int
+	held          int
 	sessions      map[int]*session[T]
 	served        map[int]time.Time
 	servedCleaned time.Time
@@ -24,11 +25,14 @@ type Mail[T Copy] struct {
 	retry         func() time.Duration
 }
 
-// New returns a reader that requests no range while it holds most copies; a zero most sets no limit.
-// A range never adds more copies than that limit leaves room for, so only leader lookups exceed it:
-// each completed lookup can add one copy above it. The caller supplies retry delays and handles alerts.
-func New[T Copy](most int, ahead, within uint64, retry func() time.Duration, alert func(sid, what string)) *Mail[T] {
-	return &Mail[T]{position: position[T]{ahead: ahead, within: within}, most: most, sessions: map[int]*session[T]{}, served: map[int]time.Time{}, pages: sessionDue[T]{page: true}, retry: retry, alert: alert}
+// New returns a reader that requests no range while it holds most bytes; a zero most sets no limit.
+// A range has as many copies as the room left takes if each has average bytes, so the reader exceeds
+// the limit only by what larger copies of one range take more, and by the copy that each completed
+// leader lookup adds. After PageKeep without room, sessions that can give no page give their copies
+// back, the one that came last first, until half of most is free. They hear when to ask again.
+// The caller supplies retry delays and handles alerts.
+func New[T Copy](most, average int, ahead, within uint64, retry func() time.Duration, alert func(sid, what string)) *Mail[T] {
+	return &Mail[T]{position: position[T]{ahead: ahead, within: within}, most: most, average: average, sessions: map[int]*session[T]{}, served: map[int]time.Time{}, pages: sessionDue[T]{page: true}, retry: retry, alert: alert}
 }
 
 type session[T Copy] struct {
@@ -75,6 +79,13 @@ type heldCopy[T Copy] struct {
 	Number, Before uint64
 	at             time.Time
 	lost           bool
+}
+
+func (c heldCopy[T]) bytes() int {
+	if c.lost {
+		return 0
+	}
+	return c.text.BacklogBytes()
 }
 
 func (w *session[T]) last() uint64 {
@@ -223,24 +234,22 @@ func (m *Mail[T]) drop(w *session[T]) {
 	m.unorder(w)
 	m.due.remove(w)
 	m.pages.remove(w)
-	m.held -= texts(w.ready) + len(w.aside)
+	m.held -= bytesOf(w.ready) + bytesOf(w.aside)
 	m.forgetsPage(w)
 	delete(m.sessions, w.session)
 }
 
 func (m *Mail[T]) forgetsPage(w *session[T]) {
 	m.pages.remove(w)
-	m.held -= texts(w.page)
+	m.held -= bytesOf(w.page)
 	w.page = nil
 }
 
-func texts[T Copy](copies []heldCopy[T]) (count int) {
+func bytesOf[T Copy](copies []heldCopy[T]) (bytes int) {
 	for _, each := range copies {
-		if !each.lost {
-			count++
-		}
+		bytes += each.bytes()
 	}
-	return count
+	return bytes
 }
 
 func (m *Mail[T]) takes(now time.Time, way *sweep[T], id int, text T) {
@@ -322,7 +331,7 @@ func (m *Mail[T]) keeps(now time.Time, w *session[T], text T) heldCopy[T] {
 	}
 	copied := heldCopy[T]{text: text, Number: number, Before: text.BacklogBefore(), at: now}
 	w.aside = append(w.aside, copied)
-	m.held++
+	m.held += copied.bytes()
 	return copied
 }
 
@@ -331,7 +340,7 @@ func (m *Mail[T]) adds(w *session[T], copied heldCopy[T]) {
 	w.aside = slices.DeleteFunc(w.aside, func(each heldCopy[T]) bool {
 		if each.Number < copied.Number {
 			m.tellsBeside(w, each.Number)
-			m.held--
+			m.held -= each.bytes()
 		}
 		return each.Number < copied.Number || each.Number == copied.Number && !copied.lost
 	})
@@ -339,9 +348,7 @@ func (m *Mail[T]) adds(w *session[T], copied heldCopy[T]) {
 
 func (m *Mail[T]) passesBy(now time.Time, w *session[T], copied heldCopy[T]) bool {
 	for n := len(w.ready) - 1; n >= 0 && w.ready[n].Number > copied.Before; n-- {
-		if !w.ready[n].lost {
-			m.held--
-		}
+		m.held -= w.ready[n].bytes()
 		if !w.ready[n].lost || slices.Contains(w.unreadable, w.ready[n].Number) {
 			m.tellsBeside(w, w.ready[n].Number)
 		}
@@ -637,6 +644,13 @@ func (m *Mail[T]) answersPage(now time.Time, w *session[T]) {
 	question(answer)
 }
 
+func (w *session[T]) why() string {
+	if w.wrong != 0 {
+		return WrongRow
+	}
+	return Reading
+}
+
 func (m *Mail[T]) waits(w *session[T], why string) {
 	if question := w.question; question != nil {
 		w.question = nil
@@ -659,11 +673,7 @@ func (m *Mail[T]) expires(now time.Time, w *session[T]) {
 	m.touch(w)
 	m.goesOut(now, w)
 	if w.question != nil && now.Sub(w.asked) >= QuestionHold {
-		why := Reading
-		if w.wrong != 0 {
-			why = WrongRow
-		}
-		m.waits(w, why)
+		m.waits(w, w.why())
 	}
 	if len(w.page) != 0 && now.Sub(w.pageAt) > PageKeep {
 		m.forgetsPage(w)

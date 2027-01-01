@@ -483,6 +483,11 @@ func missingFactRig(t *testing.T) (*verdictRig, *heldLabels) {
 //   - bot_takes_nothing_on_kept_check: #1's passing check stays while whether #2 holds it is not
 //     read, and the group the merge bot builds from the pass (mergebot.Build) does not hold #1.
 //     The control is the pass before #2's push, whose group holds #1.
+//   - owed_read_moves_label_with_check: #1 holds #2, and a read of #1 is owed from a moment with no
+//     event after it. A second before the owed read reaches the bound, #2's check run and label
+//     stay. Once it passes the bound, the fact has been missing for the bound already, so the
+//     check says "Not judged" and names it, and the label goes in the same pass. Fails where the
+//     label waits a bound of its own from that pass while the check has given way.
 func TestMergeWindowMissingFact(t *testing.T) {
 	t.Parallel()
 	const bound = mergewindow.GitHubReadBound
@@ -647,6 +652,29 @@ func TestMergeWindowMissingFact(t *testing.T) {
 				t.Fatalf("%s: the merge bot's group holds #1 on its kept check, though whether #2 holds it is not read", step)
 			}
 		}
+	})
+
+	t.Run("owed_read_moves_label_with_check", func(t *testing.T) {
+		t.Parallel()
+		r, labels := missingFactRig(t)
+		r.issue("ACME-1", "ACME", 1, "A")
+		r.issue("ACME-2", "ACME", 2, "M")
+		r.open(1, "ACME-1", true, "s.txt")
+		lower := r.open(2, "ACME-2", true, "s.txt")
+		r.pass(true)
+		r.requireHeld(t, "the first pass", 2, 1)
+		requireWrites(t, "the first pass", labels, "add "+mergewindowtest.Repo+" #2")
+		before := posted(t, r, "the first pass", lower, "failure", "Held by #1")
+		owed := r.h.Clock.Now()
+		r.h.Exec(`insert into merge_window_repairs (repo, number, reason, owed_at, read_owed) values ($1, 1, 'marker', $2, true)`,
+			mergewindowtest.Repo, owed)
+		r.later(bound - time.Second)
+		keeps(t, r, "a read of #1 owed for a second less than the bound", lower, before)
+		requireWrites(t, "a read of #1 owed for a second less than the bound", labels)
+		r.later(2 * time.Second)
+		fact := "the GitHub facts of #1, not read since " + owed.UTC().Format(time.RFC3339)
+		r.requireRun(t, "a read of #1 owed past the bound", lower, "action_required", "Not judged: #2 waits for whether #1 holds it; "+fact)
+		requireWrites(t, "a read of #1 owed past the bound", labels, "remove "+mergewindowtest.Repo+" #2")
 	})
 }
 
@@ -983,8 +1011,8 @@ func TestARequiredCheckWaitsForAFact(t *testing.T) {
 // #1's success and #2's failure, "Held by #1". #1 holds #2 and #2 has the merge-window:held label.
 // #1 is then pushed with its GitHub facts unread. Until that fact has been missing for
 // GitHubReadBound, #2's check run and its label stay as they are; at the bound the check says Not
-// judged and the label goes. R1 of INFRA-7964's spec makes merge-bot and merge-window no condition
-// of readiness, so #2's own failed merge-window check does not make it unready.
+// judged and the label goes. Readiness counts no merge-window run of Dispatch's own App, so #2's own
+// failed merge-window check does not make it unready.
 //
 // Fails where readiness counts a pull request's own merge-window run: #2 is then not ready, it gets
 // no wait for its peer's read, and its label goes at once.

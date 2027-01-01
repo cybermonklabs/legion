@@ -6,18 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
 
 var (
 	// ErrStale refuses an order for a conversation that is not open here. Nothing changed.
 	ErrStale = errors.New("this agent does not have that conversation open")
-	// ErrBusy refuses a compaction while a turn runs, or while turn admission is closed. Nothing changed.
+	// ErrBusy refuses a compaction while a turn runs, while a message waits for the next turn, or while turn
+	// admission is closed. Nothing changed.
 	ErrBusy = errors.New("the agent is not idle")
 	// ErrNotKnown says that the program did not confirm an order in time, and can still follow it.
 	ErrNotKnown = errors.New("the agent program did not confirm it in time")
@@ -32,10 +35,12 @@ var (
 // summary must keep. It returns when that turn has ended. When ctx ends first, it returns ErrNotKnown,
 // and the compaction goes on.
 //
+// Taken says whether an order is taken at all before ctx ends. It gives none.
 // TurnAdmission closes and opens the agent's turn admission, and reads it. It names no conversation.
 type Orders interface {
 	CancelTurn(ctx context.Context, conversation, turn string) (cancelled bool, err error)
 	Compact(ctx context.Context, conversation, instructions string) (Compaction, error)
+	Taken(ctx context.Context) bool
 	TurnAdmission
 }
 
@@ -46,7 +51,28 @@ type Compaction struct {
 	Reason string
 }
 
-const cancelTimeout = 20 * time.Second
+const (
+	cancelTimeout = 20 * time.Second
+	lockAgain     = 20 * time.Millisecond
+)
+
+// ComesFree takes the lock before ctx ends, and returns false when it cannot.
+func ComesFree(ctx context.Context, lock *sync.Mutex) bool {
+	for !lock.TryLock() {
+		if backoff.Sleep(ctx, lockAgain) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *runner) Taken(ctx context.Context) bool {
+	if !ComesFree(ctx, &r.mu) {
+		return false
+	}
+	r.mu.Unlock()
+	return true
+}
 
 func (r *runner) CancelTurn(ctx context.Context, conversation, turn string) (bool, error) {
 	r.mu.Lock()
@@ -90,7 +116,11 @@ func (r *runner) beginCompaction(conversation, instructions string) (*turn, erro
 	case !r.free() || r.owes():
 		return nil, fmt.Errorf("%w: a turn is about to start", ErrBusy)
 	}
-	switch err := r.begin(journal.KindCompact, "", compactPrompt(instructions)); {
+	prompt := compactPrompt(instructions)
+	if held, _ := r.commandWaits(prompt); held {
+		return nil, fmt.Errorf("%w: a message waits for the next turn", ErrBusy)
+	}
+	switch err := r.begin(journal.KindCompact, "", prompt); {
 	case errors.Is(err, ErrAdmissionClosed):
 		return nil, fmt.Errorf("%w: %w", ErrBusy, err)
 	case err != nil:
@@ -99,6 +129,7 @@ func (r *runner) beginCompaction(conversation, instructions string) (*turn, erro
 	return r.turn, nil
 }
 
+// compactPrompt is the command that all programs take. Codex reads no instructions.
 func compactPrompt(instructions string) []acp.ContentBlock {
 	return []acp.ContentBlock{acp.TextBlock(strings.TrimSpace("/compact " + instructions))}
 }
@@ -134,6 +165,9 @@ func (r *runner) compaction(t *turn) Compaction {
 		reason = "the compaction was cancelled"
 	case launcherwire.EndReasonInterrupted:
 		reason = "the agent program ended during the compaction"
+		if t.overdue != nil {
+			reason = "the compaction did not end within " + t.overdue.Limit.String()
+		}
 	case launcherwire.EndReasonFailed:
 		reason = strings.TrimSpace(t.ending.Error.Code + " " + t.ending.Error.Message)
 	default:

@@ -15,7 +15,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/githubrateevents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 var (
@@ -30,10 +33,20 @@ var (
 )
 
 type testHolds struct {
+	limits       delivery.IntakeLimits
+	rateFirst    time.Duration
+	rateClock    clock.Clock
 	marks        []eventline.Option
 	lines        bool
 	serveFailure bool
 	stop         bool
+}
+
+func (build *buildOptions) applyTestSettings() {
+	if err := build.readTestSettings(); err != nil {
+		slog.Error("dispatch: read the build's settings", "error", err)
+		os.Exit(1)
+	}
 }
 
 func (build *buildOptions) readTestSettings() error {
@@ -49,14 +62,14 @@ func (build *buildOptions) readTestSettings() error {
 		if err != nil || deliveries == 0 {
 			return fmt.Errorf("main.headWriteMaxDeliveriesBuild=%q is no count above zero", headWriteMaxDeliveriesBuild)
 		}
-		build.limits.HeadWriteMaxDeliveries = deliveries
+		build.holds.limits.HeadWriteMaxDeliveries = deliveries
 	}
 	if headWriteRedeliverAfterBuild != "" {
 		after, err := time.ParseDuration(headWriteRedeliverAfterBuild)
 		if err != nil || after <= 0 {
 			return fmt.Errorf("main.headWriteRedeliverAfterBuild=%q is no duration above zero", headWriteRedeliverAfterBuild)
 		}
-		build.limits.HeadWriteRedeliverAfter = after
+		build.holds.limits.HeadWriteRedeliverAfter = after
 	}
 	var err error
 	if build.holds.lines, err = buildSwitch("holdLinesBuild", holdLinesBuild); err != nil {
@@ -80,7 +93,7 @@ func (build *buildOptions) readTestSettings() error {
 		if err != nil || after <= 0 {
 			return fmt.Errorf("main.githubRateFirstAfterBuild=%q is no duration above zero", githubRateFirstAfterBuild)
 		}
-		build.githubRateFirstAfter = after
+		build.holds.rateFirst, build.holds.rateClock = after, clock.Real()
 	}
 	return nil
 }
@@ -139,6 +152,20 @@ const stopEndedLine = "dispatch: the ordered stop and its deferred cleanup ended
 func (h testHolds) stopEnded() {
 	if h.lines {
 		slog.Info(stopEndedLine)
+	}
+}
+
+func (h testHolds) beforeRateRun(ctx context.Context, pass *githubrateevents.Pass) {
+	if h.rateFirst == 0 {
+		return
+	}
+	first := h.rateClock.Now().Add(h.rateFirst)
+	timer := h.rateClock.NewTimerAt(first)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+	case <-timer.C():
+		pass.Once(ctx, first)
 	}
 }
 

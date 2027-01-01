@@ -124,9 +124,55 @@ func AtPublicAddress(t testing.TB, table []core.ApiRouteForTest, route core.ApiR
 	served, entry := caseServing(t, table, route)
 	asked, members := AtCase(t, served, entry, target)
 	asked.Body = withMembers(t, route.Method+" "+route.Pattern, body, members)
+	asked = NamingCase(t, served, entry, asked)
 	RequireCase(t, served, entry, asked)
 	return asked
 }
+
+// NamingCase is asked with the name of entry in the field whose value chooses the case, where its
+// words choose another one and leave that field out.
+func NamingCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) Asked {
+	t.Helper()
+	if len(served.By.Finds) > 0 || caseFault(served, entry, asked) == "" {
+		return asked
+	}
+	declared, err := core.V2QuerySchemaFor(reflect.TypeOf(served.Query))
+	if err != nil {
+		t.Fatalf("read the query of %s %s: %v", served.Method, served.Pattern, err)
+	}
+	for _, field := range served.By.Fields {
+		named := asked
+		if _, parameter := declared.Field(field); parameter {
+			path, query, _ := strings.Cut(asked.Target, "?")
+			named.Target = path + "?" + strings.Trim(query+"&"+url.Values{field: {entry.Name}}.Encode(), "&")
+		} else {
+			named.Body = withMembers(t, served.Method+" "+served.Pattern, map[string]any{field: entry.Name}, membersOf(t, asked.Body))
+		}
+		if caseFault(served, entry, named) == "" {
+			return named
+		}
+	}
+	return asked
+}
+
+func membersOf(t testing.TB, body any) map[string]any {
+	t.Helper()
+	var members map[string]any
+	encoded, err := json.Marshal(body)
+	if err == nil {
+		err = json.Unmarshal(encoded, &members)
+	}
+	if err != nil {
+		t.Fatalf("read the members of a request's body: %v", err)
+	}
+	return members
+}
+
+// AddressValues makes the values that an address with cases reads, named as in
+// "PATCH /api/v2/deliveries/{id}", from the path values of a case's entry. An address needs a row, in
+// the module's file of this package, where the Path of a case gives no value for one of its
+// wildcards, or for the field by which its choice finds the case.
+var AddressValues = map[string]func(entry map[string]string) map[string]string{}
 
 // AtCase is the method and the target at which a client asks served for entry in the place of
 // target, an address of the entry, and the members that its body then has too. Where a parameter of
@@ -134,17 +180,30 @@ func AtPublicAddress(t testing.TB, table []core.ApiRouteForTest, route core.ApiR
 func AtCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, target string) (asked Asked, members map[string]any) {
 	t.Helper()
 	name := entry.Route.Method + " " + entry.Route.Pattern
-	fields := map[string]string{}
+	fields, held := map[string]string{}, map[string]string{}
 	mux, matched := http.NewServeMux(), false
 	mux.HandleFunc(name, func(_ http.ResponseWriter, r *http.Request) {
 		matched = true
 		for wildcard, field := range entry.Path {
-			fields[field] = r.PathValue(wildcard)
+			held[wildcard] = r.PathValue(wildcard)
+			if !slices.Contains(served.By.Finds, field) {
+				fields[field] = held[wildcard]
+			}
 		}
 	})
 	mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(entry.Route.Method, target, nil))
 	if !matched {
 		t.Fatalf("the target %s is none of the entry %s", target, name)
+	}
+	address := served.Method + " " + served.Pattern
+	if values, stated := AddressValues[address]; stated {
+		maps.Copy(fields, values(held))
+	}
+	for _, wildcard := range core.PatternWildcards(served.Pattern) {
+		if _, given := fields[wildcard]; !given {
+			t.Fatal(fmt.Sprintf("the Path of the case %s gives no {%s} of %s: state it in a row of testserver.AddressValues", entry.Name, wildcard, address))
+			return Asked{}, nil
+		}
 	}
 	if served.By.Value != "" {
 		fields[served.By.Value] = entry.Name
@@ -166,6 +225,9 @@ func AtCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, tar
 			added.Set(field, value)
 		default:
 			members[field] = value
+			if whole, _ := api.WholeNumberForTest(served.Body, field); whole && api.DigitsAsTextForTest(json.RawMessage(value)) != nil {
+				members[field] = json.Number(value)
+			}
 		}
 	}
 	_, query, _ := strings.Cut(target, "?")
@@ -219,8 +281,10 @@ func withMembers(t testing.TB, name string, body any, members map[string]any) an
 
 // RequireCase fails the test where the words of asked choose another case of served than entry, or
 // none. It judges no choice that reads the store: one that asks for its viewer, and one whose row
-// states Finds, which it looks up. A choice that reads the store in neither of these ways is judged
-// by what it answers here.
+// states Finds, which it looks up. Of such a row it asks that the request sends a field to look up by,
+// since a hidden target and a missing one are asked alike without it. A field that the Path of the case
+// gives is sent in any case, so it counts only where the choice reads no other. A choice that reads the
+// store in neither of these ways is judged by what it answers here.
 func RequireCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) {
 	t.Helper()
 	if fault := caseFault(served, entry, asked); fault != "" {
@@ -228,8 +292,37 @@ func RequireCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry
 	}
 }
 
+// Chooses says that request, of a tour's step at the address of served, is for entry by its words. No
+// walk judges a choice that reads the store, and it says so there too.
+func (request TourRequest) Chooses(t *testing.T, tour *RouteTour, served core.ApiRouteForTest, entry core.CaseEntry) bool {
+	t.Helper()
+	sent := tour.Request(t, served, request, "").URL
+	return (sent.Query().Get("dry_run") == "true") == entry.DryRun && caseFault(served, entry, Asked{served.Method, sent.String(), request.Body}) == ""
+}
+
+// With is request with value in field, where served reads it: in the path, the query or the body.
+func (request TourRequest) With(t *testing.T, served core.ApiRouteForTest, field, value string) TourRequest {
+	t.Helper()
+	declared, err := core.V2QuerySchemaFor(reflect.TypeOf(served.Query))
+	if err != nil {
+		t.Fatalf("read the query of %s %s: %v", served.Method, served.Pattern, err)
+	}
+	if _, parameter := declared.Field(field); core.PatternNames(served.Pattern, field) {
+		request.Path = maps.Clone(request.Path)
+		request.Path[field] = value
+	} else if parameter {
+		query := url.Values{}
+		maps.Copy(query, request.Query)
+		query.Set(field, value)
+		request.Query = query
+	} else {
+		request.Body = withMembers(t, served.Method+" "+served.Pattern, request.Body, map[string]any{field: value})
+	}
+	return request
+}
+
 func caseFault(served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) string {
-	if served.By.Pick == nil || len(served.By.Finds) > 0 {
+	if served.By.Pick == nil {
 		return ""
 	}
 	request := httptest.NewRequest(asked.Method, asked.Target, nil)
@@ -246,8 +339,29 @@ func caseFault(served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) s
 	if encoded, err := json.Marshal(asked.Body); err != nil || json.Unmarshal(encoded, &values) != nil {
 		values = nil
 	}
+	for field, value := range values {
+		if whole, _ := api.WholeNumberForTest(served.Body, field); whole {
+			if digits := api.DigitsAsTextForTest(value); digits != nil {
+				values[field] = digits
+			}
+		}
+	}
 	looked := false
 	sent := core.NewCaseFields(len(values) > 0, values, texts)
+	if len(served.By.Finds) > 0 {
+		given := slices.Collect(maps.Values(entry.Path))
+		by := slices.DeleteFunc(slices.Clone(served.By.Fields), func(field string) bool { return slices.Contains(given, field) })
+		if len(by) == 0 {
+			by = served.By.Fields
+		}
+		for _, field := range given {
+			if slices.Contains(served.By.Finds, field) && !slices.ContainsFunc(by, sent.Has) {
+				return fmt.Sprintf("%s %s sends none of %s, by which %s finds the %s of its case %s: state one in a row of testserver.AddressValues",
+					asked.Method, asked.Target, strings.Join(by, ", "), served.Pattern, field, entry.Name)
+			}
+		}
+		return ""
+	}
 	chosen, err := served.By.Pick(request, sent, func() (model.Viewer, error) {
 		looked = true
 		return model.Viewer{}, errors.New("a walk has no viewer")

@@ -21,10 +21,13 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 	put := func(changes ...func(*native.Transfer)) func(string) {
 		return func(sessionID string) { h.putRecord(sessionID, changes...) }
 	}
-	old, notOld := sessionpath.Answer{Side: sessionpath.Old}, sessionpath.Answer{Side: sessionpath.NotOld}
+	old, notOld := sessionpath.Answer{Side: sessionpath.Old}, sessionpath.Answer{Side: sessionpath.NotOld, Moved: true}
 	unread, saysUnknown := sessionpath.Answer{Lack: sessionpath.LacksRead}, sessionpath.Answer{Lack: sessionpath.LacksSide}
 	noPlace := sessionpath.Answer{Side: sessionpath.Old, NoPlace: true}
-	newSide, deleted := sessionpath.Answer{Side: sessionpath.NotOld, HandedOver: true}, sessionpath.Answer{Side: sessionpath.NotOld, HandedOver: true, Delete: true}
+	back := func(stay uint64) sessionpath.Answer {
+		return sessionpath.Answer{Side: sessionpath.Old, Moved: true, Back: sessionpath.Return{Stay: stay, Start: 41, Log: record("").Log}}
+	}
+	newSide, deleted := sessionpath.Answer{Side: sessionpath.NotOld, Moved: true, HandedOver: true}, sessionpath.Answer{Side: sessionpath.NotOld, Moved: true, HandedOver: true, Delete: true}
 	for sessionID, row := range map[string]struct {
 		put  func(sessionID string)
 		want sessionpath.Answer
@@ -36,13 +39,14 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 		"ses_on_its_way_back":   {put(went(native.SideLegacy, morning)), notOld},
 		"ses_delete":            {put(deletes), deleted},
 		"ses_new_side":          {put(closed, went(native.SideNative, morning)), newSide},
-		"ses_back":              {put(closed, went(native.SideLegacy, morning), kept), old},
-		"ses_back_no_place":     {put(closed, went(native.SideLegacy, morning)), noPlace},
+		"ses_back":              {put(closed, went(native.SideLegacy, morning), kept), sessionpath.Answer{Side: sessionpath.Old, Moved: true}},
+		"ses_back_no_place":     {put(closed, went(native.SideLegacy, morning)), sessionpath.Answer{Side: sessionpath.Old, Moved: true, NoPlace: true}},
 		"ses_given_up":          {put(closed, kept), old},
 		"ses_given_up_no_place": {put(closed), noPlace},
-		"ses_back_from_new":     {put(closed, went(native.SideLegacy, morning), startsOnTheOldSide), unread},
-		"ses_going_back":        {put(func(r *native.Transfer) { r.To = native.SideLegacy }), unread},
-		"ses_moves_again":       {put(went(native.SideNative, morning), afterAWayBack), unread},
+		"ses_back_from_new":     {put(closed, went(native.SideLegacy, morning), startsOnTheOldSide), back(1)},
+		"ses_turned_round":      {put(closed, went(native.SideLegacy, morning), startsOnTheOldSide, func(r *native.Transfer) { r.To, r.Change.Place, r.Change.Continues = native.SideNative, 4, 2 }), back(2)},
+		"ses_going_back":        {put(func(r *native.Transfer) { r.To = native.SideLegacy }), notOld},
+		"ses_moves_again":       {put(went(native.SideNative, morning), afterAWayBack), notOld},
 		"ses_unknown":           {put(func(r *native.Transfer) { *r = native.Transfer{State: native.TransferUnknown, SessionID: r.SessionID} }), saysUnknown},
 		"ses_damaged":           {func(sessionID string) { h.put(sessionID, []byte("{")) }, unread},
 		"ses_wrong_name":        {func(sessionID string) { h.put(sessionID, encoded(t, record("ses_other"))) }, unread},
@@ -57,21 +61,36 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 		if row.want != old {
 			require.Equal(t, row.want, h.Last(sessionID, nil), "%s from memory", sessionID)
 		}
+		require.Equal(t, row.want.Back, h.Returned(sessionID), sessionID)
 	}
+	change, err := h.ReadReturn(h.ctx, "ses_back_from_new")
+	require.NoError(t, err)
+	require.Equal(t, []string{topic}, change.Start.Topics)
+	require.False(t, h.ReturnTellsMore("ses_back_from_new", time.Time{}, time.Time{}), "the record names no loss")
+	h.putRecord("ses_back_from_new", closed, went(native.SideLegacy, morning), startsOnTheOldSide, func(r *native.Transfer) {
+		r.Change.Start.Lost = []native.TransferLoss{{Since: morning}}
+	})
+	h.Ask(h.ctx, "ses_back_from_new", nil)
+	require.True(t, h.ReturnTellsMore("ses_back_from_new", time.Time{}, time.Time{}), "a loss that no letter told of")
+	require.False(t, h.ReturnTellsMore("ses_back_from_new", morning, time.Time{}), "a loss that the letter told of")
+	require.False(t, h.ReturnTellsMore("ses_without_a_record", time.Time{}, time.Time{}))
+	require.False(t, h.ReturnTellsMore("ses_open", time.Time{}, time.Time{}))
+	_, err = h.ReadReturn(h.ctx, "ses_open")
+	require.ErrorIs(t, err, sessionpath.ErrNotReturned)
 	require.NotContains(t, h.log.String(), topic)
 }
 
 func TestAReadWithoutAnAnswer(t *testing.T) {
-	served := sessionpath.Answer{Side: sessionpath.Old}
+	served, notKnown := sessionpath.Answer{Side: sessionpath.Old}, sessionpath.Answer{Lack: sessionpath.LacksRead}
 	unread := sessionpath.Answer{Side: sessionpath.Old, Unread: true}
 	for name, row := range map[string]struct {
 		fails         func(context.Context, string) error
 		bucket        bool
 		first, second sessionpath.Answer
 	}{
-		"the store is down":     {down, true, sessionpath.Answer{}, sessionpath.Answer{}},
-		"the right is missing":  {denied, true, served, sessionpath.Answer{}},
-		"the bucket is missing": {nil, false, served, sessionpath.Answer{}},
+		"the store is down":     {down, true, notKnown, notKnown},
+		"the right is missing":  {denied, true, served, notKnown},
+		"the bucket is missing": {nil, false, served, notKnown},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHub(t)
@@ -95,6 +114,15 @@ func TestAReadWithoutAnAnswer(t *testing.T) {
 			require.Equal(t, unread, h.Ask(h.ctx, session, moved("legacy", 0)))
 		})
 	}
+}
+
+func TestAnAnswerThatStandsFromAnEarlierReadSaysThatNothingWasReadNow(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	h.putRecord(session)
+	require.Equal(t, sessionpath.Answer{Side: sessionpath.NotOld, Moved: true}, h.Ask(h.ctx, session, nil))
+	h.fails(down)
+	require.Equal(t, sessionpath.Answer{Side: sessionpath.NotOld, Lack: sessionpath.LacksRead}, h.Ask(h.ctx, session, nil))
 }
 
 func TestAReadThatHangsEndsAfterTwoSeconds(t *testing.T) {

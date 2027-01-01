@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -137,6 +139,80 @@ func TestAnEditThatChangesMoreThanAWriteIndexesLeavesTheIndexToThePass(t *testin
 			d.editByAgent(t, test.many(blocks))
 			d.requireLeft(t, "the edit that changes much", stood)
 			d.requirePassInBatches(t)
+		})
+	}
+}
+
+// numbers answers the number of each block in the index, and fails where they do not rise in the order of the text.
+func (d *batchedDocument) numbers(t *testing.T, what string) map[string]int32 {
+	t.Helper()
+	d.requireIndexed(t, what)
+	rows, err := d.database.Pool.Query(context.Background(), `select block_id, position from document_blocks where artifact_id = $1`, d.id)
+	if err != nil {
+		t.Fatalf("%s: read the numbers: %v", what, err)
+	}
+	numbers := map[string]int32{}
+	var block string
+	var number int32
+	if _, err := pgx.ForEachRow(rows, []any{&block, &number}, func() error {
+		numbers[block] = number
+		return nil
+	}); err != nil {
+		t.Fatalf("%s: read the numbers: %v", what, err)
+	}
+	last := int32(-1)
+	for place, block := range d.newest().tree.Children {
+		number, indexed := numbers[block.ID()]
+		if !indexed || number <= last {
+			t.Fatalf("%s: block %d of the text has the number %d (in the index: %t) after %d", what, place, number, indexed, last)
+		}
+		last = number
+	}
+	return numbers
+}
+
+func TestAnEditThatMovesMoreBlocksThanAWriteIndexesLeavesTheIndexToThePass(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		blocks int
+		leaves bool
+	}{
+		{"as many as a write moves", 12, false},
+		{"one more", 13, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			d := newLargeDocument(t, "moved", paragraphs(test.blocks, func(index int) string { return fmt.Sprintf("Paragraph %d.", index) }))
+			if _, err := d.database.Pool.Exec(ctx, `
+				update document_blocks b set position = placed.place - 1
+				from (select block_id, row_number() over (order by position) as place from document_blocks where artifact_id = $1) placed
+				where b.artifact_id = $1 and b.block_id = placed.block_id
+			`, d.id); err != nil {
+				t.Fatalf("number the blocks with no gaps: %v", err)
+			}
+			d.numbers(t, "without gaps")
+			stood := d.newest()
+			d.editByAgent(t, model.EditOp{Op: "insert", Before: "start", Markdown: "The first insertion."})
+			owes, err := d.writer.owesBlockIndex(ctx, d.database.Pool, d.id)
+			if err != nil || owes != test.leaves {
+				t.Fatalf("after the first insertion the document owes its index: %t (%v), want %t", owes, err, test.leaves)
+			}
+			if test.leaves {
+				d.requireLeft(t, "the first insertion", stood)
+				if indexed, err := d.run(ctx, time.Minute); err != nil || !indexed {
+					t.Fatalf("the pass answered indexed=%t (%v)", indexed, err)
+				}
+			}
+			before := d.numbers(t, "after the first insertion")
+			d.editByAgent(t, model.EditOp{Op: "insert", Before: "start", Markdown: "The second insertion."})
+			after := d.numbers(t, "after the second insertion")
+			for block, number := range before {
+				if after[block] != number {
+					t.Errorf("the second insertion gave block %s the number %d, and it had %d", block, after[block], number)
+				}
+			}
 		})
 	}
 }

@@ -83,8 +83,8 @@ func (w *armsWorld) search(t *testing.T, target string) string {
 
 func (w *armsWorld) inline(t *testing.T, target string) string {
 	t.Helper()
-	w.served.MeaningArmsInline = true
-	defer func() { w.served.MeaningArmsInline = false }()
+	w.served.Hooks.MeaningArmsInline = true
+	defer func() { w.served.Hooks.MeaningArmsInline = false }()
 	return w.search(t, target)
 }
 
@@ -103,8 +103,8 @@ func (w *armsWorld) warmPool(t *testing.T) {
 func (w *armsWorld) beside(t *testing.T, target string) string {
 	t.Helper()
 	w.warmPool(t)
-	w.served.MeaningConn0OffShared = true
-	defer func() { w.served.MeaningConn0OffShared = false }()
+	w.served.Hooks.MeaningConn0OffShared = true
+	defer func() { w.served.Hooks.MeaningConn0OffShared = false }()
 	return w.search(t, target)
 }
 
@@ -216,7 +216,7 @@ func TestAHideBetweenTheExportAndAHelperChangesNoItem(t *testing.T) {
 				t.Fatalf("before the hide %s answered %s, without the document %s, so the hide changes nothing", target, before, w.document)
 			}
 			var hides int
-			w.served.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) {
+			w.served.Hooks.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) {
 				hides++
 				if _, err := w.database.Pool.Exec(context.Background(),
 					`delete from meaning_vectors where project_key = 'PRAC' and kind = 'document_block' and owner_id = $1`, w.document); err != nil {
@@ -228,7 +228,7 @@ func TestAHideBetweenTheExportAndAHelperChangesNoItem(t *testing.T) {
 				return snapshot, settings
 			}
 			beside := w.beside(t, target)
-			w.served.BeforeMeaningArmsOpen = nil
+			w.served.Hooks.BeforeMeaningArmsOpen = nil
 			if hides != 1 {
 				t.Fatalf("the hide ran %d times, want once", hides)
 			}
@@ -413,7 +413,7 @@ func testColdBudgetDropRecordsTheFullCountAndABoundedSample(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	parameters := searchkit.SearchParameters{Text: "cold queue", Limit: searchkit.SearchDefaultLimit, Clock: fake, Viewer: apitest.EveryProjectViewer}
 	q := searchkit.ServerNewMeaningQueueForTest(served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{searchkit.MeaningVectorIssueArmForTest, searchkit.MeaningVectorAskArmForTest, searchkit.MeaningVectorMessageArmForTest},
-		nil, fake.Now().Add(time.Minute), "", nil)
+		nil, fake.Now().Add(time.Minute), "")
 	(*searchkit.MeaningQueueColdSpentForTest(q)) = searchkit.MeaningColdBudgetForTest
 	refusing := refusingMeaningTx{err: errors.New("the item was sent, want it dropped")}
 	var dropped [][2]string
@@ -488,13 +488,13 @@ func TestItemsAHelperFailsRunOnConn0(t *testing.T) {
 		t.Fatalf("control: conn 0 alone answered %s, without the comment %s and the document %s only the arms find", reference, w.comment, w.document)
 	}
 	var opened atomic.Int64
-	w.served.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) {
+	w.served.Hooks.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) {
 		opened.Add(1)
 		return snapshot, settings + armsFailOnOpen
 	}
 	w.warmPool(t)
 	answer := w.search(t, target)
-	w.served.BeforeMeaningArmsOpen = nil
+	w.served.Hooks.BeforeMeaningArmsOpen = nil
 	if opened.Load() == 0 {
 		t.Error("the search opened no helper, so no item failed on one")
 	}
@@ -515,7 +515,7 @@ func TestAHelperEndedAtTheBoundEndsTheSearchThere(t *testing.T) {
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PBND"}})
 	api.ServerDetachedForTest(w.served).Wait()
 	testserver.EndSearchStatementsAt(t, w.served, armsBoundForTest)
-	w.served.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) { return snapshot, settings + armsSleepOnOpen }
+	w.served.Hooks.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) { return snapshot, settings + armsSleepOnOpen }
 	w.warmPool(t)
 	started := time.Now()
 	response := apitest.ServeSearch(w.handler, apitest.SearchAs(target, "alice", ""))
@@ -547,7 +547,7 @@ func TestAnItemEndsAtTheSearchsBoundAfterAPause(t *testing.T) {
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PRBD"}})
 	api.ServerDetachedForTest(w.served).Wait()
 	testserver.EndSearchStatementsAt(t, w.served, armsBoundForTest)
-	w.served.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) {
+	w.served.Hooks.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) {
 		return snapshot, settings + "; set local lock_timeout = 0; select pg_sleep(" + pause + ")"
 	}
 	release := apitest.HoldMeaningStatements(t, w.database)
@@ -583,7 +583,7 @@ func TestASearchWhoseEmbeddingsAreLockedAnswersWithinItsBound(t *testing.T) {
 			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PLKD"}})
 			api.ServerDetachedForTest(w.served).Wait()
 			testserver.EndSearchStatementsAt(t, w.served, armsBoundForTest)
-			w.served.MeaningArmsInline = row.inline
+			w.served.Hooks.MeaningArmsInline = row.inline
 			release := apitest.HoldMeaningStatements(t, w.database)
 			defer release()
 			w.warmPool(t)
@@ -619,10 +619,10 @@ func TestASearchWhoseEmbeddingFailsAnswersByKeywordWithItsHelpersStarted(t *test
 			}
 			api.ServerDetachedForTest(w.served).Wait()
 			w.warmPool(t)
-			w.served.MeaningConn0OffShared = true
+			w.served.Hooks.MeaningConn0OffShared = true
 			response := apitest.ServeSearch(w.handler, apitest.SearchAs(target, "alice", ""))
 			api.ServerDetachedForTest(w.served).Wait()
-			w.served.MeaningConn0OffShared = false
+			w.served.Hooks.MeaningConn0OffShared = false
 			if !row.fails {
 				if response.Code != http.StatusOK || armsDegraded(t, response) != "" {
 					t.Errorf("control: with the embedding answering the search answered %d %s, want 200 unmarked", response.Code, response.Body.String())
@@ -650,7 +650,7 @@ func TestASearchAndItsHelperOutliveTheirWaitForEachOther(t *testing.T) {
 	reference := w.inline(t, target)
 	(*api.ServerDepsForTest(w.served)).Store = apitest.WithShortIdleBound(t, w.database, nil)
 	var held, ended atomic.Bool
-	w.served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+	w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
 		if core.MeaningItemSeenConnForTest(&seen) == 0 || held.Swap(true) {
 			return nil
 		}
@@ -700,7 +700,7 @@ func TestACancelledItemStatementEndsTheSearchUnlessItsOwnShareRanOut(t *testing.
 		{"the search's bound ran out", t.Context(), 10 * time.Second, true},
 		{"the caller left", ended, time.Second, true},
 	} {
-		q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{}, nil, nil, time.Now().Add(time.Minute), "test", nil)
+		q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{}, nil, nil, time.Now().Add(time.Minute), "test")
 		(*searchkit.MeaningQueueRunningForTest(q)) = 1
 		item := searchkit.NewMeaningItemForTest(searchkit.MeaningItemFieldsForTest{
 			Kind: searchkit.MeaningWalkItemForTest, Arm: searchkit.MeaningVectorIssueArmForTest, Project: "SHARE", Cold: true})

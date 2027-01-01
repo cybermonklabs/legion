@@ -206,6 +206,7 @@ func Rank() int { return core.Rank(core.Hit{N: 1}) }
 	}
 
 	root := p.apiDir()
+	writeCensusFixture(t, root, censusFixtureFile, "")
 	output, err := rw.prepare(root)
 	if err != nil {
 		t.Fatalf("prepare rewritten packages: %v", err)

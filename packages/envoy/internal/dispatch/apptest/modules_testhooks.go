@@ -31,6 +31,13 @@ var hookedRegistries = sync.OnceValue(func() core.RouteRegistriesForTest {
 	return testserver.RegistriesWithRows(testserver.MadeUpCases()...)
 })
 
+// WithRows mounts a server as RegisterModules does, with the test hooks and rows beside the routes of
+// its table, and is that table too.
+func WithRows(rows ...func(*core.Server) core.RouteRow) (testserver.RegisterServer, []core.ApiRouteForTest) {
+	registries := testserver.RegistriesWithRows(slices.Concat(testserver.MadeUpCases(), rows)...)
+	return app.MountTableForTest(registries), tableOf(composedOf(app.ModulesForTest(registries), true))
+}
+
 func modules(hooks bool) []app.Module {
 	if !hooks {
 		return app.Modules()
@@ -38,8 +45,10 @@ func modules(hooks bool) []app.Module {
 	return app.ModulesForTest(hookedRegistries())
 }
 
-func composedOver(hooks bool) []app.ComposedRoute {
-	composed, faults := app.Compose(modules(hooks), core.Deps{TestHooks: testHooks(hooks)})
+func composedOver(hooks bool) []app.ComposedRoute { return composedOf(modules(hooks), hooks) }
+
+func composedOf(modules []app.Module, hooks bool) []app.ComposedRoute {
+	composed, faults := app.Compose(modules, core.Deps{TestHooks: core.TestHooks{Enabled: hooks}})
 	if len(faults) > 0 {
 		panic("the composition refused the module list: " + strings.Join(faults, "; "))
 	}
@@ -58,8 +67,9 @@ func Composed(hooks bool) []core.Route {
 
 // Table binds its routes to no server: a walk that runs a route's own handler takes
 // testserver.ServedRoutes in its place.
-func Table(hooks bool) []core.ApiRouteForTest {
-	composed := composedOver(hooks)
+func Table(hooks bool) []core.ApiRouteForTest { return tableOf(composedOver(hooks)) }
+
+func tableOf(composed []app.ComposedRoute) []core.ApiRouteForTest {
 	routes := make([]core.ApiRouteForTest, len(composed))
 	for index, route := range composed {
 		routes[index] = route.Route.Route
@@ -72,7 +82,7 @@ func Table(hooks bool) []core.ApiRouteForTest {
 // does not hold.
 func ReadOnlyTable() []core.ApiRouteForTest {
 	own := map[string]int{}
-	for index, route := range api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: testHooks(true)}})) {
+	for index, route := range api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})) {
 		own[RouteName(route)] = index
 	}
 	position := func(route core.ApiRouteForTest) int {

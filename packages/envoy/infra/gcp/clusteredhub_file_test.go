@@ -4,8 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -13,15 +12,11 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/internals"
 	"github.com/stretchr/testify/require"
-	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/natsproof"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -38,10 +33,8 @@ func hubWithAccounts() *gcp.ClusteredNatsHubArgs {
 }
 
 func onGkeCluster(args *gcp.ClusteredNatsHubArgs, endpoint, ca string) *gcp.ClusteredNatsHubArgs {
-	args.Kubeconfig = nil
-	args.GkeCluster = &gcp.ClusteredHubGkeClusterArgs{
-		Endpoint: pulumi.String(endpoint), ClusterCaCertificate: pulumi.ToSecret(pulumi.String(ca)).(pulumi.StringOutput), Name: pulumi.String(exampleGkeName),
-	}
+	gke := clusteredGkeArgs(pulumi.String(endpoint), pulumi.ToSecret(pulumi.String(ca)).(pulumi.StringOutput), pulumi.String(exampleGkeName))
+	args.Kubeconfig, args.GkeCluster = nil, gke.GkeCluster
 	return args
 }
 
@@ -66,8 +59,7 @@ func TestHubFileWithAccountsStandsInAConfigMapOfItsOwn(t *testing.T) {
 
 	m, err := runClustered(t, "envoy-nats", args, nil)
 	require.NoError(t, err)
-	file := m.One(t, configMapType)
-	require.Equal(t, hubFileResource, file.Name)
+	file := m.Named(t, configMapType, hubFileResource)
 	require.Equal(t, map[string]any{
 		"apiVersion": "v1", "kind": "ConfigMap", "immutable": true,
 		"metadata": map[string]any{"name": name, "namespace": "envoy"},
@@ -125,49 +117,19 @@ func TestHubFileWithoutAccountsStaysInTheChartsConfigMap(t *testing.T) {
 	args.LoginLevel = &level
 	m, err := runClustered(t, "envoy-nats", args, nil)
 	require.NoError(t, err)
-	require.NotContains(t, m.Types(), configMapType)
+	require.Equal(t, recoverySwitchName, m.One(t, configMapType).Name)
 	m.One(t, kubernetesProviderType)
 	values := chartValues(t, m)
-	require.Equal(t, map[string]any{"merge": map[string]any{"data": map[string]any{"auth.conf": resolvedAuthConf(t, args)}}}, values["configMap"])
-	require.NotContains(t, values["podTemplate"], "patch")
+	data := dig(t, values, "configMap", "merge", "data").(map[string]any)
+	require.ElementsMatch(t, []string{"auth.conf", "recovery.conf"}, slices.Collect(maps.Keys(data)))
+	require.Equal(t, resolvedAuthConf(t, args), data["auth.conf"])
+	require.Equal(t, []any{recoverySwitchVolume}, dig(t, values, "podTemplate", "patch"))
 	require.NotContains(t, values["container"], "patch")
 }
 
-// The chart's own ConfigMap keeps its data from the first file with accounts on: a server whose pod was
-// made before still reads it there. The setting ends that. Pulumi deletes the object in no case.
-func TestHubFileLeavesTheSharedConfigMapAsItIs(t *testing.T) {
-	t.Parallel()
-	dropped := hubWithAccounts()
-	dropped.DropSharedAuthConf = true
-	for _, row := range []struct {
-		name   string
-		args   *gcp.ClusteredNatsHubArgs
-		ignore []string
-	}{
-		{"without accounts", accountLayoutArgs(), []string{"metadata.labels.example"}},
-		{"with accounts", hubWithAccounts(), []string{"metadata.labels.example", "data"}},
-		{"with accounts and the setting", dropped, []string{"metadata.labels.example"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			transform, err := gcp.ClusteredHubChartTransformOf(row.args)
-			require.NoError(t, err)
-			given := []string{"metadata.labels.example"}
-			got := transform(context.Background(), &pulumi.ResourceTransformArgs{
-				Custom: true, Type: configMapType, Name: "envoy-nats:envoy/envoy-nats-config",
-				Props: pulumi.Map{"metadata": pulumi.Map{"name": pulumi.String("envoy-nats-config")}, "data": pulumi.Map{"nats.conf": pulumi.String("")}},
-				Opts:  pulumi.ResourceOptions{IgnoreChanges: given},
-			})
-			require.NotNil(t, got)
-			require.Equal(t, row.ignore, got.Opts.IgnoreChanges)
-			require.True(t, got.Opts.RetainOnDelete)
-			require.Equal(t, []string{"metadata.labels.example"}, given)
-		})
-	}
-}
-
-// Kubernetes takes 1 MiB in one ConfigMap, over all its values together. One byte more fails while the
-// component is built, so in a preview, and the error names both sizes.
+// Kubernetes takes 1 MiB in one ConfigMap, over all its values together, so the recovery file counts with
+// the files it stands beside. One byte more fails while the component is built, so in a preview, and the
+// error names both sizes.
 func TestHubFileOverTheLimitIsRefused(t *testing.T) {
 	t.Parallel()
 	padded := func(text string, size int) string { return text + "#" + strings.Repeat("x", size-len(text)-1) }
@@ -186,7 +148,7 @@ func TestHubFileOverTheLimitIsRefused(t *testing.T) {
 	_, err = gcp.ResolveClusteredNatsHub(large)
 	require.ErrorContains(t, err, "at most 1048576", "the component asks before it makes anything")
 
-	const natsConf = "server_name: $SERVER_NAME\ninclude auth.conf;\n"
+	const natsConf, recoveryConf = "server_name: $SERVER_NAME\ninclude auth.conf;\n", "port: 4322\n"
 	transform := gcp.ClusteredHubChartTransform("envoy-nats")
 	for _, row := range []struct {
 		name string
@@ -197,8 +159,9 @@ func TestHubFileOverTheLimitIsRefused(t *testing.T) {
 			require.NoError(t, newMocks().Run(func(ctx *pulumi.Context) error {
 				got := transform(context.Background(), &pulumi.ResourceTransformArgs{
 					Custom: true, Type: configMapType, Name: "envoy-nats:envoy/envoy-nats-config",
-					Props: pulumi.Map{"metadata": pulumi.Map{"name": pulumi.String("envoy-nats-config")}, "data": pulumi.Map{
-						"nats.conf": pulumi.String(natsConf), "auth.conf": pulumi.String(padded("max_closed_clients: 10000\n", row.size-len(natsConf))),
+					Props: pulumi.Map{"data": pulumi.Map{
+						"nats.conf": pulumi.String(natsConf), "recovery.conf": pulumi.String(recoveryConf),
+						"auth.conf": pulumi.String(padded("max_closed_clients: 10000\n", row.size-len(natsConf)-len(recoveryConf))),
 					}},
 				})
 				_, err := internals.UnsafeAwaitOutput(ctx.Context(), pulumi.ToOutput(got.Props["data"]))
@@ -260,211 +223,4 @@ func TestHubFileWithTheGlobalAccountNeedsAnImageThatTakesIt(t *testing.T) {
 			require.ErrorContains(t, err, "list the digest in natsversion")
 		})
 	}
-}
-
-const noAnswer = -1
-
-type hubObjects struct {
-	mounts string
-	shared map[string]string
-	file   string
-	proofs map[string]string
-	status map[string]int
-	roll   func(*appsv1.StatefulSetStatus)
-}
-
-func (h hubObjects) kubeconfig(t *testing.T) string {
-	t.Helper()
-	objects := map[string]any{}
-	configMap := func(name string, data map[string]string) {
-		if data != nil {
-			objects["/api/v1/namespaces/envoy/configmaps/"+name] = corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "envoy"}, Data: data}
-		}
-	}
-	configMap("envoy-nats-config", h.shared)
-	configMap(natsproof.ProofsConfigMap, h.proofs)
-	volume, source := "config", corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: h.mounts}}}
-	annotations := map[string]string{}
-	if h.mounts != "envoy-nats-config" {
-		configMap(h.mounts, map[string]string{"auth.conf": h.file})
-		annotations["example.org/nats-conf"] = "include auth.conf;\n"
-		volume, source = hubfile.OwnVolume, corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{
-			{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: h.mounts}}},
-			{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{{Path: "nats.conf", FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['example.org/nats-conf']"}}}}},
-		}}}
-	}
-	servers := int32(3)
-	status := appsv1.StatefulSetStatus{ObservedGeneration: 4, Replicas: servers, ReadyReplicas: servers, UpdatedReplicas: servers, CurrentRevision: "envoy-nats-now", UpdateRevision: "envoy-nats-now"}
-	if h.roll != nil {
-		h.roll(&status)
-	}
-	objects["/apis/apps/v1/namespaces/envoy/statefulsets/envoy-nats"] = appsv1.StatefulSet{
-		TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "StatefulSet"}, ObjectMeta: metav1.ObjectMeta{Name: "envoy-nats", Namespace: "envoy", Generation: 4},
-		Spec:   appsv1.StatefulSetSpec{Replicas: &servers, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: annotations}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: volume, VolumeSource: source}}}}},
-		Status: status,
-	}
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch status := h.status[r.URL.Path]; status {
-		case 0:
-		case noAnswer:
-			connection, _, err := http.NewResponseController(w).Hijack()
-			if err != nil {
-				panic(err)
-			}
-			_, _ = connection.Write([]byte("no answer\r\n\r\n"))
-			_ = connection.Close()
-			return
-		default:
-			http.Error(w, "example refusal", status)
-			return
-		}
-		object, held := objects[r.URL.Path]
-		if !held {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: "Failure", Reason: metav1.StatusReasonNotFound, Code: http.StatusNotFound})
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(object)
-	}))
-	t.Cleanup(api.Close)
-	return fmt.Sprintf(`{"apiVersion": "v1", "kind": "Config", "current-context": "hub", "contexts": [{"name": "hub", "context": {"cluster": "hub", "user": "hub"}}],
-		"clusters": [{"name": "hub", "cluster": {"server": %q}}], "users": [{"name": "hub", "user": {"token": "example-token"}}]}`, api.URL)
-}
-
-func TestHubFileStaysWhereTheCommandOfGkeClusterIsNotInstalled(t *testing.T) {
-	// Not parallel: t.Setenv.
-	t.Setenv("PATH", t.TempDir())
-	for _, preview := range []bool{true, false} {
-		t.Run(fmt.Sprintf("preview-%t", preview), func(t *testing.T) {
-			args := onGkeCluster(hubWithAccounts(), "127.0.0.1", pemBase64(newGkeCA(t).cert))
-			args.DropSharedAuthConf = true
-			m := newMocks()
-			m.Preview = preview
-			err := m.Run(func(ctx *pulumi.Context) error {
-				_, err := gcp.NewClusteredNatsHub(ctx, "envoy-nats", args)
-				return err
-			})
-			require.ErrorContains(t, err, "dropSharedAuthConf: auth.conf stays in the ConfigMap envoy/envoy-nats-config: it could not be read")
-			require.ErrorContains(t, err, "gke-gcloud-auth-plugin")
-			require.NotContains(t, m.Types(), kubernetesProviderType)
-		})
-	}
-}
-
-// The setting takes auth.conf out of the chart's own ConfigMap, where a server whose pod was made before
-// the roll still looks for it. So the deploy that takes it out needs the proof that every server runs the
-// accounts of the file of now, and a StatefulSet whose every server has the pod template of now: a file can
-// come back, and the proof of its earlier roll with it. It is refused in a preview and in an update, and
-// changes nothing then.
-// Once the text is gone, no later deploy asks again. Where the deploy keeps the file, it needs to read only
-// objects whose names never change.
-func TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne(t *testing.T) {
-	t.Parallel()
-	text := resolvedAuthConf(t, hubWithAccounts())
-	name, err := hubfile.ConfigMapName("envoy-nats", []byte(text))
-	require.NoError(t, err)
-	digest, err := natslayout.DeclaredGraphDigestOf([]byte(text))
-	require.NoError(t, err)
-	next := hubWithAccounts()
-	next.AccountLayout = string(natslayout.StepContainment)
-	next.Users = slices.DeleteFunc(next.Users, func(u gcp.NATSUserArgs) bool { return u.Name == "example-operator" })
-	another := resolvedAuthConf(t, next)
-	anotherName, err := hubfile.ConfigMapName("envoy-nats", []byte(another))
-	require.NoError(t, err)
-	anotherDigest, err := natslayout.DeclaredGraphDigestOf([]byte(another))
-	require.NoError(t, err)
-	require.NotEqual(t, digest, anotherDigest)
-	sameAccounts := hubWithAccounts()
-	sameAccounts.Users[1].Permissions.Publish.Allow = append(sameAccounts.Users[1].Permissions.Publish.Allow, "example.later")
-	later := resolvedAuthConf(t, sameAccounts)
-	laterName, err := hubfile.ConfigMapName("envoy-nats", []byte(later))
-	require.NoError(t, err)
-	require.NotEqual(t, name, laterName)
-	laterDigest, err := natslayout.DeclaredGraphDigestOf([]byte(later))
-	require.NoError(t, err)
-	require.Equal(t, digest, laterDigest)
-	heldAfterOne := func(status *appsv1.StatefulSetStatus) {
-		status.UpdatedReplicas, status.CurrentRevision = 1, "envoy-nats-before"
-	}
-	flat := resolvedAuthConf(t, accountLayoutArgs())
-	flatDigest, err := natslayout.DeclaredGraphDigestOf([]byte(flat))
-	require.NoError(t, err)
-	shared := map[string]string{"nats.conf": "include auth.conf;\n", "auth.conf": flat}
-	const noComparison = "the comparison of every server's accounts with the hub's file has not passed"
-	for _, row := range []struct {
-		name    string
-		objects hubObjects
-		refused string
-	}{
-		{"every server is shown to run the file of now", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}}, ""},
-		{"the key is missing", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout-run": "example"}}, noComparison},
-		{"the ConfigMap of the key is missing", hubObjects{mounts: name, shared: shared, file: text}, noComparison},
-		{"the key is of another file", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": flatDigest}}, "was with another file"},
-		{"the deploy changes the file too", hubObjects{mounts: anotherName, shared: shared, file: another, proofs: map[string]string{"layout": anotherDigest}}, ""},
-		{"the key is of the file that the deploy brings", hubObjects{mounts: anotherName, shared: shared, file: another, proofs: map[string]string{"layout": digest}}, "was with another file"},
-		{"the servers are still told to read the old place", hubObjects{mounts: "envoy-nats-config", shared: shared, proofs: map[string]string{"layout": flatDigest}}, "the StatefulSet still tells the servers to read it there"},
-		{"a file that was proven comes back and is held after one server", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, roll: heldAfterOne}, "2 of 3 servers do not have the StatefulSet's pod template of now"},
-		{"another file with the proven accounts is held after one server", hubObjects{mounts: laterName, shared: shared, file: later, proofs: map[string]string{"layout": digest}, roll: heldAfterOne}, "2 of 3 servers do not have the StatefulSet's pod template of now"},
-		{"one server still has the template of a roll that went back", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, roll: func(status *appsv1.StatefulSetStatus) { status.UpdatedReplicas = 2 }}, "1 of 3 servers do not have"},
-		{"a server beyond the declared ones still has a pod", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, roll: func(status *appsv1.StatefulSetStatus) { status.Replicas = 4 }}, "1 of 4 servers do not have"},
-		{"a declared server has no pod", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, roll: func(status *appsv1.StatefulSetStatus) {
-			status.Replicas, status.ReadyReplicas, status.UpdatedReplicas = 2, 2, 2
-		}}, "1 of 3 servers do not have"},
-		{"a server that restarts can get the template from before", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, roll: func(status *appsv1.StatefulSetStatus) { status.CurrentRevision = "envoy-nats-before" }}, "the roll of the StatefulSet has not ended"},
-		{"the controller has not observed the last change", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, roll: func(status *appsv1.StatefulSetStatus) { status.ObservedGeneration = 3 }}, "has not observed its last change"},
-		{"there is no StatefulSet", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, status: map[string]int{"/apis/apps/v1/namespaces/envoy/statefulsets/envoy-nats": http.StatusNotFound}}, "the StatefulSet could not be read"},
-		{"the StatefulSet cannot be read", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, status: map[string]int{"/apis/apps/v1/namespaces/envoy/statefulsets/envoy-nats": http.StatusForbidden}}, "the StatefulSet could not be read"},
-		{"the text is gone already and the key is missing", hubObjects{mounts: name, shared: map[string]string{"nats.conf": "include auth.conf;\n"}, file: text}, ""},
-		{"a new hub", hubObjects{mounts: name, file: text}, ""},
-		{"the old place cannot be read", hubObjects{mounts: name, shared: shared, file: text, status: map[string]int{"/api/v1/namespaces/envoy/configmaps/envoy-nats-config": http.StatusForbidden}}, "could not be read"},
-		{"the key cannot be read", hubObjects{mounts: name, shared: shared, file: text, status: map[string]int{"/api/v1/namespaces/envoy/configmaps/envoy-deny-proofs": http.StatusForbidden}}, "could not be read"},
-		{"the old place gives no answer", hubObjects{mounts: name, shared: shared, file: text, status: map[string]int{"/api/v1/namespaces/envoy/configmaps/envoy-nats-config": noAnswer}}, "it could not be read"},
-		{"the StatefulSet gives no answer", hubObjects{mounts: name, shared: shared, file: text, status: map[string]int{"/apis/apps/v1/namespaces/envoy/statefulsets/envoy-nats": noAnswer}}, "the StatefulSet could not be read"},
-		{"the key gives no answer", hubObjects{mounts: name, shared: shared, file: text, status: map[string]int{"/api/v1/namespaces/envoy/configmaps/envoy-deny-proofs": noAnswer}}, "the ConfigMap envoy-deny-proofs could not be read"},
-		{"the file of now is the one that the deploy brings, and cannot be read", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, status: map[string]int{"/api/v1/namespaces/envoy/configmaps/" + name: http.StatusForbidden}}, ""},
-		{"the file of now is another one, and cannot be read", hubObjects{mounts: anotherName, shared: shared, file: another, proofs: map[string]string{"layout": anotherDigest}, status: map[string]int{"/api/v1/namespaces/envoy/configmaps/" + anotherName: http.StatusForbidden}}, anotherName},
-	} {
-		for _, preview := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/preview-%t", row.name, preview), func(t *testing.T) {
-				t.Parallel()
-				args := hubWithAccounts()
-				args.DropSharedAuthConf = true
-				args.Kubeconfig = pulumi.String(row.objects.kubeconfig(t))
-				m := newMocks()
-				m.Preview = preview
-				err := m.Run(func(ctx *pulumi.Context) error {
-					_, err := gcp.NewClusteredNatsHub(ctx, "envoy-nats", args)
-					return err
-				})
-				if row.refused == "" {
-					require.NoError(t, err)
-					m.One(t, chartType)
-					return
-				}
-				require.ErrorContains(t, err, "dropSharedAuthConf: auth.conf stays in the ConfigMap envoy/envoy-nats-config")
-				require.ErrorContains(t, err, row.refused)
-				require.NotContains(t, err.Error(), "127.0.0.1")
-				for _, typ := range m.Types() {
-					require.False(t, strings.HasPrefix(typ, "kubernetes:"), "a refused deploy registers no object, and it registered a %s", typ)
-				}
-			})
-		}
-	}
-
-	t.Run("a hub without accounts", func(t *testing.T) {
-		t.Parallel()
-		args := accountLayoutArgs()
-		args.DropSharedAuthConf = true
-		_, err := gcp.ResolveClusteredNatsHub(args)
-		requireInputError(t, err, "dropSharedAuthConf")
-		require.ErrorContains(t, err, "without accounts")
-	})
-	t.Run("a hub that does not set it", func(t *testing.T) {
-		t.Parallel()
-		m, err := runClustered(t, "envoy-nats", hubWithAccounts(), nil)
-		require.NoError(t, err, "the component reads no cluster")
-		m.One(t, chartType)
-	})
 }

@@ -1,12 +1,18 @@
 package documents
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -76,9 +82,18 @@ func (s *Server) listArtifactsOfProject(w http.ResponseWriter, r *http.Request) 
 func (s *Server) listArtifactsOfAgent(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[agentListedArtifactsQuery](r)
 	filters := artifactFilters{page: core.PageQuery{Limit: query.Limit}, slug: query.Slug}
-	if list, ok := s.agentArtifacts(w, r, filters); ok {
+	if list, ok := s.agentArtifacts(w, r, filters, agentNamed); ok {
 		s.answerArtifacts(w, r, list, filters)
 	}
+}
+
+func agentNamed(r *http.Request) (string, error) {
+	session, err := core.RequestSessionID(r)
+	if err != nil {
+		return "", core.InputErrorf("agent", apicode.InvalidInput,
+			"agent=%q is not a session id: one is not empty and holds no /, ?, #, whitespace, control character or <>\"'`[]|", r.PathValue("session_id"))
+	}
+	return session, nil
 }
 
 const namedArtifactsMax = 256
@@ -105,19 +120,23 @@ func (s *Server) listArtifactsNamed(w http.ResponseWriter, r *http.Request) {
 
 func namedArtifactIDs(named []string, limit int) ([]string, error) {
 	if slices.Contains(named, "") {
-		return nil, core.InputErrorf("ids", apicode.InvalidQuery, "ids holds an empty id: it takes the ids of artifacts, with a comma between two")
+		return nil, core.InputErrorf("ids", apicode.InvalidInput, "ids holds an empty id: it takes the ids of artifacts, with a comma between two")
 	}
 	if len(named) > namedArtifactsMax {
 		return nil, apiform.CountExceeded(apicode.CapExceeded, "ids", len(named), namedArtifactsMax)
 	}
 	ids := make([]string, 0, len(named))
 	for _, name := range named {
-		if id, err := core.ParseArtifactID(name); err == nil && !slices.Contains(ids, id) {
+		id, err := core.ParseArtifactID(name)
+		if err != nil {
+			return nil, core.InputErrorf("ids", apicode.InvalidInput, "ids holds %q, which is no artifact id: it takes the ids of artifacts, with a comma and no space between two", name)
+		}
+		if !slices.Contains(ids, id) {
 			ids = append(ids, id)
 		}
 	}
 	if limit > 0 && len(ids) > limit {
-		return nil, core.InputErrorf("ids", apicode.InvalidQuery, "ids names %d artifacts and limit holds %d: name fewer, or send a larger limit where there is one", len(ids), limit)
+		return nil, apiform.CountExceeded(apicode.CapExceeded, "ids", len(ids), limit)
 	}
 	return ids, nil
 }
@@ -126,4 +145,37 @@ func (s *Server) answerArtifacts(w http.ResponseWriter, r *http.Request, list Ar
 	if items, total, ok := s.listedArtifacts(w, r, list, filters.page, filters.include); ok {
 		routing.WriteJSON(w, http.StatusOK, ArtifactsV2{Items: items, Total: total})
 	}
+}
+
+var seenContentsStatement = `
+	with document_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
+	select a.id::text from document_visibility, artifacts a
+	where a.id = any($1::uuid[]) and ` + access.DocumentClause("a", "document_visibility.arg")
+
+func (s *Server) withSeenContents(ctx context.Context, items []documentkit.ArtifactV2) ([]documentkit.ArtifactV2, error) {
+	var texts []string
+	for _, item := range items {
+		if item.CarriesContents() {
+			texts = append(texts, item.ID)
+		}
+	}
+	if len(texts) == 0 {
+		return items, nil
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	credential, err := core.CredentialArgumentIn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.Deps.Store.Pool.Query(asof.WithoutCut(ctx), seenContentsStatement, texts, credential)
+	if err != nil {
+		return nil, fmt.Errorf("read which listed documents the caller sees: %w", err)
+	}
+	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which listed documents the caller sees: %w", err)
+	}
+	return slices.DeleteFunc(items, func(item documentkit.ArtifactV2) bool {
+		return slices.Contains(texts, item.ID) && !slices.Contains(seen, item.ID)
+	}), nil
 }

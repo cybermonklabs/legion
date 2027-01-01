@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -5,10 +7,6 @@ import (
 	"slices"
 	"strings"
 )
-
-const viewerAbsent = "nullif(current_setting('dispatch.viewer_open', true), '') is null"
-
-var recipientDecisionColumns = []RowSecurityColumn{{"recipient_person", "text"}, {"recipient_decided", "text"}}
 
 func recordsRecipientDecision(table RowSecurityTable, column string) bool {
 	return table.Recipient != "" && (column == "recipient_project" ||

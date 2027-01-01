@@ -53,14 +53,6 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 	t.Parallel()
 	rig := newInventoryRig(t)
 	rows := rig.Rows()
-	exempt := map[string]string{
-		"POST /api/v1/comments/{id}/reply": "a session's reply to a mention: its target names the attempt it answers, " +
-			"and it opens no attempt and makes no delivery",
-		"POST /api/v2/comments/{id}/replies": "a session's reply to a mention: its target names the attempt it answers, " +
-			"and it opens no attempt and makes no delivery",
-		"POST /api/v2/issues/{key}/notice-comments": "a daemon's notice comment: mentions is declared only to refuse it, " +
-			"and the route escapes every party reference in the body so it opens no attempt and makes no delivery",
-	}
 	selected := deliveryWriteRoutes()
 	covered := map[string][]string{}
 	for _, row := range rows {
@@ -69,7 +61,7 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 		}
 	}
 	for _, route := range slices.Sorted(maps.Keys(selected)) {
-		if _, exempted := exempt[route]; len(covered[route]) == 0 && !exempted {
+		if _, exempted := deliveryExemptions[route]; len(covered[route]) == 0 && !exempted {
 			t.Errorf("%s makes a delivery (%s) and is neither a row of this test nor an exemption with its reason", route, selected[route])
 		}
 	}
@@ -78,9 +70,9 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 			t.Errorf("the rows %q name %s, which the predicate does not select as a write that makes a delivery", covered[route], route)
 		}
 	}
-	for _, route := range slices.Sorted(maps.Keys(exempt)) {
+	for _, route := range slices.Sorted(maps.Keys(deliveryExemptions)) {
 		if _, ok := selected[route]; !ok {
-			t.Errorf("%s is exempt (%s), and the predicate does not select it", route, exempt[route])
+			t.Errorf("%s is exempt (%s), and the predicate does not select it", route, deliveryExemptions[route])
 		}
 	}
 	for _, row := range rows {
@@ -91,9 +83,14 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 	}
 }
 
+var deliveryExemptions = map[string]string{
+	"POST /api/v1/comments/{id}/reply": "a session's reply to a mention: its target names the attempt it answers, " +
+		"and it opens no attempt and makes no delivery",
+}
+
 var deliveryRetryRoutes = []string{
-	"POST /api/v1/comments/{id}/deliveries", "POST /api/v2/comments/{id}/deliveries",
-	"POST /api/v1/messages/{id}/deliveries", "POST /api/v2/messages/{id}/deliveries",
+	"POST /api/v1/comments/{id}/deliveries",
+	"POST /api/v1/messages/{id}/deliveries",
 }
 
 func deliveryWriteRoutes() map[string]string {
@@ -346,6 +343,10 @@ func addresseeOf(target string) string {
 }
 
 func (rig *inventoryRig) Rows() []inventoryRow {
+	return apitest.JoinRows("deliveryIntentRows", func(row inventoryRow) string { return row.name }, rig.versionRows("v1"), apitest.RowsFor(&deliveryIntentRowsByModule, rig)...)
+}
+
+func (rig *inventoryRig) versionRows(version string) []inventoryRow {
 	issueOwner, documentOwner := "issue:"+rig.issue, "artifact:"+rig.document
 	var rows []inventoryRow
 	for _, owner := range []struct {
@@ -354,47 +355,41 @@ func (rig *inventoryRig) Rows() []inventoryRow {
 		{"an issue", "/issues/{key}/comments", "/issues/" + rig.issue + "/comments", issueOwner},
 		{"a document", "/artifacts/{id}/comments", "/artifacts/" + rig.document + "/comments", documentOwner},
 	} {
-		for _, version := range []string{"v1", "v2"} {
-			for _, target := range []string{"session:s-alpha", "role:r-alpha"} {
-				rows = append(rows, inventoryRow{
-					name:    fmt.Sprintf("a comment on %s mentioning %s (%s)", owner.name, target, version),
-					routes:  []string{"POST /api/" + version + owner.pattern},
-					prepare: rig.CommentCreate("/api/"+version+owner.path, target, owner.owner),
-					status:  http.StatusCreated,
-				})
-			}
+		for _, target := range []string{"session:s-alpha", "role:r-alpha"} {
+			rows = append(rows, inventoryRow{
+				name:    fmt.Sprintf("a comment on %s mentioning %s (%s)", owner.name, target, version),
+				routes:  []string{"POST /api/" + version + owner.pattern},
+				prepare: rig.CommentCreate("/api/"+version+owner.path, target, owner.owner),
+				status:  http.StatusCreated,
+			})
 		}
 	}
-	for _, version := range []string{"v1", "v2"} {
-		rows = append(rows,
-			inventoryRow{
-				name: "the edit of a comment that adds a mention (" + version + ")", routes: []string{"PATCH /api/" + version + "/comments/{id}"},
-				prepare: rig.commentEdit(version), status: http.StatusOK,
-			},
-			inventoryRow{
-				name: "a message to a session on the agents route (" + version + ")", routes: []string{"POST /api/" + version + "/agents/{session_id}/messages"},
-				prepare: rig.agentMessage(version), status: http.StatusCreated,
-			},
-			inventoryRow{
-				name: "a message to a role on the issue route (" + version + ")", routes: []string{"POST /api/" + version + "/issues/{key}/messages"},
-				prepare: rig.roleMessage(version), status: http.StatusCreated,
-			},
-			inventoryRow{
-				name: "a broadcast to two sessions (" + version + ")", routes: []string{"POST /api/" + version + "/broadcasts"},
-				prepare: rig.broadcast(version), status: http.StatusCreated, broadcast: true,
-			},
-			inventoryRow{
-				name: "a Retry of a mention (" + version + ")", routes: []string{"POST /api/" + version + "/comments/{id}/deliveries"},
-				prepare: rig.mentionRetry(version), status: http.StatusCreated,
-			},
-			inventoryRow{
-				name: "a Retry of a message (" + version + ")", routes: []string{"POST /api/" + version + "/messages/{id}/deliveries"},
-				prepare: rig.messageRetry(version), status: http.StatusCreated,
-			},
-		)
-	}
+	rows = append(rows,
+		inventoryRow{
+			name: "the edit of a comment that adds a mention (" + version + ")", routes: []string{"PATCH /api/" + version + "/comments/{id}"},
+			prepare: rig.commentEdit(version), status: http.StatusOK,
+		},
+		inventoryRow{
+			name: "a message to a session on the agents route (" + version + ")", routes: []string{"POST /api/" + version + "/agents/{session_id}/messages"},
+			prepare: rig.agentMessage(version), status: http.StatusCreated,
+		},
+		inventoryRow{
+			name: "a message to a role on the issue route (" + version + ")", routes: []string{"POST /api/" + version + "/issues/{key}/messages"},
+			prepare: rig.roleMessage(version), status: http.StatusCreated,
+		},
+		inventoryRow{
+			name: "a Retry of a mention (" + version + ")", routes: []string{"POST /api/" + version + "/comments/{id}/deliveries"},
+			prepare: rig.mentionRetry(version), status: http.StatusCreated,
+		},
+		inventoryRow{
+			name: "a Retry of a message (" + version + ")", routes: []string{"POST /api/" + version + "/messages/{id}/deliveries"},
+			prepare: rig.messageRetry(version), status: http.StatusCreated,
+		},
+	)
 	return rows
 }
+
+var deliveryIntentRowsByModule apitest.ModuleRows[func(rig *inventoryRig) []inventoryRow]
 
 func inventoryBody(what string) string {
 	return what + " (" + uuid.NewString() + ")"
@@ -498,30 +493,28 @@ type broadcastAnswer struct {
 	} `json:"recipients"`
 }
 
-func (rig *inventoryRig) broadcast(version string) func(*testing.T) inventoryWrite {
-	return func(t *testing.T) inventoryWrite {
-		body := inventoryBody("An inventory broadcast")
-		return inventoryWrite{
-			send: func() *httptest.ResponseRecorder {
-				return apitest.KeyedRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/broadcasts",
-					map[string]any{"body": body, "delivery": "steer", "session_ids": []string{"s-alpha", "s-beta"}}, "alice", uuid.NewString())
-			},
-			expect: func(t *testing.T, response *httptest.ResponseRecorder) inventoryExpectation {
-				if response.Code != http.StatusCreated {
-					t.Fatalf("the broadcast's create: status=%d body=%s, want 201", response.Code, response.Body.String())
-				}
-				answer := apitest.DecodeBody[broadcastAnswer](t, response)
-				expectation := inventoryExpectation{postKind: model.IntentPostBroadcast, postID: answer.ID}
-				for _, recipient := range answer.Recipients {
-					expectation.intents = append(expectation.intents, messageIntent(model.IntentPostBroadcast, recipient.Message.ID,
-						"session:"+recipient.SessionID, 1, model.IntentReasonBroadcast, "agent:"+recipient.SessionID))
-				}
-				if len(expectation.intents) != 2 {
-					t.Fatalf("the broadcast answered %d recipients, want s-alpha and s-beta: %s", len(expectation.intents), response.Body.String())
-				}
-				return expectation
-			},
-		}
+func (rig *inventoryRig) broadcast(t *testing.T) inventoryWrite {
+	body := inventoryBody("An inventory broadcast")
+	return inventoryWrite{
+		send: func() *httptest.ResponseRecorder {
+			return apitest.KeyedRequest(t, rig.handler, http.MethodPost, "/api/v2/broadcasts",
+				map[string]any{"body": body, "delivery": "steer", "session_ids": []string{"s-alpha", "s-beta"}}, "alice", uuid.NewString())
+		},
+		expect: func(t *testing.T, response *httptest.ResponseRecorder) inventoryExpectation {
+			if response.Code != http.StatusCreated {
+				t.Fatalf("the broadcast's create: status=%d body=%s, want 201", response.Code, response.Body.String())
+			}
+			answer := apitest.DecodeBody[broadcastAnswer](t, response)
+			expectation := inventoryExpectation{postKind: model.IntentPostBroadcast, postID: answer.ID}
+			for _, recipient := range answer.Recipients {
+				expectation.intents = append(expectation.intents, messageIntent(model.IntentPostBroadcast, recipient.Message.ID,
+					"session:"+recipient.SessionID, 1, model.IntentReasonBroadcast, "agent:"+recipient.SessionID))
+			}
+			if len(expectation.intents) != 2 {
+				t.Fatalf("the broadcast answered %d recipients, want s-alpha and s-beta: %s", len(expectation.intents), response.Body.String())
+			}
+			return expectation
+		},
 	}
 }
 

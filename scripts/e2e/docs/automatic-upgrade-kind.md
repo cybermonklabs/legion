@@ -28,7 +28,7 @@ It reads the origin repository directly to check which commits are published.
 The Dispatch stand-in records a question from the implementer's session in the issue's event history and publishes its `ask.opened` notification.
 The model stand-in directs the implementer to commit work, then to read the workspace after the daemon restarts.
 
-The script gives the driver container a route to the pods' addresses through the kind node.
+The script gives the driver container a route to the pods' addresses through the kind node and allows the Docker client 30 seconds to finish that command.
 
 The model stand-in holds the implementer's turn after it commits work.
 After the new daemon boots, the driver answers the original model request with a tool call that reads the implementer's workspace.
@@ -37,7 +37,7 @@ The driver reads the same task attempt and session from the daemon and checks th
 The proof starts from `LEGION_E2E_IMAGE` or [the worker image of the checkout's commit](./lib/kind-sandbox.md#libkind-sandboxsh).
 If neither is available, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` and wait for its test image publisher.
 The image the run upgrades to is built from it with one label more (`docker build`) and loaded into the kind node (`kind load docker-image`).
-kind's load runs `ctr images import --all-platforms --digests` on the node, which names the image by its tag and by `import-<date>@<digest>` alone, so the `upgrade-image` step reads the digest the node's tag names (`ctr images ls`), tags it there as `docker.io/library/legion-e2e-upgrade@<digest>`, the reference the driver pins, and waits up to 30 s for the node's CRI to resolve that reference, so a pod's start finds it on the node with no registry pull.
+kind's load runs `ctr images import --all-platforms --digests` on the node, which names the image by its tag and by `import-<date>@<digest>` alone, so the `upgrade-image` step reads the digest the node's tag names (`ctr images ls`), tags it there as `docker.io/library/legion-e2e-upgrade@<digest>`, the reference the driver pins, and waits for the node's CRI to resolve that reference, so a pod's start finds it on the node with no registry pull.
 
 Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <why>`; the first failure ends the driver.
 
@@ -59,7 +59,7 @@ Each control runs the driver again on the same cluster with `LEGION_E2E_UPGRADE_
 |`discard-task`|the operator asks the current implementer to retry with a fresh session|`the-task-resumes-in-its-session-with-its-unpushed-work`|
 |`discard-work`|the implementer abandons its local commit before the workspace read|`the-task-resumes-in-its-session-with-its-unpushed-work`|
 
-It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `awk`, `sha256sum` and `sha512sum`.
+It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `awk`, `sha256sum`, `sha512sum` and `python3`.
 The daemon is on `dispatch_token_broker`: its `runtime.kubernetes.agent_secrets` is [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, which `bun` bundles and the cluster serves over https under a CA `openssl` makes, and the `broker-registrations` check fails a run in which the daemon registered no role's session there.
 It installs kind and takes its node image as `shared-clone-kind.sh` does.
 The cluster, the containers, the image it built and the work directory are deleted on any exit, and each run first deletes what an earlier run left in the `legion` namespace.

@@ -4,6 +4,7 @@ package documents_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -172,7 +173,6 @@ func TestTheListOfNamedArtifactsLeavesOutWhatIsNotThere(t *testing.T) {
 		{"ids=" + world.photo + "," + world.guide + "," + world.spec, []string{"spec", "guide-md", "photo-png"}, 3},
 		{"ids=" + world.guide + "," + absent, []string{"guide-md"}, 1},
 		{"ids=" + absent, []string{}, 0},
-		{"ids=no-id," + world.guide, []string{"guide-md"}, 1},
 		{"ids=" + world.guide + "," + world.guide + "&limit=1", []string{"guide-md"}, 1},
 		{"ids=" + strings.ToUpper(world.guide), []string{"guide-md"}, 1},
 		{"ids=" + world.old, []string{}, 0},
@@ -211,8 +211,11 @@ func TestTheListOfArtifactsRefusesAQueryInDoubt(t *testing.T) {
 		{"issue=none", http.StatusBadRequest, "INVALID_QUERY", []string{"issue=none", "project"}},
 		{"issue=none&project=TEST&ids=" + world.guide, http.StatusBadRequest, "INVALID_QUERY", []string{"issue=none"}},
 		{"issue=", http.StatusBadRequest, "INVALID_QUERY", []string{"issue"}},
-		{"ids=", http.StatusBadRequest, "INVALID_QUERY", []string{"ids"}},
-		{"ids=" + world.guide + ",", http.StatusBadRequest, "INVALID_QUERY", []string{"empty id"}},
+		{"ids=", http.StatusBadRequest, "INVALID_INPUT", []string{"ids"}},
+		{"ids=" + world.guide + ",", http.StatusBadRequest, "INVALID_INPUT", []string{"empty id"}},
+		{"ids=" + world.guide + ",%20" + world.spec, http.StatusBadRequest, "INVALID_INPUT", []string{" " + world.spec, "no space"}},
+		{"ids=no-id," + world.guide, http.StatusBadRequest, "INVALID_INPUT", []string{"no-id", "no artifact id"}},
+		{"agent=a%2Fb", http.StatusBadRequest, "INVALID_INPUT", []string{"agent", "a/b"}},
 		{"ids=" + world.guide + "&slug=guide-md", http.StatusBadRequest, "INVALID_QUERY", []string{"slug", "ids"}},
 		{"agent=" + artifactsSession + "&include=text", http.StatusBadRequest, "INVALID_QUERY", []string{"include", "agent"}},
 		{"issue=" + world.issue + "&reference=plan.md", http.StatusBadRequest, "INVALID_QUERY", []string{"reference", "project"}},
@@ -223,8 +226,8 @@ func TestTheListOfArtifactsRefusesAQueryInDoubt(t *testing.T) {
 		{"project=TEST&limit=-1", http.StatusBadRequest, "INVALID_LIMIT", nil},
 		{"issue=TEST-9999", http.StatusNotFound, "ISSUE_NOT_FOUND", nil},
 		{"project=NOSUCH", http.StatusNotFound, "PROJECT_NOT_FOUND", nil},
-		{ids(51), http.StatusBadRequest, "INVALID_QUERY", []string{"ids", "51", "50"}},
-		{ids(21) + "&include=text", http.StatusBadRequest, "INVALID_QUERY", []string{"ids", "21", "20"}},
+		{ids(51), http.StatusBadRequest, "CAP_EXCEEDED", []string{"ids", "51", "50"}},
+		{ids(21) + "&include=text", http.StatusBadRequest, "CAP_EXCEEDED", []string{"ids", "21", "20"}},
 		{ids(257) + "&limit=0", http.StatusBadRequest, "CAP_EXCEEDED", []string{"ids", "256"}},
 	} {
 		answer := apitest.DispatchRequest(t, world.handler, http.MethodGet, "/api/v2/artifacts?"+refused.query, nil, "alice")
@@ -281,33 +284,63 @@ func TestTheSpecOfAnIssueIsReadByItsSlugWhateverStandsThere(t *testing.T) {
 // comes back as a document that has no text.
 func TestAListThatAsksForATextThatCannotBeReadIsRefused(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
-	issue := apitest.CreateArtifactIssue(t, handler)
-	broken := testserver.CreateCorruptedDocument(t, handler, database, deps, issue.Key, "broken.md", docs.OutsideSchemaCorruptionsForTest[0].Corrupt)
-	for owner, total := range map[string]int{"issue=" + issue.Key: 2, "issue=" + issue.Key + "&slug=broken-md": 1, "project=TEST": 2, "ids=" + broken.ID: 1} {
-		for _, include := range []string{"text", "blocks"} {
-			query := owner + "&include=" + include
-			answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts?"+query, nil, "alice")
-			if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusConflict || code != "DOC_SCHEMA" {
-				t.Errorf("%s: answered %d %s, want 409 DOC_SCHEMA", query, answer.Code, answer.Body.String())
+	for fault, corrupt := range map[string]func(context.Context, *store.Store, string) error{
+		"outside the schema":     docs.OutsideSchemaCorruptionsForTest[0].Corrupt,
+		"a broken block pointer": docs.AppendTaskWithNoRoleForTest,
+	} {
+		t.Run(fault, func(t *testing.T) {
+			t.Parallel()
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
+			issue := apitest.CreateArtifactIssue(t, handler)
+			broken := testserver.CreateCorruptedDocument(t, handler, database, deps, issue.Key, "broken.md", corrupt)
+			for owner, total := range map[string]int{"issue=" + issue.Key: 2, "issue=" + issue.Key + "&slug=broken-md": 1, "project=TEST": 2, "ids=" + broken.ID: 1} {
+				for _, include := range []string{"text", "blocks"} {
+					requireTextRefused(t, handler, owner+"&include="+include)
+				}
+				answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts?"+owner, nil, "alice")
+				listed := apitest.DecodeBody[artifactsListed](t, answer)
+				if answer.Code != http.StatusOK || listed.Total != total || !slices.ContainsFunc(listed.Items, func(item listedArtifact) bool { return item.ID == broken.ID }) {
+					t.Errorf("%s: answered %d %s, want the row of the document", owner, answer.Code, answer.Body.String())
+				}
 			}
-		}
-		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts?"+owner, nil, "alice")
-		listed := apitest.DecodeBody[artifactsListed](t, answer)
-		if answer.Code != http.StatusOK || listed.Total != total || !slices.ContainsFunc(listed.Items, func(item listedArtifact) bool { return item.ID == broken.ID }) {
-			t.Errorf("%s: answered %d %s, want the row of the document", owner, answer.Code, answer.Body.String())
-		}
+		})
 	}
+}
+
+// The blocks of a version that breaks a block's pointer rule are refused at a past time as they are now.
+func TestAListOfBlocksAtAPastTimeRefusesABrokenBlockPointer(t *testing.T) {
+	t.Parallel()
+	world := newArtifactsWorld(t)
+	apitest.SeedExec(t, world.database, "a version whose task names no role", `update artifact_versions set markdown = $2 where artifact_id = $1`,
+		world.guide, ":::plan_task{#t1 needs=\"dispatch://TEST-1\"}\nDo it.\n:::\n")
+	cut := databaseTime(t, world.database)
+	for _, owner := range []string{"project=TEST", "ids=" + world.guide} {
+		requireTextRefused(t, world.handler, owner+"&include=blocks&as_of="+cut)
+	}
+}
+
+func requireTextRefused(t *testing.T, handler http.Handler, query string) {
+	t.Helper()
+	answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts?"+query, nil, "alice")
+	if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusConflict || code != "DOC_SCHEMA" {
+		t.Errorf("%s: answered %d %s, want 409 DOC_SCHEMA", query, answer.Code, answer.Body.String())
+	}
+}
+
+func databaseTime(t *testing.T, database *store.Store) string {
+	t.Helper()
+	var now string
+	if err := database.Pool.QueryRow(t.Context(), `select to_char(clock_timestamp() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`).Scan(&now); err != nil {
+		t.Fatalf("read the database's time: %v", err)
+	}
+	return now
 }
 
 // At a past time the list answers what stood then, and refuses each form that it does not serve there.
 func TestTheListOfArtifactsAtAPastTime(t *testing.T) {
 	t.Parallel()
 	world := newArtifactsWorld(t)
-	var cut string
-	if err := world.database.Pool.QueryRow(t.Context(), `select to_char(clock_timestamp() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`).Scan(&cut); err != nil {
-		t.Fatalf("read the time of the cut: %v", err)
-	}
+	cut := databaseTime(t, world.database)
 	apitest.UploadDocument(t, world.handler, "/api/v1/projects/TEST", "later.md", "# Later\n")
 	for _, name := range []string{"log.txt", "later.txt"} {
 		apitest.RequireTaken(t, "a later "+name, apitest.MultipartRequest(t, world.handler, "/api/v2/agents/"+artifactsSession+"/artifacts",
@@ -341,80 +374,76 @@ func TestTheListOfArtifactsAtAPastTime(t *testing.T) {
 	}
 }
 
-const turningProject, turningIssue = "HUSH", "HUSH-1"
+const accessProject, accessIssue = "HUSH", "HUSH-1"
 
-// turningPrivate is a public project that an armed request of reader finds private after the first
-// statement which holds the marker.
-type turningPrivate struct {
+type artifactListAccess struct {
 	reader, writer http.Handler
 	database       *store.Store
 	commits        *storetest.CommitBetweenReads
 	deps           core.Deps
 }
 
-func newTurningPrivate(t *testing.T, marker string) turningPrivate {
+func newArtifactListAccess(t *testing.T, marker string) artifactListAccess {
 	t.Helper()
 	database, memory := storetest.Open(t), filestest.NewMemory()
-	world := turningPrivate{database: database, commits: storetest.NewCommitBetweenReads(marker)}
+	world := artifactListAccess{database: database, commits: storetest.NewCommitBetweenReads(marker)}
 	world.reader, _, _ = testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, world.commits), Files: memory})
 	world.writer, _, world.deps = testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Files: memory})
-	apitest.CreateTestProject(t, world.writer, turningProject)
+	apitest.CreateTestProject(t, world.writer, accessProject)
 	if made := apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, world.writer, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": turningProject, "title": "Release checklist"}, "alice")); made.Key != turningIssue {
-		t.Fatalf("the project's first issue is %s, want %s", made.Key, turningIssue)
+		map[string]any{"project": accessProject, "title": "Release checklist"}, "alice")); made.Key != accessIssue {
+		t.Fatalf("the project's first issue is %s, want %s", made.Key, accessIssue)
 	}
-	apitest.SeedSession(t, database, artifactsSession, turningProject)
+	apitest.SeedSession(t, database, artifactsSession, accessProject)
 	return world
 }
 
-func (world turningPrivate) upload(t *testing.T, owner, name, mediaType, content string) string {
+func (world artifactListAccess) upload(t *testing.T, owner, name, mediaType, content string) string {
 	t.Helper()
 	stored := apitest.MultipartRequest(t, world.writer, "/api/v2/"+owner+"/artifacts", map[string]string{"name": name}, name, mediaType, []byte(content), "alice")
 	apitest.RequireTaken(t, "the upload of "+name, stored, http.StatusCreated)
 	return apitest.DecodeBody[struct{ Artifact struct{ ID string } }](t, stored).Artifact.ID
 }
 
-// readAsItTurns is the answer to Bob, who loses the project while change and the project's new
-// visibility land, and then the one to its owner.
-func (world turningPrivate) readAsItTurns(t *testing.T, target string, change func()) (bob, owner *httptest.ResponseRecorder) {
+func (world artifactListAccess) during(t *testing.T, target string, change func()) (bob, owner *httptest.ResponseRecorder) {
 	t.Helper()
 	world.commits.Arm(func() {
 		change()
-		testserver.MakeProjectPrivate(t, world.database, world.deps, turningProject)
+		testserver.MakeProjectPrivate(t, world.database, world.deps, accessProject)
 	})
 	bob = apitest.DispatchRequest(t, world.reader, http.MethodGet, target, nil, "bob")
 	if !world.commits.Fired() {
-		t.Fatal("the project did not turn private during the request")
+		t.Fatalf("GET %s ran none of the statements that the change waits for", target)
 	}
 	return bob, apitest.DispatchRequest(t, world.reader, http.MethodGet, target, nil, "alice")
 }
 
-func TestTheListOfArtifactsDoesNotMixOldAccessWithNewArtifacts(t *testing.T) {
+func TestTheListOfArtifactsByWhoMaySeeThem(t *testing.T) {
 	t.Parallel()
 	const late = "late.txt"
 	for _, list := range []struct{ target, owner, missing string }{
-		{"/api/v2/artifacts?project=" + turningProject, "projects/" + turningProject, "PROJECT_NOT_FOUND"},
-		{"/api/v2/artifacts?issue=" + turningIssue, "issues/" + turningIssue, "ISSUE_NOT_FOUND"},
+		{"/api/v2/artifacts?project=" + accessProject, "projects/" + accessProject, "PROJECT_NOT_FOUND"},
+		{"/api/v2/artifacts?issue=" + accessIssue, "issues/" + accessIssue, "ISSUE_NOT_FOUND"},
 		{"/api/v2/artifacts?agent=" + artifactsSession, "agents/" + artifactsSession, ""},
 		{"/api/v2/artifacts?ids=", "", ""},
-		{"/api/v2/projects/" + turningProject + "/artifacts", "projects/" + turningProject, "PROJECT_NOT_FOUND"},
-		{"/api/v2/issues/" + turningIssue + "/artifacts", "issues/" + turningIssue, "ISSUE_NOT_FOUND"},
+		{"/api/v2/projects/" + accessProject + "/artifacts", "projects/" + accessProject, "PROJECT_NOT_FOUND"},
+		{"/api/v2/issues/" + accessIssue + "/artifacts", "issues/" + accessIssue, "ISSUE_NOT_FOUND"},
 		{"/api/v2/agents/" + artifactsSession + "/artifacts", "agents/" + artifactsSession, ""},
 	} {
 		t.Run(list.target, func(t *testing.T) {
 			t.Parallel()
-			world := newTurningPrivate(t, access.Marker+"VisibleProjectsSQL")
+			world := newArtifactListAccess(t, access.Marker+"VisibleProjectsSQL")
 			target, change := list.target, func() { world.upload(t, list.owner, late, "text/plain", "log") }
 			if list.owner == "" {
-				held := world.upload(t, "projects/"+turningProject, "early.txt", "text/plain", "log")
+				held := world.upload(t, "projects/"+accessProject, "early.txt", "text/plain", "log")
 				target += held
 				change = func() {
 					apitest.SeedExec(t, world.database, "a new name for the file", `update artifacts set name = $2 where id = $1`, held, late)
 				}
 			}
-			bob, owner := world.readAsItTurns(t, target, change)
+			bob, owner := world.during(t, target, change)
 			if strings.Contains(bob.Body.String(), late) {
-				t.Errorf("Bob reads what came as the project turned private: %d %s", bob.Code, bob.Body.String())
+				t.Errorf("Bob is answered %d %s, want no row named late.txt", bob.Code, bob.Body.String())
 			}
 			if list.missing != "" {
 				apitest.RequireRefused(t, bob, http.StatusNotFound, list.missing)
@@ -422,37 +451,37 @@ func TestTheListOfArtifactsDoesNotMixOldAccessWithNewArtifacts(t *testing.T) {
 				apitest.RequireTaken(t, "the list", bob, http.StatusOK)
 			}
 			if owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), late) {
-				t.Errorf("the project's owner does not read the new row: %d %s", owner.Code, owner.Body.String())
+				t.Errorf("the project's owner is answered %d %s, want the new row", owner.Code, owner.Body.String())
 			}
 		})
 	}
 }
 
-func TestADocumentWhoseTextIsReadAfterItsProjectTurnedPrivateLeavesTheList(t *testing.T) {
+func TestTheContentsOfListedArtifactsByWhoMaySeeThem(t *testing.T) {
 	t.Parallel()
 	const words = "The gate opens at nine."
 	for _, target := range []string{
-		"/api/v2/artifacts?include=text&project=" + turningProject,
-		"/api/v2/artifacts?include=blocks&project=" + turningProject,
-		"/api/v2/artifacts?include=text,blocks&issue=" + turningIssue,
+		"/api/v2/artifacts?include=text&project=" + accessProject,
+		"/api/v2/artifacts?include=blocks&project=" + accessProject,
+		"/api/v2/artifacts?include=text,blocks&issue=" + accessIssue,
 		"/api/v2/artifacts?include=text&ids=",
-		"/api/v2/projects/" + turningProject + "/artifacts?include=text",
-		"/api/v2/issues/" + turningIssue + "/artifacts?include=text",
+		"/api/v2/projects/" + accessProject + "/artifacts?include=text",
+		"/api/v2/issues/" + accessIssue + "/artifacts?include=text",
 	} {
 		t.Run(target, func(t *testing.T) {
 			t.Parallel()
-			world := newTurningPrivate(t, "order by created_at, id limit")
-			notes := world.upload(t, "issues/"+turningIssue, "notes.md", "text/markdown", "# Notes\n")
+			world := newArtifactListAccess(t, "order by created_at asc, id asc limit")
+			notes := world.upload(t, "issues/"+accessIssue, "notes.md", "text/markdown", "# Notes\n")
 			if strings.HasSuffix(target, "ids=") {
 				target += notes
 			}
-			bob, owner := world.readAsItTurns(t, target, func() {
+			bob, owner := world.during(t, target, func() {
 				apitest.RequireTaken(t, "the new words", apitest.DispatchRequest(t, world.writer, http.MethodPost, "/api/v2/artifacts/"+notes+"/edits",
 					map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": words}}}, "alice"), http.StatusOK)
 			})
 			apitest.RequireTaken(t, "the list", bob, http.StatusOK)
 			if listed := apitest.DecodeBody[artifactsListed](t, bob); listed.Total != 0 || len(listed.Items) != 0 || strings.Contains(bob.Body.String(), words) {
-				t.Errorf("Bob reads a document whose text was read after its project turned private: %s", bob.Body.String())
+				t.Errorf("Bob is answered %s, want the empty list", bob.Body.String())
 			}
 			listed := apitest.DecodeBody[artifactsListed](t, owner)
 			if listed.Total == 0 || len(listed.Items) != listed.Total || strings.Contains(target, "text") != strings.Contains(owner.Body.String(), words) {
