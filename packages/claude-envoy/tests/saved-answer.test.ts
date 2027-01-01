@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
-import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
+import { type HandledIdentity, MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import {
   MOVED_COMMAND_REFUSAL,
   SHOWN_BEFORE_UPDATE_REFUSAL,
@@ -568,6 +568,43 @@ for (const host of HOSTS) {
     expect(owed).toEqual([])
   })
 }
+
+test.each([
+  ["in the session's conversation", null, true],
+  ["on an issue", "CORE-1", undefined],
+] as const)(
+  "an answer that an older build saved for a message %s goes to its comment when the message's frame comes again",
+  async (_, issueKey, direct) => {
+    const f = await fixture("what blocks it?", "btw")
+    const { direct: _direct, ...person } = f.identity.person ?? {}
+    await owing(f, {
+      ...f.identity,
+      person: { ...person, resource: "message" },
+    } as unknown as HandledIdentity)
+    const envelope = JSON.parse(f.raw)
+    const { event, delivery } = JSON.parse(envelope.payload)
+    const { id, author, body, created_at } = event.payload
+    const message = { id, issue_key: issueKey, author, body, created_at }
+    const payload = {
+      event: { ...event, type: "message.created", issue_key: issueKey, payload: message },
+      delivery: { attempt: delivery.attempt, mode: delivery.mode },
+    }
+    const sent: unknown[] = []
+    await sideQuestionsOn("Claude Code", f, f.runtime, {
+      ask: async () => "another answer",
+      reply: async (target, result) => {
+        sent.push([target.id, target.attempt, target.issueKey, target.direct, result])
+      },
+    }).enqueue(
+      { subject, raw: JSON.stringify({ ...envelope, payload: JSON.stringify(payload) }) },
+      openDelivery,
+    )
+    expect(sent).toEqual([
+      [messageId, 1, issueKey, direct, { key: "the-first-key", body: "the saved answer" }],
+    ])
+    expect((await f.runtime.read()).owed).toEqual([])
+  },
+)
 
 test("a question whose words were changed gets an answer of its own, not the one saved for the old words", async () => {
   const f = await fixture("what blocks it?", "btw")

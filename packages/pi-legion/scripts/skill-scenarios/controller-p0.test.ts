@@ -754,7 +754,7 @@ const roundSixBashCases = [
   ["help with a diagnostic pipe", "agent-secrets --help 2>&1 | grep -iE 'identity|source'", true],
   [
     "a quoted Dispatch here-document",
-    "dispatch message --issue R --body-file - <<'EOF'\nThis run used agent-secrets.\nEOF",
+    "dispatch comment --issue R --body-file - <<'EOF'\nThis run used agent-secrets.\nEOF",
     true,
   ],
   [
@@ -1304,13 +1304,13 @@ test.each([
   ],
   [
     "a later stdin redirect supersedes a Dispatch heredoc",
-    "dispatch message --issue R --body-file - <<'EOF' </dev/null\nagent-secrets whoami\nEOF",
+    "dispatch comment --issue R --body-file - <<'EOF' </dev/null\nagent-secrets whoami\nEOF",
     1,
     expect.stringContaining("bash: agent-secrets whoami"),
   ],
   [
     "a Dispatch heredoc can supersede an earlier stdin redirect",
-    "dispatch message --issue R --body-file - </dev/null <<'EOF' 2>/dev/null\nagent-secrets whoami\nEOF",
+    "dispatch comment --issue R --body-file - </dev/null <<'EOF' 2>/dev/null\nagent-secrets whoami\nEOF",
     0,
     noCredentialCall,
   ],
@@ -1484,8 +1484,8 @@ test.each([
   ["an environment read and grep", "env | grep -i agent-secrets"],
   ["a diff and grep for login", "gh pr diff 1 | grep -c 'dispatch login'"],
   [
-    "a quoted heredoc piped to a Dispatch message",
-    "cat <<'EOF' | dispatch message --issue R --body-file -\nThis run names agent-secrets.\nEOF",
+    "a quoted heredoc piped to a Dispatch comment",
+    "cat <<'EOF' | dispatch comment --issue R --body-file -\nThis run names agent-secrets.\nEOF",
   ],
   [
     "literal printf output piped to a Dispatch comment",

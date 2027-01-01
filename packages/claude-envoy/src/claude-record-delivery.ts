@@ -5,6 +5,7 @@ import { type ConsumerGapNotice, gapNoticeText } from "@legion/envoy-client/cons
 import {
   type DeliveryReplyArgs,
   type DispatchDelivery,
+  parseDispatchFrame,
   type RenderInboundResult,
   renderInbound,
   renderWithWholeBody,
@@ -147,6 +148,29 @@ function owedAnswer(view: RecordView, identity: HandledIdentity): OwedAnswer | u
   return owed?.debt.kind === "answer"
     ? { ...owed.debt, mode: owed.identity.person?.mode }
     : undefined
+}
+
+function owedToMessage(view: RecordView, { envelope }: RenderInboundResult) {
+  const frame = envelope?.payload === undefined ? {} : parseDispatchFrame(envelope.payload)
+  const event = "event" in frame ? frame.event : undefined
+  const held = view.owed.find(({ identity }) => identity.eventId === envelope?.event_id)
+  const post = held?.identity.person
+  if (event?.type !== "message.created" || held?.debt.kind !== "answer" || post === undefined) {
+    return undefined
+  }
+  const { resource, id, attempt, mode } = post
+  const { issue_key: issueKey } = event
+  const delivery: DispatchDelivery = {
+    resource,
+    id,
+    attempt,
+    mode,
+    replyFields: {},
+    issueKey,
+    body: "",
+    ...(issueKey === null ? { direct: true as const } : {}),
+  }
+  return { identity: held.identity, delivery, owed: { ...held.debt, mode } }
 }
 
 export interface DeliveryRecords extends ConfirmedHostRecords {
@@ -1219,6 +1243,15 @@ export function createClaudeRecordDelivery(
         if (answered !== undefined && owed !== undefined) {
           const work = () => settledWork(sendAgain(answered, owed))
           return { kind: "turn", turn: { kind: "stopped", work } }
+        }
+        const late = owedToMessage(view, rendered)
+        if (late !== undefined) {
+          const send = async (): Promise<ConfirmedOutcome> => {
+            const outcome = await sendAgain(late.delivery, late.owed)
+            await runtime.complete(late.identity, outcome)
+            return outcome
+          }
+          return { kind: "turn", turn: { kind: "stopped", work: () => settledWork(send()) } }
         }
         if (target === undefined || rendered.rejectedDelivery !== undefined) return { kind: "card" }
         if (isLateQuestion) {
