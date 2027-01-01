@@ -63,7 +63,7 @@ import { useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
-import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
 import { ACTIVITY_PANE_FITS_PX, ActivityPane } from "./ActivityPane";
@@ -188,6 +188,13 @@ function deliveryModes(capabilities: readonly string[]): MessageDeliveryMode[] {
     (left, right) => MODE_ORDER[left] - MODE_ORDER[right]
   );
   return advertised.length === 0 ? ["aside"] : advertised;
+}
+
+function heldLine(count: number, reason: string | undefined): string {
+  const messages = `${count} ${count === 1 ? "message" : "messages"} held`;
+  return reason === "record_unsaved"
+    ? `${messages}: the session's record cannot be saved`
+    : messages;
 }
 
 function sentAgainTurn(mutationKey: readonly string[]): string | undefined {
@@ -391,13 +398,8 @@ export function AgentConversationPage({
           ? error.stopNoAnswerCause === "no_responder"
             ? "The stop reached no session. Nothing stopped."
             : null
-          : endedWithoutVerdict(error)
-            ? stoppedWriteNote(
-                what,
-                made,
-                error instanceof SendStoppedError ? { anew, stopped: error } : { anew }
-              )
-            : apiErrorMessage(error, "Could not stop the turn.");
+          : (doubtedNote(error, what, made, anew) ??
+            apiErrorMessage(error, "Could not stop the turn."));
     } finally {
       stopping.current = false;
     }
@@ -557,14 +559,20 @@ export function AgentConversationPage({
           {noDelivery}
         </p>
       ) : null}
+      {current && agent?.held_messages?.count ? (
+        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-holds-messages">
+          {heldLine(agent.held_messages.count, agent.held_messages.reason)}
+        </p>
+      ) : null}
       {switchRefusal === null ? null : (
         <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-send-error">
           {}
-          {switchRefusal instanceof SendStoppedError
-            ? stoppedWriteNote("the switch", "sent", {
-                anew: "Picking a model or thinking level again sends a new switch.",
-              })
-            : `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
+          {doubtedNote(
+            switchRefusal,
+            "the switch",
+            "sent",
+            "Picking a model or thinking level again sends a new switch."
+          ) ?? `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
         </p>
       )}
       {}

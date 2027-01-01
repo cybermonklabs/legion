@@ -29,14 +29,24 @@ const (
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
 	"A session that its recorded projects, the projects it reached, the projects of a credential it used, or the Envoy listener's list of its projects place in a private project the caller may not read " +
 	"answers as a session Dispatch holds nothing for, to every caller but that session. " +
+	"To a limited member every project that they may not read counts as such a private project, unless the session also works in one that they may read. " +
 	"While a project is private, so does a session of which Dispatch has no record, to every caller but that session and a personal token. " +
 	"Every other session answers every caller, also where an agent reads its own with a personal token: an answer, a decline or a comment on a conversation's file " +
 	"is left out only where that conversation's session itself answers the caller as one Dispatch holds nothing for, " +
-	"and, while a project is private, a message with no issue is left out where the caller may not read it. " +
+	"and, while a project is private or the caller is a limited member, a message with no issue is left out where the caller may not read it. " +
 	"The answers carry the session's direct messages, so a credential without the person scope that names a person, a personal token, is refused " +
 	"a session that now acts for another person (403 ACTOR_SESSION_MISMATCH), unless that session answers the caller " +
 	"as one Dispatch holds nothing for; the deployment's shared token and a " +
 	"service-account token name no person and are not judged so."
+
+// sessionAnswersAtACut is what both versions say of a read at a past time; start is the version's name
+// for the start of the window.
+func sessionAnswersAtACut(start string) string {
+	return "At a cut the window counts from the cut: " + start + " defaults to 72 hours before the cut, a " + start +
+		" more than 7 days before the cut is 400 INVALID_QUERY, and a " + start + " after the cut answers no items. Each item has its words at the cut. " +
+		"A recipient that a write recorded at its commit counts where its event was written by the cut; any other recipient counts only where its event's published_at is at or before the cut, whenever it was recorded. " +
+		"A delivery that a post's own write committed counts where it was committed by the cut and had by the cut no receipt, or none but those of attempts that a Retry of the message in another mode replaced, whatever it ended in; a delivery the listener took counts where its receipt is at or before the cut, and a delivery that any other Retry or an older build opened counts only so; with command_outcomes=true, an accepted command whose attempt had failed by the cut with a recorded outcome or a recognized stopped receipt counts too."
+}
 
 const sessionAnswersCursorRecovery = "the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor"
 
@@ -155,11 +165,7 @@ func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		s.listSessionAnswerChanges(w, r, caller, session, hidden, query)
 		return
 	}
-	now := s.Clock().Now().UTC()
-	cut, atCut := asof.CutFrom(r.Context())
-	if atCut {
-		now = cut.Time()
-	}
+	now, atCut := s.answersTime(r.Context())
 	since, err := parseSessionAnswersSince(query, now, atCut)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -342,19 +348,27 @@ func parseSessionAnswersSince(query url.Values, now time.Time, atCut bool) (time
 	if err != nil {
 		return time.Time{}, core.Errorf(apicode.InvalidQuery, "since must be an RFC3339 timestamp")
 	}
-	if atCut {
-		since = since.UTC()
-		if since.Before(now.Add(-sessionAnswersOldest)) {
-			return time.Time{}, core.Errorf(apicode.InvalidQuery, "since must be no more than 7 days before the cut")
-		}
-		return since, nil
-	}
-	return sessionAnswersStart("since", since, now)
+	return sessionAnswersStart("since", since, now, atCut)
 }
 
-func sessionAnswersStart(name string, start, now time.Time) (time.Time, error) {
+// answersTime is the time that a read's window counts from: its cut, else the server's clock.
+func (s *Server) answersTime(ctx context.Context) (now time.Time, atCut bool) {
+	if cut, atCut := asof.CutFrom(ctx); atCut {
+		return cut.Time(), true
+	}
+	return s.Clock().Now().UTC(), false
+}
+
+func sessionAnswersStart(name string, start, now time.Time, atCut bool) (time.Time, error) {
 	start = start.UTC()
-	if start.Before(now.Add(-sessionAnswersOldest)) {
+	oldest := now.Add(-sessionAnswersOldest)
+	if atCut {
+		if start.Before(oldest) {
+			return time.Time{}, core.Errorf(apicode.InvalidQuery, "%s must be no more than 7 days before the cut", name)
+		}
+		return start, nil
+	}
+	if start.Before(oldest) {
 		return time.Time{}, core.Errorf(apicode.InvalidQuery, "%s must be no more than 7 days ago", name)
 	}
 	if start.After(now) {

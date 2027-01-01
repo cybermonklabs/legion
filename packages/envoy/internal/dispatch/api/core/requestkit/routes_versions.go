@@ -75,7 +75,9 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 }
 
 func MountRow(row core.RouteRow) []core.ApiRoute {
-	row.ProjectOf = core.ProjectPathOf(row.ProjectOf, row.Pattern)
+	if !row.HasCases() {
+		row.ProjectOf = core.ProjectPathOf(row.ProjectOf, row.Pattern)
+	}
 	routes := make([]core.ApiRoute, 0, 3)
 	mount := func(version core.ApiVersion, method, pattern string) {
 		mounted := core.ApiRoute{RouteRow: row, Version: version, Columns: true}
@@ -83,7 +85,10 @@ func MountRow(row core.RouteRow) []core.ApiRoute {
 		if mounted.AtInternal() {
 			mounted.OfRow = core.RowAddress{Method: row.Method, Pattern: row.Pattern}
 		}
-		mounted.BodyLimit = row.BodyLimitForAPI()
+		if !row.HasCases() {
+			mounted.BodyLimit = row.BodyLimitForAPI()
+		}
+		mounted.MountCases()
 		if version == core.ApiV1 {
 			mounted.Successor = core.Successor{Method: row.Method, Pattern: row.Pattern}
 		}
