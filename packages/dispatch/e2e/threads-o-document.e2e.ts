@@ -406,6 +406,27 @@ async function landedFromTheInbox(
     `with the Conversation choice ${conversation}, o on ${name} led to ${addressOf(page)}`
   );
 }
+async function expectWordsKept(page: Page, reader: string): Promise<void> {
+  const boxes = () =>
+    page
+      .getByTestId("inbox-pane")
+      .getByRole("textbox", { name: "Ask a question back" })
+      .evaluateAll((drawn) =>
+        drawn.map((box) => ({
+          shown: box.getClientRects().length > 0 && getComputedStyle(box).visibility !== "hidden",
+          value: (box as HTMLTextAreaElement).value,
+          within: box.closest("[data-testid]")?.getAttribute("data-testid") ?? "none",
+        }))
+      );
+  await expect
+    .poll(async () => (await boxes()).some(({ shown, value }) => shown && value === DRAFT), {
+      message: "a shown box labelled Ask a question back holds the words typed before o",
+    })
+    .toBe(true);
+  console.log(
+    `for ${reader}, the Inbox pane's boxes labelled Ask a question back after Back: ${JSON.stringify(await boxes())}`
+  );
+}
 async function rowAfter(page: Page, list: string, rowId: string): Promise<string> {
   const next = await page.evaluate(
     ([selector, id]) => {
@@ -756,15 +777,18 @@ for (const [conversation, reader] of INBOX_READERS) {
         "data-inbox-row",
         decision.id
       );
-      const reply = page.getByTestId("inbox-pane").locator("textarea").first();
-      await reply.fill(DRAFT);
+      await page
+        .getByTestId("inbox-pane")
+        .getByRole("textbox", { name: "Ask a question back" })
+        .first()
+        .fill(DRAFT);
       await page.keyboard.press("Escape");
       await expect(far, "Escape from the words gave the Inbox's row the focus").toBeFocused();
       await far.evaluate((row) => row.scrollIntoView({ block: "center" }));
       const next = await expectBackAtTheRow(page, INBOX_LIST, far, async () => {
         await landedFromTheInbox(page, conversation, `${spec}#b-${decision.block}`, decision.name);
       });
-      await expect(reply, "the words stayed in the Inbox's reply box").toHaveValue(DRAFT);
+      await expectWordsKept(page, reader);
       await page.keyboard.press("j");
       await expect(
         inboxList(page).locator(`[data-inbox-row="${next}"]`),
