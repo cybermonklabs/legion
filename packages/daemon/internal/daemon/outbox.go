@@ -3762,7 +3762,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.News && byCommand {
 				return r.queueStartWords(row, payload, token)
 			}
-			return endsStopped(payload, token)
+			return nil
 		}
 		if brought != nil {
 			return brought
