@@ -167,10 +167,13 @@ The daemon reads `LEGION_IMPLEMENT_APP` for writes and `LEGION_IMPLEMENT_APP_REA
 Each command returns the installation's token and expiry, which the daemon uses to renew its lease.
 Scratch Dispatch uses the same read profile and renews its own lease through the loopback adapter.
 In the pod, the driver's `gh` uses the proof human's credential, and mise's `gh` path resolves to the native client that the daemon and its workers use with their own App tokens.
-Both roles still use the implement App, and `review_on_github: comment` applies to either transport.
+Both transports use the implement App for both roles and set `review_on_github: comment` for runs that may reach a review.
 
-No scenario is refused on the proxy route, since none of its checks needs a second GitHub identity.
-`two-merges` judges Dispatch's steps, the merges and the required checks.
+The historical `--expect refused` control uses the same App but leaves `review_on_github` at the source release's default.
+The releases that refuse two separately merging tasks also refuse `review_on_github: comment` at startup.
+The control requires `register_plan` to refuse the plan, Dispatch to leave it unselected, and GitHub to show no pull requests for the run's branches.
+
+With `--expect two-merges`, the driver judges Dispatch's steps, the merges and the required checks.
 On the proxy route no GitHub review decides a round, so a run there also fails unless GitHub shows a `COMMENT` review by the review role's App with a body that is not blank on each of the two merged pull requests (`proxy_comment_reviews`); a reply in a review thread is a `COMMENT` review with an empty body, so it does not count.
 The counter's controls attribute each review write by its records, and both of their reviews are comments.
 `tree-stop` writes nothing to GitHub, and `relay-control` starts no daemon.
