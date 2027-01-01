@@ -295,6 +295,7 @@ func refuseBackupBucket(value pulumi.StringInput, store string) pulumi.StringOut
 
 func eventStoreBackupFiles(s eventStoreSettings, cloud *eventStoreBackupCloud, password pulumi.StringOutput) (endpoint, users pulumi.StringOutput) {
 	endpoint = cloud.bucket.ApplyT(func(bucket string) string {
+		// arch: sends id=ch-storage-backup in="ClickHouse" to="Cloud Storage" via="Google Cloud Storage XML API (S3-compatible) over HTTPS" crosses="scheduled backups of event data and ClickHouse roles" direction="two-way" when="envoy-infra:gcp:EventStore.backup"
 		return eventstore.BackupEndpointXML(s.backup.url(bucket), gcpOAuthSigning)
 	}).(pulumi.StringOutput)
 	users = pulumi.All(cloud.bucket, password).ApplyT(func(v []any) string {

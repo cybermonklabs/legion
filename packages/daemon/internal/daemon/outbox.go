@@ -1139,6 +1139,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		if r.notices == nil {
 			return errors.New("worker event executor has no Envoy publisher")
 		}
+		// arch: sends id=daemon-copier-state in="Legion daemon" to="Event copier (Redpanda Connect)" via="HTTP or HTTPS to Envoy listener, then NATS (JetStream)" crosses="Daemon state and worker lifecycle notices" when="dispatch_url"
 		_, err := r.notices.Publish(ctx, notify.WorkerTopic(r.project), value.Project+" worker event", value, record.OutboxPublishKey(row.ID, row.CreatedAt))
 		return err
 	case record.GatewayClass:

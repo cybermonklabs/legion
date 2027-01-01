@@ -223,6 +223,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 			item = carried.prepare(answer, publisher, item)
 			// arch: sends id=listener-dispatch-github-events in="Envoy listener" to="Dispatch server" via="NATS (JetStream)" crosses="GitHub activity, including pull request and workflow events" when="ENVOY_WEBHOOKS includes github"
+			// arch: sends id=listener-copier-webhooks in="Envoy listener" to="Event copier (Redpanda Connect)" via="NATS JetStream" crosses="GitHub events and continuous integration event envelopes" when="ENVOY_WEBHOOKS includes github"
 			held, err := publishOne(answer, publisher, item, hold, publishedLine(item.DedupeKey, fields+carried.fields(item)))
 			if errors.Is(err, bus.ErrTooLarge) && item.GithubBody != "" {
 				item = carried.omit(item, err.Error())

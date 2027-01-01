@@ -326,6 +326,7 @@ func (r *Reader) putFailed(ctx context.Context, lane delivery.Lane, message deli
 	message.Attributes = attrs
 	call, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
+	// arch: sends id=listener-queue-deadletters in="Envoy listener" to="Cloud queues" via="Google Pub/Sub over gRPC or Amazon SQS over HTTPS" crosses="Webhook deliveries marked failed by the listener" when="ENVOY_INTAKE_FAILED"
 	if r.config.Failed.Put(call, message) != nil {
 		if ctx.Err() == nil {
 			r.config.Logger.Warn("intake failed queue write failed", "lane", lane, "id", id, "reason", reason)
